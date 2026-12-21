@@ -347,12 +347,32 @@ theorem noFlatIfTokens_sinkResultBlock (n sinkBelow : Nat) (sm : StackMap) :
   · simp only [hZ, Bool.false_eq_true, ↓reduceIte]
     exact noFlatIfTokens_sinkResultBlock_fold (n + sinkBelow) _ [] sm (by simp [noFlatIfTokens])
 
+theorem noFlatIfTokens_applyAlignDepths :
+    ∀ (ds : List Nat) (sm : StackMap),
+      noFlatIfTokens (Lower.applyAlignDepths ds sm).1 = true
+  | [], _ => by simp [Lower.applyAlignDepths, noFlatIfTokens]
+  | d :: ds, sm => by
+      unfold Lower.applyAlignDepths
+      dsimp only
+      rw [noFlatIfTokens_append, noFlatIfTokens_reconcileRoll,
+          noFlatIfTokens_applyAlignDepths ds (sm.liftFromDepth d)]
+      rfl
+
+theorem noFlatIfTokens_reconcileAndAlignArm (parent : StackMap) (order : List String)
+    (arm : StackMap) (drops : List String) :
+    noFlatIfTokens (Lower.reconcileAndAlignArm parent order arm drops).1 = true := by
+  unfold Lower.reconcileAndAlignArm Lower.alignInheritedLayout
+  dsimp only
+  rw [noFlatIfTokens_append, noFlatIfTokens_removeConsumedAtDepths,
+      noFlatIfTokens_applyAlignDepths]
+  rfl
+
 private theorem noFlatIfTokens_adoptPhase1_fold (n : Nat) :
     ∀ (names : List String) (ops0 : List StackOp) (m0 : StackMap) (sink0 : Nat),
       noFlatIfTokens ops0 = true →
       noFlatIfTokens (names.foldl (init := (ops0, m0, sink0)) fun (ops, m, sink) name =>
         match m.findFrom? n name with
-        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - n))
+        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - n < sink then sink - 1 else d - n)
         | none   => (ops, m, sink)).1 = true
   | [], _, _, _, hOps => hOps
   | nm :: nms, ops0, m0, sink0, hOps => by
@@ -1415,6 +1435,114 @@ theorem runOps_sinkResultBlockS {cp : ByteArray} {n sinkBelow : Nat} {sm : Stack
     simp only [List.nil_append] at hOpsEq
     exact ⟨hSmF, stkF, by rw [hOpsEq]; exact hRunTail, hAlt, hInvF⟩
 
+/-! ### Lockstep `alignInheritedLayout` & `reconcileAndAlignArm` for `STag` (Issue #178) -/
+
+def applyAlignDepthsSTags : List Nat → StackMap → List STag → Option (StackMap × List STag)
+  | [], sm, tags => some (sm, tags)
+  | d :: ds, sm, tags =>
+      if d < sm.length then
+        applyAlignDepthsSTags ds (sm.liftFromDepth d) (liftSTagFromDepth tags d)
+      else none
+
+def alignInheritedLayoutSTags (parent : StackMap) (order : List String)
+    (sm : StackMap) (tags : List STag) : Option (StackMap × List STag) :=
+  applyAlignDepthsSTags (Lower.alignDepths parent order sm) sm tags
+
+def reconcileAndAlignArmSTags (parent : StackMap) (order : List String)
+    (sm : StackMap) (tags : List STag) (drops : List String) : Option (StackMap × List STag) :=
+  match removeConsumedSTags sm tags drops with
+  | none => none
+  | some (smDrop, tagsDrop) => alignInheritedLayoutSTags parent order smDrop tagsDrop
+
+private theorem applyAlignDepthsSTags_sm_eq :
+    ∀ (ds : List Nat) (sm smF : StackMap) (tags tagsF : List STag),
+      applyAlignDepthsSTags ds sm tags = some (smF, tagsF) →
+      (Lower.applyAlignDepths ds sm).2 = smF
+  | [], sm, smF, _, _, h => by
+      simp only [applyAlignDepthsSTags, Option.some.injEq, Prod.mk.injEq] at h
+      exact h.1
+  | d :: ds, sm, smF, tags, tagsF, h => by
+      unfold applyAlignDepthsSTags at h
+      by_cases hd : d < sm.length
+      · simp only [hd, ↓reduceIte] at h
+        unfold Lower.applyAlignDepths; dsimp only
+        exact applyAlignDepthsSTags_sm_eq ds (sm.liftFromDepth d) smF (liftSTagFromDepth tags d) tagsF h
+      · simp [hd] at h
+
+theorem reconcileAndAlignArmSTags_sm_eq {parent : StackMap} {order : List String}
+    {sm smF : StackMap} {tags tagsF : List STag} {drops : List String}
+    (h : reconcileAndAlignArmSTags parent order sm tags drops = some (smF, tagsF)) :
+    (Lower.reconcileAndAlignArm parent order sm drops).2 = smF := by
+  unfold reconcileAndAlignArmSTags at h
+  cases hRm : removeConsumedSTags sm tags drops with
+  | none => simp [hRm] at h
+  | some pRm =>
+      rcases pRm with ⟨smDrop, tagsDrop⟩
+      simp only [hRm] at h
+      have hSmDrop := removeConsumedSTags_sm_eq hRm
+      unfold Lower.reconcileAndAlignArm Lower.alignInheritedLayout
+      dsimp only
+      rw [hSmDrop]
+      exact applyAlignDepthsSTags_sm_eq _ smDrop smF tagsDrop tagsF h
+
+private theorem runOps_applyAlignDepthsS {cp : ByteArray} :
+    ∀ (ds : List Nat) (sm : StackMap) (tags : List STag)
+      (anf : ANF.Eval.State) (stk : StackState) (smF : StackMap) (tagsF : List STag),
+      StatefulInv cp sm tags anf stk →
+      applyAlignDepthsSTags ds sm tags = some (smF, tagsF) →
+      let res := Lower.applyAlignDepths ds sm
+      res.2 = smF ∧
+      ∃ stkF,
+        runOps res.1 stk = .ok stkF ∧
+        stkF.altstack = stk.altstack ∧
+        StatefulInv cp smF tagsF anf stkF
+  | [], sm, tags, anf, stk, smF, tagsF, hInv, hChk => by
+      simp only [applyAlignDepthsSTags, Option.some.injEq, Prod.mk.injEq] at hChk
+      obtain ⟨rfl, rfl⟩ := hChk
+      exact ⟨rfl, stk, Stack.Eval.runOps_nil stk, rfl, hInv⟩
+  | d :: ds, sm, tags, anf, stk, smF, tagsF, hInv, hChk => by
+      unfold applyAlignDepthsSTags at hChk
+      by_cases hd : d < sm.length
+      · simp only [hd, ↓reduceIte] at hChk
+        have hdS : d < stk.stack.length := by rw [hInv.lenEq]; exact hd
+        have hRoll := runOps_reconcileRoll hdS
+        have hInv1 := statefulInv_liftFromDepth hInv hd
+        have ⟨hSmF, stkF, hRunRest, hAlt, hInvF⟩ :=
+          runOps_applyAlignDepthsS ds (sm.liftFromDepth d) (liftSTagFromDepth tags d)
+            anf { stk with stack := stk.stack[d]! :: stk.stack.eraseIdx d } smF tagsF hInv1 hChk
+        unfold Lower.applyAlignDepths; dsimp only
+        refine ⟨hSmF, stkF, ?_, hAlt, hInvF⟩
+        rw [Stack.Eval.runOps_append, hRoll]
+        exact hRunRest
+      · simp [hd] at hChk
+
+theorem runOps_reconcileAndAlignArmS {cp : ByteArray} {parent : StackMap} {order : List String}
+    {sm : StackMap} {tags : List STag} {drops : List String}
+    {anf : ANF.Eval.State} {stk : StackState} {smF : StackMap} {tagsF : List STag}
+    (hInv : StatefulInv cp sm tags anf stk)
+    (hChk : reconcileAndAlignArmSTags parent order sm tags drops = some (smF, tagsF)) :
+    let res := Lower.reconcileAndAlignArm parent order sm drops
+    res.2 = smF ∧
+    ∃ stkF,
+      runOps res.1 stk = .ok stkF ∧
+      stkF.altstack = stk.altstack ∧
+      StatefulInv cp smF tagsF anf stkF := by
+  unfold reconcileAndAlignArmSTags at hChk
+  cases hRm : removeConsumedSTags sm tags drops with
+  | none => simp [hRm] at hChk
+  | some pRm =>
+      rcases pRm with ⟨smDrop, tagsDrop⟩
+      simp only [hRm] at hChk
+      have ⟨hSmDrop, stk1, hRun1, hAlt1, hInv1⟩ := runOps_removeConsumedAtDepthsS hInv hRm
+      have ⟨hSmF, stkF, hRun2, hAlt2, hInvF⟩ :=
+        runOps_applyAlignDepthsS (Lower.alignDepths parent order smDrop) smDrop tagsDrop anf stk1 smF tagsF hInv1 hChk
+      unfold Lower.reconcileAndAlignArm Lower.alignInheritedLayout
+      dsimp only
+      rw [hSmDrop]
+      refine ⟨hSmF, stkF, ?_, by rw [hAlt2, hAlt1], hInvF⟩
+      rw [Stack.Eval.runOps_append, hRun1]
+      exact hRun2
+
 def adoptDeclaredSTags (smParent : StackMap) (tagsWith : List STag) (results : List String) :
     Option (StackMap × List STag) :=
   let n := results.length
@@ -1429,7 +1557,7 @@ def adoptDeclaredSTags (smParent : StackMap) (tagsWith : List STag) (results : L
             match m.findFrom? n name with
             | some d =>
                 if d < m.length then
-                  some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n))
+                  some (m.removeAtDepth d, ts.eraseIdx d, if d - n < sink then sink - 1 else d - n)
                 else none
             | none => some (m, ts, sink)
   match st1 with
@@ -1444,12 +1572,12 @@ private theorem adoptPhase1STags_fold_sm_eq (n : Nat) :
         | some (m, ts, sink) =>
             match m.findFrom? n name with
             | some d =>
-                if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n))
+                if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - n < sink then sink - 1 else d - n)
                 else none
             | none => some (m, ts, sink)) = some (m1, t1, sink1) →
       let res := names.foldl (init := (ops0, m0, sink0)) fun (ops, m, sink) name =>
         match m.findFrom? n name with
-        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - n))
+        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - n < sink then sink - 1 else d - n)
         | none   => (ops, m, sink)
       res.2.1 = m1 ∧ res.2.2 = sink1
   | [], _, _, _, _, _, _, _, h => by
@@ -1472,7 +1600,7 @@ private theorem adoptPhase1STags_fold_sm_eq (n : Nat) :
                 | none => none
                 | some (m, ts, sink) =>
                     match m.findFrom? n name with
-                    | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n)) else none
+                    | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - n < sink then sink - 1 else d - n) else none
                     | none => some (m, ts, sink)) = none := by
               intro ys; induction ys with | nil => rfl | cons _ ys ih => exact ih
             rw [hNone nms] at h; cases h
@@ -1489,7 +1617,7 @@ theorem adoptDeclaredSTags_sm_eq {smParent smF : StackMap} {tagsWith tagsF : Lis
       | none => none
       | some (m, ts, sink) =>
           match m.findFrom? results.length name with
-          | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - results.length)) else none
+          | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - results.length < sink then sink - 1 else d - results.length) else none
           | none => some (m, ts, sink)) with
   | none => simp [hP1] at h
   | some p1 =>
@@ -1500,11 +1628,11 @@ theorem adoptDeclaredSTags_sm_eq {smParent smF : StackMap} {tagsWith tagsF : Lis
       change (Lower.sinkResultBlock results.length
         (results.reverse.foldl (init := ([], results.foldl StackMap.push smParent, 0)) fun (ops, m, sink) name =>
           match m.findFrom? results.length name with
-          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - results.length))
+          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < sink then sink - 1 else d - results.length)
           | none   => (ops, m, sink)).2.2
         (results.reverse.foldl (init := ([], results.foldl StackMap.push smParent, 0)) fun (ops, m, sink) name =>
           match m.findFrom? results.length name with
-          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - results.length))
+          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < sink then sink - 1 else d - results.length)
           | none   => (ops, m, sink)).2.1).2 = smF
       rw [hM1, hS1]
       unfold sinkResultSTags at h
@@ -1524,12 +1652,12 @@ private theorem runOps_adoptPhase1S_fold {cp : ByteArray} (n : Nat) :
         | some (m, ts, sink) =>
             match m.findFrom? n name with
             | some d =>
-                if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n))
+                if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - n < sink then sink - 1 else d - n)
                 else none
             | none => some (m, ts, sink)) = some (m1, t1, sink1) →
       let res := names.foldl (init := (ops0, m0, sink0)) fun (ops, m, sink) name =>
         match m.findFrom? n name with
-        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - n))
+        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - n < sink then sink - 1 else d - n)
         | none   => (ops, m, sink)
       res.2.1 = m1 ∧ res.2.2 = sink1 ∧
       ∃ (tailOps : List StackOp) (stk1 : StackState),
@@ -1556,7 +1684,7 @@ private theorem runOps_adoptPhase1S_fold {cp : ByteArray} (n : Nat) :
             have hInvNext := statefulInv_removeAtDepth hInv d
             have ⟨hM1, hS1, tailOps, stk1, hOpsEq, hRunTail, hAlt, hInv1⟩ :=
               runOps_adoptPhase1S_fold n nms (ops0 ++ Lower.reconcileRoll d ++ [.drop])
-                (m0.removeAtDepth d) (t0.eraseIdx d) (max sink0 (d - n))
+                (m0.removeAtDepth d) (t0.eraseIdx d) (if d - n < sink0 then sink0 - 1 else d - n)
                 anf { stk0 with stack := stk0.stack.eraseIdx d } m1 t1 sink1 hInvNext hChk
             refine ⟨hM1, hS1, (Lower.reconcileRoll d ++ [.drop]) ++ tailOps, stk1,
               by rw [hOpsEq]; simp [List.append_assoc], ?_, hAlt, hInv1⟩
@@ -1568,7 +1696,7 @@ private theorem runOps_adoptPhase1S_fold {cp : ByteArray} (n : Nat) :
                 | none => none
                 | some (m, ts, sink) =>
                     match m.findFrom? n name with
-                    | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n)) else none
+                    | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - n < sink then sink - 1 else d - n) else none
                     | none => some (m, ts, sink)) = none := by
               intro ys; induction ys with | nil => rfl | cons _ ys ih => exact ih
             rw [hNone nms] at hChk; cases hChk
@@ -1592,7 +1720,7 @@ theorem runOps_adoptDeclaredResultsS {cp : ByteArray} {smParent : StackMap}
       | none => none
       | some (m, ts, sink) =>
           match m.findFrom? results.length name with
-          | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - results.length)) else none
+          | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - results.length < sink then sink - 1 else d - results.length) else none
           | none => some (m, ts, sink)) with
   | none => simp [hP1] at hChk
   | some p1 =>
@@ -1605,7 +1733,7 @@ theorem runOps_adoptDeclaredResultsS {cp : ByteArray} {smParent : StackMap}
       let stP1 := results.reverse.foldl (init := (([] : List StackOp), results.foldl StackMap.push smParent, 0))
         fun (ops, m, sink) name =>
           match m.findFrom? results.length name with
-          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - results.length))
+          | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < sink then sink - 1 else d - results.length)
           | none   => (ops, m, sink)
       change (Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).2 = smF ∧
         ∃ stkF, runOps (stP1.1 ++ (Lower.sinkResultBlock results.length stP1.2.2 stP1.2.1).1) stkWith = .ok stkF ∧
@@ -1826,8 +1954,9 @@ def checkStatefulIfValPost (smBranch : StackMap) (tBranch : List STag)
   | none =>
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
-      match removeConsumedSTags stEls.sm stEls.tags dropsForEls,
-            removeConsumedSTags stThn.sm stThn.tags dropsForThn with
+      let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2
+      match reconcileAndAlignArmSTags smBranch inhOrder stEls.sm stEls.tags dropsForEls,
+            reconcileAndAlignArmSTags smBranch inhOrder stThn.sm stThn.tags dropsForThn with
       | some (smElsAfter, tagsElsAfter), some (smThnAfter, tagsThnAfter) =>
           match results with
           | [] =>
@@ -2049,21 +2178,22 @@ theorem lowerStateful_ifValPost_sm_struct
       simp only [hSr] at hChk ⊢
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
-      cases hElsRm : removeConsumedSTags stEls.sm stEls.tags dropsForEls with
-      | none => simp only [dropsForEls, hElsRm] at hChk; cases hChk
+      let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2
+      cases hElsRm : reconcileAndAlignArmSTags smBranch inhOrder stEls.sm stEls.tags dropsForEls with
+      | none => simp only [dropsForEls, dropsForThn, inhOrder, hElsRm] at hChk; cases hChk
       | some pEls =>
           rcases pEls with ⟨smElsAfter, tagsElsAfter⟩
-          cases hThnRm : removeConsumedSTags stThn.sm stThn.tags dropsForThn with
-          | none => simp only [dropsForEls, dropsForThn, hElsRm, hThnRm] at hChk; cases hChk
+          cases hThnRm : reconcileAndAlignArmSTags smBranch inhOrder stThn.sm stThn.tags dropsForThn with
+          | none => simp only [dropsForEls, dropsForThn, inhOrder, hElsRm, hThnRm] at hChk; cases hChk
           | some pThn =>
               rcases pThn with ⟨smThnAfter, tagsThnAfter⟩
-              simp only [dropsForEls, dropsForThn, hElsRm, hThnRm] at hChk
-              have hElsRmEq : (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2 = smElsAfter :=
-                removeConsumedSTags_sm_eq hElsRm
-              have hThnRmEq : (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2 = smThnAfter :=
-                removeConsumedSTags_sm_eq hThnRm
-              have hThnCleanS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_removeConsumedAtDepths stThn.sm dropsForThn)
-              have hElsCleanS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_removeConsumedAtDepths stEls.sm dropsForEls)
+              simp only [dropsForEls, dropsForThn, inhOrder, hElsRm, hThnRm] at hChk
+              have hElsRmEq : (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2 = smElsAfter :=
+                reconcileAndAlignArmSTags_sm_eq hElsRm
+              have hThnRmEq : (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2 = smThnAfter :=
+                reconcileAndAlignArmSTags_sm_eq hThnRm
+              have hThnCleanS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn)
+              have hElsCleanS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls)
               cases results with
               | nil =>
                   cases els with
@@ -2164,7 +2294,7 @@ theorem lowerStateful_ifValPost_sm_struct
                                   exact hC.1.1
                                 refine ⟨by rw [if_neg hNotGt], rfl, ?_⟩
                                 simp only [List.append_nil]
-                                by_cases hE : (elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                                by_cases hE : (elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                     (Lower.padArm false (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1).isEmpty = true
                                 · rw [if_pos hE]
                                   exact ⟨_, structureFlatIfs_append hCondS (structureFlatIfs_ifOp_none hThnFinalS)⟩
@@ -2186,12 +2316,12 @@ theorem lowerStateful_ifValPost_sm_struct
                       have hElsFinalS := structureFlatIfs_append (structureFlatIfs_append hElsS hElsCleanS)
                         (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_padArm (!thn.isEmpty) (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter))
                       have hIfS : ∃ opsS, structureFlatIfs (condOps ++ [.ifOp
-                          (thnOps ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                          (thnOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                             (Lower.padArm (!thn.isEmpty) (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1 ++ [])
-                          (if (elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                          (if (elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                             (Lower.padArm (!thn.isEmpty) (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1).isEmpty
                            then none
-                           else some (elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                           else some (elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                             (Lower.padArm (!thn.isEmpty) (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1 ++ []))]) = some opsS := by
                         simp only [List.append_nil]
                         split
@@ -2294,9 +2424,9 @@ theorem lowerStateful_ifValPost_sm_struct
                                               (Lower.removeNames smBranch
                                                 (Lower.lostNamesMulti smBranch
                                                   (Lower.padArm false true
-                                                    ((Lower.trimArmToDepth nDeclared targetDepth (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2.length (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2).2.length -
-                                                     (Lower.trimArmToDepth nDeclared targetDepth (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2.length (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2).2.length)
-                                                    (Lower.trimArmToDepth nDeclared targetDepth (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2.length (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2).2).2))
+                                                    ((Lower.trimArmToDepth nDeclared targetDepth (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2.length (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2).2.length -
+                                                     (Lower.trimArmToDepth nDeclared targetDepth (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2.length (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2).2.length)
+                                                    (Lower.trimArmToDepth nDeclared targetDepth (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2.length (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2).2).2))
                                               (r0 :: rs)).2 = smPostIf := by
                                           rw [hElsRmEq, hThnRmEq, hTrimTEq, hTrimEEq, hPadTEq]
                                           exact adoptDeclaredSTags_sm_eq hAdopt
@@ -2485,21 +2615,22 @@ theorem sim_statefulIfValPost
       simp only [hSr] at hChk ⊢
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
-      cases hElsRm : removeConsumedSTags stEls.sm stEls.tags dropsForEls with
-      | none => simp only [dropsForEls, hElsRm] at hChk; cases hChk
+      let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2
+      cases hElsRm : reconcileAndAlignArmSTags smBranch inhOrder stEls.sm stEls.tags dropsForEls with
+      | none => simp only [dropsForEls, dropsForThn, inhOrder, hElsRm] at hChk; cases hChk
       | some pEls =>
           rcases pEls with ⟨smElsAfter, tagsElsAfter⟩
-          cases hThnRm : removeConsumedSTags stThn.sm stThn.tags dropsForThn with
-          | none => simp only [dropsForEls, dropsForThn, hElsRm, hThnRm] at hChk; cases hChk
+          cases hThnRm : reconcileAndAlignArmSTags smBranch inhOrder stThn.sm stThn.tags dropsForThn with
+          | none => simp only [dropsForEls, dropsForThn, inhOrder, hElsRm, hThnRm] at hChk; cases hChk
           | some pThn =>
               rcases pThn with ⟨smThnAfter, tagsThnAfter⟩
-              simp only [dropsForEls, dropsForThn, hElsRm, hThnRm] at hChk
-              have hElsRmEq : (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2 = smElsAfter :=
-                removeConsumedSTags_sm_eq hElsRm
-              have hThnRmEq : (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2 = smThnAfter :=
-                removeConsumedSTags_sm_eq hThnRm
-              have hThnCleanS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_removeConsumedAtDepths stThn.sm dropsForThn)
-              have hElsCleanS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_removeConsumedAtDepths stEls.sm dropsForEls)
+              simp only [dropsForEls, dropsForThn, inhOrder, hElsRm, hThnRm] at hChk
+              have hElsRmEq : (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2 = smElsAfter :=
+                reconcileAndAlignArmSTags_sm_eq hElsRm
+              have hThnRmEq : (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2 = smThnAfter :=
+                reconcileAndAlignArmSTags_sm_eq hThnRm
+              have hThnCleanS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn)
+              have hElsCleanS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls)
               cases results with
               | nil =>
                   cases els with
@@ -2543,15 +2674,15 @@ theorem sim_statefulIfValPost
                                 have hElsCopyS := structureFlatIfs_append (structureFlatIfs_append hElsS hElsCleanS)
                                   (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_ifWithoutElseCopyPad smThnAfter (smThnAfter.length - smElsAfter.length) smElsAfter))
                                 have hAdoptS := structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_adoptDeclaredResults smParentRec armNames)
-                                let thnBranchS := thnS ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                                let thnBranchS := thnS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                   (Lower.padArm false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1
-                                let elsBranchS := elsS ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                                let elsBranchS := elsS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                   (Lower.ifWithoutElseCopyPad smThnAfter (smThnAfter.length - smElsAfter.length) smElsAfter).1
                                 let adoptOps := (Lower.adoptDeclaredResults smParentRec armNames).1
                                 have hStruct : structureFlatIfs (condOps ++
-                                    [.ifOp (thnOps ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                                    [.ifOp (thnOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                       (Lower.padArm false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1 ++ [])
-                                      (some (elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                                      (some (elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                       (Lower.ifWithoutElseCopyPad smThnAfter (smThnAfter.length - smElsAfter.length) smElsAfter).1 ++ []))] ++
                                     adoptOps) = some (condOps ++ [.ifOp thnBranchS (some elsBranchS)] ++ adoptOps) := by
                                   simp only [List.append_nil]
@@ -2565,7 +2696,7 @@ theorem sim_statefulIfValPost
                                 cases b with
                                 | true =>
                                     rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT⟩ | ⟨e1, e2, hAE, hSE⟩
-                                    · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_removeConsumedAtDepthsS hInvT.stkInv hThnRm
+                                    · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_reconcileAndAlignArmS hInvT.stkInv hThnRm
                                       have ⟨_, stkT2, hRunPadT, hAltPadT, hInvT2⟩ := runOps_padArmS false (smThnAfter == inhModel)
                                         (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkT1 hInvT1
                                       have hInvMerge := statefulInv_merge_left (smOut := smWith) (smB := pEC.1) (tagsB := pEC.2) hLenOk'.1 hInvT2
@@ -2596,7 +2727,7 @@ theorem sim_statefulIfValPost
                                       · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                                 | false =>
                                     rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
-                                    · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
+                                    · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_reconcileAndAlignArmS hInvE.stkInv hElsRm
                                       have ⟨_, stkE2, hRunCopyE, hAltCopyE, hInvE2⟩ := runOps_ifWithoutElseCopyPadS smThnAfter
                                         (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkE1 hInvE1
                                       have hInvMerge := statefulInv_merge_right (smOut := smWith) (smA := smThnPad) (tagsA := pTP.2) hLenOk'.2 hInvE2
@@ -2657,13 +2788,13 @@ theorem sim_statefulIfValPost
                                             rw [noFlatIfTokens_append, noFlatIfTokens_reconcileRoll]; simp [noFlatIfTokens]
                                         have hElsCopyS := structureFlatIfs_append (structureFlatIfs_append hElsS hElsCleanS)
                                           (structureFlatIfs_of_noFlatIfTokens hCopyNo)
-                                        let thnBranchS := thnS ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                                        let thnBranchS := thnS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                           (Lower.padArm false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1
-                                        let elsBranchS := elsS ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++ copyOps
+                                        let elsBranchS := elsS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++ copyOps
                                         have hStruct : structureFlatIfs (condOps ++
-                                            [.ifOp (thnOps ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                                            [.ifOp (thnOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                               (Lower.padArm false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1 ++ [])
-                                              (some (elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++ copyOps ++ []))] ++
+                                              (some (elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++ copyOps ++ []))] ++
                                             cleanupOps) = some (condOps ++ [.ifOp thnBranchS (some elsBranchS)] ++ cleanupOps) := by
                                           simp only [List.append_nil]
                                           exact structureFlatIfs_append
@@ -2694,7 +2825,7 @@ theorem sim_statefulIfValPost
                                         cases b with
                                         | true =>
                                             rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT⟩ | ⟨e1, e2, hAE, hSE⟩
-                                            · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_removeConsumedAtDepthsS hInvT.stkInv hThnRm
+                                            · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_reconcileAndAlignArmS hInvT.stkInv hThnRm
                                               have ⟨_, stkT2, hRunPadT, hAltPadT, hInvT2⟩ := runOps_padArmS false (smThnAfter == inhModel)
                                                 (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkT1 hInvT1
                                               have hStaleLtT : staleD < stkT2.stack.length := by rw [hInvT2.lenEq, hLenT]; exact hStaleLt
@@ -2731,7 +2862,7 @@ theorem sim_statefulIfValPost
                                               · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                                         | false =>
                                             rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
-                                            · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
+                                            · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_reconcileAndAlignArmS hInvE.stkInv hElsRm
                                               obtain ⟨stkE2, hRunCopyE, hAltCopyE, hInvE2⟩ := runOps_elseSynthS hInvE1 hDep hTg
                                               have hStaleLtE : staleD < stkE2.stack.length := by
                                                 rw [hInvE2.lenEq]; simp; omega
@@ -2773,15 +2904,15 @@ theorem sim_statefulIfValPost
                                 rw [Bool.and_eq_true, Bool.and_eq_true, Bool.not_eq_true',
                                     decide_eq_false_iff_not, beq_iff_eq, beq_iff_eq] at hC'
                                 obtain ⟨⟨hNotGt, hLenT⟩, hLenE⟩ := hC'
-                                let thnBranchS := thnS ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                                let thnBranchS := thnS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                   (Lower.padArm false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1
-                                let elsBranchS := elsS ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                                let elsBranchS := elsS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                   (Lower.padArm false (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1
-                                let elsRaw := elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                                let elsRaw := elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                   (Lower.padArm false (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1
                                 let elseOptS : Option (List StackOp) := if elsRaw.isEmpty then none else some elsBranchS
                                 have hStruct : structureFlatIfs (condOps ++
-                                    [.ifOp (thnOps ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                                    [.ifOp (thnOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                       (Lower.padArm false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1 ++ [])
                                       (if elsRaw.isEmpty then none else some (elsRaw ++ []))]) =
                                     some (condOps ++ [.ifOp thnBranchS elseOptS]) := by
@@ -2796,7 +2927,7 @@ theorem sim_statefulIfValPost
                                 cases b with
                                 | true =>
                                     rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT⟩ | ⟨e1, e2, hAE, hSE⟩
-                                    · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_removeConsumedAtDepthsS hInvT.stkInv hThnRm
+                                    · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_reconcileAndAlignArmS hInvT.stkInv hThnRm
                                       have ⟨_, stkT2, hRunPadT, hAltPadT, hInvT2⟩ := runOps_padArmS false (smThnAfter == inhModel)
                                         (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkT1 hInvT1
                                       have hInvMerge := statefulInv_merge_left (smOut := smParentRec) (smB := pEP.1) (tagsB := pEP.2) hLenT hInvT2
@@ -2823,7 +2954,7 @@ theorem sim_statefulIfValPost
                                       · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                                 | false =>
                                     rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
-                                    · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
+                                    · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_reconcileAndAlignArmS hInvE.stkInv hElsRm
                                       have ⟨_, stkE2, hRunPadE, hAltPadE, hInvE2⟩ := runOps_padArmS false (smElsAfter == inhModel)
                                         (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkE1 hInvE1
                                       have hInvMerge := statefulInv_merge_right (smOut := smParentRec) (smA := smThnPad) (tagsA := pTP.2) hLenE hInvE2
@@ -2885,15 +3016,15 @@ theorem sim_statefulIfValPost
                         (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_padArm (!thn.isEmpty) (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter))
                       have hElsFinalS := structureFlatIfs_append (structureFlatIfs_append hElsS hElsCleanS)
                         (structureFlatIfs_of_noFlatIfTokens (noFlatIfTokens_padArm (!thn.isEmpty) (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter))
-                      let thnBranchS := thnS ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                      let thnBranchS := thnS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                         (Lower.padArm (!thn.isEmpty) (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1
-                      let elsBranchS := elsS ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                      let elsBranchS := elsS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                         (Lower.padArm (!thn.isEmpty) (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1
-                      let elsRaw := elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                      let elsRaw := elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                         (Lower.padArm (!thn.isEmpty) (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1
                       let elseOptS : Option (List StackOp) := if elsRaw.isEmpty then none else some elsBranchS
                       have hStruct : structureFlatIfs (condOps ++
-                          [.ifOp (thnOps ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                          [.ifOp (thnOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                             (Lower.padArm (!thn.isEmpty) (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1 ++ [])
                             (if elsRaw.isEmpty then none else some (elsRaw ++ []))]) =
                           some (condOps ++ [.ifOp thnBranchS elseOptS]) := by
@@ -2948,7 +3079,7 @@ theorem sim_statefulIfValPost
                             cases b with
                             | true =>
                                 rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT⟩ | ⟨e1, e2, hAE, hSE⟩
-                                · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_removeConsumedAtDepthsS hInvT.stkInv hThnRm
+                                · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_reconcileAndAlignArmS hInvT.stkInv hThnRm
                                   have ⟨_, stkT2, hRunPadT, hAltPadT, hInvT2⟩ := runOps_padArmS (!thn.isEmpty) (smThnAfter == inhModel)
                                     (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkT1 hInvT1
                                   rw [show pTP.1 = some bT.name :: tailT from hTP, hTTg] at hInvT2
@@ -2994,7 +3125,7 @@ theorem sim_statefulIfValPost
                                   · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                             | false =>
                                 rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
-                                · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
+                                · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_reconcileAndAlignArmS hInvE.stkInv hElsRm
                                   have ⟨_, stkE2, hRunPadE, hAltPadE, hInvE2⟩ := runOps_padArmS (!thn.isEmpty) (smElsAfter == inhModel)
                                     (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkE1 hInvE1
                                   rw [show pEP.1 = some bE.name :: tailE from hEP, hETg] at hInvE2
@@ -3082,7 +3213,7 @@ theorem sim_statefulIfValPost
                           cases b with
                           | true =>
                               rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT⟩ | ⟨e1, e2, hAE, hSE⟩
-                              · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_removeConsumedAtDepthsS hInvT.stkInv hThnRm
+                              · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_reconcileAndAlignArmS hInvT.stkInv hThnRm
                                 have ⟨_, stkT2, hRunPadT, hAltPadT, hInvT2⟩ := runOps_padArmS (!thn.isEmpty) (smThnAfter == inhModel)
                                   (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkT1 hInvT1
                                 have hInvMerge := statefulInv_merge_left (smOut := smParentRec) (smB := pEP.1) (tagsB := pEP.2) hEqL'.1 hInvT2
@@ -3109,7 +3240,7 @@ theorem sim_statefulIfValPost
                                 · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                           | false =>
                               rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
-                              · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
+                              · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_reconcileAndAlignArmS hInvE.stkInv hElsRm
                                 have ⟨_, stkE2, hRunPadE, hAltPadE, hInvE2⟩ := runOps_padArmS (!thn.isEmpty) (smElsAfter == inhModel)
                                   (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkE1 hInvE1
                                 have hInvMerge := statefulInv_merge_right (smOut := smParentRec) (smA := smThnPad) (tagsA := pTP.2) hEqL'.2 hInvE2
@@ -3217,16 +3348,16 @@ theorem sim_statefulIfValPost
                                         rw [hElsRmEq, hThnRmEq, hTrimTEq, hTrimEEq, hPadTEq, hPadEEq]
                                         let thnRestOps := (Lower.restoreInheritedLayout smParentTrimmed stillHeldTrim pTP.1).1
                                         let elsRestOps := (Lower.restoreInheritedLayout smParentTrimmed stillHeldTrim pEP.1).1
-                                        let thnResRaw := thnOps ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                                        let thnResRaw := thnOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                           (Lower.trimArmToDepth nDeclared targetDepth smThnAfter.length smThnAfter).1 ++
                                           (Lower.padArm false true (smElsTrim.length - smThnTrim.length) smThnTrim).1
-                                        let elsResRaw := elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                                        let elsResRaw := elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                           (Lower.trimArmToDepth nDeclared targetDepth smElsAfter.length smElsAfter).1 ++
                                           (Lower.padArm false true (smThnTrim.length - smElsTrim.length) smElsTrim).1
-                                        let thnBranchS := thnS ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                                        let thnBranchS := thnS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                           (Lower.trimArmToDepth nDeclared targetDepth smThnAfter.length smThnAfter).1 ++
                                           (Lower.padArm false true (smElsTrim.length - smThnTrim.length) smThnTrim).1 ++ thnRestOps
-                                        let elsBranchS := elsS ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                                        let elsBranchS := elsS ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                           (Lower.trimArmToDepth nDeclared targetDepth smElsAfter.length smElsAfter).1 ++
                                           (Lower.padArm false true (smThnTrim.length - smElsTrim.length) smElsTrim).1 ++ elsRestOps
                                         let elseOptS : Option (List StackOp) := if elsResRaw.isEmpty then none else some elsBranchS
@@ -3259,7 +3390,7 @@ theorem sim_statefulIfValPost
                                         cases b with
                                         | true =>
                                             rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT⟩ | ⟨e1, e2, hAE, hSE⟩
-                                            · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_removeConsumedAtDepthsS hInvT.stkInv hThnRm
+                                            · have ⟨_, stkT1, hRunRmT, hAltRmT, hInvT1⟩ := runOps_reconcileAndAlignArmS hInvT.stkInv hThnRm
                                               have ⟨_, stkT2, hRunTrimT, hAltTrimT, hInvT2⟩ := runOps_trimArmToDepthS nDeclared targetDepth smThnAfter.length smThnAfter tagsThnAfter anfT stkT1 smThnTrim tagsThnTrim hInvT1 hTrimT
                                               have ⟨_, stkT3, hRunPadT, hAltPadT, hInvT3⟩ := runOps_padArmS false true (smElsTrim.length - smThnTrim.length) smThnTrim tagsThnTrim anfT stkT2 hInvT2
                                               have ⟨_, stkT4, hRunRestT, hAltRestT, hInvT4⟩ := runOps_restoreInheritedLayoutS hInvT3 hRestT
@@ -3291,7 +3422,7 @@ theorem sim_statefulIfValPost
                                               · simp only [↓reduceIte, thnBranchS, Stack.Eval.runOps_append, hSE]
                                         | false =>
                                             rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE⟩ | ⟨e1, e2, hAE, hSE⟩
-                                            · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_removeConsumedAtDepthsS hInvE.stkInv hElsRm
+                                            · have ⟨_, stkE1, hRunRmE, hAltRmE, hInvE1⟩ := runOps_reconcileAndAlignArmS hInvE.stkInv hElsRm
                                               have ⟨_, stkE2, hRunTrimE, hAltTrimE, hInvE2⟩ := runOps_trimArmToDepthS nDeclared targetDepth smElsAfter.length smElsAfter tagsElsAfter anfE stkE1 smElsTrim tagsElsTrim hInvE1 hTrimE
                                               have ⟨_, stkE3, hRunPadE, hAltPadE, hInvE3⟩ := runOps_padArmS false true (smThnTrim.length - smElsTrim.length) smElsTrim tagsElsTrim anfE stkE2 hInvE2
                                               have ⟨_, stkE4, hRunRestE, hAltRestE, hInvE4⟩ := runOps_restoreInheritedLayoutS hInvE3 hRestE

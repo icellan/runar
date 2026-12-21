@@ -21,6 +21,8 @@ import { LockingScript, Spend, UnlockingScript } from '@bsv/sdk';
 
 const VERIF_DIR = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(VERIF_DIR, '.lake/build/bin/vmOracle');
+const GO_ORACLE_PATH = process.env.RUNAR_GO_VM_ORACLE || path.join(VERIF_DIR, '.lake/build/bin/goVmOracle');
+const REQUIRE_GO_ORACLE = process.env.RUNAR_REQUIRE_GO_VM_ORACLE === '1';
 
 interface CliOpts {
   num: number;
@@ -751,6 +753,79 @@ function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; e
   }
 }
 
+/** Family 15 (Wave 63): 2-phase scriptSig + scriptPubKey with OP_RETURN state tails,
+ * OP_CODESEPARATOR, and inscription envelopes (`OP_FALSE OP_IF ... OP_ENDIF`). */
+function genOpReturnCodeSepCase(rng: Rng, idx: number): FuzzCase {
+  const sub = rng.int(0, 3);
+  const a = randomEdgeInt(rng);
+  const b = randomEdgeInt(rng);
+  const rawTail = randomBytesHex(rng, 16);
+  if (sub === 0) {
+    // Arith + OP_CODESEPARATOR + OP_RETURN <arbitrary raw tail (including 0x4c/0xff)>
+    const expectEq = rng.bool(0.6) ? a + b : a + b + 1n;
+    const unlockHex = pushIntHex(a) + pushIntHex(b);
+    const lockHex = 'ab93ab' + pushIntHex(expectEq) + '9c6a' + (rng.bool(0.3) ? '4cff' : '') + rawTail;
+    return { name: `opret_codesep_${idx}`, family: 'opreturn_codesep', unlockHex, lockHex };
+  }
+  if (sub === 1) {
+    // Nested OP_IF with OP_RETURN inside taken/untaken arm
+    const cond = rng.bool(0.5) ? 1n : 0n;
+    const topVal = rng.bool(0.5) ? 1n : 0n;
+    const unlockHex = pushIntHex(topVal) + pushIntHex(cond);
+    const lockHex = '63ab6a' + pushBytesHex(rawTail) + '67ab5168' + (rng.bool(0.5) ? '00' : '');
+    return { name: `opret_codesep_${idx}`, family: 'opreturn_codesep', unlockHex, lockHex };
+  }
+  if (sub === 2) {
+    // OP_FALSE OP_IF <inscription payload> OP_ENDIF envelope after computation
+    const expectEq = rng.bool(0.6) ? a - b : a - b + 1n;
+    const unlockHex = pushIntHex(a) + pushIntHex(b);
+    const envelope = '0063036f7264510a746578742f706c61696e00' + pushBytesHex(rawTail) + '68';
+    const lockHex = 'ab94' + pushIntHex(expectEq) + '9c' + envelope;
+    return { name: `opret_codesep_${idx}`, family: 'opreturn_codesep', unlockHex, lockHex };
+  }
+  // Verify + explicit push + OP_RETURN state tail
+  const expectEq = rng.bool(0.5) ? a + b : a + b + 1n;
+  const unlockHex = pushIntHex(a) + pushIntHex(b);
+  const pushAfterVerify = rng.bool(0.6) ? '51' : '';
+  const lockHex = '93' + pushIntHex(expectEq) + '9c69' + pushAfterVerify + '6a' + rawTail;
+  return { name: `opret_codesep_${idx}`, family: 'opreturn_codesep', unlockHex, lockHex };
+}
+
+function scriptContainsOpcode(hex: string, targetOp: number): boolean {
+  const buf = Buffer.from(hex.trim(), 'hex');
+  let i = 0;
+  while (i < buf.length) {
+    const op = buf[i++]!;
+    if (op === targetOp) return true;
+    if (op >= 0x01 && op <= 0x4b) {
+      i += op;
+    } else if (op === 0x4c) {
+      if (i >= buf.length) break;
+      i += 1 + buf[i]!;
+    } else if (op === 0x4d) {
+      if (i + 2 > buf.length) break;
+      i += 2 + buf[i]! + 256 * buf[i + 1]!;
+    } else if (op === 0x4e) {
+      if (i + 4 > buf.length) break;
+      i += 4 + buf.readUInt32LE(i);
+    }
+  }
+  return false;
+}
+
+function isKnownGoSdkNegRShiftNumBug(
+  lockHex: string,
+  leanAccepted: boolean,
+  bsvAccepted: boolean,
+  goAccepted: boolean,
+): boolean {
+  return (
+    leanAccepted === bsvAccepted &&
+    goAccepted !== leanAccepted &&
+    scriptContainsOpcode(lockHex, 0xb7)
+  );
+}
+
 interface LeanVmResult {
   name: string;
   accepted: boolean;
@@ -769,7 +844,7 @@ function main() {
   const rng = makeRng(opts.seed);
   const cases: FuzzCase[] = [];
   for (let i = 0; i < opts.num; i++) {
-    const fam = i % 15;
+    const fam = i % 16;
     if (fam === 0) cases.push(genArithCase(rng, i));
     else if (fam === 1) cases.push(genByteCase(rng, i));
     else if (fam === 2) cases.push(genStackCase(rng, i));
@@ -784,7 +859,8 @@ function main() {
     else if (fam === 11) cases.push(genMultiSigFrameEdgeCase(rng, i));
     else if (fam === 12) cases.push(genNum2BinWideCase(rng, i));
     else if (fam === 13) cases.push(genCatSplitEdgeCase(rng, i));
-    else cases.push(genUnaryShiftEdgeCase(rng, i));
+    else if (fam === 14) cases.push(genUnaryShiftEdgeCase(rng, i));
+    else cases.push(genOpReturnCodeSepCase(rng, i));
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runar-vm-fuzz-'));
@@ -802,10 +878,34 @@ function main() {
       leanMap.set(r.name, r);
     }
 
+    // Wave 63: 3-way differential fuzzing with Go go-sdk interpreter when present.
+    const useGoOracle = fs.existsSync(GO_ORACLE_PATH);
+    if (REQUIRE_GO_ORACLE && !useGoOracle) {
+      console.error(`ERROR: RUNAR_REQUIRE_GO_VM_ORACLE=1 but Go VM oracle not found at ${GO_ORACLE_PATH}`);
+      process.exit(2);
+    }
+    const goMap = new Map<string, { accepted: boolean; error: string | null }>();
+    if (useGoOracle) {
+      const goRaw = execFileSync(GO_ORACLE_PATH, ['--batch', tsvPath], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      for (const line of goRaw.split('\n').filter((l) => l.trim().length > 0)) {
+        const r = JSON.parse(line) as { name: string; accepted: boolean; error: string | null };
+        goMap.set(r.name, r);
+      }
+    }
+
     let acceptedCount = 0;
     let rejectedCount = 0;
+    let goKnownRShiftNumBugs = 0;
     const byFamily = new Map<string, { total: number; accepted: number; drifts: number }>();
-    const drifts: Array<{ c: FuzzCase; lean: LeanVmResult; bsv: { accepted: boolean; error?: string } }> = [];
+    const drifts: Array<{
+      c: FuzzCase;
+      lean: LeanVmResult;
+      bsv: { accepted: boolean; error?: string };
+      go?: { accepted: boolean; error: string | null };
+    }> = [];
 
     for (const c of cases) {
       const lean = leanMap.get(c.name);
@@ -814,6 +914,11 @@ function main() {
         process.exit(2);
       }
       const bsv = runBsvSpend(c.unlockHex, c.lockHex);
+      const goRes = useGoOracle ? goMap.get(c.name) : undefined;
+      if (useGoOracle && !goRes) {
+        console.error(`FATAL: missing Go go-sdk result for ${c.name}`);
+        process.exit(2);
+      }
       const stat = byFamily.get(c.family) ?? { total: 0, accepted: 0, drifts: 0 };
       stat.total++;
       if (lean.accepted) {
@@ -822,25 +927,40 @@ function main() {
       } else {
         rejectedCount++;
       }
-      if (lean.accepted !== bsv.accepted) {
+      const leanBsvDrift = lean.accepted !== bsv.accepted;
+      const goDrift = goRes !== undefined && goRes.accepted !== lean.accepted;
+      if (leanBsvDrift) {
         stat.drifts++;
-        drifts.push({ c, lean, bsv });
+        drifts.push({ c, lean, bsv, go: goRes });
+      } else if (goDrift && goRes !== undefined) {
+        if (isKnownGoSdkNegRShiftNumBug(c.lockHex, lean.accepted, bsv.accepted, goRes.accepted)) {
+          goKnownRShiftNumBugs++;
+        } else {
+          stat.drifts++;
+          drifts.push({ c, lean, bsv, go: goRes });
+        }
       }
       byFamily.set(c.family, stat);
     }
 
-    console.log(`[vm-fuzz-bsv] seed=${opts.seed} programs=${cases.length} accepted=${acceptedCount} rejected=${rejectedCount} drifts=${drifts.length}`);
+    const modeTag = useGoOracle
+      ? `3-way (Lean == @bsv/sdk == go-sdk; ${goKnownRShiftNumBugs} known upstream go-sdk v1.2.21 negative-OP_RSHIFTNUM bug)`
+      : '2-way (Lean == @bsv/sdk)';
+    console.log(
+      `[vm-fuzz-bsv] ${modeTag} seed=${opts.seed} programs=${cases.length} accepted=${acceptedCount} rejected=${rejectedCount} unexpectedDrifts=${drifts.length}`,
+    );
     for (const [fam, st] of [...byFamily.entries()].sort()) {
       console.log(`  ${fam.padEnd(14)}: ${st.total} programs (${st.accepted} accepted, ${st.total - st.accepted} rejected, ${st.drifts} drifts)`);
     }
 
     if (drifts.length > 0) {
-      console.error(`\nDRIFT DETECTED (${drifts.length} discrepancies between Lean Stack/Eval.lean and @bsv/sdk Spend):`);
+      console.error(`\nDRIFT DETECTED (${drifts.length} discrepancies across ${modeTag}):`);
       for (const d of drifts.slice(0, 20)) {
         console.error(
           `  DRIFT [${d.c.name}] unlock=${d.c.unlockHex} lock=${d.c.lockHex}\n` +
-          `    Lean: accepted=${d.lean.accepted} stackLen=${d.lean.stackLen} top=${d.lean.topHex} err=${d.lean.error}\n` +
-          `    BSV : accepted=${d.bsv.accepted} err=${d.bsv.error ?? 'none'}`,
+          `    Lean  : accepted=${d.lean.accepted} stackLen=${d.lean.stackLen} top=${d.lean.topHex} err=${d.lean.error}\n` +
+          `    BSV   : accepted=${d.bsv.accepted} err=${d.bsv.error ?? 'none'}` +
+          (d.go ? `\n    Go-SDK: accepted=${d.go.accepted} err=${d.go.error ?? 'none'}` : ''),
         );
       }
       process.exit(1);

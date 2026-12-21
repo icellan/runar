@@ -39,6 +39,7 @@ fn make_artifact(script: &str, contract_name: &str, methods: Vec<AbiMethod>) -> 
         anf: None,
         unsound_primitives: None,
         pq_pub_key_params: None,
+            lean_certificate: None,
     }
 }
 

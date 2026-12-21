@@ -6561,7 +6561,12 @@ const LowerCtx = struct {
                             try self.emitOp(.op_drop);
                             _ = self.stack.pop();
                             post_endif_drops += 1;
-                            if (d - n_declared > sink_below) sink_below = d - n_declared;
+                            const crossed = d - n_declared;
+                            if (crossed < sink_below) {
+                                sink_below -= 1;
+                            } else {
+                                sink_below = crossed;
+                            }
                             break;
                         }
                     }

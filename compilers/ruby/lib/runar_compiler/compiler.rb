@@ -85,6 +85,7 @@ module RunarCompiler
     :pq_pub_key_params,
     :build_timestamp,
     :anf,
+    :lean_certificate,
     keyword_init: true
   ) do
     def initialize(
@@ -106,7 +107,8 @@ module RunarCompiler
       raw_script_spans: nil,
       pq_pub_key_params: nil,
       build_timestamp: "",
-      anf: nil
+      anf: nil,
+      lean_certificate: nil
     )
       super
     end
@@ -1373,6 +1375,7 @@ module RunarCompiler
     d["buildTimestamp"] = artifact.build_timestamp
 
     d["anf"] = _serialize_anf_program(artifact.anf) unless artifact.anf.nil?
+    d["leanCertificate"] = artifact.lean_certificate unless artifact.lean_certificate.nil?
 
     JSON.pretty_generate(d)
   end

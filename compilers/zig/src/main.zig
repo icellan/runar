@@ -13,6 +13,9 @@ const input_limits = @import("frontend/input_limits.zig");
 /// honoured by every tier (R-212).
 var source_date_epoch: ?[]const u8 = null;
 
+/// `RUNAR_VERIFY_BIN` path override for `--verify-lean` / `--verify-lean-direct`.
+var runar_verify_bin_env: ?[]const u8 = null;
+
 /// N-152: the artifact's `buildTimestamp` - the `SOURCE_DATE_EPOCH` instant when
 /// that variable holds a non-negative integer, otherwise the wall clock. A
 /// malformed value is ignored, as in the Go and Java tiers.
@@ -42,6 +45,10 @@ const CompileOptions = struct {
     /// `--source X --hex --emit-ir-to Y` to avoid a second parse+compile of the
     /// same source (audit finding #17).
     emit_ir_to_path: ?[]const u8 = null,
+    /// Wave 62: `--verify-lean` invokes `runarVerify` and attaches `leanCertificate`.
+    verify_lean: bool = false,
+    /// Wave 62: `--verify-lean-direct` invokes `runarVerify --direct` (no canonical-ctor fallback).
+    verify_lean_direct: bool = false,
 };
 
 const ParseOptionsError = error{
@@ -110,6 +117,15 @@ fn parseCompileOptions(args: []const []const u8, allow_disable_constant_folding:
             opts.emit_ir_to_path = arg["--emit-ir-to=".len..];
             continue;
         }
+        if (std.mem.eql(u8, arg, "--verify-lean")) {
+            opts.verify_lean = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--verify-lean-direct")) {
+            opts.verify_lean = true;
+            opts.verify_lean_direct = true;
+            continue;
+        }
         return error.UnknownFlag;
     }
     if (opts.no_source_map and opts.emit_source_map_path != null) return error.ConflictingSourceMapFlags;
@@ -120,6 +136,7 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
     source_date_epoch = init.environ_map.get("SOURCE_DATE_EPOCH");
+    runar_verify_bin_env = init.environ_map.get("RUNAR_VERIFY_BIN");
 
     var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
     defer args_list.deinit(allocator);
@@ -375,7 +392,14 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
     // and the Go/Rust/Python/Ruby compilers. Per-method hex is not a valid
     // locking script on its own for multi-method contracts.
     var ts_buf: [emit.BUILD_TIMESTAMP_LEN]u8 = undefined;
-    const artifact = try emit.emitArtifactStamped(work_allocator, optimized_stack_program, optimized_program, buildTimestamp(&ts_buf, io), !opts.no_source_map);
+    var artifact = try emit.emitArtifactStamped(work_allocator, optimized_stack_program, optimized_program, buildTimestamp(&ts_buf, io), !opts.no_source_map);
+
+    if (opts.verify_lean) {
+        const canonical_ir = try json_parser.serializeCanonicalJSON(work_allocator, optimized_program);
+        const script_hex = try compiler_api.extractArtifactScript(artifact);
+        const cert_json = try runLeanVerify(work_allocator, io, canonical_ir, script_hex, true, opts.verify_lean_direct);
+        artifact = try spliceLeanCertificate(work_allocator, artifact, cert_json);
+    }
 
     // --emit-source-map (N-186): this path never looked at the flag, so
     // `--source IR.json --emit-source-map Y` exited 0 with no Y. An ANF IR
@@ -518,7 +542,14 @@ fn compileFromSource(allocator: std.mem.Allocator, io: std.Io, path: []const u8,
     // compilers without parsing JSON.
     // Pass 6: Emit full artifact
     var ts_buf: [emit.BUILD_TIMESTAMP_LEN]u8 = undefined;
-    const artifact = try emit.emitArtifactStamped(work_allocator, optimized_stack_program, program, buildTimestamp(&ts_buf, io), !opts.no_source_map);
+    var artifact = try emit.emitArtifactStamped(work_allocator, optimized_stack_program, program, buildTimestamp(&ts_buf, io), !opts.no_source_map);
+
+    if (opts.verify_lean) {
+        const canonical_ir = try json_parser.serializeCanonicalJSON(work_allocator, program);
+        const script_hex = try compiler_api.extractArtifactScript(artifact);
+        const cert_json = try runLeanVerify(work_allocator, io, canonical_ir, script_hex, opts.disable_constant_folding, opts.verify_lean_direct);
+        artifact = try spliceLeanCertificate(work_allocator, artifact, cert_json);
+    }
 
     // --emit-source-map: extract the artifact's sourceMap object (or emit
     // the empty {"mappings":[]} wrapper if absent) and write it to PATH.
@@ -652,6 +683,167 @@ const UnsupportedFormat = error{UnsupportedFormat};
 const ParseFailed = error{ParseFailed};
 const ValidationFailed = error{ValidationFailed};
 const TypeCheckFailed = error{TypeCheckFailed};
+const LeanVerificationFailed = error{LeanVerificationFailed};
+
+fn findRunarVerifyBin(allocator: std.mem.Allocator, io: std.Io) ![]const u8 {
+    if (runar_verify_bin_env) |env_bin| {
+        const trimmed = std.mem.trim(u8, env_bin, " \t\r\n");
+        if (trimmed.len > 0) return trimmed;
+    }
+    if (std.Io.Dir.cwd().realPathFileAlloc(io, ".", allocator)) |cwd| {
+        var dir: []const u8 = cwd;
+        while (true) {
+            const candidate = try std.fs.path.join(allocator, &.{ dir, "runar-verification", ".lake", "build", "bin", "runarVerify" });
+            if (std.Io.Dir.cwd().statFile(io, candidate, .{})) |_| {
+                return candidate;
+            } else |_| {}
+            const parent = std.fs.path.dirname(dir) orelse break;
+            if (std.mem.eql(u8, parent, dir)) break;
+            dir = parent;
+        }
+    } else |_| {}
+    return "runarVerify";
+}
+
+fn computeScriptSha256Hex(allocator: std.mem.Allocator, script_hex: []const u8) ![]u8 {
+    const clean = std.mem.trim(u8, script_hex, " \t\r\n");
+    if (clean.len % 2 != 0) return error.LeanVerificationFailed;
+    const raw = try allocator.alloc(u8, clean.len / 2);
+    defer allocator.free(raw);
+    _ = std.fmt.hexToBytes(raw, clean) catch return error.LeanVerificationFailed;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(raw, &digest, .{});
+    const hex_arr = std.fmt.bytesToHex(digest, .lower);
+    return try allocator.dupe(u8, &hex_arr);
+}
+
+fn extractCertificateObject(json: []const u8) ?[]const u8 {
+    const key = "\"certificate\"";
+    const idx = std.mem.indexOf(u8, json, key) orelse return null;
+    const brace = std.mem.indexOfScalarPos(u8, json, idx + key.len, '{') orelse return null;
+    var depth: usize = 0;
+    var in_str = false;
+    var esc = false;
+    var i: usize = brace;
+    while (i < json.len) : (i += 1) {
+        const c = json[i];
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                in_str = false;
+            }
+        } else {
+            if (c == '"') {
+                in_str = true;
+            } else if (c == '{') {
+                depth += 1;
+            } else if (c == '}') {
+                depth -= 1;
+                if (depth == 0) return json[brace .. i + 1];
+            }
+        }
+    }
+    return null;
+}
+
+fn runLeanVerify(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    canonical_ir: []const u8,
+    script_hex: []const u8,
+    disable_constant_folding: bool,
+    direct: bool,
+) ![]u8 {
+    const now = std.Io.Clock.real.now(io);
+    const stamp: u64 = @truncate(@as(u96, @bitCast(now.toNanoseconds())));
+    const anf_path = try std.fmt.allocPrint(allocator, "/tmp/runar-zig-lean-{d}-anf.json", .{stamp});
+    const hex_path = try std.fmt.allocPrint(allocator, "/tmp/runar-zig-lean-{d}-script.hex", .{stamp});
+    defer std.Io.Dir.cwd().deleteFile(io, anf_path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, hex_path) catch {};
+
+    {
+        var f = try std.Io.Dir.cwd().createFile(io, anf_path, .{});
+        defer f.close(io);
+        var buf: [4096]u8 = undefined;
+        var w = f.writer(io, &buf);
+        try w.interface.writeAll(canonical_ir);
+        try w.interface.flush();
+    }
+    {
+        var f = try std.Io.Dir.cwd().createFile(io, hex_path, .{});
+        defer f.close(io);
+        var buf: [4096]u8 = undefined;
+        var w = f.writer(io, &buf);
+        try w.interface.writeAll(script_hex);
+        try w.interface.flush();
+    }
+
+    const bin = try findRunarVerifyBin(allocator, io);
+    var argv_list: std.ArrayListUnmanaged([]const u8) = .empty;
+    try argv_list.append(allocator, bin);
+    if (!disable_constant_folding) try argv_list.append(allocator, "--fold");
+    if (direct) try argv_list.append(allocator, "--require-direct");
+    try argv_list.appendSlice(allocator, &.{ "--json", anf_path, hex_path });
+
+    const run_res = std.process.run(allocator, io, .{ .argv = argv_list.items }) catch |err| {
+        std.debug.print("Lean verification failed to execute runarVerify ({s}): {s}\n", .{ bin, @errorName(err) });
+        return error.LeanVerificationFailed;
+    };
+
+    const stdout = std.mem.trim(u8, run_res.stdout, " \t\r\n");
+    const stderr = std.mem.trim(u8, run_res.stderr, " \t\r\n");
+    const last_line = if (std.mem.lastIndexOfScalar(u8, stdout, '\n')) |nl|
+        std.mem.trim(u8, stdout[nl + 1 ..], " \t\r\n")
+    else
+        stdout;
+    const exited_ok = switch (run_res.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!exited_ok) {
+        const msg = if (last_line.len > 0) last_line else stderr;
+        std.debug.print("Lean verification failed: {s}\n", .{msg});
+        return error.LeanVerificationFailed;
+    }
+    const gates = [_][]const u8{ "ok", "byteMatch", "certified", "cleanStack", "minimalData", "fullWrapper", "activePinAligned" };
+    for (gates) |gate| {
+        const pat1 = try std.fmt.allocPrint(allocator, "\"{s}\":true", .{gate});
+        const pat2 = try std.fmt.allocPrint(allocator, "\"{s}\": true", .{gate});
+        if (std.mem.indexOf(u8, last_line, pat1) == null and std.mem.indexOf(u8, last_line, pat2) == null) {
+            std.debug.print("Lean verification hardening gate failed ({s}): {s}\n", .{ gate, last_line });
+            return error.LeanVerificationFailed;
+        }
+    }
+    const cert_obj = extractCertificateObject(last_line) orelse {
+        std.debug.print("Lean verifier returned unexpected output: {s}\n", .{last_line});
+        return error.LeanVerificationFailed;
+    };
+    if ((std.mem.indexOf(u8, cert_obj, "\"compilerAxioms\":0") == null and
+        std.mem.indexOf(u8, cert_obj, "\"compilerAxioms\": 0") == null) or
+        (std.mem.indexOf(u8, cert_obj, "\"nativeDecideInTCB\":false") == null and
+            std.mem.indexOf(u8, cert_obj, "\"nativeDecideInTCB\": false") == null))
+    {
+        std.debug.print("Lean verification trust-base failure: {s}\n", .{cert_obj});
+        return error.LeanVerificationFailed;
+    }
+    if (std.mem.indexOf(u8, cert_obj, "\"scriptSha256\"") != null) {
+        return try allocator.dupe(u8, cert_obj);
+    }
+    const sha_hex = try computeScriptSha256Hex(allocator, script_hex);
+    return try std.fmt.allocPrint(allocator, "{s},\"scriptSha256\":\"{s}\"}}", .{ cert_obj[0 .. cert_obj.len - 1], sha_hex });
+}
+
+fn spliceLeanCertificate(allocator: std.mem.Allocator, artifact_json: []const u8, cert_json: []const u8) ![]u8 {
+    const last_brace = std.mem.lastIndexOfScalar(u8, artifact_json, '}') orelse return error.LeanVerificationFailed;
+    return try std.fmt.allocPrint(allocator, "{s},\"leanCertificate\":{s}{s}", .{
+        artifact_json[0..last_brace],
+        cert_json,
+        artifact_json[last_brace..],
+    });
+}
 
 // ---------------------------------------------------------------------------
 // Tests — CLI flag plumbing
@@ -723,4 +915,18 @@ test "CompileOptions.parse_only field default is false" {
     // break.
     const opts: CompileOptions = .{};
     try std.testing.expect(!opts.parse_only);
+    try std.testing.expect(!opts.verify_lean);
+    try std.testing.expect(!opts.verify_lean_direct);
+}
+
+test "parseCompileOptions: --verify-lean and --verify-lean-direct" {
+    const args1 = [_][]const u8{"--verify-lean"};
+    const opts1 = try parseCompileOptions(args1[0..], true);
+    try std.testing.expect(opts1.verify_lean);
+    try std.testing.expect(!opts1.verify_lean_direct);
+
+    const args2 = [_][]const u8{"--verify-lean-direct"};
+    const opts2 = try parseCompileOptions(args2[0..], true);
+    try std.testing.expect(opts2.verify_lean);
+    try std.testing.expect(opts2.verify_lean_direct);
 }

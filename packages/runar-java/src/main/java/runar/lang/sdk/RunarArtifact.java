@@ -55,11 +55,63 @@ public record RunarArtifact(
      * artifact predates the field ({@link RunarContract} then walks
      * {@code anf}); never empty otherwise.
      */
-    List<PqPubKeyParam> pqPubKeyParams
+    List<PqPubKeyParam> pqPubKeyParams,
+    /**
+     * Lean 4 proof certificate attached by {@code runarVerify} / {@code --verify-lean}.
+     */
+    LeanCertificate leanCertificate
 ) {
+
+    /** Lean 4 proof certificate attached to a compiled artifact. */
+    public record LeanCertificate(
+        String theorem,
+        String deployment,
+        String fold,
+        Integer compilerAxioms,
+        Boolean nativeDecideInTCB,
+        String scriptSha256
+    ) {
+        static LeanCertificate fromMap(Map<String, Object> m) {
+            String theorem = m.get("theorem") instanceof String s ? s : null;
+            String deployment = m.get("deployment") instanceof String s ? s : null;
+            String fold = m.get("fold") instanceof String s ? s : null;
+            Integer compilerAxioms = m.get("compilerAxioms") instanceof Number n ? n.intValue() : null;
+            Boolean nativeDecide = m.get("nativeDecideInTCB") instanceof Boolean b ? b : null;
+            String scriptSha256 = m.get("scriptSha256") instanceof String s ? s : null;
+            return new LeanCertificate(theorem, deployment, fold, compilerAxioms, nativeDecide, scriptSha256);
+        }
+    }
 
     /** One {@code pqPubKeyParams} entry: {@code index} is the param's position in abi.constructor.params. */
     public record PqPubKeyParam(int index, String name, String scheme, int length) {}
+
+    /** Backwards-compatible constructor without {@code leanCertificate}; defaults to absent. */
+    public RunarArtifact(
+        String version,
+        String compilerVersion,
+        String contractName,
+        String parentClass,
+        ABI abi,
+        String scriptHex,
+        String asm,
+        String buildTimestamp,
+        List<StateField> stateFields,
+        List<ConstructorSlot> constructorSlots,
+        List<CodeSepIndexSlot> codeSepIndexSlots,
+        Integer codeSeparatorIndex,
+        List<Integer> codeSeparatorIndices,
+        Map<String, Object> anf,
+        List<String> unsoundPrimitives,
+        List<CodePartLenSlot> codePartLenSlots,
+        List<PqPubKeyParam> pqPubKeyParams
+    ) {
+        this(
+            version, compilerVersion, contractName, parentClass, abi, scriptHex, asm,
+            buildTimestamp, stateFields, constructorSlots, codeSepIndexSlots,
+            codeSeparatorIndex, codeSeparatorIndices, anf, unsoundPrimitives, codePartLenSlots,
+            pqPubKeyParams, null
+        );
+    }
 
     /** Backwards-compatible constructor without {@code pqPubKeyParams} (PQ-F1); defaults to absent. */
     public RunarArtifact(
@@ -300,6 +352,11 @@ public record RunarArtifact(
             }
         }
 
+        LeanCertificate leanCert = null;
+        if (m.get("leanCertificate") instanceof Map<?, ?> rawCert) {
+            leanCert = LeanCertificate.fromMap(Json.asObject(rawCert));
+        }
+
         return new RunarArtifact(
             version,
             compilerVersion,
@@ -317,7 +374,8 @@ public record RunarArtifact(
             anfMap,
             unsound,
             cpls,
-            pq
+            pq,
+            leanCert
         );
     }
 

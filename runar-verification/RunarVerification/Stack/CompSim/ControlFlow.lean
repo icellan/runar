@@ -890,8 +890,9 @@ def lowerIfValPost (condOps : List StackOp) (smBranch : StackMap)
   | none =>
       let dropsForEls := Lower.consumedNamesMulti smBranch smEls smThn
       let dropsForThn := Lower.consumedNamesMulti smBranch smThn smEls
-      let (elsCleanupOps, smElsAfter) := Lower.removeConsumedAtDepths smEls dropsForEls
-      let (thnCleanupOps, smThnAfter) := Lower.removeConsumedAtDepths smThn dropsForThn
+      let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths smThn dropsForThn).2
+      let (elsCleanupOps, smElsAfter) := Lower.reconcileAndAlignArm smBranch inhOrder smEls dropsForEls
+      let (thnCleanupOps, smThnAfter) := Lower.reconcileAndAlignArm smBranch inhOrder smThn dropsForThn
       let thnDepth := smThnAfter.length
       let elsDepth := smElsAfter.length
       let inhModel := Lower.inheritedModel smBranch smThnAfter
@@ -990,6 +991,7 @@ def lowerIfValPost (condOps : List StackOp) (smBranch : StackMap)
           (condOps ++ [.ifOp (thnResultOps ++ thnRestoreOps') elseResultOpt] ++ adoptOps,
            smPostIf, localBindings)
 
+set_option maxHeartbeats 400000 in
 theorem lowerValueP_ifVal (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
@@ -1091,8 +1093,9 @@ def checkIfValPost (smBranch : StackMap) (tagsBranch : List SlotTag)
   | none =>
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
-      match removeConsumedTags stEls.sm stEls.tags dropsForEls,
-            removeConsumedTags stThn.sm stThn.tags dropsForThn with
+      let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2
+      match reconcileAndAlignArmTags smBranch inhOrder stEls.sm stEls.tags dropsForEls,
+            reconcileAndAlignArmTags smBranch inhOrder stThn.sm stThn.tags dropsForThn with
       | some (smElsAfter, tagsElsAfter), some (smThnAfter, tagsThnAfter) =>
           match results with
           | [] =>
@@ -1207,7 +1210,7 @@ def checkIfValPost (smBranch : StackMap) (tagsBranch : List SlotTag)
                       let smWith := results.foldl StackMap.push smParentTrimmed
                       let elsRestSafe :=
                         (Lower.restoreInheritedLayout smParentTrimmed stillHeldTrim smElsTrimPad).1.isEmpty ||
-                        !(Lower.removeConsumedAtDepths stEls.sm dropsForEls).1.isEmpty ||
+                        !(Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1.isEmpty ||
                         !(Lower.trimArmToDepth nDeclared targetDepth smElsAfter.length smElsAfter).1.isEmpty ||
                         !(Lower.padArm false true (smThnTrim.length - smElsTrim.length) smElsTrim).1.isEmpty
                       if elsRestSafe &&
@@ -1838,19 +1841,20 @@ theorem lowerIfValPost_sm_eq (condOps : List StackOp) (smBranch : StackMap)
       simp only [hSr] at hChk ⊢
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
-      cases hElsRm : removeConsumedTags stEls.sm stEls.tags dropsForEls with
-      | none => simp only [dropsForEls, hElsRm] at hChk; cases hChk
+      let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2
+      cases hElsRm : reconcileAndAlignArmTags smBranch inhOrder stEls.sm stEls.tags dropsForEls with
+      | none => simp only [dropsForEls, dropsForThn, inhOrder, hElsRm] at hChk; cases hChk
       | some pEls =>
           rcases pEls with ⟨smElsAfter, tagsElsAfter⟩
-          cases hThnRm : removeConsumedTags stThn.sm stThn.tags dropsForThn with
-          | none => simp only [dropsForEls, dropsForThn, hElsRm, hThnRm] at hChk; cases hChk
+          cases hThnRm : reconcileAndAlignArmTags smBranch inhOrder stThn.sm stThn.tags dropsForThn with
+          | none => simp only [dropsForEls, dropsForThn, inhOrder, hElsRm, hThnRm] at hChk; cases hChk
           | some pThn =>
               rcases pThn with ⟨smThnAfter, tagsThnAfter⟩
-              simp only [dropsForEls, dropsForThn, hElsRm, hThnRm] at hChk
-              have hElsRmEq : (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2 = smElsAfter :=
-                removeConsumedAtDepths_snd_eq hElsRm
-              have hThnRmEq : (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2 = smThnAfter :=
-                removeConsumedAtDepths_snd_eq hThnRm
+              simp only [dropsForEls, dropsForThn, inhOrder, hElsRm, hThnRm] at hChk
+              have hElsRmEq : (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2 = smElsAfter :=
+                reconcileAndAlignArm_snd_eq hElsRm
+              have hThnRmEq : (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2 = smThnAfter :=
+                reconcileAndAlignArm_snd_eq hThnRm
               cases results with
               | nil =>
                   cases els with
@@ -1965,11 +1969,11 @@ theorem lowerIfValPost_sm_eq (condOps : List StackOp) (smBranch : StackMap)
                       let smParentReconciled := Lower.removeNames smBranch (Lower.lostNamesMulti smBranch smThnPad)
                       have hResSnd :
                           (Lower.padArm (([] : List String).isEmpty && !thn.isEmpty && !(e0 :: es).isEmpty)
-                            ((Lower.removeConsumedAtDepths stThn.sm dropsForThn).2 ==
-                              Lower.inheritedModel smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2)
-                            ((Lower.removeConsumedAtDepths stEls.sm dropsForEls).2.length -
-                              (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2.length)
-                            (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2).2 = smThnPad := by
+                            ((Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2 ==
+                              Lower.inheritedModel smBranch (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2)
+                            ((Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2.length -
+                              (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2.length)
+                            (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2).2 = smThnPad := by
                         rw [hPadsEq, hElsRmEq, hThnRmEq]; exact hThnPadEq
                       change (if smThnPad.length > smParentReconciled.length then
                         match thn.getLast?, (e0 :: es).getLast?, smThnPad, pEP.1, pTP.2, pEP.2 with
@@ -2099,7 +2103,7 @@ theorem lowerIfValPost_sm_eq (condOps : List StackOp) (smBranch : StackMap)
                                   let smWith := (r0 :: rs).foldl StackMap.push smParentTrimmed
                                   let elsRestSafe :=
                                     (Lower.restoreInheritedLayout smParentTrimmed stillHeldTrim pEP.1).1.isEmpty ||
-                                    !(Lower.removeConsumedAtDepths stEls.sm dropsForEls).1.isEmpty ||
+                                    !(Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1.isEmpty ||
                                     !(Lower.trimArmToDepth nDeclared targetDepth smElsAfter.length smElsAfter).1.isEmpty ||
                                     !(Lower.padArm false true (smThnTrim.length - smElsTrim.length) smElsTrim).1.isEmpty
                                   by_cases hC : (elsRestSafe &&
@@ -3100,19 +3104,20 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
       simp only [hSr] at hChk ⊢
       let dropsForEls := Lower.consumedNamesMulti smBranch stEls.sm stThn.sm
       let dropsForThn := Lower.consumedNamesMulti smBranch stThn.sm stEls.sm
-      cases hElsRm : removeConsumedTags stEls.sm stEls.tags dropsForEls with
-      | none => simp only [dropsForEls, hElsRm] at hChk; cases hChk
+      let inhOrder := Lower.parentOrder smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2
+      cases hElsRm : reconcileAndAlignArmTags smBranch inhOrder stEls.sm stEls.tags dropsForEls with
+      | none => simp only [dropsForEls, dropsForThn, inhOrder, hElsRm] at hChk; cases hChk
       | some pEls =>
           rcases pEls with ⟨smElsAfter, tagsElsAfter⟩
-          cases hThnRm : removeConsumedTags stThn.sm stThn.tags dropsForThn with
-          | none => simp only [dropsForEls, dropsForThn, hElsRm, hThnRm] at hChk; cases hChk
+          cases hThnRm : reconcileAndAlignArmTags smBranch inhOrder stThn.sm stThn.tags dropsForThn with
+          | none => simp only [dropsForEls, dropsForThn, inhOrder, hElsRm, hThnRm] at hChk; cases hChk
           | some pThn =>
               rcases pThn with ⟨smThnAfter, tagsThnAfter⟩
-              simp only [dropsForEls, dropsForThn, hElsRm, hThnRm] at hChk
-              have hElsRmEq : (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2 = smElsAfter :=
-                removeConsumedAtDepths_snd_eq hElsRm
-              have hThnRmEq : (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2 = smThnAfter :=
-                removeConsumedAtDepths_snd_eq hThnRm
+              simp only [dropsForEls, dropsForThn, inhOrder, hElsRm, hThnRm] at hChk
+              have hElsRmEq : (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2 = smElsAfter :=
+                reconcileAndAlignArm_snd_eq hElsRm
+              have hThnRmEq : (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2 = smThnAfter :=
+                reconcileAndAlignArm_snd_eq hThnRm
               cases results with
               | nil =>
                   cases els with
@@ -3129,8 +3134,8 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                       let smElsPad := pEP.1
                       let tagsElsPad := pEP.2
                       let smParentReconciled := Lower.removeNames smBranch (Lower.lostNamesMulti smBranch smThnPad)
-                      let elsCleanupOps := (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1
-                      let thnCleanupOps := (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1
+                      let elsCleanupOps := (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1
+                      let thnCleanupOps := (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1
                       let extraEls := (Lower.padArm false (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1
                       let extraThn := (Lower.padArm false (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1
                       have hThnPadSnd :=
@@ -3191,7 +3196,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                     simp only [↓reduceIte]
                                     rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
                                     · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                        runOps_removeConsumedAtDepths hInvT hThnRm
+                                        runOps_reconcileAndAlignArm hInvT hThnRm
                                       have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                         runOps_padArm false (smThnAfter == inhModel)
                                           (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkA hInvA
@@ -3228,7 +3233,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                     simp only [Bool.false_eq_true, ↓reduceIte]
                                     rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
                                     · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                        runOps_removeConsumedAtDepths hInvE hElsRm
+                                        runOps_reconcileAndAlignArm hInvE hElsRm
                                       have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                         runOps_ifWithoutElseCopyPad smThnAfter
                                           (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkA hInvA
@@ -3330,7 +3335,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                         simp only [↓reduceIte]
                                         rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
                                         · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                            runOps_removeConsumedAtDepths hInvT hThnRm
+                                            runOps_reconcileAndAlignArm hInvT hThnRm
                                           have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                             runOps_padArm false (smThnAfter == inhModel)
                                               (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkA hInvA
@@ -3367,7 +3372,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                         simp only [Bool.false_eq_true, ↓reduceIte]
                                         rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
                                         · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                            runOps_removeConsumedAtDepths hInvE hElsRm
+                                            runOps_reconcileAndAlignArm hInvE hElsRm
                                           obtain ⟨vC, hRunC, hInvC⟩ := runOps_copySlotAtDepth hInvA hDep
                                           have hLenC : (smElsAfter.push nm).length = smWith.length := by
                                             simp [StackMap.push]; exact hLenE
@@ -3438,7 +3443,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                     simp only [↓reduceIte]
                                     rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
                                     · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                        runOps_removeConsumedAtDepths hInvT hThnRm
+                                        runOps_reconcileAndAlignArm hInvT hThnRm
                                       have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                         runOps_padArm false (smThnAfter == inhModel)
                                           (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkA hInvA
@@ -3473,7 +3478,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                     simp only [Bool.false_eq_true, ↓reduceIte]
                                     rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
                                     · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                        runOps_removeConsumedAtDepths hInvE hElsRm
+                                        runOps_reconcileAndAlignArm hInvE hElsRm
                                       have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                         runOps_padArm false (smElsAfter == inhModel)
                                           (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkA hInvA
@@ -3512,8 +3517,8 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                       let smElsPad := pEP.1
                       let tagsElsPad := pEP.2
                       let smParentReconciled := Lower.removeNames smBranch (Lower.lostNamesMulti smBranch smThnPad)
-                      let elsCleanupOps := (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1
-                      let thnCleanupOps := (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1
+                      let elsCleanupOps := (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1
+                      let thnCleanupOps := (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1
                       let extraEls := (Lower.padArm padsBelow (smElsAfter == inhModel) (smThnAfter.length - smElsAfter.length) smElsAfter).1
                       let extraThn := (Lower.padArm padsBelow (smThnAfter == inhModel) (smElsAfter.length - smThnAfter.length) smThnAfter).1
                       have hRunMain :
@@ -3533,28 +3538,28 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                       have hOpsSimplify :
                           runOps (condOps ++
                             [StackOp.ifOp
-                              (thnOps ++ (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1 ++
+                              (thnOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1 ++
                                 (Lower.padArm (([] : List String).isEmpty && !thn.isEmpty && !(e0 :: es).isEmpty)
-                                  ((Lower.removeConsumedAtDepths stThn.sm dropsForThn).2 ==
-                                    Lower.inheritedModel smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2)
-                                  ((Lower.removeConsumedAtDepths stEls.sm dropsForEls).2.length -
-                                    (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2.length)
-                                  (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2).1 ++ [])
-                              (if (elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                                  ((Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2 ==
+                                    Lower.inheritedModel smBranch (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2)
+                                  ((Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2.length -
+                                    (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2.length)
+                                  (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2).1 ++ [])
+                              (if (elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                     (Lower.padArm (([] : List String).isEmpty && !thn.isEmpty && !(e0 :: es).isEmpty)
-                                      ((Lower.removeConsumedAtDepths stEls.sm dropsForEls).2 ==
-                                        Lower.inheritedModel smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2)
-                                      ((Lower.removeConsumedAtDepths stThn.sm dropsForThn).2.length -
-                                        (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2.length)
-                                      (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2).1).isEmpty
+                                      ((Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2 ==
+                                        Lower.inheritedModel smBranch (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2)
+                                      ((Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2.length -
+                                        (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2.length)
+                                      (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2).1).isEmpty
                                then none
-                               else some (elsOps ++ (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1 ++
+                               else some (elsOps ++ (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1 ++
                                     (Lower.padArm (([] : List String).isEmpty && !thn.isEmpty && !(e0 :: es).isEmpty)
-                                      ((Lower.removeConsumedAtDepths stEls.sm dropsForEls).2 ==
-                                        Lower.inheritedModel smBranch (Lower.removeConsumedAtDepths stThn.sm dropsForThn).2)
-                                      ((Lower.removeConsumedAtDepths stThn.sm dropsForThn).2.length -
-                                        (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2.length)
-                                      (Lower.removeConsumedAtDepths stEls.sm dropsForEls).2).1 ++ []))]) stk =
+                                      ((Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2 ==
+                                        Lower.inheritedModel smBranch (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2)
+                                      ((Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).2.length -
+                                        (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2.length)
+                                      (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).2).1 ++ []))]) stk =
                           if b then runOps (thnOps ++ thnCleanupOps ++ extraThn) stkBranch
                           else runOps (elsOps ++ elsCleanupOps ++ extraEls) stkBranch := by
                         rw [hPadsEq, hElsRmEq, hThnRmEq]
@@ -3643,7 +3648,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                                         simp only [↓reduceIte]
                                                         rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
                                                         · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                                            runOps_removeConsumedAtDepths hInvT hThnRm
+                                                            runOps_reconcileAndAlignArm hInvT hThnRm
                                                           have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                                             runOps_padArm padsBelow (smThnAfter == inhModel)
                                                               (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkA hInvA
@@ -3691,7 +3696,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                                         simp only [Bool.false_eq_true, ↓reduceIte]
                                                         rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
                                                         · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                                            runOps_removeConsumedAtDepths hInvE hElsRm
+                                                            runOps_reconcileAndAlignArm hInvE hElsRm
                                                           have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                                             runOps_padArm padsBelow (smElsAfter == inhModel)
                                                               (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkA hInvA
@@ -3748,7 +3753,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                               simp only [↓reduceIte]
                               rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
                               · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                  runOps_removeConsumedAtDepths hInvT hThnRm
+                                  runOps_reconcileAndAlignArm hInvT hThnRm
                                 have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                   runOps_padArm padsBelow (smThnAfter == inhModel)
                                     (smElsAfter.length - smThnAfter.length) smThnAfter tagsThnAfter anfT stkA hInvA
@@ -3783,7 +3788,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                               simp only [Bool.false_eq_true, ↓reduceIte]
                               rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
                               · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                  runOps_removeConsumedAtDepths hInvE hElsRm
+                                  runOps_reconcileAndAlignArm hInvE hElsRm
                                 have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
                                   runOps_padArm padsBelow (smElsAfter == inhModel)
                                     (smThnAfter.length - smElsAfter.length) smElsAfter tagsElsAfter anfE stkA hInvA
@@ -3858,8 +3863,8 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                   let smWith := (r0 :: rs).foldl StackMap.push smParentTrimmed
                                   let thnRestoreOps' := (Lower.restoreInheritedLayout smParentTrimmed stillHeldTrim pTP.1).1
                                   let elsRestoreOps' := (Lower.restoreInheritedLayout smParentTrimmed stillHeldTrim pEP.1).1
-                                  let elsCleanupOps := (Lower.removeConsumedAtDepths stEls.sm dropsForEls).1
-                                  let thnCleanupOps := (Lower.removeConsumedAtDepths stThn.sm dropsForThn).1
+                                  let elsCleanupOps := (Lower.reconcileAndAlignArm smBranch inhOrder stEls.sm dropsForEls).1
+                                  let thnCleanupOps := (Lower.reconcileAndAlignArm smBranch inhOrder stThn.sm dropsForThn).1
                                   let thnTrimOps := (Lower.trimArmToDepth nDeclared targetDepth smThnAfter.length smThnAfter).1
                                   let elsTrimOps := (Lower.trimArmToDepth nDeclared targetDepth smElsAfter.length smElsAfter).1
                                   let extraThn' := (Lower.padArm false true (smElsTrim.length - smThnTrim.length) smThnTrim).1
@@ -3941,7 +3946,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                             simp only [↓reduceIte]
                                             rcases hOutThn with ⟨anfT, stkT, hAT, hST, hInvT, hTT, hPT, hPrT, hParT, hAltT, hPropsT, hOutT, hPreT⟩ | ⟨e1, e2, hAE, hSE⟩
                                             · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                                runOps_removeConsumedAtDepths hInvT hThnRm
+                                                runOps_reconcileAndAlignArm hInvT hThnRm
                                               have ⟨_, stkTr, hRunTr, hAltTr, hPrTr, hOutTr, hPreTr, hInvTr⟩ :=
                                                 runOps_trimArmToDepth nDeclared targetDepth smThnAfter.length smThnAfter tagsThnAfter anfT stkA smThnTrim tagsThnTrim hInvA hTrimT
                                               have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=
@@ -3985,7 +3990,7 @@ private theorem sim_ifValPost (progMethods : List ANFMethod) (props : List ANFPr
                                             simp only [Bool.false_eq_true, ↓reduceIte]
                                             rcases hOutEls with ⟨anfE, stkE, hAE, hSE, hInvE, hTE, hPE, hPrE, hParE, hAltE, hPropsE, hOutE, hPreE⟩ | ⟨e1, e2, hAE, hSE⟩
                                             · have ⟨_, stkA, hRunA, hAltA, hPrA, hOutA, hPreA, hInvA⟩ :=
-                                                runOps_removeConsumedAtDepths hInvE hElsRm
+                                                runOps_reconcileAndAlignArm hInvE hElsRm
                                               have ⟨_, stkTr, hRunTr, hAltTr, hPrTr, hOutTr, hPreTr, hInvTr⟩ :=
                                                 runOps_trimArmToDepth nDeclared targetDepth smElsAfter.length smElsAfter tagsElsAfter anfE stkA smElsTrim tagsElsTrim hInvA hTrimE
                                               have ⟨_, stkP, hRunP, hAltP, hPrP, hOutP, hPreP, hInvP⟩ :=

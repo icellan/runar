@@ -48,6 +48,134 @@
       "expires": "2027-06-16",
       "sha256": "1a526cd39c2379ea80084d71151ce02cd7beb2b0c1cd2b8f46dffbbc2410f050",
       "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-compiler/src/passes/05-stack-lower.ts",
+      "reason": "Wave 65 fixes the `sinkBelow` over-sinking bug in `adoptDeclaredResults` (Bugs A & B: shallower subsequent shadowed parent slot must decrement `sinkBelow` instead of `Math.max`). None of the 103 conformance goldens triggers multi-result non-adjacent sinking; verified by 6-tier live bytewise parity on Bug A & Bug B, 9/9 BSV Script VM runtime tests, 16/16 TS-to-Lean certified control-flow suite, 12/12 branch-inherited-layout-directions-vm, and 18/18 stack-frame-mutation-pins (re-stamped W4 SinkDistance). PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "cb642a03f443a61791a8b8c9241233f58b02f0fb5137069bba6a3e0a02673ba8",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "compilers/go/codegen/stack.go",
+      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Go compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Rust/Python/Ruby/Java/Lean on Bug A & Bug B. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "7d11c2c084e26ae4ce5cbbe3fe54c7a0f8caa190057168a02fc881e93f08557b",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "compilers/rust/src/codegen/stack.rs",
+      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Rust compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Go/Python/Ruby/Java/Lean on Bug A & Bug B. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "0f0f2cb0d6d076f91e91ed2ab2cd0479b9c6310ed00aabbb6825498a1e98a32a",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "compilers/python/runar_compiler/codegen/stack.py",
+      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Python compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Go/Rust/Ruby/Java/Lean on Bug A & Bug B. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "e9e4708fc9983e67ab822c899e73a4efc63f1db10fb9cb8f39244953e980b4f3",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "compilers/ruby/lib/runar_compiler/codegen/stack.rb",
+      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Ruby compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Go/Rust/Python/Java/Lean on Bug A & Bug B. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "a39825b2c0e8306767abd98df231d69b1bee13942c46c8890603cc12f314e912",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "compilers/java/src/main/java/runar/compiler/passes/StackLower.java",
+      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Java compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Go/Rust/Python/Ruby/Lean on Bug A & Bug B and CompanionVerifier N-468 source-map parity. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "527c197de0c7aacbd949a41b361aab7359646ee1f692cf416d6c21a4ccb78c6b",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "compilers/zig/src/passes/stack_lower.zig",
+      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Zig compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified by cross-compiler bytewise diff and CompanionVerifier N-467 source-map parity. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "9a571e647dcf4285d96eaa79a3563488c7a92cdcb0d366bd834b0cbebf5f3576",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-go/sdk_types.go",
+      "reason": "Wave 62 adds only the optional `LeanCertificate` struct and `RunarArtifact.LeanCertificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "cd79b1b6a65c08bf196d3b34a682d155d3aae056dc3557c218fba061d6aefe35",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-java/src/main/java/runar/lang/sdk/RunarArtifact.java",
+      "reason": "Wave 62 adds only the optional `LeanCertificate` class and `RunarArtifact.leanCertificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "b586f548daee95d9c6c8d29bbe31baa9a9325b1fdb882b76f5a6357431c8abed",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-py/runar/sdk/types.py",
+      "reason": "Wave 62 adds only the optional `LeanCertificate` dataclass and `RunarArtifact.lean_certificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "4de3c610c5cc59230cbcdfa075a4329aba75423c530683518b776baf8fa03bc6",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rb/lib/runar/sdk/types.rb",
+      "reason": "Wave 62 adds only the optional `LeanCertificate` struct and `RunarArtifact.lean_certificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "5f3e54828703d6716b2fbcb1d6d38b10142b142493d4fabe7a8449752cdd96f3",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/types.rs",
+      "reason": "Wave 62 adds only the optional `LeanCertificate` struct and `RunarArtifact.lean_certificate` serde metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "5f8ff3b984e00126489a6269e4cfe2da2d836d66fb56d301f7a3bbceaf90237a",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_types.zig",
+      "reason": "Wave 62 adds only the optional `LeanCertificate` struct and `RunarArtifact.lean_certificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "0923646bda4081d88b084ab620f725140fce09b2069ad272dcbd0c301c9b9fe0",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/contract.rs",
+      "reason": "Wave 62 adds only `lean_certificate: None,` to `#[cfg(test)]` `RunarArtifact` struct literals required by the new optional field in `sdk/types.rs`. Zero production constructor-slot splicing or runtime lines changed. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "0b1cda9367b988ed11d4616a8141eaaa270af7375414f75d41e841eb5eb09829",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/script_utils.rs",
+      "reason": "Wave 62 adds only `lean_certificate: None,` to `#[cfg(test)]` `RunarArtifact` struct literals required by the new optional field in `sdk/types.rs`. Zero production push-data encoding or runtime lines changed. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "276141a6eab312630cbdd4b7fbc55be784def52bfca30a96def33af1fff1f452",
+      "reviewer": "gh:icellan"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/state.rs",
+      "reason": "Wave 62 adds only `lean_certificate: None,` to `#[cfg(test)]` `RunarArtifact` struct literals required by the new optional field in `sdk/types.rs`. Zero production state-serialization or runtime lines changed. PR #315.",
+      "date": "2026-12-21",
+      "expires": "2027-06-19",
+      "sha256": "eb954dde038111dd4d42a2dd1a2a01488343013571694b53358753ccd262a06b",
+      "reviewer": "gh:icellan"
     }
   ]
 }

@@ -852,9 +852,121 @@ private def sampleMalformedStateTail : ByteArray := ByteArray.mk #[0x4c, 0xff, 0
   (runPostGenesisBytes (sampleCodePrefix ++ ByteArray.mk #[0x6a] ++ sampleMalformedStateTail)
     { stack := [], altstack := [] }) == true
 
+/-! ## Part 4b: Wave 63 Post-Genesis Early-Exit `OP_RETURN` (Top-Level & Nested `OP_IF`) -/
+
+/-- Returns `true` iff a `List StackOp` contains no `OP_RETURN` opcode at any nesting depth. -/
+def noOpReturnOps : List StackOp → Bool
+  | [] => true
+  | op :: rest =>
+      (match op with
+       | .opcode code => code != "OP_RETURN"
+       | .ifOp thn els =>
+           noOpReturnOps thn &&
+           (match els with | none => true | some e => noOpReturnOps e)
+       | _ => true) && noOpReturnOps rest
+
+/-- Post-Genesis op-list execution returning `(haltedByOpReturn, state')`.
+When a taken `OP_RETURN` executes (even inside a nested `OP_IF`/`OP_ELSE`), post-Genesis BSV
+consensus terminates script execution cleanly (`halted = true`) and inspects top-of-stack truthiness
+rather than failing unconditionally. -/
+def runOpsPostGenesis : List StackOp → StackState → EvalResult (Bool × StackState)
+  | [], s => .ok (false, s)
+  | op :: rest, s =>
+      match op with
+      | .ifOp thn els =>
+          match s.pop? with
+          | none => .error (.unsupported "OP_IF: empty stack")
+          | some (v, s') =>
+              match Eval.asBool? v with
+              | some true =>
+                  match runOpsPostGenesis thn s' with
+                  | .error e => .error e
+                  | .ok (true, s'') => .ok (true, s'')
+                  | .ok (false, s'') => runOpsPostGenesis rest s''
+              | some false =>
+                  match els with
+                  | none => runOpsPostGenesis rest s'
+                  | some elsB =>
+                      match runOpsPostGenesis elsB s' with
+                      | .error e => .error e
+                      | .ok (true, s'') => .ok (true, s'')
+                      | .ok (false, s'') => runOpsPostGenesis rest s''
+              | none => .error (.typeError "OP_IF: non-bool condition")
+      | .opcode code =>
+          if code == "OP_RETURN" then .ok (true, s)
+          else
+            match Eval.stepNonIf (.opcode code) s with
+            | .error e => .error e
+            | .ok s' => runOpsPostGenesis rest s'
+      | _ =>
+          match Eval.stepNonIf op s with
+          | .error e => .error e
+          | .ok s' => runOpsPostGenesis rest s'
+
+theorem runOpsPostGenesis_noOpReturn_eq :
+    ∀ (ops : List StackOp) (s : StackState),
+      noOpReturnOps ops = true →
+      runOpsPostGenesis ops s = (runOps ops s).map (fun s' => (false, s'))
+  | [], _s, _ => by simp [runOpsPostGenesis, runOps, Except.map]
+  | op :: rest, s, hNo => by
+      cases op with
+      | ifOp thn els =>
+          unfold noOpReturnOps at hNo
+          simp only [Bool.and_eq_true] at hNo
+          rcases hNo with ⟨⟨hThn, hEls⟩, hRest⟩
+          unfold runOpsPostGenesis runOps
+          cases hPop : s.pop? with
+          | none => simp [Except.map]
+          | some pair =>
+              rcases pair with ⟨v, s'⟩
+              dsimp only
+              cases hB : Eval.asBool? v with
+              | none => simp [Except.map]
+              | some b =>
+                  cases b with
+                  | true =>
+                      dsimp only
+                      rw [runOpsPostGenesis_noOpReturn_eq thn s' hThn]
+                      cases hR : runOps thn s' with
+                      | error e => simp [Except.map]
+                      | ok s'' =>
+                          simp only [Except.map]
+                          exact runOpsPostGenesis_noOpReturn_eq rest s'' hRest
+                  | false =>
+                      dsimp only
+                      cases els with
+                      | none => exact runOpsPostGenesis_noOpReturn_eq rest s' hRest
+                      | some elsB =>
+                          dsimp only
+                          rw [runOpsPostGenesis_noOpReturn_eq elsB s' hEls]
+                          cases hR : runOps elsB s' with
+                          | error e => simp [Except.map]
+                          | ok s'' =>
+                              simp only [Except.map]
+                              exact runOpsPostGenesis_noOpReturn_eq rest s'' hRest
+      | opcode code =>
+          unfold noOpReturnOps at hNo
+          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hNo
+          rcases hNo with ⟨hNe, hRest⟩
+          have hBeq : (code == "OP_RETURN") = false := beq_false_of_ne hNe
+          unfold runOpsPostGenesis runOps
+          simp only [hBeq, Bool.false_eq_true, ↓reduceIte]
+          cases hS : Eval.stepNonIf (.opcode code) s with
+          | error e => simp [Except.map]
+          | ok s' => exact runOpsPostGenesis_noOpReturn_eq rest s' hRest
+      | push _ | dup | swap | roll _ | pick _ | drop | nip | over | rot | tuck
+      | placeholder _ _ | rawBytes _ | pickStruct _ | pushCodesepIndex =>
+          unfold noOpReturnOps at hNo
+          simp only [Bool.true_and] at hNo
+          unfold runOpsPostGenesis runOps
+          cases hS : Eval.stepNonIf _ s with
+          | error e => simp [Except.map]
+          | ok s' => exact runOpsPostGenesis_noOpReturn_eq rest s' hNo
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms runPostGenesisBytes_code_opReturn_state_eq
+#audit_axioms runOpsPostGenesis_noOpReturn_eq
 #audit_axioms encodeMinimalLE_isMinimalScriptNum
 #audit_axioms opBin2Num_normalizes_to_minimal
 #audit_axioms op0NotEqual_bytes_17_accepts

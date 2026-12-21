@@ -18,6 +18,8 @@ import { LockingScript, Spend, UnlockingScript } from '@bsv/sdk';
 
 const VERIF_DIR = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(VERIF_DIR, '.lake/build/bin/vmOracle');
+const GO_ORACLE_PATH = process.env.RUNAR_GO_VM_ORACLE || path.join(VERIF_DIR, '.lake/build/bin/goVmOracle');
+const REQUIRE_GO_ORACLE = process.env.RUNAR_REQUIRE_GO_VM_ORACLE === '1';
 
 interface Vector {
   name: string;
@@ -261,7 +263,63 @@ const VECTORS: Vector[] = [
   { name: 'w58-bin2num-021100-0notequal', unlockHex: '', lockHex: '0211008192', expectAccept: true },
   { name: 'w58-equal-true-size-1', unlockHex: '5151', lockHex: '8782519c697551', expectAccept: true },
   { name: 'w58-equal-false-size-0', unlockHex: '5152', lockHex: '8782009c697551', expectAccept: true },
+  // --- Wave 63: 2-phase scriptSig + scriptPubKey with OP_RETURN state tails & OP_CODESEPARATOR ---
+  // Post-Genesis OP_RETURN terminates execution immediately and inspects top-of-stack truthiness!
+  { name: 'w63-opreturn-state-tail-truthy-accepts', unlockHex: '5553', lockHex: '93589c6a080102030405060708', expectAccept: true },
+  { name: 'w63-opreturn-state-tail-falsy-rejects', unlockHex: '5554', lockHex: '93589c6a080102030405060708', expectAccept: false },
+  { name: 'w63-opreturn-after-verify-empty-stack-rejects', unlockHex: '5553', lockHex: '93589c696a04deadbeef', expectAccept: false },
+  { name: 'w63-opreturn-after-verify-push1-accepts', unlockHex: '5553', lockHex: '93589c69516a04deadbeef', expectAccept: true },
+  { name: 'w63-opreturn-raw-unparseable-tail-ignored', unlockHex: '51', lockHex: '6a4cffffdead', expectAccept: true },
+  { name: 'w63-opreturn-in-untaken-if-continues', unlockHex: '00', lockHex: '636a04deadbeef675168', expectAccept: true },
+  { name: 'w63-opreturn-in-taken-if-halts-truthy', unlockHex: '5151', lockHex: '636a04deadbeef6800', expectAccept: true },
+  { name: 'w63-opreturn-in-taken-if-halts-falsy', unlockHex: '0051', lockHex: '636a04deadbeef6851', expectAccept: false },
+  { name: 'w63-codesep-noop-before-arith-accepts', unlockHex: '5354', lockHex: 'ab93579c', expectAccept: true },
+  { name: 'w63-codesep-multi-with-opreturn-tail-accepts', unlockHex: '5255', lockHex: 'ab95ab5a9cab6a080000000000000001', expectAccept: true },
+  { name: 'w63-codesep-inside-if-branches-accepts', unlockHex: '5351', lockHex: '63ab5293559c67ab0068', expectAccept: true },
+  { name: 'w63-2phase-altstack-cleared-between-unlock-lock', unlockHex: '51', lockHex: '6b6c519c', expectAccept: true },
+  { name: 'w63-2phase-inscription-envelope-preserved', unlockHex: '5354', lockHex: '93579c0063036f7264510a746578742f706c61696e000568656c6c6f68', expectAccept: true },
+  { name: 'w63-2phase-inscription-envelope-falsy-rejects', unlockHex: '5355', lockHex: '93579c0063036f7264510a746578742f706c61696e000568656c6c6f68', expectAccept: false },
 ];
+
+/** Returns true iff raw script hex contains a top-level or nested opcode byte `targetOp`
+ * (skipping pushdata payloads so data bytes don't false-match). */
+function scriptContainsOpcode(hex: string, targetOp: number): boolean {
+  const buf = Buffer.from(hex.trim(), 'hex');
+  let i = 0;
+  while (i < buf.length) {
+    const op = buf[i++]!;
+    if (op === targetOp) return true;
+    if (op >= 0x01 && op <= 0x4b) {
+      i += op;
+    } else if (op === 0x4c) {
+      if (i >= buf.length) break;
+      i += 1 + buf[i]!;
+    } else if (op === 0x4d) {
+      if (i + 2 > buf.length) break;
+      i += 2 + buf[i]! + 256 * buf[i + 1]!;
+    } else if (op === 0x4e) {
+      if (i + 4 > buf.length) break;
+      i += 4 + buf.readUInt32LE(i);
+    }
+  }
+  return false;
+}
+
+/** Known upstream bug in github.com/bsv-blockchain/go-sdk v1.2.21 (`operations.go:2580`):
+ * `opcodeShiftNum` uses Go's `big.Int.Rsh` (two's-complement floor right shift: `-7 >> 1 = -4`)
+ * instead of BSV Chronicle / C++ `CScriptNum` / `@bsv/sdk` sign-magnitude truncating shift (`-7 >> 1 = -3`). */
+function isKnownGoSdkNegRShiftNumBug(
+  lockHex: string,
+  leanAccepted: boolean,
+  bsvAccepted: boolean,
+  goAccepted: boolean,
+): boolean {
+  return (
+    leanAccepted === bsvAccepted &&
+    goAccepted !== leanAccepted &&
+    scriptContainsOpcode(lockHex, 0xb7)
+  );
+}
 
 /** Exact BIP-62 Rule 3 (SCRIPT_VERIFY_MINIMALDATA) check on raw script bytes. */
 function checkMinimalDataHex(hex: string): boolean {
@@ -316,7 +374,28 @@ try {
     leanMap.set(obj.name, obj);
   }
 
+  // Wave 63: Optional/required second independent BSV VM oracle (Go go-sdk)
+  const useGoOracle = fs.existsSync(GO_ORACLE_PATH);
+  if (REQUIRE_GO_ORACLE && !useGoOracle) {
+    console.error(`FAIL: RUNAR_REQUIRE_GO_VM_ORACLE=1 but Go VM oracle not found at ${GO_ORACLE_PATH}`);
+    process.exit(2);
+  }
+  const goMap = new Map<string, { accepted: boolean; error: string | null }>();
+  if (useGoOracle) {
+    const goOut = execFileSync(GO_ORACLE_PATH, ['--batch', manifestPath], {
+      encoding: 'utf-8',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    for (const line of goOut.trim().split('\n')) {
+      if (!line.trim()) continue;
+      const obj = JSON.parse(line);
+      goMap.set(obj.name, obj);
+    }
+  }
+
   let matched = 0;
+  let goMatched = 0;
+  let goKnownRShiftNumBugs = 0;
   let failures = 0;
 
   for (const v of VECTORS) {
@@ -334,13 +413,35 @@ try {
       failures++;
       continue;
     }
-    if (lean.accepted === bsv.accepted) {
+    let ok = true;
+    if (lean.accepted !== bsv.accepted) {
+      ok = false;
+      console.error(
+        `FAIL [${v.name}]: DIVERGENCE (Lean vs @bsv/sdk)! bsv=${bsv.accepted} (err=${bsv.error ?? 'none'}) vs lean=${lean.accepted} (err=${lean.error ?? 'none'}, top=${lean.topHex})`,
+      );
+    }
+    if (useGoOracle) {
+      const goRes = goMap.get(v.name);
+      if (!goRes) {
+        ok = false;
+        console.error(`FAIL [${v.name}]: missing Go go-sdk oracle output`);
+      } else if (goRes.accepted !== lean.accepted || goRes.accepted !== bsv.accepted) {
+        if (isKnownGoSdkNegRShiftNumBug(v.lockHex, lean.accepted, bsv.accepted, goRes.accepted)) {
+          goKnownRShiftNumBugs++;
+        } else {
+          ok = false;
+          console.error(
+            `FAIL [${v.name}]: 3-WAY DIVERGENCE! lean=${lean.accepted} bsv=${bsv.accepted} (err=${bsv.error ?? 'none'}) go-sdk=${goRes.accepted} (err=${goRes.error ?? 'none'})`,
+          );
+        }
+      } else {
+        goMatched++;
+      }
+    }
+    if (ok) {
       matched++;
     } else {
       failures++;
-      console.error(
-        `FAIL [${v.name}]: DIVERGENCE! bsv=${bsv.accepted} (err=${bsv.error ?? 'none'}) vs lean=${lean.accepted} (err=${lean.error ?? 'none'}, top=${lean.topHex})`,
-      );
     }
   }
 
@@ -362,8 +463,11 @@ try {
     }
   }
 
+  const engineDesc = useGoOracle
+    ? `3-Way Stack/Eval.lean == @bsv/sdk == go-sdk (${goMatched}/${VECTORS.length} Go exact, ${goKnownRShiftNumBugs} known upstream go-sdk v1.2.21 negative-OP_RSHIFTNUM bug)`
+    : 'Stack/Eval.lean vs @bsv/sdk Spend';
   console.log(
-    `\nAdversarial VM Differential (Stack/Eval.lean vs @bsv/sdk Spend): ${matched}/${VECTORS.length} exact matches, 0 drifts, ${minChecked - minFailed}/${minChecked} conformance scripts BIP-62 MINIMALDATA, ${failures} failures`,
+    `\nAdversarial VM Differential (${engineDesc}): ${matched}/${VECTORS.length} exact matches, 0 unexpected drifts, ${minChecked - minFailed}/${minChecked} conformance scripts BIP-62 MINIMALDATA, ${failures} failures`,
   );
   process.exit(failures === 0 ? 0 : 1);
 } finally {

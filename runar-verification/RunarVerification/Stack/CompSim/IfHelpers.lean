@@ -614,6 +614,94 @@ theorem runOps_sinkResultBlock {n sinkBelow : Nat} {sm : StackMap} {tags : List 
     simp only [List.nil_append] at hOpsEq
     refine ⟨hSmF, stkF, by rw [hOpsEq]; exact hRunTail, hAlt, hPr, hOut, hPre, hInvF⟩
 
+/-! ### Lockstep `alignInheritedLayout` & `reconcileAndAlignArm` Helpers (Issue #178) -/
+
+/-- Lockstep tag tracker for `Lower.applyAlignDepths`. -/
+def applyAlignDepthsTags : List Nat → StackMap → List SlotTag → Option (StackMap × List SlotTag)
+  | [], sm, tags => some (sm, tags)
+  | d :: ds, sm, tags =>
+      if d < sm.length then
+        applyAlignDepthsTags ds (sm.liftFromDepth d) (liftTagFromDepth tags d)
+      else none
+
+/-- Lockstep tag tracker for `Lower.alignInheritedLayout`. -/
+def alignInheritedLayoutTags (parent : StackMap) (order : List String)
+    (sm : StackMap) (tags : List SlotTag) : Option (StackMap × List SlotTag) :=
+  applyAlignDepthsTags (Lower.alignDepths parent order sm) sm tags
+
+/-- Lockstep tag tracker for `Lower.reconcileAndAlignArm`. -/
+def reconcileAndAlignArmTags (parent : StackMap) (order : List String)
+    (sm : StackMap) (tags : List SlotTag) (drops : List String) : Option (StackMap × List SlotTag) :=
+  match removeConsumedTags sm tags drops with
+  | none => none
+  | some (smDrop, tagsDrop) => alignInheritedLayoutTags parent order smDrop tagsDrop
+
+private theorem runOps_applyAlignDepths :
+    ∀ (ds : List Nat) (sm : StackMap) (tags : List SlotTag)
+      (anf : ANF.Eval.State) (stk : StackState) (smF : StackMap) (tagsF : List SlotTag),
+      StackInvLive sm tags anf stk →
+      applyAlignDepthsTags ds sm tags = some (smF, tagsF) →
+      let res := Lower.applyAlignDepths ds sm
+      res.2 = smF ∧
+      ∃ stkF,
+        runOps res.1 stk = .ok stkF ∧
+        stkF.altstack = stk.altstack ∧
+        stkF.props = stk.props ∧
+        stkF.outputs = stk.outputs ∧
+        stkF.preimage = stk.preimage ∧
+        StackInvLive smF tagsF anf stkF
+  | [], sm, tags, anf, stk, smF, tagsF, hInv, hChk => by
+      simp only [applyAlignDepthsTags, Option.some.injEq, Prod.mk.injEq] at hChk
+      obtain ⟨rfl, rfl⟩ := hChk
+      exact ⟨rfl, stk, Stack.Eval.runOps_nil stk, rfl, rfl, rfl, rfl, hInv⟩
+  | d :: ds, sm, tags, anf, stk, smF, tagsF, hInv, hChk => by
+      unfold applyAlignDepthsTags at hChk
+      by_cases hd : d < sm.length
+      · simp only [hd, ↓reduceIte] at hChk
+        have hdS : d < stk.stack.length := by rw [hInv.lenEq]; exact hd
+        have hRoll := runOps_reconcileRoll hdS
+        have hInv1 := stackInvLive_liftFromDepth hInv hd
+        have ⟨hSmF, stkF, hRunRest, hAlt, hPr, hOut, hPre, hInvF⟩ :=
+          runOps_applyAlignDepths ds (sm.liftFromDepth d) (liftTagFromDepth tags d)
+            anf { stk with stack := stk.stack[d]! :: stk.stack.eraseIdx d } smF tagsF hInv1 hChk
+        unfold Lower.applyAlignDepths
+        dsimp only
+        refine ⟨hSmF, stkF, ?_, hAlt, hPr, hOut, hPre, hInvF⟩
+        rw [Stack.Eval.runOps_append, hRoll]
+        exact hRunRest
+      · simp [hd] at hChk
+
+theorem runOps_reconcileAndAlignArm {parent : StackMap} {order : List String}
+    {sm : StackMap} {tags : List SlotTag} {drops : List String}
+    {anf : ANF.Eval.State} {stk : StackState} {smF : StackMap} {tagsF : List SlotTag}
+    (hInv : StackInvLive sm tags anf stk)
+    (hChk : reconcileAndAlignArmTags parent order sm tags drops = some (smF, tagsF)) :
+    let res := Lower.reconcileAndAlignArm parent order sm drops
+    res.2 = smF ∧
+    ∃ stkF,
+      runOps res.1 stk = .ok stkF ∧
+      stkF.altstack = stk.altstack ∧
+      stkF.props = stk.props ∧
+      stkF.outputs = stk.outputs ∧
+      stkF.preimage = stk.preimage ∧
+      StackInvLive smF tagsF anf stkF := by
+  unfold reconcileAndAlignArmTags at hChk
+  cases hRm : removeConsumedTags sm tags drops with
+  | none => simp [hRm] at hChk
+  | some pRm =>
+      rcases pRm with ⟨smDrop, tagsDrop⟩
+      simp only [hRm] at hChk
+      have ⟨hSmDrop, stk1, hRun1, hAlt1, hPr1, hOut1, hPre1, hInv1⟩ :=
+        runOps_removeConsumedAtDepths hInv hRm
+      have ⟨hSmF, stkF, hRun2, hAlt2, hPr2, hOut2, hPre2, hInvF⟩ :=
+        runOps_applyAlignDepths (Lower.alignDepths parent order smDrop) smDrop tagsDrop anf stk1 smF tagsF hInv1 hChk
+      unfold Lower.reconcileAndAlignArm Lower.alignInheritedLayout
+      dsimp only
+      rw [hSmDrop]
+      refine ⟨hSmF, stkF, ?_, by rw [hAlt2, hAlt1], by rw [hPr2, hPr1], by rw [hOut2, hOut1], by rw [hPre2, hPre1], hInvF⟩
+      rw [Stack.Eval.runOps_append, hRun1]
+      exact hRun2
+
 /-- Lockstep tag tracker for `Lower.adoptDeclaredResults smParent results`, starting
 from the merged post-`OP_ENDIF` stack `(smWith, tagsWith)` where `smWith = results.foldl StackMap.push smParent`. -/
 def adoptDeclaredTags (smParent : StackMap) (tagsWith : List SlotTag) (results : List String) :
@@ -630,7 +718,7 @@ def adoptDeclaredTags (smParent : StackMap) (tagsWith : List SlotTag) (results :
             match m.findFrom? n name with
             | some d =>
                 if d < m.length then
-                  some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n))
+                  some (m.removeAtDepth d, ts.eraseIdx d, if d - n < sink then sink - 1 else d - n)
                 else none
             | none => some (m, ts, sink)
   match st1 with
@@ -647,12 +735,12 @@ private theorem runOps_adoptPhase1_fold (n : Nat) :
         | some (m, ts, sink) =>
             match m.findFrom? n name with
             | some d =>
-                if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n))
+                if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - n < sink then sink - 1 else d - n)
                 else none
             | none => some (m, ts, sink)) = some (m1, t1, sink1) →
       let res := names.foldl (init := (ops0, m0, sink0)) fun (ops, m, sink) name =>
         match m.findFrom? n name with
-        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - n))
+        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - n < sink then sink - 1 else d - n)
         | none   => (ops, m, sink)
       res.2.1 = m1 ∧ res.2.2 = sink1 ∧
       ∃ (tailOps : List StackOp) (stk1 : StackState),
@@ -682,7 +770,7 @@ private theorem runOps_adoptPhase1_fold (n : Nat) :
             have hInvNext := stackInvLive_eraseIdx hInv d
             have ⟨hM1, hS1, tailOps, stk1, hOpsEq, hRunTail, hAlt, hPr, hOut, hPre, hInv1⟩ :=
               runOps_adoptPhase1_fold n nms (ops0 ++ Lower.reconcileRoll d ++ [.drop])
-                (m0.removeAtDepth d) (t0.eraseIdx d) (max sink0 (d - n))
+                (m0.removeAtDepth d) (t0.eraseIdx d) (if d - n < sink0 then sink0 - 1 else d - n)
                 anf { stk0 with stack := stk0.stack.eraseIdx d } m1 t1 sink1 hInvNext hChk
             refine ⟨hM1, hS1, (Lower.reconcileRoll d ++ [.drop]) ++ tailOps, stk1,
               by rw [hOpsEq]; simp [List.append_assoc], ?_, hAlt, hPr, hOut, hPre, hInv1⟩
@@ -694,7 +782,7 @@ private theorem runOps_adoptPhase1_fold (n : Nat) :
                 | none => none
                 | some (m, ts, sink) =>
                     match m.findFrom? n name with
-                    | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - n)) else none
+                    | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - n < sink then sink - 1 else d - n) else none
                     | none => some (m, ts, sink)) = none := by
               intro ys; induction ys with | nil => rfl | cons _ ys ih => exact ih
             rw [hNone nms] at hChk; cases hChk
@@ -721,7 +809,7 @@ theorem runOps_adoptDeclaredResults {smParent : StackMap} {tagsWith : List SlotT
         | none => none
         | some (m, ts, sink) =>
             match m.findFrom? results.length name with
-            | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - results.length)) else none
+            | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - results.length < sink then sink - 1 else d - results.length) else none
             | none => some (m, ts, sink)) with
   | none => simp [hSt1] at hChk
   | some triple =>
@@ -737,7 +825,7 @@ theorem runOps_adoptDeclaredResults {smParent : StackMap} {tagsWith : List SlotT
           (results.reverse.foldl (init := (([] : List StackOp), results.foldl StackMap.push smParent, 0))
             fun (ops, m, sink) name =>
               match m.findFrom? results.length name with
-              | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - results.length))
+              | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < sink then sink - 1 else d - results.length)
               | none => (ops, m, sink)) = (tail1, m1, sinkBelow) :=
         Prod.ext hOps1 (Prod.ext hM1 hS1)
       have hRes : Lower.adoptDeclaredResults smParent results =
@@ -748,13 +836,13 @@ theorem runOps_adoptDeclaredResults {smParent : StackMap} {tagsWith : List SlotT
         have hF : ∀ (f : List StackOp × StackMap × Nat → String → List StackOp × StackMap × Nat),
             (∀ x name, f x name =
               match x.2.1.findFrom? results.length name with
-              | some d => (x.1 ++ Lower.reconcileRoll d ++ [.drop], x.2.1.removeAtDepth d, max x.2.2 (d - results.length))
+              | some d => (x.1 ++ Lower.reconcileRoll d ++ [.drop], x.2.1.removeAtDepth d, if d - results.length < x.2.2 then x.2.2 - 1 else d - results.length)
               | none => (x.1, x.2.1, x.2.2)) →
             List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse = (tail1, m1, sinkBelow) := by
           intro f hf
           have hfeq : f = fun (ops, m, sink) name =>
               match m.findFrom? results.length name with
-              | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max sink (d - results.length))
+              | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < sink then sink - 1 else d - results.length)
               | none => (ops, m, sink) := by
             funext ⟨ops, m, sink⟩ name
             exact hf (ops, m, sink) name
@@ -890,6 +978,38 @@ theorem removeConsumedAtDepths_snd_eq {sm smF : StackMap} {tags tagsF : List Slo
   unfold Lower.removeConsumedAtDepths
   exact removeConsumedAtDepths_go_snd_eq (Lower.dropDepthsFor sm names) sm smF tags tagsF h
 
+theorem applyAlignDepths_snd_eq :
+    ∀ (ds : List Nat) (sm smF : StackMap) (tags tagsF : List SlotTag),
+      applyAlignDepthsTags ds sm tags = some (smF, tagsF) →
+      (Lower.applyAlignDepths ds sm).2 = smF
+  | [], sm, smF, _, _, h => by
+      simp only [applyAlignDepthsTags, Option.some.injEq, Prod.mk.injEq] at h
+      exact h.1
+  | d :: ds, sm, smF, tags, tagsF, h => by
+      unfold applyAlignDepthsTags at h
+      by_cases hd : d < sm.length
+      · simp only [hd, ↓reduceIte] at h
+        unfold Lower.applyAlignDepths
+        dsimp only
+        exact applyAlignDepths_snd_eq ds (sm.liftFromDepth d) smF (liftTagFromDepth tags d) tagsF h
+      · simp [hd] at h
+
+theorem reconcileAndAlignArm_snd_eq {parent : StackMap} {order : List String}
+    {sm smF : StackMap} {tags tagsF : List SlotTag} {drops : List String}
+    (h : reconcileAndAlignArmTags parent order sm tags drops = some (smF, tagsF)) :
+    (Lower.reconcileAndAlignArm parent order sm drops).2 = smF := by
+  unfold reconcileAndAlignArmTags at h
+  cases hRm : removeConsumedTags sm tags drops with
+  | none => simp [hRm] at h
+  | some pRm =>
+      rcases pRm with ⟨smDrop, tagsDrop⟩
+      simp only [hRm] at h
+      have hSmDrop := removeConsumedAtDepths_snd_eq hRm
+      unfold Lower.reconcileAndAlignArm Lower.alignInheritedLayout
+      dsimp only
+      rw [hSmDrop]
+      exact applyAlignDepths_snd_eq _ smDrop smF tagsDrop tagsF h
+
 theorem trimArmToDepth_snd_eq (k target : Nat) :
     ∀ (fuel : Nat) (sm smF : StackMap) (tags tagsF : List SlotTag),
       trimArmTags k target fuel sm tags = some (smF, tagsF) →
@@ -979,11 +1099,11 @@ private theorem adoptPhase1_fold_snd_eq (n : Nat) :
         | none => none
         | some (m, ts, s) =>
             match m.findFrom? n name with
-            | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max s (d - n)) else none
+            | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - n < s then s - 1 else d - n) else none
             | none => some (m, ts, s)) = some (m1, ts1, sinkBelow) →
       let r := names.foldl (init := (acc, sm, sink)) fun (ops, m, s) name =>
         match m.findFrom? n name with
-        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max s (d - n))
+        | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - n < s then s - 1 else d - n)
         | none => (ops, m, s)
       r.2.1 = m1 ∧ r.2.2 = sinkBelow
   | [], _, sm, m1, _, _, sink, sinkBelow, h => by
@@ -999,7 +1119,7 @@ private theorem adoptPhase1_fold_snd_eq (n : Nat) :
           simp only [hFind] at h ⊢
           by_cases hLt : d < sm.length
           · simp only [hLt, ↓reduceIte] at h
-            exact adoptPhase1_fold_snd_eq n nms _ (sm.removeAtDepth d) m1 (tags.eraseIdx d) ts1 (max sink (d - n)) sinkBelow h
+            exact adoptPhase1_fold_snd_eq n nms _ (sm.removeAtDepth d) m1 (tags.eraseIdx d) ts1 (if d - n < sink then sink - 1 else d - n) sinkBelow h
           · simp only [hLt, ↓reduceIte] at h
             have hNone : ∀ (l : List String),
                 l.foldl (init := (none : Option (StackMap × List SlotTag × Nat))) (fun acc name =>
@@ -1007,7 +1127,7 @@ private theorem adoptPhase1_fold_snd_eq (n : Nat) :
                   | none => none
                   | some (m, ts, s) =>
                       match m.findFrom? n name with
-                      | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max s (d - n)) else none
+                      | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - n < s then s - 1 else d - n) else none
                       | none => some (m, ts, s)) = none := by
               intro l; induction l with | nil => rfl | cons _ _ ih => exact ih
             rw [hNone] at h; cases h
@@ -1024,7 +1144,7 @@ theorem adoptDeclaredResults_snd_eq {smParent smF : StackMap} {tagsWith tagsF : 
         | none => none
         | some (m, ts, sink) =>
             match m.findFrom? results.length name with
-            | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, max sink (d - results.length)) else none
+            | some d => if d < m.length then some (m.removeAtDepth d, ts.eraseIdx d, if d - results.length < sink then sink - 1 else d - results.length) else none
             | none => some (m, ts, sink)) with
   | none => simp [hSt1] at h
   | some triple =>
@@ -1038,13 +1158,13 @@ theorem adoptDeclaredResults_snd_eq {smParent smF : StackMap} {tagsWith tagsF : 
       have hF : ∀ (f : List StackOp × StackMap × Nat → String → List StackOp × StackMap × Nat),
           (∀ x name, f x name =
             match x.2.1.findFrom? results.length name with
-            | some d => (x.1 ++ Lower.reconcileRoll d ++ [.drop], x.2.1.removeAtDepth d, max x.2.2 (d - results.length))
+            | some d => (x.1 ++ Lower.reconcileRoll d ++ [.drop], x.2.1.removeAtDepth d, if d - results.length < x.2.2 then x.2.2 - 1 else d - results.length)
             | none => (x.1, x.2.1, x.2.2)) →
           (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2 = (m1, sinkBelow) := by
         intro f hf
         have hfeq : f = fun (ops, m, s) name =>
             match m.findFrom? results.length name with
-            | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, max s (d - results.length))
+            | some d => (ops ++ Lower.reconcileRoll d ++ [.drop], m.removeAtDepth d, if d - results.length < s then s - 1 else d - results.length)
             | none => (ops, m, s) := by
           funext ⟨ops, m, s⟩ name; exact hf (ops, m, s) name
         rw [hfeq]
@@ -1052,7 +1172,7 @@ theorem adoptDeclaredResults_snd_eq {smParent smF : StackMap} {tagsWith tagsF : 
       have hG : ∀ (f : List StackOp × StackMap × Nat → String → List StackOp × StackMap × Nat),
           (∀ x name, f x name =
             match x.2.1.findFrom? results.length name with
-            | some d => (x.1 ++ Lower.reconcileRoll d ++ [.drop], x.2.1.removeAtDepth d, max x.2.2 (d - results.length))
+            | some d => (x.1 ++ Lower.reconcileRoll d ++ [.drop], x.2.1.removeAtDepth d, if d - results.length < x.2.2 then x.2.2 - 1 else d - results.length)
             | none => (x.1, x.2.1, x.2.2)) →
           (Lower.sinkResultBlock results.length
             (List.foldl f ([], results.foldl StackMap.push smParent, 0) results.reverse).2.2

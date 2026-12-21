@@ -3,6 +3,7 @@ import RunarVerification.Script.Parse
 import RunarVerification.Stack.Eval
 import RunarVerification.Stack.Accept
 import RunarVerification.Stack.NumEncoding
+import RunarVerification.Stack.CompSim.BsvConsensusSemantics
 
 /-!
 # Adversarial Bitcoin Script VM Oracle (`vmOracle`)
@@ -26,6 +27,7 @@ open RunarVerification.ANF.Eval (Value EvalError)
 open RunarVerification.Script.Parse (parseScript)
 open RunarVerification.Stack (StackOp encodeMinimalLE)
 open RunarVerification.Stack.Eval (StackState runOps scriptAccepts)
+open RunarVerification.Stack.CompSim.BsvConsensusSemantics (splitTopLevelOpReturn runOpsPostGenesis)
 
 namespace RunarVerification.VmOracle
 
@@ -87,7 +89,9 @@ def evalPair (name unlockHex lockHex : String) : VmResult :=
   | _, none =>
       { name, accepted := false, stackLen := 0, topHex := none, error := some "hexDecode:lock" }
   | some uBytes, some lBytes =>
-      match parseScript uBytes, parseScript lBytes with
+      let (uCode, _) := splitTopLevelOpReturn uBytes
+      let (lCode, _) := splitTopLevelOpReturn lBytes
+      match parseScript uCode, parseScript lCode with
       | .error e, _ =>
           { name, accepted := false, stackLen := 0, topHex := none,
             error := some s!"parseError:unlock:{repr e}" }
@@ -96,19 +100,18 @@ def evalPair (name unlockHex lockHex : String) : VmResult :=
             error := some s!"parseError:lock:{repr e}" }
       | .ok uOps, .ok lOps =>
           let initState : StackState := {}
-          match runOps uOps initState with
+          match runOpsPostGenesis uOps initState with
           | .error e =>
               { name, accepted := false, stackLen := 0, topHex := none,
                 error := some s!"unlock:{errorToString e}" }
-          | .ok afterUnlock =>
+          | .ok (_, afterUnlock) =>
               -- Bitcoin Script clears altstack between scriptSig and scriptPubKey.
               let lockInit : StackState := { afterUnlock with altstack := [] }
-              let res := runOps lOps lockInit
-              match res with
+              match runOpsPostGenesis lOps lockInit with
               | .error e =>
                   { name, accepted := false, stackLen := 0, topHex := none,
                     error := some s!"lock:{errorToString e}" }
-              | .ok finalState =>
+              | .ok (_, finalState) =>
                   let acc := scriptAccepts (.ok finalState)
                   let top := finalState.stack.head?.map valueToHex
                   { name, accepted := acc, stackLen := finalState.stack.length,
@@ -157,7 +160,11 @@ def runSelfTest : IO UInt32 := do
     , ("notif-no-else-falsy",       "00",   "645168",         true)    -- 0 NOTIF 1 ENDIF
     , ("untaken-if-skips-divzero",  "00",   "63510096675168", true)    -- 0 IF 1 0 DIV ELSE 1 ENDIF
     , ("untaken-if-skips-return",   "00",   "636a675168",     true)    -- 0 IF RETURN ELSE 1 ENDIF
-    , ("taken-return-rejects",      "51",   "636a675168",     false)   -- 1 IF RETURN ELSE 1 ENDIF
+    , ("taken-return-rejects",      "51",   "636a675168",     false)   -- 1 IF RETURN ELSE 1 ENDIF (empty stack -> false)
+    , ("postgen-opreturn-state-ok", "5553", "93589c6a080102030405060708", true) -- Wave 63 post-Genesis OP_RETURN state tail
+    , ("postgen-opreturn-raw-tail", "51",   "6a4cffffdead",   true)    -- Wave 63 raw unparseable state tail ignored
+    , ("postgen-taken-if-return-ok","5151", "636a04deadbeef6800", true) -- Wave 63 nested taken OP_RETURN halts truthy
+    , ("codesep-with-opreturn-ok",  "5255", "ab95ab5a9cab6a080000000000000001", true) -- Wave 63 OP_CODESEPARATOR + OP_RETURN
     , ("altstack-roundtrip",        "57",   "6b6c579c",       true)    -- 7 TOALT FROMALT 7 NUMEQUAL
     , ("altstack-cleared-boundary", "516b", "6c",             false)   -- altstack cleared between unlock & lock
     , ("altstack-underflow-rejects","",     "6c",             false)   -- FROMALT on empty aborts

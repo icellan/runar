@@ -3133,8 +3133,11 @@ class _LoweringContext:
                         self.emit_op(StackOp(op="drop"))
                         self.sm.pop()
                         post_endif_drops += 1
-                        if d - n_declared > sink_below:
-                            sink_below = d - n_declared
+                        crossed = d - n_declared
+                        if crossed < sink_below:
+                            sink_below -= 1
+                        else:
+                            sink_below = crossed
                         break
                     d += 1
 

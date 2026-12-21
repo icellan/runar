@@ -115,6 +115,8 @@ func main() {
 	// fixed-VK verifier and takes no --source file at all. (The raw
 	// AssertGroth16WitnessAssisted is a compile error — GK-BUG-006.)
 	groth16WAVKey := flag.String("groth16-wa-vk", "", "path to a SP1-format Groth16 vk.json file; required to compile a --source/--ir contract whose method body calls assertGroth16WitnessAssistedWithMSM (bind the statement with vk.json pinnedPublicInputs or groth16PublicInput assertions)")
+	verifyLean := flag.Bool("verify-lean", false, "verify compiled script byte-for-byte with Lean 4 `runarVerify` and attach leanCertificate")
+	verifyLeanDirect := flag.Bool("verify-lean-direct", false, "like --verify-lean, but fail closed if canonical-ctor template fallback is needed (requires direct proof)")
 	flag.Parse()
 
 	opts := compiler.CompileOptions{
@@ -294,6 +296,30 @@ func main() {
 	// the full hex/asm/artifact output.
 	if emitIRHandled {
 		return
+	}
+
+	if *verifyLean || *verifyLeanDirect {
+		var anfBytes []byte
+		var anfErr error
+		if *irFile != "" {
+			anfBytes, anfErr = os.ReadFile(*irFile)
+		} else if artifact.ANF != nil {
+			anfBytes, anfErr = json.Marshal(artifact.ANF)
+		} else {
+			anfErr = fmt.Errorf("ANF IR not available for Lean verification")
+		}
+		if anfErr != nil {
+			fmt.Fprintf(os.Stderr, "Lean verification error: %v\n", anfErr)
+			os.Exit(1)
+		}
+		foldOn := *sourceFile != "" && !*disableConstFold
+		cert, lErr := verifyArtifactWithLean(anfBytes, artifact.Script, foldOn, *verifyLeanDirect)
+		if lErr != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", lErr)
+			os.Exit(1)
+		}
+		artifact.LeanCertificate = cert
+		fmt.Fprintf(os.Stderr, "Lean 4 verified: %s (%s, %s, compilerAxioms=%d)\n", cert.Theorem, cert.Deployment, cert.Fold, cert.CompilerAxioms)
 	}
 
 	// Determine output

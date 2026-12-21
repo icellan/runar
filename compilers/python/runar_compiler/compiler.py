@@ -118,6 +118,8 @@ class Artifact:
     # PQ-F1: constructor params passed directly as a post-quantum verifier's
     # public key: [{"index", "name", "scheme", "length"}]. None when empty.
     pq_pub_key_params: list | None = None
+    # Lean 4 proof certificate attached by `--verify-lean` / `--verify-lean-direct`.
+    lean_certificate: dict | None = None
 
 
 
@@ -1288,6 +1290,8 @@ def artifact_to_json(artifact: Artifact) -> str:
     d["buildTimestamp"] = artifact.build_timestamp
     if artifact.anf is not None:
         d["anf"] = _serialize_anf_program(artifact.anf)
+    if artifact.lean_certificate is not None:
+        d["leanCertificate"] = artifact.lean_certificate
     return json.dumps(d, indent=2)
 
 

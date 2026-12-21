@@ -22,6 +22,7 @@ pub mod woc_provider;
 pub mod ordinals;
 pub mod gorillapool;
 pub mod wots_plus_wallet;
+pub mod lean_certificate;
 
 pub use types::*;
 pub use state::{serialize_state, deserialize_state, extract_state_from_script, find_last_op_return};
@@ -54,6 +55,12 @@ pub use gorillapool::GorillaPoolProvider;
 pub use wots_plus_wallet::{
     spend_wots_plus_wallet, wots_plus_addresses, wots_plus_wallet_contract, wots_plus_wallet_key,
     wots_plus_wallet_template_artifact, WotsPlusWalletKey,
+};
+pub use lean_certificate::{
+    DeployedCoverageLevel, VerifyLeanCertificateOptions, LeanCertificateVerificationResult,
+    DeployedLockingScriptVerificationResult, compute_artifact_script_sha256,
+    verify_lean_certificate, verify_contract_instance, verify_deployed_locking_script,
+    assert_valid_lean_certificate,
 };
 pub use errors::{ScriptSizeExceededError, assert_script_hex_under_limit, MAX_SCRIPT_BYTES};
 pub use envelope::{
