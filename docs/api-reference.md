@@ -25,15 +25,15 @@ npx runar <command> [options]
 Initialize a new Rúnar project in the current directory.
 
 ```bash
-runar init [project-name]
+runar init [project-name] [-l ts|zig|go|rust|python|ruby]
 ```
 
-Creates a project scaffold with:
-- `package.json` with Rúnar dependencies
-- `tsconfig.json` configured for Rúnar
-- `contracts/` directory with a sample contract
-- `tests/` directory with a sample test
-- `artifacts/` directory (gitignored)
+The default TypeScript scaffold has:
+- `package.json` and `tsconfig.json` at the root
+- `contract/` with a sample contract (`P2PKH.runar.ts`), its test, an `integration/` directory and a gitignored `artifacts/` directory
+- `src/generated/` for codegen output
+
+Other languages (`--lang`) get that language's own layout.
 
 ### `runar compile`
 
@@ -58,7 +58,7 @@ runar compile contracts/P2PKH.runar.ts --output ./build --asm
 
 # Output:
 # Compiling: /path/to/contracts/P2PKH.runar.ts
-#   Artifact written: /path/to/build/P2PKH.json
+#   Artifact written: /path/to/build/P2PKH.runar.json
 #
 #   ASM (P2PKH):
 #   OP_DUP OP_HASH160 <pubKeyHash> OP_EQUALVERIFY OP_CHECKSIG
@@ -89,11 +89,12 @@ runar deploy <artifact-path> [options]
 | `--network <net>` | Yes | `mainnet` or `testnet` |
 | `--key <wif>` | Yes | WIF-encoded private key for funding the deployment |
 | `--satoshis <n>` | No (default: `10000`) | Amount of satoshis to lock in the contract UTXO |
+| `--args <values...>` | When the constructor has parameters | Constructor values in ABI order: integers decimal, byte strings hex, booleans `true`/`false` |
 
 **Example:**
 
 ```bash
-runar deploy ./artifacts/P2PKH.json --network testnet --key cN1... --satoshis 10000
+runar deploy ./artifacts/P2PKH.runar.json --network testnet --key cN1... --satoshis 10000 --args <pubKeyHash-hex>
 
 # Output:
 # Deploying contract: P2PKH
@@ -141,10 +142,10 @@ The `<artifacts...>` argument accepts one or more artifact paths and supports sh
 
 ```bash
 # Single artifact
-runar codegen artifacts/Auction.json -o src/generated/
+runar codegen artifacts/Auction.runar.json -o src/generated/
 
 # Multiple artifacts
-runar codegen artifacts/Auction.json artifacts/Counter.json -o src/generated/
+runar codegen artifacts/Auction.runar.json artifacts/Counter.runar.json -o src/generated/
 
 # Glob pattern
 runar codegen artifacts/*.json -o src/generated/
@@ -183,10 +184,10 @@ runar debug <artifact> [options]
 **Examples:**
 
 ```bash
-runar debug build/P2PKH.json --method unlock --args '{"sig":"30...","pubKey":"02..."}'
+runar debug build/P2PKH.runar.json --method unlock --args '{"sig":"30...","pubKey":"02..."}'
 
 # Break at a source line, then step
-runar debug build/Counter.json --method increment --break Counter.runar.ts:14
+runar debug build/Counter.runar.json --method increment --break Counter.runar.ts:14
 ```
 
 ### `runar analyze`
@@ -214,7 +215,7 @@ runar analyze <input> [options]
 **Examples:**
 
 ```bash
-runar analyze build/P2PKH.json
+runar analyze build/P2PKH.runar.json
 runar analyze script.hex --severity warning
 runar analyze 76a914...88ac --json
 ```
@@ -244,7 +245,7 @@ runar decompile <input> [options]
 **Examples:**
 
 ```bash
-runar decompile build/P2PKH.json
+runar decompile build/P2PKH.runar.json
 cat script.hex | runar decompile - --quiet
 runar decompile stas-faucet.hex --raw -o Recovered.runar.ts
 ```

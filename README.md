@@ -607,16 +607,17 @@ turbo run build --force        # ignore the cache, compile every package here
 `package.json` and `package-lock.json` (`tsx`, `typescript`, `fast-check`), so
 `pnpm install` does not install it and every conformance script fails to resolve
 `tsx` until you run `npm ci` there. CI does the same thing in three jobs. The
-non-TS tiers additionally need their own toolchains built (`cd compilers/go && go
-build`, `cargo build --release`, `zig build`, `./gradlew build`) before the
-cross-tier runner can find them.
+non-TS tiers additionally need their own toolchains built (`cd compilers/go &&
+go build -o runar-go .`, `cargo build --release`, `zig build`, `./gradlew build`) before the
+cross-tier runner can find them. The Python suites also need the dev extra,
+which brings `bsv-sdk`: `pip install -e 'packages/runar-py[dev]'`.
 
 Three layered local-test entry points — pick the one matching your loop:
 
 | Command | Scope | Use when |
 |---|---|---|
 | `pnpm test` | TS unit suites only (workspace `turbo run test`). ~30 s. | Iterating on a single TS package. |
-| `pnpm test:all` | `test` + `conformance:all` + `examples:all` + `e2e:all` + `wallet-client:all`. Excludes regtest integration. ~10–20 min. | Pre-PR sanity. Every cross-tier check the project owns *except* the live BSV regtest node. |
+| `pnpm test:all` | `test` + `test:root` + `conformance:all` + `examples:all` + `e2e:all` + `wallet-client:all`. Needs two local services: the mock wallet (`integration/mock-wallet/mock-wallet.sh start`, then `export RUNAR_WALLET_ENDPOINT=http://127.0.0.1:18480`; the Rust wallet test fails without it) and a regtest node (`pnpm integration:svnode:start`; `wallet-client:ruby` aborts without it). Does not run the integration suites. ~10–20 min. | Pre-PR sanity. Every cross-tier check the project owns short of the integration suites. |
 | `pnpm test:ci` | `test:all` + `integration:all` + `test:ci-local` (the 45 `ci-local:*` steps: per-tier compiler/SDK suites, native builds, conformance vitest directories, drift checks). Requires `pnpm integration:svnode:start` first. ~45–60 min for the `test:ci-local` chain alone. | Mirrors CI except the merge-base lint gates, the network-setup step (`bundle install`) and the cross-target Zig build. `tests/n283-test-ci-mirrors-ci-contract.test.ts` pins that remaining gap. Passing here does not guarantee CI passes; that test is where the counted difference lives. |
 
 Per-tier escape hatches (run an individual compiler / SDK / examples suite):
