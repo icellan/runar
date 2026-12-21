@@ -101,8 +101,9 @@ is fail-closed (`OP_0 OP_VERIFY`).
 Because the honest proof is rejected too, no on-chain rejection here shows that
 an individual check works. `EmitFullSP1FriVerifierBody` samples each FRI query
 index and drops it, so the input-batch MMCS verify, the FRI fold chain and the
-final-poly Horner equality are never emitted. That gap is what keeps the body
-fail-closed; see `docs/sp1-fri-verifier.md`.
+final-poly Horner equality are never emitted. The Steps 6/7 out-of-domain
+constraint check is not emitted either. All four must land before the abort can
+be removed; see `docs/sp1-fri-verifier.md`.
 
 ## Consumed by
 

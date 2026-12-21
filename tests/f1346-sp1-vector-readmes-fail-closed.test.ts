@@ -32,6 +32,12 @@ describe('F-1346: SP1 FRI vector READMEs', () => {
     }
   });
 
+  it('lists all four checks that are not emitted', () => {
+    const text = read('corruptions/README.md').replace(/\s+/g, ' ');
+    expect(text).toContain('out-of-domain constraint check');
+    expect(text).toContain('All four must land before the abort can be removed');
+  });
+
   it('gen.go reproduces the committed bad_vk README', () => {
     const gen = read('corruptions/gen.go');
     const literal = /const badVkReadme = `([\s\S]*?)`\n\n/.exec(gen)![1]!;
