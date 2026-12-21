@@ -1454,6 +1454,15 @@ const Parser = struct {
             _ = self.bump();
             return null;
         }
+        // F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        // (it used to parse as a call to the builtin `assert`). Refuse it and
+        // skip to the `;`.
+        if (self.checkIdent("assert")) {
+            self.addError(lex_diag.JAVA_ASSERT_STATEMENT);
+            while (self.current.kind != .semicolon and self.current.kind != .rbrace and self.current.kind != .eof) _ = self.bump();
+            if (self.current.kind == .semicolon) _ = self.bump();
+            return null;
+        }
         // if (cond) { ... } else { ... }
         if (self.checkIdent("if")) return self.parseIfStmt();
         // for (init; cond; update) { ... }

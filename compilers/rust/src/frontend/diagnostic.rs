@@ -239,6 +239,12 @@ pub fn java_method_without_body_message(name: &str) -> String {
 pub const JAVA_EXTRA_TOP_LEVEL_DECLARATION: &str =
     "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
 
+/// F-0789: the Java `assert` keyword statement in a .runar.java method body.
+/// The Rúnar Java subset has no assertion statement (docs/formats/java.md);
+/// assertions are assertThat(...).
+pub const JAVA_ASSERT_STATEMENT: &str =
+    "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)";
+
 /// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
 /// is the AST name of the real constructor, so such a method was installed as
 /// the constructor (Go, Python) or dropped from the method list (TS, Rust,

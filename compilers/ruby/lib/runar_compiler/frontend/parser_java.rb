@@ -1133,6 +1133,17 @@ module RunarCompiler
           return nil
         end
 
+        # F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        # (it used to parse as a call to the builtin `assert`). Refuse it and
+        # skip to the `;`.
+        if check(TOK_IDENT) && peek.value == "assert"
+          @errors << Diagnostic.new(message: Frontend::JAVA_ASSERT_STATEMENT,
+                                    severity: Severity::ERROR, loc: loc)
+          advance until check(TOK_SEMI) || check(TOK_RBRACE) || check(TOK_EOF)
+          advance if check(TOK_SEMI)
+          return nil
+        end
+
         # return [expr];
         if check(TOK_RETURN)
           advance

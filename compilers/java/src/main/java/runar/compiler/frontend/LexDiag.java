@@ -217,6 +217,12 @@ final class LexDiag {
     static final String JAVA_EXTRA_TOP_LEVEL_DECLARATION =
         "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
 
+    /** F-0789: the Java {@code assert} keyword statement in a .runar.java
+     *  method body. The Rúnar Java subset has no assertion statement
+     *  (docs/formats/java.md); assertions are assertThat(...). */
+    static final String JAVA_ASSERT_STATEMENT =
+        "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)";
+
     /** F-0760: a .runar.java method declared without a body (`void f(...);`,
      * abstract or not). It used to be given an empty body by TS, Go, Zig and Java. */
     static String javaMethodWithoutBody(String name) {

@@ -231,6 +231,12 @@ module RunarCompiler
     JAVA_EXTRA_TOP_LEVEL_DECLARATION =
       "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class"
 
+    # F-0789: the Java `assert` keyword statement in a .runar.java method body.
+    # The Rúnar Java subset has no assertion statement (docs/formats/java.md);
+    # assertions are assertThat(...).
+    JAVA_ASSERT_STATEMENT =
+      "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)"
+
     JAVA_METHOD_NAMED_CONSTRUCTOR =
       "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name"
 

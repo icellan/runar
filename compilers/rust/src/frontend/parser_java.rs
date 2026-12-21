@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_ASSERT_STATEMENT, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -1477,6 +1477,17 @@ impl<'a> JavaParser<'a> {
             TokenType::For => {
                 self.advance();
                 self.parse_for_statement(loc)
+            }
+
+            // F-0789: the Java `assert` keyword statement is not Rúnar's
+            // assertion (it used to parse as a call to the builtin `assert`).
+            // Refuse it and skip to the `;`, which the block loop consumes.
+            TokenType::Ident(ref n) if n == "assert" => {
+                self.error(JAVA_ASSERT_STATEMENT);
+                while !matches!(self.current().typ, TokenType::Semi | TokenType::RBrace | TokenType::Eof) {
+                    self.advance();
+                }
+                None
             }
 
             TokenType::Return => {
@@ -3769,6 +3780,27 @@ mod tests {
                 arg,
                 r.errors
             );
+        }
+    }
+
+    /// F-0789: the refused `assert` statement is the only error, also as the
+    /// last statement of a block. `parse_block` advances one token after a
+    /// statement that yields `None`, so consuming the `;` too would swallow
+    /// the closing `}` and report the rest of the file as errors.
+    #[test]
+    fn f0789_assert_statement_is_one_error_and_does_not_swallow_the_block_end() {
+        for stmt in [
+            "assert(sig == sig);",
+            "if (true) { assert(sig == sig); }",
+            "assert sig == sig : \"m\";",
+        ] {
+            let src = P2PKH_SOURCE.replace(
+                "void unlock(Sig sig, PubKey pubKey) {",
+                &format!("void other(Sig sig) {{ {} }}\n@Public void unlock(Sig sig, PubKey pubKey) {{", stmt),
+            );
+            let r = parse_java(&src, Some("P2PKH.runar.java"));
+            let msgs: Vec<&str> = r.errors.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(msgs, [JAVA_ASSERT_STATEMENT], "{}", stmt);
         }
     }
 }

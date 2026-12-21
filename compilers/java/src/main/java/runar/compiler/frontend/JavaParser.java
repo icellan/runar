@@ -811,6 +811,13 @@ public final class JavaParser {
             // A bare block inside a block flattens.
             throw new ParseException("nested blocks are unsupported in " + filename + " (at " + loc.line() + ":" + loc.column() + ")");
         }
+        if (s.getKind() == Tree.Kind.ASSERT) {
+            // F-0789: the Java `assert` statement is not Rúnar's assertion; the
+            // shared sentence names assertThat (it used to be the generic
+            // "unsupported statement kind ASSERT").
+            throw new ParseException(filename + ":" + loc.line() + ":" + loc.column() + ": "
+                + LexDiag.JAVA_ASSERT_STATEMENT);
+        }
         throw new ParseException("unsupported statement kind " + s.getKind() + " in " + filename);
     }
 

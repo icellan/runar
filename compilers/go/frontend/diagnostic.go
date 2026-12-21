@@ -212,6 +212,11 @@ func JavaMethodWithoutBodyMsg(name string) string {
 // declaration used to be silently discarded.
 const JavaExtraTopLevelDeclarationMsg = "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class"
 
+// JavaAssertStatementMsg is F-0789's refusal of the Java `assert` keyword
+// statement in a .runar.java method body. The Rúnar Java subset has no
+// assertion statement (docs/formats/java.md); assertions are assertThat(...).
+const JavaAssertStatementMsg = "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)"
+
 // JavaMethodNamedConstructorMsg is F-0358's refusal of an ordinary
 // .runar.java method named `constructor`. `constructor` is the AST name of the
 // real constructor, so such a method was installed as the constructor (Go,

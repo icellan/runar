@@ -50,6 +50,7 @@ import {
   staticFieldMessage,
   JAVA_METHOD_NAMED_CONSTRUCTOR,
   JAVA_EXTRA_TOP_LEVEL_DECLARATION,
+  JAVA_ASSERT_STATEMENT,
   javaMethodWithoutBody,
   JAVA_FROM_HEX_RECEIVER,
   JAVA_GENERIC_NEW,
@@ -966,6 +967,17 @@ class JavaParser {
         this.advance();
         return null;
       default:
+        // F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        // (it used to parse as a call to the builtin `assert`). Refuse it and
+        // skip to the `;`.
+        if (t.type === 'ident' && t.value === 'assert') {
+          this.errorAt(t, JAVA_ASSERT_STATEMENT);
+          while (this.current().type !== ';' && this.current().type !== '}' && this.current().type !== 'eof') {
+            this.advance();
+          }
+          this.match(';');
+          return null;
+        }
         return this.parseExpressionOrDeclStatement(loc);
     }
   }

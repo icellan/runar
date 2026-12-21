@@ -331,7 +331,7 @@ class TestJavaAnnotationNames:
         class C extends SmartContract {
             C() { super(); }
             @runar.lang.annotations.Public
-            void check() { assert(true); }
+            void check() { assertThat(true); }
         }
         """
         result = parse_source(src, "C.runar.java")
@@ -351,7 +351,7 @@ class TestJavaAnnotationNames:
         class C extends SmartContract {
             C() { super(); }
             @Publlic
-            void check() { assert(true); }
+            void check() { assertThat(true); }
         }
         """
         result = parse_source(src, "C.runar.java")
