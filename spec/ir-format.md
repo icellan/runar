@@ -93,9 +93,20 @@ Temporaries are named sequentially starting from `t0` within each method body:
 t0, t1, t2, t3, ...
 ```
 
-The numbering resets for each method and is shared by the method body and every nested `if` arm and `loop` body. A nested body is lowered before its enclosing node is named, so an `if` or `loop` binding has a higher number than the temporaries inside it, and the top-level list has gaps where those temporaries were used.
+The numbering starts at `t0` in each method. The method body, `if` arms and `loop` bodies draw from one counter as they are lowered, but the final names are not a dense or ordered sequence. Two sibling arms can both use the same `t{i}`. An `if` can carry the same name as a temporary inside one of its arms. Later passes remove bindings (gaps) and insert new ones with numbers above the method's maximum, so textual order need not be numeric order. Resolve a reference by name and scope, never by comparing numbers.
 
 **Exception: variable declarations and reassignments.** When the source code declares a variable (e.g., `let x = ...`) or reassigns one, the compiler emits a binding using the original variable name (e.g., `x`) instead of a sequential temp name. These named bindings are interleaved with the `t{i}` temporaries and do not affect the sequential numbering of temp names. For example, a method body might contain: `t0, t1, x, t2, t3, counter, t4, ...`.
+
+**Other compiler-generated names.** `@` cannot occur in a source identifier. The other families below are reserved, and a source program that declares such a name is refused (the EC optimizer instead picks names the method does not use).
+
+| Name | Meaning |
+|---|---|
+| `__merge$<i>` | Copy of the `i`-th entry of `results`. An `if` that carries `results` ends each arm with one `__merge$<i>` binding per result, followed by one rebind per result (`update_prop` for a property) |
+| `<name>@local` | Local, loop variable or private-helper parameter whose name equals a property name |
+| `<name>@<n>` | Block-scoped declaration that reuses a name already in scope, or a name already bound by an earlier inlined helper. `n` counts from 1 per method |
+| `<name>__<i>` | Element `i` of an expanded `FixedArray` |
+| `__idx_<n>`, `__val_<n>` | Hoisted index and value of a `FixedArray` element access. `n` is one counter shared by both families |
+| `<binding>_<suffix>` | Bindings the EC optimizer inserts, for example `t2_inf`, `t2_ok`, `t2_gate` |
 
 ---
 
@@ -251,10 +262,11 @@ Call a built-in function.
 | `func` | `string` | Built-in function name |
 | `args` | `string[]` | Names of argument bindings |
 
-Two `func` names are compiler-internal rather than built-ins:
+Three `func` names are compiler-internal rather than built-ins:
 
-- `super` appears in the `constructor` method. The constructor is emitted as a non-public method named `constructor`: one `load_prop` per `super` argument, the `super` call, then a `load_prop` and `update_prop` pair per `this.x = x` assignment (section 8).
+- `super` appears in the `constructor` method. The constructor is emitted as a non-public method named `constructor`: one load per `super` argument (`load_prop` when the parameter has a property's name, otherwise `load_param`), the `super` call, then a load of the same form and an `update_prop` per `this.x = x` assignment (section 8).
 - `__array_access` reads an element by index, with `args` `[object, index]`.
+- `computeStateOutput`, `args` `[preimage, stateScript, newAmount]`, builds the serialized continuation output of a single-output stateful method.
 
 ### 4.7 `method_call`
 
@@ -301,9 +313,9 @@ Conditional with two branches. Both branches are sequences of bindings that prod
 | `cond` | `string` | Name of boolean binding |
 | `then` | `ANFBinding[]` | Bindings in the then branch |
 | `else` | `ANFBinding[]` | Bindings in the else branch |
-| `results` | `string[]?` | Named slots (locals or properties) that both arms leave behind, deepest first. Emitted only for an `if` with more than one result; omitted otherwise, never `[]` |
+| `results` | `string[]?` | Named slots (locals or properties) that both arms leave behind, deepest first. Emitted when the arms rebind two or more outer locals, or when there is at least one result and the else arm is not empty. Not emitted when an arm emits an output, for a property-update chain the compiler flattens, or for the terminal `if` of a public method. Omitted otherwise, never `[]` |
 
-Branch temporary names continue the method's sequence: first the `then` arm, then the `else` arm, then the `if` binding itself.
+Temporaries in the arms follow the naming rules of section 3.
 
 ### 4.9 `loop`
 
@@ -800,8 +812,8 @@ Note: The above is pretty-printed for readability. The canonical form (per RFC 8
 
 A conforming ANF IR must satisfy:
 
-1. **Sequential naming**: Bindings (nested arms and loop bodies included) use `t{i}` names from one per-method sequence for compiler-generated temporaries, except for user-declared variables (e.g., `let x = ...` or reassignments) which retain their original names. Named bindings are interleaved with the `t{i}` sequence and do not affect the sequential numbering of temporaries (see Section 3, Naming Convention).
-2. **Forward references only**: A binding may only reference temporaries with smaller indices (i.e., defined earlier in the same body or branch).
+1. **Sequential naming**: Bindings (nested arms and loop bodies included) use `t{i}` names for compiler-generated temporaries, except for user-declared variables (e.g., `let x = ...` or reassignments) which retain their original names. Named bindings are interleaved with the `t{i}` sequence and do not affect the numbering of temporaries (see Section 3, Naming Convention).
+2. **Forward references only**: A binding may only reference temporaries defined earlier in the same body or an enclosing one.
 3. **No orphan references**: Every name referenced in an `ANFValue` must be either a method parameter, a property name, or a previously defined temporary.
 4. **Public method assertion**: For `SmartContract` (stateless) contracts, the last binding in a public method's body must have kind `assert`. For `StatefulSmartContract` contracts, the compiler auto-injects bindings (preimage check, state continuation) so this rule does not apply.
 

@@ -73,6 +73,21 @@ describe('F-1341: ir-format.md matches the goldens', () => {
     );
   });
 
+  it('documents the compiler-internal calls and name families', () => {
+    for (const s of ['`computeStateOutput`', '`__array_access`', '`__merge$<i>`', '`<name>@local`',
+      '`<name>@<n>`', '`<name>__<i>`', '`__idx_<n>`, `__val_<n>`', '`<binding>_<suffix>`']) {
+      expect(spec, s).toContain(s);
+    }
+  });
+
+  it('says results can have one entry, and does not promise ordered temp names', () => {
+    const oneResult = JSON.stringify(goldens).match(/"results":\["[^",]+"\]/);
+    expect(oneResult).not.toBeNull();
+    expect(spec).not.toContain('more than one result');
+    expect(spec).not.toContain('smaller indices');
+    expect(spec).not.toContain('one per-method sequence');
+  });
+
   it('does not number branch temporaries from the if node', () => {
     expect(spec).not.toContain('`then` temporaries start at `t{k+1}`');
   });
