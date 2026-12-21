@@ -1130,12 +1130,14 @@ method without the directive gets. Its only failure case for an honest spend
 has probability 2⁻²⁵⁶.
 
 `all` saves 46 bytes by skipping the reduction that keeps the derived
-signature canonical. Roughly half of all honest spends then carry a high-S or
-non-minimal signature, which the node refuses when the spending transaction has
-nVersion 1. **Every Rúnar SDK builds nVersion 1 transactions**, so spending an
-`all` output through the SDKs fails unpredictably. Use it only when you build
-the spending transaction yourself with nVersion greater than 1. The compiler cannot see the spending transaction and does not check
-this for you.
+signature canonical. In exchange, no spend of an `all` output is accepted at
+nVersion 1. About half of spends carry a non-minimally encoded number, which is
+non-standard (nodes will not relay it), and about half carry a high-S signature,
+which is consensus-invalid. **Every Rúnar SDK builds nVersion 1 transactions**
+and none lets you override it, so an `all` output cannot be spent through the
+SDKs. Use it only when you build the spending transaction yourself with nVersion
+greater than 1. The compiler cannot see the spending transaction and does not
+check this for you.
 
 Rules:
 
