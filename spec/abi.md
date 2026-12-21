@@ -319,7 +319,7 @@ State is encoded in the locking script after an `OP_RETURN` separator:
 <code_part> OP_RETURN <field_0> <field_1> ... <field_n>
 ```
 
-Fixed-width fields are written as raw bytes and variable-length fields with a length prefix (`abi.stateFields[].encoding`). Fields are appended in **index order** (field 0 first). The `OP_RETURN` opcode terminates script execution, so the state fields are never executed as opcodes. The contract reads its state from the sighash preimage (which includes the full scriptCode).
+Fixed-width fields are written as raw bytes and variable-length fields with a length prefix. The width follows from the field's `type`; artifacts from the TypeScript compiler also state it in the top-level `stateFields[].encoding` (see `artifact-format.md` §3.9). Fields are appended in **index order** (field 0 first). The `OP_RETURN` opcode terminates script execution, so the state fields are never executed as opcodes. The contract reads its state from the sighash preimage (which includes the full scriptCode).
 
 ### 6.4 State Reading
 
@@ -464,16 +464,18 @@ Stateful contract public methods get **implicit parameters** injected by the com
 |---|---|---|
 | `_changePKH` | `Ripemd160` | Change address hash. Present on methods that build a continuation, except under `SIGHASH_SINGLE` |
 | `_changeAmount` | `bigint` | Change satoshis. Present with `_changePKH` |
-| `_newAmount` | `bigint` | Satoshis of the continuation output. Present on methods that mutate state or add data outputs without calling `addOutput` |
+| `_newAmount` | `bigint` | Satoshis of the continuation output. Present on methods that mutate state or add data outputs without calling `addOutput` or `addRawOutput` |
 | `txPreimage` | `SigHashPreimage` | The sighash preimage for BIP-143. Used by the compiler-injected `checkPreimage` call to verify the transaction context. |
+| `_prevOutScript_<i>` | `ByteString` | Witness for `extractPrevOutputScript(i, ...)`, in any contract method that calls it |
+| `_serialisedOutputs` | `ByteString` | Witness for `requireOutputP2PKH` |
 
-**Unlocking script layout:** the OP_PUSH_TX signature that authenticates `txPreimage` is derived ON-CHAIN from the preimage itself (the compiler-injected `checkPreimage` binding lowers to a fixed `OP_CHECKSIGVERIFY` against the well-known generator-point key) — the spender never supplies it. The unlocking script is therefore, in order: an optional `_codePart` (only for methods that build continuation outputs), the user-declared parameters in declaration order, `_changePKH`/`_changeAmount`/`_newAmount` where applicable, and finally `txPreimage`, followed by the method selector on multi-method contracts. For the Counter example above, whose methods declare no parameters, calling `increment` requires the following unlocking script (the final item is the method selector):
+**Unlocking script layout:** the OP_PUSH_TX signature that authenticates `txPreimage` is derived ON-CHAIN from the preimage itself (the compiler-injected `checkPreimage` binding lowers to a fixed `OP_CHECKSIGVERIFY` against the well-known generator-point key) — the spender never supplies it. The unlocking script is therefore, in order: `_codePart` (present exactly when the ABI entry has `usesCodePart: true`), the user-declared parameters in declaration order, `_changePKH`/`_changeAmount`/`_newAmount` where applicable, `txPreimage`, any intent witnesses, then the method selector on multi-method contracts. For the Counter example above, whose methods declare no parameters, calling `increment` requires the following unlocking script (the final item is the method selector):
 
 ```
 <_codePart> <_newAmount> <txPreimage> OP_0
 ```
 
-The `txPreimage` parameter is appended to the ABI method params (as shown in section 7.3) and is the top-most stack item.
+The `txPreimage` parameter is appended to the ABI method params (as shown in section 7.3). Compiler-injected intent witnesses follow it in ABI order: `_prevOutScript_<i>` (from `extractPrevOutputScript`) and `_serialisedOutputs` (from `requireOutputP2PKH`). On a multi-method contract the method selector is pushed last and is the top-most item. `txPreimage` is top-most only on a single-method contract with no intent witness.
 
 **D25 (one continuation per input):** in a contract whose continuation methods are all mutate-only, those methods commit under `SIGHASH_SINGLE|FORKID` by default: their ABI entry carries `"sigHashType": 67` (`195` for `SINGLE|ANYONECANPAY|FORKID`), they declare `_newAmount` but no `_changePKH` / `_changeAmount`, the SDK builds the preimage under that mode, and the continuation must sit at the output index equal to the contract's input index. A contract that mixes a default continuation with `addOutput` methods or data outputs keeps `ALL|FORKID` and gains a trailing state field `_spentOutpointHash` (`Sha256`, 32 zero bytes at deploy, not a constructor parameter) that every continuation sets to `sha256(spent outpoint)`. See `docs/language-reference.md`, "One continuation per input (D25)".
 

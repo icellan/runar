@@ -41,6 +41,28 @@ class Dispatch extends SmartContract {
     expect(spec).toContain('position of the method among the `isPublic` methods');
   });
 
+  it('§7.4 lists the intent witnesses the compiler puts after txPreimage', () => {
+    const source = `import { StatefulSmartContract, requireOutputP2PKH, extractPrevOutputScript, assert, len, ByteString } from 'runar-lang';
+class Intent extends StatefulSmartContract {
+  readonly h: ByteString;
+  constructor(h: ByteString) { super(h); this.h = h; }
+  public go() {
+    requireOutputP2PKH(0n, this.h, 1n);
+    assert(len(extractPrevOutputScript(0n, this.h)) > 0n);
+  }
+}`;
+    const artifact = compile(source, { fileName: 'Intent.runar.ts' }).artifact!;
+    const names = artifact.abi.methods[0]!.params.map((p) => p.name);
+    const after = names.slice(names.indexOf('txPreimage') + 1);
+    expect(after.sort()).toEqual(['_prevOutScript_0', '_serialisedOutputs']);
+    const section = spec.slice(spec.indexOf('### 7.4'), spec.indexOf('## 8.'));
+    expect(section).toContain('| `_prevOutScript_<i>` | `ByteString` |');
+    expect(section).toContain('| `_serialisedOutputs` | `ByteString` |');
+    expect(section).toContain('usesCodePart: true');
+    expect(spec).not.toContain('abi.stateFields');
+    expect(spec).not.toContain('and is the top-most stack item');
+  });
+
   it('§7.2 is the ABI of the shipped 2-of-3 multisig', () => {
     expect(exampleJson('### 7.2')).toEqual(abiOf('examples/ts/multisig-2of3/MultiSig2of3.runar.ts'));
   });
