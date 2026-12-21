@@ -16,6 +16,11 @@ const spec = read('spec/stack-ir.md');
 
 /** Spec notation. Fold rules carry representative constants; show them as a, b. */
 function row(rule: PeepholeRuleSpec): string {
+  // PEEPHOLE_RULES gives one representative producer; peephole.ts accepts any
+  // producer of a canonical boolean, so the document names the class.
+  if (rule.name === 'not-not-elim') {
+    return '| `not-not-elim` | `<canonical-bool producer>, OP_NOT, OP_NOT` | `<canonical-bool producer>` |';
+  }
   const fold = rule.sweep.kind === 'fold-bin' || rule.sweep.kind === 'fold-chain';
   const sign = rule.name === 'fold-add' ? 'a+b' : rule.name === 'fold-sub' ? 'a-b'
     : rule.name === 'fold-mul' ? 'a*b' : 'a+b';
@@ -40,6 +45,15 @@ describe('F-1343: stack-ir.md peephole table and depth rules', () => {
     const section = spec.slice(spec.indexOf('## 7. Peephole'), spec.indexOf('## 8.'));
     const rows = section.split('\n').filter((l) => /^\| `/.test(l));
     expect(rows).toEqual(PEEPHOLE_RULES.map(row));
+  });
+
+  it('names every opcode that peephole.ts treats as a canonical-bool producer', () => {
+    const source = read('packages/runar-compiler/src/optimizer/peephole.ts');
+    const set = /CANONICAL_BOOL_OPCODES = new Set<string>\(\[([\s\S]*?)\]\)/.exec(source)![1]!;
+    const codes = [...set.matchAll(/'(OP_[A-Z0-9]+)'/g)].map((m) => m[1]!);
+    expect(codes.length).toBeGreaterThan(10);
+    const line = spec.split('\n').find((l) => l.startsWith('`not-not-elim` fires'))!;
+    expect(codes.filter((c) => !line.includes(`\`${c}\``))).toEqual([]);
   });
 
   it('§5.2 covers every StackOp tag, and no stale count of 13 remains', () => {

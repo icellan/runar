@@ -372,7 +372,7 @@ The Stack IR phase applies the following peephole optimizations. Rules are appli
 | `rot-rot-rot-elim` | `ROT, ROT, ROT` | (removed) |
 | `push1-add-to-1add` | `PUSH 1, OP_ADD` | `OP_1ADD` |
 | `push1-sub-to-1sub` | `PUSH 1, OP_SUB` | `OP_1SUB` |
-| `not-not-elim` | `OP_NUMEQUAL, OP_NOT, OP_NOT` | `OP_NUMEQUAL` |
+| `not-not-elim` | `<canonical-bool producer>, OP_NOT, OP_NOT` | `<canonical-bool producer>` |
 | `equal-verify-fuse` | `OP_EQUAL, OP_VERIFY` | `OP_EQUALVERIFY` |
 | `checksig-verify-fuse` | `OP_CHECKSIG, OP_VERIFY` | `OP_CHECKSIGVERIFY` |
 | `numequal-verify-fuse` | `OP_NUMEQUAL, OP_VERIFY` | `OP_NUMEQUALVERIFY` |
@@ -393,7 +393,7 @@ The Stack IR phase applies the following peephole optimizations. Rules are appli
 | `fold-chain-add` | `PUSH a, OP_ADD, PUSH b, OP_ADD` | `PUSH a+b, OP_ADD` |
 | `fold-chain-sub` | `PUSH a, OP_SUB, PUSH b, OP_SUB` | `PUSH a+b, OP_SUB` |
 
-`not-not-elim` fires only behind `OP_NUMEQUAL`, whose result is a canonical 0/1. A bare `OP_NOT OP_NOT` maps 5 to 1, so removing it would change the value.
+`not-not-elim` fires only when the op before the pair provably leaves a canonical 0/1: `OP_EQUAL`, `OP_NUMEQUAL`, `OP_NUMNOTEQUAL`, `OP_LESSTHAN`, `OP_GREATERTHAN`, `OP_LESSTHANOREQUAL`, `OP_GREATERTHANOREQUAL`, `OP_BOOLAND`, `OP_BOOLOR`, `OP_WITHIN`, `OP_NOT`, `OP_0NOTEQUAL`, `OP_CHECKSIG`, `OP_CHECKMULTISIG`, or a push of a boolean, `0` or `1`. A bare `OP_NOT OP_NOT` maps 5 to 1, so removing it would change the value.
 
 `PUSH 0, OP_ADD`, `PUSH 0, OP_SUB` and `OP_NEGATE, OP_NEGATE` are deliberately NOT eliminated: the opcode decodes its operand as a script number (rejecting a non-minimal encoding under strict rules) and pushes back the minimal re-encoding, so removing it is not a no-op on witness-supplied bytes (F-001).
 
