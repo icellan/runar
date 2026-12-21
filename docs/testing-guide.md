@@ -555,7 +555,7 @@ The quick-reference commands per CLAUDE.md ⇒ "Build & Test":
 
 The Zig example suite is backed by `packages/runar-zig`, which provides the `runar` module, compile-check helpers, fixtures, and the native helper/runtime surface used by `examples/zig/*/*_test.zig`. Some Zig examples now execute the real contract module directly; others still rely on mirror coverage where the current Zig execution model is not yet natural enough.
 
-The Java example suite uses JUnit 5 via the committed Gradle wrapper. `runar.lang.sdk.CompileCheck` invokes the real compiler frontend (composite-built from `compilers/java`), and `runar.lang.runtime.ContractSimulator` lets Java tests run the compiled artifact against real hashes + real secp256k1 with mocked sig-verify — a Java-only off-chain capability covered in detail under [Cryptographic verification in tests](#cryptographic-verification-in-tests).
+The Java example suite uses JUnit 5 via the committed Gradle wrapper. `runar.lang.sdk.CompileCheck` invokes the real compiler frontend (composite-built from `compilers/java`), and `runar.lang.runtime.ContractSimulator` runs the contract's Java source natively (by reflection, not the compiled script) with real hashes + real secp256k1 and mocked sig-verify; only `callStateful` / `callWithSpend` consult the compiled artifact, to check the preimage — a Java-only off-chain capability covered in detail under [Cryptographic verification in tests](#cryptographic-verification-in-tests).
 
 The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documented in [Testing Go Contracts](#testing-go-contracts) and [Testing Rust Contracts](#testing-rust-contracts) below, plus the comparison table under [Cross-Language Testing Comparison](#cross-language-testing-comparison).
 
@@ -738,7 +738,7 @@ it('on-chain script rejects a bad signature', () => {
 });
 ```
 
-For Zig, Ruby, and Java contracts, drop the `ScriptVM` step and write the equivalent rejection test in `integration/{zig,ruby,java}` against regtest. The Java SDK additionally exposes `runar.lang.runtime.ContractSimulator`, which runs compiled artifacts against real hashes and real secp256k1 with mocked signature-verify — useful for shape/round-trip assertions on the compiled artifact, but **not** a substitute for real-ECDSA rejection (it still mocks the sig check).
+For Zig, Ruby, and Java contracts, drop the `ScriptVM` step and write the equivalent rejection test in `integration/{zig,ruby,java}` against regtest. The Java SDK additionally exposes `runar.lang.runtime.ContractSimulator`, which runs the contract's Java source natively (not the compiled script) against real hashes and real secp256k1 with mocked signature-verify; `callStateful` / `callWithSpend` use the artifact only to check the preimage. It is useful for business-logic and state assertions, but it exercises no compiled bytes and is **not** a substitute for real-ECDSA rejection (it still mocks the sig check).
 
 ---
 
