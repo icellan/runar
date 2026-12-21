@@ -215,7 +215,7 @@ For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 2 }]`, t
 | `tailOffset` | `number` (optional) | Negative offset from the end of the locking script. Omitted when this or any following field is variable-length |
 | `fixedArray` | `object` (optional) | On a regrouped `FixedArray` field: `elementType`, `length` and the `syntheticNames` of its scalar leaves |
 
-The four layout descriptors (`encoding`, `byteLength`, `byteOffset`, `tailOffset`) are additive and are emitted by the TypeScript compiler only. Do not require them: an artifact from any other compiler omits them. `annotateStateFieldLayout` in `runar-ir-schema` computes them from `name`, `type` and `index`.
+The four layout descriptors (`encoding`, `byteLength`, `byteOffset`, `tailOffset`) are additive and are emitted by the TypeScript compiler only. Do not require them: an artifact from any other compiler omits them. `annotateStateFieldLayout` in `runar-ir-schema` computes them from `type`, `index` and, for a `FixedArray` field, `fixedArray.syntheticNames`.
 
 For stateless contracts (no mutable properties), this field is omitted.
 
@@ -259,11 +259,11 @@ The SDK uses these offsets to splice serialized constructor argument values dire
 
 - **Type**: `TemplateDigest`
 - **Required**: No (emitted by the TypeScript compiler only, whenever it emits `constructorSlots`)
-- **Description**: The recipe for recomputing the slot-excised template identity hash — the digest of the locking script with every constructor-argument slot removed. Two deployments of the same contract with different constructor arguments share a template digest; this is what lets a verifier recognise the contract behind an on-chain script.
+- **Description**: The recipe for recomputing the slot-excised template identity hash — the digest of the code part with every constructor slot's value bytes removed. Two deployments share a digest only when their arguments also have the same push headers, so values of different lengths give different digests. This is what lets a verifier recognise the contract behind an on-chain script.
 
 | Field | Type | Description |
 |---|---|---|
-| `algorithm` | `"hash256-excised-slots"` | `hash256` over the script with the slot bytes removed |
+| `algorithm` | `"hash256-excised-slots"` | `hash256` (double SHA-256) over the resolved code part (the template with constructor args, codeSepIndex values and `codePartLenSlots` lengths filled in; no state section) with each constructor slot's VALUE bytes removed. The push header of a `data` or multi-byte `scriptnum` push stays in the hashed bytes. A single-opcode value (`OP_0`, `OP_1`..`OP_16`, `OP_1NEGATE`, a boolean) has no header, and its opcode byte is removed. `computeTemplateHash` in `runar-sdk` is the reference |
 | `pieces` | `object[]` | Alternating code and slot pieces in script order, starting and ending with a code piece |
 
 Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset` (the slot's offset in the template script) and `slot` (the constructor parameter name, when known).

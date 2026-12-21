@@ -46,5 +46,10 @@ describe('F-1344: artifact-format.md', () => {
     }
     expect(s).toContain(d.algorithm);
     expect(s).toContain('TypeScript compiler only');
+    // Only VALUE bytes are excised; push headers stay in the hashed code part.
+    expect(s).toContain('VALUE bytes removed');
+    expect(s).toContain('push header');
+    expect(s).not.toContain('with the slot bytes removed');
+    expect(s).not.toContain('every constructor-argument slot removed');
   });
 });
