@@ -62,8 +62,10 @@ fn f0161_ec_add_feeding_state_is_refused() {
 fn f0161_unmodelled_builtins_are_refused() {
     for func in [
         // `verifyRabinSig` is absent: it is computed (X-0044), see the B1
-        // tests below.
-        "verifyWOTS", "blake3Hash", "blake3Compress", "verifySLHDSA_SHA2_128s",
+        // tests below. `verifyWOTS` is absent too: F-0712 gave every
+        // interpreter an arm for it, pinned by the wots-verdict-probe and
+        // wots-verdict-abort cross-interpreter vectors.
+        "blake3Hash", "blake3Compress", "verifySLHDSA_SHA2_128s",
         "p256Add", "p384Mul", "verifyECDSA_P256", "merkleRootHash256", "ecMulGen",
     ] {
         expect_refused(call_body(func), &format!("does not model the builtin '{func}'"));
