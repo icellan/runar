@@ -49,7 +49,9 @@ ANFMethod = {
     name: string,                 // Method name
     params: ANFParam[],           // Parameters in declaration order
     body: ANFBinding[],           // Flat list of bindings
-    isPublic: boolean             // true = entry point, false = helper
+    isPublic: boolean,            // true = entry point, false = helper
+    sigHashType?: number          // non-default BIP-143 sighash byte from @sighash;
+                                  // omitted for ALL|FORKID (0x41)
 }
 ```
 
@@ -377,6 +379,8 @@ Verify the sighash preimage.
 |---|---|---|
 | `kind` | `"check_preimage"` | Node discriminator |
 | `preimage` | `string` | Name of preimage binding |
+| `sighashFlag` | `number` (optional) | BIP-143 sighash byte the on-chain OP_PUSH_TX binding appends to the derived signature. Omitted for the default `ALL\|FORKID` (`0x41`); in a public method it must equal the method's `sigHashType` |
+| `bindingVariant` | `"lowS"` or `"all"` (optional) | Binding construction from `@bindingVariant`. Omitted for the default `lowS`. `all` is spendable only when the spending transaction has `nVersion` > 1 |
 
 ### 4.14 `add_output`
 

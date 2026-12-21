@@ -132,6 +132,9 @@ Each method entry:
 | `name` | `string` | Method name |
 | `params` | `Param[]` | Ordered list of method parameters |
 | `isPublic` | `boolean` | Whether the method is a public entry point |
+| `isTerminal` | `boolean` (optional) | Set to `true` on a public method of a `StatefulSmartContract` that mutates no state and emits no state or data output, so it builds no continuation. Absent otherwise, and absent on stateless contracts |
+| `usesCodePart` | `boolean` (optional) | Set to `true` when the method's script reads `_codePart`, which the SDK must then supply in the unlocking script. Absent means it must not |
+| `sigHashType` | `number` (optional) | BIP-143 sighash byte the method's covenant commits to, set by `@sighash` (or by the `SIGHASH_SINGLE` default of mutate-only contracts, §7.4). The SDK builds the preimage under it. Absent means `ALL\|FORKID` (`0x41`) |
 
 ### 4.3 Method Dispatch
 
