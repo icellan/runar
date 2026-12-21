@@ -251,7 +251,7 @@ contract Auction is StatefulSmartContract {
         require(bidAmount > this.highestBid);
         // The bid must be paid into the pot (continuation = prior pot + bid).
         require(continuationAmount() >= extractAmount(this.txPreimage) + bidAmount);
-        require(extractLocktime(this.txPreimage) < this.deadline);
+        // No deadline check: nLockTime is a not-before only, so "bid before T" cannot be enforced.
 
         this.highestBidder = bidder;
         this.highestBid = bidAmount;
@@ -261,6 +261,8 @@ contract Auction is StatefulSmartContract {
         require(checkSig(sig, this.auctioneer));
         require(extractLocktime(this.txPreimage) >= this.deadline);
         require(extractLocktime(this.txPreimage) < 500000000);
+        // Without a non-final sequence consensus ignores nLockTime.
+        require(extractSequence(this.txPreimage) != 4294967295);
     }
 }
 ```
@@ -327,7 +329,7 @@ contract FungibleToken is StatefulSmartContract {
     PubKey owner;
     bigint balance;
     bigint mergeBalance;
-    ByteString immutable tokenId;
+    ByteString immutable embedAlways tokenId;
 
     constructor(PubKey _owner, bigint _balance, bigint _mergeBalance, ByteString _tokenId) {
         owner = _owner;
@@ -355,28 +357,10 @@ contract FungibleToken is StatefulSmartContract {
 
         this.addOutput(outputSatoshis, to, this.balance + this.mergeBalance, 0);
     }
-
-    function merge(Sig sig, bigint otherBalance, ByteString allPrevouts, bigint outputSatoshis) public {
-        require(checkSig(sig, this.owner));
-        require(outputSatoshis >= 1);
-        require(otherBalance >= 0);
-
-        require(hash256(allPrevouts) == extractHashPrevouts(this.txPreimage));
-
-        ByteString myOutpoint = extractOutpoint(this.txPreimage);
-        ByteString firstOutpoint = substr(allPrevouts, 0, 36);
-        bigint myBalance = this.balance + this.mergeBalance;
-
-        if (myOutpoint == firstOutpoint) {
-            this.addOutput(outputSatoshis, this.owner, myBalance, otherBalance);
-        } else {
-            this.addOutput(outputSatoshis, this.owner, otherBalance, myBalance);
-        }
-    }
 }
 ```
 
-The `mergeBalance` property is the second slot of a two-input merge. `token-ft` authenticates the companion via `otherParentTx` (companion-parent merge, W8). See `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`.
+`merge` is left out of this snippet: it must authenticate the other input's balance against its parent transaction, and a balance passed as a plain argument can be any number. The [`token-ft` example](../../examples/sol/token-ft/FungibleTokenExample.runar.sol) does this through the companion's parent transaction. Supply is not fixed either: the constructor is permissionless and nothing binds a UTXO to a genesis transaction. The `embedAlways` modifier keeps the unread `tokenId` in the locking script.
 
 ### SimpleNFT
 
@@ -385,8 +369,8 @@ pragma runar ^0.1.0;
 
 contract SimpleNFT is StatefulSmartContract {
     PubKey owner;
-    ByteString immutable tokenId;
-    ByteString immutable metadata;
+    ByteString immutable embedAlways tokenId;
+    ByteString immutable embedAlways metadata;
 
     constructor(PubKey _owner, ByteString _tokenId, ByteString _metadata) {
         owner = _owner;

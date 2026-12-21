@@ -125,7 +125,9 @@ Decrement: Spend UTXO, create new UTXO with count=1
 
 ## Fungible Token (FT)
 
-A simple fungible token where ownership can be transferred. The total supply is immutable; the owner is mutable state.
+A simple fungible token where ownership can be transferred. The owner and balance are mutable state.
+
+> **Supply is not fixed by this pattern.** The constructor is permissionless and nothing binds a UTXO to a genesis transaction, so anyone can deploy a copy with the same `tokenId` and any balance. A real token needs a genesis binding that this sketch does not have.
 
 ```typescript
 import { StatefulSmartContract, assert, checkSig } from 'runar-lang';
@@ -134,6 +136,7 @@ import type { PubKey, Sig, ByteString } from 'runar-lang';
 class FungibleToken extends StatefulSmartContract {
   owner: PubKey;           // stateful: current token owner
   balance: bigint;         // stateful: token balance in this UTXO
+  /** @embedAlways */
   readonly tokenId: ByteString; // immutable: token identifier
 
   constructor(owner: PubKey, balance: bigint, tokenId: ByteString) {
@@ -160,12 +163,6 @@ class FungibleToken extends StatefulSmartContract {
     this.addOutput(outputSatoshis, to, this.balance);
   }
 
-  // Merge: N inputs → 1 output (each input calls this independently)
-  public merge(sig: Sig, totalBalance: bigint, outputSatoshis: bigint) {
-    assert(checkSig(sig, this.owner));
-    assert(totalBalance >= this.balance);
-    this.addOutput(outputSatoshis, this.owner, totalBalance);
-  }
 }
 ```
 
@@ -174,9 +171,9 @@ class FungibleToken extends StatefulSmartContract {
 1. Each UTXO tracks an `owner` and a `balance` — the number of tokens it holds.
 2. **Split (transfer)**: The owner signs and specifies a recipient and amount. `addOutput` registers two outputs: one for the recipient with the transferred amount, and one for the sender with the remaining balance. The compiler verifies both outputs against the transaction's `hashOutputs`.
 3. **Send**: Transfers the full balance to a new owner in a single output.
-4. **Merge**: Multiple UTXOs can be combined. The `token-ft` example authenticates the companion via `otherParentTx` (companion-parent merge, W8). Input count is not identity. Pin: `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`.
+4. **Merge** is left out on purpose. A merge must authenticate the other input's balance against its parent transaction; a balance passed as a plain argument can be any number. The [`token-ft` example](../examples/ts/token-ft/FungibleTokenExample.runar.ts) does this through `otherParentTx` (companion-parent merge, W8). Pin: `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`.
 
-The `tokenId` is `readonly` and baked into the locking script at deploy time.
+No method reads `tokenId`, so without `@embedAlways` the compiler would drop it from the locking script. With the directive it is baked in at deploy time and every continuation keeps it.
 
 ---
 
@@ -190,7 +187,9 @@ import type { PubKey, Sig, ByteString } from 'runar-lang';
 
 class SimpleNFT extends StatefulSmartContract {
   owner: PubKey;                   // stateful
+  /** @embedAlways */
   readonly tokenId: ByteString;    // immutable: unique identifier
+  /** @embedAlways */
   readonly metadata: ByteString;   // immutable: metadata URI/hash
 
   constructor(owner: PubKey, tokenId: ByteString, metadata: ByteString) {
@@ -212,6 +211,8 @@ class SimpleNFT extends StatefulSmartContract {
   }
 }
 ```
+
+No method reads `tokenId` or `metadata`, so `@embedAlways` is what keeps them in the locking script. It does not make them unique: anyone can deploy another UTXO with the same values.
 
 **Key difference from FT:** The NFT has a single mutable property (`owner`), so `addOutput` takes just satoshis and the new owner. The `burn` method uses neither `addOutput` nor direct state mutation, so the compiler only injects the preimage check — no state continuation. The token ceases to exist.
 
@@ -265,13 +266,13 @@ Rabin signatures are used instead of ECDSA for oracle data because they are simp
 
 ## Covenant Enforcement
 
-Covenants restrict how a UTXO can be spent by inspecting the spending transaction itself. This vault contract enforces that the owner can only send to a pre-specified recipient and must send at least a minimum amount.
+Covenants restrict how a UTXO can be spent by inspecting the spending transaction itself. This vault contract requires the owner's signature and allows one outcome only: a single P2PKH output paying `minAmount` satoshis to the pre-specified recipient.
 
 ```typescript
 import {
-  SmartContract, assert, PubKey, Sig, Addr, SigHashPreimage,
-  checkSig, checkPreimage
+  SmartContract, assert, checkSig, checkPreimage, cat, num2bin, hash256, extractOutputHash
 } from 'runar-lang';
+import type { Addr, PubKey, Sig, SigHashPreimage } from 'runar-lang';
 
 class CovenantVault extends SmartContract {
   readonly owner: PubKey;
@@ -285,17 +286,20 @@ class CovenantVault extends SmartContract {
     this.minAmount = minAmount;
   }
 
-  public spend(sig: Sig, amount: bigint, txPreimage: SigHashPreimage) {
+  public spend(sig: Sig, txPreimage: SigHashPreimage) {
     assert(checkSig(sig, this.owner));
     assert(checkPreimage(txPreimage));
-    assert(amount >= this.minAmount);
+
+    const p2pkhScript = cat(cat('1976a914', this.recipient), '88ac');
+    const expectedOutput = cat(num2bin(this.minAmount, 8n), p2pkhScript);
+    assert(hash256(expectedOutput) === extractOutputHash(txPreimage));
   }
 }
 ```
 
 **How it works:**
 
-The `checkPreimage` call gives the contract access to transaction details. The contract can then enforce rules about the outputs -- for example, that a minimum amount goes to the designated recipient. The owner's signature proves authorization, but the covenant rules constrain what the owner can actually do.
+The contract builds the expected output (8-byte amount followed by the P2PKH script for `recipient`) and compares its hash with `hashOutputs` from the preimage. `hashOutputs` commits to every output, so the spending transaction can have exactly this one output, with exactly `minAmount` satoshis. The owner's signature proves authorization; the covenant rule constrains what the owner can do with it.
 
 > **Pin the sighash type in stateless covenants.** The compiler auto-injects a
 > `assert(extractSigHashType(txPreimage) === 0x41)` (SIGHASH_ALL | FORKID) pin for

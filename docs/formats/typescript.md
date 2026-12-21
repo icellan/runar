@@ -406,7 +406,7 @@ export class CovenantVault extends SmartContract {
     assert(checkSig(sig, this.owner));
     assert(checkPreimage(txPreimage));
 
-    const p2pkhScript: ByteString = cat(cat('0x1976a914', this.recipient), '0x88ac');
+    const p2pkhScript: ByteString = cat(cat('1976a914', this.recipient), '88ac');
     const expectedOutput: ByteString = cat(num2bin(this.minAmount, 8n), p2pkhScript);
     assert(hash256(expectedOutput) === extractOutputHash(txPreimage));
   }
