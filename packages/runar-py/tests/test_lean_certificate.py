@@ -54,7 +54,7 @@ def test_deployed_locking_script_coverage_levels() -> None:
         contract_name='StatefulCounter',
         script='517551',
         abi=Abi(constructor_params=[AbiParam(name='count', type='bigint')]),
-        state_fields=[StateField(name='count', type='bigint', index=0)],
+        state_fields=[StateField(name='count', type='bigint', index=0, ctor_param_index=0)],
         lean_certificate=LeanCertificate(
             theorem=cert.theorem,
             deployment='direct',
