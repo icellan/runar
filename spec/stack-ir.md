@@ -88,7 +88,7 @@ All arithmetic, comparison, cryptographic, byte string, and most flow control op
 { op: 'opcode', code: string }  // e.g. { op: 'opcode', code: 'OP_ADD' }
 ```
 
-This means the Stack IR has only **13 structured operation types** (see Section 3.5), and the `opcode` variant covers everything else. The following tables show common opcodes that appear as `{ op: 'opcode', code: '...' }`:
+This means the Stack IR has **16 structured operation types** (see Section 3.5), and the `opcode` variant covers everything else. The following tables show common opcodes that appear as `{ op: 'opcode', code: '...' }`:
 
 #### Arithmetic Opcodes
 
@@ -259,7 +259,7 @@ The maximum allowable stack depth is **800 items**. This provides a safety margi
 
 ### 5.2 Analysis Rules
 
-Structured ops (the 13 `StackOp` variants):
+Structured ops (the 15 `StackOp` variants other than the generic `opcode`):
 
 ```
 depth_after(push)          = depth_before + 1
@@ -274,6 +274,9 @@ depth_after(rot)           = depth_before      (no change)
 depth_after(tuck)          = depth_before + 1
 depth_after(placeholder)   = depth_before + 1
 depth_after(if)            = see Branch Analysis (Section 5.3)
+depth_after(push_codesep_index)   = depth_before + 1
+depth_after(verify_code_part_len) = depth_before      (reads the top item and leaves it)
+depth_after(raw_bytes)     = depth_before - in_arity + out_arity
 ```
 
 Generic opcode wrapper (`{ op: 'opcode', code: ... }`):
@@ -361,21 +364,36 @@ Note: The compiler fuses `EQUAL + VERIFY` into `OP_EQUALVERIFY` as a peephole op
 
 The Stack IR phase applies the following peephole optimizations. Rules are applied in a left-to-right pass, repeated until a fixed point is reached (no more changes). If-op branches are recursively optimized independently.
 
-| Pattern | Replacement | Savings |
+| Rule | Pattern | Replacement |
 |---|---|---|
-| `PUSH x, DROP` | (remove both) | 2+ bytes |
-| `DUP, DROP` | (remove both) | 2 bytes |
-| `SWAP, SWAP` | (remove both) | 2 bytes |
-| `PUSH 1, OP_ADD` | `OP_1ADD` | 1+ bytes |
-| `PUSH 1, OP_SUB` | `OP_1SUB` | 1+ bytes |
-| `OP_NOT, OP_NOT` | (remove both) | 2 bytes |
-| `OP_EQUAL, OP_VERIFY` | `OP_EQUALVERIFY` | 1 byte |
-| `OP_CHECKSIG, OP_VERIFY` | `OP_CHECKSIGVERIFY` | 1 byte |
-| `OP_NUMEQUAL, OP_VERIFY` | `OP_NUMEQUALVERIFY` | 1 byte |
-| `OP_CHECKMULTISIG, OP_VERIFY` | `OP_CHECKMULTISIGVERIFY` | 1 byte |
-| `OP_DUP, OP_DROP` | (remove both) | 2 bytes |
-| `OVER, OVER` | `OP_2DUP` | 1 byte |
-| `DROP, DROP` | `OP_2DROP` | 1 byte |
+| `push-drop-elim` | `PUSH x, DROP` | (removed) |
+| `dup-drop-elim` | `DUP, DROP` | (removed) |
+| `swap-swap-elim` | `SWAP, SWAP` | (removed) |
+| `rot-rot-rot-elim` | `ROT, ROT, ROT` | (removed) |
+| `push1-add-to-1add` | `PUSH 1, OP_ADD` | `OP_1ADD` |
+| `push1-sub-to-1sub` | `PUSH 1, OP_SUB` | `OP_1SUB` |
+| `not-not-elim` | `OP_NUMEQUAL, OP_NOT, OP_NOT` | `OP_NUMEQUAL` |
+| `equal-verify-fuse` | `OP_EQUAL, OP_VERIFY` | `OP_EQUALVERIFY` |
+| `checksig-verify-fuse` | `OP_CHECKSIG, OP_VERIFY` | `OP_CHECKSIGVERIFY` |
+| `numequal-verify-fuse` | `OP_NUMEQUAL, OP_VERIFY` | `OP_NUMEQUALVERIFY` |
+| `checkmultisig-verify-fuse` | `OP_CHECKMULTISIG, OP_VERIFY` | `OP_CHECKMULTISIGVERIFY` |
+| `opdup-opdrop-elim` | `OP_DUP, OP_DROP` | (removed) |
+| `over-over-to-2dup` | `OVER, OVER` | `OP_2DUP` |
+| `drop-drop-to-2drop` | `DROP, DROP` | `OP_2DROP` |
+| `push0-roll0-elim` | `PUSH 0, ROLL 0` | (removed) |
+| `push1-roll1-to-swap` | `PUSH 1, ROLL 1` | `SWAP` |
+| `push2-roll2-to-rot` | `PUSH 2, ROLL 2` | `ROT` |
+| `push0-pick0-to-dup` | `PUSH 0, PICK 0` | `DUP` |
+| `push1-pick1-to-over` | `PUSH 1, PICK 1` | `OVER` |
+| `sha256-sha256-to-hash256` | `OP_SHA256, OP_SHA256` | `OP_HASH256` |
+| `push0-numequal-to-not` | `PUSH 0, OP_NUMEQUAL` | `OP_NOT` |
+| `fold-add` | `PUSH a, PUSH b, OP_ADD` | `PUSH a+b` |
+| `fold-sub` | `PUSH a, PUSH b, OP_SUB` | `PUSH a-b` |
+| `fold-mul` | `PUSH a, PUSH b, OP_MUL` | `PUSH a*b` |
+| `fold-chain-add` | `PUSH a, OP_ADD, PUSH b, OP_ADD` | `PUSH a+b, OP_ADD` |
+| `fold-chain-sub` | `PUSH a, OP_SUB, PUSH b, OP_SUB` | `PUSH a+b, OP_SUB` |
+
+`not-not-elim` fires only behind `OP_NUMEQUAL`, whose result is a canonical 0/1. A bare `OP_NOT OP_NOT` maps 5 to 1, so removing it would change the value.
 
 `PUSH 0, OP_ADD`, `PUSH 0, OP_SUB` and `OP_NEGATE, OP_NEGATE` are deliberately NOT eliminated: the opcode decodes its operand as a script number (rejecting a non-minimal encoding under strict rules) and pushes back the minimal re-encoding, so removing it is not a no-op on witness-supplied bytes (F-001).
 
