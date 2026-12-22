@@ -11,6 +11,7 @@ import type { TransactionData, UTXO } from '../types.js';
 import { InputLimits } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit } from '../errors.js';
 import { buildP2PKHScript } from '../script-utils.js';
+import { assertFeeRate } from '../deployment.js';
 
 /**
  * Deep-review finding C8 (part 2): offline validation of a transaction's
@@ -202,7 +203,11 @@ function validateBroadcastTx(
           skipped,
         };
       }
-    } else if (totalOut > totalKnownIn) {
+    }
+
+    // Conservation, whatever the fee floor decided: a bad `feeRate` must not
+    // switch it off (F-0460).
+    if (totalOut > totalKnownIn) {
       return {
         valid: false,
         error: `underfunded: outputs (${totalOut} sats) exceed known inputs (${totalKnownIn} sats)`,
@@ -591,6 +596,7 @@ export class MockProvider implements Provider {
 
   /** Set the fee rate returned by getFeeRate() (for testing). */
   setFeeRate(rate: number): void {
+    assertFeeRate(rate);
     this.feeRate = rate;
   }
 }

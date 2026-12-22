@@ -6,6 +6,7 @@ import { Transaction, LockingScript, UnlockingScript } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import type { UTXO } from './types.js';
 import { buildP2PKHScript } from './script-utils.js';
+import { assertFeeRate } from './deployment.js';
 
 /**
  * Build a transaction that spends a contract UTXO (method call).
@@ -49,6 +50,7 @@ export function buildCallTransaction(
     sequence?: number;
   },
 ): { tx: Transaction; inputCount: number; changeAmount: number } {
+  assertFeeRate(feeRate);
   const extraContractInputs = options?.additionalContractInputs ?? [];
   const dataOutputs = options?.dataOutputs ?? [];
   const allUtxos = [currentUtxo, ...extraContractInputs.map((i) => i.utxo), ...(additionalUtxos ?? [])];
@@ -235,6 +237,7 @@ export function estimateCallFee(
   feeRate: number = 100,
   extraOutputBytes: number = 0,
 ): number {
+  assertFeeRate(feeRate);
   const contractInputSize = 32 + 4 + varIntByteSize(unlockingScriptByteLen) + unlockingScriptByteLen + 4;
   const fundingInputsSize = numFundingInputs * P2PKH_INPUT_SIZE;
   const contractOutputSize = 8 + varIntByteSize(lockingScriptByteLen) + lockingScriptByteLen;
