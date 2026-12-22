@@ -924,8 +924,13 @@ The suite currently contains **104 fixtures** under `tests/` — that directory 
 `script_execution_test.go` compiles a curated set of contract families to their
 **fold-ON deployed bytes** (the compiler default), builds a valid spend witness,
 and executes the unlocking+locking scripts through the go-sdk Bitcoin Script
-interpreter. Every contract family also ships adversarial **near-miss** witnesses
-(wrong key, wrong state, tampered signature, off-curve point) that MUST fail.
+interpreter. **Near-miss** witnesses that MUST fail exist for some families only:
+for example P2PKH (wrong key), Stateful (wrong state), the WOTS+ and SLH-DSA
+verifiers (tampered signature, wrong message), and the SHA-256 and
+`blake3Compress` hashes (wrong expected digest). `boolean-logic`, `if-else`,
+`bounded-loop`, `asm-raw-script` and `blake3Hash` are accept-only, as are most
+of the `ec-primitives` methods (only `checkX` and `checkAdd` have a reject);
+there is no off-curve point case.
 Gated in CI by the `Script Execution Oracle` job. It is a curated family list
 (not a completeness gate over every fixture); the TS `witnesses/differential.test.ts`
 ScriptVM also executes fold-ON bytes against a script engine.
