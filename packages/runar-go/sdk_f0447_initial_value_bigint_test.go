@@ -1,6 +1,7 @@
 package runar
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"strings"
@@ -62,5 +63,36 @@ func TestF0447_MalformedInitialValueRefused(t *testing.T) {
 	c := newRunarContract(f0447Artifact("12x3n"), nil, false)
 	if v, ok := c.state["n"]; ok {
 		t.Fatalf("restore seeded %v from a malformed initialValue", v)
+	}
+}
+
+// F-0447: the Go compiler writes a bigint initialValue as a bare JSON number.
+// Decoding an artifact must keep it exact, not round it through float64.
+func TestF0447_BareJSONNumberInitialValueIsExact(t *testing.T) {
+	art := d12Compile(t, "Z", `import { StatefulSmartContract } from 'runar-lang';
+class Z extends StatefulSmartContract {
+  a: bigint = 1152921504606846976n;
+  b: bigint = -9007199254740993n;
+  d: bigint = 5n;
+  constructor() { super(); }
+  public spend() { this.a = this.a + this.b + this.d; }
+}`)
+	state := NewRunarContract(art, nil).GetState()
+	for name, want := range map[string]string{"a": "1152921504606846976", "b": "-9007199254740993", "d": "5"} {
+		if got := fmt.Sprint(state[name]); got != want {
+			t.Errorf("%s = %s (%T), want %s", name, got, state[name], want)
+		}
+	}
+	// The exact number survives a re-encode of the artifact.
+	raw, err := json.Marshal(art)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var again RunarArtifact
+	if err := json.Unmarshal(raw, &again); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(NewRunarContract(&again, nil).GetState()["b"]); got != "-9007199254740993" {
+		t.Errorf("after re-encode: b = %s", got)
 	}
 }

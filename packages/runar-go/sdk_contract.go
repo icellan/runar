@@ -3,6 +3,7 @@ package runar
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
@@ -3332,12 +3333,21 @@ func reviveJSONValue(value interface{}, fieldType string) interface{} {
 	}
 	var n *big.Int
 	var ok bool
-	if s, isString := value.(string); isString {
-		s = strings.TrimSuffix(s, "n")
+	switch v := value.(type) {
+	case string:
+		s := strings.TrimSuffix(v, "n")
 		if !strings.HasPrefix(s, "+") {
 			n, ok = new(big.Int).SetString(s, 10)
 		}
-	} else {
+	case json.Number:
+		// A JSON number literal, kept exact by StateField.UnmarshalJSON. One
+		// written with a fraction or exponent goes through the float rule.
+		if n, ok = new(big.Int).SetString(v.String(), 10); !ok {
+			if f, err := v.Float64(); err == nil {
+				n, ok = nativeInteger(f)
+			}
+		}
+	default:
 		n, ok = nativeInteger(value)
 	}
 	switch {

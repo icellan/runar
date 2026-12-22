@@ -1,6 +1,8 @@
 package runar
 
 import (
+	"encoding/json"
+
 	"github.com/icellan/runar/packages/runar-go/bn254witness"
 )
 
@@ -374,6 +376,28 @@ type StateField struct {
 	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
 	InitialValue   interface{}    `json:"initialValue,omitempty"`
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
+}
+
+// UnmarshalJSON keeps a scalar bigint / int initialValue written as a bare
+// JSON number (the Go compiler does) exact, as a json.Number: the default
+// float64 rounds anything above 2^53 (F-0447). Other fields decode as usual.
+func (f *StateField) UnmarshalJSON(data []byte) error {
+	type plain StateField
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	if _, isNumber := p.InitialValue.(float64); isNumber && (p.Type == "bigint" || p.Type == "int") {
+		var raw struct {
+			InitialValue json.Number `json:"initialValue"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		p.InitialValue = raw.InitialValue
+	}
+	*f = StateField(p)
+	return nil
 }
 
 // ConstructorSlot describes where a constructor parameter placeholder
