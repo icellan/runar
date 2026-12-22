@@ -80,7 +80,9 @@ impl P2PKH {
 }
 ```
 
-- A plain `impl ContractName` block holds the contract's methods — no attribute is required, and multiple `impl` blocks for the same contract are merged in source order.
+- A plain `impl ContractName` block holds the contract's methods — no attribute is required, and multiple `impl` blocks are merged in source order.
+
+> **Warning: every `impl` block in the file is part of the contract.** The parser does not check the type named after `impl`, and it does not skip `#[cfg(test)]` modules. A `pub fn` in an `impl` for a helper type, or in a test module, becomes a spending path of the locking script; `pub fn backdoor(&self) { assert!(true); }` there lets anyone spend the coin. Keep only the contract's own `impl` blocks in a `.runar.rs` file and put tests in a separate `_test.rs` file.
 - `pub fn` marks a spending entry point; a bare `fn` (no `pub`) is a private helper.
 - The first parameter is `&self` (stateless) or `&mut self` (stateful).
 - Byte-type parameters use references (`&Sig`, `&PubKey`) to avoid ownership issues.
@@ -652,4 +654,4 @@ The constructor is auto-generated from the struct fields. Properties with defaul
 | Generics | Supported | Not supported |
 | Modules | `mod`, `use` | Single contract per file |
 | Macros | Custom | Only `assert!` and `assert_eq!` |
-| Tests | `#[test]` in same file | Separate `_test.rs` files with `#[path]` include |
+| Tests | `#[test]` in same file | Separate `_test.rs` files with `#[path]` include. Never put an `impl` block in a test module inside the contract file |

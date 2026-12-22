@@ -204,6 +204,8 @@ private square(x: bigint): bigint {
 - Cannot be called from outside the contract.
 - Recursion (direct or mutual) is disallowed.
 
+> **Warning:** do not give a private method the name of a built-in. In `.runar.ts` a private method named like a built-in replaces the built-in at bare call sites (`checkSig(...)` then runs your method, with no signature check). The other surfaces refuse such a call.
+
 ---
 
 ## Types

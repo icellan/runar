@@ -133,10 +133,12 @@ There is no `revert`, no `throw`, no `require`. Other format frontends accept `r
 ## Property Access
 
 ```typescript
-this.pubKeyHash    // required — bare identifier is rejected
+this.pubKeyHash    // always write the this. prefix
 ```
 
-Unlike the Solidity-like and Move-like surfaces (which allow bare property names), TypeScript Rúnar requires the explicit `this.` prefix. The validator rejects bare property identifiers inside method bodies.
+Unlike the Solidity-like and Move-like surfaces (which allow bare property names), TypeScript Rúnar requires the explicit `this.` prefix. A bare **write** to a property name (`count = 1n`, `count++`) is refused by the compiler. A bare read is currently accepted and resolves to the property, so do not rely on the compiler to catch a missing `this.` when reading.
+
+> **Warning: a private method named like a built-in replaces the built-in.** In `.runar.ts`, `checkSig(sig, pk)` calls your private method if the class has one called `checkSig`, and the script then performs no signature check. Never name a private method after a built-in. The other surfaces refuse such a call.
 
 ---
 
