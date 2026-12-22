@@ -57,7 +57,7 @@ theorem evalValuePFuel_bindings_eq_nonNest (fuel : Nat) (ms : List ANFMethod) (v
               | error _ => simp [hA, Bind.bind, Except.bind] at hEv
               | ok bp =>
                   simp only [hA, Bind.bind, Except.bind] at hEv
-                  cases hB : evalBindingsPFuel fuel' ms { params := bp, props := s.props } m.body with
+                  cases hB : evalBindingsPFuel fuel' ms { params := bp, props := s.props, txCtx := s.txCtx } m.body with
                   | error _ => simp [hB] at hEv
                   | ok cOut =>
                       simp only [hB] at hEv
@@ -345,14 +345,14 @@ theorem evalValuePFuel_foldValue_eq (p : ANFProgram) :
           | ok bp =>
               simp only [Bind.bind, Except.bind]
               have hBody := (evalBindingsPFuel_foldBindings_eq p fuel m.body ConstEnv.empty
-                { params := bp, props := s.props } (ConstEnvAgrees.empty _)).1
+                { params := bp, props := s.props, txCtx := s.txCtx } (ConstEnvAgrees.empty _)).1
               have hLastM := foldBindings_lastBindingName_eq ConstEnv.empty m.body
-              change (do let calleeOut ← evalBindingsPFuel fuel (foldConstants p).methods { params := bp, props := s.props } (foldBindings ConstEnv.empty m.body).1
+              change (do let calleeOut ← evalBindingsPFuel fuel (foldConstants p).methods { params := bp, props := s.props, txCtx := s.txCtx } (foldBindings ConstEnv.empty m.body).1
                          match (foldBindings ConstEnv.empty m.body).1.getLast? with
                          | some b => match calleeOut.lookupBinding b.name with | some val => return (val, s) | none => .error (.unsupported s!"method_call: last binding {b.name} not found in callee {method}")
                          | none => .error (.unsupported s!"method_call: empty callee body {method}")) = _
               rw [hBody]
-              cases evalBindingsPFuel fuel p.methods { params := bp, props := s.props } m.body with
+              cases evalBindingsPFuel fuel p.methods { params := bp, props := s.props, txCtx := s.txCtx } m.body with
               | error _ => rfl
               | ok cOut =>
                   cases hLM1 : (foldBindings ConstEnv.empty m.body).1.getLast? <;> cases hLM2 : m.body.getLast?
@@ -559,10 +559,10 @@ theorem pFuelPair : ∀ (fuel : Nat) (ms1 ms2 : List ANFMethod),
               obtain ⟨_, hpar, _, hbody⟩ := checkPruneMethodB_spec hc
               dsimp only
               have hP' : PRel (o :: a) s1 s2 := by simpa [collectRefsFromValue] using hP
-              rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP'.lookupRef_eq (by simp [hx])), ← hP'.2.1]
+              rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP'.lookupRef_eq (by simp [hx])), ← hP'.2.1, ← hP'.2.2.2.1]
               refine LeafRel.bind fun bp => ?_
               refine calleeLift (simB ih m1.body m2.body [] [] true
-                { params := bp, props := s1.props } { params := bp, props := s1.props }
+                { params := bp, props := s1.props, txCtx := s1.txCtx } { params := bp, props := s1.props, txCtx := s1.txCtx }
                 hbody (PRel.refl _ _) (BoundIn.nil _)) _ _ ?_
               intro c1 c2 _ hLast hAg
               unfold lastBindingName? at hLast hAg
@@ -575,7 +575,7 @@ theorem pFuelPair : ∀ (fuel : Nat) (ms1 ms2 : List ANFMethod),
                 rw [hLast, hg]
                 cases c2.lookupBinding b2.name
                 · exact trivial
-                · exact ⟨rfl, hP'.1, hP'.2.1, hP'.2.2.1⟩
+                · exact ⟨rfl, hP'.1, hP'.2.1, hP'.2.2.1, hP'.2.2.2.1⟩
           · have hNM : ∀ o m a, v ≠ .methodCall o m a := fun o m a heq => hMC ⟨o, m, a, heq⟩
             rw [evalValuePFuel_eq_core (fuel + 1) ms1 s1 v hNN hNM,
                 evalValuePFuel_eq_core (fuel + 1) ms2 s2 v hNN hNM]
@@ -935,11 +935,11 @@ theorem evalValuePSFuel_foldValue_eq (p : ANFProgram) :
                   | none => s.props
                 else s.props
               have hBody := (evalBindingsPSFuel_foldBindings_eq p fuel m.body ConstEnv.empty
-                { params := bp, props := calleeProps, outputs := s.outputs } (ConstEnvAgrees.empty _)).1
+                { params := bp, props := calleeProps, outputs := s.outputs, txCtx := s.txCtx } (ConstEnvAgrees.empty _)).1
               have hLastM := foldBindings_lastBindingName_eq ConstEnv.empty m.body
               dsimp only [calleeProps] at hBody
               change (do let calleeOut ← evalBindingsPSFuel props uc cp fuel (foldConstants p).methods
-                           { params := bp, props := calleeProps, outputs := s.outputs }
+                           { params := bp, props := calleeProps, outputs := s.outputs, txCtx := s.txCtx }
                            (foldBindings ConstEnv.empty m.body).1
                          let outProps : List (String × Value) :=
                            if !(props.any (·.name == "txPreimage")) && (s.lookupParam "txPreimage").isSome then
@@ -950,7 +950,7 @@ theorem evalValuePSFuel_foldValue_eq (p : ANFProgram) :
                          | some b => match calleeOut.lookupBinding b.name with | some val => return (val, sRet) | none => .error (.unsupported s!"method_call: last binding {b.name} not found in callee {method}")
                          | none => .error (.unsupported s!"method_call: empty callee body {method}")) =
                      (do let calleeOut ← evalBindingsPSFuel props uc cp fuel p.methods
-                           { params := bp, props := calleeProps, outputs := s.outputs }
+                           { params := bp, props := calleeProps, outputs := s.outputs, txCtx := s.txCtx }
                            m.body
                          let outProps : List (String × Value) :=
                            if !(props.any (·.name == "txPreimage")) && (s.lookupParam "txPreimage").isSome then
@@ -969,7 +969,7 @@ theorem evalValuePSFuel_foldValue_eq (p : ANFProgram) :
                              | some preV => ("txPreimage", preV) :: s.props
                              | none => s.props
                            else s.props,
-                  outputs := s.outputs } m.body with
+                  outputs := s.outputs, txCtx := s.txCtx } m.body with
               | error _ => rfl
               | ok cOut =>
                   simp only [Bind.bind, Except.bind]
@@ -1186,7 +1186,7 @@ theorem psFuelPair : ∀ (fuel : Nat) (ms1 ms2 : List ANFMethod),
               dsimp only
               have hP' : PRel (o :: a) s1 s2 := by simpa [collectRefsFromValue] using hP
               rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP'.lookupRef_eq (by simp [hx])),
-                lookupParam_congr hP' "txPreimage", ← hP'.2.1, ← hP'.2.2.1]
+                lookupParam_congr hP' "txPreimage", ← hP'.2.1, ← hP'.2.2.1, ← hP'.2.2.2.1]
               refine LeafRel.bind fun bp => ?_
               refine calleeLift (simB ih m1.body m2.body [] [] true _ _ hbody
                 (PRel.refl _ _) (BoundIn.nil _)) _ _ ?_
@@ -1201,7 +1201,7 @@ theorem psFuelPair : ∀ (fuel : Nat) (ms1 ms2 : List ANFMethod),
                 rw [hLast, hg]
                 cases c2.lookupBinding b2.name
                 · exact trivial
-                · refine ⟨rfl, hP'.1, ?_, hPc.2.2.1⟩
+                · refine ⟨rfl, hP'.1, ?_, hPc.2.2.1, rfl⟩
                   simp only [hPc.2.1]
           · have hNM : ∀ o m a, v ≠ .methodCall o m a := fun o m a heq => hMC ⟨o, m, a, heq⟩
             rw [evalValuePSFuel_eq_noCall props uc cp (fuel + 1) ms1 s1 v hNN hNM,

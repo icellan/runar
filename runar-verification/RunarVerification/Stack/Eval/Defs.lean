@@ -513,7 +513,7 @@ def runCheckMultiSigFull (verifyOnly : Bool) (s : StackState) :
   match parseCheckMultiSigFrame s with
   | .error e => .error e
   | .ok (sigs, pubkeys, s') =>
-      let ok := checkMultiSig sigs pubkeys
+      let ok := checkMultiSigTx s.preimage sigs pubkeys
       if verifyOnly then
         if ok then .ok s' else .error .assertFailed
       else
@@ -844,7 +844,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
           match vs with
           | [pk, sig] =>
               match asBytes? sig, asBytes? pk with
-              | some sigB, some pkB => .ok (s'.push (.vBool (checkSig sigB pkB)))
+              | some sigB, some pkB => .ok (s'.push (.vBool (checkSigTx s.preimage sigB pkB)))
               | _, _ => .error (.typeError "OP_CHECKSIG expects bytes")
           | _ => .error (.unsupported "OP_CHECKSIG popN bug")
   | "OP_VERIFY" =>
@@ -863,7 +863,7 @@ def runOpcode (code : String) (s : StackState) : EvalResult StackState :=
           | [pk, sig] =>
               match asBytes? sig, asBytes? pk with
               | some sigB, some pkB =>
-                  if checkSig sigB pkB then .ok s' else .error .assertFailed
+                  if checkSigTx s.preimage sigB pkB then .ok s' else .error .assertFailed
               | _, _ => .error (.typeError "OP_CHECKSIGVERIFY expects bytes")
           | _ => .error (.unsupported "OP_CHECKSIGVERIFY popN bug")
   | "OP_EQUALVERIFY" =>

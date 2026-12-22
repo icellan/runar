@@ -2270,7 +2270,7 @@ private theorem runOpcode_checksig_two (s : StackState) (sig pk : ANF.Eval.Value
     (h : s.stack = pk :: sig :: r) :
     runOpcode "OP_CHECKSIG" s =
       match asBytes? sig, asBytes? pk with
-      | some sigB, some pkB => .ok ({ s with stack := r }.push (.vBool (ANF.Eval.Crypto.checkSig sigB pkB)))
+      | some sigB, some pkB => .ok ({ s with stack := r }.push (.vBool (ANF.Eval.Crypto.checkSigTx s.preimage sigB pkB)))
       | _, _ => .error (.typeError "OP_CHECKSIG expects bytes") := by
   cases s; simp only at h; subst h; rfl
 
@@ -2342,7 +2342,7 @@ private theorem runOpcode_checksigverify_two (s : StackState) (sig pk : ANF.Eval
     (h : s.stack = pk :: sig :: r) :
     runOpcode "OP_CHECKSIGVERIFY" s =
       match asBytes? sig, asBytes? pk with
-      | some sigB, some pkB => if ANF.Eval.Crypto.checkSig sigB pkB then .ok { s with stack := r } else .error .assertFailed
+      | some sigB, some pkB => if ANF.Eval.Crypto.checkSigTx s.preimage sigB pkB then .ok { s with stack := r } else .error .assertFailed
       | _, _ => .error (.typeError "OP_CHECKSIGVERIFY expects bytes") := by
   cases s; simp only at h; subst h; rfl
 
@@ -2855,7 +2855,7 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                       | none => trivial
                                       | some _ => cases asBytes? voB with
                                         | none => trivial
-                                        | some _ => exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, hPre⟩
+                                        | some _ => rw [hPre]; exact ⟨⟨rfl, hR2⟩, hAlt, hOut, hProps, rfl⟩
                               · -- OP_CHECKSIGVERIFY
                                 rcases tags with _ | ⟨tb, _ | ⟨ta, rest⟩⟩
                                 · cases hStep
@@ -2878,9 +2878,10 @@ private theorem stepCanonOpcode_sound (code : String) (tags altTags tags' altTag
                                         | none => trivial
                                         | some bb =>
                                             dsimp only
-                                            cases ANF.Eval.Crypto.checkSig ab bb with
+                                            rw [hPre]
+                                            cases ANF.Eval.Crypto.checkSigTx sO.preimage ab bb with
                                             | false => trivial
-                                            | true => exact ⟨hR2, hAlt, hOut, hProps, hPre⟩
+                                            | true => exact ⟨hR2, hAlt, hOut, hProps, rfl⟩
                               · -- OP_INVERT
                                 rcases tags with _ | ⟨t, rest⟩
                                 · cases hStep

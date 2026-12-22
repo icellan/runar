@@ -1,5 +1,6 @@
 import RunarVerification.Pipeline
 import RunarVerification.Stack.CompSim.EndToEnd
+import RunarVerification.Stack.CompSim.VerifierSoundness
 import RunarVerification.ANF.Json
 open RunarVerification ANF Pipeline Stack Script
 
@@ -200,38 +201,23 @@ def checkFixture (irJson : String) : Outcome :=
           match anfPublic with
           | []      => Outcome.deferredNoPublicMethod
           | [anfM]  =>
-              -- Try Wave 1a + Wave 1b direct VERIFIED tiers first:
-              --  1. `compSimStraightLineVerifiedB` (`compileSafe_compSim_straightLine_acceptAgrees`)
-              --  2. `compSimCFVerifiedB` (`compileSafe_compSim_cf_acceptAgrees`: `ifVal`, `loop`,
-              --     private `.methodCall` inlining, and pure math/byte builtins)
-              --  3. `compSimWotsTailVerifiedB` (`compileSafe_compSim_wotsTail_acceptAgrees`:
-              --     O(1) modular `verifyWOTSPlus` crypto hook, zero codegen axioms)
-              -- Covers both closed contracts directly and constructor-parameterized
-              -- contract templates under `CompSim.bindCanonicalCtorProps`.
-              let isDirect (q : ANFProgram) : Bool :=
-                CompSim.compSimStraightLineVerifiedB q
-                || CompSim.compSimCFVerifiedB q
-                || CompSim.compSimWotsTailVerifiedB q
-                || CompSim.compSimStatefulLowSVerifiedB q
-                || CompSim.compSimStatefulVerifiedB q
-                || CompSim.compSimRawScriptVerifiedB q
+              -- Wave 66: gate `Outcome.verified` strictly on `VerifierSoundness.checkStrictVerifyKind`
+              -- (exact kernel-proved `CompileHexSafeComplete` gate, eliminating raw `compSim*VerifiedB`
+              -- mismatches with `runarVerify`).
+              let isStrict (q : ANFProgram) : Bool :=
+                (CompSim.VerifierSoundness.checkStrictVerifyKind q).isSome
               let pDeployed := CompSim.bindCanonicalCtorProps p
-              if isDirect p
-                 || (isDirect pDeployed && (compileSafe pDeployed).isOk) then
+              if isStrict p
+                 || (isStrict pDeployed && (compileSafe pDeployed).isOk) then
                 Outcome.verified
               else
                 classifyByFamily p anfM
           | anfM :: _ :: _ =>
-              -- Wave 2a + Wave 3b direct multi-method dispatch VERIFIED tier
-              -- (`CompSim.compileSafe_compSim_dispatch_acceptAgrees`,
-              -- `CompSim.compileSafe_compSim_statefulDispatch_acceptAgrees_lowS`,
-              -- and their unconditional invalid-selector rejection theorems).
-              let isDirectDispatch (q : ANFProgram) : Bool :=
-                CompSim.compSimDispatchVerifiedB q
-                || CompSim.compSimStatefulDispatchVerifiedB q
+              let isStrict (q : ANFProgram) : Bool :=
+                (CompSim.VerifierSoundness.checkStrictVerifyKind q).isSome
               let pDeployed := CompSim.bindCanonicalCtorProps p
-              if isDirectDispatch p
-                 || (isDirectDispatch pDeployed && (compileSafe pDeployed).isOk) then
+              if isStrict p
+                 || (isStrict pDeployed && (compileSafe pDeployed).isOk) then
                 Outcome.verified
               else
                 classifyByFamily p anfM

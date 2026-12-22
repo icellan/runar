@@ -74,7 +74,7 @@ theorem statefulInv_mergeTags_left {cp : ByteArray} {sm : StackMap} {t1 t2 : Lis
     {anf : ANF.Eval.State} {stk : StackState}
     (hInv : StatefulInv cp sm t1 anf stk) (hLen : t1.length = t2.length) :
     StatefulInv cp sm (mergeTags t1 t2) anf stk := by
-  refine ⟨hInv.lenEq, by rw [length_mergeTags t1 t2 hLen, hInv.tagsLenEq], ?_⟩
+  refine ⟨hInv.lenEq, by rw [length_mergeTags t1 t2 hLen, hInv.tagsLenEq], ?_, hInv.txCtxEq⟩
   intro i nm hi
   have hSlot := hInv.slotEq i nm hi
   have hGet : ∀ (a b : List STag) (k : Nat), a.length = b.length →
@@ -1462,8 +1462,9 @@ theorem evalExtractor?_valMatchesType (func : String) (v res : Value)
           subst hEval; trivial
 
 theorem callBuiltinStateful?_of_simple (cp : ByteArray) (func : String) (args : List Value)
+    (txCtx : ByteArray := ByteArray.empty)
     {sig : List ValType × ValType} (hSig : simpleBuiltinSig? func = some sig) :
-    ANF.Eval.callBuiltinStateful? cp func args = ANF.Eval.callBuiltin? func args := by
+    ANF.Eval.callBuiltinStateful? cp func args txCtx = ANF.Eval.callBuiltin? func args txCtx := by
   have hFunc :
       func = "sha256" ∨ func = "ripemd160" ∨ func = "hash160" ∨ func = "hash256" ∨
       func = "checkSig" ∨ func = "cat" ∨ func = "abs" ∨ func = "min" ∨
@@ -1476,6 +1477,293 @@ theorem callBuiltinStateful?_of_simple (cp : ByteArray) (func : String) (args : 
     unfold ANF.Eval.callBuiltinStateful?
     rw [if_neg (by decide +kernel)]
     rfl
+
+private theorem callBuiltin_substr_eq_tx (bs : ByteArray) (start len : Int) (txCtx : ByteArray) :
+    ANF.Eval.callBuiltin? "substr" [.vBytes bs, .vBigint start, .vBigint len] txCtx =
+      if start < 0 then .error (.typeError "substr expects non-negative start")
+      else if len < 0 then .error (.typeError "substr expects non-negative length")
+      else if start.toNat + len.toNat > bs.size then .error (.typeError "substr out of bounds")
+      else .ok (some (.vBytes (bs.extract start.toNat (start.toNat + len.toNat)))) :=
+  callBuiltin_substr_eq bs start len
+
+private theorem foldl_setProp_txCtx :
+    ∀ (xs : List (String × Value)) (s : ANF.Eval.State),
+      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s).txCtx = s.txCtx
+  | [], _ => rfl
+  | _ :: rest, _ => foldl_setProp_txCtx rest _
+
+private theorem evalValuePSNoCall_txCtx_eq (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (s s' : ANF.Eval.State) (v : ANFValue) (val : Value)
+    (hNN : (match v with | .ifVal _ _ _ _ | .loop _ _ _ _ _ | .methodCall _ _ _ => false | _ => true) = true)
+    (h : ANF.Eval.evalValuePSNoCall props uc cp s v = .ok (val, s')) : s'.txCtx = s.txCtx := by
+  cases v with
+  | ifVal _ _ _ _ | loop _ _ _ _ _ | methodCall _ _ _ => simp at hNN
+  | loadParam nm =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases hL : s.lookupParam nm with
+      | none => rw [hL] at h; cases h
+      | some w => rw [hL] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | loadProp nm =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases hL : s.lookupProp nm with
+      | none => rw [hL] at h; cases h
+      | some w => rw [hL] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | loadConst c =>
+      cases c with
+      | int _ | bool _ | bytes _ | thisRef =>
+          unfold ANF.Eval.evalValuePSNoCall at h
+          injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+      | refAlias r =>
+          unfold ANF.Eval.evalValuePSNoCall at h
+          cases hL : ANF.Eval.lookupRef s r with
+          | error _ => rw [hL] at h; cases h
+          | ok w => rw [hL] at h; simp only [Bind.bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | binOp op l r rt =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s l with | error _ => rw [h1] at h; cases h | ok lv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : ANF.Eval.lookupRef s r with | error _ => rw [h2] at h; cases h | ok rv =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : ANF.Eval.evalBinOp op lv rv rt with | error _ => rw [h3] at h; cases h | ok res =>
+      rw [h3] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | unaryOp op o rt =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s o with | error _ => rw [h1] at h; cases h | ok ov =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : ANF.Eval.evalUnaryOp op ov rt with | error _ => rw [h2] at h; cases h | ok res =>
+      rw [h2] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | call fn args =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : args.mapM (ANF.Eval.lookupRef s) with | error _ => rw [h1] at h; cases h | ok vs =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : ANF.Eval.callBuiltinStateful? cp fn vs s.txCtx with | error _ => rw [h2] at h; cases h | ok opt =>
+      rw [h2] at h; dsimp only at h
+      cases opt with | none => cases h | some res => injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | assert ref =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s ref with | error _ => rw [h1] at h; cases h | ok cv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases cv with
+      | vBool b => cases b with | false => cases h | true => injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+      | _ => cases h
+  | updateProp nm ref =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s ref with | error _ => rw [h1] at h; cases h | ok w =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+      rcases h with ⟨_, rfl⟩; rfl
+  | getStateScript =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.serializeStatePropsChecked props s with | error _ => rw [h1] at h; cases h | ok sb =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | checkPreimage pre _ _ =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s pre with | error _ => rw [h1] at h; cases h | ok pv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : pv.asBytes? with | none => rw [h2] at h; cases h | some bs =>
+      rw [h2] at h; dsimp only at h
+      by_cases hCP : (!ANF.Eval.Crypto.checkPreimageTx s.txCtx bs) = true
+      · rw [if_pos hCP] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+      · rw [if_neg hCP] at h
+        cases uc with
+        | false => simp only [Bool.false_eq_true, ↓reduceIte] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+        | true =>
+            simp only [↓reduceIte] at h
+            cases h3 : ANF.Eval.authCodePartChecked props bs cp with
+            | error _ => rw [h3] at h; cases h
+            | ok _ => rw [h3] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | deserializeState pre =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s pre with | error _ => rw [h1] at h; cases h | ok pv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : pv.asBytes? with | none => rw [h2] at h; cases h | some bs =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : ANF.Eval.deserializeStateChecked props uc cp bs with | error _ => rw [h3] at h; cases h | ok dec =>
+      rw [h3] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩
+      exact foldl_setProp_txCtx _ _
+  | addOutput sats sv _ =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s sats with | error _ => rw [h1] at h; cases h | ok satV =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : sv.mapM (ANF.Eval.lookupRef s) with | error _ => rw [h2] at h; cases h | ok svs =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : ANF.Eval.valueAsNum? satV with | none => rw [h3] at h; cases h | some satI =>
+      rw [h3] at h; dsimp only at h
+      cases h4 : ANF.Eval.serializeAddOutputValsChecked svs (props.filter (!·.readonly)) ByteArray.empty with | error _ => rw [h4] at h; cases h | ok sb =>
+      rw [h4] at h; dsimp only at h
+      cases h5 : ANF.Eval.computeStateOutputChecked cp sb satI with | error _ => rw [h5] at h; cases h | ok ob =>
+      rw [h5] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | addRawOutput sats sb =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s sats with | error _ => rw [h1] at h; cases h | ok satV =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : ANF.Eval.lookupRef s sb with | error _ => rw [h2] at h; cases h | ok scrV =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : ANF.Eval.valueAsNum? satV with | none => rw [h3] at h; cases h | some satI =>
+      cases h4 : ANF.Eval.valueAsBytesNum? scrV with | none => rw [h3, h4] at h; cases h | some scrB =>
+      rw [h3, h4] at h; dsimp only at h
+      cases h5 : ANF.Eval.buildRawOutputChecked satI scrB with | error _ => rw [h5] at h; cases h | ok ob =>
+      rw [h5] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | addDataOutput sats sb =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      cases h1 : ANF.Eval.lookupRef s sats with | error _ => rw [h1] at h; cases h | ok satV =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : ANF.Eval.lookupRef s sb with | error _ => rw [h2] at h; cases h | ok scrV =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : ANF.Eval.valueAsNum? satV with | none => rw [h3] at h; cases h | some satI =>
+      cases h4 : ANF.Eval.valueAsBytesNum? scrV with | none => rw [h3, h4] at h; cases h | some scrB =>
+      rw [h3, h4] at h; dsimp only at h
+      cases h5 : ANF.Eval.buildRawOutputChecked satI scrB with | error _ => rw [h5] at h; cases h | ok ob =>
+      rw [h5] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | arrayLiteral elems =>
+      unfold ANF.Eval.evalValuePSNoCall ANF.Eval.evalValueP at h
+      cases h1 : elems.mapM (ANF.Eval.lookupRef s) with | error _ => rw [h1] at h; cases h | ok vs =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      split at h <;> (injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl)
+  | rawScript _ _ _ =>
+      unfold ANF.Eval.evalValuePSNoCall at h
+      injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+
+mutual
+private theorem evalValuePSFuel_txCtx_eq (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) :
+    ∀ (fuel : Nat) (s s' : ANF.Eval.State) (v : ANFValue) (val : Value),
+      ANF.Eval.evalValuePSFuel props uc cp fuel methods s v = .ok (val, s') → s'.txCtx = s.txCtx
+  | fuel, s, s', .ifVal cond thn els _, val, h => by
+      unfold ANF.Eval.evalValuePSFuel at h; simp only [Bind.bind, Except.bind] at h
+      cases hC : ANF.Eval.lookupRef s cond with
+      | error _ => rw [hC] at h; cases h
+      | ok cv =>
+          rw [hC] at h
+          cases cv with
+          | vBool b =>
+              cases b with
+              | true =>
+                  cases hT : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s thn with
+                  | error _ => rw [hT] at h; cases h
+                  | ok st =>
+                      rw [hT] at h
+                      have hTx := evalBindingsPSFuel_txCtx_eq props uc cp methods fuel s st thn hT
+                      cases hGL : thn.getLast? with
+                      | none => simp [hGL] at h; rcases h with ⟨_, rfl⟩; exact hTx
+                      | some lb =>
+                          simp only [hGL] at h
+                          cases hLk : st.lookupBinding lb.name <;> simp [hLk, pure, Except.pure] at h <;>
+                            (rcases h with ⟨_, rfl⟩; exact hTx)
+              | false =>
+                  cases hE : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s els with
+                  | error _ => rw [hE] at h; cases h
+                  | ok se =>
+                      rw [hE] at h
+                      have hTx := evalBindingsPSFuel_txCtx_eq props uc cp methods fuel s se els hE
+                      cases hGL : els.getLast? with
+                      | none => simp [hGL] at h; rcases h with ⟨_, rfl⟩; exact hTx
+                      | some lb =>
+                          simp only [hGL] at h
+                          cases hLk : se.lookupBinding lb.name <;> simp [hLk, pure, Except.pure] at h <;>
+                            (rcases h with ⟨_, rfl⟩; exact hTx)
+          | _ => cases h
+  | fuel, s, s', .loop cnt body iv start step, val, h => by
+      unfold ANF.Eval.evalValuePSFuel at h; simp only [Bind.bind, Except.bind] at h
+      cases hL : ANF.Eval.runLoopPSFuel props uc cp fuel methods iv body cnt s start step with
+      | error _ => rw [hL] at h; cases h
+      | ok sl =>
+          rw [hL] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨_, rfl⟩
+          exact runLoopPSFuel_txCtx_eq props uc cp methods fuel iv body cnt s sl start step hL
+  | 0, _, _, .methodCall _ _ _, _, h => by unfold ANF.Eval.evalValuePSFuel at h; cases h
+  | fuel' + 1, s, s', .methodCall _ method args, val, h => by
+      unfold ANF.Eval.evalValuePSFuel at h; simp only [Bind.bind, Except.bind] at h
+      cases hM : ANF.Eval.lookupMethod methods method with
+      | none => rw [hM] at h; cases h
+      | some m =>
+          rw [hM] at h; dsimp only at h
+          cases hA : ANF.Eval.bindCallArgs s args (m.params.map (·.name)) with
+          | error _ => rw [hA] at h; cases h
+          | ok bp =>
+              rw [hA] at h; dsimp only at h
+              cases hB : ANF.Eval.evalBindingsPSFuel props uc cp fuel' methods _ m.body with
+              | error _ => rw [hB] at h; cases h
+              | ok calleeOut =>
+                  rw [hB] at h; dsimp only at h
+                  cases hGL : m.body.getLast? with
+                  | none => simp [hGL] at h
+                  | some b =>
+                      simp only [hGL] at h
+                      cases hLk : calleeOut.lookupBinding b.name with
+                      | none => simp [hLk] at h
+                      | some rv =>
+                          simp only [hLk, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+                          rcases h with ⟨_, rfl⟩; rfl
+  | fuel, s, s', .loadParam nm, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.loadParam nm) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .loadProp nm, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.loadProp nm) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .loadConst c, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.loadConst c) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .binOp op l r rt, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.binOp op l r rt) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .unaryOp op o rt, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.unaryOp op o rt) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .call fn args, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.call fn args) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .assert ref, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.assert ref) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .updateProp nm ref, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.updateProp nm ref) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .getStateScript, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' .getStateScript val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .checkPreimage pre fl sig, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.checkPreimage pre fl sig) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .deserializeState pre, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.deserializeState pre) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .addOutput sats sv pre, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.addOutput sats sv pre) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .addRawOutput sats sb, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.addRawOutput sats sb) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .addDataOutput sats sb, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.addDataOutput sats sb) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .arrayLiteral elems, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.arrayLiteral elems) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+  | fuel, s, s', .rawScript bs i o, val, h =>
+      evalValuePSNoCall_txCtx_eq props uc cp s s' (.rawScript bs i o) val rfl (by unfold ANF.Eval.evalValuePSFuel at h; exact h)
+termination_by fuel _ _ v _ _ => (fuel, sizeOf v, 0)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
+
+private theorem evalBindingsPSFuel_txCtx_eq (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) :
+    ∀ (fuel : Nat) (s s' : ANF.Eval.State) (bs : List ANFBinding),
+      ANF.Eval.evalBindingsPSFuel props uc cp fuel methods s bs = .ok s' → s'.txCtx = s.txCtx
+  | _, s, s', [], h => by rw [ANF.Eval.evalBindingsPSFuel.eq_1] at h; injection h with hEq; subst hEq; rfl
+  | fuel, s, s', ⟨nm, val, loc⟩ :: rest, h => by
+      rw [ANF.Eval.evalBindingsPSFuel.eq_2] at h; simp only [Bind.bind, Except.bind] at h
+      cases hV : ANF.Eval.evalValuePSFuel props uc cp fuel methods s val with
+      | error _ => rw [hV] at h; cases h
+      | ok p =>
+          rw [hV] at h
+          have h1 := evalValuePSFuel_txCtx_eq props uc cp methods fuel s p.2 val p.1 hV
+          have h2 := evalBindingsPSFuel_txCtx_eq props uc cp methods fuel (p.2.addBinding nm p.1) s' rest h
+          exact h2.trans h1
+termination_by fuel _ _ bs _ => (fuel, sizeOf bs, 0)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
+
+private theorem runLoopPSFuel_txCtx_eq (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) :
+    ∀ (fuel : Nat) (iv : String) (body : List ANFBinding) (rem : Nat)
+      (s s' : ANF.Eval.State) (cur step : Int),
+      ANF.Eval.runLoopPSFuel props uc cp fuel methods iv body rem s cur step = .ok s' → s'.txCtx = s.txCtx
+  | _, _, _, 0, s, s', _, _, h => by rw [ANF.Eval.runLoopPSFuel.eq_1] at h; injection h with hEq; subst hEq; rfl
+  | fuel, iv, body, rem' + 1, s, s', cur, step, h => by
+      rw [ANF.Eval.runLoopPSFuel.eq_2] at h; simp only [Bind.bind, Except.bind] at h
+      cases hB : ANF.Eval.evalBindingsPSFuel props uc cp fuel methods { s with params := (iv, .vBigint cur) :: s.params } body with
+      | error _ => rw [hB] at h; cases h
+      | ok sNext =>
+          rw [hB] at h
+          have h1 := evalBindingsPSFuel_txCtx_eq props uc cp methods fuel { s with params := (iv, .vBigint cur) :: s.params } sNext body hB
+          have h2 := runLoopPSFuel_txCtx_eq props uc cp methods fuel iv body rem' { sNext with params := sNext.params.filter (·.fst != iv) } s' (cur + step) step h
+          exact h2.trans h1
+termination_by fuel _ body rem _ _ _ _ _ => (fuel, sizeOf body, rem + 1)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
+end
 
 theorem startsWith_extract_of_isPreimageExtractor {func : String}
     (h : isPreimageExtractor func = true) :
@@ -1762,7 +2050,7 @@ private theorem evalValuePSNoCall_params_eq_nonNest (props : List ANFProperty) (
       | error _ => simp [h1, Bind.bind, Except.bind] at hEv
       | ok avs =>
           simp only [h1, Bind.bind, Except.bind] at hEv
-          cases h2 : ANF.Eval.callBuiltinStateful? cp func avs with
+          cases h2 : ANF.Eval.callBuiltinStateful? cp func avs s.txCtx with
           | error _ => simp [h2] at hEv
           | ok ov =>
               cases ov <;> simp [h2, Pure.pure, Except.pure] at hEv; rw [← hEv.2]
@@ -1784,7 +2072,7 @@ private theorem evalValuePSNoCall_params_eq_nonNest (props : List ANFProperty) (
       cases h1 : ANF.Eval.lookupRef s pre <;> simp [h1, Bind.bind, Except.bind] at hEv
       rename_i pv; cases h2 : pv.asBytes? <;> simp [h2] at hEv
       rename_i bs
-      by_cases hC : ANF.Eval.Crypto.checkPreimage bs = true
+      by_cases hC : ANF.Eval.Crypto.checkPreimageTx s.txCtx bs = true
       · simp [hC] at hEv
         cases uc with
         | false => simp at hEv; rw [← hEv.2]
@@ -2074,7 +2362,7 @@ theorem evalValuePSFuel_lookupProp_eq (props : List ANFProperty) (uc : Bool) (cp
                   | some preV => ("txPreimage", preV) :: s.props
                   | none => s.props
                 else s.props
-              let calleeState : ANF.Eval.State := { params := bp, props := calleeProps, outputs := s.outputs }
+              let calleeState : ANF.Eval.State := { params := bp, props := calleeProps, outputs := s.outputs, txCtx := s.txCtx }
               have hCalleeNoPre : calleeState.lookupParam "txPreimage" = none := by
                 have hMap : (!(m.params.map (·.name)).any (· == "txPreimage")) = true := by
                   simpa [List.any_map] using hNoPreP
@@ -2876,7 +3164,7 @@ private theorem evalValuePS_call (props : List ANFProperty) (uc : Bool) (cp : By
     (fuel : Nat) (methods : List ANFMethod) (s : ANF.Eval.State) (func : String) (args : List String) :
     ANF.Eval.evalValuePSFuel props uc cp fuel methods s (.call func args) =
       (do let argVals ← args.mapM (ANF.Eval.lookupRef s)
-          match ← ANF.Eval.callBuiltinStateful? cp func argVals with
+          match ← ANF.Eval.callBuiltinStateful? cp func argVals s.txCtx with
           | some v => return (v, s)
           | none => .error (.unsupported s!"call {func}")) := by
   unfold ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall; rfl
@@ -4688,7 +4976,7 @@ private theorem evalValuePS_methodCall (props : List ANFProperty) (uc : Bool) (c
                | none => s.props
              else s.props
            let calleeState : ANF.Eval.State :=
-             { params := boundParams, props := calleeProps, outputs := s.outputs }
+             { params := boundParams, props := calleeProps, outputs := s.outputs, txCtx := s.txCtx }
            let calleeOut ← ANF.Eval.evalBindingsPSFuel props uc cp fuel' methods calleeState m.body
            let outProps : List (String × Value) :=
              if addedPreProp then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props
@@ -4913,7 +5201,7 @@ private theorem sim_statefulMethodCall_post
       | none => anf.props
     else anf.props
   let calleeState : ANF.Eval.State :=
-    { params := List.zip (ΓC.map Prod.fst) argVals, props := calleeProps, outputs := anf.outputs }
+    { params := List.zip (ΓC.map Prod.fst) argVals, props := calleeProps, outputs := anf.outputs, txCtx := anf.txCtx }
   let stkArgs : StackState := { stkPostObj with stack := argVals.reverse ++ outerVals }
   have hCalleeInInv' :
       SStateInv props cp ΓC (if exposePre then ("txPreimage", .tBytes) :: st.γProp else st.γProp)
@@ -5056,7 +5344,7 @@ private theorem sim_statefulMethodCall_post
       have hTailTagLen : tagsTail.length = smTail.length := by
         have := hOuterInv.tagsLenEq; rw [← hSmOutEq, ← hTagsOutEq] at this
         simp only [List.length_append] at this; omega
-      refine ⟨hTailVLen, hTailTagLen, ?_⟩
+      refine ⟨hTailVLen, hTailTagLen, ?_, (evalBindingsPSFuel_txCtx_eq props uc cp progMethods budget' calleeState calleeOut m.body hAnfBody).symm.trans hCalleeOutInv.stkInv.txCtxEq⟩
       intro i nm hi
       have hSmAtO : smOuter[smMut.length + i]? = some (some nm) := by
         rw [← hSmOutEq, List.getElem?_append_right (by omega)]; simpa using hi
@@ -5820,7 +6108,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                     hRunStk, ?_⟩
                   have hInvOut : StatefulInv cp sm' tags'
                       (({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.state satI argVs] }).addBinding bn (.vBytes outBs)) stk' := by
-                    refine ⟨hInv'.lenEq, hInv'.tagsLenEq, fun i nm hi => ?_⟩
+                    refine ⟨hInv'.lenEq, hInv'.tagsLenEq, fun i nm hi => ?_, hInv'.txCtxEq⟩
                     have hs := hInv'.slotEq i nm hi
                     cases htg : tags'[i]? <;> rw [htg] at hs <;> exact hs
                   refine ⟨hInvOut, hAlt'.trans hInv.altEmpty, hInv.propsInv,
@@ -5857,7 +6145,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                 hRunStk, ?_⟩
               have hInvOut : StatefulInv cp sm' tags'
                   (({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.rawScript satI scrBs] }).addBinding bn (.vBytes outBs)) stk' := by
-                refine ⟨hInv'.lenEq, hInv'.tagsLenEq, fun i nm hi => ?_⟩
+                refine ⟨hInv'.lenEq, hInv'.tagsLenEq, fun i nm hi => ?_, hInv'.txCtxEq⟩
                 have hs := hInv'.slotEq i nm hi
                 cases htg : tags'[i]? <;> rw [htg] at hs <;> exact hs
               refine ⟨hInvOut, hAlt'.trans hInv.altEmpty, hInv.propsInv,
@@ -5894,7 +6182,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                 hRunStk, ?_⟩
               have hInvOut : StatefulInv cp sm' tags'
                   (({ anf with outputs := anf.outputs ++ [ANF.Eval.Output.dataOnly satI scrBs] }).addBinding bn (.vBytes outBs)) stk' := by
-                refine ⟨hInv'.lenEq, hInv'.tagsLenEq, fun i nm hi => ?_⟩
+                refine ⟨hInv'.lenEq, hInv'.tagsLenEq, fun i nm hi => ?_, hInv'.txCtxEq⟩
                 have hs := hInv'.slotEq i nm hi
                 cases htg : tags'[i]? <;> rw [htg] at hs <;> exact hs
               refine ⟨hInvOut, hAlt'.trans hInv.altEmpty, hInv.propsInv,
@@ -6229,13 +6517,13 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                                   · right
                                                     refine ⟨.typeError "substr expects non-negative start",
                                                       .typeError "OP_SPLIT expects bytes and non-negative index",
-                                                      by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq, hSNeg, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                                      by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                                       by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?, asBytes?, asNonNegativeNatNum?, asNum?, asInt?, hSNeg]⟩
                                                   · by_cases hSPast : bs.size < sI.toNat
                                                     · right
                                                       have hErrAnf : ∃ e1, (do let v ← ANF.Eval.evalValuePSFuel props uc cp budget progMethods anf (.call "substr" [data, start, len]); return v.2.addBinding bn v.1) = .error e1 := by
                                                         rw [evalValuePS_call]
-                                                        simp only [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, Bool.false_eq_true, ↓reduceIte, callBuiltin_substr_eq, hSNeg, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                        simp only [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, Bool.false_eq_true, ↓reduceIte, callBuiltin_substr_eq_tx, hSNeg, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                         by_cases hLN : lI < 0
                                                         · exact ⟨.typeError "substr expects non-negative length", by simp [hLN]⟩
                                                         · exact ⟨.typeError "substr out of bounds", by simp [hLN, show sI.toNat + lI.toNat > bs.size by omega]⟩
@@ -6277,14 +6565,14 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                                       · right
                                                         refine ⟨.typeError "substr expects non-negative length",
                                                           .typeError "OP_SPLIT expects bytes and non-negative index",
-                                                          by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq, hSNeg, hLNeg, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                                          by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                                           by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?, asBytes?, asNonNegativeNatNum?, asNum?, asInt?, hLNeg]⟩
                                                       · by_cases hLPast : rightBs.size < lI.toNat
                                                         · right
                                                           have hBound : bs.size < sI.toNat + lI.toNat := by omega
                                                           refine ⟨.typeError "substr out of bounds",
                                                             .unsupported "OP_SPLIT: index past end",
-                                                            by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq, hSNeg, hLNeg, show sI.toNat + lI.toNat > bs.size by omega, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                                            by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, show sI.toNat + lI.toNat > bs.size by omega, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                                             by simp [runOps, stepNonIf, runOpcode, popN, StackState.pop?, asBytesNum?, asBytes?, asNonNegativeNatNum?, asNum?, asInt?, hLNeg, hLPast]⟩
                                                         · have hExEq : rightBs.extract 0 lI.toNat = bs.extract sI.toNat (sI.toNat + lI.toNat) :=
                                                             byteArray_extract_extract_zero bs sI.toNat lI.toNat (by omega)
@@ -6296,7 +6584,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                                                           have hNotGt : ¬(sI.toNat + lI.toNat > bs.size) := by omega
                                                           refine ⟨anf.addBinding bn (.vBytes (bs.extract sI.toNat (sI.toNat + lI.toNat))),
                                                             { stk with stack := .vBytes (bs.extract sI.toNat (sI.toNat + lI.toNat)) :: r3 },
-                                                            by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq, hSNeg, hLNeg, hNotGt, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                                                            by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hLD, lookupRef_of_lookupBinding hLS, lookupRef_of_lookupBinding hLL, ANF.Eval.callBuiltinStateful?, hNotExtSub, callBuiltin_substr_eq_tx, hSNeg, hLNeg, hNotGt, Bind.bind, Except.bind, Pure.pure, Except.pure],
                                                             hSp2, ?_⟩
                                                           have hPop := statefulInv_popN hInv3 2
                                                           have hPush := statefulInv_push_bind hPop bn (.vBytes (bs.extract sI.toNat (sI.toNat + lI.toNat)))
@@ -6374,7 +6662,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                           rcases hExec with ⟨v, hAnfOp, hStkOp, hMatchV⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                           · left
                             refine ⟨anf.addBinding bn v, { stk with stack := v :: rest1 },
-                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, callBuiltinStateful?_of_simple cp func _ hSig, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
                               hStkOp, ?_⟩
                             have hPop := statefulInv_popN hInv1 1
                             have hPush := statefulInv_push_bind hPop bn v
@@ -6384,7 +6672,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                             refine ⟨e1, e2, ?_, hStkErr⟩
                             rw [evalValuePS_call]
                             simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0,
-                              callBuiltinStateful?_of_simple cp func _ hSig, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                              callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
                         · rcases argTys with _ | ⟨t0, _ | ⟨t1, _ | _⟩⟩ <;> try (simp at hAr2)
                           rcases args with _ | ⟨a0, _ | ⟨a1, _ | _⟩⟩ <;> try (simp at hArgsLen)
                           obtain ⟨v0, v1, rest2, hL0, hL1, hM0, hM1, hSm1, hRunA, hInv1⟩ :=
@@ -6396,7 +6684,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                           rcases hExec with ⟨v, hAnfOp, hStkOp, hMatchV⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                           · left
                             refine ⟨anf.addBinding bn v, { stk with stack := v :: rest2 },
-                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, lookupRef_of_lookupBinding hL1, callBuiltinStateful?_of_simple cp func _ hSig, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, lookupRef_of_lookupBinding hL1, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
                               hStkOp, ?_⟩
                             have hPop := statefulInv_popN hInv1 2
                             have hPush := statefulInv_push_bind hPop bn v
@@ -6406,8 +6694,8 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                             refine ⟨e1, e2, ?_, hStkErr⟩
                             rw [evalValuePS_call]
                             simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0,
-                              lookupRef_of_lookupBinding hL1, callBuiltinStateful?_of_simple cp func _ hSig,
-                              hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                              lookupRef_of_lookupBinding hL1, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig,
+                              hInv.stkInv.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
                         · rcases argTys with _ | ⟨t0, _ | ⟨t1, _ | ⟨t2, _ | _⟩⟩⟩ <;> try (simp at hAr3)
                           rcases args with _ | ⟨a0, _ | ⟨a1, _ | ⟨a2, _ | _⟩⟩⟩ <;> try (simp at hArgsLen)
                           obtain ⟨v0, v1, v2, rest3, hL0, hL1, hL2, hM0, hM1, hM2, hSm1, hRunA, hInv1⟩ :=
@@ -6419,7 +6707,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                           rcases hExec with ⟨v, hAnfOp, hStkOp, hMatchV⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
                           · left
                             refine ⟨anf.addBinding bn v, { stk with stack := v :: rest3 },
-                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, lookupRef_of_lookupBinding hL1, lookupRef_of_lookupBinding hL2, callBuiltinStateful?_of_simple cp func _ hSig, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
+                              by rw [evalValuePS_call]; simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0, lookupRef_of_lookupBinding hL1, lookupRef_of_lookupBinding hL2, callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfOp, Bind.bind, Except.bind, Pure.pure, Except.pure],
                               hStkOp, ?_⟩
                             have hPop := statefulInv_popN hInv1 3
                             have hPush := statefulInv_push_bind hPop bn v
@@ -6430,7 +6718,7 @@ theorem sim_statefulBinding (progMethods : List ANFMethod) (props : List ANFProp
                             rw [evalValuePS_call]
                             simp [List.mapM_cons, List.mapM_nil, lookupRef_of_lookupBinding hL0,
                               lookupRef_of_lookupBinding hL1, lookupRef_of_lookupBinding hL2,
-                              callBuiltinStateful?_of_simple cp func _ hSig, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                              callBuiltinStateful?_of_simple cp func _ stk.preimage hSig, hInv.stkInv.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | ifVal cond thn els results =>
       cases hDc : st.sm.depth? cond with | none => simp [hDc] at hChk | some dC =>
       cases hTc : lookupType st.γB cond with

@@ -877,7 +877,7 @@ private theorem opcodeSigTable_all_sound :
     rcases v0 with _ | _ | pk | _ | _ <;> try exact False.elim hMatch.1
     rcases v1 with _ | _ | sig | _ | _ <;> try exact False.elim hMatch.2.1
     refine ⟨trivial, trivial, fun s' h => ?_⟩
-    change (if Crypto.checkSig sig pk then _ else _) = _ at h
+    change (if Crypto.checkSigTx pre sig pk then _ else _) = _ at h
     split at h
     · injection h with hEq; subst hEq; exact ⟨hMatch.2.2, rfl⟩
     · cases h

@@ -838,7 +838,7 @@ theorem runParsedBytes_statefulCleanStack_exec_eq_ap
     (hSplit : splitAtRawBytes finalOps = some (preFin, blob, postFin))
     (hSP : structureFlatIfs preFin = some preS)
     (hSQ : structureFlatIfs postFin = some postS)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte flag))
     (hMatch0 : StackAltMatch initialStack (initTypes, [])) :
     scriptAccepts (Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack) =
       scriptAccepts (runOps (preS ++ pushTxLowSOps (pushTxFlagByte flag) ++ postS) initialStack) := by
@@ -872,7 +872,7 @@ theorem runParsedBytes_statefulCleanStack_exec_eq_ap
                           have hBlobEq : blob = Lower.checkPreimageBindingBytesFor flag .lowS :=
                             ByteArray.ext (beq_iff_eq.mp hBlob)
                           subst hBlobEq
-                          have hPushTx := pushTxBindingSound_lowS flag hFlag hOracle
+                          have hPushTx := pushTxBindingSoundFor_lowS initialStack.preimage flag hFlag hOracle
                           have hCanonPost : checkCanonMethod (foldPushRollPick postS) (.tBytes :: midTail).length = true := by
                             unfold checkCleanStackOps at hCleanPost
                             unfold checkCanonMethod
@@ -902,8 +902,9 @@ theorem runParsedBytes_statefulCleanStack_exec_eq_ap
                                 | vBigint _ | vBool _ | vOpaque _ | vThis =>
                                     simp [StackAltMatch, StackMatchesTypes, hStk1, valMatchesType] at hMidMatch
                                 | vBytes preBs =>
-                                    rw [hPushTx.runSpec preBs rest1 s1 hStk1] at hDecOk
-                                    cases hCP : ANF.Eval.Crypto.checkPreimage preBs with
+                                    have hPre1 := runOps_preserves_preimage preS initialStack s1 hPreOk
+                                    rw [hPushTx.runSpec preBs rest1 s1 hPre1 hStk1] at hDecOk
+                                    cases hCP : ANF.Eval.Crypto.checkPreimageTx initialStack.preimage preBs with
                                     | false => simp [hCP] at hDecOk
                                     | true =>
                                         simp only [hCP, ↓reduceIte, Except.ok.injEq] at hDecOk
@@ -928,7 +929,7 @@ private theorem activePinStatefulArm_acceptAgreesClean_lowS
     (hArm : checkCompileHexActivePinStatefulArm p m sm sp.flag len = true)
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack)
     (hGates : ParamsSatisfyGates p m initialStack)
@@ -1098,7 +1099,7 @@ theorem compileHexSafe_activePin_stateful_acceptAgreesClean_lowS
     (hPub : p.methods.filter (·.isPublic) = [m])
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack)
     (hGates : ParamsSatisfyGates p m initialStack)
@@ -1180,7 +1181,7 @@ theorem compileHexSafe_activePin_stateful_rejects_truncated_codePart
     (hPub : p.methods.filter (·.isPublic) = [m])
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack)
     (hMismatch : codePart.size ≠ compileHexPinLen p)

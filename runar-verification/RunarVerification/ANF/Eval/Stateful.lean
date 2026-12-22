@@ -541,7 +541,8 @@ def isStatefulBuiltinOverride (func : String) : Bool :=
 `computeStateOutput` (with live `codePart`), `buildChangeOutput` (with
 checked `num2binEncode?`), numeric-aware `len` (N-384), and domain-checked
 math builtins (`pow`, `sqrt`, `gcd`, `log2`), falling through to `ANF.Eval.callBuiltin?`. -/
-def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Value) :
+def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Value)
+    (txCtx : ByteArray := ByteArray.empty) :
     EvalResult (Option Value) :=
   if func.startsWith "extract" then
     evalExtractor? func args
@@ -588,11 +589,12 @@ def callBuiltinStateful? (codePart : ByteArray) (func : String) (args : List Val
         match args with
         | [.vBigint n] => log2Stateful n
         | _ => .ok none
-    | _ => callBuiltin? func args
+    | _ => callBuiltin? func args txCtx
 
 theorem callBuiltinStateful?_of_not_override {cp : ByteArray} {func : String} {args : List Value}
+    {txCtx : ByteArray}
     (h : isStatefulBuiltinOverride func = false) :
-    callBuiltinStateful? cp func args = callBuiltin? func args := by
+    callBuiltinStateful? cp func args txCtx = callBuiltin? func args txCtx := by
   unfold isStatefulBuiltinOverride at h
   simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨hExt, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
@@ -633,7 +635,7 @@ def evalValuePSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart
       return (v, s)
   | .call func args => do
       let argVals ← args.mapM (lookupRef s)
-      match ← callBuiltinStateful? codePart func argVals with
+      match ← callBuiltinStateful? codePart func argVals s.txCtx with
       | some v => return (v, s)
       | none   => .error (.unsupported s!"call {func}")
   | .methodCall _ method _ =>
@@ -677,7 +679,7 @@ def evalValuePSNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart
       let pv ← lookupRef s preimage
       match pv.asBytes? with
       | some bytes =>
-          if !(Crypto.checkPreimage bytes) then
+          if !(Crypto.checkPreimageTx s.txCtx bytes) then
             .ok (.vBool false, s)
           else if usesCodePart then do
             authCodePartChecked props bytes codePart
@@ -768,7 +770,7 @@ def evalMethodCallPS (props : List ANFProperty) (usesCodePart : Bool) (codePart 
           | none => s.props
         else s.props
       let calleeState : State :=
-        { params := boundParams, props := calleeProps, outputs := s.outputs }
+        { params := boundParams, props := calleeProps, outputs := s.outputs, txCtx := s.txCtx }
       let calleeOut ← evalBindingsPSNoCall props usesCodePart codePart calleeState m.body
       let outProps : List (String × Value) :=
         if addedPreProp then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props
@@ -816,7 +818,7 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
       return (v, s)
   | .call func args => do
       let argVals ← args.mapM (lookupRef s)
-      match ← callBuiltinStateful? codePart func argVals with
+      match ← callBuiltinStateful? codePart func argVals s.txCtx with
       | some v => return (v, s)
       | none   => .error (.unsupported s!"call {func}")
   | .methodCall obj method args =>
@@ -860,7 +862,7 @@ def evalValuePS (props : List ANFProperty) (usesCodePart : Bool) (codePart : Byt
       let pv ← lookupRef s preimage
       match pv.asBytes? with
       | some bytes =>
-          if !(Crypto.checkPreimage bytes) then
+          if !(Crypto.checkPreimageTx s.txCtx bytes) then
             .ok (.vBool false, s)
           else if usesCodePart then do
             authCodePartChecked props bytes codePart

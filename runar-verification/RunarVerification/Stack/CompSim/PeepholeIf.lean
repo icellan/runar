@@ -3492,7 +3492,7 @@ private theorem runOps_pushNonNeg_checkMultiSigVerify_eq (n : Int) (hn : 0 ≤ n
   | error e => rfl
   | ok res =>
       rcases res with ⟨sigs, pubkeys, s'⟩
-      cases hC : Crypto.checkMultiSig sigs pubkeys <;>
+      cases hC : Crypto.checkMultiSigTx s.preimage sigs pubkeys <;>
         simp [hC, StackState.pop?, asBool?, Bool.false_eq_true]
 
 theorem applyCheckMultiSigVerifyFuse_sound_of_preOK (ops : List StackOp)
@@ -3845,8 +3845,8 @@ private theorem runOps_cms_matchesPostTypes (n : Int) (hn : 0 ≤ n) (fused : Bo
                               | Except.error e => Except.error e
                               | Except.ok (sigs, pks, s5) =>
                                   if fused then
-                                    if Crypto.checkMultiSig sigs pks then Except.ok s5 else Except.error EvalError.assertFailed
-                                  else Except.ok (s5.push (.vBool (Crypto.checkMultiSig sigs pks))))
+                                    if Crypto.checkMultiSigTx sMid.preimage sigs pks then Except.ok s5 else Except.error EvalError.assertFailed
+                                  else Except.ok (s5.push (.vBool (Crypto.checkMultiSigTx sMid.preimage sigs pks))))
                               = Except.ok sPost := by
                             cases fused with
                             | false =>
@@ -3866,7 +3866,7 @@ private theorem runOps_cms_matchesPostTypes (n : Int) (hn : 0 ≤ n) (fused : Bo
                                 | ok res =>
                                     rcases res with ⟨sigs, pks, s5⟩
                                     dsimp only at hRun ⊢
-                                    cases hC : Crypto.checkMultiSig sigs pks with
+                                    cases hC : Crypto.checkMultiSigTx sMid.preimage sigs pks with
                                     | false => simp [hF, hC] at hRun
                                     | true => simp [hF, hC] at hRun ⊢; exact hRun
                           cases hF : parseCheckMultiSigFrame { sMid with stack := .vBigint n :: sMid.stack } with
@@ -3917,7 +3917,7 @@ private theorem runOps_cms_matchesPostTypes (n : Int) (hn : 0 ≤ n) (fused : Bo
                                                   exact ⟨⟨trivial, hBase⟩, hAlt5⟩
                                               | true =>
                                                   simp only [↓reduceIte] at hRunFrame
-                                                  cases hC : Crypto.checkMultiSig sigs pks with
+                                                  cases hC : Crypto.checkMultiSigTx sMid.preimage sigs pks with
                                                   | false => simp [hC] at hRunFrame
                                                   | true =>
                                                       simp only [hC, ↓reduceIte, Except.ok.injEq] at hRunFrame

@@ -864,12 +864,12 @@ private theorem lookupRef_addBinding_self_ec {s : State} {nm : String} {v : Valu
 
 private theorem prelAddRight {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
     (nm : String) (v : Value) (hn : nm ∉ N) : PRel N s1 (s2.addBinding nm v) := by
-  refine ⟨h.1, h.2.1, h.2.2.1, fun x hx => ?_⟩
+  refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => ?_⟩
   rw [lookupBinding_addBinding]
   have hNe : nm ≠ x := fun heq => hn (heq ▸ hx)
   have hB : (nm == x) = false := beq_false_of_ne hNe
   simp only [hB, Bool.false_eq_true, ↓reduceIte]
-  exact h.2.2.2 x hx
+  exact h.2.2.2.2 x hx
 
 private theorem evAssert_true {F : EvalFam} (E : EcEvalLaws F) {s : State} {ref : String}
     {b : Bool} (hLk : lookupRef s ref = .ok (.vBool b)) (hb : b = true) :
@@ -3175,7 +3175,7 @@ private theorem checkEcSweepBindingsB_sound {F1 F2 : EvalFam}
                     | none => rw [hG] at hln; cases hln
                     | some lb =>
                         rw [hG] at hln hTLst; simp at hln; subst hln
-                        exact hRelT.2.2.2 lb.name (List.contains_iff_mem.mp hTLst)
+                        exact hRelT.2.2.2.2 lb.name (List.contains_iff_mem.mp hTLst)
                   rw [hAg]
                   exact Or.inr ⟨_, st1, st2, rfl, rfl, hRelT⟩
               · by_cases hF : lookupRef s1 c1 = .ok (.vBool false)
@@ -3193,7 +3193,7 @@ private theorem checkEcSweepBindingsB_sound {F1 F2 : EvalFam}
                       | none => rw [hG] at hln; cases hln
                       | some lb =>
                           rw [hG] at hln hELst; simp at hln; subst hln
-                          exact hRelE.2.2.2 lb.name (List.contains_iff_mem.mp hELst)
+                          exact hRelE.2.2.2.2 lb.name (List.contains_iff_mem.mp hELst)
                     rw [hAg]
                     exact Or.inr ⟨_, st1, st2, rfl, rfl, hRelE⟩
                 · have hBad1 := E1.laws.ifBad s1 c1 t1 e1 r1 (fun bb => by cases bb <;> assumption)
@@ -4375,9 +4375,10 @@ private theorem noOpaque64_evalUnaryOp (op : String) (a : Value) (rt : Option St
     (h : evalUnaryOp op a rt = .ok v) : NoOpaque64Val v :=
   fun b hb => absurd hb (evalUnaryOp_not_vOpaque op a rt h b)
 
-private theorem noOpaque64_callBuiltin (fn : String) (args : List Value) {v : Value}
-    (h : callBuiltin? fn args = .ok (some v)) : NoOpaque64Val v :=
-  fun b hb => absurd hb (callBuiltin?_not_vOpaque fn args h b)
+private theorem noOpaque64_callBuiltin (fn : String) (args : List Value)
+    (txCtx : ByteArray := ByteArray.empty) {v : Value}
+    (h : callBuiltin? fn args txCtx = .ok (some v)) : NoOpaque64Val v :=
+  fun b hb => absurd hb (callBuiltin?_not_vOpaque fn args txCtx h b)
 
 private theorem noOpaque64_evalExtractor (fn : String) (args : List Value) {v : Value}
     (h : evalExtractor? fn args = .ok (some v)) : NoOpaque64Val v := by
@@ -4387,7 +4388,8 @@ private theorem noOpaque64_evalExtractor (fn : String) (args : List Value) {v : 
   all_goals simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
 
 private theorem noOpaque64_callBuiltinStateful (cp : ByteArray) (fn : String) (args : List Value)
-    {v : Value} (h : callBuiltinStateful? cp fn args = .ok (some v)) : NoOpaque64Val v := by
+    (txCtx : ByteArray := ByteArray.empty) {v : Value}
+    (h : callBuiltinStateful? cp fn args txCtx = .ok (some v)) : NoOpaque64Val v := by
   unfold callBuiltinStateful? at h
   split at h
   · exact noOpaque64_evalExtractor fn args h
@@ -4438,7 +4440,7 @@ private theorem noOpaque64_callBuiltinStateful (cp : ByteArray) (fn : String) (a
       split at h
       · unfold log2Stateful at h; split at h <;> cases h
       · cases h
-    · exact noOpaque64_callBuiltin fn args h
+    · exact noOpaque64_callBuiltin fn args txCtx h
 
 private theorem noOpaque64_splitFixedStateFields :
     ∀ (ps : List ANFProperty) (bs : ByteArray) (out : List (String × Value)),
@@ -4737,7 +4739,7 @@ private theorem coreLeafNoOpaque64 : LeafNoOpaque64 coreFam := by
       | some w =>
           injection h2 with hEq
           have hV : val = w := (congrArg Prod.fst hEq).symm; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst val s'
-          exact ⟨noOpaque64_callBuiltin fn vs hRes, hNo⟩
+          exact ⟨noOpaque64_callBuiltin fn vs s.txCtx hRes, hNo⟩
   | methodCall _ _ _ => unfold evalValue at hEv; cases hEv
   | assert ref =>
       unfold evalValue at hEv
@@ -4806,26 +4808,26 @@ private def coreCallErr (fn : String) : EvalError :=
 private def stCallErr (fn : String) : EvalError :=
   .unsupported s!"call {fn}"
 
-private theorem callBuiltin?_ecPointX (v : Value) :
-    callBuiltin? "ecPointX" [v] =
+private theorem callBuiltin?_ecPointX (v : Value) {txCtx : ByteArray} :
+    callBuiltin? "ecPointX" [v] txCtx =
       match v.asBytes? with
       | some p => if p.size = 64 then .ok (some (.vBigint (Secp256k1.pointX p))) else .error .assertFailed
       | none => .ok none := rfl
 
-private theorem callBuiltin?_ecPointY (v : Value) :
-    callBuiltin? "ecPointY" [v] =
+private theorem callBuiltin?_ecPointY (v : Value) {txCtx : ByteArray} :
+    callBuiltin? "ecPointY" [v] txCtx =
       match v.asBytes? with
       | some p => if p.size = 64 then .ok (some (.vBigint (Secp256k1.pointY p))) else .error .assertFailed
       | none => .ok none := rfl
 
-private theorem callBuiltin?_ecOnCurve (v : Value) :
-    callBuiltin? "ecOnCurve" [v] =
+private theorem callBuiltin?_ecOnCurve (v : Value) {txCtx : ByteArray} :
+    callBuiltin? "ecOnCurve" [v] txCtx =
       match v.asBytes? with
       | some p => .ok (some (.vBool (Secp256k1.ecOnCurve p)))
       | none => .ok none := rfl
 
-private theorem callBuiltin?_ecNegate (v : Value) :
-    callBuiltin? "ecNegate" [v] =
+private theorem callBuiltin?_ecNegate (v : Value) {txCtx : ByteArray} :
+    callBuiltin? "ecNegate" [v] txCtx =
       match v.asBytes? with
       | some p =>
           if p.size = 64 ∧ Secp256k1.pointX p < Secp256k1.FIELD_P ∧ Secp256k1.pointY p < Secp256k1.FIELD_P then
@@ -4833,16 +4835,16 @@ private theorem callBuiltin?_ecNegate (v : Value) :
           else .error .assertFailed
       | none => .ok none := rfl
 
-private theorem callBuiltin?_ecAdd (lv rv : Value) :
-    callBuiltin? "ecAdd" [lv, rv] =
+private theorem callBuiltin?_ecAdd (lv rv : Value) {txCtx : ByteArray} :
+    callBuiltin? "ecAdd" [lv, rv] txCtx =
       match lv.asBytes?, rv.asBytes? with
       | some p, some q =>
           if Secp256k1.ecAddValid p q then .ok (some (.vBytes (Secp256k1.ecAddDirect p q)))
           else .error .assertFailed
       | _, _ => .ok none := rfl
 
-private theorem callBuiltin?_ecMul (pv kv : Value) :
-    callBuiltin? "ecMul" [pv, kv] =
+private theorem callBuiltin?_ecMul (pv kv : Value) {txCtx : ByteArray} :
+    callBuiltin? "ecMul" [pv, kv] txCtx =
       match pv.asBytes?, kv with
       | some p, .vBigint k =>
           if Secp256k1.ecMulValid p then .ok (some (.vBytes (Secp256k1.ecMul p k)))
@@ -4850,8 +4852,8 @@ private theorem callBuiltin?_ecMul (pv kv : Value) :
       | _, _ => .ok none := by
   cases kv <;> cases pv <;> rfl
 
-private theorem callBuiltin?_ecMulGen (kv : Value) :
-    callBuiltin? "ecMulGen" [kv] =
+private theorem callBuiltin?_ecMulGen (kv : Value) {txCtx : ByteArray} :
+    callBuiltin? "ecMulGen" [kv] txCtx =
       match kv with
       | .vBigint k => .ok (some (.vBytes (Secp256k1.ecMulGen k)))
       | _ => .ok none := by
@@ -4998,10 +5000,11 @@ private def coreEcLaws : EcEvalLaws coreFam where
   leafFrame := coreLeafFrame
 
 private theorem callBuiltinStateful?_eq_core (cp : ByteArray) (fn : String) (vs : List Value)
+    (txCtx : ByteArray := ByteArray.empty)
     (h1 : fn.startsWith "extract" = false) (h2 : fn ≠ "computeStateOutput")
     (h3 : fn ≠ "buildChangeOutput") (h4 : fn ≠ "len") (h5 : fn ≠ "pow")
     (h6 : fn ≠ "sqrt") (h7 : fn ≠ "gcd") (h8 : fn ≠ "log2") :
-    callBuiltinStateful? cp fn vs = callBuiltin? fn vs := by
+    callBuiltinStateful? cp fn vs txCtx = callBuiltin? fn vs txCtx := by
   unfold callBuiltinStateful?
   simp only [h1, Bool.false_eq_true, ↓reduceIte]
 
@@ -5019,7 +5022,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
     | error _ => rfl
     | ok v =>
         dsimp only
-        rw [callBuiltinStateful?_eq_core cp "ecPointX" [v] (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        rw [callBuiltinStateful?_eq_core cp "ecPointX" [v] s.txCtx (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
             callBuiltin?_ecPointX]
         cases v.asBytes? with
         | none => rfl
@@ -5031,7 +5034,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
     | error _ => rfl
     | ok v =>
         dsimp only
-        rw [callBuiltinStateful?_eq_core cp "ecPointY" [v] (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        rw [callBuiltinStateful?_eq_core cp "ecPointY" [v] s.txCtx (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
             callBuiltin?_ecPointY]
         cases v.asBytes? with
         | none => rfl
@@ -5043,7 +5046,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
     | error _ => rfl
     | ok v =>
         dsimp only
-        rw [callBuiltinStateful?_eq_core cp "ecOnCurve" [v] (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        rw [callBuiltinStateful?_eq_core cp "ecOnCurve" [v] s.txCtx (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
             callBuiltin?_ecOnCurve]
         cases v.asBytes? <;> rfl
   evEcNegate s q := by
@@ -5053,7 +5056,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
     | error _ => rfl
     | ok v =>
         dsimp only
-        rw [callBuiltinStateful?_eq_core cp "ecNegate" [v] (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        rw [callBuiltinStateful?_eq_core cp "ecNegate" [v] s.txCtx (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
             callBuiltin?_ecNegate]
         cases v.asBytes? with
         | none => rfl
@@ -5073,7 +5076,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
         | error _ => rfl
         | ok rv =>
             dsimp only
-            rw [callBuiltinStateful?_eq_core cp "ecAdd" [lv, rv] (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+            rw [callBuiltinStateful?_eq_core cp "ecAdd" [lv, rv] s.txCtx (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
                 callBuiltin?_ecAdd]
             cases lv.asBytes? <;> cases rv.asBytes? <;> try rfl
             rename_i p q; dsimp only
@@ -5091,7 +5094,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
         | error _ => rfl
         | ok kv =>
             dsimp only
-            rw [callBuiltinStateful?_eq_core cp "ecMul" [pv, kv] (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+            rw [callBuiltinStateful?_eq_core cp "ecMul" [pv, kv] s.txCtx (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
                 callBuiltin?_ecMul]
             cases kv with
             | vBigint k =>
@@ -5110,7 +5113,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
     | error _ => rfl
     | ok kv =>
         dsimp only
-        rw [callBuiltinStateful?_eq_core cp "ecMulGen" [kv] (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        rw [callBuiltinStateful?_eq_core cp "ecMulGen" [kv] s.txCtx (by decide +kernel) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
             callBuiltin?_ecMulGen]
         cases kv <;> rfl
   leafFrame s v val s' hNN hEv := by
@@ -5140,7 +5143,7 @@ private def ncEcLaws (props : List ANFProperty) (uc : Bool) (cp : ByteArray) :
           | none => rw [hAs] at h1; cases h1
           | some bytes =>
               rw [hAs] at h1; dsimp only at h1
-              by_cases hCP : (!Crypto.checkPreimage bytes) = true
+              by_cases hCP : (!Crypto.checkPreimageTx s.txCtx bytes) = true
               · rw [if_pos hCP] at h1; injection h1 with hEq; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst hS; exact ⟨rfl, rfl, rfl⟩
               · rw [if_neg hCP] at h1
                 cases uc with
@@ -5211,7 +5214,7 @@ private theorem ncLeafNoOpaque64 (props : List ANFProperty) (uc : Bool) (cp : By
         | some w =>
             injection h2 with hEq
             have hV : val = w := (congrArg Prod.fst hEq).symm; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst val s'
-            exact ⟨noOpaque64_callBuiltinStateful cp fn vs hRes, hNo⟩
+            exact ⟨noOpaque64_callBuiltinStateful cp fn vs s.txCtx hRes, hNo⟩
     | getStateScript =>
         unfold evalValuePSNoCall at hEv
         obtain ⟨bs, _, h1⟩ := bindOk hEv; injection h1 with hEq
@@ -5224,7 +5227,7 @@ private theorem ncLeafNoOpaque64 (props : List ANFProperty) (uc : Bool) (cp : By
         | none => rw [hAs] at h1; cases h1
         | some bytes =>
             rw [hAs] at h1; dsimp only at h1
-            by_cases hCP : (!Crypto.checkPreimage bytes) = true
+            by_cases hCP : (!Crypto.checkPreimageTx s.txCtx bytes) = true
             · rw [if_pos hCP] at h1; injection h1 with hEq
               have hV : val = .vBool false := (congrArg Prod.fst hEq).symm
               have hS : s' = s := (congrArg Prod.snd hEq).symm; subst val s'
@@ -5350,7 +5353,7 @@ private theorem pLeafNoOpaque64 (ms : List ANFMethod)
         obtain ⟨bp, hBp, h1⟩ := bindOk hEv; obtain ⟨cs, hCs, h2⟩ := bindOk h1
         have hCmMem : cm ∈ ms := List.mem_of_find?_eq_some hM
         have hCmNoArr : noArrayLiteralBindings cm.body = true := (List.all_eq_true.mp hNoArr) cm hCmMem
-        have hCalleeNo0 : NoOpaque64State { params := bp, props := s.props } :=
+        have hCalleeNo0 : NoOpaque64State { params := bp, props := s.props, txCtx := s.txCtx } :=
           ⟨(fun _ hm => by cases hm), noOpaque64_bindCallArgs hNo _ _ bp hBp, hNo.2.2⟩
         have hCalleeNo := evB_noOpaque64 coreEcLaws coreLeafNoOpaque64 cm.body _ cs hCmNoArr hCalleeNo0 hCs
         cases hLast : cm.body.getLast? with
@@ -5475,7 +5478,8 @@ private theorem psLeafNoOpaque64 (props : List ANFProperty) (uc : Bool) (cp : By
                 | some preV => ("txPreimage", preV) :: s.props
                 | none => s.props
               else s.props
-              outputs := s.outputs } :=
+              outputs := s.outputs
+              txCtx := s.txCtx } :=
           ⟨(fun _ hm => by cases hm), noOpaque64_bindCallArgs hNo _ _ bp hBp, hPropsNo⟩
         have hCalleeNo := evB_noOpaque64 (ncEcLaws props uc cp) (ncLeafNoOpaque64 props uc cp)
           cm.body _ cs hCmNoArr hCalleeNo0 hCs
@@ -5615,11 +5619,11 @@ private theorem leaf_of_leafRel_one {F1 F2 : EvalFam} (L1 : F1.Laws) (L2 : F2.La
       | error _ => rw [e1, e2] at hl; exact absurd hl id
       | ok q2 =>
           obtain ⟨val1, t1⟩ := q1; obtain ⟨val2, t2⟩ := q2
-          rw [e1, e2] at hl; obtain ⟨hv, hpa, hpr, ho⟩ := hl
+          rw [e1, e2] at hl; obtain ⟨hv, hpa, hpr, ho, htx⟩ := hl
           have hb1 := L1.leafBind s1 v val1 t1 hNN e1
           have hb2 := L2.leafBind s2 v val2 t2 hNN e2
-          refine ⟨fun _ => hv, hpa, hpr, ho, fun x hx => ?_⟩
-          have hx' := hP.2.2.2 x (by simp [hx])
+          refine ⟨fun _ => hv, hpa, hpr, ho, htx, fun x hx => ?_⟩
+          have hx' := hP.2.2.2.2 x (by simp [hx])
           unfold State.lookupBinding at hx' ⊢
           rw [hb1, hb2]; exact hx'
 
@@ -5645,17 +5649,17 @@ private theorem pSweepPair (hGL : Secp256k1GroupLaw) (props : List ANFProperty)
         obtain ⟨⟨⟨⟨_, hparB⟩, _⟩, hLastIn⟩, hbody⟩ := hc
         have hpar : m1.params = m2.params := paramsBeq_eq hparB
         dsimp only
-        rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP.lookupRef_eq (by simp [hx])), ← hP.2.1]
+        rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP.lookupRef_eq (by simp [hx])), ← hP.2.1, ← hP.2.2.2.1]
         cases hBp : bindCallArgs s1 a (m1.params.map (·.name)) with
         | error _ => exact trivial
         | ok bp =>
             dsimp only [Bind.bind, Except.bind]
             have hCmNoArr := (List.all_eq_true.mp hNoArr) m1 (List.mem_of_find?_eq_some h1)
-            have hCalleeNo : NoOpaque64State { params := bp, props := s1.props } :=
+            have hCalleeNo : NoOpaque64State { params := bp, props := s1.props, txCtx := s1.txCtx } :=
               ⟨(fun _ hm => by cases hm), noOpaque64_bindCallArgs hNo _ _ bp hBp, hNo.2.2⟩
             rcases checkEcSweepBindingsB_sound coreEcLaws coreEcLaws coreLeafNoOpaque64
                 (sweepPair_of_pairOK corePair) hGL [] m1.body m2.body hbody hCmNoArr
-                { params := bp, props := s1.props } { params := bp, props := s1.props }
+                { params := bp, props := s1.props, txCtx := s1.txCtx } { params := bp, props := s1.props, txCtx := s1.txCtx }
                 (PRel.refl _ _) (fun _ _ hm => by cases hm) hCalleeNo with
               ⟨⟨e1, he1⟩, ⟨e2, he2⟩⟩ | ⟨c1, c2, hc1, hc2, hRelC, hLastC⟩
             · simp only [coreFam] at he1 he2; rw [he1, he2]; exact trivial
@@ -5666,11 +5670,11 @@ private theorem pSweepPair (hGL : Secp256k1GroupLaw) (props : List ANFProperty)
                 simp only [g1, g2, Option.map_some, Option.map_none, Option.some.injEq, reduceCtorEq] at hLastC hLastIn ⊢
               · exact trivial
               · rename_i b1 b2
-                have hAg := hRelC.2.2.2 b1.name (List.contains_iff_mem.mp hLastIn)
+                have hAg := hRelC.2.2.2.2 b1.name (List.contains_iff_mem.mp hLastIn)
                 rw [← hLastC, hAg]
                 cases c2.lookupBinding b1.name with
                 | none => exact trivial
-                | some _ => exact ⟨rfl, hP.1, hP.2.1, hP.2.2.1⟩
+                | some _ => exact ⟨rfl, hP.1, hP.2.1, hP.2.2.1, hP.2.2.2.1⟩
     · have hNM : ∀ o m a, v ≠ .methodCall o m a := fun o m a heq => hMC ⟨o, m, a, heq⟩
       rw [evalValueP_eq_core ms1 s1 v hNN hNM, evalValueP_eq_core ms2 s2 v hNN hNM]
       exact leafRel_core v s1 s2 hNN (hRel.mono (fun x hx => by simp [hx]))
@@ -5698,7 +5702,7 @@ private theorem psSweepPair (hGL : Secp256k1GroupLaw) (propsCheck props : List A
         have hpar : m1.params = m2.params := paramsBeq_eq hparB
         dsimp only
         rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP.lookupRef_eq (by simp [hx])),
-          lookupParam_congr hP "txPreimage", ← hP.2.1, ← hP.2.2.1]
+          lookupParam_congr hP "txPreimage", ← hP.2.1, ← hP.2.2.1, ← hP.2.2.2.1]
         cases hBp : bindCallArgs s1 a (m1.params.map (·.name)) with
         | error _ => exact trivial
         | ok bp =>
@@ -5728,7 +5732,8 @@ private theorem psSweepPair (hGL : Secp256k1GroupLaw) (propsCheck props : List A
                   | some preV => ("txPreimage", preV) :: s1.props
                   | none => s1.props
                 else s1.props
-                outputs := s1.outputs }
+                outputs := s1.outputs
+                txCtx := s1.txCtx }
             have hCalleeNo : NoOpaque64State initC :=
               ⟨(fun _ hm => by cases hm), noOpaque64_bindCallArgs hNo _ _ bp hBp, hPropsNo⟩
             have hSweep := checkEcSweepBindingsB_sound (ncEcLaws props uc cp) (ncEcLaws props uc cp)
@@ -5746,11 +5751,11 @@ private theorem psSweepPair (hGL : Secp256k1GroupLaw) (propsCheck props : List A
                 simp only [g1, g2, Option.map_some, Option.map_none, Option.some.injEq, reduceCtorEq] at hLastC hLastIn ⊢
               · exact trivial
               · rename_i b1 b2
-                have hAg := hRelC.2.2.2 b1.name (List.contains_iff_mem.mp hLastIn)
+                have hAg := hRelC.2.2.2.2 b1.name (List.contains_iff_mem.mp hLastIn)
                 rw [← hLastC, hAg]
                 cases c2.lookupBinding b1.name with
                 | none => exact trivial
-                | some _ => refine ⟨rfl, hP.1, ?_, hRelC.2.2.1⟩; simp only [hRelC.2.1]
+                | some _ => refine ⟨rfl, hP.1, ?_, hRelC.2.2.1, rfl⟩; simp only [hRelC.2.1]
     · have hNM : ∀ o m a, v ≠ .methodCall o m a := fun o m a heq => hMC ⟨o, m, a, heq⟩
       rw [evalValuePS_eq_noCall props uc cp ms1 s1 v hNN hNM, evalValuePS_eq_noCall props uc cp ms2 s2 v hNN hNM]
       exact leafRel_noCall props uc cp v s1 s2 hNN (hRel.mono (fun x hx => by simp [hx]))
@@ -5774,19 +5779,19 @@ private theorem pSubPair (props : List ANFProperty) (ms1 ms2 : List ANFMethod)
         obtain ⟨⟨⟨_, hparB⟩, _⟩, hbody⟩ := hc
         have hpar : m1.params = m2.params := paramsBeq_eq hparB
         dsimp only
-        rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hPa.lookupRef_eq (by simp [hx])), ← hPa.2.1]
+        rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hPa.lookupRef_eq (by simp [hx])), ← hPa.2.1, ← hPa.2.2.2.1]
         refine LeafRel.bind fun bp => ?_
         have hSim := checkSubsumedBindingsB_sound coreEcLaws coreEcLaws corePair [] [] [] true
-          m1.body m2.body hbody { params := bp, props := s1.props } { params := bp, props := s1.props }
+          m1.body m2.body hbody { params := bp, props := s1.props, txCtx := s1.txCtx } { params := bp, props := s1.props, txCtx := s1.txCtx }
           (PRel.refl _ _) (fun _ _ hm => by cases hm) (fun _ _ hm => by cases hm) (fun _ hm => by cases hm)
         simp only [coreFam] at hSim
-        cases hE1 : evalBindings { params := bp, props := s1.props } m1.body with
+        cases hE1 : evalBindings { params := bp, props := s1.props, txCtx := s1.txCtx } m1.body with
         | error _ =>
-            cases hE2 : evalBindings { params := bp, props := s1.props } m2.body with
+            cases hE2 : evalBindings { params := bp, props := s1.props, txCtx := s1.txCtx } m2.body with
             | error _ => exact trivial
             | ok _ => rw [hE1, hE2] at hSim; exact absurd hSim id
         | ok c1 =>
-            cases hE2 : evalBindings { params := bp, props := s1.props } m2.body with
+            cases hE2 : evalBindings { params := bp, props := s1.props, txCtx := s1.txCtx } m2.body with
             | error _ => rw [hE1, hE2] at hSim; exact absurd hSim id
             | ok c2 =>
                 rw [hE1, hE2] at hSim; obtain ⟨_, hImp⟩ := hSim; obtain ⟨hLast, hAg⟩ := hImp rfl
@@ -5806,7 +5811,7 @@ private theorem pSubPair (props : List ANFProperty) (ms1 ms2 : List ANFMethod)
                         dsimp only; rw [hLast, hg]
                         cases c2.lookupBinding b2.name
                         · exact trivial
-                        · exact ⟨rfl, hPa.1, hPa.2.1, hPa.2.2.1⟩
+                        · exact ⟨rfl, hPa.1, hPa.2.1, hPa.2.2.1, hPa.2.2.2.1⟩
     · have hNM : ∀ o m a, v ≠ .methodCall o m a := fun o m a heq => hMC ⟨o, m, a, heq⟩
       rw [evalValueP_eq_core ms1 s1 v hNN hNM, evalValueP_eq_core ms2 s2 v hNN hNM]
       exact leafRel_core v s1 s2 hNN hP)
@@ -5831,7 +5836,7 @@ private theorem psSubPair (propsCheck props : List ANFProperty) (uc : Bool) (cp 
         have hpar : m1.params = m2.params := paramsBeq_eq hparB
         dsimp only
         rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hPa.lookupRef_eq (by simp [hx])),
-          lookupParam_congr hPa "txPreimage", ← hPa.2.1, ← hPa.2.2.1]
+          lookupParam_congr hPa "txPreimage", ← hPa.2.1, ← hPa.2.2.1, ← hPa.2.2.2.1]
         refine LeafRel.bind fun bp => ?_
         let initC : State :=
           { params := bp
@@ -5840,7 +5845,8 @@ private theorem psSubPair (propsCheck props : List ANFProperty) (uc : Bool) (cp 
               | some preV => ("txPreimage", preV) :: s1.props
               | none => s1.props
             else s1.props
-            outputs := s1.outputs }
+            outputs := s1.outputs
+            txCtx := s1.txCtx }
         have hSim := checkSubsumedBindingsB_sound (ncEcLaws props uc cp) (ncEcLaws props uc cp)
           (ncPair props uc cp) [] [] [] true m1.body m2.body hbody initC initC
           (PRel.refl _ _) (fun _ _ hm => by cases hm) (fun _ _ hm => by cases hm) (fun _ hm => by cases hm)
@@ -5873,7 +5879,7 @@ private theorem psSubPair (propsCheck props : List ANFProperty) (uc : Bool) (cp 
                         dsimp only; rw [hLast, hg]
                         cases c2.lookupBinding b2.name
                         · exact trivial
-                        · refine ⟨rfl, hPa.1, ?_, hPc.2.2.1⟩; simp only [hPc.2.1]
+                        · refine ⟨rfl, hPa.1, ?_, hPc.2.2.1, rfl⟩; simp only [hPc.2.1]
     · have hNM : ∀ o m a, v ≠ .methodCall o m a := fun o m a heq => hMC ⟨o, m, a, heq⟩
       rw [evalValuePS_eq_noCall props uc cp ms1 s1 v hNN hNM, evalValuePS_eq_noCall props uc cp ms2 s2 v hNN hNM]
       exact leafRel_noCall props uc cp v s1 s2 hNN hP)
@@ -6316,7 +6322,7 @@ theorem compileSafe_ecOpt_compSim_stateful_acceptAgrees_lowS
     (hSplit : splitStatefulBody mOpt.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe (optimizeEcProgram p) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (optimizeEcProgram p) mOpt
       (methodUsesCodePart (optimizeEcProgram p).methods (optimizeEcProgram p).properties mOpt)
       codePart Γ0 initialAnf initialStack) :

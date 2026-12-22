@@ -437,7 +437,7 @@ theorem statefulInv_merge_left {cp : ByteArray} {smOut smA smB : StackMap}
     (hLenA : smA.length = smOut.length)
     (hInvA : StatefulInv cp smA tagsA anfA stkA) :
     StatefulInv cp smOut (mergeSlotSTags smOut smA tagsA smB tagsB) anfA stkA := by
-  refine ⟨by rw [hInvA.lenEq, hLenA], length_mergeSlotSTags smOut smA tagsA smB tagsB, ?_⟩
+  refine ⟨by rw [hInvA.lenEq, hLenA], length_mergeSlotSTags smOut smA tagsA smB tagsB, ?_, hInvA.txCtxEq⟩
   intro i nm hSmOut
   have hiLt : i < smOut.length := by
     cases hLt : decide (i < smOut.length) with
@@ -471,7 +471,7 @@ theorem statefulInv_merge_right {cp : ByteArray} {smOut smA smB : StackMap}
     (hLenB : smB.length = smOut.length)
     (hInvB : StatefulInv cp smB tagsB anfB stkB) :
     StatefulInv cp smOut (mergeSlotSTags smOut smA tagsA smB tagsB) anfB stkB := by
-  refine ⟨by rw [hInvB.lenEq, hLenB], length_mergeSlotSTags smOut smA tagsA smB tagsB, ?_⟩
+  refine ⟨by rw [hInvB.lenEq, hLenB], length_mergeSlotSTags smOut smA tagsA smB tagsB, ?_, hInvB.txCtxEq⟩
   intro i nm hSmOut
   have hiLt : i < smOut.length := by
     cases hLt : decide (i < smOut.length) with
@@ -594,7 +594,7 @@ theorem statefulInv_addBinding_mask {cp : ByteArray} {sm : StackMap} {tags : Lis
     {anf : ANF.Eval.State} {stk : StackState}
     (hInv : StatefulInv cp sm tags anf stk) (bn : String) (v : Value) :
     StatefulInv cp sm (maskBindTags sm tags bn) (anf.addBinding bn v) stk := by
-  refine ⟨hInv.lenEq, length_maskBindTags sm tags bn hInv.tagsLenEq, ?_⟩
+  refine ⟨hInv.lenEq, length_maskBindTags sm tags bn hInv.tagsLenEq, ?_, hInv.txCtxEq⟩
   intro i nm hSm
   rw [getElem?_maskBindTags sm tags bn i hInv.tagsLenEq, hSm]
   have hSlot := hInv.slotEq i nm hSm
@@ -625,7 +625,7 @@ theorem statefulInv_renameTop_addBinding {cp : ByteArray} {smTail : StackMap}
   have hTailLen : tagsTail.length = smTail.length := by
     have := hInv.tagsLenEq; simpa using this
   refine ⟨by simpa [StackMap.push] using hInv.lenEq,
-          by simp [StackMap.push, length_maskBindTags smTail tagsTail bn hTailLen], ?_⟩
+          by simp [StackMap.push, length_maskBindTags smTail tagsTail bn hTailLen], ?_, hInv.txCtxEq⟩
   intro i nm hSm
   cases i with
   | zero =>
@@ -755,7 +755,7 @@ theorem statefulInv_removeAtDepth {cp : ByteArray} {sm : StackMap} {tags : List 
   · have hdS : d < stk.stack.length := by rw [hInv.lenEq]; exact hd
     have hdT : d < tags.length := by rw [hInv.tagsLenEq]; exact hd
     refine ⟨by rw [List.length_eraseIdx_of_lt hdS, List.length_eraseIdx_of_lt hd, hInv.lenEq],
-            by rw [List.length_eraseIdx_of_lt hdT, List.length_eraseIdx_of_lt hd, hInv.tagsLenEq], ?_⟩
+            by rw [List.length_eraseIdx_of_lt hdT, List.length_eraseIdx_of_lt hd, hInv.tagsLenEq], ?_, hInv.txCtxEq⟩
     intro i nm hi
     dsimp only
     by_cases hlt : i < d
@@ -785,7 +785,7 @@ theorem statefulInv_liftFromDepth {cp : ByteArray} {sm : StackMap} {tags : List 
     rw [List.getElem?_eq_getElem hd, getElem!_pos sm d hd, removeAtDepth_eq_eraseIdx]
   rw [hSmLift]
   refine ⟨by simp [List.length_eraseIdx_of_lt hdS, List.length_eraseIdx_of_lt hd, hInv.lenEq],
-          by simp [liftSTagFromDepth, List.length_eraseIdx_of_lt hdT, List.length_eraseIdx_of_lt hd, hInv.tagsLenEq], ?_⟩
+          by simp [liftSTagFromDepth, List.length_eraseIdx_of_lt hdT, List.length_eraseIdx_of_lt hd, hInv.tagsLenEq], ?_, hInv.txCtxEq⟩
   intro i nm hi
   cases i with
   | zero =>
@@ -813,7 +813,7 @@ theorem statefulInv_pushAnon {cp : ByteArray} {sm : StackMap} {tags : List STag}
     (hInv : StatefulInv cp sm tags anf stk) (v : Value) :
     StatefulInv cp sm.pushAnon (.dead :: tags) anf (stk.push v) := by
   refine ⟨by simp [StackMap.pushAnon, StackState.push, hInv.lenEq],
-          by simp [StackMap.pushAnon, hInv.tagsLenEq], ?_⟩
+          by simp [StackMap.pushAnon, hInv.tagsLenEq], ?_, hInv.txCtxEq⟩
   intro i nm hi
   cases i with
   | zero => simp [StackMap.pushAnon] at hi
@@ -1124,6 +1124,7 @@ theorem runOps_padArmS {cp : ByteArray} (padsBelow padsOnTop : Bool) :
                                 have hSlot := hInv.slotEq (k + 1) nm (by simp [hSm, hi])
                                 simp only [hTags, hStk, List.getElem?_cons_succ] at hSlot
                                 exact hSlot
+                      · exact hInv.txCtxEq
                     have ⟨hSmR, stkF, hRunR, hAlt, hInvF⟩ :=
                       runOps_padArmS padsBelow padsOnTop n (b :: none :: smRest) (tb :: .dead :: tagsRest) anf
                         { stk with stack := vb :: .vBytes ByteArray.empty :: stkRest } hInvSwap
@@ -1764,7 +1765,7 @@ theorem runOps_elseSynthS {cp : ByteArray} {smBranch : StackMap} {tagsBranch : L
   have hDLtS : d < stk.stack.length := by rw [hInv.lenEq]; exact hDLt
   have hInvPush : StatefulInv cp (some topName :: smBranch) (tagD :: tagsBranch) anf
       (stk.push stk.stack[d]!) := by
-    refine ⟨by simp [StackState.push, hInv.lenEq], by simp [hInv.tagsLenEq], ?_⟩
+    refine ⟨by simp [StackState.push, hInv.lenEq], by simp [hInv.tagsLenEq], ?_, hInv.txCtxEq⟩
     intro i nm hi
     cases i with
     | zero =>
@@ -3087,7 +3088,7 @@ theorem sim_statefulIfValPost
                                   have hInvTop : StatefulInv cp (some bT.name :: smParentRec)
                                       (.bind :: mergeSlotSTags smParentRec tailT tTailT tailE tTailE) anfT stkT2 := by
                                     refine ⟨by rw [hInvT2.lenEq]; simp [hLenT],
-                                            by simp [length_mergeSlotSTags], ?_⟩
+                                            by simp [length_mergeSlotSTags], ?_, hInvT2.txCtxEq⟩
                                     intro i nm hi
                                     cases i with
                                     | zero =>
@@ -3100,7 +3101,7 @@ theorem sim_statefulIfValPost
                                           | nil => have := hInvT2.lenEq; simp [hS] at this
                                           | cons _ sr =>
                                               refine ⟨by have := hInvT2.lenEq; simp [hS] at this; exact this,
-                                                      by have := hInvT2.tagsLenEq; simpa using this, ?_⟩
+                                                      by have := hInvT2.tagsLenEq; simpa using this, ?_, hInvT2.txCtxEq⟩
                                               intro k nk hk
                                               have hSl := hInvT2.slotEq (k + 1) nk (by simpa using hk)
                                               simpa [hS] using hSl
@@ -3133,7 +3134,7 @@ theorem sim_statefulIfValPost
                                   have hInvTop : StatefulInv cp (some bE.name :: smParentRec)
                                       (.bind :: mergeSlotSTags smParentRec tailT tTailT tailE tTailE) anfE stkE2 := by
                                     refine ⟨by rw [hInvE2.lenEq]; simp [hLenE],
-                                            by simp [length_mergeSlotSTags], ?_⟩
+                                            by simp [length_mergeSlotSTags], ?_, hInvE2.txCtxEq⟩
                                     intro i nm hi
                                     cases i with
                                     | zero =>
@@ -3146,7 +3147,7 @@ theorem sim_statefulIfValPost
                                           | nil => have := hInvE2.lenEq; simp [hS] at this
                                           | cons _ sr =>
                                               refine ⟨by have := hInvE2.lenEq; simp [hS] at this; exact this,
-                                                      by have := hInvE2.tagsLenEq; simpa using this, ?_⟩
+                                                      by have := hInvE2.tagsLenEq; simpa using this, ?_, hInvE2.txCtxEq⟩
                                               intro k nk hk
                                               have hSl := hInvE2.slotEq (k + 1) nk (by simpa using hk)
                                               simpa [hS] using hSl

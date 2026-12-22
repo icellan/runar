@@ -112,7 +112,7 @@ theorem compileSafe_compSim_stateful_nestedCall_acceptAgrees_lowS
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe p = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     acceptAgrees
@@ -131,11 +131,11 @@ theorem compileSafe_compSim_stateful_nestedCall_acceptAgrees_lowS
       have hVerBase : compSimStatefulFuelVerifiedB p = true := by
         unfold compSimStatefulFuelVerifiedB
         simp [hWF, hPub, hFull]
-      have hPushTx : PushTxBindingSound
+      have hPushTx : PushTxBindingSoundFor initialStack.preimage
           (Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
           (pushTxLowSOps (pushTxFlagByte sp.flag)) := by
         rw [hBv]
-        exact pushTxBindingSound_lowS sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
+        exact pushTxBindingSoundFor_lowS initialStack.preimage sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
       exact compileSafe_compSim_stateful_nestedCall_acceptAgrees p m Γ0 codePart bytes sp
         (pushTxLowSOps (pushTxFlagByte sp.flag)) initialAnf initialStack
         hVerBase hPub hSplit hΓ0 hComp hPushTx hEntry
@@ -155,7 +155,7 @@ theorem compileSafe_compSim_stateful_acceptAgrees_lowS
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe p = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     acceptAgrees
@@ -174,11 +174,11 @@ theorem compileSafe_compSim_stateful_acceptAgrees_lowS
       have hVerBase : compSimStatefulVerifiedB p = true := by
         unfold compSimStatefulVerifiedB
         simp [hWF, hPub, hFull]
-      have hPushTx : PushTxBindingSound
+      have hPushTx : PushTxBindingSoundFor initialStack.preimage
           (Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
           (pushTxLowSOps (pushTxFlagByte sp.flag)) := by
         rw [hBv]
-        exact pushTxBindingSound_lowS sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
+        exact pushTxBindingSoundFor_lowS initialStack.preimage sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
       exact compileSafe_compSim_stateful_acceptAgrees p m Γ0 codePart bytes sp
         (pushTxLowSOps (pushTxFlagByte sp.flag)) initialAnf initialStack
         hVerBase hPub hSplit hΓ0 hComp hPushTx hEntry
@@ -599,7 +599,7 @@ theorem compileSafe_compSim_statefulDispatch_acceptAgrees_lowS
     (hComp : Pipeline.compileSafe p = .ok bytes)
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack) :
@@ -663,11 +663,11 @@ theorem compileSafe_compSim_statefulDispatch_acceptAgrees_lowS
   simp only [Bool.and_eq_true] at hLowS'
   obtain ⟨⟨hBvB, hFlagB⟩, hFull⟩ := hLowS'
   have hBv : sp.bv = .lowS := bindingVariant_eq_lowS_of_beq hBvB
-  have hPushTx : PushTxBindingSound
+  have hPushTx : PushTxBindingSoundFor initialStack.preimage
       (Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
       (pushTxLowSOps (pushTxFlagByte sp.flag)) := by
     rw [hBv]
-    exact pushTxBindingSound_lowS sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
+    exact pushTxBindingSoundFor_lowS initialStack.preimage sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
   exact statefulMethod_core_acceptAgrees p m Γ0 codePart sp
     (pushTxLowSOps (pushTxFlagByte sp.flag)) initialAnf initialStack
     hFull hSplit hΓ0 hPushTx hEntry
@@ -1086,7 +1086,7 @@ theorem compileSafe_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
     (hComp : Pipeline.compileSafe p = .ok bytes)
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack) :
@@ -1147,11 +1147,11 @@ theorem compileSafe_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
   simp only [Bool.and_eq_true] at hLowS'
   obtain ⟨⟨hBvB, hFlagB⟩, hFull⟩ := hLowS'
   have hBv : sp.bv = .lowS := bindingVariant_eq_lowS_of_beq hBvB
-  have hPushTx : PushTxBindingSound
+  have hPushTx : PushTxBindingSoundFor initialStack.preimage
       (Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
       (pushTxLowSOps (pushTxFlagByte sp.flag)) := by
     rw [hBv]
-    exact pushTxBindingSound_lowS sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
+    exact pushTxBindingSoundFor_lowS initialStack.preimage sp.flag (validPushTxFlagByte_of_B hFlagB) hOracle
   exact statefulMethod_core_acceptAgrees_fuel p m Γ0 codePart sp
     (pushTxLowSOps (pushTxFlagByte sp.flag)) initialAnf initialStack
     hFull hSplit hΓ0 hPushTx hEntry

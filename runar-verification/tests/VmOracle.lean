@@ -4,20 +4,26 @@ import RunarVerification.Stack.Eval
 import RunarVerification.Stack.Accept
 import RunarVerification.Stack.NumEncoding
 import RunarVerification.Stack.CompSim.BsvConsensusSemantics
+import RunarVerification.Stack.CompSim.BsvConsensusLifting
 
 /-!
 # Adversarial Bitcoin Script VM Oracle (`vmOracle`)
 
-Wave 13 differential oracle exposing Lean's trusted `Stack/Eval.lean` VM
-(`Script.Parse.parseScript` + `Stack.Eval.runOps` + `Stack.Eval.scriptAccepts`)
-for adversarial opcode-by-opcode differential testing against the production
-BSV consensus engine (`@bsv/sdk` `Spend`) in `scripts/vm-differential-bsv.cts`.
+Wave 13 / Wave 66 differential oracle exposing Lean's trusted unified BSV consensus VM
+(`runBsvConsensusBytes` with `BsvExecFlags.nVersion1` / `BsvExecFlags.nVersion2`)
+for adversarial opcode-by-opcode differential testing against production BSV consensus engines
+(`@bsv/sdk` `Spend` and Go `go-sdk`) in `scripts/vm-differential-bsv.cts` and
+`scripts/vm-fuzz-bsv.cts`.
 
 ## Usage
 ```
-vmOracle --batch <manifest.tsv>   # lines: <name>\t<unlockHex>\t<lockHex>
-vmOracle --self-test              # built-in adversarial VM sanity checks
+vmOracle [--tx-version 1|2] --batch <manifest.tsv>   # lines: <name>\t<unlockHex>\t<lockHex>
+vmOracle --self-test                                 # built-in adversarial VM sanity checks
 ```
+
+Default `--tx-version` is `1` (`BsvExecFlags.nVersion1`: strict `SCRIPT_VERIFY_MINIMALDATA`,
+post-Genesis `OP_RETURN`, BIP-146 `NULLFAIL`, BIP-147 `NULLDUMMY`). Pass `--tx-version 2` for
+BSV `nVersion = 2` (Chronicle / relaxed numeric `MINIMALDATA`).
 
 Zero axioms, zero `native_decide`, zero `sorry`.
 -/
@@ -27,7 +33,9 @@ open RunarVerification.ANF.Eval (Value EvalError)
 open RunarVerification.Script.Parse (parseScript)
 open RunarVerification.Stack (StackOp encodeMinimalLE)
 open RunarVerification.Stack.Eval (StackState runOps scriptAccepts)
-open RunarVerification.Stack.CompSim.BsvConsensusSemantics (splitTopLevelOpReturn runOpsPostGenesis)
+open RunarVerification.Stack.CompSim.ConsensusHardening (scriptAcceptsClean)
+open RunarVerification.Stack.CompSim.BsvConsensusSemantics (BsvExecFlags splitTopLevelOpReturn runOpsPostGenesis)
+open RunarVerification.Stack.CompSim.BsvConsensusLifting (BsvConsensusEnv runBsvConsensusBytes)
 
 namespace RunarVerification.VmOracle
 
@@ -79,7 +87,13 @@ structure VmResult where
   error    : Option String
   deriving Repr
 
-def evalPair (name unlockHex lockHex : String) : VmResult :=
+private def oracleConsensusEnv (flags : BsvExecFlags) : BsvConsensusEnv :=
+  { flags := flags
+    ecdsaVerify := fun _ _ _ => false
+    computeSighash := fun _ _ => none
+    codeSepOffset := 0 }
+
+def evalPairWithFlags (flags : BsvExecFlags) (name unlockHex lockHex : String) : VmResult :=
   let uTrim := unlockHex.trimAscii.toString
   let lTrim := lockHex.trimAscii.toString
   match (if uTrim.isEmpty then some ByteArray.empty else parseHex? uTrim),
@@ -89,43 +103,42 @@ def evalPair (name unlockHex lockHex : String) : VmResult :=
   | _, none =>
       { name, accepted := false, stackLen := 0, topHex := none, error := some "hexDecode:lock" }
   | some uBytes, some lBytes =>
-      let (uCode, _) := splitTopLevelOpReturn uBytes
-      let (lCode, _) := splitTopLevelOpReturn lBytes
-      match parseScript uCode, parseScript lCode with
-      | .error e, _ =>
+      let env := oracleConsensusEnv flags
+      let initState : StackState := {}
+      match runBsvConsensusBytes env uBytes initState with
+      | .error e =>
           { name, accepted := false, stackLen := 0, topHex := none,
-            error := some s!"parseError:unlock:{repr e}" }
-      | _, .error e =>
-          { name, accepted := false, stackLen := 0, topHex := none,
-            error := some s!"parseError:lock:{repr e}" }
-      | .ok uOps, .ok lOps =>
-          let initState : StackState := {}
-          match runOpsPostGenesis uOps initState with
+            error := some s!"unlock:{errorToString e}" }
+      | .ok afterUnlock =>
+          -- Bitcoin Script clears altstack between scriptSig and scriptPubKey.
+          let lockInit : StackState := { afterUnlock with altstack := [] }
+          match runBsvConsensusBytes env lBytes lockInit with
           | .error e =>
               { name, accepted := false, stackLen := 0, topHex := none,
-                error := some s!"unlock:{errorToString e}" }
-          | .ok (_, afterUnlock) =>
-              -- Bitcoin Script clears altstack between scriptSig and scriptPubKey.
-              let lockInit : StackState := { afterUnlock with altstack := [] }
-              match runOpsPostGenesis lOps lockInit with
-              | .error e =>
-                  { name, accepted := false, stackLen := 0, topHex := none,
-                    error := some s!"lock:{errorToString e}" }
-              | .ok (_, finalState) =>
-                  let acc := scriptAccepts (.ok finalState)
-                  let top := finalState.stack.head?.map valueToHex
-                  { name, accepted := acc, stackLen := finalState.stack.length,
-                    topHex := top, error := none }
+                error := some s!"lock:{errorToString e}" }
+          | .ok finalState =>
+              -- Strict nVersion=1 enforces BIP-62 CLEANSTACK (`scriptAcceptsClean`);
+              -- Chronicle nVersion=2 relaxes CLEANSTACK (`scriptAccepts`).
+              let acc :=
+                if flags.requireMinimalNum then scriptAcceptsClean (.ok finalState)
+                else scriptAccepts (.ok finalState)
+              let top := finalState.stack.head?.map valueToHex
+              { name, accepted := acc, stackLen := finalState.stack.length,
+                topHex := top, error := none }
+
+def evalPair (name unlockHex lockHex : String) : VmResult :=
+  evalPairWithFlags BsvExecFlags.nVersion1 name unlockHex lockHex
 
 def VmResult.toJson (r : VmResult) : String :=
   let topJson := match r.topHex with | some h => s!"\"{jsonEscape h}\"" | none => "null"
   let errJson := match r.error with | some e => s!"\"{jsonEscape e}\"" | none => "null"
   s!"\{\"name\":\"{jsonEscape r.name}\",\"accepted\":{r.accepted},\"stackLen\":{r.stackLen},\"topHex\":{topJson},\"error\":{errJson}}"
 
-/-- Built-in self-test verifying key BSV VM edge cases directly inside Lean. -/
+/-- Built-in self-test verifying key BSV VM edge cases directly inside Lean under BOTH
+`BsvExecFlags.nVersion1` (strict numeric `MINIMALDATA`) and `BsvExecFlags.nVersion2` (Chronicle). -/
 def runSelfTest : IO UInt32 := do
-  -- (name, unlockHex, lockHex, expectedAccepted)
-  let cases : List (String × String × String × Bool) :=
+  -- (name, unlockHex, lockHex, expectedAccepted under strict nVersion=1)
+  let casesV1 : List (String × String × String × Bool) :=
     [ ("empty-stack-rejects",       "",     "",               false)
     , ("push-0-rejects",            "",     "00",             false)
     , ("push-neg0-80-rejects",      "",     "0180",           false)   -- CastToBool(-0) is false
@@ -139,6 +152,8 @@ def runSelfTest : IO UInt32 := do
     , ("bin2num-ff00-is-255",       "02ff00","8102ff009c",    true)    -- BIN2NUM(0xff00) == 255
     , ("num2bin-neg1-4b",           "4f",   "5480040100008087", true)  -- NUM2BIN(-1, 4) == 01000080
     , ("num2bin-128-2b",            "028000","528002800087",  true)    -- NUM2BIN(128, 2) == 8000
+    , ("num2bin-nonmin-data-v1-ok", "",     "0211005180",     true)    -- Wave 66: OP_NUM2BIN accepts non-minimal data!
+    , ("num2bin-nonmin-size-v1-rej","",     "5102010080",     false)   -- Wave 66: OP_NUM2BIN rejects non-minimal size!
     , ("num2bin-overflow-rejects",  "028000","5180",          false)   -- NUM2BIN(128, 1) overflows!
     , ("num2bin-neg-width-rejects", "51",   "4f80",           false)   -- negative width aborts
     , ("div-neg-pos-trunc",         "018752","9601839c",      true)    -- -7 / 2 == -3 (trunc)
@@ -163,35 +178,54 @@ def runSelfTest : IO UInt32 := do
     , ("taken-return-rejects",      "51",   "636a675168",     false)   -- 1 IF RETURN ELSE 1 ENDIF (empty stack -> false)
     , ("postgen-opreturn-state-ok", "5553", "93589c6a080102030405060708", true) -- Wave 63 post-Genesis OP_RETURN state tail
     , ("postgen-opreturn-raw-tail", "51",   "6a4cffffdead",   true)    -- Wave 63 raw unparseable state tail ignored
-    , ("postgen-taken-if-return-ok","5151", "636a04deadbeef6800", true) -- Wave 63 nested taken OP_RETURN halts truthy
+    , ("postgen-taken-if-return-ok","5151", "636a04deadbeef6800", true) -- Wave 66 nested taken OP_RETURN halts truthy in runBsvConsensusBytes
     , ("codesep-with-opreturn-ok",  "5255", "ab95ab5a9cab6a080000000000000001", true) -- Wave 63 OP_CODESEPARATOR + OP_RETURN
     , ("altstack-roundtrip",        "57",   "6b6c579c",       true)    -- 7 TOALT FROMALT 7 NUMEQUAL
     , ("altstack-cleared-boundary", "516b", "6c",             false)   -- altstack cleared between unlock & lock
     , ("altstack-underflow-rejects","",     "6c",             false)   -- FROMALT on empty aborts
     , ("codesep-noop",              "51",   "ab",             true)    -- 1 CODESEPARATOR accepts
     , ("0notequal-bytes-17-f3",     "",     "011192",         true)    -- Wave 55 F3: push 17 (bytes) OP_0NOTEQUAL -> true
-    , ("0notequal-bytes-neg0",      "",     "018092",         false)   -- -0 OP_0NOTEQUAL -> false
-    , ("0notequal-bytes-0080",      "",     "02008092",       false)   -- padded -0 OP_0NOTEQUAL -> false
+    , ("0notequal-bytes-neg0-v1-rej","",    "018092",         false)   -- -0 OP_0NOTEQUAL -> rejected under v1 MINIMALDATA
+    , ("0notequal-bytes-0080-v1-rej","",    "02008092",       false)   -- padded -0 OP_0NOTEQUAL -> rejected under v1 MINIMALDATA
+    , ("0notequal-nonmin-021100-rej","",    "02110092",       false)   -- Wave 66: non-minimal 0x1100 rejected under v1
     , ("0notequal-bytes-128",       "",     "02800092",       true)    -- 128 OP_0NOTEQUAL -> true
     , ("0notequal-size-nip-p1",     "",     "51928277",       true)    -- Wave 58 Deep P1 #1: OP_1 OP_0NOTEQUAL OP_SIZE OP_NIP -> 1
     , ("0notequal-0-size-nip",      "",     "00928277",       false)   -- OP_0 OP_0NOTEQUAL OP_SIZE OP_NIP -> 0 (rejects)
     , ("0notequal-true-size-1",     "",     "519282519c697551", true)  -- OP_SIZE(OP_0NOTEQUAL(1)) == 1
     , ("0notequal-false-size-0",    "",     "009282009c697551", true)  -- OP_SIZE(OP_0NOTEQUAL(0)) == 0
     , ("bin2num-021100-0notequal",  "",     "0211008192",     true)    -- Wave 58 Deep P1 #2: OP_BIN2NUM normalizes 0x1100 before OP_0NOTEQUAL
+    , ("pick-nonmin-depth-v1-rej",  "",     "5152020100797777", false) -- Wave 66: non-minimal OP_PICK depth rejected under v1
+    , ("rshift-00-numequal-v1-rej", "",     "515199009c",     false)   -- Wave 66: (1 >> 1) = [0x00] non-minimal rejected by OP_NUMEQUAL under v1
+    , ("multisig-nonempty-dummy-rej","",    "510000ae",       false)   -- BIP-147 NULLDUMMY rejects non-empty dummy
+    , ("multisig-empty-dummy-ok",   "",     "000000ae",       true)    -- BIP-147 NULLDUMMY accepts empty dummy
+    ]
+  -- (name, unlockHex, lockHex, expectedAccepted under relaxed nVersion=2)
+  let casesV2 : List (String × String × String × Bool) :=
+    [ ("0notequal-nonmin-021100-v2-ok", "", "02110092",         true)
+    , ("pick-nonmin-depth-v2-ok",       "", "5152020100797777", true)
+    , ("rshift-00-numequal-v2-ok",      "", "515199009c",       true)
     ]
   let mut passed := 0
   let mut failed := 0
-  for (name, uHex, lHex, exp) in cases do
-    let r := evalPair name uHex lHex
+  for (name, uHex, lHex, exp) in casesV1 do
+    let r := evalPairWithFlags BsvExecFlags.nVersion1 name uHex lHex
     if r.accepted == exp then
       passed := passed + 1
     else
       failed := failed + 1
-      IO.println s!"FAIL [{name}]: expected accepted={exp}, got accepted={r.accepted} err={r.error}"
-  IO.println s!"vmOracle --self-test: {passed}/{cases.length} passed, {failed} failed"
+      IO.println s!"FAIL [v1/{name}]: expected accepted={exp}, got accepted={r.accepted} err={r.error}"
+  for (name, uHex, lHex, exp) in casesV2 do
+    let r := evalPairWithFlags BsvExecFlags.nVersion2 name uHex lHex
+    if r.accepted == exp then
+      passed := passed + 1
+    else
+      failed := failed + 1
+      IO.println s!"FAIL [v2/{name}]: expected accepted={exp}, got accepted={r.accepted} err={r.error}"
+  let total := casesV1.length + casesV2.length
+  IO.println s!"vmOracle --self-test: {passed}/{total} passed, {failed} failed"
   return if failed == 0 then 0 else 1
 
-def runBatch (manifestPath : String) : IO UInt32 := do
+def runBatch (flags : BsvExecFlags) (manifestPath : String) : IO UInt32 := do
   let content ← IO.FS.readFile manifestPath
   for rawLine in content.splitOn "\n" do
     let line := if rawLine.endsWith "\r" then (rawLine.dropEnd 1).toString else rawLine
@@ -200,10 +234,10 @@ def runBatch (manifestPath : String) : IO UInt32 := do
     let parts := line.splitOn "\t"
     match parts with
     | [name, uHex, lHex] =>
-        let r := evalPair name uHex lHex
+        let r := evalPairWithFlags flags name uHex lHex
         IO.println r.toJson
     | [name, uHex] =>
-        let r := evalPair name uHex ""
+        let r := evalPairWithFlags flags name uHex ""
         IO.println r.toJson
     | _ =>
         IO.eprintln s!"vmOracle: malformed TSV line: {line}"
@@ -215,7 +249,15 @@ end RunarVerification.VmOracle
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--self-test"] => RunarVerification.VmOracle.runSelfTest
-  | ["--batch", path] => RunarVerification.VmOracle.runBatch path
+  | ["--batch", path] =>
+      RunarVerification.VmOracle.runBatch
+        RunarVerification.Stack.CompSim.BsvConsensusSemantics.BsvExecFlags.nVersion1 path
+  | ["--tx-version", "1", "--batch", path] =>
+      RunarVerification.VmOracle.runBatch
+        RunarVerification.Stack.CompSim.BsvConsensusSemantics.BsvExecFlags.nVersion1 path
+  | ["--tx-version", "2", "--batch", path] =>
+      RunarVerification.VmOracle.runBatch
+        RunarVerification.Stack.CompSim.BsvConsensusSemantics.BsvExecFlags.nVersion2 path
   | _ =>
-      IO.eprintln "Usage: vmOracle --self-test | vmOracle --batch <manifest.tsv>"
+      IO.eprintln "Usage: vmOracle --self-test | vmOracle [--tx-version 1|2] --batch <manifest.tsv>"
       return 2

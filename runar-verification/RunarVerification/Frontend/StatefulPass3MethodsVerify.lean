@@ -74,7 +74,7 @@ def evalSExprStep
       evalUnaryOp op ov rt
   | .call func args => do
       let vs ← evalSExprsStep callHelper props usesCodePart codePart s args
-      match ← callBuiltinStateful? codePart func vs with
+      match ← callBuiltinStateful? codePart func vs s.txCtx with
       | some v => .ok v
       | none => .error (.unsupported s!"call {func}")
   | .methodCall method args => do
@@ -96,7 +96,7 @@ def evalSExprStep
       let pv ← evalSExprStep callHelper props usesCodePart codePart s pre
       match pv.asBytes? with
       | some bytes =>
-          if !(Crypto.checkPreimage bytes) then
+          if !(Crypto.checkPreimageTx s.txCtx bytes) then
             .ok (.vBool false)
           else if usesCodePart then do
             authCodePartChecked props bytes codePart
@@ -293,7 +293,7 @@ def evalMethodCallSASTBody
             | none => s.props
           else s.props
         let calleeState : SASTState :=
-          { params := boundParams, props := calleeProps, locals := [], outputs := s.outputs }
+          { params := boundParams, props := calleeProps, locals := [], outputs := s.outputs, txCtx := s.txCtx }
         let (v?, calleeOut) ← evalSStmtsStep innerHelper props usesCodePart codePart calleeState m.body
         let outProps : List (String × Value) :=
           if addedPreProp then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props
@@ -331,10 +331,11 @@ def evalSStmtsFuel (props : List ANFProperty) (usesCodePart : Bool) (codePart : 
 /-- Top-level fuel-bounded stateful AST method evaluation (default fuel = `Lower.defaultInlineBudget = 8`). -/
 def evalStatefulMethodASTFuel (fuel : Nat) (c : SContractAST) (usesCodePart : Bool)
     (codePart : ByteArray) (m : SMethodAST)
-    (params props : List (String × Value)) (outputs : List Output := []) :
+    (params props : List (String × Value)) (outputs : List Output := [])
+    (initTxCtx : ByteArray := ByteArray.empty) :
     EvalResult (Option Value × SASTState) :=
   evalSStmtsFuel c.properties usesCodePart codePart c.methods fuel
-    { params, props, locals := [], outputs } (expandStatefulBodyWith c.methods m)
+    { params, props, locals := [], outputs, txCtx := initTxCtx } (expandStatefulBodyWith c.methods m)
 
 /-! ## 2. Fuel-Bounded Arbitrary-Depth Stateful Pass-3 Typechecker -/
 
@@ -1000,7 +1001,7 @@ private theorem typecheckSExprStep_sound
           | error _ => rw [hea] at hEv; cases hEv
           | ok vs =>
               rw [hea] at hEv; dsimp only at hEv
-              cases hcb : callBuiltinStateful? cp fn vs with
+              cases hcb : callBuiltinStateful? cp fn vs s.txCtx with
               | error _ => rw [hcb] at hEv; cases hEv
               | ok opt =>
                   rw [hcb] at hEv; dsimp only at hEv
@@ -2190,7 +2191,7 @@ private theorem tcHelperCallBody_sound
             else s.props
           let calleeState : SASTState :=
             { params := (callee.params.map (·.name)).zip vs
-              props := calleeProps, locals := [], outputs := s.outputs }
+              props := calleeProps, locals := [], outputs := s.outputs, txCtx := s.txCtx }
           cases hBody : evalSStmtsStep innerHelper props uc cp calleeState callee.body with
           | error _ => rw [hBody] at hEv; cases hEv
           | ok pr =>
@@ -2286,18 +2287,18 @@ theorem typecheckSMethodStrictM_sound
     (c : SContractAST) (m : SMethodAST) (fuel : Nat)
     (uc : Bool) (cp : ByteArray) (Γl' : TyCtx)
     (params props : List (String × Value)) (outputs : List Output)
-    (ret : Option Value) (s' : SASTState)
+    (ret : Option Value) (s' : SASTState) {initTxCtx : ByteArray}
     (hNoPreProp : c.properties.any (·.name == "txPreimage") = false)
     (hTy : typecheckSMethodStrictM c m fuel = some Γl')
     (hTyParams : EnvTyped (paramsToTyCtx (effectiveStatefulParams m)) params)
     (hTyProps : EnvTyped (statefulPropsToTyCtx c.properties) props)
-    (hEv : evalStatefulMethodASTFuel fuel c uc cp m params props outputs = .ok (ret, s')) :
+    (hEv : evalStatefulMethodASTFuel fuel c uc cp m params props outputs initTxCtx = .ok (ret, s')) :
     STypedState (paramsToTyCtx (effectiveStatefulParams m)) (statefulPropsToTyCtx c.properties) Γl' s' := by
   unfold typecheckSMethodStrictM at hTy
   dsimp only at hTy
   split at hTy
   · rename_i hCons
-    have hDisj0 : PreimageDisjoint (statefulPropsToTyCtx c.properties) { params, props, locals := [], outputs } := by
+    have hDisj0 : PreimageDisjoint (statefulPropsToTyCtx c.properties) { params, props, locals := [], outputs, txCtx := initTxCtx } := by
       intro hSome
       have hNone : lookupTy (statefulPropsToTyCtx c.properties) "txPreimage" = none := by
         have hGo : ∀ ps : List ANFProperty, ps.any (·.name == "txPreimage") = false →
@@ -2312,11 +2313,11 @@ theorem typecheckSMethodStrictM_sound
         exact hGo c.properties hNoPreProp
       rw [hNone] at hSome; cases hSome
     have hSt0 : STypedState (paramsToTyCtx (effectiveStatefulParams m)) (statefulPropsToTyCtx c.properties) []
-        { params, props, locals := [], outputs } :=
+        { params, props, locals := [], outputs, txCtx := initTxCtx } :=
       ⟨hTyParams, hTyProps, fun _ _ h => by simp [lookupTy] at h, fun _ _ => rfl⟩
     exact typecheckSStmtsM_sound c.properties uc cp c.methods fuel
       (paramsToTyCtx (effectiveStatefulParams m)) (statefulPropsToTyCtx c.properties) [] Γl'
-      hCons { params, props, locals := [], outputs } (expandStatefulBodyWith c.methods m) ret s'
+      hCons { params, props, locals := [], outputs, txCtx := initTxCtx } (expandStatefulBodyWith c.methods m) ret s'
       hDisj0 hSt0 hTy hEv
   · cases hTy
 

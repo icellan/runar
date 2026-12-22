@@ -145,7 +145,7 @@ theorem p2pkh_compiled_cleanAccept_iff_authorized
       props := [("pubKeyHash", .vBytes pkh)] }
   let initStk : StackState := { stack := [.vBytes pubKey, .vBytes sig], altstack := [] }
   have hInv : StackInv (p2pkhUnlockMethod.params.map (fun q => some q.name)).reverse initAnf initStk := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>
@@ -356,7 +356,7 @@ private theorem dualAuth_shared_invs (ownerKey backupKey sig : ByteArray) :
     TypedEnv [("sig", .tBytes)] initAnf ∧
     PropsMatch (dualAuthAnf ownerKey backupKey).properties initAnf ∧
     ParamsBound ["sig"] initAnf := by
-  refine ⟨⟨rfl, ?_⟩, ?_, ?_, ?_⟩
+  refine ⟨⟨rfl, ?_, rfl⟩, ?_, ?_, ?_⟩
   · intro i name hi
     cases i with
     | zero =>
@@ -537,6 +537,8 @@ private theorem counter_ast_accept_implies_invariants
       have hPreCheck : pre.size ≥ 156 ∧ Crypto.checkPreimage pre = true ∧ p1.2 = s0 := by
         simp only [evalSStmt, evalSExpr, s0, SASTState.lookupLocal, SASTState.lookupParam,
           List.find?, Option.map, String.reduceBEq, Value.asBytes?, Bind.bind, Except.bind] at hSt1
+        have hCPDef : Crypto.checkPreimageTx ByteArray.empty pre = Crypto.checkPreimage pre := rfl
+        rw [hCPDef] at hSt1
         cases hCP : Crypto.checkPreimage pre
         · simp [hCP] at hSt1
         · simp only [hCP, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hSt1
@@ -802,7 +804,7 @@ theorem counter_compiled_cleanAccept_implies_monotonic_transition
         props := initProps }
       initialStack
       hWF rfl hVer hSplit hClean rfl hComp
-      (by rw [hFlag]; exact hOracle)
+      (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle)
       (by rw [hUses]; exact hEntry)
   have hAgr := hMain.1
   unfold acceptAgreesClean at hAgr

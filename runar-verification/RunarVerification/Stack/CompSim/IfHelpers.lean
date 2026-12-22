@@ -83,6 +83,7 @@ theorem stackInvLive_merge_left {smOut smA smB : StackMap}
               · have hF : (tA == tB) = false := beq_false_of_ne hEq
                 simp [hF]
     · simp [hCond]
+  txCtxEq := hInvA.txCtxEq
 
 theorem stackInvLive_merge_right {smOut smA smB : StackMap}
     {tagsA tagsB : List SlotTag} {anfB : ANF.Eval.State} {stkB : StackState}
@@ -115,6 +116,7 @@ theorem stackInvLive_merge_right {smOut smA smB : StackMap}
               · have hF : (tA == tB) = false := beq_false_of_ne hEq
                 simp [hF]
     · simp [hCond]
+  txCtxEq := hInvB.txCtxEq
 
 /-- Keep every `(nm, t)` in `ΓA` whose current lookup in BOTH `ΓA` and `ΓB` is `some t`. -/
 def intersectTypes (ΓA ΓB : List (String × ValType)) : List (String × ValType) :=
@@ -250,6 +252,7 @@ theorem stackInvLive_liftFromDepth {sm : StackMap} {tags : List SlotTag}
         · rw [if_neg hlt] at hi ⊢
           simp only [if_neg hlt]
           exact hInv.slotEq (j + 1) nm hi
+  · exact hInv.txCtxEq
 
 /-- Dropping slot `d < sm.length` via `Lower.dropSlotAtDepth sm d`. -/
 theorem runOps_dropSlotAtDepth {sm : StackMap} {tags : List SlotTag}
@@ -511,6 +514,7 @@ theorem runOps_padArm (padsBelow padsOnTop : Bool) :
                                 have hSlot := hInv.slotEq (k + 1) nm (by simp [hSm, hi])
                                 simp only [hTags, hStk, List.getElem?_cons_succ] at hSlot
                                 exact hSlot
+                      · exact hInv.txCtxEq
                     have ⟨hSmR, stkF, hRunR, hAlt, hPr, hOut, hPre, hInvF⟩ :=
                       runOps_padArm padsBelow padsOnTop n (b :: none :: smRest) (tb :: .dead :: tagsRest) anf
                         { stk with stack := vb :: .vBytes ByteArray.empty :: stkRest } hInvSwap
