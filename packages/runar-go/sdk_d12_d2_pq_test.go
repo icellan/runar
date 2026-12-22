@@ -176,3 +176,34 @@ class LW extends StatefulSmartContract {
 	})
 	NewRunarContract(legacy, []interface{}{strings.Repeat("ab", 64), int64(0)})
 }
+
+// F-0446: the PQ-F1 guard must measure the bytes that get pushed for every arg
+// type checkByteStringCtorArgs accepts (string, ByteString, []byte), not only
+// string. Proves construction-time refusal; does not prove anything about keys
+// supplied at spend time.
+func TestF0446_PQPubKeyLengthRefusedForBytesAndByteString(t *testing.T) {
+	art := d12Compile(t, "SW", `import { SmartContract, ByteString, assert, verifyWOTS } from 'runar-lang';
+class SW extends SmartContract {
+  readonly pk: ByteString;
+  constructor(pk: ByteString) { super(pk); this.pk = pk; }
+  public spend(msg: ByteString, sig: ByteString) { assert(verifyWOTS(msg, sig, this.pk)); }
+}`)
+	want := "RunarContract: constructor arg 'pk' is the verifyWOTS public key and must be exactly 64 bytes, got 32. " +
+		"A locking script built from it would refuse every valid signature, so the output could never be spent (PQ-F1)"
+	for name, arg := range map[string]interface{}{
+		"[]byte":     make([]byte, 32),
+		"ByteString": ByteString(strings.Repeat("ab", 32)),
+	} {
+		arg := arg
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r == nil || fmt.Sprint(r) != want {
+					t.Fatalf("got %v, want %q", r, want)
+				}
+			}()
+			NewRunarContract(art, []interface{}{arg})
+		})
+	}
+	NewRunarContract(art, []interface{}{make([]byte, 64)})
+	NewRunarContract(art, []interface{}{ByteString(strings.Repeat("ab", 64))})
+}

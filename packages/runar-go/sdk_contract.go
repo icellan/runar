@@ -308,8 +308,20 @@ func checkPQPubKeyCtorArgs(artifact *RunarArtifact, args []interface{}) {
 		if p.Index < 0 || p.Index >= len(args) {
 			continue
 		}
-		h, ok := args[p.Index].(string)
-		if !ok || len(h)%2 != 0 || len(h)/2 == p.Length {
+		// F-0446: normalise exactly as checkByteStringCtorArgs does (string and
+		// ByteString are hex text, []byte is raw), or those forms skip the guard.
+		var h string
+		switch t := args[p.Index].(type) {
+		case string:
+			h = t
+		case ByteString:
+			h = string(t)
+		case []byte:
+			h = hex.EncodeToString(t)
+		default:
+			continue // refused by checkByteStringCtorArgs
+		}
+		if len(h)%2 != 0 || len(h)/2 == p.Length {
 			continue
 		}
 		panic(fmt.Sprintf(
