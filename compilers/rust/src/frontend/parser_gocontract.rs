@@ -1274,19 +1274,15 @@ impl<'a> GoParser<'a> {
                                 continue;
                             }
                         }
-                        // Not a Rúnar contract struct, restore position
-                        self.pos = saved_pos;
-                        self.advance(); // skip 'type'
-                    } else {
-                        self.pos = saved_pos;
-                        self.advance();
                     }
-                } else {
-                    self.pos = saved_pos;
-                    self.advance();
                 }
-            } else {
-                self.advance();
+                // Not a Rúnar contract struct: ignore the whole declaration.
+                self.pos = saved_pos;
+                self.skip_ignored_decl();
+            } else if matches!(self.current().typ, TokenType::Const | TokenType::Var) {
+                self.skip_ignored_decl();
+            } else if !matches!(self.current().typ, TokenType::Eof) {
+                self.refuse_non_declaration();
             }
         }
 
@@ -1389,6 +1385,61 @@ impl<'a> GoParser<'a> {
             methods: final_methods,
             source_file: self.file.clone(),
         })
+    }
+
+    /// F-0256: consume one package-scope `const` / `var` / non-contract `type`
+    /// declaration, and nothing after it. It ends where Go's does: at a `;`,
+    /// or at a line break after a token Go would insert one behind, outside
+    /// every bracket. A closing bracket that opens nothing here ends it too,
+    /// for the caller to refuse.
+    fn skip_ignored_decl(&mut self) {
+        let mut depth = 0usize;
+        let mut prev = self.advance(); // const / var / type
+        loop {
+            let tok = self.current();
+            let new_line = tok.line > prev.line && matches!(prev.typ,
+                TokenType::Ident(_) | TokenType::Number(_) | TokenType::StringLit(_) | TokenType::True | TokenType::False
+                | TokenType::RParen | TokenType::RBracket | TokenType::RBrace);
+            if depth == 0 && new_line {
+                return;
+            }
+            match tok.typ {
+                // An unclosed bracket ran over every later declaration.
+                TokenType::Eof if depth > 0 => return self.refuse_non_declaration(),
+                TokenType::Eof => return,
+                TokenType::Semi if depth == 0 => return,
+                TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
+                TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
+                    if depth == 0 {
+                        return;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            prev = self.advance();
+        }
+    }
+
+    /// F-0256: the current token begins no top-level declaration. Report it,
+    /// as go/parser does, and resume at the next declaration keyword. It used
+    /// to be skipped silently, so a stray `}` ended a method early and the
+    /// statements after it, a signature check included, vanished.
+    fn refuse_non_declaration(&mut self) {
+        let found = match &self.current().typ {
+            TokenType::Ident(name) => name.clone(),
+            other => format!("{:?}", other),
+        };
+        self.errors.push(Diagnostic::error(
+            format!("expected declaration, found {}", found),
+            Some(self.loc()),
+        ));
+        while !matches!(
+            self.current().typ,
+            TokenType::Func | TokenType::Type | TokenType::Const | TokenType::Var | TokenType::Eof
+        ) {
+            self.advance();
+        }
     }
 
     // ---------------------------------------------------------------------------
