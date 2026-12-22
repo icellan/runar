@@ -124,6 +124,13 @@ node integration/contracts/check-matrix.mjs
 | ConvergenceProof | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | EC point arithmetic |
 | EC Isolation | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | ecOnCurve, ecMulGen, ecAdd, ecNegate |
 
+**Acceptance here is not relayability.** The regtest node runs with the
+script-size, script-number and transaction-size policies disabled
+(`regtest.sh`). A stock node's default script-size policy is 500,000 bytes
+(see [language reference](../docs/language-reference.md)), so a row whose
+locking script is larger, such as SchnorrZKP at about 877 KB, shows that the
+script is valid, not that a default-policy node or broadcaster will relay it.
+
 [†] **Go is the only tier that SPENDS the two post-quantum wallets.**
 These two rows used to read "Deploy + Spend" for TS / Rust / Python /
 Ruby / Zig as well. That was wrong, and it was wrong in the most
@@ -170,7 +177,7 @@ source those tests compile, 19,594 and 188,609 bytes, in both fold modes).
 Uses the `bitcoinsv/bitcoin-sv:latest` Docker image. A single container runs the full node in regtest mode with:
 
 - `genesisactivationheight=1` — post-Genesis rules from block 1
-- `maxscriptsizepolicy=0` / `maxscriptnumlengthpolicy=0` — unlimited script sizes
+- `maxscriptsizepolicy=0` / `maxscriptnumlengthpolicy=0` / `maxtxsizepolicy=0` — script-size, script-number and tx-size policy limits disabled. This differs from a stock node, so passing here does not show a transaction is relayable on mainnet
 - Built-in wallet for `sendtoaddress` funding
 
 RPC: `http://localhost:18332` (user: `bitcoin`, pass: `bitcoin`)
