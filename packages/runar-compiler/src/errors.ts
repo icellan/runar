@@ -220,6 +220,11 @@ export function staticFieldMessage(name: string): string {
 export const NON_IDENTIFIER_MEMBER_NAME =
   'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
 
+/** F-0269: a .runar.ts class member the contract AST has no place for. */
+export function unsupportedClassMemberMessage(kind: string): string {
+  return `unsupported class member: ${kind}. A contract class holds only properties, a constructor and methods`;
+}
+
 /**
  * F-0255: a `public` get/set accessor on .runar.ts. An accessor is never a
  * contract method (ts-morph's getMethods() returns none, so it is ignored);

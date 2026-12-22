@@ -47,7 +47,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, unsupportedClassMemberMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -402,6 +402,9 @@ function parseTsSurface(source: string, file: string, errors: CompilerDiagnostic
   // Extract methods
   const methods = parseMethods(contractClass, file, errors);
 
+  // F-0269: the getters above skip every other member kind.
+  reportUnsupportedMembers(contractClass, file, errors);
+
   // N-199 (R75): a directive in the class body that no member reads.
   reportLostDirectives(contractClass, file, errors);
 
@@ -734,6 +737,30 @@ function reportLostDirectives(cls: ClassDeclaration, file: string, errors: Compi
   lost.sort((a, b) => a.pos - b.pos);
   for (const { pos, directive } of lost) {
     errors.push(makeDiagnostic(lostDirectiveMessage(directive), 'error', locFromPos(text, pos, file)));
+  }
+}
+
+/**
+ * F-0269: refuse every member kind the contract AST has no place for (a
+ * `static { }` block, an index signature), so no code is dropped in silence.
+ * Default-deny over the raw member list. Accessors are handled by
+ * `parseMethods` (F-0255); a lone `;` is not a member.
+ */
+function reportUnsupportedMembers(cls: ClassDeclaration, file: string, errors: CompilerDiagnostic[]): void {
+  const sf = cls.getSourceFile();
+  for (const member of cls.compilerNode.members) {
+    if (
+      ts.isPropertyDeclaration(member) || ts.isConstructorDeclaration(member) ||
+      ts.isMethodDeclaration(member) || ts.isAccessor(member) || ts.isSemicolonClassElement(member)
+    ) continue;
+    const kind = ts.isClassStaticBlockDeclaration(member) ? 'static initializer block'
+      : ts.isIndexSignatureDeclaration(member) ? 'index signature'
+      : ts.SyntaxKind[member.kind]!;
+    errors.push(makeDiagnostic(
+      unsupportedClassMemberMessage(kind),
+      'error',
+      locFromPos(sf.getFullText(), member.getStart(sf.compilerNode), file),
+    ));
   }
 }
 
