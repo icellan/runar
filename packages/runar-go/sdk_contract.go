@@ -209,7 +209,7 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 			}
 			if field.FixedArray != nil {
 				if field.InitialValue != nil {
-					c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+					c.seedInitialValue(field, restoring)
 				} else if !restoring {
 					// A constructor parameter can never be a FixedArray, so no
 					// constructor argument can seed one.
@@ -228,7 +228,7 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 						field.Name, artifact.ContractName, problem))
 				}
 			case argIdx < 0:
-				c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+				c.seedInitialValue(field, restoring)
 			default:
 				c.state[field.Name] = constructorArgs[argIdx]
 			}
@@ -3321,27 +3321,53 @@ func (c *RunarContract) getPublicMethods() []ABIMethod {
 }
 
 // reviveJSONValue converts a value that may have been serialized as a BigInt
-// string with "n" suffix (e.g. "0n", "1000n", "-42n") back into a *big.Int
-// when the field type is "bigint" or "int". This handles the case where
-// artifacts are loaded via standard JSON parsing without a custom reviver.
+// string with "n" suffix (e.g. "0n", "1000n", "-42n") when the field type is
+// "bigint" or "int". This handles the case where artifacts are loaded via
+// standard JSON parsing without a custom reviver. The result is an int64 when
+// the number fits and a *big.Int otherwise (F-0447: never truncated). A value
+// that is not an integer is returned unchanged; seedInitialValue refuses it.
 func reviveJSONValue(value interface{}, fieldType string) interface{} {
-	if fieldType == "bigint" || fieldType == "int" {
-		switch v := value.(type) {
-		case string:
-			s := v
-			if strings.HasSuffix(s, "n") {
-				s = strings.TrimSuffix(s, "n")
+	if fieldType != "bigint" && fieldType != "int" {
+		return value
+	}
+	var n *big.Int
+	var ok bool
+	if s, isString := value.(string); isString {
+		s = strings.TrimSuffix(s, "n")
+		if !strings.HasPrefix(s, "+") {
+			n, ok = new(big.Int).SetString(s, 10)
+		}
+	} else {
+		n, ok = nativeInteger(value)
+	}
+	switch {
+	case !ok:
+		return value
+	case n.IsInt64():
+		return n.Int64()
+	default:
+		return n
+	}
+}
+
+// seedInitialValue (F-0447) stores a state field's compile-time initialValue.
+// A bigint / int field whose initialValue is not an integer is a malformed
+// artifact: refused on a fresh contract, left unseeded on a restore (which
+// replaces the state from the chain).
+func (c *RunarContract) seedInitialValue(field StateField, restoring bool) {
+	v := reviveJSONValue(field.InitialValue, field.Type)
+	if field.Type == "bigint" || field.Type == "int" {
+		switch v.(type) {
+		case int64, *big.Int:
+		default:
+			if !restoring {
+				panic(fmt.Sprintf("RunarContract: state field '%s' of %s has an initialValue that is not an integer: %v",
+					field.Name, c.Artifact.ContractName, field.InitialValue))
 			}
-			n := new(big.Int)
-			n.SetString(s, 10)
-			return n.Int64()
-		case float64:
-			return int64(v)
-		case int64:
-			return v
+			return
 		}
 	}
-	return value
+	c.state[field.Name] = v
 }
 
 // ---------------------------------------------------------------------------
