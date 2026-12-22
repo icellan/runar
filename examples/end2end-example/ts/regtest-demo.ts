@@ -9,6 +9,10 @@
  *   - BSV regtest node running on localhost:18332
  *   - Node wallet loaded and funded (mine some blocks first)
  *   - pnpm install && pnpm run build
+ *   - A node that accepts and mines zero-fee transactions: this demo pays no
+ *     fee. A node that enforces a minimum fee rate (bitcoin-sv:
+ *     `minminingtxfee`) can reject or never mine them, which stops the demo.
+ *     integration/regtest.sh sets `minminingtxfee=0.00000001`, not 0.
  *
  * Run:
  *   npx tsx examples/end2end-example/ts/regtest-demo.ts
