@@ -4,22 +4,25 @@ package codegen
 //
 // Until F-1400 the only reader of the gnark-crypto pairing corpus was
 // conformance/scripts/check-bn254-pairing-invariants.mjs, which checks gnark's
-// recorded outputs against each other and never runs a script. This runs every
-// vector on the go-sdk interpreter:
+// recorded outputs against each other and never runs a script. This runs
+// vectors on the go-sdk interpreter. By default it runs the fixed subset in
+// f1400DefaultRows, to keep the ./codegen CI step inside its timeout; set
+// RUNAR_BN254_FULL_CORPUS=1 to run every row (several minutes more).
 //
 //   single_pairing   : EmitBN254PairingRaw, the 12 Fp limbs equal expected_gt
 //   product_pairing  : EmitBN254MultiPairing4Raw (same). A two-pair row is
 //                      padded with (G1, G2) and (-G1, G2), which contribute
 //                      the GT identity. The four-pair rows also check that the
 //                      boolean EmitBN254MultiPairing4 agrees with is_one (not
-//                      every row: one execution takes over 10 seconds).
+//                      every row: one execution takes several seconds).
 //   any all-zero point (the corpus records e(O,Q) = e(P,O) = 1): the script
 //                      has no encoding for the point at infinity and must
 //                      reject it at input validation.
 //
 // What this proves: the pairing codegen (go tier) reproduces gnark-crypto's GT
-// value limb for limb on every finite row of the corpus, and rejects the two
-// infinity rows. What it does not prove: anything about other tiers, the DSL
+// value limb for limb on every finite row it runs, and rejects the two infinity
+// rows. What it does not prove: the rows outside the default subset when
+// RUNAR_BN254_FULL_CORPUS is unset, anything about other tiers, the DSL
 // lowering that calls these emitters, EmitBN254Pairing without the Raw tail,
 // or inputs outside the corpus.
 
@@ -30,6 +33,39 @@ import (
 	"strings"
 	"testing"
 )
+
+// The default subset, by description: four single pairings, both infinity rows,
+// two two-pair products (one is one, one is not) and both four-pair rows.
+const (
+	f1400RowK1        = "e(1*G1, G2) — bilinearity class k=1"
+	f1400RowTwoPairs  = "e(65537*G1, G2) * e(-G1, 65537*G2) = 1 (Groth16-style product)"
+	f1400RowFourPairs = "e(A,B) * e(-alpha,beta) * e(-C,delta) * e(-vk_x,gamma) = 1 — the four-term Groth16 verification shape"
+)
+
+var f1400DefaultRows = []string{
+	f1400RowK1,
+	"e(2*G1, 3*G2) — same class, 2*3 = 6",
+	"e(12*G1, 144*G2) — same class, 12*144 = 1728",
+	"e((r+2)*G1, G2) — scalar reduces mod r into class k=2",
+	"e(O, G2) = 1 — G1 argument is the point at infinity",
+	"e(G1, O) = 1 — G2 argument is the point at infinity",
+	f1400RowTwoPairs,
+	f1400RowFourPairs,
+	"NEGATIVE CONTROL: the same four-term product with A off by one generator — must NOT be 1",
+	"NEGATIVE CONTROL: e(1*G1, G2) * e(-G1, 2*G2) != 1 (exponents 1 and 2 disagree)",
+}
+
+// f1400Row returns the vector with this description, failing if it is gone.
+func f1400Row(t *testing.T, vecs []f1400Vec, desc string) f1400Vec {
+	t.Helper()
+	for _, v := range vecs {
+		if v.Desc == desc {
+			return v
+		}
+	}
+	t.Fatalf("bn254_pairing.json has no row %q", desc)
+	return f1400Vec{}
+}
 
 type f1400Vec struct {
 	Op         string   `json:"op"`
@@ -126,7 +162,16 @@ func f1400ExpectGT(t *testing.T, v f1400Vec, expected []string) []StackOp {
 }
 
 func TestBN254PairingCorpus_Script(t *testing.T) {
-	for _, v := range f1400Load(t) {
+	all := f1400Load(t)
+	rows := all
+	if os.Getenv("RUNAR_BN254_FULL_CORPUS") != "1" {
+		rows = nil
+		for _, desc := range f1400DefaultRows {
+			rows = append(rows, f1400Row(t, all, desc))
+		}
+	}
+	t.Logf("running %d of %d pairing vectors (RUNAR_BN254_FULL_CORPUS=1 for all)", len(rows), len(all))
+	for _, v := range rows {
 		v := v
 		t.Run(v.Desc, func(t *testing.T) {
 			if v.Op != "single_pairing" && v.Op != "product_pairing" {
@@ -162,33 +207,36 @@ func TestBN254PairingCorpus_Script(t *testing.T) {
 }
 
 // Negative controls: a wrong limb and a wrong boolean must both fail, or every
-// pass above is vacuous.
+// pass above is vacuous. Each uses a row whose unmodified form passes above.
 func TestBN254PairingCorpus_Script_WrongResult(t *testing.T) {
-	seen := map[string]bool{}
-	for _, v := range f1400Load(t) {
-		if seen[v.Op] || f1400HasInfinity(t, v) {
-			continue
-		}
-		seen[v.Op] = true
-		for _, limb := range []int{0, 11} {
+	vecs := f1400Load(t)
+	for _, c := range []struct {
+		desc  string
+		limbs []int
+	}{
+		{f1400RowK1, []int{0, 11}},   // single-pairing emitter
+		{f1400RowTwoPairs, []int{0}}, // four-pair Raw emitter
+	} {
+		v := f1400Row(t, vecs, c.desc)
+		for _, limb := range c.limbs {
 			wrong := append([]string(nil), v.ExpectedGT...)
 			wrong[limb] = new(big.Int).Add(bn254Hex(t, wrong[limb]), big.NewInt(1)).Text(16)
 			if err := buildAndExecute(t, f1400ExpectGT(t, v, wrong)); err == nil {
 				t.Errorf("%s: script accepted limb %d + 1", v.Desc, limb)
 			}
 		}
-		if v.Op == "product_pairing" {
-			// The first product row has two pairs; its boolean is is_one.
-			ops := append(f1400Inputs(t, v), gatherOps(EmitBN254MultiPairing4)...)
-			if v.IsOne {
-				ops = append(ops, opcode("OP_NOT"))
-			}
-			if err := buildAndExecute(t, ops); err == nil {
-				t.Errorf("%s: boolean verifier accepted the inverted is_one", v.Desc)
-			}
-		}
 	}
-	if !seen["single_pairing"] || !seen["product_pairing"] {
-		t.Fatalf("negative controls did not run for both ops: %v", seen)
+
+	v := f1400Row(t, vecs, f1400RowFourPairs)
+	if !v.IsOne {
+		t.Fatalf("%s: expected an is_one row", v.Desc)
+	}
+	ops := append(f1400Inputs(t, v), gatherOps(EmitBN254MultiPairing4)...)
+	err := buildAndExecute(t, append(ops, opcode("OP_NOT")))
+	if err == nil {
+		t.Fatalf("%s: boolean verifier accepted the inverted is_one", v.Desc)
+	}
+	if !strings.Contains(err.Error(), "false stack entry") {
+		t.Fatalf("%s: inverted boolean failed for another reason: %v", v.Desc, err)
 	}
 }
