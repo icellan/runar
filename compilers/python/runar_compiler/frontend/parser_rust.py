@@ -38,6 +38,17 @@ from runar_compiler.frontend.sighash_directive import lost_directive_message, re
 # Token types
 # ---------------------------------------------------------------------------
 
+# X-0052: which impl blocks may hold contract methods. Same sentences in all
+# seven tiers.
+_NESTED_IMPL_MESSAGE = (
+    "impl block inside another item (module, function or macro): a contract's "
+    "impl blocks must be at the top level of the file"
+)
+_UNSUPPORTED_CFG_MESSAGE = (
+    "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item "
+    "under it is not part of the contract"
+)
+
 # D10 -- the diagnostic every tier shares. A `tx_preimage` field is the
 # implicit preimage of a stateful contract; in a contract that resolves to
 # stateless nothing checks it against the spending transaction.
@@ -713,6 +724,9 @@ class _RustParser:
         ctor_loc = SourceLocation(file=self.file_name, line=1, column=0)
         # D10: where a `tx_preimage` field was declared, if one was.
         tx_preimage_loc: SourceLocation | None = None
+        # X-0052: the type each impl block names, checked once the contract is known.
+        impl_types: list[tuple[str, SourceLocation]] = []
+        depth = 0  # open brackets of the items being skipped
 
         while not self.check(TOK_EOF):
             # Attribute: #[...]
@@ -801,12 +815,29 @@ class _RustParser:
                         "'impl ContractName { ... }' block instead"
                     )
                     continue
+                elif attr == "cfg(test)":
+                    # X-0052: conditional compilation decides what is in the contract.
+                    self.skip_test_only_item()
+                elif attr.startswith(("cfg(", "cfg_attr(")) and depth == 0:
+                    self.errors.append(Diagnostic(
+                        message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
                 else:
                     # Unknown attribute, skip
                     continue
             elif self.check(TOK_IMPL):
+                if depth != 0:
+                    self.errors.append(Diagnostic(
+                        message=_NESTED_IMPL_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+                    self.advance()
+                    continue
+                if self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].kind == TOK_IDENT:
+                    impl_types.append((self.tokens[self.pos + 1].value, self.loc()))
                 methods.extend(self.parse_impl_block())
             else:
+                if self.peek().kind in (TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE):
+                    depth += 1
+                elif self.peek().kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                    depth -= 1
                 self.advance()
 
         # Determine parent class from property mutability. The explicit
@@ -836,6 +867,15 @@ class _RustParser:
                 methods=methods,
                 source_file=self.file_name,
             )
+
+        for name, impl_loc in impl_types:
+            if name != contract_name:
+                self.errors.append(Diagnostic(
+                    message=(
+                        f"impl block for '{name}' is not allowed in a contract file: only the "
+                        f"contract struct '{contract_name}' may have impl blocks; move it to another file"
+                    ),
+                    severity=Severity.ERROR, loc=impl_loc))
 
         # Extract init() method as property initializers, if present.
         # init() is a special private method that sets default values.
@@ -901,11 +941,33 @@ class _RustParser:
 
     # -- Impl block parsing --------------------------------------------------
 
+    def skip_test_only_item(self) -> None:
+        """X-0052: skip the item under ``#[cfg(test)]``. rustc leaves it out of
+        the contract, so its impl blocks and functions are not contract
+        methods."""
+        loc = self.loc()
+        depth = 0
+        while not self.check(TOK_EOF):
+            kind = self.peek().kind
+            if kind in (TOK_LPAREN, TOK_LBRACKET, TOK_HASH_BRACKET, TOK_LBRACE):
+                depth += 1
+            elif kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                if depth == 0:
+                    return  # the enclosing block ends
+                depth -= 1
+            self.advance()
+            if depth == 0 and kind == TOK_RBRACE:
+                self.match_tok(TOK_SEMI)
+                return
+            if depth == 0 and kind == TOK_SEMI:
+                return
+        self.errors.append(Diagnostic(
+            message="unterminated #[cfg(test)] item", severity=Severity.ERROR, loc=loc))
+
     def parse_impl_block(self) -> list[MethodNode]:
         """Parse a bare ``impl ContractName { ... }`` block, returning its methods.
 
-        The type name is consumed and discarded (unrelated ``impl`` blocks merge
-        the same way they did under the old ``#[runar::methods]`` gate).
+        The caller checks the type name (X-0052).
         ``pub fn`` marks a public spending entry point; bare ``fn`` is a private
         helper.
         """
@@ -921,6 +983,7 @@ class _RustParser:
             # N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             # #[embed_always] on a method annotates nothing and is refused.
             sighash_specs: list[str | None] = []
+            test_only = False
             while self.check(TOK_HASH_BRACKET):
                 kind, flags, method_attr, attr_loc = self._parse_directive_attribute()
                 if kind == "sighash":
@@ -934,6 +997,14 @@ class _RustParser:
                         "#[public] is no longer supported — use 'pub fn' "
                         "for public methods"
                     )
+                elif method_attr == "cfg(test)":
+                    test_only = True
+                elif method_attr.startswith(("cfg(", "cfg_attr(")):
+                    self.errors.append(Diagnostic(
+                        message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+            if test_only:
+                self.skip_test_only_item()
+                continue
 
             visibility = "private"
             if self.check(TOK_PUB):

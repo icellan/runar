@@ -627,10 +627,14 @@ module RunarCompiler
         parent_class = "SmartContract"
         properties = []
         methods = []
+        # X-0052: the type each impl block names, checked once the contract is known.
+        impl_types = []
+        depth = 0 # open brackets of the items being skipped
 
         until check(TOK_EOF)
           # Attributes at top level
           if check(TOK_HASH)
+            attr_start = @pos
             attr = parse_attribute
             if attr == "runar::contract" || attr == "runar::stateful_contract" ||
                attr == "runar::unsafe_contract"
@@ -663,6 +667,13 @@ module RunarCompiler
               add_error("#[runar::methods] is no longer supported -- write a bare 'impl ContractName { ... }' block instead")
               next
             end
+            # X-0052: conditional compilation decides what is in the contract.
+            cfg = cfg_kind(attr_start)
+            if cfg == :test
+              skip_test_only_item
+            elsif cfg == :other && depth.zero?
+              @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
+            end
             # Other attributes -- skip
             next
           end
@@ -672,11 +683,21 @@ module RunarCompiler
           # below, like every other tier.
 
           if check(TOK_IMPL)
+            unless depth.zero?
+              @errors << Diagnostic.new(message: NESTED_IMPL_MESSAGE, severity: Severity::ERROR, loc: loc)
+              advance
+              next
+            end
+            impl_types << [peek_next.value, loc] if peek_next.kind == TOK_IDENT
             impl_methods = parse_impl_block
             methods.concat(impl_methods)
             next
           end
 
+          case peek.kind
+          when TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE then depth += 1
+          when TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE then depth -= 1
+          end
           # Skip unknown top-level tokens
           advance
         end
@@ -687,6 +708,16 @@ module RunarCompiler
         if @contract_name.empty?
           add_error("no Rúnar contract struct found in Rust source")
           return nil
+        end
+
+        impl_types.each do |name, impl_loc|
+          next if name == @contract_name
+
+          @errors << Diagnostic.new(
+            message: "impl block for '#{name}' is not allowed in a contract file: only the contract struct " \
+                     "'#{@contract_name}' may have impl blocks; move it to another file",
+            severity: Severity::ERROR, loc: impl_loc
+          )
         end
 
         # Process init() method: extract property initializers
@@ -769,6 +800,50 @@ module RunarCompiler
           end
           advance if check(TOK_SEMI)
         end
+      end
+
+      # -- Which impl blocks may hold contract methods (X-0052) ---------------
+
+      NESTED_IMPL_MESSAGE = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file"
+      UNSUPPORTED_CFG_MESSAGE = 'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract'
+
+      # X-0052: classify the attribute just parsed, whose `#` token is at
+      # `start`: exactly `cfg(test)`, another `cfg` / `cfg_attr`, or neither.
+      # Tokens other than names, parentheses and `::` do not count, as in the
+      # native tiers' attribute text. `r#cfg` is the same attribute as `cfg`.
+      def cfg_kind(start)
+        toks = @tokens[(start + 2)...(@pos - 1)] || []
+        text = toks.select { |t| [TOK_IDENT, TOK_LPAREN, TOK_RPAREN, TOK_COLONCOLON].include?(t.kind) }.map(&:value).join
+        return :test if text == "cfg(test)"
+
+        :other if text.match?(/\Ar?cfg(_attr)?\(/)
+      end
+
+      # X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
+      # contract, so its impl blocks and functions are not contract methods.
+      def skip_test_only_item
+        start_loc = loc
+        depth = 0
+        until check(TOK_EOF)
+          kind = peek.kind
+          case kind
+          when TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE
+            depth += 1
+          when TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE
+            return if depth.zero? # the enclosing block ends
+
+            depth -= 1
+          end
+          advance
+          next unless depth.zero?
+
+          if kind == TOK_RBRACE
+            match_tok(TOK_SEMI)
+            return
+          end
+          return if kind == TOK_SEMI
+        end
+        @errors << Diagnostic.new(message: 'unterminated #[cfg(test)] item', severity: Severity::ERROR, loc: start_loc)
       end
 
       # -- Attribute parsing: #[...] -> string content -----------------------
@@ -951,8 +1026,11 @@ module RunarCompiler
           # N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
           # #[embed_always] on a method annotates nothing and is refused.
           sighash_specs = []
+          test_only = false
           while check(TOK_HASH)
+            attr_start = @pos
             attr = parse_directive_attribute
+            cfg = cfg_kind(attr_start)
             case attr[:kind]
             when :sighash
               sighash_specs << attr[:flags]
@@ -960,8 +1038,18 @@ module RunarCompiler
               @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@embedAlways"),
                                         severity: Severity::ERROR, loc: attr[:loc])
             else
-              add_error("#[public] is no longer supported -- use 'pub fn' for public methods") if attr[:content] == "public"
+              if attr[:content] == "public"
+                add_error("#[public] is no longer supported -- use 'pub fn' for public methods")
+              elsif cfg == :test
+                test_only = true
+              elsif cfg == :other
+                @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
+              end
             end
+          end
+          if test_only
+            skip_test_only_item
+            next
           end
 
           # `pub fn` = public spending entry point, `fn` = private helper

@@ -873,6 +873,9 @@ public final class RustParser {
         SourceLocation ctorLoc = new SourceLocation(s.filename, 1, 0);
         // D10: where a `tx_preimage` field was declared, if one was.
         SourceLocation txPreimageLoc = null;
+        // X-0052: the type each impl block names, checked once the contract is known.
+        List<Token> implTypes = new ArrayList<>();
+        int depth = 0; // open brackets of the items being skipped
 
         while (!s.check(TOK_EOF)) {
             if (s.check(TOK_HASH_BRACKET)) {
@@ -958,12 +961,27 @@ public final class RustParser {
                     // blocks are discovered directly. Emit a migration
                     // diagnostic; the `impl` branch below still parses the block.
                     s.addError("#[runar::methods] is no longer supported — write a bare 'impl ContractName { ... }' block instead");
+                } else if (attr.equals("cfg(test)")) {
+                    // X-0052: conditional compilation decides what is in the contract.
+                    skipTestOnlyItem(s);
+                } else if (isCfgAttr(attr) && depth == 0) {
+                    s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
                 } else {
                     // Unknown attribute — discard
                 }
             } else if (s.check(TOK_IMPL)) {
+                if (depth != 0) {
+                    s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), NESTED_IMPL_MESSAGE));
+                    s.advance();
+                    continue;
+                }
+                if (s.pos + 1 < s.tokens.size() && s.tokens.get(s.pos + 1).kind == TOK_IDENT) {
+                    implTypes.add(s.tokens.get(s.pos + 1));
+                }
                 methods.addAll(parseImplBlock(s));
             } else {
+                if (s.check(TOK_LPAREN) || s.check(TOK_LBRACKET) || s.check(TOK_LBRACE)) depth++;
+                else if (s.check(TOK_RPAREN) || s.check(TOK_RBRACKET) || s.check(TOK_RBRACE)) depth--;
                 s.advance();
             }
         }
@@ -999,6 +1017,14 @@ public final class RustParser {
                 methods,
                 s.filename
             );
+        }
+
+        for (Token t : implTypes) {
+            if (!t.value.equals(contractName)) {
+                s.addError(LexDiag.at(s.filename, t.line, t.col,
+                    "impl block for '" + t.value + "' is not allowed in a contract file: only the contract struct '"
+                        + contractName + "' may have impl blocks; move it to another file"));
+            }
         }
 
         // Extract init() method as inline property initializers.
@@ -1078,11 +1104,46 @@ public final class RustParser {
     // Impl block parsing
     // -----------------------------------------------------------------
 
+    // X-0052: which impl blocks may hold contract methods. Same sentences in
+    // all seven tiers.
+    private static final String NESTED_IMPL_MESSAGE =
+        "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+    private static final String UNSUPPORTED_CFG_MESSAGE =
+        "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+
+    /** Whether the attribute compiles its item conditionally. */
+    private static boolean isCfgAttr(String attr) {
+        return attr.startsWith("cfg(") || attr.startsWith("cfg_attr(");
+    }
+
+    /**
+     * X-0052: skip the item under {@code #[cfg(test)]}. rustc leaves it out of
+     * the contract, so its impl blocks and functions are not contract methods.
+     */
+    private static void skipTestOnlyItem(State s) {
+        SourceLocation loc = s.loc();
+        int depth = 0;
+        while (!s.check(TOK_EOF)) {
+            int kind = s.peek().kind;
+            if (kind == TOK_LPAREN || kind == TOK_LBRACKET || kind == TOK_HASH_BRACKET || kind == TOK_LBRACE) {
+                depth++;
+            } else if (kind == TOK_RPAREN || kind == TOK_RBRACKET || kind == TOK_RBRACE) {
+                if (depth == 0) return; // the enclosing block ends
+                depth--;
+            }
+            s.advance();
+            if (depth == 0 && kind == TOK_RBRACE) {
+                s.matchTok(TOK_SEMI);
+                return;
+            }
+            if (depth == 0 && kind == TOK_SEMI) return;
+        }
+        s.addError(LexDiag.at(s.filename, loc.line(), loc.column(), "unterminated #[cfg(test)] item"));
+    }
+
     /**
      * Parses a bare {@code impl ContractName { ... }} block and returns its
-     * methods. The type name is consumed and discarded (unrelated {@code impl}
-     * blocks merge the same way they did under the old {@code #[runar::methods]}
-     * gate). {@code pub fn} marks a public spending entry point; bare
+     * methods. The caller checks the type name (X-0052). {@code pub fn} marks a public spending entry point; bare
      * {@code fn} is a private helper.
      */
     private static List<MethodNode> parseImplBlock(State s) {
@@ -1097,6 +1158,7 @@ public final class RustParser {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             List<String> sighashSpecs = new ArrayList<>();
+            boolean testOnly = false;
             while (s.check(TOK_HASH_BRACKET)) {
                 DirectiveAttr methodAttr = parseDirectiveAttribute(s);
                 if (methodAttr.kind().equals("sighash")) {
@@ -1105,7 +1167,15 @@ public final class RustParser {
                     s.addError(SighashDirective.lostDirectiveMessage("@embedAlways"));
                 } else if (methodAttr.content().equals("public")) {
                     s.addError("#[public] is no longer supported — use 'pub fn' for public methods");
+                } else if (methodAttr.content().equals("cfg(test)")) {
+                    testOnly = true;
+                } else if (isCfgAttr(methodAttr.content())) {
+                    s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
                 }
+            }
+            if (testOnly) {
+                skipTestOnlyItem(s);
+                continue;
             }
 
             Visibility visibility = Visibility.PRIVATE;

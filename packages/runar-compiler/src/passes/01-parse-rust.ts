@@ -92,6 +92,16 @@ const KEYWORDS = new Map<string, TokenType>([
   ['self', 'self'],
 ]);
 
+// X-0052: which impl blocks may hold contract methods. Same sentences in all
+// seven tiers.
+const NESTED_IMPL_MESSAGE =
+  "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+const UNSUPPORTED_CFG_MESSAGE =
+  'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract';
+function foreignImplMessage(type: string, contract: string): string {
+  return `impl block for '${type}' is not allowed in a contract file: only the contract struct '${contract}' may have impl blocks; move it to another file`;
+}
+
 function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): RustToken[] {
   const tokens: RustToken[] = [];
   let pos = 0;
@@ -403,11 +413,15 @@ class RustParser extends ParserCore<RustToken> {
     let parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' = 'SmartContract';
     const properties: PropertyNode[] = [];
     const methods: MethodNode[] = [];
+    // X-0052: the type each impl block names, checked once the contract is known.
+    const implTypes: Array<{ name: string; loc: SourceLocation }> = [];
+    let depth = 0; // open brackets of the items being skipped
 
     // Parse top-level declarations
     while (this.current().type !== 'eof') {
       // Skip attributes at top level (handled within struct/impl parsing)
       if (this.current().type === '#') {
+        const attrStart = this.pos;
         const attr = this.parseAttribute();
         // Check for #[runar::contract] / #[runar::stateful_contract] /
         // #[runar::unsafe_contract] -> next should be struct
@@ -451,6 +465,10 @@ class RustParser extends ParserCore<RustToken> {
           ));
           continue;
         }
+        // X-0052: conditional compilation decides what is in the contract.
+        const cfg = this.cfgKind(attrStart);
+        if (cfg === 'test') this.skipTestOnlyItem();
+        else if (cfg === 'other' && depth === 0) this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
         // Other top-level attributes — skip
         continue;
       }
@@ -459,11 +477,21 @@ class RustParser extends ParserCore<RustToken> {
       // spellings) is not a contract; it falls through to the token skip below,
       // like every other tier.
       if (this.current().type === 'impl') {
+        if (depth !== 0) {
+          this.errors.push(makeDiagnostic(NESTED_IMPL_MESSAGE, 'error', this.loc()));
+          this.advance();
+          continue;
+        }
+        const target = this.tokens[this.pos + 1];
+        if (target?.type === 'ident') implTypes.push({ name: target.value, loc: this.loc() });
         const implMethods = this.parseImplBlock();
         methods.push(...implMethods);
         continue;
       }
 
+      const kind = this.current().type;
+      if (kind === '(' || kind === '[' || kind === '{') depth++;
+      else if (kind === ')' || kind === ']' || kind === '}') depth--;
       // Skip unknown top-level tokens
       this.advance();
     }
@@ -474,6 +502,12 @@ class RustParser extends ParserCore<RustToken> {
     if (this.contractName === '') {
       this.errors.push(makeDiagnostic('no Rúnar contract struct found in Rust source', 'error'));
       return { contract: null, errors: this.errors };
+    }
+
+    for (const t of implTypes) {
+      if (t.name !== this.contractName) {
+        this.errors.push(makeDiagnostic(foreignImplMessage(t.name, this.contractName), 'error', t.loc));
+      }
     }
 
     // Process init() method: extract property initializers
@@ -562,6 +596,41 @@ class RustParser extends ParserCore<RustToken> {
       }
       if (this.current().type === ';') this.advance();
     }
+  }
+
+  /**
+   * X-0052: classify the attribute just parsed, whose `#` token is at `start`:
+   * exactly `cfg(test)`, another `cfg` / `cfg_attr`, or neither. Tokens other
+   * than names, parentheses and `::` do not count, as in the native tiers'
+   * attribute text. `r#cfg` is the same attribute as `cfg`.
+   */
+  private cfgKind(start: number): 'test' | 'other' | null {
+    const text = this.tokens.slice(start + 2, this.pos - 1)
+      .filter((t) => t.type === 'ident' || t.type === '(' || t.type === ')' || t.type === '::')
+      .map((t) => t.value).join('');
+    if (text === 'cfg(test)') return 'test';
+    return /^r?cfg(_attr)?\(/.test(text) ? 'other' : null;
+  }
+
+  /**
+   * X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
+   * contract, so its impl blocks and functions are not contract methods.
+   */
+  private skipTestOnlyItem(): void {
+    const loc = this.loc();
+    let depth = 0;
+    while (this.current().type !== 'eof') {
+      const t = this.current().type;
+      if (t === '(' || t === '[' || t === '{') depth++;
+      else if (t === ')' || t === ']' || t === '}') {
+        if (depth === 0) return; // the enclosing block ends
+        depth--;
+      }
+      this.advance();
+      if (depth === 0 && t === '}') this.match(';');
+      if (depth === 0 && (t === ';' || t === '}')) return;
+    }
+    this.errors.push(makeDiagnostic('unterminated #[cfg(test)] item', 'error', loc));
   }
 
   // -----------------------------------------------------------------------
@@ -763,8 +832,11 @@ class RustParser extends ParserCore<RustToken> {
       // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
       // #[embed_always] on a method annotates nothing and is refused.
       const sighashSpecs: Array<string | null> = [];
+      let testOnly = false;
       while (this.current().type === '#') {
+        const attrStart = this.pos;
         const attr = this.parseDirectiveAttribute();
+        const cfg = this.cfgKind(attrStart);
         if (attr.kind === 'sighash') {
           sighashSpecs.push(attr.flags);
         } else if (attr.kind === 'embed_always') {
@@ -775,7 +847,15 @@ class RustParser extends ParserCore<RustToken> {
             'error',
             this.loc(),
           ));
+        } else if (cfg === 'test') {
+          testOnly = true;
+        } else if (cfg === 'other') {
+          this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
         }
+      }
+      if (testOnly) {
+        this.skipTestOnlyItem();
+        continue;
       }
 
       // Doc comments are already handled by the tokenizer (skipped)

@@ -533,6 +533,13 @@ func (p *rustMacroParser) parse() *ContractNode {
 	var ctorLoc SourceLocation
 	// D10: where a `tx_preimage` field was declared, if one was.
 	var txPreimageLoc *SourceLocation
+	// X-0052: the type each impl block names, checked once the contract is known.
+	type implType struct {
+		name string
+		loc  SourceLocation
+	}
+	var implTypes []implType
+	depth := 0 // open brackets of the items being skipped
 
 	for p.current().kind != rustTokEOF {
 		if p.current().kind == rustTokHashBracket {
@@ -618,12 +625,35 @@ func (p *rustMacroParser) parse() *ContractNode {
 					Severity: SeverityError,
 				})
 
+			// X-0052: conditional compilation decides what is in the contract.
+			case attr == "cfg(test)":
+				p.skipTestOnlyItem()
+
+			case isRustCfgAttr(attr) && depth == 0:
+				errLoc := p.loc()
+				p.errors = append(p.errors, Diagnostic{Message: rustUnsupportedCfgMsg, Severity: SeverityError, Loc: &errLoc})
+
 			default:
 				// Unknown attribute — skip
 			}
 		} else if p.current().kind == rustTokImpl {
+			implLoc := p.loc()
+			if depth != 0 {
+				p.errors = append(p.errors, Diagnostic{Message: rustNestedImplMsg, Severity: SeverityError, Loc: &implLoc})
+				p.advance()
+				continue
+			}
+			if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].kind == rustTokIdent {
+				implTypes = append(implTypes, implType{name: p.tokens[p.pos+1].value, loc: implLoc})
+			}
 			methods = append(methods, p.parseImplBlock()...)
 		} else {
+			switch p.current().kind {
+			case rustTokLParen, rustTokLBracket, rustTokLBrace:
+				depth++
+			case rustTokRParen, rustTokRBracket, rustTokRBrace:
+				depth--
+			}
 			p.advance()
 		}
 	}
@@ -631,6 +661,17 @@ func (p *rustMacroParser) parse() *ContractNode {
 	if contractName == "" {
 		p.errors = append(p.errors, Diagnostic{Message: "no Rúnar contract struct found in Rust source", Severity: SeverityError})
 		return nil
+	}
+
+	for _, t := range implTypes {
+		if t.name != contractName {
+			errLoc := t.loc
+			p.errors = append(p.errors, Diagnostic{
+				Message:  fmt.Sprintf("impl block for '%s' is not allowed in a contract file: only the contract struct '%s' may have impl blocks; move it to another file", t.name, contractName),
+				Severity: SeverityError,
+				Loc:      &errLoc,
+			})
+		}
 	}
 
 	// Derive parent class from property mutability (any non-readonly = stateful)
@@ -913,9 +954,48 @@ func rustMapType(name string) string {
 // Impl block parsing
 // ---------------------------------------------------------------------------
 
+// X-0052: which impl blocks may hold contract methods. Same sentences in all
+// seven tiers.
+const (
+	rustNestedImplMsg     = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file"
+	rustUnsupportedCfgMsg = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract"
+)
+
+// isRustCfgAttr reports whether the attribute compiles its item conditionally.
+func isRustCfgAttr(attr string) bool {
+	return strings.HasPrefix(attr, "cfg(") || strings.HasPrefix(attr, "cfg_attr(")
+}
+
+// skipTestOnlyItem (X-0052) skips the item under `#[cfg(test)]`. rustc leaves it out of the
+// contract, so its impl blocks and functions are not contract methods.
+func (p *rustMacroParser) skipTestOnlyItem() {
+	loc := p.loc()
+	depth := 0
+	for p.current().kind != rustTokEOF {
+		kind := p.current().kind
+		switch kind {
+		case rustTokLParen, rustTokLBracket, rustTokHashBracket, rustTokLBrace:
+			depth++
+		case rustTokRParen, rustTokRBracket, rustTokRBrace:
+			if depth == 0 {
+				return // the enclosing block ends
+			}
+			depth--
+		}
+		p.advance()
+		if depth == 0 && kind == rustTokRBrace {
+			p.match(rustTokSemi)
+			return
+		}
+		if depth == 0 && kind == rustTokSemi {
+			return
+		}
+	}
+	p.errors = append(p.errors, Diagnostic{Message: "unterminated #[cfg(test)] item", Severity: SeverityError, Loc: &loc})
+}
+
 // parseImplBlock parses a bare `impl ContractName { ... }` block and returns its
-// methods. The type name is consumed and discarded (unrelated `impl` blocks
-// merge the same way they did under the old `#[runar::methods]` gate). `pub fn`
+// methods. The caller checks the type name (X-0052). `pub fn`
 // marks a public spending entry point; bare `fn` is a private helper.
 func (p *rustMacroParser) parseImplBlock() []MethodNode {
 	var methods []MethodNode
@@ -931,6 +1011,7 @@ func (p *rustMacroParser) parseImplBlock() []MethodNode {
 		// N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
 		// #[embed_always] on a method annotates nothing and is refused.
 		var sighashSpecs []*string
+		testOnly := false
 		for p.current().kind == rustTokHashBracket {
 			methodAttr := p.parseDirectiveAttribute()
 			if methodAttr.kind == "sighash" {
@@ -943,7 +1024,16 @@ func (p *rustMacroParser) parseImplBlock() []MethodNode {
 					Message:  "#[public] is no longer supported — use 'pub fn' for public methods",
 					Severity: SeverityError,
 				})
+			} else if methodAttr.content == "cfg(test)" {
+				testOnly = true
+			} else if isRustCfgAttr(methodAttr.content) {
+				errLoc := p.loc()
+				p.errors = append(p.errors, Diagnostic{Message: rustUnsupportedCfgMsg, Severity: SeverityError, Loc: &errLoc})
 			}
+		}
+		if testOnly {
+			p.skipTestOnlyItem()
+			continue
 		}
 
 		visibility := "private"

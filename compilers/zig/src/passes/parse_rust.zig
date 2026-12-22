@@ -706,6 +706,9 @@ const Parser = struct {
         var ctor_loc: types.SourceLocation = .{ .file = self.file_name, .line = 1, .column = 1 };
         // D10: where a `tx_preimage` field was declared, if one was.
         var tx_preimage_loc: ?types.SourceLocation = null;
+        // X-0052: the type each impl block names, checked once the contract is known.
+        var impl_types: std.ArrayListUnmanaged(ImplType) = .empty;
+        var depth: i64 = 0; // open brackets of the items being skipped
 
         while (self.current.kind != .eof) {
             if (self.current.kind == .hash_bracket) {
@@ -814,11 +817,26 @@ const Parser = struct {
                     // blocks are discovered directly. Emit a migration
                     // diagnostic; the `impl` branch below still parses the block.
                     self.addError("#[runar::methods] is no longer supported — write a bare 'impl ContractName { ... }' block instead");
+                } else if (std.mem.eql(u8, attr, "cfg(test)")) {
+                    // X-0052: conditional compilation decides what is in the contract.
+                    self.skipTestOnlyItem();
+                } else if (isCfgAttr(attr) and depth == 0) {
+                    self.addError(UNSUPPORTED_CFG_MESSAGE);
                 }
                 // Unknown attribute — skip
             } else if (self.checkIdent("impl")) {
-                self.parseImplBlock(&methods);
+                if (depth != 0) {
+                    self.addError(NESTED_IMPL_MESSAGE);
+                    _ = self.bump();
+                    continue;
+                }
+                self.parseImplBlock(&methods, &impl_types);
             } else {
+                switch (self.current.kind) {
+                    .lparen, .lbracket, .lbrace => depth += 1,
+                    .rparen, .rbracket, .rbrace => depth -= 1,
+                    else => {},
+                }
                 _ = self.bump();
             }
         }
@@ -826,6 +844,12 @@ const Parser = struct {
         if (contract_name.len == 0) {
             self.addError("no Rúnar contract struct found in Rust source");
             return .{ .contract = null, .errors = self.errors.items };
+        }
+
+        for (impl_types.items) |t| {
+            if (std.mem.eql(u8, t.name, contract_name)) continue;
+            const msg = std.fmt.allocPrint(self.allocator, "impl block for '{s}' is not allowed in a contract file: only the contract struct '{s}' may have impl blocks; move it to another file", .{ t.name, contract_name }) catch continue;
+            self.addErrorAtLoc(t.loc, msg);
         }
 
         // Derive parent class from property mutability if not explicitly set
@@ -1100,15 +1124,51 @@ const Parser = struct {
     // Impl block parsing
     // ==================================================================
 
+    const ImplType = struct { name: []const u8, loc: types.SourceLocation };
+
+    // X-0052: which impl blocks may hold contract methods. Same sentences in
+    // all seven tiers.
+    const NESTED_IMPL_MESSAGE = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+    const UNSUPPORTED_CFG_MESSAGE = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+
+    /// Whether the attribute compiles its item conditionally.
+    fn isCfgAttr(attr: []const u8) bool {
+        return std.mem.startsWith(u8, attr, "cfg(") or std.mem.startsWith(u8, attr, "cfg_attr(");
+    }
+
+    /// X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
+    /// contract, so its impl blocks and functions are not contract methods.
+    fn skipTestOnlyItem(self: *Parser) void {
+        const loc = self.currentSourceLoc();
+        var depth: usize = 0;
+        while (self.current.kind != .eof) {
+            const kind = self.current.kind;
+            switch (kind) {
+                .lparen, .lbracket, .hash_bracket, .lbrace => depth += 1,
+                .rparen, .rbracket, .rbrace => {
+                    if (depth == 0) return; // the enclosing block ends
+                    depth -= 1;
+                },
+                else => {},
+            }
+            _ = self.bump();
+            if (depth == 0 and kind == .rbrace) {
+                _ = self.match(.semicolon);
+                return;
+            }
+            if (depth == 0 and kind == .semicolon) return;
+        }
+        self.addErrorAtLoc(loc, "unterminated #[cfg(test)] item");
+    }
+
     /// Parse a bare `impl ContractName { ... }` block, appending its methods to
-    /// `methods`. The type name is consumed and discarded (unrelated `impl`
-    /// blocks merge the same way they did under the old `#[runar::methods]`
-    /// gate). `pub fn` marks a public spending entry point; bare `fn` is a
+    /// `methods` and its type name to `impl_types` (checked by the caller,
+    /// X-0052). `pub fn` marks a public spending entry point; bare `fn` is a
     /// private helper.
-    fn parseImplBlock(self: *Parser, methods: *std.ArrayListUnmanaged(MethodNode)) void {
+    fn parseImplBlock(self: *Parser, methods: *std.ArrayListUnmanaged(MethodNode), impl_types: *std.ArrayListUnmanaged(ImplType)) void {
+        const impl_loc = self.currentSourceLoc();
         _ = self.matchIdent("impl");
-        // Skip the type name.
-        if (self.current.kind == .ident) _ = self.bump();
+        if (self.current.kind == .ident) impl_types.append(self.allocator, .{ .name = self.bump().text, .loc = impl_loc }) catch {};
         if (self.expect(.lbrace) == null) return;
 
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
@@ -1116,6 +1176,7 @@ const Parser = struct {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             var sighash_specs: std.ArrayListUnmanaged(?[]const u8) = .empty;
+            var test_only = false;
             while (self.current.kind == .hash_bracket) {
                 const method_attr = self.parseDirectiveAttribute();
                 switch (method_attr.kind) {
@@ -1123,8 +1184,16 @@ const Parser = struct {
                     .embed_always => self.addErrorAtLoc(method_attr.loc, sighash_directive.LOST_EMBED_ALWAYS_ERROR),
                     .other => if (std.mem.eql(u8, method_attr.content, "public")) {
                         self.addError("#[public] is no longer supported — use 'pub fn' for public methods");
+                    } else if (std.mem.eql(u8, method_attr.content, "cfg(test)")) {
+                        test_only = true;
+                    } else if (isCfgAttr(method_attr.content)) {
+                        self.addError(UNSUPPORTED_CFG_MESSAGE);
                     },
                 }
+            }
+            if (test_only) {
+                self.skipTestOnlyItem();
+                continue;
             }
 
             var visibility_public = false;

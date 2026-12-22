@@ -16,6 +16,16 @@ use super::identifier_collision::DeclaredIdents;
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
 use super::parser::ParseResult;
 
+// X-0052: which impl blocks may hold contract methods. Same sentences in all
+// seven tiers.
+const NESTED_IMPL_MESSAGE: &str = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+const UNSUPPORTED_CFG_MESSAGE: &str = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+
+/// Whether the attribute compiles its item conditionally.
+fn is_cfg_attr(attr: &str) -> bool {
+    attr.starts_with("cfg(") || attr.starts_with("cfg_attr(")
+}
+
 /// D10 — the diagnostic every tier shares. A `tx_preimage` field is the
 /// implicit preimage of a stateful contract; in a contract that resolves to
 /// stateless nothing checks it against the spending transaction.
@@ -382,6 +392,9 @@ impl RustDslParser {
         let mut ctor_loc = SourceLocation { file: self.file.clone(), line: 1, column: 1 };
         // D10: where a `tx_preimage` field was declared, if one was.
         let mut tx_preimage_loc: Option<SourceLocation> = None;
+        // X-0052: the type each impl block names, checked once the contract is known.
+        let mut impl_types: Vec<(String, SourceLocation)> = Vec::new();
+        let mut depth: i64 = 0; // open brackets of the items being skipped
 
         while !matches!(self.current().typ, TokenType::Eof) {
             // Attribute: #[...]
@@ -475,14 +488,34 @@ impl RustDslParser {
                         None,
                     ));
                     continue;
+                } else if attr == "cfg(test)" {
+                    // X-0052: conditional compilation decides what is in the contract.
+                    self.skip_test_only_item();
+                } else if is_cfg_attr(&attr) && depth == 0 {
+                    let loc = self.loc();
+                    self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
                 } else {
                     // Unknown attribute, skip
                     continue;
                 }
             } else if matches!(self.current().typ, TokenType::Impl) {
+                let impl_loc = self.loc();
+                if depth != 0 {
+                    self.errors.push(Diagnostic::error(NESTED_IMPL_MESSAGE, Some(impl_loc)));
+                    self.advance_clone();
+                    continue;
+                }
+                if let Some(TokenType::Ident(name)) = self.tokens.get(self.pos + 1).map(|t| &t.typ) {
+                    impl_types.push((name.clone(), impl_loc));
+                }
                 let impl_methods = self.parse_impl_block();
                 methods.extend(impl_methods);
             } else {
+                match self.current().typ {
+                    TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
+                    TokenType::RParen | TokenType::RBracket | TokenType::RBrace => depth -= 1,
+                    _ => {}
+                }
                 self.advance_clone();
             }
         }
@@ -509,6 +542,18 @@ impl RustDslParser {
         if contract_name.is_empty() {
             self.errors.push(Diagnostic::error("no Rúnar contract struct found in Rust source", None));
             return ParseResult { contract: None, errors: self.errors, source_size_err: None };
+        }
+
+        for (name, loc) in impl_types {
+            if name != contract_name {
+                self.errors.push(Diagnostic::error(
+                    format!(
+                        "impl block for '{}' is not allowed in a contract file: only the contract struct '{}' may have impl blocks; move it to another file",
+                        name, contract_name
+                    ),
+                    Some(loc),
+                ));
+            }
         }
 
         // Extract init() method as property initializers, if present.
@@ -603,9 +648,37 @@ impl RustDslParser {
         enforce_ast_nesting(ParseResult { contract: Some(contract), errors: self.errors, source_size_err: None })
     }
 
+    /// X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
+    /// contract, so its impl blocks and functions are not contract methods.
+    fn skip_test_only_item(&mut self) {
+        let loc = self.loc();
+        let mut depth = 0;
+        while !matches!(self.current().typ, TokenType::Eof) {
+            let typ = self.current().typ.clone();
+            match typ {
+                TokenType::LParen | TokenType::LBracket | TokenType::HashBracket | TokenType::LBrace => depth += 1,
+                TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
+                    if depth == 0 {
+                        return; // the enclosing block ends
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            self.advance_clone();
+            if depth == 0 && matches!(typ, TokenType::RBrace) {
+                self.match_tok(&TokenType::Semi);
+                return;
+            }
+            if depth == 0 && matches!(typ, TokenType::Semi) {
+                return;
+            }
+        }
+        self.errors.push(Diagnostic::error("unterminated #[cfg(test)] item", Some(loc)));
+    }
+
     /// Parse a bare `impl ContractName { ... }` block and return its methods.
-    /// The type name is consumed and discarded (unrelated `impl` blocks merge
-    /// the same way they did under the old `#[runar::methods]` gate). `pub fn`
+    /// The caller checks the type name (X-0052). `pub fn`
     /// marks a public spending entry point; bare `fn` is a private helper.
     fn parse_impl_block(&mut self) -> Vec<MethodNode> {
         let mut methods: Vec<MethodNode> = Vec::new();
@@ -619,6 +692,7 @@ impl RustDslParser {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             let mut sighash_specs: Vec<Option<String>> = Vec::new();
+            let mut test_only = false;
             while matches!(self.current().typ, TokenType::HashBracket) {
                 match self.parse_directive_attribute() {
                     DirectiveAttr::Sighash { flags, .. } => sighash_specs.push(flags),
@@ -631,9 +705,18 @@ impl RustDslParser {
                                 "#[public] is no longer supported — use 'pub fn' for public methods",
                                 None,
                             ));
+                        } else if method_attr == "cfg(test)" {
+                            test_only = true;
+                        } else if is_cfg_attr(&method_attr) {
+                            let loc = self.loc();
+                            self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
                         }
                     }
                 }
+            }
+            if test_only {
+                self.skip_test_only_item();
+                continue;
             }
 
             let mut visibility = Visibility::Private;
