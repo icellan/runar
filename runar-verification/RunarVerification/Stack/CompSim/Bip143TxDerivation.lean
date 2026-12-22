@@ -65,7 +65,22 @@ structure TxInput where
   prevVout : UInt32             -- 4 bytes LE
   prevSatoshis : UInt64         -- 8 bytes LE (BIP-143 input value)
   sequence : UInt32             -- 4 bytes LE
+  scriptSig : ByteArray := ByteArray.empty  -- unlocking script (used for full wire serialization / `txidOf`)
   deriving DecidableEq
+
+/-- A Bitcoin UTXO outpoint `(txid, vout)` uniquely identifying a transaction output. -/
+structure Outpoint where
+  txid : ByteArray
+  vout : UInt32
+  deriving DecidableEq
+
+/-- The UTXO outpoint spent by a `TxInput`. -/
+def TxInput.outpoint (inp : TxInput) : Outpoint :=
+  ⟨inp.prevTxid, inp.prevVout⟩
+
+/-- Serialize a structured `Outpoint` into its 36-byte wire form (`txid ++ LE4(vout)`). -/
+def serializeOutpointStruct (op : Outpoint) : ByteArray :=
+  op.txid ++ encodeUInt32LE op.vout
 
 /-- A single output in a Bitcoin SV spending transaction. -/
 structure TxOutput where
@@ -106,6 +121,30 @@ def serializeAllPrevouts : List TxInput → ByteArray
 def serializeAllSequences : List TxInput → ByteArray
   | [] => ByteArray.empty
   | i :: rest => encodeUInt32LE i.sequence ++ serializeAllSequences rest
+
+/-- Serialize a single `TxInput` in standard Bitcoin wire format
+(`prevTxid(32) ++ prevVout(4 LE) ++ varInt(scriptSig.size) ++ scriptSig ++ sequence(4 LE)`). -/
+def serializeTxInputForTxid (inp : TxInput) : ByteArray :=
+  serializeOutpoint inp ++ encodeVarInt inp.scriptSig.size ++ inp.scriptSig ++ encodeUInt32LE inp.sequence
+
+/-- Concatenate wire-serialized transaction inputs in order. -/
+def serializeTxInputsForTxid : List TxInput → ByteArray
+  | [] => ByteArray.empty
+  | i :: rest => serializeTxInputForTxid i ++ serializeTxInputsForTxid rest
+
+/-- Exact Bitcoin SV wire transaction serialization
+(`version(4 LE) ++ varInt(#inputs) ++ inputs ++ varInt(#outputs) ++ outputs ++ locktime(4 LE)`). -/
+def serializeSpendingTx (tx : SpendingTx) : ByteArray :=
+  encodeUInt32LE tx.version ++
+  encodeVarInt tx.inputs.length ++
+  serializeTxInputsForTxid tx.inputs ++
+  encodeVarInt tx.outputs.length ++
+  serializeOutputs tx.outputs ++
+  encodeUInt32LE tx.locktime
+
+/-- Exact Bitcoin SV transaction ID (`hash256 (serializeSpendingTx tx)` in internal byte order). -/
+def txidOf (tx : SpendingTx) : ByteArray :=
+  ANF.Eval.Crypto.hash256 (serializeSpendingTx tx)
 
 /-- Derive the BIP-143 `TxContext` directly from a concrete `SpendingTx`, input index
 `inputIdx`, post-`OP_CODESEPARATOR` `scriptCode`, and 1-byte `sighashType`. -/
@@ -461,19 +500,21 @@ theorem decodeUInt64NatList_encode (u : UInt64) (rest : List UInt8) :
 
 def encodeTxInputList (inp : TxInput) : List UInt8 :=
   encodeBytesList inp.prevTxid ++ encodeUInt32NatList inp.prevVout ++
-  encodeUInt64NatList inp.prevSatoshis ++ encodeUInt32NatList inp.sequence
+  encodeUInt64NatList inp.prevSatoshis ++ encodeUInt32NatList inp.sequence ++
+  encodeBytesList inp.scriptSig
 
 def decodeTxInputList (bs : List UInt8) : Option (TxInput × List UInt8) := do
   let (txid, r1) ← decodeBytesList bs
   let (vout, r2) ← decodeUInt32NatList r1
   let (sats, r3) ← decodeUInt64NatList r2
   let (seq, r4) ← decodeUInt32NatList r3
-  return ({ prevTxid := txid, prevVout := vout, prevSatoshis := sats, sequence := seq }, r4)
+  let (ssig, r5) ← decodeBytesList r4
+  return ({ prevTxid := txid, prevVout := vout, prevSatoshis := sats, sequence := seq, scriptSig := ssig }, r5)
 
 theorem decodeTxInputList_encode (inp : TxInput) (rest : List UInt8) :
     decodeTxInputList (encodeTxInputList inp ++ rest) = some (inp, rest) := by
   cases inp with
-  | mk txid vout sats seq =>
+  | mk txid vout sats seq ssig =>
       unfold encodeTxInputList decodeTxInputList
       simp only [List.append_assoc, Bind.bind, Option.bind, Pure.pure,
         decodeBytesList_encodeBytesList, decodeUInt32NatList_encode, decodeUInt64NatList_encode]
@@ -859,6 +900,208 @@ private def sampleScriptCode : ByteArray := ByteArray.mk #[0x51]
 #guard decodeTxAuthKey? (encodeTxAuthKey sampleSpendingTx 0 sampleScriptCode 0x41) ==
   some (sampleSpendingTx, 0, sampleScriptCode, 0x41)
 
+/-! ## Part 5b (Wave 69): `Outpoint` / `txidOf` / Preimage Outpoint & Prevouts Lemmas -/
+
+/-- `txidOf tx` is unconditionally 32 bytes (zero axioms). -/
+theorem txidOf_size (tx : SpendingTx) : (txidOf tx).size = 32 :=
+  hash256_size_32_unconditional (serializeSpendingTx tx)
+
+private theorem uint32_byte_toNat (x k : UInt32) (hk : k.toNat < 32) :
+    (((x >>> k) &&& 0xff).toUInt8).toNat = (x.toNat / 2 ^ k.toNat) % 256 := by
+  have hMod32 : k.toNat % 32 = k.toNat := Nat.mod_eq_of_lt hk
+  have hSh : (x >>> k).toNat = x.toNat / 2 ^ k.toNat := by
+    rw [UInt32.toNat_shiftRight, hMod32, Nat.shiftRight_eq_div_pow]
+  have hAnd : ((x >>> k) &&& 0xff).toNat = (x.toNat / 2 ^ k.toNat) % 256 := by
+    rw [UInt32.toNat_and, hSh]
+    change (x.toNat / 2 ^ k.toNat) &&& (2 ^ 8 - 1) = _
+    rw [Nat.and_two_pow_sub_one_eq_mod]
+  rw [UInt32.toNat_toUInt8, hAnd]
+  exact Nat.mod_eq_of_lt (Nat.mod_lt _ (by decide))
+
+/-- 4-byte little-endian `encodeUInt32LE` is injective. -/
+theorem encodeUInt32LE_inj {a b : UInt32} (h : encodeUInt32LE a = encodeUInt32LE b) : a = b := by
+  have hL : (encodeUInt32LE a).toList = (encodeUInt32LE b).toList := congrArg ByteArray.toList h
+  unfold encodeUInt32LE at hL
+  rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+      RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList] at hL
+  simp only [List.cons.injEq, and_true] at hL
+  obtain ⟨h0, h1, h2, h3⟩ := hL
+  have hn0 : a.toNat % 256 = b.toNat % 256 := by
+    have hA : (a &&& 0xff).toUInt8.toNat = a.toNat % 256 := by
+      have := uint32_byte_toNat a 0 (by decide)
+      simpa using this
+    have hB : (b &&& 0xff).toUInt8.toNat = b.toNat % 256 := by
+      have := uint32_byte_toNat b 0 (by decide)
+      simpa using this
+    rw [← hA, ← hB, h0]
+  have hn1 : (a.toNat / 256) % 256 = (b.toNat / 256) % 256 := by
+    have hA := uint32_byte_toNat a 8 (by decide)
+    have hB := uint32_byte_toNat b 8 (by decide)
+    have hN := congrArg UInt8.toNat h1
+    rw [hA, hB] at hN; exact hN
+  have hn2 : (a.toNat / 65536) % 256 = (b.toNat / 65536) % 256 := by
+    have hA := uint32_byte_toNat a 16 (by decide)
+    have hB := uint32_byte_toNat b 16 (by decide)
+    have hN := congrArg UInt8.toNat h2
+    rw [hA, hB] at hN; exact hN
+  have hn3 : (a.toNat / 16777216) % 256 = (b.toNat / 16777216) % 256 := by
+    have hA := uint32_byte_toNat a 24 (by decide)
+    have hB := uint32_byte_toNat b 24 (by decide)
+    have hN := congrArg UInt8.toNat h3
+    rw [hA, hB] at hN; exact hN
+  have haLt : a.toNat < 2 ^ 32 := a.toBitVec.isLt
+  have hbLt : b.toNat < 2 ^ 32 := b.toBitVec.isLt
+  have hNat : a.toNat = b.toNat := by omega
+  have hA : UInt32.ofNat a.toNat = a := UInt32.ofNat_toNat
+  have hB : UInt32.ofNat b.toNat = b := UInt32.ofNat_toNat
+  rw [← hA, ← hB, hNat]
+
+private theorem byteArray_empty_append_bip (x : ByteArray) : ByteArray.empty ++ x = x := by
+  cases x with | mk d =>
+  have hL : (ByteArray.empty ++ ByteArray.mk d).data.toList = d.toList := by
+    have hApp := RunarVerification.Script.Parse.ByteArray.toList_append ByteArray.empty (ByteArray.mk d)
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+        RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+        RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList] at hApp
+    have hE : ByteArray.empty.data.toList = [] := rfl
+    rw [hE, List.nil_append] at hApp
+    exact hApp
+  exact congrArg ByteArray.mk (Array.ext' hL)
+
+private theorem byteArray_append_empty_bip (x : ByteArray) : x ++ ByteArray.empty = x := by
+  cases x with | mk d =>
+  have hL : (ByteArray.mk d ++ ByteArray.empty).data.toList = d.toList := by
+    have hApp := RunarVerification.Script.Parse.ByteArray.toList_append (ByteArray.mk d) ByteArray.empty
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+        RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+        RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList] at hApp
+    have hE : ByteArray.empty.data.toList = [] := rfl
+    rw [hE, List.append_nil] at hApp
+    exact hApp
+  exact congrArg ByteArray.mk (Array.ext' hL)
+
+private theorem byteArray_append_eq_of_size_eq_bip {a1 b1 a2 b2 : ByteArray}
+    (hSz : a1.size = a2.size) (hEq : a1 ++ b1 = a2 ++ b2) : a1 = a2 ∧ b1 = b2 := by
+  have hL : (a1 ++ b1).toList = (a2 ++ b2).toList := congrArg ByteArray.toList hEq
+  rw [RunarVerification.Script.Parse.ByteArray.toList_append,
+      RunarVerification.Script.Parse.ByteArray.toList_append] at hL
+  have hLen : a1.toList.length = a2.toList.length := by
+    simp only [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList, Array.length_toList]
+    exact hSz
+  obtain ⟨hAL, hBL⟩ := List.append_inj hL hLen
+  have hExt : ∀ x y : ByteArray, x.toList = y.toList → x = y := by
+    intro x y hXY
+    cases x with | mk dx => cases y with | mk dy =>
+    simp only [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList] at hXY
+    exact congrArg ByteArray.mk (Array.ext' hXY)
+  exact ⟨hExt _ _ hAL, hExt _ _ hBL⟩
+
+/-- Outpoint serialization is injective on 32-byte `txid`s. -/
+theorem serializeOutpointStruct_inj {a b : Outpoint}
+    (ha : a.txid.size = 32) (hb : b.txid.size = 32)
+    (hEq : serializeOutpointStruct a = serializeOutpointStruct b) : a = b := by
+  unfold serializeOutpointStruct at hEq
+  obtain ⟨hTx, hV⟩ := byteArray_append_eq_of_size_eq_bip (ha.trans hb.symm) hEq
+  have hVEq := encodeUInt32LE_inj hV
+  cases a; cases b; simp only at hTx hVEq; subst hTx; subst hVEq; rfl
+
+theorem serializeOutpoint_eq_struct (inp : TxInput) :
+    serializeOutpoint inp = serializeOutpointStruct inp.outpoint := rfl
+
+theorem serializeOutpoint_inj {a b : TxInput}
+    (ha : a.prevTxid.size = 32) (hb : b.prevTxid.size = 32)
+    (hEq : serializeOutpoint a = serializeOutpoint b) : a.outpoint = b.outpoint :=
+  serializeOutpointStruct_inj ha hb hEq
+
+private theorem byteArray_extract_mid_bip (a m b : ByteArray) :
+    (a ++ m ++ b).extract a.size (a.size + m.size) = m := by
+  apply ByteArray.ext; apply Array.ext
+  · change ((a ++ m ++ b).extract a.size (a.size + m.size)).size = m.size
+    rw [ByteArray.size_extract, ByteArray.size_append, ByteArray.size_append]; omega
+  · intro i h1 h2
+    have h2' : i < m.size := h2
+    have hLt1 : a.size + i < (a ++ m).size := by rw [ByteArray.size_append]; omega
+    have hLt2 : a.size + i < (a ++ m ++ b).size := by rw [ByteArray.size_append]; omega
+    have hExt : ((a ++ m ++ b).extract a.size (a.size + m.size))[i]'h1 =
+        (a ++ m ++ b)[a.size + i]'hLt2 := ByteArray.getElem_extract ..
+    have hS1 : (a ++ m ++ b)[a.size + i]'hLt2 = (a ++ m)[a.size + i]'hLt1 :=
+      ByteArray.getElem_append_left hLt1
+    have hS2 : (a ++ m)[a.size + i]'hLt1 = m[i]'h2' := by
+      rw [ByteArray.getElem_append_right (Nat.le_add_right _ _)]
+      congr 1; omega
+    exact hExt.trans (hS1.trans hS2)
+
+/-- BIP-143 `extractOutpoint` (`pre.extract 68 104`) on `TxContext.buildPreimage ctx`
+equals `ctx.outpoint` whenever `ValidTxContext ctx` holds! -/
+theorem extractOutpoint_buildPreimage (ctx : TxContext) (hV : ValidTxContext ctx) :
+    (TxContext.buildPreimage ctx).extract 68 104 = ctx.outpoint := by
+  unfold ValidTxContext validTxContextBool at hV
+  simp only [Bool.and_eq_true, beq_iff_eq] at hV
+  obtain ⟨⟨⟨hHP, hHS⟩, hOP⟩, _⟩ := hV
+  let pfx := encodeUInt32LE ctx.version ++ ctx.hashPrevouts ++ ctx.hashSequence
+  let sfx := encodeVarInt ctx.scriptCode.size ++ ctx.scriptCode ++
+    encodeUInt64LE ctx.amount ++ encodeUInt32LE ctx.sequence ++
+    ctx.hashOutputs ++ encodeUInt32LE ctx.locktime ++ encodeUInt32LE ctx.sigHashType
+  have hPfxSz : pfx.size = 68 := by
+    simp only [pfx, ByteArray.size_append, encodeUInt32LE_size, hHP, hHS]
+  have hPreEq : TxContext.buildPreimage ctx = pfx ++ ctx.outpoint ++ sfx := by
+    unfold TxContext.buildPreimage; simp only [pfx, sfx, ByteArray.append_assoc]
+  rw [hPreEq]
+  have h1 : (68 : Nat) = pfx.size := hPfxSz.symm
+  have h2 : (104 : Nat) = pfx.size + ctx.outpoint.size := by rw [hPfxSz, hOP]
+  rw [h1, h2]
+  exact byteArray_extract_mid_bip pfx ctx.outpoint sfx
+
+/-- For any 2-input list `[i0, i1]` with 32-byte `prevTxid`s, `serializeAllPrevouts [i0, i1]`
+has exact slices `[0..36] = serializeOutpoint i0` and `[36..72] = serializeOutpoint i1`! -/
+theorem serializeAllPrevouts_extract_pair (i0 i1 : TxInput)
+    (h0 : i0.prevTxid.size = 32) (h1 : i1.prevTxid.size = 32) :
+    (serializeAllPrevouts [i0, i1]).extract 0 36 = serializeOutpoint i0 ∧
+    (serializeAllPrevouts [i0, i1]).extract 36 72 = serializeOutpoint i1 := by
+  have hS0 : (serializeOutpoint i0).size = 36 := by
+    unfold serializeOutpoint; rw [ByteArray.size_append, h0, encodeUInt32LE_size]
+  have hS1 : (serializeOutpoint i1).size = 36 := by
+    unfold serializeOutpoint; rw [ByteArray.size_append, h1, encodeUInt32LE_size]
+  have hEq : serializeAllPrevouts [i0, i1] =
+      serializeOutpoint i0 ++ serializeOutpoint i1 ++ ByteArray.empty := by
+    simp only [serializeAllPrevouts, ByteArray.append_assoc]
+  have hEq0 : serializeAllPrevouts [i0, i1] =
+      ByteArray.empty ++ serializeOutpoint i0 ++ (serializeOutpoint i1 ++ ByteArray.empty) := by
+    simp only [serializeAllPrevouts, byteArray_empty_append_bip]
+  refine ⟨?_, ?_⟩
+  · rw [hEq0]
+    have hE : ByteArray.empty.size = 0 := rfl
+    have hA : (0 : Nat) = ByteArray.empty.size := rfl
+    have hB : (36 : Nat) = ByteArray.empty.size + (serializeOutpoint i0).size := by rw [hE, hS0]
+    rw [hA, hB]
+    exact byteArray_extract_mid_bip ByteArray.empty (serializeOutpoint i0) (serializeOutpoint i1 ++ ByteArray.empty)
+  · rw [hEq]
+    have hA : (36 : Nat) = (serializeOutpoint i0).size := hS0.symm
+    have hB : (72 : Nat) = (serializeOutpoint i0).size + (serializeOutpoint i1).size := by rw [hS0, hS1]
+    rw [hA, hB]
+    exact byteArray_extract_mid_bip (serializeOutpoint i0) (serializeOutpoint i1) ByteArray.empty
+
+/-- Extracting the 32-byte txid (`[0..32]`) and 4-byte vout (`[32..36]`) from `serializeOutpointStruct op`. -/
+theorem serializeOutpointStruct_extracts (op : Outpoint) (hTx : op.txid.size = 32) :
+    (serializeOutpointStruct op).extract 0 32 = op.txid ∧
+    (serializeOutpointStruct op).extract 32 36 = encodeUInt32LE op.vout := by
+  have hV4 : (encodeUInt32LE op.vout).size = 4 := rfl
+  refine ⟨?_, ?_⟩
+  · have hEq : serializeOutpointStruct op = ByteArray.empty ++ op.txid ++ encodeUInt32LE op.vout := by
+      unfold serializeOutpointStruct; rw [byteArray_empty_append_bip]
+    rw [hEq]
+    have hA : (0 : Nat) = ByteArray.empty.size := rfl
+    have hB : (32 : Nat) = ByteArray.empty.size + op.txid.size := by rw [hTx]; rfl
+    rw [hA, hB]
+    exact byteArray_extract_mid_bip ByteArray.empty op.txid (encodeUInt32LE op.vout)
+  · have hEq : serializeOutpointStruct op = op.txid ++ encodeUInt32LE op.vout ++ ByteArray.empty := by
+      unfold serializeOutpointStruct; rw [byteArray_append_empty_bip]
+    rw [hEq]
+    have hA : (32 : Nat) = op.txid.size := hTx.symm
+    have hB : (36 : Nat) = op.txid.size + (encodeUInt32LE op.vout).size := by rw [hTx, hV4]
+    rw [hA, hB]
+    exact byteArray_extract_mid_bip op.txid (encodeUInt32LE op.vout) ByteArray.empty
+
 /-! ## Part 6: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms hashBackend_sha256_size_32
@@ -873,6 +1116,13 @@ private def sampleScriptCode : ByteArray := ByteArray.mk #[0x51]
 #audit_axioms authBackendTxBound_multiTx_distinct_noncontradictory
 #audit_axioms acceptAgreesWithOutputs_of_tx_all
 #audit_axioms pinTop_derived_from_codePart_opSize
+#audit_axioms txidOf_size
+#audit_axioms encodeUInt32LE_inj
+#audit_axioms serializeOutpointStruct_inj
+#audit_axioms serializeOutpoint_inj
+#audit_axioms extractOutpoint_buildPreimage
+#audit_axioms serializeAllPrevouts_extract_pair
+#audit_axioms serializeOutpointStruct_extracts
 
 end Bip143TxDerivation
 end CompSim

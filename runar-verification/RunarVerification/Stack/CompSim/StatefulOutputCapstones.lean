@@ -506,7 +506,7 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_conserved
   have hExtOut := extractOutputHash_buildPreimage ctx hValid
   refine ⟨bytes, hHex, hMin, fun hAccept => ?_⟩
   obtain ⟨_, _, _, _, _, _, hHP, _, oldOwner, oldBal, oldMerge, slot1, slot2, stMerged, outMerged, chgBytes,
-    _, _, _, _, _, _, hConserve, hSer, hCso, _, hHashOut⟩ := hSpecImp hAccept
+    _, _, _, _, _, _, _, hConserve, hSer, hCso, _, hHashOut⟩ := hSpecImp hAccept
   refine ⟨?_, oldOwner, oldBal, oldMerge, slot1, slot2, stMerged, outMerged, chgBytes, hConserve, hSer, hCso, ?_⟩
   · rw [hHP, hExtPrev, hPrevHash]
   · rw [hHashOut, hExtOut, hOutHash]
@@ -3622,7 +3622,7 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_exact
   have hExtOut := extractOutputHash_buildPreimage ctx hValid
   refine ⟨bytes, hHex, hMin, fun hAccept => ?_⟩
   obtain ⟨_, _, _, hSatsGe, _, _, hHP, _, oldOwner, oldBal, oldMerge, slot1, slot2, stMerged, outMerged, chgBytes,
-    hDec, _, _, _, _, _, hConserve, hSer, hCso, hChgSpec, hHashOut⟩ := hSpecImp hAccept
+    hDec, _, _, _, _, _, _, hConserve, hSer, hCso, hChgSpec, hHashOut⟩ := hSpecImp hAccept
   rw [hExtOut, hOutHash] at hHashOut
   obtain ⟨hStSz, hStDec⟩ := ftState_size_and_roundtrip tokenId oldOwner slot1 slot2 stMerged hSer
   have hScrLt : (codePart ++ ByteArray.mk #[0x6a] ++ stMerged).size < 2 ^ 63 := by
