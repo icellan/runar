@@ -880,6 +880,14 @@ const Parser = struct {
             w.scope.append(w.parser.allocator, name) catch {};
         }
 
+        /// F-1388: `count[0] = ...` writes through its root, so follow the
+        /// index chain.
+        fn checkTarget(w: *BareWalker, target: Expression, loc: ?types.SourceLocation) void {
+            var e = target;
+            while (e == .index_access) e = e.index_access.object;
+            if (e == .identifier) w.checkName(e.identifier, loc);
+        }
+
         fn checkName(w: *BareWalker, name: []const u8, loc: ?types.SourceLocation) void {
             if (!w.isProperty(name) or w.shadowed(name)) return;
             const p = w.parser;
@@ -915,7 +923,10 @@ const Parser = struct {
                 .assign => |a| {
                     const loc = a.source_loc orelse outer_loc;
                     if (!a.target_is_property and a.index_target == null) w.checkName(a.target, loc);
-                    if (a.index_target) |ia| w.expr(.{ .index_access = ia }, loc);
+                    if (a.index_target) |ia| {
+                        w.checkTarget(.{ .index_access = ia }, loc);
+                        w.expr(.{ .index_access = ia }, loc);
+                    }
                     w.expr(a.value, loc);
                 },
                 .if_stmt => |i| {
@@ -941,11 +952,11 @@ const Parser = struct {
         fn expr(w: *BareWalker, e: Expression, loc: ?types.SourceLocation) void {
             switch (e) {
                 .increment => |x| {
-                    if (x.operand == .identifier) w.checkName(x.operand.identifier, loc);
+                    w.checkTarget(x.operand, loc);
                     w.expr(x.operand, loc);
                 },
                 .decrement => |x| {
-                    if (x.operand == .identifier) w.checkName(x.operand.identifier, loc);
+                    w.checkTarget(x.operand, loc);
                     w.expr(x.operand, loc);
                 },
                 .binary_op => |x| {
@@ -3350,6 +3361,49 @@ test "N-023: shadowed or explicit property assignment is accepted (Java)" {
     for (cases) |c| {
         const r = parseJava(a, try n023Source(a, c.body, c.params, "count", n023_default_ctor), "BareCounter.runar.java");
         for (r.errors) |err| std.debug.print("N-023 control '{s}': {s}\n", .{ c.body, err });
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
+}
+
+// F-1388: the bare-property rule (N-023) looked only at an identifier target,
+// so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+// unshadowed property parsed without the diagnostic. Proves: the write target
+// is followed through its index chain, with the N-023 shadowing rules, and
+// bare indexed reads stay accepted. Does not prove: anything past the parser
+// (validation or stack lowering refused these writes before this rule did).
+test "F-1388: an indexed write through a bare property is refused (Java)" {
+    const refused = [_][]const u8{
+        "count[0] = Bigint.ONE;",
+        "count[0][1] = Bigint.ONE;",
+        "count[0] += Bigint.ONE;",
+        "count[0]++;",
+        "--count[0];",
+        "if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }",
+        "assertThat((count[0]++).gt(Bigint.ZERO));",
+    };
+    const Case = struct { body: []const u8, params: []const u8 };
+    const accepted = [_]Case{
+        .{ .body = "this.count[0] = Bigint.ONE;", .params = "" },
+        .{ .body = "this.count[0]++;", .params = "" },
+        .{ .body = "Bigint count = this.count;\n        count[0] = Bigint.ONE;", .params = "" },
+        .{ .body = "count[0] = Bigint.ONE;", .params = "Bigint count" },
+        .{ .body = "for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }", .params = "" },
+        .{ .body = "this.count = count[0];", .params = "" },
+        .{ .body = "this.count[count] = Bigint.ONE;", .params = "" },
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (refused) |body| {
+        const r = parseJava(a, try n023Source(a, body, "", "count", n023_default_ctor), "BareCounter.runar.java");
+        if (r.errors.len != 1 or !n023HasBareError(r.errors)) {
+            std.debug.print("F-1388: not refused once: {s}\n", .{body});
+            return error.BareIndexedWriteNotRefused;
+        }
+    }
+    for (accepted) |c| {
+        const r = parseJava(a, try n023Source(a, c.body, c.params, "count", n023_default_ctor), "BareCounter.runar.java");
+        for (r.errors) |err| std.debug.print("F-1388 control '{s}': {s}\n", .{ c.body, err });
         try std.testing.expectEqual(@as(usize, 0), r.errors.len);
     }
 }

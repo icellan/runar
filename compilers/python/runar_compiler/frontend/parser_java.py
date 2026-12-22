@@ -714,6 +714,10 @@ class _JavaParser:
             return
 
         def check_target(e, scope: list[set[str]], loc) -> None:
+            # F-1388: ``count[0] = ...`` writes through its root, so follow
+            # the index chain.
+            while isinstance(e, IndexAccessExpr):
+                e = e.object
             if isinstance(e, Identifier) and e.name in props \
                     and not any(e.name in s for s in scope):
                 self.errors.append(Diagnostic(

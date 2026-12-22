@@ -682,6 +682,8 @@ module RunarCompiler
       end
 
       def bare_check_target(expr, scope, props, loc)
+        # F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+        expr = expr.object while expr.is_a?(IndexAccessExpr)
         return unless expr.is_a?(Identifier) && props.include?(expr.name)
         return if scope.any? { |s| s.include?(expr.name) }
 

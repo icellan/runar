@@ -380,6 +380,8 @@ public final class JavaParser {
     }
 
     private static void bareTarget(Expression e, List<Set<String>> scope, Set<String> props) {
+        // F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+        while (e instanceof IndexAccessExpr x) e = x.object();
         if (e instanceof Identifier id && props.contains(id.name())) {
             for (Set<String> s : scope) {
                 if (s.contains(id.name())) return;

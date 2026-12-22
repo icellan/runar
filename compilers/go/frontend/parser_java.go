@@ -812,6 +812,14 @@ func (p *javaParser) checkBarePropertyAssignments(c *ContractNode) {
 		p.errors = append(p.errors, Diagnostic{Message: BareJavaPropertyAssignmentMsg(name), Severity: SeverityError, Loc: &l})
 	}
 	checkTarget := func(e Expression, sc scope, loc SourceLocation) {
+		// F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+		for {
+			ia, ok := e.(IndexAccessExpr)
+			if !ok {
+				break
+			}
+			e = ia.Object
+		}
 		if id, ok := e.(Identifier); ok && props[id.Name] && !shadowed(sc, id.Name) {
 			report(id.Name, loc)
 		}

@@ -418,6 +418,37 @@ class TestParserJava < Minitest::Test
     assert_includes n023_errors(src), N023_MSG, "constructor bare write not refused"
   end
 
+  # F-1388: the bare-property rule (N-023) looked only at an identifier target,
+  # so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+  # unshadowed property parsed without the diagnostic. Proves: the write target
+  # is followed through its index chain, with the N-023 shadowing rules, and
+  # bare indexed reads stay accepted. Does not prove: anything past the parser
+  # (validation or stack lowering refused these writes before this rule did).
+  def test_f1388_indexed_write_through_bare_property
+    [
+      "count[0] = Bigint.ONE;",
+      "count[0][1] = Bigint.ONE;",
+      "count[0] += Bigint.ONE;",
+      "count[0]++;",
+      "--count[0];",
+      "if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }",
+      "assertThat((count[0]++).gt(Bigint.ZERO));",
+    ].each do |body|
+      assert_equal [N023_MSG], n023_errors(n023_source(body)), body
+    end
+    [
+      ["this.count[0] = Bigint.ONE;", ""],
+      ["this.count[0]++;", ""],
+      ["Bigint count = this.count;\n        count[0] = Bigint.ONE;", ""],
+      ["count[0] = Bigint.ONE;", "Bigint count"],
+      ["for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }", ""],
+      ["this.count = count[0];", ""],
+      ["this.count[count] = Bigint.ONE;", ""],
+    ].each do |body, params|
+      assert_empty n023_errors(n023_source(body, params: params)), body
+    end
+  end
+
   def test_n023_accepts_shadowed_or_explicit_assignment
     [
       ["this.count = this.count.plus(Bigint.ONE);", ""],

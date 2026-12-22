@@ -2902,6 +2902,12 @@ fn check_bare_property_assignments(contract: &ContractNode, errors: &mut Vec<Dia
 
     impl<'c> Walker<'c> {
         fn check_target(&mut self, e: &Expression, scope: &[HashSet<String>], loc: &SourceLocation) {
+            // F-1388: `count[0] = ...` writes through its root, so follow the
+            // index chain.
+            let mut e = e;
+            while let Expression::IndexAccess { object, .. } = e {
+                e = object;
+            }
             if let Expression::Identifier { name, .. } = e {
                 if self.props.contains(name.as_str()) && !scope.iter().any(|s| s.contains(name)) {
                     self.errors.push(Diagnostic::error(
@@ -3558,6 +3564,40 @@ mod tests {
         for (label, body, params) in cases {
             let errs = bare_errors(&bare_counter(body, params, "count", BARE_DEFAULT_CTOR));
             assert!(errs.is_empty(), "{label}: expected no errors, got {errs:?}");
+        }
+    }
+
+    // F-1388: the bare-property rule (N-023) looked only at an identifier target,
+    // so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+    // unshadowed property parsed without the diagnostic. Proves: the write target
+    // is followed through its index chain, with the N-023 shadowing rules, and
+    // bare indexed reads stay accepted. Does not prove: anything past the parser
+    // (validation or stack lowering refused these writes before this rule did).
+    #[test]
+    fn f1388_refuses_indexed_write_through_bare_property() {
+        for body in [
+            "count[0] = Bigint.ONE;",
+            "count[0][1] = Bigint.ONE;",
+            "count[0] += Bigint.ONE;",
+            "count[0]++;",
+            "--count[0];",
+            "if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }",
+            "assertThat((count[0]++).gt(Bigint.ZERO));",
+        ] {
+            let errs = bare_errors(&bare_counter(body, "", "count", BARE_DEFAULT_CTOR));
+            assert_eq!(errs, [BARE_JAVA_MSG], "{body}");
+        }
+        for (body, params) in [
+            ("this.count[0] = Bigint.ONE;", ""),
+            ("this.count[0]++;", ""),
+            ("Bigint count = this.count;\n        count[0] = Bigint.ONE;", ""),
+            ("count[0] = Bigint.ONE;", "Bigint count"),
+            ("for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }", ""),
+            ("this.count = count[0];", ""),
+            ("this.count[count] = Bigint.ONE;", ""),
+        ] {
+            let errs = bare_errors(&bare_counter(body, params, "count", BARE_DEFAULT_CTOR));
+            assert!(errs.is_empty(), "{body}: expected no errors, got {errs:?}");
         }
     }
 
