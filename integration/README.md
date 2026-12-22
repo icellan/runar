@@ -152,16 +152,16 @@ artifact compiles, funds, and confirms — not that the post-quantum
 verifier accepts a valid signature or rejects a forged one.
 
 What each non-Go tier does cover: deploy + UTXO confirmation, and (Java)
-that the artifact is bit-for-bit identical to the TS-sourced one,
-including the 188 KB SLH-DSA script. Raising any of these rows to
-"Deploy + Spend" needs a tier-side SLH-DSA / WOTS+ keygen + sign plus
-raw two-pass unlocking-script construction, mirroring the Go tests. For
-Java specifically that means either (a) a Java-side FIPS 205
-implementation (BouncyCastle ships SPHINCS+, but its parameter sets are
-the round-3 candidate, not FIPS 205 SLH-DSA — direct substitution would
-diverge from the Bitcoin Script verifier the Rúnar codegen targets), or
-(b) shelling out to one of the other SDKs to generate signature bytes
-the Java test then embeds into a tx.
+that Java's TS-format and Java-format frontends produce identical bytes,
+including the 188 KB SLH-DSA script. That compares two inputs to the Java
+compiler; it is not a comparison with the TypeScript compiler's output
+(the conformance suite covers cross-compiler agreement). Raising any of
+these rows to "Deploy + Spend" needs the raw two-pass unlocking-script
+construction in that tier's integration test, mirroring the Go tests. It
+does not need a new signer: several SDKs already ship one (for example
+`SlhDsa.keygen` / `SlhDsa.sign` in Java, `Runar::SLHDSA` in Ruby,
+`slh_keygen` in Python, which requires the `slh-dsa` package, and
+`slh_sign` / `wots_sign` in Rust).
 
 The fixture-level record of this is
 `conformance/witnesses/coverage-ledger.json`, where `post-quantum-wallet`
