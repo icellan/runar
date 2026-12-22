@@ -138,8 +138,9 @@ theorem shippedEscrow_release_anf_iff
     List.find?, List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
     Option.map, Bind.bind, Except.bind, Pure.pure, Except.pure,
     String.reduceBEq, beq_self_eq_true]
-  cases h1 : Crypto.checkSig sellerSig seller <;> cases h2 : Crypto.checkSig arbiterSig arbiter <;>
-    simp [h1, h2, Except.isOk, Except.toBool]
+  cases h1 : Crypto.checkSigTx ByteArray.empty sellerSig seller <;>
+    cases h2 : Crypto.checkSigTx ByteArray.empty arbiterSig arbiter <;>
+    simp [h1, h2, Crypto.checkSig, Except.isOk, Except.toBool]
 
 /-- Exact ANF semantics of `Escrow.refund`: succeeds iff BOTH buyer and arbiter sign. -/
 theorem shippedEscrow_refund_anf_iff
@@ -156,8 +157,9 @@ theorem shippedEscrow_refund_anf_iff
     List.find?, List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
     Option.map, Bind.bind, Except.bind, Pure.pure, Except.pure,
     String.reduceBEq, beq_self_eq_true]
-  cases h1 : Crypto.checkSig buyerSig buyer <;> cases h2 : Crypto.checkSig arbiterSig arbiter <;>
-    simp [h1, h2, Except.isOk, Except.toBool]
+  cases h1 : Crypto.checkSigTx ByteArray.empty buyerSig buyer <;>
+    cases h2 : Crypto.checkSigTx ByteArray.empty arbiterSig arbiter <;>
+    simp [h1, h2, Crypto.checkSig, Except.isOk, Except.toBool]
 
 /-- **Wave 64a Theorem 1a (Shipped `Escrow.release` on `compileHexSafe` + `runBsvConsensusBytes`):** -/
 theorem shippedEscrow_release_compileHexSafe_bsvConsensus_iff
@@ -185,7 +187,7 @@ theorem shippedEscrow_release_compileHexSafe_bsvConsensus_iff
   have hSel : 0 < (p.methods.filter (·.isPublic)).length := by simp [p, shippedEscrowProg, shippedEscrowReleaseMethod, shippedEscrowRefundMethod]
   have hInv : StackInv (((p.methods.filter (·.isPublic))[0]'hSel).params.map (fun q => some q.name)).reverse
       initAnf initStk := by
-    refine ⟨rfl, fun i name hi => ?_⟩
+    refine ⟨rfl, fun i name hi => ?_, rfl⟩
     rcases i with _ | (_ | _)
     · change ([some "arbiterSig", some "sellerSig"] : List (Option String))[0]? = some (some name) at hi
       cases hi; rfl
@@ -273,7 +275,7 @@ theorem shippedEscrow_refund_compileHexSafe_bsvConsensus_iff
   have hSel : 1 < (p.methods.filter (·.isPublic)).length := by simp [p, shippedEscrowProg, shippedEscrowReleaseMethod, shippedEscrowRefundMethod]
   have hInv : StackInv (((p.methods.filter (·.isPublic))[1]'hSel).params.map (fun q => some q.name)).reverse
       initAnf initStk := by
-    refine ⟨rfl, fun i name hi => ?_⟩
+    refine ⟨rfl, fun i name hi => ?_, rfl⟩
     rcases i with _ | (_ | _)
     · change ([some "arbiterSig", some "buyerSig"] : List (Option String))[0]? = some (some name) at hi
       cases hi; rfl
@@ -538,7 +540,7 @@ theorem shippedCovenantVault_anf_ok_implies_spec
   · rw [hSig] at hOk; simp [Except.isOk, Except.toBool] at hOk
   · rw [hSig] at hOk
     simp only [List.find?, String.reduceBEq, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte] at hOk
-    cases hPre : Crypto.checkPreimage pre
+    cases hPre : Crypto.checkPreimageTx ByteArray.empty pre
     · rw [hPre] at hOk; simp [Except.isOk, Except.toBool] at hOk
     · rw [hPre] at hOk
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOk
@@ -614,7 +616,7 @@ theorem shippedCovenantVault_compileHexSafe_bsvConsensus_implies_spec
       [("sig", .tBytes), ("txPreimage", .tBytes)] codePart stateTail hex sp
       { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)]
         props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)] }
-      initialStack hPG hCompileHex hVer hPub hSplit rfl hOracle hEntry hGates hCodeLen hPinTop hCleanPrefix hAligned
+      initialStack hPG hCompileHex hVer hPub hSplit rfl (by rw [← hEntry.stkInv.txCtxEq]; exact hOracle) hEntry hGates hCodeLen hPinTop hCleanPrefix hAligned
   refine ⟨bytes, hHex, hMin, fun hAccept => ?_⟩
   unfold acceptAgreesClean at hAcc
   rw [toOption_isSome_eq_isOk_sc] at hAcc
@@ -844,7 +846,7 @@ theorem shippedCrossCovenantRef_verifyAndExtract_compileHexSafe_bsvConsensus_iff
     simp [p, shippedCrossCovenantRefProg, shippedCrossCovenantExtractMethod, shippedCrossCovenantNumericMethod]
   have hInv : StackInv (((p.methods.filter (·.isPublic))[0]'hSel).params.map (fun q => some q.name)).reverse
       initAnf initStk := by
-    refine ⟨rfl, fun i name hi => ?_⟩
+    refine ⟨rfl, fun i name hi => ?_, rfl⟩
     rcases i with _ | (_ | (_ | _))
     · change ([some "stateRootOffset", some "expectedStateRoot", some "referencedOutput"] : List (Option String))[0]? = some (some name) at hi
       cases hi; rfl
@@ -941,7 +943,7 @@ theorem shippedCrossCovenantRef_verifyAndExtractNumeric_compileHexSafe_bsvConsen
     simp [p, shippedCrossCovenantRefProg, shippedCrossCovenantExtractMethod, shippedCrossCovenantNumericMethod]
   have hInv : StackInv (((p.methods.filter (·.isPublic))[1]'hSel).params.map (fun q => some q.name)).reverse
       initAnf initStk := by
-    refine ⟨rfl, fun i name hi => ?_⟩
+    refine ⟨rfl, fun i name hi => ?_, rfl⟩
     rcases i with _ | (_ | (_ | (_ | _)))
     · change ([some "valueLen", some "valueOffset", some "expectedValue", some "referencedOutput"] : List (Option String))[0]? = some (some name) at hi
       cases hi; rfl
@@ -1141,7 +1143,7 @@ theorem ordinalP2PKH_withInscription_bsvConsensus_iff
       Eval.liftBytesNumUnary, Eval.asBytesNum?, StackState.pop?, StackState.push,
       Eval.popN, Eval.asBytes?]
     by_cases hH : (Crypto.hash160 pk).toList = pubKeyHash.toList
-    · simp [hH]
+    · simp [hH, Crypto.checkSig]
     · simp [hH]
   rw [hP2]
   by_cases hH : (Crypto.hash160 pk).toList = pubKeyHash.toList

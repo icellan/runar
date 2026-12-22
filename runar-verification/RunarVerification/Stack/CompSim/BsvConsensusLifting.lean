@@ -1036,11 +1036,11 @@ def OpcodeConsensusAligned (env : BsvConsensusEnv) (op : String) (s : StackState
     topNumericOperandsMinimal (numericOperandCount op) s.stack = true) ∧
   (op = "OP_CHECKSIG" →
     ∀ pk sig rest, s.stack = .vBytes pk :: .vBytes sig :: rest →
-      ANF.Eval.Crypto.checkSig sig pk = txBoundVerifyOneSig env sig pk ∧
+      ANF.Eval.Crypto.checkSigTx s.preimage sig pk = txBoundVerifyOneSig env sig pk ∧
       (env.flags.requireNullFail = true → sig.size = 0 ∨ txBoundVerifyOneSig env sig pk = true)) ∧
   (op = "OP_CHECKSIGVERIFY" →
     ∀ pk sig rest, s.stack = .vBytes pk :: .vBytes sig :: rest →
-      ANF.Eval.Crypto.checkSig sig pk = txBoundVerifyOneSig env sig pk) ∧
+      ANF.Eval.Crypto.checkSigTx s.preimage sig pk = txBoundVerifyOneSig env sig pk) ∧
   ((op = "OP_CHECKMULTISIG" ∨ op = "OP_CHECKMULTISIGVERIFY") →
     runBsvConsensusMultiSig env (op == "OP_CHECKMULTISIGVERIFY") s = runOpcode op s)
 
@@ -1114,7 +1114,7 @@ theorem runBsvConsensusOpcode_eq_runOpcode (env : BsvConsensusEnv) (op : String)
                 | vBytes sig =>
                     obtain ⟨hEq, hNF⟩ := hCS rfl pk sig rest hS
                     have hBase : runOpcode "OP_CHECKSIG" s =
-                        .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSig sig pk))) := by
+                        .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSigTx s.preimage sig pk))) := by
                       cases s; simp only at hS; subst hS; rfl
                     rw [hBase, hEq]
                     unfold txBoundCheckSig txBoundVerifyOneSig
@@ -1175,7 +1175,7 @@ theorem runBsvConsensusOpcode_eq_runOpcode (env : BsvConsensusEnv) (op : String)
                   | vBytes sig =>
                       have hEq := hCSV rfl pk sig rest hS
                       have hBase : runOpcode "OP_CHECKSIGVERIFY" s =
-                          if ANF.Eval.Crypto.checkSig sig pk then .ok { s with stack := rest }
+                          if ANF.Eval.Crypto.checkSigTx s.preimage sig pk then .ok { s with stack := rest }
                           else .error .assertFailed := by
                         cases s; simp only at hS; subst hS; rfl
                       rw [hBase, hEq]
@@ -1532,7 +1532,7 @@ theorem compileHexSafe_complete_stateful_bsvConsensus_acceptAgreesClean_lowS
     (hPub : p.methods.filter (·.isPublic) = [m])
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
     (hGates : ParamsSatisfyGates p m initialStack)
     (hCodeLen : codePart.size = compileHexPinLen p)
@@ -1578,7 +1578,7 @@ theorem compileHexSafe_complete_statefulDispatch_bsvConsensus_acceptAgreesClean_
     (hVer : checkCompileHexCompleteStatefulDispatch p = true)
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack)
@@ -1620,6 +1620,238 @@ theorem compileHexSafe_complete_statefulDispatch_bsvConsensus_acceptAgreesClean_
   refine ⟨bytes, hHex, hMin, ?_, fun sF hOk => hShape sF (hEq ▸ hOk)⟩
   unfold acceptAgreesClean at hAcc ⊢
   rw [hEq]; exact hAcc
+
+/-- `runBsvConsensusSpannedOpsAux` never mutates `StackState.preimage` (Wave 67). -/
+private theorem pop?_preimage_bcl {s s' : StackState} {v : Value}
+    (h : s.pop? = some (v, s')) : s'.preimage = s.preimage := by
+  cases s with | mk stk _ _ _ _ => cases stk with | nil => cases h | cons _ _ => cases h; rfl
+
+private theorem popBytesN_preimage_bcl (msg : String) : ∀ (n : Nat) (s s' : StackState) (bs : List ByteArray),
+    popBytesN msg n s = .ok (bs, s') → s'.preimage = s.preimage
+  | 0, _, _, _, h => by cases h; rfl
+  | n + 1, s, s', bs, h => by
+      unfold popBytesN at h
+      cases hP : s.pop? with | none => simp [hP] at h | some p =>
+      rcases p with ⟨v, s1⟩; simp only [hP] at h
+      cases hB : asBytes? v with | none => simp [hB] at h | some _ =>
+      simp only [hB] at h
+      cases hR : popBytesN msg n s1 with | error _ => simp [hR] at h | ok p2 =>
+      rcases p2 with ⟨bs2, s2⟩; simp only [hR, Except.ok.injEq, Prod.mk.injEq] at h
+      rcases h with ⟨_, rfl⟩
+      exact (popBytesN_preimage_bcl msg n s1 s2 bs2 hR).trans (pop?_preimage_bcl hP)
+
+private theorem parseCheckMultiSigFrameWithDummy_preimage {req : Bool} {s s' : StackState}
+    {sigs pks : List ByteArray} {dummy : Value}
+    (h : parseCheckMultiSigFrameWithDummy req s = .ok (sigs, pks, dummy, s')) :
+    s'.preimage = s.preimage := by
+  unfold parseCheckMultiSigFrameWithDummy at h
+  cases h1 : s.pop? with | none => simp [h1] at h | some p1 =>
+  rcases p1 with ⟨nVal, s1⟩; simp only [h1] at h
+  by_cases hM1 : (req && !valueIsMinimalNum nVal) = true
+  · simp [hM1] at h
+  · simp only [hM1, Bool.false_eq_true, ↓reduceIte] at h
+    cases h2 : asNonNegativeNat? nVal with | none => simp [h2] at h | some n =>
+    simp only [h2] at h
+    cases h3 : popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with | error _ => simp [h3] at h | ok p2 =>
+    rcases p2 with ⟨pksPop, s2⟩; simp only [h3] at h
+    cases h4 : s2.pop? with | none => simp [h4] at h | some p3 =>
+    rcases p3 with ⟨mVal, s3⟩; simp only [h4] at h
+    by_cases hM2 : (req && !valueIsMinimalNum mVal) = true
+    · simp [hM2] at h
+    · simp only [hM2, Bool.false_eq_true, ↓reduceIte] at h
+      cases h5 : asNonNegativeNat? mVal with | none => simp [h5] at h | some m =>
+      simp only [h5] at h
+      by_cases hGt : m > n
+      · simp [hGt] at h
+      · simp only [hGt, ↓reduceIte] at h
+        cases h6 : popBytesN "OP_CHECKMULTISIG signatures" m s3 with | error _ => simp [h6] at h | ok p4 =>
+        rcases p4 with ⟨sigsPop, s4⟩; simp only [h6] at h
+        cases h7 : s4.pop? with | none => simp [h7] at h | some p5 =>
+        rcases p5 with ⟨d, s5⟩; simp only [h7, Except.ok.injEq, Prod.mk.injEq] at h
+        rcases h with ⟨_, _, _, rfl⟩
+        exact (pop?_preimage_bcl h7).trans <|
+          (popBytesN_preimage_bcl _ m s3 s4 sigsPop h6).trans <|
+          (pop?_preimage_bcl h4).trans <|
+          (popBytesN_preimage_bcl _ n s1 s2 pksPop h3).trans (pop?_preimage_bcl h1)
+
+private theorem txBoundCheckSig_preimage {ev : ByteArray → ByteArray → ByteArray → Bool}
+    {cs : Nat → UInt8 → Option ByteArray} {off : Nat} {fl : BsvExecFlags}
+    {sig pk : ByteArray} {rest : List Value} {s s' : StackState}
+    (h : txBoundCheckSig ev cs off fl sig pk rest s = .ok s') :
+    s'.preimage = s.preimage := by
+  unfold txBoundCheckSig at h
+  by_cases h0 : (sig.size == 0) = true
+  · simp only [h0, ↓reduceIte, Except.ok.injEq] at h; subst h; rfl
+  · simp only [h0, Bool.false_eq_true, ↓reduceIte] at h
+    by_cases hF : ((sig.get! (sig.size - 1) &&& 0x40) == 0) = true
+    · simp only [hF, ↓reduceIte, Bool.false_eq_true] at h
+      cases hNF : fl.requireNullFail <;> simp [hNF] at h
+      subst h; rfl
+    · simp only [hF, Bool.false_eq_true, ↓reduceIte] at h
+      cases hSH : cs off (sig.get! (sig.size - 1)) with
+      | none =>
+          simp only [hSH, Bool.false_eq_true, ↓reduceIte] at h
+          cases hNF : fl.requireNullFail <;> simp [hNF] at h
+          subst h; rfl
+      | some sh =>
+          simp only [hSH] at h
+          cases hEv : ev (sig.extract 0 (sig.size - 1)) pk sh with
+          | true => simp only [hEv, ↓reduceIte, Except.ok.injEq] at h; subst h; rfl
+          | false =>
+              simp only [hEv, Bool.false_eq_true, ↓reduceIte] at h
+              cases hNF : fl.requireNullFail <;> simp [hNF] at h
+              subst h; rfl
+
+theorem stepBsvConsensusNonIf_preserves_preimage (env : BsvConsensusEnv) (op : StackOp)
+    (s s' : StackState) (h : stepBsvConsensusNonIf env op s = .ok s') :
+    s'.preimage = s.preimage := by
+  cases op with
+  | opcode code =>
+      unfold stepBsvConsensusNonIf runBsvConsensusOpcode at h
+      by_cases hMin : (env.flags.requireMinimalNum && !topNumericOperandsMinimal (numericOperandCount code) s.stack) = true
+      · simp [hMin] at h
+      · simp only [hMin, Bool.false_eq_true, ↓reduceIte] at h
+        by_cases h1 : (code == "OP_CHECKSIG") = true
+        · simp only [h1, ↓reduceIte] at h
+          cases hS : s.stack with
+          | nil => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+          | cons v1 r1 =>
+              cases v1 with
+              | vBytes pk =>
+                  cases r1 with
+                  | nil => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+                  | cons v2 rest =>
+                      cases v2 with
+                      | vBytes sig => rw [hS] at h; exact txBoundCheckSig_preimage h
+                      | _ => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+              | _ => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+        · simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h2 : (code == "OP_CHECKSIGVERIFY") = true
+          · simp only [h2, ↓reduceIte] at h
+            cases hS : s.stack with
+            | nil => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+            | cons v1 r1 =>
+                cases v1 with
+                | vBytes pk =>
+                    cases r1 with
+                    | nil => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+                    | cons v2 rest =>
+                        cases v2 with
+                        | vBytes sig =>
+                            rw [hS] at h
+                            cases hCS : txBoundCheckSig env.ecdsaVerify env.computeSighash env.codeSepOffset env.flags sig pk rest s with
+                            | error _ => simp [hCS] at h
+                            | ok s1 =>
+                                simp only [hCS] at h
+                                cases hP : s1.pop? with
+                                | none => simp [hP] at h
+                                | some p =>
+                                    rcases p with ⟨vb, s2⟩; simp only [hP] at h
+                                    cases vb with
+                                    | vBool b =>
+                                        cases b with
+                                        | false => simp at h
+                                        | true =>
+                                            simp only [Except.ok.injEq] at h; subst h
+                                            exact (pop?_preimage_bcl hP).trans (txBoundCheckSig_preimage hCS)
+                                    | _ => simp at h
+                        | _ => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+                | _ => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+          · simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
+            have hCMS : ∀ v, runBsvConsensusMultiSig env v s = .ok s' → s'.preimage = s.preimage := by
+              intro v hM; unfold runBsvConsensusMultiSig at hM
+              cases hFrm : parseCheckMultiSigFrameWithDummy env.flags.requireMinimalNum s with
+              | error _ => simp [hFrm] at hM
+              | ok tup =>
+                  rcases tup with ⟨sigs, pks, dummy, sMid⟩; simp only [hFrm] at hM
+                  split at hM
+                  · cases hM
+                  · split at hM
+                    · cases v <;> (simp only [Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hM; subst hM; show sMid.preimage = s.preimage; exact parseCheckMultiSigFrameWithDummy_preimage hFrm)
+                    · split at hM
+                      · cases hM
+                      · split at hM
+                        · cases hM
+                        · simp only [Except.ok.injEq] at hM; subst hM; show sMid.preimage = s.preimage; exact parseCheckMultiSigFrameWithDummy_preimage hFrm
+            by_cases h3 : (code == "OP_CHECKMULTISIG") = true
+            · simp only [h3, ↓reduceIte] at h; exact hCMS false h
+            · simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
+              by_cases h4 : (code == "OP_CHECKMULTISIGVERIFY") = true
+              · simp only [h4, ↓reduceIte] at h; exact hCMS true h
+              · simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
+                exact runOpcode_preserves_preimage code s s' h
+  | _ => unfold stepBsvConsensusNonIf at h; exact stepNonIf_preserves_preimage _ s s' h
+
+theorem runBsvConsensusSpannedOpsAux_preserves_preimage
+    (env : BsvConsensusEnv) (sops : List SpannedOp) (s s' : StackState) (env' : BsvConsensusEnv)
+    (h : runBsvConsensusSpannedOpsAux env sops s = .ok (s', env')) :
+    s'.preimage = s.preimage := by
+  suffices aux : ∀ (n : Nat) (env : BsvConsensusEnv) (sops : List SpannedOp)
+      (s s' : StackState) (env' : BsvConsensusEnv),
+      sizeOf sops ≤ n → runBsvConsensusSpannedOpsAux env sops s = .ok (s', env') →
+      s'.preimage = s.preimage by
+    exact aux (sizeOf sops) env sops s s' env' (Nat.le_refl _) h
+  intro n
+  refine Nat.strongRecOn n fun n ih => ?_
+  intro env sops s s' env' hSz hRun
+  cases sops with
+  | nil => simp [runBsvConsensusSpannedOpsAux] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
+  | cons sop rest =>
+      have hRestLt : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+      cases sop with
+      | ifOp thn els _ _ =>
+          have hThnLt : sizeOf thn < n := by simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
+          unfold runBsvConsensusSpannedOpsAux at hRun
+          by_cases hH : env.halted = true
+          · simp [hH] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
+          · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hRun
+            cases hP : s.pop? with | none => simp [hP] at hRun | some p =>
+            rcases p with ⟨v, s1⟩; simp only [hP] at hRun
+            cases hB : asBool? v with | none => simp [hB] at hRun | some b =>
+            simp only [hB] at hRun
+            cases b with
+            | true =>
+                cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
+                | error _ => simp [hT] at hRun
+                | ok p2 =>
+                    rcases p2 with ⟨s2, env2⟩; simp only [hT] at hRun
+                    have hPre2 := (ih _ hThnLt env thn s1 s2 env2 (Nat.le_refl _) hT).trans (pop?_preimage_bcl hP)
+                    by_cases hH2 : env2.halted = true
+                    · simp [hH2] at hRun; rcases hRun with ⟨rfl, _⟩; exact hPre2
+                    · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                      exact (ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hRun).trans hPre2
+            | false =>
+                cases els with
+                | none => exact (ih _ hRestLt env rest s1 s' env' (Nat.le_refl _) hRun).trans (pop?_preimage_bcl hP)
+                | some elsB =>
+                    have hElsLt : sizeOf elsB < n := by
+                      simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+                    cases hE : runBsvConsensusSpannedOpsAux env elsB s1 with
+                    | error _ => simp [hE] at hRun
+                    | ok p2 =>
+                        rcases p2 with ⟨s2, env2⟩; simp only [hE] at hRun
+                        have hPre2 := (ih _ hElsLt env elsB s1 s2 env2 (Nat.le_refl _) hE).trans (pop?_preimage_bcl hP)
+                        by_cases hH2 : env2.halted = true
+                        · simp [hH2] at hRun; rcases hRun with ⟨rfl, _⟩; exact hPre2
+                        · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                          exact (ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hRun).trans hPre2
+      | leaf op _ endOff nonMinDepth =>
+          unfold runBsvConsensusSpannedOpsAux at hRun
+          by_cases hH : env.halted = true
+          · simp [hH] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
+          · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hRun
+            by_cases hOR : (env.flags.postGenesis && isOpReturnOp op) = true
+            · simp [hOR] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
+            · simp only [hOR, Bool.false_eq_true, ↓reduceIte] at hRun
+              by_cases hNM : (env.flags.requireMinimalNum && nonMinDepth) = true
+              · simp [hNM] at hRun
+              · simp only [hNM, Bool.false_eq_true, ↓reduceIte] at hRun
+                cases hStep : stepBsvConsensusNonIf env op s with
+                | error _ => simp [hStep] at hRun
+                | ok s1 =>
+                    simp only [hStep] at hRun
+                    exact (ih _ hRestLt _ rest s1 s' env' (Nat.le_refl _) hRun).trans
+                      (stepBsvConsensusNonIf_preserves_preimage env op s s1 hStep)
 
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 

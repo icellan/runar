@@ -716,9 +716,9 @@ def typecheckCoreBytesBuiltin (fn : String) (argTys : List BaseType) : Option Ba
   | "toByteString", [.bytes] => some .bytes
   | _, _ => none
 
-private theorem callBuiltin_merkle_bytes {vs : List Value} {out : Value}
-    (h : callBuiltin? "merkleRootSha256" vs = .ok (some out) ∨
-         callBuiltin? "merkleRootHash256" vs = .ok (some out)) :
+private theorem callBuiltin_merkle_bytes {vs : List Value} {out : Value} {txCtx : ByteArray}
+    (h : callBuiltin? "merkleRootSha256" vs txCtx = .ok (some out) ∨
+         callBuiltin? "merkleRootHash256" vs txCtx = .ok (some out)) :
     ValueHasType out .bytes := by
   rcases h with h | h <;> (
     cases vs with
@@ -738,8 +738,8 @@ private theorem callBuiltin_merkle_bytes {vs : List Value} {out : Value}
       | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
     | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h)
 
-private theorem callBuiltin_rabin_bool {vs : List Value} {out : Value}
-    (h : callBuiltin? "verifyRabinSig" vs = .ok (some out)) :
+private theorem callBuiltin_rabin_bool {vs : List Value} {out : Value} {txCtx : ByteArray}
+    (h : callBuiltin? "verifyRabinSig" vs txCtx = .ok (some out)) :
     ValueHasType out .bool := by
   cases vs with
   | cons a r1 => cases r1 with
@@ -758,8 +758,8 @@ private theorem callBuiltin_rabin_bool {vs : List Value} {out : Value}
     | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
   | nil => (conv at h => lhs; whnf); simp only [Except.ok.injEq, reduceCtorEq] at h
 
-private theorem callBuiltin_ok_of_lit {fn : String} {vs : List Value} {out : Value} {τ : BaseType}
-    (h : callBuiltin? fn vs = .ok (some out)) :
+private theorem callBuiltin_ok_of_lit {fn : String} {vs : List Value} {out : Value} {τ : BaseType} {txCtx : ByteArray}
+    (h : callBuiltin? fn vs txCtx = .ok (some out)) :
     (fn = "sha256" ∨ fn = "hash160" ∨ fn = "ripemd160" ∨ fn = "hash256" ∨
      fn = "blake3Compress" ∨ fn = "blake3Hash" ∨
      fn = "ecAdd" ∨ fn = "ecMul" ∨ fn = "ecMulGen" ∨ fn = "ecNegate" ∨
@@ -775,8 +775,8 @@ private theorem callBuiltin_ok_of_lit {fn : String} {vs : List Value} {out : Val
     repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
     all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
 
-private theorem callBuiltin_ok_bool {fn : String} {vs : List Value} {out : Value}
-    (h : callBuiltin? fn vs = .ok (some out)) :
+private theorem callBuiltin_ok_bool {fn : String} {vs : List Value} {out : Value} {txCtx : ByteArray}
+    (h : callBuiltin? fn vs txCtx = .ok (some out)) :
     (fn = "checkSig" ∨ fn = "verifyECDSA_P256" ∨ fn = "verifyECDSA_P384" ∨
      fn = "within" ∨ fn = "bool" ∨ fn = "ecOnCurve" ∨ fn = "p256OnCurve" ∨ fn = "p384OnCurve") →
     ValueHasType out .bool := by
@@ -787,8 +787,8 @@ private theorem callBuiltin_ok_bool {fn : String} {vs : List Value} {out : Value
     repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
     all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
 
-private theorem callBuiltin_ok_bigint {fn : String} {vs : List Value} {out : Value}
-    (h : callBuiltin? fn vs = .ok (some out)) :
+private theorem callBuiltin_ok_bigint {fn : String} {vs : List Value} {out : Value} {txCtx : ByteArray}
+    (h : callBuiltin? fn vs txCtx = .ok (some out)) :
     (fn = "abs" ∨ fn = "sign" ∨ fn = "sqrt" ∨ fn = "log2" ∨
      fn = "min" ∨ fn = "max" ∨ fn = "safediv" ∨ fn = "safemod" ∨ fn = "divmod" ∨
      fn = "percentOf" ∨ fn = "pow" ∨ fn = "gcd" ∨ fn = "clamp" ∨ fn = "mulDiv" ∨
@@ -806,9 +806,9 @@ private theorem callBuiltin_ok_bigint {fn : String} {vs : List Value} {out : Val
       | (cases h)
 
 private theorem typecheckHashSigBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckHashSigBuiltin fn argTys = some tout)
-    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    (hEval : callBuiltin? fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckHashSigBuiltin at hTy
   split at hTy <;> try cases hTy
@@ -826,9 +826,9 @@ private theorem typecheckHashSigBuiltin_sound {fn : String} {argTys : List BaseT
   · exact callBuiltin_ok_of_lit hEval (by simp) rfl
 
 private theorem typecheckMathBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckMathBuiltin fn argTys = some tout)
-    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    (hEval : callBuiltin? fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckMathBuiltin at hTy
   split at hTy <;> try cases hTy
@@ -837,9 +837,9 @@ private theorem typecheckMathBuiltin_sound {fn : String} {argTys : List BaseType
     | exact callBuiltin_ok_bool hEval (by simp)
 
 private theorem typecheckEcBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckEcBuiltin fn argTys = some tout)
-    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    (hEval : callBuiltin? fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckEcBuiltin at hTy
   split at hTy <;> try cases hTy
@@ -848,8 +848,8 @@ private theorem typecheckEcBuiltin_sound {fn : String} {argTys : List BaseType} 
     | exact callBuiltin_ok_bool hEval (by simp)
     | exact callBuiltin_ok_bigint hEval (by simp)
 
-private theorem callBuiltin_ok_cryptoExt_bool {fn : String} {vs : List Value} {out : Value}
-    (h : callBuiltin? fn vs = .ok (some out)) :
+private theorem callBuiltin_ok_cryptoExt_bool {fn : String} {vs : List Value} {out : Value} {txCtx : ByteArray}
+    (h : callBuiltin? fn vs txCtx = .ok (some out)) :
     (fn = "verifyWOTS" ∨ fn = "verifyWOTSPlus" ∨
      fn = "verifySLHDSA_SHA2_128s" ∨ fn = "verifySLHDSA_SHA2_128f" ∨
      fn = "verifySLHDSA_SHA2_192s" ∨ fn = "verifySLHDSA_SHA2_192f" ∨
@@ -862,8 +862,8 @@ private theorem callBuiltin_ok_cryptoExt_bool {fn : String} {vs : List Value} {o
     repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
     all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
 
-private theorem callBuiltin_ok_cryptoExt_bytes {fn : String} {vs : List Value} {out : Value}
-    (h : callBuiltin? fn vs = .ok (some out)) :
+private theorem callBuiltin_ok_cryptoExt_bytes {fn : String} {vs : List Value} {out : Value} {txCtx : ByteArray}
+    (h : callBuiltin? fn vs txCtx = .ok (some out)) :
     (fn = "sha256Compress" ∨ fn = "sha256Finalize") →
     ValueHasType out .bytes := by
   intro hFn
@@ -873,8 +873,8 @@ private theorem callBuiltin_ok_cryptoExt_bytes {fn : String} {vs : List Value} {
     repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
     all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
 
-private theorem callBuiltin_ok_cryptoExt_bigint {fn : String} {vs : List Value} {out : Value}
-    (h : callBuiltin? fn vs = .ok (some out)) :
+private theorem callBuiltin_ok_cryptoExt_bigint {fn : String} {vs : List Value} {out : Value} {txCtx : ByteArray}
+    (h : callBuiltin? fn vs txCtx = .ok (some out)) :
     (fn = "bbFieldAdd" ∨ fn = "bbFieldSub" ∨ fn = "bbFieldMul" ∨ fn = "bbFieldInv" ∨
      fn = "bbExt4Mul0" ∨ fn = "bbExt4Mul1" ∨ fn = "bbExt4Mul2" ∨ fn = "bbExt4Mul3" ∨
      fn = "bbExt4Inv0" ∨ fn = "bbExt4Inv1" ∨ fn = "bbExt4Inv2" ∨ fn = "bbExt4Inv3") →
@@ -887,9 +887,9 @@ private theorem callBuiltin_ok_cryptoExt_bigint {fn : String} {vs : List Value} 
     all_goals (simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h; try (subst h; trivial))
 
 private theorem typecheckCryptoExtBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckCryptoExtBuiltin fn argTys = some tout)
-    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    (hEval : callBuiltin? fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckCryptoExtBuiltin at hTy
   split at hTy <;> try cases hTy
@@ -900,9 +900,9 @@ private theorem typecheckCryptoExtBuiltin_sound {fn : String} {argTys : List Bas
 
 /-- Soundness of `typecheckBuiltinCall` against `ANF.Eval.callBuiltin?`. -/
 theorem typecheckBuiltinCall_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckBuiltinCall fn argTys = some tout)
-    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    (hEval : callBuiltin? fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckBuiltinCall at hTy
   simp only [HOrElse.hOrElse, OrElse.orElse] at hTy
@@ -933,10 +933,10 @@ inductive AllPairwiseP {α β : Type} (R : α → β → Prop) : List α → Lis
 
 /-- Soundness of `typecheckCoreBytesBuiltin` against `ANF.Eval.callBuiltin?`. -/
 theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckCoreBytesBuiltin fn argTys = some tout)
     (hArgsTy : AllPairwiseP ValueHasType vs argTys)
-    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    (hEval : callBuiltin? fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckCoreBytesBuiltin at hTy
   split at hTy <;> try cases hTy
@@ -960,7 +960,9 @@ theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {
         cases a <;> cases b <;> cases c <;> simp only [ValueHasType] at ha hb hc <;>
           try exact False.elim ha <;> try exact False.elim hb <;> try exact False.elim hc
         rename_i bs st ln
-        rw [Stack.CompSim.callBuiltin_substr_eq] at hEval
+        have hSub : callBuiltin? "substr" [.vBytes bs, .vBigint st, .vBigint ln] txCtx =
+            callBuiltin? "substr" [.vBytes bs, .vBigint st, .vBigint ln] ByteArray.empty := rfl
+        rw [hSub, Stack.CompSim.callBuiltin_substr_eq] at hEval
         repeat (any_goals split at hEval)
         all_goals first | (injection hEval with h1; injection h1 with h2; subst h2; trivial) | cases hEval
   · -- num2bin : [.bigint, .bigint] → .bytes
@@ -968,7 +970,7 @@ theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i n sz
-        have hEq : callBuiltin? "num2bin" [.vBigint n, .vBigint sz] =
+        have hEq : callBuiltin? "num2bin" [.vBigint n, .vBigint sz] txCtx =
             ((if sz < 0 then .error (.typeError "num2bin expects non-negative byte length") else .ok sz.toNat) >>=
               fun size => match Stack.num2binEncode? n size with
                 | some o => .ok (some (.vBytes o))
@@ -985,7 +987,7 @@ theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i n sz
-        have hEq : callBuiltin? "int2str" [.vBigint n, .vBigint sz] =
+        have hEq : callBuiltin? "int2str" [.vBigint n, .vBigint sz] txCtx =
             ((if sz < 0 then .error (.typeError "int2str expects non-negative byte length") else .ok sz.toNat) >>=
               fun size => match Stack.num2binEncode? n size with
                 | some o => .ok (some (.vBytes o))
@@ -1023,7 +1025,9 @@ theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i bs idx
-        rw [Stack.CompSim.callBuiltin_split_eq] at hEval
+        have hSpl : callBuiltin? "split" [.vBytes bs, .vBigint idx] txCtx =
+            callBuiltin? "split" [.vBytes bs, .vBigint idx] ByteArray.empty := rfl
+        rw [hSpl, Stack.CompSim.callBuiltin_split_eq] at hEval
         repeat (any_goals split at hEval)
         all_goals first | (injection hEval with h1; injection h1 with h2; subst h2; trivial) | cases hEval
   · -- reverseBytes : [.bytes] → .bytes
@@ -1031,7 +1035,7 @@ theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {
     | [a], .cons ha .nil =>
         cases a <;> simp only [ValueHasType] at ha <;> try exact False.elim ha
         rename_i bs
-        have hEq : callBuiltin? "reverseBytes" [.vBytes bs] =
+        have hEq : callBuiltin? "reverseBytes" [.vBytes bs] txCtx =
             (if bs.size > 520 then .error (.typeError "reverseBytes input exceeds the 520-byte limit")
              else .ok (some (.vBytes (ByteArray.mk (bs.toList.reverse.toArray))))) := rfl
         rw [hEq] at hEval
@@ -1043,7 +1047,7 @@ theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i bs ln
-        have hEq : callBuiltin? "left" [.vBytes bs, .vBigint ln] =
+        have hEq : callBuiltin? "left" [.vBytes bs, .vBigint ln] txCtx =
             ((if ln < 0 then .error (.typeError "left expects non-negative length") else .ok ln.toNat) >>=
               fun len' => .ok (some (.vBytes (bs.extract 0 (0 + len'))))) := rfl
         rw [hEq] at hEval
@@ -1056,7 +1060,7 @@ theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i bs ln
-        have hEq : callBuiltin? "right" [.vBytes bs, .vBigint ln] =
+        have hEq : callBuiltin? "right" [.vBytes bs, .vBigint ln] txCtx =
             ((if ln < 0 then .error (.typeError "right expects non-negative length") else .ok ln.toNat) >>=
               fun len' => .ok (some (.vBytes (bs.extract (bs.size - len') bs.size)))) := rfl
         rw [hEq] at hEval
@@ -1072,8 +1076,8 @@ theorem typecheckCoreBytesBuiltin_sound {fn : String} {argTys : List BaseType} {
         change Except.ok (some (.vBytes bs)) = .ok (some out) at hEval
         injection hEval with h1; injection h1 with h2; subst h2; trivial
 
-theorem callBuiltin_checkMultiSig_bool {vs : List Value} {out : Value}
-    (h : callBuiltin? "checkMultiSig" vs = .ok (some out)) :
+theorem callBuiltin_checkMultiSig_bool {vs : List Value} {out : Value} {txCtx : ByteArray}
+    (h : callBuiltin? "checkMultiSig" vs txCtx = .ok (some out)) :
     ValueHasType out .bool := by
   conv at h => lhs; whnf
   repeat (any_goals (try dsimp only [pure, Except.pure] at h); split at h)
@@ -1255,7 +1259,7 @@ theorem typecheckExpr_sound (methods : List MethodAST) (fuel : Nat)
       | error _ => rw [hEvs] at hEval; cases hEval
       | ok vs =>
           rw [hEvs] at hEval; dsimp only at hEval
-          cases hCall : callBuiltin? fn vs with
+          cases hCall : callBuiltin? fn vs s.txCtx with
           | error _ => rw [hCall] at hEval; cases hEval
           | ok optV =>
               rw [hCall] at hEval; dsimp only at hEval
@@ -2171,17 +2175,18 @@ produces no spurious return value (`ret = none`). -/
 theorem typecheckMethodStrict_sound
     (c : ContractAST) (m : MethodAST) (fuel : Nat) (Γl' : TyCtx)
     (params props : List (String × Value)) (ret : Option Value) (s' : ASTState)
+    {initTxCtx : ByteArray}
     (hTy : typecheckMethodStrict c.properties m = some Γl')
     (hParams : EnvTyped (paramsToTyCtx m.params) params)
     (hProps : EnvTyped (propsToTyCtx c.properties) props)
-    (hEval : evalMethodAST fuel c m params props = .ok (ret, s')) :
+    (hEval : evalMethodAST fuel c m params props initTxCtx = .ok (ret, s')) :
     TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none := by
   have hInit : TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) []
-      { params := params, props := props, locals := [] } :=
+      { params := params, props := props, locals := [], txCtx := initTxCtx } :=
     ⟨hParams, hProps, fun _ _ h => by simp [lookupTy] at h, fun _ _ => rfl⟩
   have ⟨hSt, hRet⟩ := typecheckStmtsStrict_sound c.methods fuel m.body
     (paramsToTyCtx m.params) (propsToTyCtx c.properties) [] Γl' none
-    { params := params, props := props, locals := [] } s' ret hInit hTy hEval
+    { params := params, props := props, locals := [], txCtx := initTxCtx } s' ret hInit hTy hEval
   refine ⟨hSt, ?_⟩
   cases ret with
   | none => rfl
@@ -2217,7 +2222,7 @@ theorem pass3_to_script_cf_acceptAgrees
       ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props = .ok (ret, s') →
         TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     Stack.Eval.acceptAgrees
-      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   have hM : (typecheckMethodStrict c.properties m).isSome = true := by
     unfold typecheckContractStrict at hPass3
@@ -2256,7 +2261,7 @@ theorem pass3_to_script_foldOn_cf_acceptAgrees
       ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props = .ok (ret, s') →
         TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     Stack.Eval.acceptAgrees
-      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   have hM : (typecheckMethodStrict c.properties m).isSome = true := by
     unfold typecheckContractStrict at hPass3
@@ -2300,7 +2305,7 @@ theorem pass3_to_script_cf_cleanStack_acceptAgrees
       ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props = .ok (ret, s') →
         TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     Stack.CompSim.ConsensusHardening.acceptAgreesClean
-      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
     (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
       sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
@@ -2350,7 +2355,7 @@ theorem pass3_to_script_dispatch_acceptAgrees
           (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     Stack.Eval.acceptAgrees
       (evalMethodAST Stack.Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props)
+        initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   let m := (c.methods.filter (·.isPublic))[sel]'hSel

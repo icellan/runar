@@ -180,6 +180,7 @@ structure StackInv (sm : StackMap) (anf : ANF.Eval.State) (stk : StackState) : P
   lenEq : stk.stack.length = sm.length
   slotEq : ∀ (i : Nat) (name : String),
     sm[i]? = some (some name) → stk.stack[i]? = anf.resolveRef name
+  txCtxEq : anf.txCtx = stk.preimage := by rfl
 
 /-- Helper: `removeAtDepth` is identical to `List.eraseIdx`. -/
 theorem removeAtDepth_eq_eraseIdx (sm : StackMap) (d : Nat) :
@@ -257,6 +258,7 @@ theorem stackInv_push {sm : StackMap} {anf : ANF.Eval.State} {stk : StackState}
         simp only [StackMap.push, List.getElem?_cons_succ] at hi
         simp only [StackState.push, List.getElem?_cons_succ]
         exact hInv.slotEq j nm hi
+  txCtxEq := hInv.txCtxEq
 
 /-- Helper: `StackInv` under `eraseIdx d` + push `name`/`v` at top. -/
 theorem stackInv_roll_to_top {sm : StackMap} {anf : ANF.Eval.State} {stk : StackState}
@@ -284,6 +286,7 @@ theorem stackInv_roll_to_top {sm : StackMap} {anf : ANF.Eval.State} {stk : Stack
           exact hInv.slotEq j nm hi
         · rw [if_neg hlt] at hi ⊢
           exact hInv.slotEq (j + 1) nm hi
+  txCtxEq := hInv.txCtxEq
 
 /-! ## Arbitrary-Depth `bringToTop` Simulation Theorem -/
 
@@ -470,6 +473,7 @@ theorem stackInv_renameTop {top : Option String} {smRest : StackMap}
         rw [resolveRef_addBinding_ne anf bn nm v hNe]
         have := hInv.slotEq (j + 1) nm hi
         simpa [List.getElem?_cons_succ] using this
+  txCtxEq := hInv.txCtxEq
 
 /-- Push a fresh binding `bn ↦ v` onto both `sm` and `stk` while adding it to `anf`. -/
 theorem stackInv_addBinding_push {sm : StackMap} {anf : ANF.Eval.State} {stk : StackState}
@@ -492,6 +496,7 @@ theorem stackInv_addBinding_push {sm : StackMap} {anf : ANF.Eval.State} {stk : S
         simp only [StackState.push, List.getElem?_cons_succ]
         rw [resolveRef_addBinding_ne anf bn nm v hNe]
         exact hInv.slotEq j nm hi
+  txCtxEq := hInv.txCtxEq
 
 /-- Dropping `k` entries from both `sm` and `stk.stack` preserves `StackInv`. -/
 theorem stackInv_popN {sm : StackMap} {anf : ANF.Eval.State} {stk : StackState}
@@ -504,6 +509,7 @@ theorem stackInv_popN {sm : StackMap} {anf : ANF.Eval.State} {stk : StackState}
     rw [stackMap_popN_eq_drop] at hi
     simp only [List.getElem?_drop] at hi ⊢
     exact hInv.slotEq (k + i) nm hi
+  txCtxEq := hInv.txCtxEq
 
 /-- Updating `Γ` with a fresh binding `bn ↦ (v, t)` preserves `TypedEnv`. -/
 theorem typedEnv_addBinding {Γ : List (String × ValType)} {anf : ANF.Eval.State}
@@ -533,10 +539,12 @@ theorem stackInv_of_entry (params : List ANFParam) (anf : ANF.Eval.State) (stk :
     (hLen : stk.stack.length = params.length)
     (hParamAt : ∀ (i : Nat) (nm : String),
       (params.map (fun p => some p.name)).reverse[i]? = some (some nm) →
-      stk.stack[i]? = anf.resolveRef nm) :
+      stk.stack[i]? = anf.resolveRef nm)
+    (hTxCtx : anf.txCtx = stk.preimage := by rfl) :
     StackInv (params.map (·.name) |>.reverse) anf stk where
   lenEq := by simpa using hLen
   slotEq := hParamAt
+  txCtxEq := hTxCtx
 
 /-! ## Excess-Stack NIP Cleanup & Terminal-Assert Elision -/
 
@@ -622,6 +630,7 @@ structure StackInvLive (sm : StackMap) (tags : List SlotTag)
     | some .ref   => stk.stack[i]? = anf.resolveRef name
     | some .param => stk.stack[i]? = anf.lookupParam name
     | _           => True
+  txCtxEq : anf.txCtx = stk.preimage := by rfl
 
 /-- Bridge from entry `StackInv` to `StackInvLive` (all entry slots tagged `.ref`). -/
 theorem stackInv_to_live {sm : StackMap} {anf : ANF.Eval.State} {stk : StackState}
@@ -634,6 +643,7 @@ theorem stackInv_to_live {sm : StackMap} {anf : ANF.Eval.State} {stk : StackStat
     have hLt : i < sm.length := (List.getElem?_eq_some_iff.mp hi).1
     rw [List.getElem?_replicate, if_pos hLt]
     exact hInv.slotEq i name hi
+  txCtxEq := hInv.txCtxEq
 
 /-- Mask any `.ref` slot named `bn` to `.dead` (used when `anf.addBinding bn v`
 shadows an earlier binding of `bn`). Leaves `.param` and `.dead` untouched. -/
@@ -726,6 +736,7 @@ theorem stackInvLive_pushAnon {sm : StackMap} {tags : List SlotTag}
         simp only [StackMap.pushAnon, List.getElem?_cons_succ] at hi
         simp only [List.getElem?_cons_succ, StackState.push]
         exact hInv.slotEq j nm hi
+  txCtxEq := hInv.txCtxEq
 
 /-- Value-matching predicate for a `SlotTag`. -/
 def tagMatches (anf : ANF.Eval.State) (name : String) (v : Value) : SlotTag → Prop
@@ -755,6 +766,7 @@ theorem stackInvLive_push {sm : StackMap} {tags : List SlotTag}
         simp only [StackMap.push, List.getElem?_cons_succ] at hi
         simp only [List.getElem?_cons_succ, StackState.push]
         exact hInv.slotEq j nm hi
+  txCtxEq := hInv.txCtxEq
 
 /-- `StackInvLive` under rolling slot `d` to the top. -/
 theorem stackInvLive_roll_to_top {sm : StackMap} {tags : List SlotTag}
@@ -793,6 +805,7 @@ theorem stackInvLive_roll_to_top {sm : StackMap} {tags : List SlotTag}
         · rw [if_neg hlt] at hi ⊢
           simp only [if_neg hlt]
           exact hInv.slotEq (j + 1) nm hi
+  txCtxEq := hInv.txCtxEq
 
 /-- **General arbitrary-depth `bringToTop` simulation for `StackInvLive`.** -/
 theorem runOps_bringToTopLive {sm : StackMap} {tags : List SlotTag}
@@ -955,6 +968,7 @@ theorem stackInvLive_addBinding_only {sm : StackMap} {tags : List SlotTag}
               rw [hti] at hSlot
               rw [resolveRef_addBinding_ne anf bn nm v hEq]
               exact hSlot
+  txCtxEq := hInv.txCtxEq
 
 /-- Push binding `bn ↦ v` onto `sm` and `stk` while adding `bn ↦ v` to `anf`
 (ZERO freshness condition — older slots named `bn` are automatically masked `.dead`). -/
@@ -1007,6 +1021,7 @@ theorem stackInvLive_renameTop {top : Option String} {smRest : StackMap}
                   simp only [List.getElem?_cons_succ, hti] at hSlot
                   rw [resolveRef_addBinding_ne anf bn nm v hEq]
                   exact hSlot
+  txCtxEq := hInv.txCtxEq
 
 /-- Dropping `k` entries from `sm`, `tags`, and `stk.stack` preserves `StackInvLive`. -/
 theorem stackInvLive_popN {sm : StackMap} {tags : List SlotTag}
@@ -1020,6 +1035,7 @@ theorem stackInvLive_popN {sm : StackMap} {tags : List SlotTag}
     rw [stackMap_popN_eq_drop] at hi
     simp only [List.getElem?_drop] at hi ⊢
     exact hInv.slotEq (k + i) nm hi
+  txCtxEq := hInv.txCtxEq
 
 /-- Erasing index `d` from `sm`, `tags`, and `stk.stack` preserves `StackInvLive`. -/
 theorem stackInvLive_eraseIdx {sm : StackMap} {tags : List SlotTag}
@@ -1054,6 +1070,7 @@ theorem stackInvLive_eraseIdx {sm : StackMap} {tags : List SlotTag}
     · rw [if_neg hlt] at hi ⊢
       simp only [if_neg hlt]
       exact hInv.slotEq (i + 1) nm hi
+  txCtxEq := hInv.txCtxEq
 
 private theorem runOpcode_OP_ROT (v0 v1 v2 : Value) (r : List Value)
     (alt : List Value) (o : List ANF.Eval.Output) (p : List (String × Value)) (pre : ByteArray) :
@@ -1211,6 +1228,7 @@ theorem stackInvLive_withIter {sm : StackMap} {tags : List SlotTag}
               | ref   =>
                   simpa [ANF.Eval.State.resolveRef, ANF.Eval.State.lookupBinding,
                     ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp, hbeq2] using hSlot
+  txCtxEq := hInv.txCtxEq
 
 /-- Helper: `find?` after filtering out entries with key `iterVar` equals original `find?`
 for any `nm ≠ iterVar`. -/
@@ -1261,6 +1279,7 @@ theorem stackInvLive_stripIter {sm : StackMap} {tags : List SlotTag}
               simpa [ANF.Eval.State.resolveRef, ANF.Eval.State.lookupBinding,
                 ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
                 find?_filter_ne_key anf.params iterVar nm hEq] using hSlot
+  txCtxEq := hInv.txCtxEq
 
 end CompSim
 end RunarVerification.Stack

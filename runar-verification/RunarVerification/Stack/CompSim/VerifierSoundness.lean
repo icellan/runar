@@ -1,4 +1,5 @@
 import RunarVerification.Stack.CompSim.CompileHexSafeComplete
+import RunarVerification.Stack.CompSim.BsvConsensusStatic
 import RunarVerification.AxiomAuditCmd
 
 /-!
@@ -465,7 +466,7 @@ theorem verifyStrict_statefulLowS_sound
     (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
     (hGates : ParamsSatisfyGates p m initialStack)
     (hCodeLen : codePart.size = compileHexPinLen p)
@@ -508,7 +509,7 @@ theorem verifyStrict_statefulDispatchLowS_sound
     (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack)
@@ -586,6 +587,125 @@ theorem verifyStrict_statefulDispatch_statelessArm_sound
     (checkStrictVerifyKind_statefulDispatch_gate p hKind)
     hNoSplit hΓ0 hInv hAlt0 hT hProps hParams hGates
 
+/-! ## Part 2b: Wave 67 Direct BSV Consensus (`runBsvConsensusBytes`) Verifier Soundness
+(ZERO `BsvConsensusBytesAligned` & ZERO `PushTxOracleConsistent`!) -/
+
+/-- **Wave 67 Verifier Soundness 1B (Single-Method Stateless CF → `runBsvConsensusBytes`, Verify-Only):**
+Discharges `runBsvConsensusBytes` directly from `checkStrictVerifyKind = some .cf`,
+`AuthBackendTxBound`, and decidable static checks — with ZERO `BsvConsensusBytesAligned`! -/
+theorem verifyStrict_cf_bsvConsensus_txBound_verifyOnly_sound
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvConsensusSemantics.BsvExecFlags) (pushTxFlag : UInt8) (targetOff : Nat)
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (hex : String) (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (initAbsStk : List BsvConsensusStatic.AbsSlot)
+    (hPG : flags.postGenesis = true)
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) pushTxFlag)
+    (hKind : checkStrictVerifyKind p = some .cf)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hAbsRel : BsvConsensusStatic.AbsStackRel initAbsStk initialStack.stack)
+    (hCleanPrefix : ∀ bytes, hexToBytes hex = some bytes →
+      BsvConsensusSemantics.codePrefixCleanForOpReturn bytes.toList 0 = true)
+    (hStatic : ∀ bytes sops, hexToBytes hex = some bytes →
+      BsvConsensusLifting.parseScriptWithOffsets bytes = .ok sops →
+      BsvConsensusStatic.sopsSigOpsAtOffset targetOff sops = true ∧
+      BsvConsensusStatic.sopsOnlyVerifySigOps sops = true ∧
+      (BsvConsensusStatic.checkBsvStaticSpannedOps sops initAbsStk []).isSome = true) :
+    let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+        (BsvConsensusLifting.runBsvConsensusBytes env bytes initialStack) ∧
+      (∀ sFinal, BsvConsensusLifting.runBsvConsensusBytes env bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  have ⟨hCF, hVer⟩ := checkStrictVerifyKind_cf_gate p m hPub hKind
+  exact BsvConsensusStatic.compileHexSafe_complete_cf_bsvConsensus_txBound_verifyOnly_acceptAgreesClean
+    tx inputIdx fullLockingScript ecdsaVerify flags pushTxFlag targetOff p m Γ0 hex initialAnf initialStack
+    initAbsStk hPG hTxBound hPre hCompileHex hCF hVer hPub hΓ0 hInv hAlt0 hT hProps hParams hGates
+    hAbsRel hCleanPrefix hStatic
+
+/-- **Wave 67 Verifier Soundness 7B (Single-Method Stateful Low-S + `OP_RETURN <stateTail>` → `runBsvConsensusBytes`, Verify-Only):**
+Discharges BOTH `BsvConsensusBytesAligned` AND `PushTxOracleConsistentFor` directly from
+`checkStrictVerifyKind = some .statefulLowS`, `AuthBackendTxBound`, `EcdsaVerifySoundForAnyS`,
+and decidable static checks! -/
+theorem verifyStrict_statefulLowS_bsvConsensus_txBound_verifyOnly_sound
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvConsensusSemantics.BsvExecFlags) (targetOff : Nat) (realPre : ByteArray)
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart stateTail : ByteArray) (hex : String) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (initAbsStk : List BsvConsensusStatic.AbsSlot)
+    (hPG : flags.postGenesis = true)
+    (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) (pushTxFlagByte sp.flag))
+    (hKind : checkStrictVerifyKind p = some .statefulLowS)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      Emit.publicMethodsOf (compileHexStackOf p) = [sm] →
+      peelParamGates p m sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hAbsRel : BsvConsensusStatic.AbsStackRel initAbsStk initialStack.stack)
+    (hCleanPrefix : ∀ bytes, hexToBytes hex = some bytes →
+      BsvConsensusSemantics.codePrefixCleanForOpReturn bytes.toList 0 = true)
+    (hStatic : ∀ bytes sops, hexToBytes hex = some bytes →
+      BsvConsensusLifting.parseScriptWithOffsets bytes = .ok sops →
+      BsvConsensusStatic.sopsSigOpsAtOffset targetOff sops = true ∧
+      BsvConsensusStatic.sopsOnlyVerifySigOps sops = true ∧
+      (BsvConsensusStatic.checkBsvStaticSpannedOps sops initAbsStk []).isSome = true) :
+    let env := BsvConsensusLifting.bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m) codePart p.methods initialAnf m.body)
+        (BsvConsensusLifting.runBsvConsensusBytes env (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) initialStack) ∧
+      (∀ sFinal,
+        BsvConsensusLifting.runBsvConsensusBytes env (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  unfold checkStrictVerifyKind at hKind
+  rw [hPub] at hKind; dsimp only at hKind
+  rw [hSplit] at hKind; dsimp only [Option.isSome] at hKind
+  simp only [↓reduceIte] at hKind
+  by_cases hVerTR : checkCompileHexCompleteStatefulTR p = true
+  · have hVer : checkCompileHexCompleteStateful p = true := by
+      rw [← checkCompileHexCompleteStatefulTR_eq]; exact hVerTR
+    exact BsvConsensusStatic.compileHexSafe_complete_stateful_bsvConsensus_txBound_verifyOnly_acceptAgreesClean_lowS
+      tx inputIdx fullLockingScript ecdsaVerify flags targetOff realPre p m Γ0 codePart stateTail hex sp
+      initialAnf initialStack initAbsStk hPG hForkId hEcdsa hTxBound hRealPre hPre hCompileHex hVer hPub
+      hSplit hΓ0 hEntry hGates hCodeLen hPinTop hAbsRel hCleanPrefix hStatic
+  · simp [hVerTR] at hKind
+
 /-! ## Part 3: Axiom Audit Gates -/
 
 #audit_axioms verifyStrict_cf_sound
@@ -597,6 +717,8 @@ theorem verifyStrict_statefulDispatch_statelessArm_sound
 #audit_axioms verifyStrict_statefulLowS_sound
 #audit_axioms verifyStrict_statefulDispatchLowS_sound
 #audit_axioms verifyStrict_statefulDispatch_statelessArm_sound
+#audit_axioms verifyStrict_cf_bsvConsensus_txBound_verifyOnly_sound
+#audit_axioms verifyStrict_statefulLowS_bsvConsensus_txBound_verifyOnly_sound
 
 end VerifierSoundness
 end CompSim

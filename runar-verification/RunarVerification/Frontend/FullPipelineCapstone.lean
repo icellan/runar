@@ -128,7 +128,7 @@ private theorem evalMethodAST_eq_evalBindingsP_isSome
     (c : ContractAST) (hWF : checkContractASTWF c = true)
     (m : MethodAST) (hMem : m ∈ c.methods) (initialAnf : State)
     (hD1 : callDepth1Bindings (lowerContract c).methods (lowerMethod m).body = true) :
-    (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props).toOption.isSome =
+    (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx).toOption.isSome =
       (evalBindingsP (lowerContract c).methods initialAnf (lowerMethod m).body).toOption.isSome := by
   have hFuel := evalMethodAST_lowerContract_toOption_isSome_eq c hWF m hMem Lower.defaultInlineBudget initialAnf
   have hEqP : evalBindingsPFuel Lower.defaultInlineBudget (lowerContract c).methods initialAnf (lowerMethod m).body =
@@ -240,7 +240,7 @@ theorem ast_to_script_ecOpt_cf_acceptAgrees
     (hProps : PropsMatch c.properties initialAnf)
     (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
     acceptAgrees
-      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   obtain ⟨hPubL, hMem⟩ := lowerContract_public_single_fp c m hPub
   have hBase := compileSafe_ecOpt_compSim_cf_acceptAgrees
@@ -270,7 +270,7 @@ theorem ast_to_script_foldOn_ecOpt_cf_acceptAgrees
     (hProps : PropsMatch c.properties initialAnf)
     (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
     acceptAgrees
-      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   obtain ⟨hPubL, hMem⟩ := lowerContract_public_single_fp c m hPub
   have hBase := compileSafe_foldOn_ecOpt_compSim_cf_acceptAgrees
@@ -303,7 +303,7 @@ theorem ast_to_script_ecOpt_dispatch_acceptAgrees
     (hParams : ParamsBound (((c.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf) :
     acceptAgrees
       (evalMethodAST Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props)
+        initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   have hSelL : sel < ((lowerContract c).methods.filter (·.isPublic)).length := by
@@ -346,7 +346,7 @@ theorem ast_to_script_foldOn_ecOpt_dispatch_acceptAgrees
     (hParams : ParamsBound (((c.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf) :
     acceptAgrees
       (evalMethodAST Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props)
+        initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   have hSelL : sel < ((lowerContract c).methods.filter (·.isPublic)).length := by
@@ -399,7 +399,7 @@ theorem ast_to_script_ecOpt_stateful_acceptAgrees_lowS
     (hSplit : splitStatefulBody mOpt.body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
     (hComp : Pipeline.compileSafe (optimizeEcProgram (lowerStatefulContract c)) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (optimizeEcProgram (lowerStatefulContract c)) mOpt
       (methodUsesCodePart (optimizeEcProgram (lowerStatefulContract c)).methods
         (optimizeEcProgram (lowerStatefulContract c)).properties mOpt)
@@ -409,7 +409,7 @@ theorem ast_to_script_ecOpt_stateful_acceptAgrees_lowS
       (evalStatefulMethodAST c
         (methodUsesCodePart (optimizeEcProgram (lowerStatefulContract c)).methods
           (optimizeEcProgram (lowerStatefulContract c)).properties mOpt)
-        codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   have hMemF : m ∈ c.methods.filter (·.isPublic) := by rw [hPub]; simp
   have ⟨hMem, hIsPub⟩ := List.mem_filter.mp hMemF
@@ -467,7 +467,7 @@ theorem pass3_to_script_foldOn_ecOpt_cf_consensusHardened
       ∀ ret s', evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props = .ok (ret, s') →
         TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     acceptAgreesClean
-      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
     (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
       sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
@@ -525,7 +525,7 @@ theorem pass3_to_script_foldOn_ecOpt_dispatch_acceptAgrees
           (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     acceptAgrees
       (evalMethodAST Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props)
+        initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
     checkMinimalDataBytes bytes.toList = true := by

@@ -540,20 +540,19 @@ theorem runOpcode_CHECKSIG_ValidTxContext
     (ctx : TxContext) (sigB pkB : ByteArray) (rest : List Value)
     (stkSt : StackState)
     (_ : ValidTxContext ctx)
-    (_hPre : stkSt.preimage = TxContext.buildPreimage ctx)
+    (hPre : stkSt.preimage = TxContext.buildPreimage ctx)
     (hStk : stkSt.stack = .vBytes pkB :: .vBytes sigB :: rest) :
     Eval.runOpcode "OP_CHECKSIG" stkSt =
-    .ok { stkSt with stack := .vBool (authBackend.checkSig sigB pkB) :: rest } := by
-  simp only [Eval.runOpcode, Eval.popN, StackState.pop?, hStk, StackState.push, asBytes?]
-  -- checkSig is definitionally authBackend.checkSig, so rfl closes the goal.
-  rfl
+    .ok { stkSt with stack := .vBool (authBackend.checkSigTx (TxContext.buildPreimage ctx) sigB pkB) :: rest } := by
+  simp only [Eval.runOpcode, Eval.popN, StackState.pop?, hStk, hPre, StackState.push, asBytes?,
+    RunarVerification.ANF.Eval.Crypto.checkSigTx]
 
 open RunarVerification.Stack.Eval in
 open RunarVerification.ANF.Eval in
 open RunarVerification.ANF.Eval.Crypto in
 /--
 **E3 (verify mode).** `OP_CHECKSIGVERIFY` under a valid BIP-143 context
-succeeds if and only if `authBackend.checkSig sigB pkB = true`, and
+succeeds if and only if `authBackend.checkSigTx (TxContext.buildPreimage ctx) sigB pkB = true`, and
 fails with `.assertFailed` otherwise.
 
 Proof: definitional unfolding of the `OP_CHECKSIGVERIFY` arm of
@@ -563,13 +562,12 @@ theorem runOpcode_CHECKSIGVERIFY_ValidTxContext
     (ctx : TxContext) (sigB pkB : ByteArray) (rest : List Value)
     (stkSt : StackState)
     (_ : ValidTxContext ctx)
-    (_hPre : stkSt.preimage = TxContext.buildPreimage ctx)
+    (hPre : stkSt.preimage = TxContext.buildPreimage ctx)
     (hStk : stkSt.stack = .vBytes pkB :: .vBytes sigB :: rest)
-    (hSig : authBackend.checkSig sigB pkB = true) :
+    (hSig : authBackend.checkSigTx (TxContext.buildPreimage ctx) sigB pkB = true) :
     Eval.runOpcode "OP_CHECKSIGVERIFY" stkSt =
     .ok { stkSt with stack := rest } := by
-  simp only [Eval.runOpcode, Eval.popN, StackState.pop?, hStk, asBytes?]
-  -- checkSig = authBackend.checkSig definitionally; unfold then apply hSig.
-  simp only [RunarVerification.ANF.Eval.Crypto.checkSig, hSig, ite_true]
+  simp only [Eval.runOpcode, Eval.popN, StackState.pop?, hStk, hPre, asBytes?,
+    RunarVerification.ANF.Eval.Crypto.checkSigTx, hSig, ite_true]
 
 end RunarVerification.Stack

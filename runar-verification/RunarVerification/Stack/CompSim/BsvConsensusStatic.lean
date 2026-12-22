@@ -39,6 +39,7 @@ open RunarVerification.Stack.CompSim.ConsensusHardening
 open RunarVerification.Stack.CompSim.DeployWrappers
 open RunarVerification.Stack.CompSim.CompileHexSafeCapstone
 open RunarVerification.Stack.CompSim.CompileHexSafeWrappers
+open RunarVerification.Stack.CompSim.CompileHexSafeActivePins
 open RunarVerification.Stack.CompSim.CompileHexSafeComplete
 open RunarVerification.Stack.CompSim.BsvConsensusSemantics
 open RunarVerification.Stack.CompSim.BsvConsensusLifting
@@ -663,19 +664,19 @@ Only requires ECDSA/sighash oracle agreement on `OP_CHECKSIG*` / `OP_CHECKMULTIS
 def BsvAuthOnlyOpcodeAligned (env : BsvConsensusEnv) (op : String) (s : StackState) : Prop :=
   (op = "OP_CHECKSIG" →
     ∀ pk sig rest, s.stack = .vBytes pk :: .vBytes sig :: rest →
-      ANF.Eval.Crypto.checkSig sig pk = txBoundVerifyOneSig env sig pk ∧
+      ANF.Eval.Crypto.checkSigTx s.preimage sig pk = txBoundVerifyOneSig env sig pk ∧
       (env.flags.requireNullFail = true → sig.size = 0 ∨ txBoundVerifyOneSig env sig pk = true)) ∧
   (op = "OP_CHECKSIGVERIFY" →
     ∀ pk sig rest, s.stack = .vBytes pk :: .vBytes sig :: rest →
-      ANF.Eval.Crypto.checkSig sig pk = txBoundVerifyOneSig env sig pk) ∧
+      ANF.Eval.Crypto.checkSigTx s.preimage sig pk = txBoundVerifyOneSig env sig pk) ∧
   (op = "OP_CHECKMULTISIG" →
     ∀ sigs pubkeys dummy s', parseCheckMultiSigFrameWithDummy false s = .ok (sigs, pubkeys, dummy, s') →
-      ANF.Eval.Crypto.checkMultiSig sigs pubkeys = txBoundMatchMultiSig env sigs pubkeys ∧
+      ANF.Eval.Crypto.checkMultiSigTx s.preimage sigs pubkeys = txBoundMatchMultiSig env sigs pubkeys ∧
       (env.flags.requireNullFail = true →
         sigs.all (fun sig => sig.size == 0) = true ∨ txBoundMatchMultiSig env sigs pubkeys = true)) ∧
   (op = "OP_CHECKMULTISIGVERIFY" →
     ∀ sigs pubkeys dummy s', parseCheckMultiSigFrameWithDummy false s = .ok (sigs, pubkeys, dummy, s') →
-      ANF.Eval.Crypto.checkMultiSig sigs pubkeys = txBoundMatchMultiSig env sigs pubkeys)
+      ANF.Eval.Crypto.checkMultiSigTx s.preimage sigs pubkeys = txBoundMatchMultiSig env sigs pubkeys)
 
 /-- Minimal trace-level auth-only alignment (zero numeric `MINIMALDATA` and zero `NULLDUMMY`!). -/
 def BsvAuthOnlySpannedTraceAligned (env : BsvConsensusEnv) : List SpannedOp → StackState → Prop
@@ -2092,6 +2093,947 @@ theorem sigFree_arith_hash_bsvStatic_ok :
      | .error _ => false) = true := by
   decide +kernel
 
+/-! ## Part 4b: Wave 67 Zero-`BsvConsensusBytesAligned` Discharge for Sig-Using Scripts via `AuthBackendTxBound` -/
+
+/-- Decidable check that `code` is a signature-checking opcode. -/
+def isSigCheckOpcode (code : String) : Bool :=
+  code == "OP_CHECKSIG" || code == "OP_CHECKSIGVERIFY" ||
+  code == "OP_CHECKMULTISIG" || code == "OP_CHECKMULTISIGVERIFY"
+
+/-- Decidable check that `sops` contains NO non-verify `OP_CHECKSIG` or `OP_CHECKMULTISIG`
+(every signature-checking opcode is `OP_CHECKSIGVERIFY` or `OP_CHECKMULTISIGVERIFY`, so
+BIP-146 `NULLFAIL` cannot change accept/error behavior!). -/
+def sopsOnlyVerifySigOps : List SpannedOp → Bool
+  | [] => true
+  | .leaf (.opcode code) _ _ _ :: rest =>
+      (code != "OP_CHECKSIG" && code != "OP_CHECKMULTISIG") && sopsOnlyVerifySigOps rest
+  | .leaf _ _ _ _ :: rest => sopsOnlyVerifySigOps rest
+  | .ifOp thn none _ _ :: rest => sopsOnlyVerifySigOps thn && sopsOnlyVerifySigOps rest
+  | .ifOp thn (some elsB) _ _ :: rest =>
+      sopsOnlyVerifySigOps thn && sopsOnlyVerifySigOps elsB && sopsOnlyVerifySigOps rest
+termination_by sops => sizeOf sops
+decreasing_by
+  all_goals
+    simp_wf
+    omega
+
+/-- Decidable `OP_CODESEPARATOR` offset tracker: starting from `curOff` (`some off` = exact
+known byte offset; `none` = divergent branch offsets), verifies that NO `OP_RETURN` occurs in
+`sops` and that EVERY signature-checking opcode in `sops` executes at exact byte offset `targetOff`! -/
+def sopsSigOpsAtOffsetAux (curOff : Option Nat) (targetOff : Nat) : List SpannedOp → Option (Option Nat)
+  | [] => some curOff
+  | .leaf (.opcode code) _ endOff _ :: rest =>
+      if code == "OP_RETURN" then none
+      else if code == "OP_CODESEPARATOR" then
+        sopsSigOpsAtOffsetAux (some endOff) targetOff rest
+      else if isSigCheckOpcode code then
+        if curOff == some targetOff then
+          sopsSigOpsAtOffsetAux curOff targetOff rest
+        else none
+      else
+        sopsSigOpsAtOffsetAux curOff targetOff rest
+  | .leaf _ _ _ _ :: rest => sopsSigOpsAtOffsetAux curOff targetOff rest
+  | .ifOp thn none _ _ :: rest =>
+      match sopsSigOpsAtOffsetAux curOff targetOff thn with
+      | none => none
+      | some oT =>
+          let merged := if oT == curOff then curOff else none
+          sopsSigOpsAtOffsetAux merged targetOff rest
+  | .ifOp thn (some elsB) _ _ :: rest =>
+      match sopsSigOpsAtOffsetAux curOff targetOff thn, sopsSigOpsAtOffsetAux curOff targetOff elsB with
+      | some oT, some oE =>
+          let merged := if oT == oE then oT else none
+          sopsSigOpsAtOffsetAux merged targetOff rest
+      | _, _ => none
+termination_by sops => sizeOf sops
+decreasing_by
+  all_goals
+    simp_wf
+    omega
+
+/-- Decidable check that every signature-checking opcode in `sops` executes at exact
+`OP_CODESEPARATOR` byte offset `targetOff` (starting from initial offset `0`). -/
+def sopsSigOpsAtOffset (targetOff : Nat) (sops : List SpannedOp) : Bool :=
+  (sopsSigOpsAtOffsetAux (some 0) targetOff sops).isSome
+
+/-- Minimal honest BIP-146 `NULLFAIL` witness predicate for scripts with non-verify
+`OP_CHECKSIG`/`OP_CHECKMULTISIG`: ONLY requires that any failing non-verify signature check
+passes empty signature byte vectors (zero ECDSA, sighash, `MINIMALDATA`, or `NULLDUMMY` premises!). -/
+def NullFailCompliantWitness (env : BsvConsensusEnv) : List SpannedOp → StackState → Prop
+  | [], _ => True
+  | .ifOp thn els _ _ :: rest, s =>
+      match s.pop? with
+      | some (v, s') =>
+          match asBool? v with
+          | some true =>
+              NullFailCompliantWitness env thn s' ∧
+              match runBsvConsensusSpannedOpsAux env thn s' with
+              | .ok (s'', env'') => NullFailCompliantWitness env'' rest s''
+              | .error _ => True
+          | some false =>
+              match els with
+              | none => NullFailCompliantWitness env rest s'
+              | some elsB =>
+                  NullFailCompliantWitness env elsB s' ∧
+                  match runBsvConsensusSpannedOpsAux env elsB s' with
+                  | .ok (s'', env'') => NullFailCompliantWitness env'' rest s''
+                  | .error _ => True
+          | none => True
+      | none => True
+  | .leaf op _ endOff _ :: rest, s =>
+      (match op with
+       | .opcode "OP_CHECKSIG" =>
+           ∀ pk sig restStk, s.stack = .vBytes pk :: .vBytes sig :: restStk →
+             sig.size = 0 ∨ txBoundVerifyOneSig env sig pk = true
+       | .opcode "OP_CHECKMULTISIG" =>
+           ∀ sigs pubkeys dummy s', parseCheckMultiSigFrameWithDummy false s = .ok (sigs, pubkeys, dummy, s') →
+             sigs.all (fun sig => sig.size == 0) = true ∨ txBoundMatchMultiSig env sigs pubkeys = true
+       | _ => True) ∧
+      match stepNonIf op s with
+      | .ok s' =>
+          let env' :=
+            match op with
+            | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
+            | _ => env
+          NullFailCompliantWitness env' rest s'
+      | .error _ => True
+termination_by sops _ => sizeOf sops
+decreasing_by
+  all_goals
+    simp_wf
+    omega
+
+/-- Exact agreement between `Bip143TxDerivation.txBoundVerifySigAt` and `txBoundVerifyOneSig`
+when `env` is derived from `(tx, inputIdx, fullLockingScript, ecdsaVerify)` at `codeSepOffset = targetOff`. -/
+theorem txBoundVerifySigAt_eq_txBoundVerifyOneSig
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (env : BsvConsensusEnv) (targetOff : Nat) (sig pk : ByteArray)
+    (hEv : env.ecdsaVerify = ecdsaVerify)
+    (hCS : env.computeSighash =
+      (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify env.flags).computeSighash)
+    (hOff : env.codeSepOffset = targetOff) :
+    Bip143TxDerivation.txBoundVerifySigAt ecdsaVerify tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) sig pk =
+    txBoundVerifyOneSig env sig pk := by
+  unfold Bip143TxDerivation.txBoundVerifySigAt txBoundVerifyOneSig
+  rw [hEv, hCS, hOff]
+  unfold bsvConsensusEnvOfSpendingTx Bip143TxDerivation.serializeBip143Preimage
+  dsimp only
+  split
+  · rfl
+  · split
+    · rfl
+    · cases hCtx : Bip143TxDerivation.txContextOfSpendingTx tx inputIdx
+          (fullLockingScript.extract targetOff fullLockingScript.size) (sig.get! (sig.size - 1)) <;>
+        simp [Option.map]
+
+/-- Exact agreement between `Bip143TxDerivation.txBoundMatchMultiSigAt` and `txBoundMatchMultiSig`. -/
+theorem txBoundMatchMultiSigAt_eq_txBoundMatchMultiSig
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (env : BsvConsensusEnv) (targetOff : Nat)
+    (hEv : env.ecdsaVerify = ecdsaVerify)
+    (hCS : env.computeSighash =
+      (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify env.flags).computeSighash)
+    (hOff : env.codeSepOffset = targetOff) :
+    ∀ sigs pks,
+      Bip143TxDerivation.txBoundMatchMultiSigAt ecdsaVerify tx inputIdx
+        (fullLockingScript.extract targetOff fullLockingScript.size) sigs pks =
+      txBoundMatchMultiSig env sigs pks
+  | [], _ => by unfold Bip143TxDerivation.txBoundMatchMultiSigAt txBoundMatchMultiSig; rfl
+  | _ :: _, [] => by unfold Bip143TxDerivation.txBoundMatchMultiSigAt txBoundMatchMultiSig; rfl
+  | sig :: restSigs, pk :: restPks => by
+      unfold Bip143TxDerivation.txBoundMatchMultiSigAt txBoundMatchMultiSig
+      by_cases hGt : restSigs.length + 1 > restPks.length + 1
+      · simp [hGt]
+      · simp only [hGt, ↓reduceIte]
+        rw [txBoundVerifySigAt_eq_txBoundVerifyOneSig tx inputIdx fullLockingScript ecdsaVerify env targetOff sig pk hEv hCS hOff]
+        split
+        · exact txBoundMatchMultiSigAt_eq_txBoundMatchMultiSig tx inputIdx fullLockingScript ecdsaVerify env targetOff hEv hCS hOff restSigs restPks
+        · exact txBoundMatchMultiSigAt_eq_txBoundMatchMultiSig tx inputIdx fullLockingScript ecdsaVerify env targetOff hEv hCS hOff (sig :: restSigs) restPks
+
+private theorem env_preserved_runBsvConsensusSpannedOpsAux
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (env : BsvConsensusEnv) (sops : List SpannedOp) (s s' : StackState) (env' : BsvConsensusEnv)
+    (hEv : env.ecdsaVerify = ecdsaVerify)
+    (hCS : env.computeSighash =
+      (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify env.flags).computeSighash)
+    (hRun : runBsvConsensusSpannedOpsAux env sops s = .ok (s', env')) :
+    env'.flags = env.flags ∧ env'.ecdsaVerify = ecdsaVerify ∧
+    env'.computeSighash =
+      (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify env'.flags).computeSighash := by
+  suffices aux : ∀ (n : Nat) (env : BsvConsensusEnv) (sops : List SpannedOp)
+      (s s' : StackState) (env' : BsvConsensusEnv),
+      sizeOf sops ≤ n →
+      env.ecdsaVerify = ecdsaVerify →
+      env.computeSighash =
+        (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify env.flags).computeSighash →
+      runBsvConsensusSpannedOpsAux env sops s = .ok (s', env') →
+      env'.flags = env.flags ∧ env'.ecdsaVerify = ecdsaVerify ∧
+      env'.computeSighash =
+        (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify env'.flags).computeSighash by
+    exact aux (sizeOf sops) env sops s s' env' (Nat.le_refl _) hEv hCS hRun
+  intro n
+  refine Nat.strongRecOn n fun n ih => ?_
+  intro env sops s s' env' hSz hEv hCS hRun
+  cases sops with
+  | nil => simp [runBsvConsensusSpannedOpsAux] at hRun; rcases hRun with ⟨_, rfl⟩; exact ⟨rfl, hEv, hCS⟩
+  | cons sop rest =>
+      have hRestLt : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+      cases sop with
+      | ifOp thn els _ _ =>
+          have hThnLt : sizeOf thn < n := by simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
+          unfold runBsvConsensusSpannedOpsAux at hRun
+          by_cases hH : env.halted = true
+          · simp [hH] at hRun; rcases hRun with ⟨_, rfl⟩; exact ⟨rfl, hEv, hCS⟩
+          · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hRun
+            cases hP : s.pop? with | none => simp [hP] at hRun | some p =>
+            rcases p with ⟨v, s1⟩; simp only [hP] at hRun
+            cases hB : asBool? v with | none => simp [hB] at hRun | some b =>
+            simp only [hB] at hRun
+            cases b with
+            | true =>
+                cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
+                | error _ => simp [hT] at hRun
+                | ok p2 =>
+                    rcases p2 with ⟨s2, env2⟩; simp only [hT] at hRun
+                    have ⟨hFl2, hEv2, hCS2⟩ := ih _ hThnLt env thn s1 s2 env2 (Nat.le_refl _) hEv hCS hT
+                    by_cases hH2 : env2.halted = true
+                    · simp [hH2] at hRun; rcases hRun with ⟨_, rfl⟩; exact ⟨hFl2, hEv2, hCS2⟩
+                    · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                      have ⟨hFl3, hEv3, hCS3⟩ := ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hEv2 hCS2 hRun
+                      exact ⟨hFl3.trans hFl2, hEv3, hCS3⟩
+            | false =>
+                cases els with
+                | none => exact ih _ hRestLt env rest s1 s' env' (Nat.le_refl _) hEv hCS hRun
+                | some elsB =>
+                    have hElsLt : sizeOf elsB < n := by
+                      simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+                    cases hE : runBsvConsensusSpannedOpsAux env elsB s1 with
+                    | error _ => simp [hE] at hRun
+                    | ok p2 =>
+                        rcases p2 with ⟨s2, env2⟩; simp only [hE] at hRun
+                        have ⟨hFl2, hEv2, hCS2⟩ := ih _ hElsLt env elsB s1 s2 env2 (Nat.le_refl _) hEv hCS hE
+                        by_cases hH2 : env2.halted = true
+                        · simp [hH2] at hRun; rcases hRun with ⟨_, rfl⟩; exact ⟨hFl2, hEv2, hCS2⟩
+                        · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                          have ⟨hFl3, hEv3, hCS3⟩ := ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hEv2 hCS2 hRun
+                          exact ⟨hFl3.trans hFl2, hEv3, hCS3⟩
+      | leaf op _ endOff nonMinDepth =>
+          unfold runBsvConsensusSpannedOpsAux at hRun
+          by_cases hH : env.halted = true
+          · simp [hH] at hRun; rcases hRun with ⟨_, rfl⟩; exact ⟨rfl, hEv, hCS⟩
+          · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hRun
+            by_cases hOR : (env.flags.postGenesis && isOpReturnOp op) = true
+            · simp [hOR] at hRun; rcases hRun with ⟨_, rfl⟩; exact ⟨rfl, hEv, hCS⟩
+            · simp only [hOR, Bool.false_eq_true, ↓reduceIte] at hRun
+              by_cases hNM : (env.flags.requireMinimalNum && nonMinDepth) = true
+              · simp [hNM] at hRun
+              · simp only [hNM, Bool.false_eq_true, ↓reduceIte] at hRun
+                cases hStep : stepBsvConsensusNonIf env op s with
+                | error _ => simp [hStep] at hRun
+                | ok s1 =>
+                    simp only [hStep] at hRun
+                    split at hRun
+                    · exact ih _ hRestLt { env with codeSepOffset := endOff, halted := false } rest s1 s' env'
+                        (Nat.le_refl _) hEv hCS hRun
+                    · exact ih _ hRestLt env rest s1 s' env' (Nat.le_refl _) hEv hCS hRun
+
+/-- Pure offset-tracking soundness for `sopsSigOpsAtOffsetAux`: whenever `sopsSigOpsAtOffsetAux
+curOff targetOff sops = some outOff` and `env.halted = false`, `runBsvConsensusSpannedOpsAux`
+never halts via `OP_RETURN` and exits with `env'.codeSepOffset = o` whenever `outOff = some o`. -/
+private theorem sopsSigOpsAtOffsetAux_tracks_offset
+    (targetOff : Nat) :
+    ∀ (n : Nat) (env : BsvConsensusEnv) (curOff outOff : Option Nat) (sops : List SpannedOp) (s : StackState),
+      sizeOf sops ≤ n →
+      env.halted = false →
+      (∀ o, curOff = some o → env.codeSepOffset = o) →
+      sopsSigOpsAtOffsetAux curOff targetOff sops = some outOff →
+      ∀ s' env', runBsvConsensusSpannedOpsAux env sops s = .ok (s', env') →
+        env'.halted = false ∧ (∀ o, outOff = some o → env'.codeSepOffset = o) := by
+  intro n
+  refine Nat.strongRecOn n fun n ih => ?_
+  intro env curOff outOff sops s hSz hHalt hCur hOffChk s' env' hRun
+  cases sops with
+  | nil =>
+      simp only [sopsSigOpsAtOffsetAux, Option.some.injEq] at hOffChk; subst hOffChk
+      simp [runBsvConsensusSpannedOpsAux] at hRun; rcases hRun with ⟨_, rfl⟩
+      exact ⟨hHalt, hCur⟩
+  | cons sop rest =>
+      have hRestLt : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+      cases sop with
+      | ifOp thn els _ _ =>
+          have hThnLt : sizeOf thn < n := by simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
+          unfold sopsSigOpsAtOffsetAux at hOffChk
+          unfold runBsvConsensusSpannedOpsAux at hRun
+          simp only [hHalt, Bool.false_eq_true, ↓reduceIte] at hRun
+          cases hP : s.pop? with | none => simp [hP] at hRun | some p =>
+          rcases p with ⟨v, s1⟩; simp only [hP] at hRun
+          cases hB : asBool? v with | none => simp [hB] at hRun | some b =>
+          simp only [hB] at hRun
+          cases els with
+          | none =>
+              dsimp only at hOffChk
+              cases hOT : sopsSigOpsAtOffsetAux curOff targetOff thn with
+              | none => simp [hOT] at hOffChk
+              | some oT =>
+                  simp only [hOT] at hOffChk
+                  cases b with
+                  | true =>
+                      cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
+                      | error _ => simp [hT] at hRun
+                      | ok p2 =>
+                          rcases p2 with ⟨s2, env2⟩; simp only [hT] at hRun
+                          have ⟨hH2, hOff2⟩ := ih _ hThnLt env curOff oT thn s1 (Nat.le_refl _) hHalt hCur hOT s2 env2 hT
+                          simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                          exact ih _ hRestLt env2 (if oT == curOff then curOff else none) outOff rest s2 (Nat.le_refl _) hH2
+                            (fun o hM => by
+                              split at hM
+                              · rename_i hEq; exact hOff2 o ((beq_iff_eq.mp hEq).trans hM)
+                              · cases hM)
+                            hOffChk s' env' hRun
+                  | false =>
+                      exact ih _ hRestLt env (if oT == curOff then curOff else none) outOff rest s1 (Nat.le_refl _) hHalt
+                        (fun o hM => by split at hM; exact hCur o hM; cases hM)
+                        hOffChk s' env' hRun
+          | some elsB =>
+              have hElsLt : sizeOf elsB < n := by
+                simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+              dsimp only at hOffChk
+              cases hOT : sopsSigOpsAtOffsetAux curOff targetOff thn with
+              | none => simp [hOT] at hOffChk
+              | some oT =>
+                  cases hOE : sopsSigOpsAtOffsetAux curOff targetOff elsB with
+                  | none => simp [hOT, hOE] at hOffChk
+                  | some oE =>
+                      simp only [hOT, hOE] at hOffChk
+                      cases b with
+                      | true =>
+                          cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
+                          | error _ => simp [hT] at hRun
+                          | ok p2 =>
+                              rcases p2 with ⟨s2, env2⟩; simp only [hT] at hRun
+                              have ⟨hH2, hOff2⟩ := ih _ hThnLt env curOff oT thn s1 (Nat.le_refl _) hHalt hCur hOT s2 env2 hT
+                              simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                              exact ih _ hRestLt env2 (if oT == oE then oT else none) outOff rest s2 (Nat.le_refl _) hH2
+                                (fun o hM => by split at hM; exact hOff2 o hM; cases hM)
+                                hOffChk s' env' hRun
+                      | false =>
+                          cases hE : runBsvConsensusSpannedOpsAux env elsB s1 with
+                          | error _ => simp [hE] at hRun
+                          | ok p2 =>
+                              rcases p2 with ⟨s2, env2⟩; simp only [hE] at hRun
+                              have ⟨hH2, hOff2⟩ := ih _ hElsLt env curOff oE elsB s1 (Nat.le_refl _) hHalt hCur hOE s2 env2 hE
+                              simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                              exact ih _ hRestLt env2 (if oT == oE then oT else none) outOff rest s2 (Nat.le_refl _) hH2
+                                (fun o hM => by
+                                  split at hM
+                                  · rename_i hEq; exact hOff2 o ((beq_iff_eq.mp hEq).symm.trans hM)
+                                  · cases hM)
+                                hOffChk s' env' hRun
+      | leaf op _ endOff nonMinDepth =>
+          unfold sopsSigOpsAtOffsetAux at hOffChk
+          have hNotOpRet : op ≠ .opcode "OP_RETURN" := by intro hEq; subst hEq; simp at hOffChk
+          have hOpRetBool : isOpReturnOp op = false := isOpReturnOp_eq_false_of_ne op hNotOpRet
+          let env1 := match op with
+            | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
+            | _ => env
+          let cur1 := match op with
+            | .opcode "OP_CODESEPARATOR" => some endOff
+            | _ => curOff
+          have hHalt1 : env1.halted = false := by
+            cases op with
+            | opcode c => by_cases hc : c = "OP_CODESEPARATOR" <;> simp [env1, hc, hHalt]
+            | _ => exact hHalt
+          have hCur1 : ∀ o, cur1 = some o → env1.codeSepOffset = o := by
+            intro o hO
+            cases op with
+            | opcode c =>
+                by_cases hc : c = "OP_CODESEPARATOR"
+                · subst hc; simp only [cur1, Option.some.injEq] at hO; subst hO; rfl
+                · have hCurEq : cur1 = curOff := by
+                    dsimp only [cur1]; split
+                    · rename_i hEq; exact absurd (StackOp.opcode.inj hEq) hc
+                    · rfl
+                  have hEnvEq : env1 = env := by
+                    dsimp only [env1]; split
+                    · rename_i hEq; exact absurd (StackOp.opcode.inj hEq) hc
+                    · rfl
+                  rw [hCurEq] at hO; rw [hEnvEq]; exact hCur o hO
+            | _ => exact hCur o hO
+          have hRestOff : sopsSigOpsAtOffsetAux cur1 targetOff rest = some outOff := by
+            cases op with
+            | opcode code =>
+                have hNeRet : (code == "OP_RETURN") = false := beq_false_of_ne (fun h => hNotOpRet (congrArg StackOp.opcode h))
+                simp only [hNeRet, Bool.false_eq_true, ↓reduceIte] at hOffChk
+                by_cases hc : code = "OP_CODESEPARATOR"
+                · subst hc; simpa [cur1] using hOffChk
+                · have hcb : (code == "OP_CODESEPARATOR") = false := beq_false_of_ne hc
+                  simp only [hcb, Bool.false_eq_true, ↓reduceIte] at hOffChk
+                  have hCurEq : cur1 = curOff := by
+                    dsimp only [cur1]; split
+                    · rename_i hEq; exact absurd (StackOp.opcode.inj hEq) hc
+                    · rfl
+                  rw [hCurEq]
+                  by_cases hs : isSigCheckOpcode code = true
+                  · simp only [hs, ↓reduceIte] at hOffChk
+                    cases hC : (curOff == some targetOff) with
+                    | false => simp [hC] at hOffChk
+                    | true => simpa [hC] using hOffChk
+                  · simp [hs] at hOffChk; exact hOffChk
+            | _ => exact hOffChk
+          unfold runBsvConsensusSpannedOpsAux at hRun
+          simp only [hHalt, hOpRetBool, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at hRun
+          by_cases hNM : (env.flags.requireMinimalNum && nonMinDepth) = true
+          · simp [hNM] at hRun
+          · simp only [hNM, Bool.false_eq_true, ↓reduceIte] at hRun
+            cases hStep : stepBsvConsensusNonIf env op s with
+            | error _ => simp [hStep] at hRun
+            | ok s1 =>
+                simp only [hStep] at hRun
+                split at hRun
+                · exact ih _ hRestLt { env with codeSepOffset := endOff, halted := false } (some endOff) outOff rest s1
+                    (Nat.le_refl _) rfl (fun o h => by cases h; rfl) hRestOff s' env' hRun
+                · rename_i hNeCS
+                  have hCurEq : cur1 = curOff := by
+                    dsimp only [cur1]; split
+                    · exfalso; exact hNeCS rfl
+                    · rfl
+                  rw [hCurEq] at hRestOff
+                  exact ih _ hRestLt env curOff outOff rest s1
+                    (Nat.le_refl _) hHalt hCur hRestOff s' env' hRun
+
+/-- **Wave 67 Core Static Auth-Discharge Theorem (`bsvAuthOnly_of_txBound_aux`):**
+Given `AuthBackendTxBound ecdsaVerify` and static `sopsSigOpsAtOffsetAux`, discharges
+`BsvAuthOnlySpannedTraceAligned` automatically under ANY of:
+1. `env.flags.requireNullFail = false` (`nVersion2`, ZERO runtime assumptions!),
+2. `sopsOnlyVerifySigOps sops = true` (verify-only sig ops such as `OP_PUSH_TX`, ZERO runtime assumptions even under `requireNullFail = true`!), OR
+3. `NullFailCompliantWitness env sops s` (BIP-146 empty-sig-on-fail witness only). -/
+private theorem sopsSigOpsAtOffsetAux_auth_sound
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (pushTxFlag : UInt8) (targetOff : Nat)
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify) :
+    ∀ (n : Nat) (env : BsvConsensusEnv) (curOff outOff : Option Nat) (sops : List SpannedOp) (s : StackState),
+      sizeOf sops ≤ n →
+      env.halted = false →
+      env.ecdsaVerify = ecdsaVerify →
+      env.computeSighash =
+        (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify env.flags).computeSighash →
+      (∀ o, curOff = some o → env.codeSepOffset = o) →
+      s.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+        (fullLockingScript.extract targetOff fullLockingScript.size) pushTxFlag →
+      sopsSigOpsAtOffsetAux curOff targetOff sops = some outOff →
+      (env.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps sops = true ∨ NullFailCompliantWitness env sops s) →
+      BsvAuthOnlySpannedTraceAligned env sops s := by
+  intro n
+  refine Nat.strongRecOn n fun n ih => ?_
+  intro env curOff outOff sops s hSz hHalt hEv hCS hCur hPre hOffChk hNf
+  cases sops with
+  | nil => unfold BsvAuthOnlySpannedTraceAligned; trivial
+  | cons sop rest =>
+      have hRestLt : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+      cases sop with
+      | ifOp thn els _ _ =>
+          have hThnLt : sizeOf thn < n := by simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
+          unfold sopsSigOpsAtOffsetAux at hOffChk
+          unfold BsvAuthOnlySpannedTraceAligned
+          cases hP : s.pop? with
+          | none => trivial
+          | some p =>
+              rcases p with ⟨v, s1⟩; dsimp only
+              have hP' : s1.preimage = s.preimage := by
+                cases s with | mk stk alt out pr pre =>
+                cases stk with | nil => cases hP | cons x xs => cases hP; rfl
+              have hPre1 := hP'.trans hPre
+              cases hB : asBool? v with
+              | none => trivial
+              | some b =>
+                  cases els with
+                  | none =>
+                      dsimp only at hOffChk
+                      cases hOT : sopsSigOpsAtOffsetAux curOff targetOff thn with
+                      | none => simp [hOT] at hOffChk
+                      | some oT =>
+                          simp only [hOT] at hOffChk
+                          cases b with
+                          | true =>
+                              have hNfT : env.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps thn = true ∨ NullFailCompliantWitness env thn s1 := by
+                                rcases hNf with hF | hV | hW
+                                · exact Or.inl hF
+                                · simp only [sopsOnlyVerifySigOps, Bool.and_eq_true] at hV; exact Or.inr (Or.inl hV.1)
+                                · unfold NullFailCompliantWitness at hW; rw [hP] at hW; dsimp only at hW; rw [hB] at hW; exact Or.inr (Or.inr hW.1)
+                              refine ⟨ih _ hThnLt env curOff oT thn s1 (Nat.le_refl _) hHalt hEv hCS hCur hPre1 hOT hNfT, ?_⟩
+                              cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
+                              | error _ => trivial
+                              | ok p2 =>
+                                  rcases p2 with ⟨s2, env2⟩; dsimp only
+                                  have hPre2 := (runBsvConsensusSpannedOpsAux_preserves_preimage env thn s1 s2 env2 hT).trans hPre1
+                                  have ⟨hFl2, hEv2, hCS2⟩ := env_preserved_runBsvConsensusSpannedOpsAux tx inputIdx fullLockingScript ecdsaVerify env thn s1 s2 env2 hEv hCS hT
+                                  have ⟨hH2, hOff2⟩ := sopsSigOpsAtOffsetAux_tracks_offset targetOff (sizeOf thn) env curOff oT thn s1 (Nat.le_refl _) hHalt hCur hOT s2 env2 hT
+                                  have hNfR : env2.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps rest = true ∨ NullFailCompliantWitness env2 rest s2 := by
+                                    rcases hNf with hF | hV | hW
+                                    · exact Or.inl ((congrArg BsvExecFlags.requireNullFail hFl2).trans hF)
+                                    · simp only [sopsOnlyVerifySigOps, Bool.and_eq_true] at hV; exact Or.inr (Or.inl hV.2)
+                                    · unfold NullFailCompliantWitness at hW; rw [hP] at hW; dsimp only at hW; rw [hB, hT] at hW; exact Or.inr (Or.inr hW.2)
+                                  exact ih _ hRestLt env2 (if oT == curOff then curOff else none) outOff rest s2 (Nat.le_refl _) hH2 hEv2 hCS2
+                                    (fun o hM => by
+                                      split at hM
+                                      · rename_i hEq; exact hOff2 o ((beq_iff_eq.mp hEq).trans hM)
+                                      · cases hM)
+                                    hPre2 hOffChk hNfR
+                          | false =>
+                              have hNfR : env.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps rest = true ∨ NullFailCompliantWitness env rest s1 := by
+                                rcases hNf with hF | hV | hW
+                                · exact Or.inl hF
+                                · simp only [sopsOnlyVerifySigOps, Bool.and_eq_true] at hV; exact Or.inr (Or.inl hV.2)
+                                · unfold NullFailCompliantWitness at hW; rw [hP] at hW; dsimp only at hW; rw [hB] at hW; exact Or.inr (Or.inr hW)
+                              exact ih _ hRestLt env (if oT == curOff then curOff else none) outOff rest s1 (Nat.le_refl _) hHalt hEv hCS
+                                (fun o hM => by split at hM; exact hCur o hM; cases hM)
+                                hPre1 hOffChk hNfR
+                  | some elsB =>
+                      have hElsLt : sizeOf elsB < n := by
+                        simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+                      dsimp only at hOffChk
+                      cases hOT : sopsSigOpsAtOffsetAux curOff targetOff thn with
+                      | none => simp [hOT] at hOffChk
+                      | some oT =>
+                          cases hOE : sopsSigOpsAtOffsetAux curOff targetOff elsB with
+                          | none => simp [hOT, hOE] at hOffChk
+                          | some oE =>
+                              simp only [hOT, hOE] at hOffChk
+                              cases b with
+                              | true =>
+                                  have hNfT : env.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps thn = true ∨ NullFailCompliantWitness env thn s1 := by
+                                    rcases hNf with hF | hV | hW
+                                    · exact Or.inl hF
+                                    · simp only [sopsOnlyVerifySigOps, Bool.and_eq_true] at hV; exact Or.inr (Or.inl hV.1.1)
+                                    · unfold NullFailCompliantWitness at hW; rw [hP] at hW; dsimp only at hW; rw [hB] at hW; exact Or.inr (Or.inr hW.1)
+                                  refine ⟨ih _ hThnLt env curOff oT thn s1 (Nat.le_refl _) hHalt hEv hCS hCur hPre1 hOT hNfT, ?_⟩
+                                  cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
+                                  | error _ => trivial
+                                  | ok p2 =>
+                                      rcases p2 with ⟨s2, env2⟩; dsimp only
+                                      have hPre2 := (runBsvConsensusSpannedOpsAux_preserves_preimage env thn s1 s2 env2 hT).trans hPre1
+                                      have ⟨hFl2, hEv2, hCS2⟩ := env_preserved_runBsvConsensusSpannedOpsAux tx inputIdx fullLockingScript ecdsaVerify env thn s1 s2 env2 hEv hCS hT
+                                      have ⟨hH2, hOff2⟩ := sopsSigOpsAtOffsetAux_tracks_offset targetOff (sizeOf thn) env curOff oT thn s1 (Nat.le_refl _) hHalt hCur hOT s2 env2 hT
+                                      have hNfR : env2.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps rest = true ∨ NullFailCompliantWitness env2 rest s2 := by
+                                        rcases hNf with hF | hV | hW
+                                        · exact Or.inl ((congrArg BsvExecFlags.requireNullFail hFl2).trans hF)
+                                        · simp only [sopsOnlyVerifySigOps, Bool.and_eq_true] at hV; exact Or.inr (Or.inl hV.2)
+                                        · unfold NullFailCompliantWitness at hW; rw [hP] at hW; dsimp only at hW; rw [hB, hT] at hW; exact Or.inr (Or.inr hW.2)
+                                      exact ih _ hRestLt env2 (if oT == oE then oT else none) outOff rest s2 (Nat.le_refl _) hH2 hEv2 hCS2
+                                        (fun o hM => by split at hM; exact hOff2 o hM; cases hM)
+                                        hPre2 hOffChk hNfR
+                              | false =>
+                                  have hNfE : env.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps elsB = true ∨ NullFailCompliantWitness env elsB s1 := by
+                                    rcases hNf with hF | hV | hW
+                                    · exact Or.inl hF
+                                    · simp only [sopsOnlyVerifySigOps, Bool.and_eq_true] at hV; exact Or.inr (Or.inl hV.1.2)
+                                    · unfold NullFailCompliantWitness at hW; rw [hP] at hW; dsimp only at hW; rw [hB] at hW; exact Or.inr (Or.inr hW.1)
+                                  refine ⟨ih _ hElsLt env curOff oE elsB s1 (Nat.le_refl _) hHalt hEv hCS hCur hPre1 hOE hNfE, ?_⟩
+                                  cases hE : runBsvConsensusSpannedOpsAux env elsB s1 with
+                                  | error _ => trivial
+                                  | ok p2 =>
+                                      rcases p2 with ⟨s2, env2⟩; dsimp only
+                                      have hPre2 := (runBsvConsensusSpannedOpsAux_preserves_preimage env elsB s1 s2 env2 hE).trans hPre1
+                                      have ⟨hFl2, hEv2, hCS2⟩ := env_preserved_runBsvConsensusSpannedOpsAux tx inputIdx fullLockingScript ecdsaVerify env elsB s1 s2 env2 hEv hCS hE
+                                      have ⟨hH2, hOff2⟩ := sopsSigOpsAtOffsetAux_tracks_offset targetOff (sizeOf elsB) env curOff oE elsB s1 (Nat.le_refl _) hHalt hCur hOE s2 env2 hE
+                                      have hNfR : env2.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps rest = true ∨ NullFailCompliantWitness env2 rest s2 := by
+                                        rcases hNf with hF | hV | hW
+                                        · exact Or.inl ((congrArg BsvExecFlags.requireNullFail hFl2).trans hF)
+                                        · simp only [sopsOnlyVerifySigOps, Bool.and_eq_true] at hV; exact Or.inr (Or.inl hV.2)
+                                        · unfold NullFailCompliantWitness at hW; rw [hP] at hW; dsimp only at hW; rw [hB, hE] at hW; exact Or.inr (Or.inr hW.2)
+                                      exact ih _ hRestLt env2 (if oT == oE then oT else none) outOff rest s2 (Nat.le_refl _) hH2 hEv2 hCS2
+                                        (fun o hM => by
+                                          split at hM
+                                          · rename_i hEq; exact hOff2 o ((beq_iff_eq.mp hEq).symm.trans hM)
+                                          · cases hM)
+                                        hPre2 hOffChk hNfR
+      | leaf op startOff endOff nonMinDepth =>
+          unfold sopsSigOpsAtOffsetAux at hOffChk
+          have hNotOpRet : op ≠ .opcode "OP_RETURN" := by intro hEq; subst hEq; simp at hOffChk
+          let env1 := match op with
+            | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
+            | _ => env
+          let cur1 := match op with
+            | .opcode "OP_CODESEPARATOR" => some endOff
+            | _ => curOff
+          have hHalt1 : env1.halted = false := by
+            cases op with
+            | opcode c => by_cases hc : c = "OP_CODESEPARATOR" <;> simp [env1, hc, hHalt]
+            | _ => exact hHalt
+          have hEv1 : env1.ecdsaVerify = ecdsaVerify := by
+            cases op with
+            | opcode c => by_cases hc : c = "OP_CODESEPARATOR" <;> simp [env1, hc, hEv]
+            | _ => exact hEv
+          have hCS1 : env1.computeSighash =
+              (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify env1.flags).computeSighash := by
+            cases op with
+            | opcode c => by_cases hc : c = "OP_CODESEPARATOR" <;> simp [env1, hc, hCS]
+            | _ => exact hCS
+          have hFl1 : env1.flags = env.flags := by
+            cases op with
+            | opcode c => by_cases hc : c = "OP_CODESEPARATOR" <;> simp [env1, hc]
+            | _ => rfl
+          have hCur1 : ∀ o, cur1 = some o → env1.codeSepOffset = o := by
+            intro o hO
+            cases op with
+            | opcode c =>
+                by_cases hc : c = "OP_CODESEPARATOR"
+                · subst hc; simp only [cur1, Option.some.injEq] at hO; subst hO; rfl
+                · have hCurEq : cur1 = curOff := by
+                    dsimp only [cur1]; split
+                    · rename_i hEq; exact absurd (StackOp.opcode.inj hEq) hc
+                    · rfl
+                  have hEnvEq : env1 = env := by
+                    dsimp only [env1]; split
+                    · rename_i hEq; exact absurd (StackOp.opcode.inj hEq) hc
+                    · rfl
+                  rw [hCurEq] at hO; rw [hEnvEq]; exact hCur o hO
+            | _ => exact hCur o hO
+          have hRestOff : sopsSigOpsAtOffsetAux cur1 targetOff rest = some outOff := by
+            cases op with
+            | opcode code =>
+                have hNeRet : (code == "OP_RETURN") = false := beq_false_of_ne (fun h => hNotOpRet (congrArg StackOp.opcode h))
+                simp only [hNeRet, Bool.false_eq_true, ↓reduceIte] at hOffChk
+                by_cases hc : code = "OP_CODESEPARATOR"
+                · subst hc; simpa [cur1] using hOffChk
+                · have hcb : (code == "OP_CODESEPARATOR") = false := beq_false_of_ne hc
+                  simp only [hcb, Bool.false_eq_true, ↓reduceIte] at hOffChk
+                  have hCurEq : cur1 = curOff := by
+                    dsimp only [cur1]; split
+                    · rename_i hEq; exact absurd (StackOp.opcode.inj hEq) hc
+                    · rfl
+                  rw [hCurEq]
+                  by_cases hs : isSigCheckOpcode code = true
+                  · simp only [hs, ↓reduceIte] at hOffChk
+                    cases hC : (curOff == some targetOff) with
+                    | false => simp [hC] at hOffChk
+                    | true => simpa [hC] using hOffChk
+                  · simp [hs] at hOffChk; exact hOffChk
+            | _ => exact hOffChk
+          unfold BsvAuthOnlySpannedTraceAligned
+          refine ⟨?_, ?_⟩
+          · cases op with
+            | opcode code =>
+                have hNeRet : (code == "OP_RETURN") = false := beq_false_of_ne (fun h => hNotOpRet (congrArg StackOp.opcode h))
+                simp only [hNeRet, Bool.false_eq_true, ↓reduceIte] at hOffChk
+                have hOffOfSig : isSigCheckOpcode code = true → env.codeSepOffset = targetOff := by
+                  intro hSig
+                  have hNeCS : (code == "OP_CODESEPARATOR") = false := by
+                    cases h : (code == "OP_CODESEPARATOR") with
+                    | false => rfl
+                    | true =>
+                        have hEq := beq_iff_eq.mp h; subst hEq; simp [isSigCheckOpcode] at hSig
+                  simp only [hNeCS, Bool.false_eq_true, ↓reduceIte, hSig, ↓reduceIte] at hOffChk
+                  cases hC : (curOff == some targetOff) with
+                  | false => simp [hC] at hOffChk
+                  | true => exact hCur targetOff (beq_iff_eq.mp hC)
+                have hCheckSigEq : isSigCheckOpcode code = true → ∀ sig pk,
+                    ANF.Eval.Crypto.checkSigTx s.preimage sig pk = txBoundVerifyOneSig env sig pk := by
+                  intro hSig sig pk
+                  rw [hPre, hTxBound.checkSigTx_eq, Bip143TxDerivation.decodeTxAuthKey?_encodeTxAuthKey]
+                  exact txBoundVerifySigAt_eq_txBoundVerifyOneSig tx inputIdx fullLockingScript ecdsaVerify env targetOff sig pk hEv hCS (hOffOfSig hSig)
+                have hCheckMultiEq : isSigCheckOpcode code = true → ∀ sigs pks,
+                    ANF.Eval.Crypto.checkMultiSigTx s.preimage sigs pks = txBoundMatchMultiSig env sigs pks := by
+                  intro hSig sigs pks
+                  rw [hPre, hTxBound.checkMultiSigTx_eq, Bip143TxDerivation.decodeTxAuthKey?_encodeTxAuthKey]
+                  exact txBoundMatchMultiSigAt_eq_txBoundMatchMultiSig tx inputIdx fullLockingScript ecdsaVerify env targetOff hEv hCS (hOffOfSig hSig) sigs pks
+                refine ⟨?_, ?_, ?_, ?_⟩
+                · intro hEq pk sig restStk hStk; subst hEq
+                  refine ⟨hCheckSigEq (by decide) sig pk, fun hReqNF => ?_⟩
+                  rcases hNf with hF | hV | hW
+                  · rw [hF] at hReqNF; cases hReqNF
+                  · simp [sopsOnlyVerifySigOps] at hV
+                  · unfold NullFailCompliantWitness at hW; exact hW.1 pk sig restStk hStk
+                · intro hEq pk sig restStk _; subst hEq
+                  exact hCheckSigEq (by decide) sig pk
+                · intro hEq sigs pks dummy s' hFrm; subst hEq
+                  refine ⟨hCheckMultiEq (by decide) sigs pks, fun hReqNF => ?_⟩
+                  rcases hNf with hF | hV | hW
+                  · rw [hF] at hReqNF; cases hReqNF
+                  · simp [sopsOnlyVerifySigOps] at hV
+                  · unfold NullFailCompliantWitness at hW; exact hW.1 sigs pks dummy s' hFrm
+                · intro hEq sigs pks dummy s' _; subst hEq
+                  exact hCheckMultiEq (by decide) sigs pks
+            | _ => trivial
+          · cases hStep : stepNonIf op s with
+            | error _ => trivial
+            | ok s1 =>
+                have hPre1 := (stepNonIf_preserves_preimage op s s1 hStep).trans hPre
+                have hNfRest : env1.flags.requireNullFail = false ∨ sopsOnlyVerifySigOps rest = true ∨ NullFailCompliantWitness env1 rest s1 := by
+                  rcases hNf with hF | hV | hW
+                  · exact Or.inl ((congrArg BsvExecFlags.requireNullFail hFl1).trans hF)
+                  · cases op with
+                    | opcode c => simp only [sopsOnlyVerifySigOps, Bool.and_eq_true] at hV; exact Or.inr (Or.inl hV.2)
+                    | _ => simp only [sopsOnlyVerifySigOps] at hV; exact Or.inr (Or.inl hV)
+                  · unfold NullFailCompliantWitness at hW; rw [hStep] at hW; exact Or.inr (Or.inr hW.2)
+                exact ih _ hRestLt env1 cur1 outOff rest s1 (Nat.le_refl _) hHalt1 hEv1 hCS1 hCur1 hPre1 hRestOff hNfRest
+
+/-- **Wave 67 Zero-`BsvConsensusBytesAligned` Discharge for Sig-Using Scripts (Verify-Only, FULL Strict BSV Flags):**
+For ANY sig-using script whose sig ops are verify-only (`OP_CHECKSIGVERIFY`/`OP_CHECKMULTISIGVERIFY`,
+e.g. `OP_PUSH_TX` and peepholed `assert(checkSig(...))` contracts) passing static `checkBsvStaticSpannedOps`
+and `sopsSigOpsAtOffset targetOff`, **`BsvConsensusBytesAligned` holds with ZERO runtime alignment hypotheses**
+even under FULL strict BSV flags (`requireNullFail = true, requireMinimalNum = true, requireNullDummy = true, postGenesis = true`)! -/
+theorem bsvConsensusBytesAligned_of_static_txBound_verifyOnly
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (pushTxFlag : UInt8) (targetOff : Nat)
+    (codeBytes : ByteArray) (stk alt : List AbsSlot) (s : StackState)
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hPre : s.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) pushTxFlag)
+    (hStatic : ∀ sops, parseScriptWithOffsets codeBytes = .ok sops →
+      sopsSigOpsAtOffset targetOff sops = true ∧
+      sopsOnlyVerifySigOps sops = true ∧
+      (checkBsvStaticSpannedOps sops stk alt).isSome = true)
+    (hRel : AbsStateRel stk alt s) :
+    BsvConsensusBytesAligned
+      (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags)
+      codeBytes s := by
+  intro sops hParse
+  obtain ⟨hOffB, hVerOnly, hSome⟩ := hStatic sops hParse
+  unfold sopsSigOpsAtOffset at hOffB
+  cases hOff : sopsSigOpsAtOffsetAux (some 0) targetOff sops with
+  | none => simp [hOff] at hOffB
+  | some outOff =>
+      cases hC : checkBsvStaticSpannedOps sops stk alt with
+      | none => rw [hC] at hSome; cases hSome
+      | some p =>
+          have hAuth := sopsSigOpsAtOffsetAux_auth_sound tx inputIdx fullLockingScript ecdsaVerify pushTxFlag targetOff hTxBound
+            (sizeOf sops) { bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags with halted := false }
+            (some 0) outOff sops s (Nat.le_refl _) rfl rfl rfl (fun o h => by cases h; rfl) hPre hOff (Or.inr (Or.inl hVerOnly))
+          exact (bsvConsensusSpannedTraceAligned_of_static_and_auth _ sops stk alt p.1 p.2 s rfl hC hRel hAuth).1
+
+/-- **Wave 67 Zero-`BsvConsensusBytesAligned` Discharge for Arbitrary Sig-Using Scripts (`requireNullFail = false`):**
+For ANY sig-using script (including non-verify `OP_CHECKSIG` / `OP_CHECKMULTISIG`) under
+`flags.requireNullFail = false`, passing static `checkBsvStaticSpannedOps` and `sopsSigOpsAtOffset targetOff`
+discharges **`BsvConsensusBytesAligned` with ZERO runtime alignment hypotheses**! -/
+theorem bsvConsensusBytesAligned_of_static_txBound_nVersion2
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (pushTxFlag : UInt8) (targetOff : Nat)
+    (codeBytes : ByteArray) (stk alt : List AbsSlot) (s : StackState)
+    (hNoNF : flags.requireNullFail = false)
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hPre : s.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) pushTxFlag)
+    (hStatic : ∀ sops, parseScriptWithOffsets codeBytes = .ok sops →
+      sopsSigOpsAtOffset targetOff sops = true ∧
+      (checkBsvStaticSpannedOps sops stk alt).isSome = true)
+    (hRel : AbsStateRel stk alt s) :
+    BsvConsensusBytesAligned
+      (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags)
+      codeBytes s := by
+  intro sops hParse
+  obtain ⟨hOffB, hSome⟩ := hStatic sops hParse
+  unfold sopsSigOpsAtOffset at hOffB
+  cases hOff : sopsSigOpsAtOffsetAux (some 0) targetOff sops with
+  | none => simp [hOff] at hOffB
+  | some outOff =>
+      cases hC : checkBsvStaticSpannedOps sops stk alt with
+      | none => rw [hC] at hSome; cases hSome
+      | some p =>
+          have hAuth := sopsSigOpsAtOffsetAux_auth_sound tx inputIdx fullLockingScript ecdsaVerify pushTxFlag targetOff hTxBound
+            (sizeOf sops) { bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags with halted := false }
+            (some 0) outOff sops s (Nat.le_refl _) rfl rfl rfl (fun o h => by cases h; rfl) hPre hOff (Or.inl hNoNF)
+          exact (bsvConsensusSpannedTraceAligned_of_static_and_auth _ sops stk alt p.1 p.2 s rfl hC hRel hAuth).1
+
+/-- **Wave 67 Zero-`BsvConsensusBytesAligned` Discharge for Arbitrary Sig-Using Scripts (FULL Strict BSV Flags + BIP-146 Witness Only):** -/
+theorem bsvConsensusBytesAligned_of_static_txBound_strict
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (pushTxFlag : UInt8) (targetOff : Nat)
+    (codeBytes : ByteArray) (stk alt : List AbsSlot) (s : StackState)
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hPre : s.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) pushTxFlag)
+    (hStatic : ∀ sops, parseScriptWithOffsets codeBytes = .ok sops →
+      sopsSigOpsAtOffset targetOff sops = true ∧
+      (checkBsvStaticSpannedOps sops stk alt).isSome = true)
+    (hRel : AbsStateRel stk alt s)
+    (hNFWitness : ∀ sops, parseScriptWithOffsets codeBytes = .ok sops →
+      NullFailCompliantWitness
+        { bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags with halted := false }
+        sops s) :
+    BsvConsensusBytesAligned
+      (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags)
+      codeBytes s := by
+  intro sops hParse
+  obtain ⟨hOffB, hSome⟩ := hStatic sops hParse
+  unfold sopsSigOpsAtOffset at hOffB
+  cases hOff : sopsSigOpsAtOffsetAux (some 0) targetOff sops with
+  | none => simp [hOff] at hOffB
+  | some outOff =>
+      cases hC : checkBsvStaticSpannedOps sops stk alt with
+      | none => rw [hC] at hSome; cases hSome
+      | some p =>
+          have hAuth := sopsSigOpsAtOffsetAux_auth_sound tx inputIdx fullLockingScript ecdsaVerify pushTxFlag targetOff hTxBound
+            (sizeOf sops) { bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags with halted := false }
+            (some 0) outOff sops s (Nat.le_refl _) rfl rfl rfl (fun o h => by cases h; rfl) hPre hOff
+            (Or.inr (Or.inr (hNFWitness sops hParse)))
+          exact (bsvConsensusSpannedTraceAligned_of_static_and_auth _ sops stk alt p.1 p.2 s rfl hC hRel hAuth).1
+
+/-- **Wave 67 Zero-`BsvConsensusBytesAligned` Sig-Using Capstone 1 (Stateless CF, Verify-Only, FULL Strict BSV Flags):** -/
+theorem compileHexSafe_complete_cf_bsvConsensus_txBound_verifyOnly_acceptAgreesClean
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (pushTxFlag : UInt8) (targetOff : Nat)
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (hex : String) (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (initAbsStk : List AbsSlot)
+    (hPG : flags.postGenesis = true)
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) pushTxFlag)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hCF : compSimCFVerifiedB p = true)
+    (hVer : checkCompileHexCompleteCF p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hAbsRel : AbsStackRel initAbsStk initialStack.stack)
+    (hCleanPrefix : ∀ bytes, hexToBytes hex = some bytes → codePrefixCleanForOpReturn bytes.toList 0 = true)
+    (hStatic : ∀ bytes sops, hexToBytes hex = some bytes → parseScriptWithOffsets bytes = .ok sops →
+      sopsSigOpsAtOffset targetOff sops = true ∧
+      sopsOnlyVerifySigOps sops = true ∧
+      (checkBsvStaticSpannedOps sops initAbsStk []).isSome = true) :
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+        (runBsvConsensusBytes env bytes initialStack) ∧
+      (∀ sFinal, runBsvConsensusBytes env bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) :=
+  compileHexSafe_complete_cf_bsvConsensus_acceptAgreesClean
+    (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags)
+    p m Γ0 hex initialAnf initialStack hPG hCompileHex hCF hVer hPub hΓ0 hInv hAlt0 hT hProps hParams hGates hCleanPrefix
+    (fun bytes hHex => bsvConsensusBytesAligned_of_static_txBound_verifyOnly
+      tx inputIdx fullLockingScript ecdsaVerify flags pushTxFlag targetOff bytes initAbsStk [] initialStack
+      hTxBound hPre (fun sops hP => hStatic bytes sops hHex hP) ⟨hAbsRel, by rw [hAlt0]; trivial⟩)
+
+/-- **Wave 67 Zero-`BsvConsensusBytesAligned`, Zero-`PushTxOracleConsistent` Stateful Capstone
+(Single-Method Stateful + `OP_PUSH_TX` + Post-Genesis `OP_RETURN <stateTail>`, Verify-Only, FULL Strict BSV Flags):**
+Discharges BOTH `BsvConsensusBytesAligned` AND `PushTxOracleConsistentFor` directly from
+`AuthBackendTxBound ecdsaVerify` + `EcdsaVerifySoundForAnyS ecdsaVerify` + decidable static checks! -/
+theorem compileHexSafe_complete_stateful_bsvConsensus_txBound_verifyOnly_acceptAgreesClean_lowS
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (targetOff : Nat) (realPre : ByteArray)
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (codePart stateTail : ByteArray) (hex : String) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (initAbsStk : List AbsSlot)
+    (hPG : flags.postGenesis = true)
+    (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) (pushTxFlagByte sp.flag))
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hVer : checkCompileHexCompleteStateful p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hSplit : splitStatefulBody m.body = some sp)
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      Emit.publicMethodsOf (compileHexStackOf p) = [sm] →
+      peelParamGates p m sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hAbsRel : AbsStackRel initAbsStk initialStack.stack)
+    (hCleanPrefix : ∀ bytes, hexToBytes hex = some bytes → codePrefixCleanForOpReturn bytes.toList 0 = true)
+    (hStatic : ∀ bytes sops, hexToBytes hex = some bytes → parseScriptWithOffsets bytes = .ok sops →
+      sopsSigOpsAtOffset targetOff sops = true ∧
+      sopsOnlyVerifySigOps sops = true ∧
+      (checkBsvStaticSpannedOps sops initAbsStk []).isSome = true) :
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties (methodUsesCodePart p.methods p.properties m) codePart p.methods initialAnf m.body)
+        (runBsvConsensusBytes env (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) initialStack) ∧
+      (∀ sFinal,
+        runBsvConsensusBytes env (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
+  have hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag) := by
+    rw [hPre]
+    exact (Bip143TxDerivation.pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) (pushTxFlagByte sp.flag) realPre
+      hForkId hEcdsa hTxBound hRealPre).1
+  exact compileHexSafe_complete_stateful_bsvConsensus_acceptAgreesClean_lowS
+    (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags)
+    p m Γ0 codePart stateTail hex sp initialAnf initialStack hPG hCompileHex hVer hPub hSplit hΓ0 hOracle
+    hEntry hGates hCodeLen hPinTop hCleanPrefix
+    (fun bytes hHex => bsvConsensusBytesAligned_of_static_txBound_verifyOnly
+      tx inputIdx fullLockingScript ecdsaVerify flags (pushTxFlagByte sp.flag) targetOff bytes initAbsStk [] initialStack
+      hTxBound hPre (fun sops hP => hStatic bytes sops hHex hP) ⟨hAbsRel, by rw [hEntry.altEmpty]; trivial⟩)
+
+/-- **Wave 67 Zero-`BsvConsensusBytesAligned` Sig-Using Capstone 3 (Stateless CF, Arbitrary Sig Ops, `nVersion2`):** -/
+theorem compileHexSafe_complete_cf_bsvConsensus_txBound_nVersion2_acceptAgreesClean
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flags : BsvExecFlags) (pushTxFlag : UInt8) (targetOff : Nat)
+    (p : ANFProgram) (m : ANFMethod) (Γ0 : List (String × ValType))
+    (hex : String) (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (initAbsStk : List AbsSlot)
+    (hPG : flags.postGenesis = true)
+    (hNoNF : flags.requireNullFail = false)
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (fullLockingScript.extract targetOff fullLockingScript.size) pushTxFlag)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hCF : compSimCFVerifiedB p = true)
+    (hVer : checkCompileHexCompleteCF p = true)
+    (hPub : p.methods.filter (·.isPublic) = [m])
+    (hΓ0 : initialParamTypes? m.params = some Γ0)
+    (hInv : StackInv (m.params.map (fun q => some q.name)).reverse initialAnf initialStack)
+    (hAlt0 : initialStack.altstack = [])
+    (hT : TypedEnv Γ0 initialAnf)
+    (hProps : PropsMatch p.properties initialAnf)
+    (hParams : ParamsBound (m.params.map (·.name)) initialAnf)
+    (hGates : ParamsSatisfyGates p m initialStack)
+    (hAbsRel : AbsStackRel initAbsStk initialStack.stack)
+    (hCleanPrefix : ∀ bytes, hexToBytes hex = some bytes → codePrefixCleanForOpReturn bytes.toList 0 = true)
+    (hStatic : ∀ bytes sops, hexToBytes hex = some bytes → parseScriptWithOffsets bytes = .ok sops →
+      sopsSigOpsAtOffset targetOff sops = true ∧
+      (checkBsvStaticSpannedOps sops initAbsStk []).isSome = true) :
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsP p.methods initialAnf m.body)
+        (runBsvConsensusBytes env bytes initialStack) ∧
+      (∀ sFinal, runBsvConsensusBytes env bytes initialStack = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) :=
+  compileHexSafe_complete_cf_bsvConsensus_acceptAgreesClean
+    (bsvConsensusEnvOfSpendingTx tx inputIdx fullLockingScript ecdsaVerify flags)
+    p m Γ0 hex initialAnf initialStack hPG hCompileHex hCF hVer hPub hΓ0 hInv hAlt0 hT hProps hParams hGates hCleanPrefix
+    (fun bytes hHex => bsvConsensusBytesAligned_of_static_txBound_nVersion2
+      tx inputIdx fullLockingScript ecdsaVerify flags pushTxFlag targetOff bytes initAbsStk [] initialStack
+      hNoNF hTxBound hPre (fun sops hP => hStatic bytes sops hHex hP) ⟨hAbsRel, by rw [hAlt0]; trivial⟩)
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms bsvAuthOnly_of_noSigOps
@@ -2102,6 +3044,12 @@ theorem sigFree_arith_hash_bsvStatic_ok :
 #audit_axioms pushTxLowSOps_0x43_bsvStatic_ok
 #audit_axioms multisig2of3_bsvStatic_ok
 #audit_axioms sigFree_arith_hash_bsvStatic_ok
+#audit_axioms bsvConsensusBytesAligned_of_static_txBound_verifyOnly
+#audit_axioms bsvConsensusBytesAligned_of_static_txBound_nVersion2
+#audit_axioms bsvConsensusBytesAligned_of_static_txBound_strict
+#audit_axioms compileHexSafe_complete_cf_bsvConsensus_txBound_verifyOnly_acceptAgreesClean
+#audit_axioms compileHexSafe_complete_stateful_bsvConsensus_txBound_verifyOnly_acceptAgreesClean_lowS
+#audit_axioms compileHexSafe_complete_cf_bsvConsensus_txBound_nVersion2_acceptAgreesClean
 
 end BsvConsensusStatic
 end CompSim

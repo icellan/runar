@@ -262,7 +262,7 @@ private theorem stackInvLive_addBinding_mask {sm : StackMap} {tags : List SlotTa
     StackInvLive sm (maskRef sm tags bn) (anf.addBinding bn v) stk := by
   have hMaskLen : (maskRef sm tags bn).length = sm.length :=
     maskRef_length_ext sm tags bn hInv.tagsLenEq
-  refine ⟨hInv.lenEq, hMaskLen, ?_⟩
+  refine ⟨hInv.lenEq, hMaskLen, ?_, hInv.txCtxEq⟩
   intro i nm hGet
   have hTagAt := maskRef_getElem?_ext sm tags bn i hInv.tagsLenEq
   rw [hTagAt, hGet]
@@ -514,7 +514,7 @@ private theorem sim_loadTypedArgsExt (idx : Nat) (lastUses : List (String × Nat
                   have hInvCur : StackInvLive (pushedSm ++ smOuter)
                       (List.replicate pushedSm.length .ref ++ tagsOuter) anf stk := by
                     refine ⟨by rw [hStk, List.length_append, List.length_append, hPLen, hInvOuter.lenEq],
-                            by simp [hInvOuter.tagsLenEq], ?_⟩
+                            by simp [hInvOuter.tagsLenEq], ?_, hInvOuter.txCtxEq⟩
                     intro i nm hi
                     by_cases hLt : i < pushedSm.length
                     · have hLtR : i < (List.replicate pushedSm.length SlotTag.ref).length := by simp; omega
@@ -910,7 +910,7 @@ private theorem evalValueP_pure_state_eq (progMethods : List ANFMethod) (anf : A
       unfold ANF.Eval.evalValueP at hEv
       simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at hEv
       cases h1 : args.mapM (ANF.Eval.lookupRef anf) <;> rw [h1] at hEv <;> simp at hEv
-      cases h2 : ANF.Eval.callBuiltin? func _ <;> rw [h2] at hEv <;> simp at hEv
+      cases h2 : ANF.Eval.callBuiltin? func _ anf.txCtx <;> rw [h2] at hEv <;> simp at hEv
       rename_i opt; cases opt <;> simp at hEv
       exact hEv.2.symm
   | assert ref =>
@@ -1255,7 +1255,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                             constEnvAll_addBinding_filter hCEnv bn vRes,
                                             arrayEnvAll_addBinding_filter hAEnv bn vRes,
                                             rfl, rfl, rfl, rfl⟩
-                                          · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResSigs, hResPks, hAnfB,
+                                          · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResSigs, hResPks, hInv.txCtxEq, hAnfB,
                                                   Bind.bind, Except.bind, Pure.pure, Except.pure]
                                           · dsimp only
                                             rw [Stack.Eval.runOps_append]
@@ -1271,7 +1271,7 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                             exact stackInvLive_push hMask bn .ref vRes (resolveRef_addBinding_eq_ext anf bn vRes)
                                         · right
                                           refine ⟨e1, e2, ?_, ?_⟩
-                                          · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResSigs, hResPks, hAnfErr,
+                                          · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hResSigs, hResPks, hInv.txCtxEq, hAnfErr,
                                                   Bind.bind, Except.bind, Pure.pure, Except.pure]
                                           · dsimp only
                                             rw [Stack.Eval.runOps_append]
@@ -1440,8 +1440,11 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                   constEnvAll_addBinding_filter hCEnv bn vRes,
                                   arrayEnvAll_addBinding_filter hAEnv bn vRes,
                                   hAltD, hPrD, hOutD, hPreD⟩
-                                · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef,
-                                        hResTri.1, hResTri.2.1, hResTri.2.2, hResDepth, hAnfB,
+                                · have hCBTx : ANF.Eval.callBuiltin? func [.vBytes bsLeaf, .vBytes bsProof, .vBigint iIdx, .vBigint di] anf.txCtx =
+                                      ANF.Eval.callBuiltin? func [.vBytes bsLeaf, .vBytes bsProof, .vBigint iIdx, .vBigint di] ByteArray.empty := by
+                                    rcases hMFunc with rfl | rfl <;> rfl
+                                  simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef,
+                                        hResTri.1, hResTri.2.1, hResTri.2.2, hResDepth, hCBTx, hAnfB,
                                         Bind.bind, Except.bind, Pure.pure, Except.pure]
                                 · dsimp only
                                   rw [Stack.Eval.runOps_append]
@@ -1453,8 +1456,11 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                   exact stackInvLive_push hMask bn .ref vRes (resolveRef_addBinding_eq_ext anf bn vRes)
                               · right
                                 refine ⟨e1, e2, ?_, ?_⟩
-                                · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef,
-                                        hResTri.1, hResTri.2.1, hResTri.2.2, hResDepth, hAnfErr,
+                                · have hCBTx : ANF.Eval.callBuiltin? func [.vBytes bsLeaf, .vBytes bsProof, .vBigint iIdx, .vBigint di] anf.txCtx =
+                                      ANF.Eval.callBuiltin? func [.vBytes bsLeaf, .vBytes bsProof, .vBigint iIdx, .vBigint di] ByteArray.empty := by
+                                    rcases hMFunc with rfl | rfl <;> rfl
+                                  simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef,
+                                        hResTri.1, hResTri.2.1, hResTri.2.2, hResDepth, hCBTx, hAnfErr,
                                         Bind.bind, Except.bind, Pure.pure, Except.pure]
                                 · dsimp only
                                   rw [Stack.Eval.runOps_append]
@@ -1575,8 +1581,10 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                       constEnvAll_addBinding_filter hCEnv bn vRes,
                                       arrayEnvAll_addBinding_filter hAEnv bn vRes,
                                       rfl, rfl, rfl, rfl⟩
-                                    · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef,
-                                            hResQuad.1, hResQuad.2.1, hResQuad.2.2.1, hResQuad.2.2.2, hAnfB,
+                                    · have hCBTx : ANF.Eval.callBuiltin? "verifyRabinSig" [.vBytes bsMsg, .vBytes bsSig, .vBytes bsPad, .vBytes bsPk] anf.txCtx =
+                                          ANF.Eval.callBuiltin? "verifyRabinSig" [.vBytes bsMsg, .vBytes bsSig, .vBytes bsPad, .vBytes bsPk] ByteArray.empty := rfl
+                                      simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef,
+                                            hResQuad.1, hResQuad.2.1, hResQuad.2.2.1, hResQuad.2.2.2, hCBTx, hAnfB,
                                             Bind.bind, Except.bind, Pure.pure, Except.pure]
                                     · dsimp only
                                       rw [Stack.Eval.runOps_append]
@@ -1588,8 +1596,10 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                                       exact stackInvLive_push hMask bn .ref vRes (resolveRef_addBinding_eq_ext anf bn vRes)
                                   · right
                                     refine ⟨e1, e2, ?_, ?_⟩
-                                    · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef,
-                                            hResQuad.1, hResQuad.2.1, hResQuad.2.2.1, hResQuad.2.2.2, hAnfErr,
+                                    · have hCBTx : ANF.Eval.callBuiltin? "verifyRabinSig" [.vBytes bsMsg, .vBytes bsSig, .vBytes bsPad, .vBytes bsPk] anf.txCtx =
+                                          ANF.Eval.callBuiltin? "verifyRabinSig" [.vBytes bsMsg, .vBytes bsSig, .vBytes bsPad, .vBytes bsPk] ByteArray.empty := rfl
+                                      simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef,
+                                            hResQuad.1, hResQuad.2.1, hResQuad.2.2.1, hResQuad.2.2.2, hCBTx, hAnfErr,
                                             Bind.bind, Except.bind, Pure.pure, Except.pure]
                                     · dsimp only
                                       rw [Stack.Eval.runOps_append]
@@ -1705,7 +1715,14 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                               constEnvAll_addBinding_filter hCEnv bn vRes,
                               arrayEnvAll_addBinding_filter hAEnv bn vRes,
                               rfl, rfl, rfl, rfl⟩
-                            · simp [hLookupMap, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                            · have hCBTx : ANF.Eval.callBuiltin? func argVals anf.txCtx =
+                                  ANF.Eval.callBuiltin? func argVals ByteArray.empty := by
+                                have h1 : func ≠ "checkSig" := by intro h; subst h; cases hCD
+                                have h2 : func ≠ "checkMultiSig" := by intro h; subst h; cases hCD
+                                have h3 : func ≠ "checkPreimage" := by intro h; subst h; cases hCD
+                                unfold ANF.Eval.callBuiltin?
+                                split <;> first | rfl | exact absurd rfl h1 | exact absurd rfl h2 | exact absurd rfl h3
+                              simp [hLookupMap, hCBTx, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
                             · dsimp only
                               rw [Stack.Eval.runOps_append]
                               change (match runOps (Lower.lowerArgsLive idx lastUses outerProtected args ([] ++ sm) args).1 stk with
@@ -1716,7 +1733,14 @@ private theorem sim_stepExt (progMethods : List ANFMethod) (props : List ANFProp
                               exact stackInvLive_push hMask bn .ref vRes (resolveRef_addBinding_eq_ext anf bn vRes)
                           · right
                             refine ⟨e1, e2, ?_, ?_⟩
-                            · simp [hLookupMap, hAnfErr, Bind.bind, Except.bind]
+                            · have hCBTx : ANF.Eval.callBuiltin? func argVals anf.txCtx =
+                                  ANF.Eval.callBuiltin? func argVals ByteArray.empty := by
+                                have h1 : func ≠ "checkSig" := by intro h; subst h; cases hCD
+                                have h2 : func ≠ "checkMultiSig" := by intro h; subst h; cases hCD
+                                have h3 : func ≠ "checkPreimage" := by intro h; subst h; cases hCD
+                                unfold ANF.Eval.callBuiltin?
+                                split <;> first | rfl | exact absurd rfl h1 | exact absurd rfl h2 | exact absurd rfl h3
+                              simp [hLookupMap, hCBTx, hAnfErr, Bind.bind, Except.bind]
                             · dsimp only
                               rw [Stack.Eval.runOps_append]
                               change (match runOps (Lower.lowerArgsLive idx lastUses outerProtected args ([] ++ sm) args).1 stk with

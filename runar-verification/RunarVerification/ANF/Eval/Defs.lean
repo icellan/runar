@@ -140,6 +140,10 @@ structure State where
   props    : List (String × Value) := []
   bindings : List (String × Value) := []
   outputs  : List Output := []
+  /-- Transaction authentication context key (defaults to empty for legacy/tx-agnostic
+  evaluation; set to `Bip143TxDerivation.encodeTxAuthKey tx inputIdx scriptCode flag`
+  for multi-transaction-safe `checkSigTx` / `checkMultiSigTx` / `checkPreimageTx`). -/
+  txCtx    : ByteArray := ByteArray.empty
   deriving Inhabited
 
 namespace State
@@ -1755,51 +1759,60 @@ def extractOutputHash   (preimage : ByteArray) : ByteArray := preimage.extract (
 def extractLocktime     (preimage : ByteArray) : Int       := decodeLE32 preimage (preimage.size - 8)
 def extractSigHashType  (preimage : ByteArray) : Int       := decodeLE32 preimage (preimage.size - 4)
 
--- Signature verifiers are supplied by the execution environment. The
--- `checkMultiSigStack` field preserves the Stack VM's current single-byte
--- abstraction for `OP_CHECKMULTISIG` until full stack parsing is modelled.
+-- Signature verifiers are supplied by the execution environment and indexed by
+-- a transaction-context key `txCtx` (so distinct transactions `txA ≠ txB` can be
+-- authenticated simultaneously without conflicting on a single global predicate).
+-- The `checkMultiSigStack` field preserves the Stack VM's legacy single-byte
+-- fallback adapter for `OP_CHECKMULTISIG`.
 structure AuthBackend where
-  checkSig : ByteArray → ByteArray → Bool
-  checkMultiSig : List ByteArray → List ByteArray → Bool
+  checkSigTx : ByteArray → ByteArray → ByteArray → Bool
+  checkMultiSigTx : ByteArray → List ByteArray → List ByteArray → Bool
   checkMultiSigStack : ByteArray → Bool
 
 private def missingAuthBackend (name : String) : Bool :=
   panic! s!"external {name} auth backend required for Lean execution"
 
 private def executableAuthBackend : AuthBackend where
-  checkSig := fun _ _ => missingAuthBackend "checkSig"
-  checkMultiSig := fun _ _ => missingAuthBackend "checkMultiSig"
+  checkSigTx := fun _ _ _ => missingAuthBackend "checkSig"
+  checkMultiSigTx := fun _ _ _ => missingAuthBackend "checkMultiSig"
   checkMultiSigStack := fun _ => missingAuthBackend "checkMultiSigStack"
 
 @[implemented_by executableAuthBackend]
 axiom authBackend : AuthBackend
 
+def checkSigTx (txCtx sig pubkey : ByteArray) : Bool :=
+  authBackend.checkSigTx txCtx sig pubkey
+
+def checkMultiSigTx (txCtx : ByteArray) (sigs pubkeys : List ByteArray) : Bool :=
+  authBackend.checkMultiSigTx txCtx sigs pubkeys
+
 def checkSig (sig pubkey : ByteArray) : Bool :=
-  authBackend.checkSig sig pubkey
+  checkSigTx ByteArray.empty sig pubkey
 
 def checkMultiSig (sigs pubkeys : List ByteArray) : Bool :=
-  authBackend.checkMultiSig sigs pubkeys
+  checkMultiSigTx ByteArray.empty sigs pubkeys
 
 def checkMultiSigStack (payload : ByteArray) : Bool :=
   authBackend.checkMultiSigStack payload
--- Preimage validation is supplied by the execution environment. The
--- concrete BIP-143 byte layout is modelled by `Stack.TxContext`; this
--- backend decides whether a candidate payload is valid for the implicit
--- transaction context used by the script under evaluation.
+-- Preimage validation is supplied by the execution environment and indexed by
+-- the same transaction-context key `txCtx` as `AuthBackend`.
 structure PreimageBackend where
-  checkPreimage : ByteArray → Bool
+  checkPreimageTx : ByteArray → ByteArray → Bool
 
 private def missingPreimageBackend (name : String) : Bool :=
   panic! s!"external {name} preimage backend required for Lean execution"
 
 private def executablePreimageBackend : PreimageBackend where
-  checkPreimage := fun _ => missingPreimageBackend "checkPreimage"
+  checkPreimageTx := fun _ _ => missingPreimageBackend "checkPreimage"
 
 @[implemented_by executablePreimageBackend]
 axiom preimageBackend : PreimageBackend
 
+def checkPreimageTx (txCtx preimage : ByteArray) : Bool :=
+  preimageBackend.checkPreimageTx txCtx preimage
+
 def checkPreimage (preimage : ByteArray) : Bool :=
-  preimageBackend.checkPreimage preimage
+  checkPreimageTx ByteArray.empty preimage
 
 -- Output construction.
 --
@@ -2164,7 +2177,8 @@ Best-effort dispatch for the documented "concrete" built-ins. Returns
 `none` for any built-in that is intentionally axiomatized at this stage;
 the caller treats `none` as `EvalError.unsupported` for now.
 -/
-def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value) :=
+def callBuiltin? (func : String) (args : List Value) (txCtx : ByteArray := ByteArray.empty) :
+    EvalResult (Option Value) :=
   match func with
   | "cat"  => return evalCat? args
   | "len"  => return evalLen? args
@@ -2367,17 +2381,17 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
           | none => return none
       | _ => return none
   | "checkSig" =>
-      -- Two-arg ECDSA signature check routed through the shared
+      -- Two-arg ECDSA signature check routed through the shared tx-indexed
       -- `Crypto.authBackend` (matching `Stack.Eval.runOpcode "OP_CHECKSIG"`).
       -- Introduces zero new axioms.
       match args with
       | [sigV, pkV] =>
           match sigV.asBytes?, pkV.asBytes? with
-          | some sigB, some pkB => return some (.vBool (Crypto.checkSig sigB pkB))
+          | some sigB, some pkB => return some (.vBool (Crypto.checkSigTx txCtx sigB pkB))
           | _, _ => return none
       | _ => return none
   | "checkMultiSig" =>
-      -- Multi-signature check routed through the shared `Crypto.authBackend`
+      -- Multi-signature check routed through the shared tx-indexed `Crypto.authBackend`
       -- (matching `Stack.Eval.runCheckMultiSigFull`). Receives encoded byte
       -- lists produced by `.arrayLiteral`. Introduces zero new axioms.
       match args with
@@ -2387,7 +2401,7 @@ def callBuiltin? (func : String) (args : List Value) : EvalResult (Option Value)
               if sigs.length > pks.length then
                 .error (.typeError "checkMultiSig signature count exceeds pubkey count")
               else
-                return some (.vBool (Crypto.checkMultiSig sigs pks))
+                return some (.vBool (Crypto.checkMultiSigTx txCtx sigs pks))
           | _, _ => return none
       | _ => return none
   | "merkleRootSha256" =>
@@ -3012,7 +3026,7 @@ def evalValue (s : State) : ANFValue → EvalResult (Value × State)
       return (res, s)
   | .call func args => do
       let argVs ← args.mapM (lookupRef s)
-      match ← callBuiltin? func argVs with
+      match ← callBuiltin? func argVs s.txCtx with
       | some v => return (v, s)
       | none   => .error (.unsupported s!"builtin {func} (axiomatized — see Crypto)")
   | .methodCall _obj _method _args =>
@@ -3064,7 +3078,7 @@ def evalValue (s : State) : ANFValue → EvalResult (Value × State)
   | .checkPreimage preimage _ _ => do
       let pv ← lookupRef s preimage
       match pv.asBytes? with
-      | some bytes => .ok (.vBool (Crypto.checkPreimage bytes), s)
+      | some bytes => .ok (.vBool (Crypto.checkPreimageTx s.txCtx bytes), s)
       | none => .error (.typeError "checkPreimage expects bytes")
   | .deserializeState _preimage =>
       -- Framework intrinsic: in production, parses the codePart bytes
@@ -3214,7 +3228,7 @@ def evalMethodCall (methods : List ANFMethod) (s : State)
   | some m =>
       let paramNames := m.params.map (·.name)
       let boundParams ← bindCallArgs s args paramNames
-      let calleeState : State := { params := boundParams, props := s.props }
+      let calleeState : State := { params := boundParams, props := s.props, txCtx := s.txCtx }
       let calleeOut ← evalBindings calleeState m.body
       match m.body.getLast? with
       | some b =>
@@ -3281,7 +3295,7 @@ def evalValueP (methods : List ANFMethod) (s : State) : ANFValue → EvalResult 
       return (res, s)
   | .call func args => do
       let argVs ← args.mapM (lookupRef s)
-      match ← callBuiltin? func argVs with
+      match ← callBuiltin? func argVs s.txCtx with
       | some v => return (v, s)
       | none   => .error (.unsupported s!"builtin {func} (axiomatized — see Crypto)")
   | .methodCall obj method args =>
@@ -3325,7 +3339,7 @@ def evalValueP (methods : List ANFMethod) (s : State) : ANFValue → EvalResult 
   | .checkPreimage preimage _ _ => do
       let pv ← lookupRef s preimage
       match pv.asBytes? with
-      | some bytes => .ok (.vBool (Crypto.checkPreimage bytes), s)
+      | some bytes => .ok (.vBool (Crypto.checkPreimageTx s.txCtx bytes), s)
       | none => .error (.typeError "checkPreimage expects bytes")
   | .deserializeState _preimage =>
       .ok (.vOpaque ByteArray.empty, s)
@@ -3533,8 +3547,9 @@ private theorem evalPack?_not_vOpaque (args : List Value) {v : Value}
   repeat (any_goals split at h)
   all_goals simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
 
-theorem callBuiltin?_not_vOpaque (fn : String) (args : List Value) {v : Value}
-    (h : callBuiltin? fn args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+theorem callBuiltin?_not_vOpaque (fn : String) (args : List Value)
+    (txCtx : ByteArray := ByteArray.empty) {v : Value}
+    (h : callBuiltin? fn args txCtx = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
   intro b hb; subst hb
   unfold callBuiltin? at h
   split at h

@@ -817,17 +817,17 @@ theorem txBoundCheckSig_agrees_with_base_when_bound
     (sig pk : ByteArray) (rest : List Value) (s : StackState)
     (hStk : s.stack = .vBytes pk :: .vBytes sig :: rest)
     (hBound :
-      ANF.Eval.Crypto.checkSig sig pk =
+      ANF.Eval.Crypto.checkSigTx s.preimage sig pk =
         (if sig.size == 0 then false
          else if (sig.get! (sig.size - 1) &&& 0x40) == 0 then false
          else match computeSighash codeSep (sig.get! (sig.size - 1)) with
               | some sh => ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh
               | none => false))
-    (hNullFailSafe : sig.size = 0 ∨ ANF.Eval.Crypto.checkSig sig pk = true) :
+    (hNullFailSafe : sig.size = 0 ∨ ANF.Eval.Crypto.checkSigTx s.preimage sig pk = true) :
     txBoundCheckSig ecdsaVerify computeSighash codeSep flags sig pk rest s =
       runOpcode "OP_CHECKSIG" s := by
   have hBase : runOpcode "OP_CHECKSIG" s =
-      .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSig sig pk))) := by
+      .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSigTx s.preimage sig pk))) := by
     cases s; simp only at hStk; subst hStk; rfl
   rw [hBase]
   unfold txBoundCheckSig

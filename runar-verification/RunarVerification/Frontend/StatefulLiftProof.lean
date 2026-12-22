@@ -33,18 +33,21 @@ structure SASTEqNonLu (s1 s2 : SASTState) : Prop where
   outputsEq : s1.outputs = s2.outputs
   propsEq   : ∀ k, s1.lookupProp k = s2.lookupProp k
   localsEq  : ∀ x, isLuName x = false → s1.lookupLocal x = s2.lookupLocal x
+  txCtxEq   : s1.txCtx = s2.txCtx
 
 theorem SASTEqNonLu.refl (s : SASTState) : SASTEqNonLu s s where
   paramsEq := rfl
   outputsEq := rfl
   propsEq := fun _ => rfl
   localsEq := fun _ _ => rfl
+  txCtxEq := rfl
 
 theorem SASTEqNonLu.symm {s1 s2 : SASTState} (h : SASTEqNonLu s1 s2) : SASTEqNonLu s2 s1 where
   paramsEq := h.paramsEq.symm
   outputsEq := h.outputsEq.symm
   propsEq := fun k => (h.propsEq k).symm
   localsEq := fun x hx => (h.localsEq x hx).symm
+  txCtxEq := h.txCtxEq.symm
 
 theorem SASTEqNonLu.trans {s1 s2 s3 : SASTState}
     (h1 : SASTEqNonLu s1 s2) (h2 : SASTEqNonLu s2 s3) : SASTEqNonLu s1 s3 where
@@ -52,6 +55,7 @@ theorem SASTEqNonLu.trans {s1 s2 s3 : SASTState}
   outputsEq := h1.outputsEq.trans h2.outputsEq
   propsEq := fun k => (h1.propsEq k).trans (h2.propsEq k)
   localsEq := fun x hx => (h1.localsEq x hx).trans (h2.localsEq x hx)
+  txCtxEq := h1.txCtxEq.trans h2.txCtxEq
 
 theorem lookupProp_setProp_self_sast (s : SASTState) (nm : String) (v : Value) :
     (s.setProp nm v).lookupProp nm = some v := by
@@ -105,6 +109,7 @@ theorem SASTEqNonLu.setProp {s1 s2 : SASTState} (h : SASTEqNonLu s1 s2) (nm : St
     · subst hEq; rw [lookupProp_setProp_self_sast, lookupProp_setProp_self_sast]
     · rw [lookupProp_setProp_ne_sast _ _ hEq, lookupProp_setProp_ne_sast _ _ hEq, h.propsEq k]
   localsEq := h.localsEq
+  txCtxEq := h.txCtxEq
 
 theorem SASTEqNonLu.setProp_same {s1 s2 : SASTState} (h : SASTEqNonLu s1 s2)
     (nm : String) (v : Value) (hLk : s1.lookupProp nm = some v) :
@@ -113,6 +118,7 @@ theorem SASTEqNonLu.setProp_same {s1 s2 : SASTState} (h : SASTEqNonLu s1 s2)
   outputsEq := h.outputsEq
   propsEq := fun k => (lookupProp_setProp_same_sast s1 nm v hLk k).trans (h.propsEq k)
   localsEq := h.localsEq
+  txCtxEq := h.txCtxEq
 
 theorem SASTEqNonLu.setLocal_lu {s1 s2 : SASTState} (h : SASTEqNonLu s1 s2)
     (nm : String) (v : Value) (hLu : isLuName nm = true) :
@@ -124,6 +130,7 @@ theorem SASTEqNonLu.setLocal_lu {s1 s2 : SASTState} (h : SASTEqNonLu s1 s2)
     have hNe : nm ≠ x := fun hEq => by subst hEq; rw [hLu] at hx; cases hx
     rw [lookupLocal_setLocal_ne_lift s1 v hNe]
     exact h.localsEq x hx
+  txCtxEq := h.txCtxEq
 
 theorem SASTEqNonLu.setLocal_both {s1 s2 : SASTState} (h : SASTEqNonLu s1 s2)
     (nm : String) (v : Value) :
@@ -136,6 +143,7 @@ theorem SASTEqNonLu.setLocal_both {s1 s2 : SASTState} (h : SASTEqNonLu s1 s2)
     · subst hEq; rw [lookupLocal_setLocal_self_lift, lookupLocal_setLocal_self_lift]
     · rw [lookupLocal_setLocal_ne_lift _ _ hEq, lookupLocal_setLocal_ne_lift _ _ hEq]
       exact h.localsEq x hx
+  txCtxEq := h.txCtxEq
 
 private theorem find?_filter_key_lift {α : Type} (p : String → Bool) (x : String) :
     ∀ (xs : List (String × α)),
@@ -169,6 +177,7 @@ theorem SASTEqNonLu.restoreScope {a1 a2 b1 b2 : SASTState}
   localsEq := fun x hx => by
     rw [SASTState.lookupLocal_restoreScope_lift, SASTState.lookupLocal_restoreScope_lift,
       hB.localsEq x hx, hA.localsEq x hx]
+  txCtxEq := hA.txCtxEq
 
 theorem serializeStatePropsChecked_lookupProp_congr (props : List ANFProperty)
     {s1 s2 : State} (hLk : ∀ nm, s1.lookupProp nm = s2.lookupProp nm) :
@@ -1244,6 +1253,7 @@ private structure SASTPropsEq (s1 s2 : SASTState) : Prop where
   localsEq  : s1.locals = s2.locals
   outputsEq : s1.outputs = s2.outputs
   propsEq   : ∀ k, s1.lookupProp k = s2.lookupProp k
+  txCtxEq   : s1.txCtx = s2.txCtx
 
 private theorem evalSExprNoCall_congr_props (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
     {s1 s2 : SASTState} (hEq : SASTPropsEq s1 s2) :
@@ -1271,14 +1281,14 @@ private theorem evalSExprNoCall_congr_props (props : List ANFProperty) (uc : Boo
           | unaryOp op o rt =>
               unfold evalSExprNoCall; rw [ih.1 o (by simp at hSz; omega)]
           | call f args =>
-              unfold evalSExprNoCall; rw [ih.2 args (by simp at hSz; omega)]
+              unfold evalSExprNoCall; rw [ih.2 args (by simp at hSz; omega), hEq.txCtxEq]
           | ternary c t e =>
               unfold evalSExprNoCall
               rw [ih.1 c (by simp at hSz; omega), ih.1 t (by simp at hSz; omega), ih.1 e (by simp at hSz; omega)]
           | arrayLit elems =>
               unfold evalSExprNoCall; rw [ih.2 elems (by simp at hSz; omega)]
           | checkPreimage p fl =>
-              unfold evalSExprNoCall; rw [ih.1 p (by simp at hSz; omega)]
+              unfold evalSExprNoCall; rw [ih.1 p (by simp at hSz; omega), hEq.txCtxEq]
           | getStateScript =>
               unfold evalSExprNoCall
               rw [serializeStatePropsChecked_lookupProp_congr props (s1 := s1.toPropsOnlyAnf) (s2 := s2.toPropsOnlyAnf)
@@ -1346,7 +1356,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
       | error e => rfl
       | ok v =>
           exact ⟨s1.setLocal nm v, rfl,
-            ⟨hEq.paramsEq, by simp [SASTState.setLocal, hEq.localsEq], hEq.outputsEq, hEq.propsEq⟩⟩
+            ⟨hEq.paramsEq, by simp [SASTState.setLocal, hEq.localsEq], hEq.outputsEq, hEq.propsEq, hEq.txCtxEq⟩⟩
   | assign nm val =>
       unfold evalSStmtNoCall
       rw [evalSExprNoCall_congr_props props uc cp hEq val]
@@ -1354,14 +1364,14 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
       | error e => rfl
       | ok v =>
           exact ⟨s1.setLocal nm v, rfl,
-            ⟨hEq.paramsEq, by simp [SASTState.setLocal, hEq.localsEq], hEq.outputsEq, hEq.propsEq⟩⟩
+            ⟨hEq.paramsEq, by simp [SASTState.setLocal, hEq.localsEq], hEq.outputsEq, hEq.propsEq, hEq.txCtxEq⟩⟩
   | updateProp nm val =>
       unfold evalSStmtNoCall
       rw [evalSExprNoCall_congr_props props uc cp hEq val]
       cases evalSExprNoCall props uc cp s2 val with
       | error e => rfl
       | ok v =>
-          refine ⟨s1.setProp nm v, rfl, ⟨hEq.paramsEq, hEq.localsEq, hEq.outputsEq, fun k => ?_⟩⟩
+          refine ⟨s1.setProp nm v, rfl, ⟨hEq.paramsEq, hEq.localsEq, hEq.outputsEq, fun k => ?_, hEq.txCtxEq⟩⟩
           by_cases hE : nm = k
           · subst hE; rw [lookupProp_setProp_self_sast, lookupProp_setProp_self_sast]
           · rw [lookupProp_setProp_ne_sast _ _ hE, lookupProp_setProp_ne_sast _ _ hE, hEq.propsEq k]
@@ -1392,7 +1402,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                       obtain ⟨s1', h1', hEq'⟩ := hIH
                       refine ⟨s1'.restoreScope s1, by simp [Bind.bind, Except.bind, h1'],
                         ⟨hEq'.paramsEq, by simp [SASTState.restoreScope, SASTState.lookupLocal, hEq.localsEq, hEq'.localsEq],
-                         hEq'.outputsEq, hEq'.propsEq⟩⟩
+                         hEq'.outputsEq, hEq'.propsEq, hEq'.txCtxEq⟩⟩
               | false =>
                   have hIH := evalSStmtsNoCall_congr_props props uc cp els s1 s2 hEq
                   cases hE : evalSStmtsNoCall props uc cp s2 els with
@@ -1402,7 +1412,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                       obtain ⟨s1', h1', hEq'⟩ := hIH
                       refine ⟨s1'.restoreScope s1, by simp [Bind.bind, Except.bind, h1'],
                         ⟨hEq'.paramsEq, by simp [SASTState.restoreScope, SASTState.lookupLocal, hEq.localsEq, hEq'.localsEq],
-                         hEq'.outputsEq, hEq'.propsEq⟩⟩
+                         hEq'.outputsEq, hEq'.propsEq, hEq'.txCtxEq⟩⟩
           | _ => rfl
   | ifOutput cond thn els bn =>
       unfold evalSStmtNoCall
@@ -1423,7 +1433,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                       obtain ⟨s1', h1', hEq'⟩ := hIH
                       let outV := if hasAnyOutputSStmts thn then v.getD (.vBytes ByteArray.empty) else .vBytes ByteArray.empty
                       refine ⟨(s1'.restoreScope s1).setLocal bn outV, ?_,
-                        ⟨hEq'.paramsEq, ?_, hEq'.outputsEq, hEq'.propsEq⟩⟩
+                        ⟨hEq'.paramsEq, ?_, hEq'.outputsEq, hEq'.propsEq, hEq'.txCtxEq⟩⟩
                       · simp only [h1']; rfl
                       · unfold SASTState.setLocal SASTState.restoreScope SASTState.lookupLocal
                         simp [hEq.localsEq, hEq'.localsEq, outV]
@@ -1436,7 +1446,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                       obtain ⟨s1', h1', hEq'⟩ := hIH
                       let outV := if hasAnyOutputSStmts els then v.getD (.vBytes ByteArray.empty) else .vBytes ByteArray.empty
                       refine ⟨(s1'.restoreScope s1).setLocal bn outV, ?_,
-                        ⟨hEq'.paramsEq, ?_, hEq'.outputsEq, hEq'.propsEq⟩⟩
+                        ⟨hEq'.paramsEq, ?_, hEq'.outputsEq, hEq'.propsEq, hEq'.txCtxEq⟩⟩
                       · simp only [h1']; rfl
                       · unfold SASTState.setLocal SASTState.restoreScope SASTState.lookupLocal
                         simp [hEq.localsEq, hEq'.localsEq, outV]
@@ -1467,10 +1477,16 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                   simp only []
                   have hF1 := foldl_setProp_fields decoded s1
                   have hF2 := foldl_setProp_fields decoded s2
+                  have hTxFold : ∀ (xs : List (String × Value)) (s : SASTState),
+                      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s).txCtx = s.txCtx := by
+                    intro xs; induction xs with
+                    | nil => intro _; rfl
+                    | cons _ rest ih => intro s; exact ih _
                   exact ⟨_, rfl, ⟨hF1.1.trans (hEq.paramsEq.trans hF2.1.symm),
                     hF1.2.1.trans (hEq.localsEq.trans hF2.2.1.symm),
                     hF1.2.2.trans (hEq.outputsEq.trans hF2.2.2.symm),
-                    foldl_setProp_propsEq decoded hEq.propsEq⟩⟩
+                    foldl_setProp_propsEq decoded hEq.propsEq,
+                    (hTxFold decoded s1).trans (hEq.txCtxEq.trans (hTxFold decoded s2).symm)⟩⟩
   | addOutput sats svs bn =>
       unfold evalSStmtNoCall
       rw [evalSExprNoCall_congr_props props uc cp hEq sats,
@@ -1497,9 +1513,9 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                           simp only []
                           cases bn with
                           | none =>
-                              exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq⟩⟩
+                              exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.txCtxEq⟩⟩
                           | some nm =>
-                              exact ⟨_, rfl, ⟨hEq.paramsEq, by unfold SASTState.setLocal; simp [hEq.localsEq], by unfold SASTState.setLocal; simp [hEq.outputsEq], hEq.propsEq⟩⟩
+                              exact ⟨_, rfl, ⟨hEq.paramsEq, by unfold SASTState.setLocal; simp [hEq.localsEq], by unfold SASTState.setLocal; simp [hEq.outputsEq], hEq.propsEq, hEq.txCtxEq⟩⟩
   | addRawOutput sats sb bn =>
       unfold evalSStmtNoCall
       rw [evalSExprNoCall_congr_props props uc cp hEq sats,
@@ -1525,9 +1541,9 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                           simp only []
                           cases bn with
                           | none =>
-                              exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq⟩⟩
+                              exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.txCtxEq⟩⟩
                           | some nm =>
-                              exact ⟨_, rfl, ⟨hEq.paramsEq, by unfold SASTState.setLocal; simp [hEq.localsEq], by unfold SASTState.setLocal; simp [hEq.outputsEq], hEq.propsEq⟩⟩
+                              exact ⟨_, rfl, ⟨hEq.paramsEq, by unfold SASTState.setLocal; simp [hEq.localsEq], by unfold SASTState.setLocal; simp [hEq.outputsEq], hEq.propsEq, hEq.txCtxEq⟩⟩
   | addDataOutput sats sb bn =>
       unfold evalSStmtNoCall
       rw [evalSExprNoCall_congr_props props uc cp hEq sats,
@@ -1553,9 +1569,9 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                           simp only []
                           cases bn with
                           | none =>
-                              exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq⟩⟩
+                              exact ⟨_, rfl, ⟨hEq.paramsEq, hEq.localsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.txCtxEq⟩⟩
                           | some nm =>
-                              exact ⟨_, rfl, ⟨hEq.paramsEq, by unfold SASTState.setLocal; simp [hEq.localsEq], by unfold SASTState.setLocal; simp [hEq.outputsEq], hEq.propsEq⟩⟩
+                              exact ⟨_, rfl, ⟨hEq.paramsEq, by unfold SASTState.setLocal; simp [hEq.localsEq], by unfold SASTState.setLocal; simp [hEq.outputsEq], hEq.propsEq, hEq.txCtxEq⟩⟩
   | callMethod _ _ => unfold evalSStmtNoCall; rfl
   | exprStmt e =>
       unfold evalSStmtNoCall
@@ -1613,7 +1629,7 @@ private theorem runSForLoopNoCall_congr_props (props : List ANFProperty) (uc : B
       rw [runSForLoopNoCall, runSForLoopNoCall]
       have hW : SASTPropsEq { s1 with params := (iv, .vBigint cur) :: s1.params }
           { s2 with params := (iv, .vBigint cur) :: s2.params } :=
-        ⟨by simp [hEq.paramsEq], hEq.localsEq, hEq.outputsEq, hEq.propsEq⟩
+        ⟨by simp [hEq.paramsEq], hEq.localsEq, hEq.outputsEq, hEq.propsEq, hEq.txCtxEq⟩
       have hB := evalSStmtsNoCall_congr_props props uc cp body _ _ hW
       cases hEvB : evalSStmtsNoCall props uc cp { s2 with params := (iv, .vBigint cur) :: s2.params } body with
       | error err => rw [hEvB] at hB; simp [Bind.bind, Except.bind, hB]
@@ -1628,7 +1644,7 @@ private theorem runSForLoopNoCall_congr_props (props : List ANFProperty) (uc : B
                 params := (s2n.restoreScope { s2 with params := (iv, .vBigint cur) :: s2.params }).params.filter (·.fst != iv) } :=
             ⟨by simp [SASTState.restoreScope, hEqn.paramsEq],
              by simp [SASTState.restoreScope, SASTState.lookupLocal, hEq.localsEq, hEqn.localsEq],
-             hEqn.outputsEq, hEqn.propsEq⟩
+             hEqn.outputsEq, hEqn.propsEq, hEqn.txCtxEq⟩
           exact runSForLoopNoCall_congr_props props uc cp iv body k' _ _ (cur + step) step hStripped
 termination_by (sizeOf body, k + 1)
 decreasing_by
@@ -1658,15 +1674,15 @@ private theorem evalMethodCallSAST_congr_nonLu (props : List ANFProperty) (uc : 
             props := if !(props.any (·.name == "txPreimage")) then
               match s1.lookupParam "txPreimage" with | some preV => ("txPreimage", preV) :: s1.props | none => s1.props
               else s1.props
-            locals := [], outputs := s1.outputs }
+            locals := [], outputs := s1.outputs, txCtx := s1.txCtx }
         let cal2 : SASTState :=
           { params := (m.params.map (·.name)).zip argVals
             props := if !(props.any (·.name == "txPreimage")) then
               match s2.lookupParam "txPreimage" with | some preV => ("txPreimage", preV) :: s2.props | none => s2.props
               else s2.props
-            locals := [], outputs := s2.outputs }
+            locals := [], outputs := s2.outputs, txCtx := s2.txCtx }
         have hCalEq : SASTPropsEq cal1 cal2 := by
-          refine ⟨rfl, rfl, hEq.outputsEq, fun k => ?_⟩
+          refine ⟨rfl, rfl, hEq.outputsEq, fun k => ?_, hEq.txCtxEq⟩
           dsimp only [cal1, cal2]
           rw [hPreEq]
           split
@@ -1709,7 +1725,7 @@ private theorem evalMethodCallSAST_congr_nonLu (props : List ANFProperty) (uc : 
             cases v? with
             | none => rfl
             | some v =>
-                refine ⟨_, rfl, ⟨hEq.paramsEq, hEqo.outputsEq, fun k => ?_, hEq.localsEq⟩⟩
+                refine ⟨_, rfl, ⟨hEq.paramsEq, hEqo.outputsEq, fun k => ?_, hEq.localsEq, hEq.txCtxEq⟩⟩
                 rw [hPreEq]
                 split
                 · unfold SASTState.lookupProp
@@ -1764,7 +1780,7 @@ private theorem evalSExpr_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
           | unaryOp op o rt =>
               unfold evalSExpr; rw [ih.1 o (by simp at hSz; omega) hWF]
           | call func args =>
-              unfold evalSExpr; rw [ih.2 args (by simp at hSz; omega) hWF]
+              unfold evalSExpr; rw [ih.2 args (by simp at hSz; omega) hWF, hEq.txCtxEq]
           | methodCall method args =>
               simp only [checkSExprWF, Bool.and_eq_true] at hWF
               unfold evalSExpr
@@ -1789,7 +1805,7 @@ private theorem evalSExpr_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
           | arrayLit elems =>
               unfold evalSExpr; rw [ih.2 elems (by simp at hSz; omega) hWF]
           | checkPreimage p fl =>
-              unfold evalSExpr; rw [ih.1 p (by simp at hSz; omega) hWF]
+              unfold evalSExpr; rw [ih.1 p (by simp at hSz; omega) hWF, hEq.txCtxEq]
           | getStateScript =>
               unfold evalSExpr
               rw [serializeStatePropsChecked_lookupProp_congr props (s1 := s1.toPropsOnlyAnf) (s2 := s2.toPropsOnlyAnf)
@@ -2195,7 +2211,8 @@ private theorem evalSStmt_propsBound_pres (props : List ANFProperty) (uc : Bool)
                                     | none => st0.props
                                   else st0.props,
                                 locals := [],
-                                outputs := st0.outputs }
+                                outputs := st0.outputs,
+                                txCtx := st0.txCtx }
                             have hCalB : ∀ p ∈ props, (calSt.lookupProp p.name).isSome = true := by
                               intro p hp
                               dsimp only [calSt]
@@ -2412,9 +2429,15 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
                   simp only []
                   have hF1 := foldl_setProp_fields decoded s1
                   have hF2 := foldl_setProp_fields decoded s2
+                  have hTxFold : ∀ (xs : List (String × Value)) (s : SASTState),
+                      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s).txCtx = s.txCtx := by
+                    intro xs; induction xs with
+                    | nil => intro _; rfl
+                    | cons _ rest ih => intro _; exact ih _
                   refine ⟨_, rfl, ⟨hF1.1.trans (hEq.paramsEq.trans hF2.1.symm),
                     hF1.2.2.trans (hEq.outputsEq.trans hF2.2.2.symm),
-                    foldl_setProp_propsEq decoded hEq.propsEq, fun x hx => ?_⟩⟩
+                    foldl_setProp_propsEq decoded hEq.propsEq, fun x hx => ?_,
+                    (hTxFold decoded s1).trans (hEq.txCtxEq.trans (hTxFold decoded s2).symm)⟩⟩
                   unfold SASTState.lookupLocal
                   rw [hF1.2.1, hF2.2.1]
                   exact hEq.localsEq x hx
@@ -2448,7 +2471,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
                           simp only []
                           have h1 : SASTEqNonLu { s1 with outputs := s1.outputs ++ [.state satI svVals] }
                               { s2 with outputs := s2.outputs ++ [.state satI svVals] } :=
-                            ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq⟩
+                            ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq, hEq.txCtxEq⟩
                           cases bn with
                           | none => exact ⟨_, rfl, h1⟩
                           | some nm => exact ⟨_, rfl, h1.setLocal_both nm (.vBytes outBytes)⟩
@@ -2481,7 +2504,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
                           simp only []
                           have h1 : SASTEqNonLu { s1 with outputs := s1.outputs ++ [.rawScript satI scrBytes] }
                               { s2 with outputs := s2.outputs ++ [.rawScript satI scrBytes] } :=
-                            ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq⟩
+                            ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq, hEq.txCtxEq⟩
                           cases bn with
                           | none => exact ⟨_, rfl, h1⟩
                           | some nm => exact ⟨_, rfl, h1.setLocal_both nm (.vBytes outBytes)⟩
@@ -2514,7 +2537,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
                           simp only []
                           have h1 : SASTEqNonLu { s1 with outputs := s1.outputs ++ [.dataOnly satI scrBytes] }
                               { s2 with outputs := s2.outputs ++ [.dataOnly satI scrBytes] } :=
-                            ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq⟩
+                            ⟨hEq.paramsEq, by simp [hEq.outputsEq], hEq.propsEq, hEq.localsEq, hEq.txCtxEq⟩
                           cases bn with
                           | none => exact ⟨_, rfl, h1⟩
                           | some nm => exact ⟨_, rfl, h1.setLocal_both nm (.vBytes outBytes)⟩
@@ -2652,7 +2675,7 @@ private theorem runSForLoop_congr_nonLu (props : List ANFProperty) (uc : Bool) (
       rw [runSForLoop, runSForLoop]
       have hW : SASTEqNonLu { s1 with params := (iv, .vBigint cur) :: s1.params }
           { s2 with params := (iv, .vBigint cur) :: s2.params } :=
-        ⟨by simp [hEq.paramsEq], hEq.outputsEq, hEq.propsEq, hEq.localsEq⟩
+        ⟨by simp [hEq.paramsEq], hEq.outputsEq, hEq.propsEq, hEq.localsEq, hEq.txCtxEq⟩
       have hB := evalSStmts_congr_nonLu props uc cp methods false allowCall params locals
         hPar hLoc body _ _ hW hNoLu hWF
       cases hEvB : evalSStmts props uc cp methods { s2 with params := (iv, .vBigint cur) :: s2.params } body with
@@ -2667,7 +2690,7 @@ private theorem runSForLoop_congr_nonLu (props : List ANFProperty) (uc : Bool) (
                 params := (s1n.restoreScope { s1 with params := (iv, .vBigint cur) :: s1.params }).params.filter (·.fst != iv) }
               { (s2n.restoreScope { s2 with params := (iv, .vBigint cur) :: s2.params }) with
                 params := (s2n.restoreScope { s2 with params := (iv, .vBigint cur) :: s2.params }).params.filter (·.fst != iv) } :=
-            ⟨by simp [hR.paramsEq], hR.outputsEq, hR.propsEq, hR.localsEq⟩
+            ⟨by simp [hR.paramsEq], hR.outputsEq, hR.propsEq, hR.localsEq, hR.txCtxEq⟩
           exact runSForLoop_congr_nonLu props uc cp methods allowCall params locals
             hPar hLoc iv body k' _ _ (cur + step) step hStripped hNoLu hWF
 termination_by (sizeOf body, k + 1)

@@ -291,7 +291,7 @@ theorem deployedLockingScript_complete_statefulDispatch_bsvConsensus_acceptAgree
     (hVer : checkCompileHexCompleteStatefulDispatch p = true)
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack)
@@ -460,7 +460,8 @@ theorem runUnlockingOps_establishes_stackInv_and_gates
       ParamSatisfiesGate p m (m.params[i]'hi) (pushValToValue (args[i]'(hLen ▸ hi)))) :
     let initialAnf : ANF.Eval.State :=
       { params := (m.params.zip args).map (fun (pr, pv) => (pr.name, pushValToValue pv)),
-        props := initProps }
+        props := initProps,
+        txCtx := s0.preimage }
     ∃ sUnlock,
       runOps (sdkUnlockingOps args none) s0 = .ok sUnlock ∧
       sUnlock.altstack = [] ∧
@@ -538,6 +539,7 @@ theorem runUnlockingOps_establishes_stackInv_and_gates
       simp only [List.find?_nil, Option.map_none]
       rw [← hNm, hFindZip m.params args hLen hDistinct (m.params.length - 1 - j) hI]
       rfl
+    · rfl
   · intro i hi
     exact ⟨pushValToValue (args[i]'(hLen ▸ hi)), hAtIdx i hi, hGateAll i hi⟩
 

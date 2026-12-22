@@ -2723,7 +2723,7 @@ private theorem lowerMethod_wotsTail_and_acceptAgrees
                                                                                                                   -- Evaluate the 2 tail ANF bindings.
                                                                                                                   simp only [Bind.bind, Except.bind]
                                                                                                                   rw [ANF.Eval.evalBindingsP.eq_2, evalValueP_call]
-                                                                                                                  have hCallW : ANF.Eval.callBuiltin? "verifyWOTSPlus" [.vBytes msg, .vBytes sig, .vBytes pk] =
+                                                                                                                  have hCallW : ANF.Eval.callBuiltin? "verifyWOTSPlus" [.vBytes msg, .vBytes sig, .vBytes pk] anf1.txCtx =
                                                                                                                       .ok (some (.vBool (Crypto.WotsPlusSpec.verifyWOTSPlus ANF.Eval.Crypto.sha256 msg sig pk))) := rfl
                                                                                                                   simp only [List.mapM, List.mapM.loop, List.reverse_cons, List.reverse_nil,
                                                                                                                     List.nil_append, List.cons_append,

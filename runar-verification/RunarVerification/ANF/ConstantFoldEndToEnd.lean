@@ -346,7 +346,7 @@ theorem compileSafe_foldOn_compSim_stateful_acceptAgrees_lowS
     (hSplit : splitStatefulBody mFold.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe (foldConstantsAndPrune p) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (foldConstantsAndPrune p) mFold
       (methodUsesCodePart (foldConstantsAndPrune p).methods p.properties mFold)
       codePart Γ0 initialAnf initialStack) :
@@ -382,7 +382,7 @@ theorem compileSafe_foldOn_compSim_statefulDispatch_acceptAgrees_lowS
       (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'(by
         rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel)).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (foldConstantsAndPrune p)
       (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'(by
         rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel))
@@ -510,7 +510,7 @@ theorem compileSafe_foldOn_compSim_stateful_nestedCall_acceptAgrees_lowS
     (hSplit : splitStatefulBody mFold.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe (foldConstantsAndPrune p) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (foldConstantsAndPrune p) mFold
       (methodUsesCodePart (foldConstantsAndPrune p).methods p.properties mFold)
       codePart Γ0 initialAnf initialStack) :
@@ -546,7 +546,7 @@ theorem compileSafe_foldOn_compSim_statefulDispatch_nestedCall_acceptAgrees_lowS
       (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'(by
         rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel)).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (foldConstantsAndPrune p)
       (((foldConstantsAndPrune p).methods.filter (·.isPublic))[sel]'(by
         rw [foldConstantsAndPrune_public_length p hPrune]; exact hSel))

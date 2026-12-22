@@ -25,6 +25,7 @@ structure ASTState where
   params : List (String × Value) := []
   props  : List (String × Value) := []
   locals : List (String × Value) := []
+  txCtx  : ByteArray := ByteArray.empty
   deriving Inhabited
 
 def ASTState.lookupParam (s : ASTState) (nm : String) : Option Value :=
@@ -88,7 +89,7 @@ def evalExprFuel (methods : List MethodAST) :
       evalUnaryOp op ov rt
   | fuel, s, .call func args => do
       let vs ← evalExprsFuel methods fuel s args
-      match ← callBuiltin? func vs with
+      match ← callBuiltin? func vs s.txCtx with
       | some v => .ok v
       | none => .error (.unsupported s!"call {func}")
   | 0, _, .methodCall method _ =>
@@ -99,7 +100,7 @@ def evalExprFuel (methods : List MethodAST) :
       | none => .error (.unsupported s!"method_call: unresolved method {method}")
       | some m =>
           let bp := bindASTArgs vs (m.params.map (·.name))
-          let calleeState : ASTState := { params := bp, props := s.props, locals := [] }
+          let calleeState : ASTState := { params := bp, props := s.props, locals := [], txCtx := s.txCtx }
           let (retOpt, _) ← evalStmtsFuel methods fuel calleeState m.body
           match retOpt with
           | some v => .ok v
@@ -213,7 +214,8 @@ end
 `ANF.Eval.State` (converting its `(params, props)` into an `ASTState` with empty
 locals). Returns `Except EvalError (Option Value × ASTState)`. -/
 def evalMethodAST (fuel : Nat) (c : ContractAST) (m : MethodAST)
-    (initParams initProps : List (String × Value)) : EvalResult (Option Value × ASTState) :=
-  evalStmtsFuel c.methods fuel { params := initParams, props := initProps, locals := [] } m.body
+    (initParams initProps : List (String × Value))
+    (initTxCtx : ByteArray := ByteArray.empty) : EvalResult (Option Value × ASTState) :=
+  evalStmtsFuel c.methods fuel { params := initParams, props := initProps, locals := [], txCtx := initTxCtx } m.body
 
 end RunarVerification.Frontend

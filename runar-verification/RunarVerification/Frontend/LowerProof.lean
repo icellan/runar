@@ -290,13 +290,13 @@ private theorem evalBindingsPFuel_methodCall_ok (fuel : Nat) (ms : List ANFMetho
     (m : ANFMethod) (bp : List (String × Value)) (lb : ANFBinding) (val : Value)
     (hFind : lookupMethod ms method = some m)
     (hBind : bindCallArgs anf args (m.params.map (·.name)) = .ok bp)
-    (hBody : evalBindingsPFuel fuel ms { params := bp, props := anf.props } m.body = .ok calleeOut)
+    (hBody : evalBindingsPFuel fuel ms { params := bp, props := anf.props, txCtx := anf.txCtx } m.body = .ok calleeOut)
     (hLast : m.body.getLast? = some lb)
     (hVal : calleeOut.lookupBinding lb.name = some val) :
     evalBindingsPFuel (fuel + 1) ms anf [⟨nm, .methodCall obj method args, none⟩] =
       .ok (anf.addBinding nm val) := by
   rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel
-  simp [hFind, hBind, hBody, hLast, hVal, Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPFuel.eq_1]
+  simp only [hFind, hBind, Bind.bind, Except.bind, hBody, hLast, hVal, Pure.pure, Except.pure, evalBindingsPFuel.eq_1]
 
 /-! ## 2. Structural Properties of `Lower` (Monotonicity & Suffix Append) -/
 
@@ -629,6 +629,212 @@ theorem evalBindingsPFuel_emitMergeTail (fuel : Nat) (ms : List ANFMethod)
   exact ⟨s2, by rw [hEv1]; exact hEv2, hP2.trans hP1, hPr2.trans hPr1, hSf2,
     fun k => (hTmp2 k).trans (hTmp1 k)⟩
 
+private theorem evalValue_txCtx_eq (s s' : State) (v : ANFValue) (val : Value)
+    (hNN : (match v with | .ifVal _ _ _ _ | .loop _ _ _ _ _ => false | _ => true) = true)
+    (h : evalValue s v = .ok (val, s')) : s'.txCtx = s.txCtx := by
+  cases v with
+  | ifVal _ _ _ _ | loop _ _ _ _ _ => simp at hNN
+  | loadParam nm =>
+      unfold evalValue at h
+      cases hL : s.lookupParam nm with | none => rw [hL] at h; cases h | some _ => rw [hL] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | loadProp nm =>
+      unfold evalValue at h
+      cases hL : s.lookupProp nm with | none => rw [hL] at h; cases h | some _ => rw [hL] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | loadConst c =>
+      cases c with
+      | int _ | bool _ | bytes _ | thisRef => unfold evalValue at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+      | refAlias r =>
+          unfold evalValue at h
+          cases hL : lookupRef s r with | error _ => rw [hL] at h; cases h | ok _ => rw [hL] at h; simp only [Bind.bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | binOp op l r rt =>
+      unfold evalValue at h
+      cases h1 : lookupRef s l with | error _ => rw [h1] at h; cases h | ok lv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : lookupRef s r with | error _ => rw [h2] at h; cases h | ok rv =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : evalBinOp op lv rv rt with | error _ => rw [h3] at h; cases h | ok _ =>
+      rw [h3] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | unaryOp op o rt =>
+      unfold evalValue at h
+      cases h1 : lookupRef s o with | error _ => rw [h1] at h; cases h | ok ov =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : evalUnaryOp op ov rt with | error _ => rw [h2] at h; cases h | ok _ =>
+      rw [h2] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | call fn args =>
+      unfold evalValue at h
+      cases h1 : args.mapM (lookupRef s) with | error _ => rw [h1] at h; cases h | ok vs =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : callBuiltin? fn vs s.txCtx with | error _ => rw [h2] at h; cases h | ok opt =>
+      rw [h2] at h; dsimp only at h
+      cases opt with | none => cases h | some _ => injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | methodCall _ _ _ => unfold evalValue at h; cases h
+  | assert ref =>
+      unfold evalValue at h
+      cases h1 : lookupRef s ref with | error _ => rw [h1] at h; cases h | ok cv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases cv with
+      | vBool b => cases b with | false => cases h | true => injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+      | _ => cases h
+  | updateProp nm ref =>
+      unfold evalValue at h
+      cases h1 : lookupRef s ref with | error _ => rw [h1] at h; cases h | ok _ =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | getStateScript | deserializeState _ | rawScript _ _ _ =>
+      unfold evalValue at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | checkPreimage pre _ _ =>
+      unfold evalValue at h
+      cases h1 : lookupRef s pre with | error _ => rw [h1] at h; cases h | ok pv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : pv.asBytes? with | none => rw [h2] at h; cases h | some _ => rw [h2] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | addOutput sats sv _ =>
+      rw [evalValue_addOutput_eq] at h
+      simp only [Bind.bind, Except.bind] at h
+      cases h1 : lookupIntP s sats with | error _ => rw [h1] at h; cases h | ok _ =>
+      rw [h1] at h
+      cases h2 : sv.mapM (lookupRef s) with | error _ => rw [h2] at h; cases h | ok _ =>
+      rw [h2] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | addRawOutput sats sb =>
+      rw [evalValue_addRawOutput_eq] at h
+      simp only [Bind.bind, Except.bind] at h
+      cases h1 : lookupIntP s sats with | error _ => rw [h1] at h; cases h | ok _ =>
+      rw [h1] at h
+      cases h2 : lookupBytesP s sb with | error _ => rw [h2] at h; cases h | ok _ =>
+      rw [h2] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | addDataOutput sats sb =>
+      rw [evalValue_addDataOutput_eq] at h
+      simp only [Bind.bind, Except.bind] at h
+      cases h1 : lookupIntP s sats with | error _ => rw [h1] at h; cases h | ok _ =>
+      rw [h1] at h
+      cases h2 : lookupBytesP s sb with | error _ => rw [h2] at h; cases h | ok _ =>
+      rw [h2] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | arrayLiteral elems =>
+      unfold evalValue at h
+      cases h1 : elems.mapM (lookupRef s) with | error _ => rw [h1] at h; cases h | ok _ =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      split at h <;> (injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl)
+
+mutual
+private theorem evalValuePFuel_txCtx_eq (methods : List ANFMethod) :
+    ∀ (fuel : Nat) (s s' : State) (v : ANFValue) (val : Value),
+      evalValuePFuel fuel methods s v = .ok (val, s') → s'.txCtx = s.txCtx
+  | fuel, s, s', .ifVal cond thn els _, val, h => by
+      unfold evalValuePFuel at h; simp only [Bind.bind, Except.bind] at h
+      cases hC : lookupRef s cond with
+      | error _ => rw [hC] at h; cases h
+      | ok cv =>
+          rw [hC] at h
+          cases cv with
+          | vBool b =>
+              cases b with
+              | true =>
+                  cases hT : evalBindingsPFuel fuel methods s thn with
+                  | error _ => rw [hT] at h; cases h
+                  | ok st =>
+                      rw [hT] at h
+                      have hTx := evalBindingsPFuel_txCtx_eq methods fuel s st thn hT
+                      cases hGL : thn.getLast? with
+                      | none => simp [hGL] at h; rcases h with ⟨_, rfl⟩; exact hTx
+                      | some lb =>
+                          simp only [hGL] at h
+                          cases hLk : st.lookupBinding lb.name <;> simp [hLk, pure, Except.pure] at h <;>
+                            (rcases h with ⟨_, rfl⟩; exact hTx)
+              | false =>
+                  cases hE : evalBindingsPFuel fuel methods s els with
+                  | error _ => rw [hE] at h; cases h
+                  | ok se =>
+                      rw [hE] at h
+                      have hTx := evalBindingsPFuel_txCtx_eq methods fuel s se els hE
+                      cases hGL : els.getLast? with
+                      | none => simp [hGL] at h; rcases h with ⟨_, rfl⟩; exact hTx
+                      | some lb =>
+                          simp only [hGL] at h
+                          cases hLk : se.lookupBinding lb.name <;> simp [hLk, pure, Except.pure] at h <;>
+                            (rcases h with ⟨_, rfl⟩; exact hTx)
+          | _ => cases h
+  | fuel, s, s', .loop cnt body iv start step, val, h => by
+      unfold evalValuePFuel at h; simp only [Bind.bind, Except.bind] at h
+      cases hL : runLoopPFuel fuel methods cnt body iv s start step with
+      | error _ => rw [hL] at h; cases h
+      | ok sl =>
+          rw [hL] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨_, rfl⟩
+          exact runLoopPFuel_txCtx_eq methods fuel cnt body iv s sl start step hL
+  | 0, _, _, .methodCall _ _ _, _, h => by unfold evalValuePFuel at h; cases h
+  | fuel' + 1, s, s', .methodCall _ method args, val, h => by
+      unfold evalValuePFuel at h; simp only [Bind.bind, Except.bind] at h
+      cases hM : lookupMethod methods method with
+      | none => rw [hM] at h; cases h
+      | some m =>
+          rw [hM] at h; dsimp only at h
+          cases hA : bindCallArgs s args (m.params.map (·.name)) with
+          | error _ => rw [hA] at h; cases h
+          | ok bp =>
+              rw [hA] at h; dsimp only at h
+              cases hB : evalBindingsPFuel fuel' methods _ m.body with
+              | error _ => rw [hB] at h; cases h
+              | ok calleeOut =>
+                  rw [hB] at h; dsimp only at h
+                  cases hGL : m.body.getLast? with
+                  | none => simp [hGL] at h
+                  | some b =>
+                      simp only [hGL] at h
+                      cases hLk : calleeOut.lookupBinding b.name with
+                      | none => simp [hLk] at h
+                      | some rv =>
+                          simp only [hLk, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+                          rcases h with ⟨_, rfl⟩; rfl
+  | fuel, s, s', .loadParam nm, val, h => evalValue_txCtx_eq s s' (.loadParam nm) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .loadProp nm, val, h => evalValue_txCtx_eq s s' (.loadProp nm) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .loadConst c, val, h => evalValue_txCtx_eq s s' (.loadConst c) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .binOp op l r rt, val, h => evalValue_txCtx_eq s s' (.binOp op l r rt) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .unaryOp op o rt, val, h => evalValue_txCtx_eq s s' (.unaryOp op o rt) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .call fn args, val, h => evalValue_txCtx_eq s s' (.call fn args) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .assert ref, val, h => evalValue_txCtx_eq s s' (.assert ref) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .updateProp nm ref, val, h => evalValue_txCtx_eq s s' (.updateProp nm ref) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .getStateScript, val, h => evalValue_txCtx_eq s s' .getStateScript val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .checkPreimage pre fl sig, val, h => evalValue_txCtx_eq s s' (.checkPreimage pre fl sig) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .deserializeState pre, val, h => evalValue_txCtx_eq s s' (.deserializeState pre) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .addOutput sats sv pre, val, h => evalValue_txCtx_eq s s' (.addOutput sats sv pre) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .addRawOutput sats sb, val, h => evalValue_txCtx_eq s s' (.addRawOutput sats sb) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .addDataOutput sats sb, val, h => evalValue_txCtx_eq s s' (.addDataOutput sats sb) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .arrayLiteral elems, val, h => evalValue_txCtx_eq s s' (.arrayLiteral elems) val rfl (by unfold evalValuePFuel at h; exact h)
+  | fuel, s, s', .rawScript bs i o, val, h => evalValue_txCtx_eq s s' (.rawScript bs i o) val rfl (by unfold evalValuePFuel at h; exact h)
+termination_by fuel _ _ v _ _ => (fuel, sizeOf v, 0)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
+
+private theorem evalBindingsPFuel_txCtx_eq (methods : List ANFMethod) :
+    ∀ (fuel : Nat) (s s' : State) (bs : List ANFBinding),
+      evalBindingsPFuel fuel methods s bs = .ok s' → s'.txCtx = s.txCtx
+  | _, s, s', [], h => by rw [evalBindingsPFuel.eq_1] at h; injection h with hEq; subst hEq; rfl
+  | fuel, s, s', ⟨nm, val, loc⟩ :: rest, h => by
+      rw [evalBindingsPFuel.eq_2] at h; simp only [Bind.bind, Except.bind] at h
+      cases hV : evalValuePFuel fuel methods s val with
+      | error _ => rw [hV] at h; cases h
+      | ok p =>
+          rw [hV] at h
+          have h1 := evalValuePFuel_txCtx_eq methods fuel s p.2 val p.1 hV
+          have h2 := evalBindingsPFuel_txCtx_eq methods fuel (p.2.addBinding nm p.1) s' rest h
+          exact h2.trans h1
+termination_by fuel _ _ bs _ => (fuel, sizeOf bs, 0)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
+
+private theorem runLoopPFuel_txCtx_eq (methods : List ANFMethod) :
+    ∀ (fuel rem : Nat) (body : List ANFBinding) (iv : String) (s s' : State) (cur step : Int),
+      runLoopPFuel fuel methods rem body iv s cur step = .ok s' → s'.txCtx = s.txCtx
+  | _, 0, _, _, s, s', _, _, h => by rw [runLoopPFuel.eq_1] at h; injection h with hEq; subst hEq; rfl
+  | fuel, rem + 1, body, iv, s, s', cur, step, h => by
+      rw [runLoopPFuel.eq_2] at h; simp only [Bind.bind, Except.bind] at h
+      cases hB : evalBindingsPFuel fuel methods { s with params := (iv, .vBigint cur) :: s.params } body with
+      | error _ => rw [hB] at h; cases h
+      | ok sNext =>
+          rw [hB] at h
+          have h1 := evalBindingsPFuel_txCtx_eq methods fuel { s with params := (iv, .vBigint cur) :: s.params } sNext body hB
+          have h2 := runLoopPFuel_txCtx_eq methods fuel rem body iv { sNext with params := sNext.params.filter (·.fst != iv) } s' (cur + step) step h
+          exact h2.trans h1
+termination_by fuel rem body _ _ _ _ _ _ => (fuel, sizeOf body, rem + 1)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.left; omega) | (apply Prod.Lex.right; apply Prod.Lex.right; omega))
+end
+
 /-- State-refinement invariant between direct AST evaluation (`ASTState`) and
 ANF evaluation (`ANF.Eval.State`). -/
 structure StateRefines (params locals : List String)
@@ -638,6 +844,7 @@ structure StateRefines (params locals : List String)
   localsEq     : ∀ x, x ∈ locals → anf.lookupBinding x = ast.lookupLocal x
   noExtraLocal : ∀ x, x ∉ locals → ast.lookupLocal x = none
   localsBound  : ∀ x, x ∈ locals → (ast.lookupLocal x).isSome = true
+  txCtxEq      : anf.txCtx = ast.txCtx
 
 private theorem find?_filter_key {α : Type} (p : String → Bool) (x : String) :
     ∀ (xs : List (String × α)),
@@ -1110,7 +1317,8 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             rw [hp, hl]
             exact ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq,
               fun x hx => (hSf1 x (hLS x hx)).trans (hRef.localsEq x hx),
-              hRef.noExtraLocal, hRef.localsBound⟩
+              hRef.noExtraLocal, hRef.localsBound,
+              (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hEv1).trans hRef.txCtxEq⟩
           have hIH2 := evalExpr_lowerExpr_eq c hWF fuel ctx1Nil ast anf1 r rfl hRef1
             (by rw [show ctx1Nil.params = ctx.params from hShL.2.1, show ctx1Nil.locals = ctx.locals from hShL.2.2.1]; exact hEr)
             (by rw [show ctx1Nil.params = ctx.params from hShL.2.1]; exact hPS)
@@ -1197,20 +1405,22 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
       | ok vs =>
           rw [hEvA] at hIH
           obtain ⟨anf1, hEv1, hP1, hPr1, hSf1, hTmp1, hMapM⟩ := hIH
+          have hTx1 : anf1.txCtx = ast.txCtx :=
+            (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hEv1).trans hRef.txCtxEq
           simp only [Bind.bind, Except.bind]
-          cases hCall : callBuiltin? func vs with
+          cases hCall : callBuiltin? func vs ast.txCtx with
           | error eC =>
               refine ⟨eC, ?_⟩
               simp only [LowerCtx.emitFresh, evalBindingsPFuel_append, hEv1, Bind.bind, Except.bind]
               rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel evalValue
-              simp [hMapM, hCall, Bind.bind, Except.bind]
+              simp [hMapM, hTx1, hCall, Bind.bind, Except.bind]
           | ok optV =>
               cases optV with
               | none =>
                   refine ⟨.unsupported s!"builtin {func} (axiomatized — see Crypto)", ?_⟩
                   simp only [LowerCtx.emitFresh, evalBindingsPFuel_append, hEv1, Bind.bind, Except.bind]
                   rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel evalValue
-                  simp [hMapM, hCall, Bind.bind, Except.bind]
+                  simp [hMapM, hTx1, hCall, Bind.bind, Except.bind]
               | some resV =>
                   refine ⟨anf1.addBinding (tempName (lowerExprs ctx args).2.nextTemp) resV, ?_, hP1, hPr1,
                     fun nm hNm => (lookupBinding_addBinding_ne anf1 resV (tempName_ne_of_safe hNm)).trans (hSf1 nm hNm),
@@ -1218,7 +1428,7 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                     lookupBinding_addBinding_self anf1 _ resV⟩
                   simp only [LowerCtx.emitFresh, evalBindingsPFuel_append, hEv1, Bind.bind, Except.bind]
                   rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel evalValue
-                  simp [hMapM, hCall, Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPFuel.eq_1]
+                  simp [hMapM, hTx1, hCall, Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPFuel.eq_1]
   | 0, ctx, ast, anf, .methodCall method args, hEmpty, hRef, hE, hPS, hLS => by
       simp only [checkExprWF, Bool.and_eq_true] at hE
       obtain ⟨_, hArgsWF⟩ := hE
@@ -1299,10 +1509,11 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
               let bp := bindASTArgs vs (m.params.map (·.name))
               have hBindA : bindCallArgs anf0 (lowerExprs ctx args).1 (m.params.map (·.name)) = .ok bp :=
                 bindCallArgs_eq_bindASTArgs anf0 (lowerExprs ctx args).1 vs (m.params.map (·.name)) hMapM0
-              let calleeAst : ASTState := { params := bp, props := ast.props, locals := [] }
-              let calleeAnf : State := { params := bp, props := anf0.props }
+              let calleeAst : ASTState := { params := bp, props := ast.props, locals := [], txCtx := ast.txCtx }
+              let calleeAnf : State := { params := bp, props := anf0.props, txCtx := anf0.txCtx }
               have hCalleeRef : StateRefines (m.params.map (·.name)) [] calleeAst calleeAnf :=
-                ⟨rfl, hPr1.trans hRef.propsEq, (fun _ h => by cases h), (fun _ _ => rfl), (fun _ h => by cases h)⟩
+                ⟨rfl, hPr1.trans hRef.propsEq, (fun _ h => by cases h), (fun _ _ => rfl), (fun _ h => by cases h),
+                 (evalBindingsPFuel_txCtx_eq _ (fuel + 1) anf anf1 _ hEv1).trans hRef.txCtxEq⟩
               let mInit : LowerCtx := { nextTemp := 0, params := m.params.map (·.name), locals := [], bindings := [] }
               have hBodySim := evalStmts_lowerStmts_eq c hWF fuel mInit (!m.isPublic) calleeAst calleeAnf m.body
                 rfl hCalleeRef hBodyWF hPSafeM' (fun _ h => by cases h)
@@ -1322,7 +1533,7 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                   rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel
                   simp only [lowerContract, hFindEq, hM, Option.map_some]
                   change (do let boundParams ← bindCallArgs anf0 (lowerExprs ctx args).1 (m.params.map (fun p : ANFParam => p.name))
-                             let calleeOut ← evalBindingsPFuel fuel (c.methods.map lowerMethod) { params := boundParams, props := anf0.props } (lowerMethod m).body
+                             let calleeOut ← evalBindingsPFuel fuel (c.methods.map lowerMethod) { params := boundParams, props := anf0.props, txCtx := anf0.txCtx } (lowerMethod m).body
                              match (lowerMethod m).body.getLast? with
                              | some b => match calleeOut.lookupBinding b.name with | some val => return (val, anf0) | none => .error (.unsupported s!"method_call: last binding {b.name} not found in callee {method}")
                              | none => .error (.unsupported s!"method_call: empty callee body {method}")) >>= _ = _
@@ -1426,7 +1637,8 @@ theorem evalExpr_lowerExpr_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             rw [show ctx1.params = ctx.params from hShC.2.1, show ctx1.locals = ctx.locals from hShC.2.2.1]
             exact ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq,
               fun x hx => (hSf1 x (hLS x hx)).trans (hRef.localsEq x hx),
-              hRef.noExtraLocal, hRef.localsBound⟩
+              hRef.noExtraLocal, hRef.localsBound,
+              (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hEv1).trans hRef.txCtxEq⟩
           simp only [Bind.bind, Except.bind]
           cases cv with
           | vBigint _ | vBytes _ | vThis | vOpaque _ =>
@@ -1623,7 +1835,8 @@ theorem evalExprs_lowerExprs_eq (c : ContractAST) (hWF : checkContractASTWF c = 
             rw [show ctx1Nil.params = ctx.params from hSh1.2.1, show ctx1Nil.locals = ctx.locals from hSh1.2.2.1]
             exact ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq,
               fun x hx => (hSf1 x (hLS x hx)).trans (hRef.localsEq x hx),
-              hRef.noExtraLocal, hRef.localsBound⟩
+              hRef.noExtraLocal, hRef.localsBound,
+              (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hAnf1).trans hRef.txCtxEq⟩
           have hIH2 := evalExprs_lowerExprs_eq c hWF fuel ctx1Nil ast anf1 es rfl hRef1
             (by rw [show ctx1Nil.params = ctx.params from hSh1.2.1, show ctx1Nil.locals = ctx.locals from hSh1.2.2.1]; exact hEes)
             (by rw [show ctx1Nil.params = ctx.params from hSh1.2.1]; exact hPS)
@@ -1695,7 +1908,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel evalValue
             simp [hLookV, Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPFuel.eq_1, anf2]
           · simp only [LowerCtx.emitNamed, hSh.2.1, hSh.2.2.1]
-            refine ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq, ?_, ?_, ?_⟩
+            refine ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq, ?_, ?_, ?_, (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hAnf1).trans hRef.txCtxEq⟩
             · intro x hx
               simp only [List.mem_cons] at hx
               by_cases hEq : nm = x
@@ -1742,7 +1955,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel evalValue
             simp [hLookV, Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPFuel.eq_1, anf2]
           · simp only [LowerCtx.emitNamed, hSh.2.1, hSh.2.2.1]
-            refine ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq, ?_, ?_, ?_⟩
+            refine ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq, ?_, ?_, ?_, (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hAnf1).trans hRef.txCtxEq⟩
             · intro x hx
               by_cases hEq : nm = x
               · subst hEq
@@ -1799,7 +2012,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                     rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel evalValue
                     simp [hLookC, Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPFuel.eq_1, anf2]
                   · simp only [LowerCtx.emitFresh, hSh.2.1, hSh.2.2.1]
-                    refine ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq, ?_, hRef.noExtraLocal, hRef.localsBound⟩
+                    refine ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq, ?_, hRef.noExtraLocal, hRef.localsBound, (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hAnf1).trans hRef.txCtxEq⟩
                     intro x hx
                     exact (lookupBinding_addBinding_ne anf1 _ (tempName_ne_of_safe (hLS x hx))).trans ((hSf1 x (hLS x hx)).trans (hRef.localsEq x hx))
                   · intro k hk
@@ -1841,7 +2054,8 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             rw [show ctx1.params = ctx.params from hShC.2.1, show ctx1.locals = ctx.locals from hShC.2.2.1]
             exact ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq,
               fun x hx => (hSf1 x (hLS x hx)).trans (hRef.localsEq x hx),
-              hRef.noExtraLocal, hRef.localsBound⟩
+              hRef.noExtraLocal, hRef.localsBound,
+              (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hEv1).trans hRef.txCtxEq⟩
           simp only [Bind.bind, Except.bind]
           cases cv with
           | vBigint _ | vBytes _ | vThis | vOpaque _ =>
@@ -1914,7 +2128,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                           hLookC hEvT''
                         exact hStep.trans (by rw [hEqThn])
                       · simp only [LowerCtx.emitFresh, hShC.2.1, hShC.2.2.1]
-                        refine ⟨hPT'.trans hRefT.paramsEq, hPrT'.trans hRefT.propsEq, ?_, ?_, ?_⟩
+                        refine ⟨hPT'.trans hRefT.paramsEq, hPrT'.trans hRefT.propsEq, ?_, ?_, ?_, (evalBindingsPFuel_txCtx_eq _ fuel anf1 anfT' _ hEvT').trans ((evalBindingsPFuel_txCtx_eq _ fuel anf1 anfT _ hEvAnfT).symm.trans hRefT.txCtxEq)⟩
                         · intro x hx
                           have hxTL : x ∈ tCtx.locals := hShT.2.2.1 x (hShC.2.2.1 ▸ hx)
                           rw [ASTState.lookupLocal_restoreScope, hRef.localsBound x hx]
@@ -1995,7 +2209,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
                           hLookC hEvE''
                         exact hStep.trans (by rw [hEqEls])
                       · simp only [LowerCtx.emitFresh, hShC.2.1, hShC.2.2.1]
-                        refine ⟨hPE'.trans hRefE.paramsEq, hPrE'.trans hRefE.propsEq, ?_, ?_, ?_⟩
+                        refine ⟨hPE'.trans hRefE.paramsEq, hPrE'.trans hRefE.propsEq, ?_, ?_, ?_, (evalBindingsPFuel_txCtx_eq _ fuel anf1 anfE' _ hEvE').trans ((evalBindingsPFuel_txCtx_eq _ fuel anf1 anfE _ hEvAnfE).symm.trans hRefE.txCtxEq)⟩
                         · intro x hx
                           have hxEL : x ∈ eCtx.locals := hShE.2.2.1 x (hShC.2.2.1 ▸ hx)
                           rw [ASTState.lookupLocal_restoreScope, hRef.localsBound x hx]
@@ -2039,7 +2253,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
             exact evalBindingsPFuel_loop_ok fuel (lowerContract c).methods anf anfL
               (tempName bCtx.nextTemp) iv count bCtx.bindings start step hEvAnfL
           · simp only [LowerCtx.emitFresh]
-            refine ⟨hRefL.paramsEq, hRefL.propsEq, ?_, hRefL.noExtraLocal, hRefL.localsBound⟩
+            refine ⟨hRefL.paramsEq, hRefL.propsEq, ?_, hRefL.noExtraLocal, hRefL.localsBound, hRefL.txCtxEq⟩
             intro x hx
             exact (lookupBinding_addBinding_ne anfL _ (tempName_ne_of_safe (hLS x hx))).trans (hRefL.localsEq x hx)
           · intro k hk
@@ -2063,7 +2277,8 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
           rw [hSh.2.1, hSh.2.2.1]
           exact ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq,
             fun x hx => (hSf1 x (hLS x hx)).trans (hRef.localsEq x hx),
-            hRef.noExtraLocal, hRef.localsBound⟩
+            hRef.noExtraLocal, hRef.localsBound,
+            (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hAnf1).trans hRef.txCtxEq⟩
   | fuel, ctx, allowRet, ast, anf, .rawScript bytes inA outA, hEmpty, hRef, _, _, hLS => by
       unfold lowerStmt evalStmtFuel
       simp only [LowerCtx.emitFresh, hEmpty, List.nil_append]
@@ -2072,7 +2287,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
         simp [Bind.bind, Except.bind, evalBindingsPFuel.eq_1]
       · exact ⟨hRef.paramsEq, hRef.propsEq,
           fun x hx => (lookupBinding_addBinding_ne anf (.vBytes bytes) (tempName_ne_of_safe (hLS x hx))).trans (hRef.localsEq x hx),
-          hRef.noExtraLocal, hRef.localsBound⟩
+          hRef.noExtraLocal, hRef.localsBound, hRef.txCtxEq⟩
       · intro k hk
         exact lookupBinding_addBinding_ne anf (.vBytes bytes) (tempName_ne_of_lt hk)
       · intro x hxSafe _ _
@@ -2103,7 +2318,8 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
               · rw [hSh.2.1, hSh.2.2.1]
                 exact ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq,
                   fun x hx => (hSf1 x (hLS x hx)).trans (hRef.localsEq x hx),
-                  hRef.noExtraLocal, hRef.localsBound⟩
+                  hRef.noExtraLocal, hRef.localsBound,
+                  (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hAnf1).trans hRef.txCtxEq⟩
               · intro v' hv'; injection hv' with hEqV; subst hEqV
                 exact ⟨lb, hLb, by rw [hLbNm, ← hRefEq]; exact hLk1⟩
           · simp only [hGt, ↓reduceIte, LowerCtx.emitFresh]
@@ -2114,7 +2330,7 @@ theorem evalStmt_lowerStmt_eq (c : ContractAST) (hWF : checkContractASTWF c = tr
               rw [evalBindingsPFuel.eq_2]; unfold evalValuePFuel evalValue
               simp [hLookR, Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPFuel.eq_1, anf2]
             · rw [hSh.2.1, hSh.2.2.1]
-              refine ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq, ?_, hRef.noExtraLocal, hRef.localsBound⟩
+              refine ⟨hP1.trans hRef.paramsEq, hPr1.trans hRef.propsEq, ?_, hRef.noExtraLocal, hRef.localsBound, (evalBindingsPFuel_txCtx_eq _ fuel anf anf1 _ hAnf1).trans hRef.txCtxEq⟩
               intro x hx
               exact (lookupBinding_addBinding_ne anf1 v (tempName_ne_of_safe (hLS x hx))).trans ((hSf1 x (hLS x hx)).trans (hRef.localsEq x hx))
             · intro k hk
@@ -2285,7 +2501,7 @@ theorem runForLoop_lowerLoop_eq (c : ContractAST) (hWF : checkContractASTWF c = 
       let astIn : ASTState := { ast with params := (iv, .vBigint cur) :: ast.params }
       let anfIn : State := { anf with params := (iv, .vBigint cur) :: anf.params }
       have hRefIn : StateRefines (iv :: ctx.params) ctx.locals astIn anfIn :=
-        ⟨by simp [astIn, anfIn, hRef.paramsEq], hRef.propsEq, hRef.localsEq, hRef.noExtraLocal, hRef.localsBound⟩
+        ⟨by simp [astIn, anfIn, hRef.paramsEq], hRef.propsEq, hRef.localsEq, hRef.noExtraLocal, hRef.localsBound, hRef.txCtxEq⟩
       have hPS' : ∀ p ∈ iv :: ctx.params, isSafeUserName p = true := by
         intro p hp; simp only [List.mem_cons] at hp
         rcases hp with rfl | hp'; exact hIvSafe; exact hPS p hp'
@@ -2307,7 +2523,7 @@ theorem runForLoop_lowerLoop_eq (c : ContractAST) (hWF : checkContractASTWF c = 
           let anfNext : State := { anf1 with params := anf1.params.filter (·.fst != iv) }
           have hRefNext : StateRefines ctx.params ctx.locals astNext anfNext := by
             refine ⟨by simp [astNext, astScoped, ASTState.restoreScope, anfNext, hRef1.paramsEq],
-              hRef1.propsEq, ?_, ?_, ?_⟩
+              hRef1.propsEq, ?_, ?_, ?_, hRef1.txCtxEq⟩
             · intro x hx
               change anf1.lookupBinding x = (ast1.restoreScope ast).lookupLocal x
               rw [ASTState.lookupLocal_restoreScope, hRef.localsBound x hx]
@@ -2361,7 +2577,7 @@ in `lowerContract c` accepts (for any call depth `fuel`). -/
 theorem evalMethodAST_lowerContract_toOption_isSome_eq
     (c : ContractAST) (hWF : checkContractASTWF c = true)
     (m : MethodAST) (hMem : m ∈ c.methods) (fuel : Nat) (initialAnf : State) :
-    (evalMethodAST fuel c m initialAnf.params initialAnf.props).toOption.isSome =
+    (evalMethodAST fuel c m initialAnf.params initialAnf.props initialAnf.txCtx).toOption.isSome =
       (evalBindingsPFuel fuel (lowerContract c).methods initialAnf (lowerMethod m).body).toOption.isSome := by
   have hMWF : checkMethodASTWF c.methods m = true := List.all_eq_true.mp hWF m hMem
   unfold checkMethodASTWF at hMWF
@@ -2370,9 +2586,9 @@ theorem evalMethodAST_lowerContract_toOption_isSome_eq
   have hPSafe' : ∀ p ∈ m.params.map (·.name), isSafeUserName p = true :=
     fun p hp => List.all_eq_true.mp hPSafe p hp
   let initCtx : LowerCtx := { nextTemp := 0, params := m.params.map (·.name), locals := [], bindings := [] }
-  let initAst : ASTState := { params := initialAnf.params, props := initialAnf.props, locals := [] }
+  let initAst : ASTState := { params := initialAnf.params, props := initialAnf.props, locals := [], txCtx := initialAnf.txCtx }
   have hRef : StateRefines (m.params.map (·.name)) [] initAst initialAnf :=
-    ⟨rfl, rfl, (fun _ h => by cases h), (fun _ _ => rfl), (fun _ h => by cases h)⟩
+    ⟨rfl, rfl, (fun _ h => by cases h), (fun _ _ => rfl), (fun _ h => by cases h), rfl⟩
   have hSim := evalStmts_lowerStmts_eq c hWF fuel initCtx (!m.isPublic) initAst initialAnf m.body
     rfl hRef hBodyWF hPSafe' (fun _ h => by cases h)
   unfold evalMethodAST lowerMethod
@@ -2428,7 +2644,7 @@ theorem ast_to_script_cf_acceptAgrees
     (hProps : PropsMatch c.properties initialAnf)
     (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
     acceptAgrees
-      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   obtain ⟨hPubL, hMem⟩ := lowerContract_public_single c m hPub
   have hBase := compileSafe_compSim_cf_nestedCall_acceptAgrees
@@ -2456,7 +2672,7 @@ theorem ast_to_script_foldOn_cf_acceptAgrees
     (hProps : PropsMatch c.properties initialAnf)
     (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
     acceptAgrees
-      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   obtain ⟨hPubL, hMem⟩ := lowerContract_public_single c m hPub
   have hBase := compileSafe_foldOn_compSim_cf_nestedCall_acceptAgrees
@@ -2486,7 +2702,7 @@ theorem ast_to_script_dispatch_acceptAgrees
     (hParams : ParamsBound (((c.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf) :
     acceptAgrees
       (evalMethodAST Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props)
+        initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   have hSelL : sel < ((lowerContract c).methods.filter (·.isPublic)).length := by
@@ -2526,7 +2742,7 @@ theorem ast_to_script_foldOn_dispatch_acceptAgrees
     (hParams : ParamsBound (((c.methods.filter (·.isPublic))[sel]'hSel).params.map (·.name)) initialAnf) :
     acceptAgrees
       (evalMethodAST Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props)
+        initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   have hSelL : sel < ((lowerContract c).methods.filter (·.isPublic)).length := by

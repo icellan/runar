@@ -219,20 +219,20 @@ theorem runOps_checkMultiSig_body (sigs pks : List ByteArray)
           .vBigint (Int.ofNat sigs.length) ::
             (sigs.reverse.map Value.vBytes ++ .vBigint 0 :: rest))) :
     (∃ v, ANF.Eval.callBuiltin? "checkMultiSig"
-            [.vOpaque (ANF.Eval.encodeByteList sigs), .vOpaque (ANF.Eval.encodeByteList pks)] = .ok (some v) ∧
+            [.vOpaque (ANF.Eval.encodeByteList sigs), .vOpaque (ANF.Eval.encodeByteList pks)] stk.preimage = .ok (some v) ∧
           runOps [.opcode "OP_CHECKMULTISIG"] stk = .ok { stk with stack := v :: rest } ∧
           valMatchesType v .tBool) ∨
     (∃ e1 e2, ANF.Eval.callBuiltin? "checkMultiSig"
-                [.vOpaque (ANF.Eval.encodeByteList sigs), .vOpaque (ANF.Eval.encodeByteList pks)] = .error e1 ∧
+                [.vOpaque (ANF.Eval.encodeByteList sigs), .vOpaque (ANF.Eval.encodeByteList pks)] stk.preimage = .error e1 ∧
               runOps [.opcode "OP_CHECKMULTISIG"] stk = .error e2) := by
   cases stk with | mk st alt out pr pre =>
   simp only at hStk; subst hStk
   have hAnf : ANF.Eval.callBuiltin? "checkMultiSig"
-      [.vOpaque (ANF.Eval.encodeByteList sigs), .vOpaque (ANF.Eval.encodeByteList pks)] =
+      [.vOpaque (ANF.Eval.encodeByteList sigs), .vOpaque (ANF.Eval.encodeByteList pks)] pre =
       if sigs.length > pks.length then
         .error (.typeError "checkMultiSig signature count exceeds pubkey count")
       else
-        .ok (some (.vBool (ANF.Eval.Crypto.checkMultiSig sigs pks))) := by
+        .ok (some (.vBool (ANF.Eval.Crypto.checkMultiSigTx pre sigs pks))) := by
     simp [ANF.Eval.callBuiltin?, decodeByteList_encodeByteList, Pure.pure, Except.pure]
   rw [hAnf]
   have hPopPks := popBytesN_append_vBytes "OP_CHECKMULTISIG pubkeys" pks.reverse
@@ -273,14 +273,14 @@ theorem runOps_checkMultiSig_body (sigs pks : List ByteArray)
           Stack.Eval.runCheckMultiSigFull, hNatPks, hParse]
   · left
     simp only [hGt, ↓reduceIte] at hParse ⊢
-    refine ⟨.vBool (ANF.Eval.Crypto.checkMultiSig sigs pks), rfl, ?_, trivial⟩
+    refine ⟨.vBool (ANF.Eval.Crypto.checkMultiSigTx pre sigs pks), rfl, ?_, trivial⟩
     have hStep : stepNonIf (.opcode "OP_CHECKMULTISIG")
         { stack := .vBigint (Int.ofNat pks.length) ::
             (pks.reverse.map Value.vBytes ++
               .vBigint (Int.ofNat sigs.length) ::
                 (sigs.reverse.map Value.vBytes ++ .vBigint 0 :: rest)),
           altstack := alt, outputs := out, props := pr, preimage := pre } =
-        .ok { stack := .vBool (ANF.Eval.Crypto.checkMultiSig sigs pks) :: rest,
+        .ok { stack := .vBool (ANF.Eval.Crypto.checkMultiSigTx pre sigs pks) :: rest,
               altstack := alt, outputs := out, props := pr, preimage := pre } := by
       simp only [stepNonIf, Stack.Eval.runOpcode, Stack.Eval.runCheckMultiSig,
             Stack.Eval.runCheckMultiSigFull, hNatPks, hParse, StackState.push,

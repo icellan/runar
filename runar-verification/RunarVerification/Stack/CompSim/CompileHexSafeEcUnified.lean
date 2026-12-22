@@ -174,7 +174,7 @@ theorem pass3_to_compileHexSafe_foldOn_ecOpt_dispatch_fullWrapper
     (∃ Γl', typecheckMethodStrictM c.methods c.properties Lower.defaultInlineBudget
         ((c.methods.filter (·.isPublic))[sel]'hSel) = some Γl' ∧
       ∀ ret s', evalMethodAST Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-          initialAnf.params initialAnf.props = .ok (ret, s') →
+          initialAnf.params initialAnf.props initialAnf.txCtx = .ok (ret, s') →
         TypedState (paramsToTyCtx ((c.methods.filter (·.isPublic))[sel]'hSel).params)
           (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     ∃ bytes : ByteArray,
@@ -182,7 +182,7 @@ theorem pass3_to_compileHexSafe_foldOn_ecOpt_dispatch_fullWrapper
       checkMinimalDataBytes bytes.toList = true ∧
       acceptAgreesClean
         (evalMethodAST Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-          initialAnf.params initialAnf.props)
+          initialAnf.params initialAnf.props initialAnf.txCtx)
         (Pipeline.Soundness.runParsedBytes bytes
           { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
       (∀ sFinal,
@@ -233,7 +233,7 @@ theorem pass3_to_compileHexSafe_foldOn_ecOpt_dispatch_fullWrapper
           (by rw [hParamsAll]; exact hParams)
           hGates
       have hAstToAnf :
-          (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props).toOption.isSome =
+          (evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx).toOption.isSome =
           (evalBindingsP pAnf.methods initialAnf ((pAnf.methods.filter (·.isPublic))[sel]'hSelAnf).body).toOption.isSome := by
         rw [hAnfElem]
         have hFuel := evalMethodAST_lowerContract_toOption_isSome_eq c hWF m hMIn Lower.defaultInlineBudget initialAnf
@@ -293,7 +293,7 @@ theorem pass3_to_compileHexSafe_foldOn_ecOpt_stateful_fullWrapper_lowS
         (Emit.emitFast
           (compileHexStackOf (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c)))))).toList = false)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv
       (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) mOpt
       (methodUsesCodePart
@@ -319,7 +319,7 @@ theorem pass3_to_compileHexSafe_foldOn_ecOpt_stateful_fullWrapper_lowS
           (methodUsesCodePart
             (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods
             (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).properties mOpt)
-          codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+          codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
         (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
       (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
         sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
@@ -402,7 +402,7 @@ theorem pass3_to_compileHexSafe_foldOn_ecOpt_stateful_activePin_lowS
       (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) = .ok hex)
     (hSplit : splitStatefulBody mOpt.body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv
       (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))) mOpt
       (methodUsesCodePart
@@ -440,7 +440,7 @@ theorem pass3_to_compileHexSafe_foldOn_ecOpt_stateful_activePin_lowS
           (methodUsesCodePart
             (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods
             (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).properties mOpt)
-          codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+          codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
         (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
       (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
         sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
@@ -525,7 +525,7 @@ theorem compileHexSafe_foldOn_ecOpt_statefulDispatch_fullWrapper_lowS
         (Emit.emitFast
           (compileHexStackOf (optimizeEcProgram (foldConstantsAndPrune p))))).toList = false)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (optimizeEcProgram (foldConstantsAndPrune p))
       (((optimizeEcProgram (foldConstantsAndPrune p)).methods.filter (·.isPublic))[sel]'(by
         have hGL := secp256k1GroupLaw_of_curveMath hMath

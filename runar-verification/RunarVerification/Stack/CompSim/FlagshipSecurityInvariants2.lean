@@ -166,7 +166,7 @@ theorem slhDsaWallet_compileHexSafe_iff
       some [("msg", .tBytes), ("sig", .tBytes)] := rfl
   have hInv : StackInv (slhDsaWalletMethod.params.map (fun q => some q.name)).reverse
       (slhDsaInitialAnf slhPk msg sig) (slhDsaInitialStack msg sig) := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>
@@ -337,7 +337,7 @@ theorem schnorrZkp_compileHexSafe_iff
       some [("rPoint", .tBytes), ("s", .tInt), ("e", .tInt)] := rfl
   have hInv : StackInv (schnorrZkpMethod.params.map (fun q => some q.name)).reverse
       (schnorrInitialAnf pubKey rPoint s e) (schnorrInitialStack rPoint s e) := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>
@@ -516,7 +516,7 @@ theorem rabinOracle_compileHexSafe_iff
       some [("msg", .tBytes), ("sig", .tBytes), ("padding", .tBytes)] := rfl
   have hInv : StackInv (rabinOracleMethod.params.map (fun q => some q.name)).reverse
       (rabinInitialAnf rabinPk msg sig pad) (rabinInitialStack msg sig pad) := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>
@@ -706,7 +706,7 @@ theorem p384Wallet_compileHexSafe_iff
       some [("msg", .tBytes), ("sig", .tBytes)] := rfl
   have hInv : StackInv (p384WalletMethod.params.map (fun q => some q.name)).reverse
       (p384InitialAnf p384Pk msg sig) (p384InitialStack msg sig) := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>

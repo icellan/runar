@@ -1416,7 +1416,7 @@ theorem compileHexSafe_stateful_acceptAgreesClean_lowS
     (hSplit : splitStatefulBody m.body = some sp)
     (hClean : checkStatefulCleanStackMethod p m sp.flag = true)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     ∃ bytes : ByteArray,
@@ -1652,7 +1652,7 @@ theorem compileHexSafe_statefulDispatch_acceptAgreesClean_lowS
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hClean : checkStatefulCleanStackMethod p ((p.methods.filter (·.isPublic))[sel]'hSel) sp.flag = true)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack) :

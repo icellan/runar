@@ -1840,6 +1840,276 @@ private theorem bindCallArgs_of_mapM (s : State) :
 
 /-! ## 5. Stateful State-Refinement Invariant & Parameterized Soundness Theorems -/
 
+private theorem foldl_setProp_txCtx_s :
+    ∀ (xs : List (String × Value)) (s : State),
+      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s).txCtx = s.txCtx
+  | [], _ => rfl
+  | _ :: rest, _ => foldl_setProp_txCtx_s rest _
+
+private theorem foldl_setProp_txCtx_sast :
+    ∀ (xs : List (String × Value)) (s : SASTState),
+      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s).txCtx = s.txCtx
+  | [], _ => rfl
+  | _ :: rest, _ => foldl_setProp_txCtx_sast rest _
+
+private theorem evalValuePSNoCall_txCtx_eq_s (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (s s' : State) (v : ANFValue) (val : Value)
+    (hNN : (match v with | .ifVal _ _ _ _ | .loop _ _ _ _ _ | .methodCall _ _ _ => false | _ => true) = true)
+    (h : evalValuePSNoCall props uc cp s v = .ok (val, s')) : s'.txCtx = s.txCtx := by
+  cases v with
+  | ifVal _ _ _ _ | loop _ _ _ _ _ | methodCall _ _ _ => simp at hNN
+  | loadParam nm =>
+      unfold evalValuePSNoCall at h
+      cases hL : s.lookupParam nm with
+      | none => rw [hL] at h; cases h
+      | some w => rw [hL] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | loadProp nm =>
+      unfold evalValuePSNoCall at h
+      cases hL : s.lookupProp nm with
+      | none => rw [hL] at h; cases h
+      | some w => rw [hL] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | loadConst c =>
+      cases c with
+      | int _ | bool _ | bytes _ | thisRef =>
+          unfold evalValuePSNoCall at h
+          injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+      | refAlias r =>
+          unfold evalValuePSNoCall at h
+          cases hL : lookupRef s r with
+          | error _ => rw [hL] at h; cases h
+          | ok w => rw [hL] at h; simp only [Bind.bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | binOp op l r rt =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s l with | error _ => rw [h1] at h; cases h | ok lv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : lookupRef s r with | error _ => rw [h2] at h; cases h | ok rv =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : evalBinOp op lv rv rt with | error _ => rw [h3] at h; cases h | ok res =>
+      rw [h3] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | unaryOp op o rt =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s o with | error _ => rw [h1] at h; cases h | ok ov =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : evalUnaryOp op ov rt with | error _ => rw [h2] at h; cases h | ok res =>
+      rw [h2] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | call fn args =>
+      unfold evalValuePSNoCall at h
+      cases h1 : args.mapM (lookupRef s) with | error _ => rw [h1] at h; cases h | ok vs =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : callBuiltinStateful? cp fn vs s.txCtx with | error _ => rw [h2] at h; cases h | ok opt =>
+      rw [h2] at h; dsimp only at h
+      cases opt with | none => cases h | some res => injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+  | assert ref =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s ref with | error _ => rw [h1] at h; cases h | ok cv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases cv with
+      | vBool b => cases b with | false => cases h | true => injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+      | _ => cases h
+  | updateProp nm ref =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s ref with | error _ => rw [h1] at h; cases h | ok w =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | getStateScript =>
+      unfold evalValuePSNoCall at h
+      cases h1 : serializeStatePropsChecked props s with | error _ => rw [h1] at h; cases h | ok sb =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind, Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | checkPreimage pre _ _ =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s pre with | error _ => rw [h1] at h; cases h | ok pv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : pv.asBytes? with | none => rw [h2] at h; cases h | some bs =>
+      rw [h2] at h; dsimp only at h
+      by_cases hCP : (!Crypto.checkPreimageTx s.txCtx bs) = true
+      · rw [if_pos hCP] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+      · rw [if_neg hCP] at h
+        cases uc with
+        | false => simp only [Bool.false_eq_true, ↓reduceIte] at h; injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+        | true =>
+            simp only [↓reduceIte] at h
+            cases h3 : authCodePartChecked props bs cp with
+            | error _ => rw [h3] at h; cases h
+            | ok _ => rw [h3] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | deserializeState pre =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s pre with | error _ => rw [h1] at h; cases h | ok pv =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : pv.asBytes? with | none => rw [h2] at h; cases h | some bs =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : deserializeStateChecked props uc cp bs with | error _ => rw [h3] at h; cases h | ok dec =>
+      rw [h3] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩
+      exact foldl_setProp_txCtx_s _ _
+  | addOutput sats sv _ =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s sats with | error _ => rw [h1] at h; cases h | ok satV =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : sv.mapM (lookupRef s) with | error _ => rw [h2] at h; cases h | ok svs =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : valueAsNum? satV with | none => rw [h3] at h; cases h | some satI =>
+      rw [h3] at h; dsimp only at h
+      cases h4 : serializeAddOutputValsChecked svs (props.filter (!·.readonly)) ByteArray.empty with | error _ => rw [h4] at h; cases h | ok sb =>
+      rw [h4] at h; dsimp only at h
+      cases h5 : computeStateOutputChecked cp sb satI with | error _ => rw [h5] at h; cases h | ok ob =>
+      rw [h5] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | addRawOutput sats sb =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s sats with | error _ => rw [h1] at h; cases h | ok satV =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : lookupRef s sb with | error _ => rw [h2] at h; cases h | ok scrV =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : valueAsNum? satV with | none => rw [h3] at h; cases h | some satI =>
+      cases h4 : valueAsBytesNum? scrV with | none => rw [h3, h4] at h; cases h | some scrB =>
+      rw [h3, h4] at h; dsimp only at h
+      cases h5 : buildRawOutputChecked satI scrB with | error _ => rw [h5] at h; cases h | ok ob =>
+      rw [h5] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | addDataOutput sats sb =>
+      unfold evalValuePSNoCall at h
+      cases h1 : lookupRef s sats with | error _ => rw [h1] at h; cases h | ok satV =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      cases h2 : lookupRef s sb with | error _ => rw [h2] at h; cases h | ok scrV =>
+      rw [h2] at h; dsimp only at h
+      cases h3 : valueAsNum? satV with | none => rw [h3] at h; cases h | some satI =>
+      cases h4 : valueAsBytesNum? scrV with | none => rw [h3, h4] at h; cases h | some scrB =>
+      rw [h3, h4] at h; dsimp only at h
+      cases h5 : buildRawOutputChecked satI scrB with | error _ => rw [h5] at h; cases h | ok ob =>
+      rw [h5] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
+  | arrayLiteral elems =>
+      unfold evalValuePSNoCall evalValueP at h
+      cases h1 : elems.mapM (lookupRef s) with | error _ => rw [h1] at h; cases h | ok vs =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      split at h <;> (injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl)
+  | rawScript _ _ _ =>
+      unfold evalValuePSNoCall at h
+      injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
+
+mutual
+private theorem evalValuePS_txCtx_eq_s (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) :
+    ∀ (s s' : State) (v : ANFValue) (val : Value),
+      evalValuePS props uc cp methods s v = .ok (val, s') → s'.txCtx = s.txCtx
+  | s, s', .ifVal cond thn els _, val, h => by
+      unfold evalValuePS at h; simp only [Bind.bind, Except.bind] at h
+      cases hC : lookupRef s cond with
+      | error _ => rw [hC] at h; cases h
+      | ok cv =>
+          rw [hC] at h
+          cases cv with
+          | vBool b =>
+              cases b with
+              | true =>
+                  cases hT : evalBindingsPS props uc cp methods s thn with
+                  | error _ => rw [hT] at h; cases h
+                  | ok st =>
+                      rw [hT] at h
+                      have hTx := evalBindingsPS_txCtx_eq_s props uc cp methods s st thn hT
+                      cases hGL : thn.getLast? with
+                      | none => simp [hGL] at h; rcases h with ⟨_, rfl⟩; exact hTx
+                      | some lb =>
+                          simp only [hGL] at h
+                          cases hLk : st.lookupBinding lb.name <;> simp [hLk, pure, Except.pure] at h <;>
+                            (rcases h with ⟨_, rfl⟩; exact hTx)
+              | false =>
+                  cases hE : evalBindingsPS props uc cp methods s els with
+                  | error _ => rw [hE] at h; cases h
+                  | ok se =>
+                      rw [hE] at h
+                      have hTx := evalBindingsPS_txCtx_eq_s props uc cp methods s se els hE
+                      cases hGL : els.getLast? with
+                      | none => simp [hGL] at h; rcases h with ⟨_, rfl⟩; exact hTx
+                      | some lb =>
+                          simp only [hGL] at h
+                          cases hLk : se.lookupBinding lb.name <;> simp [hLk, pure, Except.pure] at h <;>
+                            (rcases h with ⟨_, rfl⟩; exact hTx)
+          | _ => cases h
+  | s, s', .loop cnt body iv start step, val, h => by
+      unfold evalValuePS at h; simp only [Bind.bind, Except.bind] at h
+      cases hL : runLoopPS props uc cp methods iv body cnt s start step with
+      | error _ => rw [hL] at h; cases h
+      | ok sl =>
+          rw [hL] at h; simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨_, rfl⟩
+          exact runLoopPS_txCtx_eq_s props uc cp methods iv body cnt s sl start step hL
+  | s, s', .methodCall _ method args, val, h => by
+      unfold evalValuePS evalMethodCallPS at h; simp only [Bind.bind, Except.bind] at h
+      cases hM : lookupMethod methods method with
+      | none => rw [hM] at h; cases h
+      | some m =>
+          rw [hM] at h; dsimp only at h
+          cases hA : bindCallArgs s args (m.params.map (·.name)) with
+          | error _ => rw [hA] at h; cases h
+          | ok bp =>
+              rw [hA] at h; dsimp only at h
+              cases hB : evalBindingsPSNoCall props uc cp _ m.body with
+              | error _ => rw [hB] at h; cases h
+              | ok calleeOut =>
+                  rw [hB] at h; dsimp only at h
+                  cases hGL : m.body.getLast? with
+                  | none => simp [hGL] at h
+                  | some b =>
+                      simp only [hGL] at h
+                      cases hLk : calleeOut.lookupBinding b.name with
+                      | none => simp [hLk] at h
+                      | some rv =>
+                          simp only [hLk, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+                          rcases h with ⟨_, rfl⟩; rfl
+  | s, s', .loadParam nm, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.loadParam nm) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .loadProp nm, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.loadProp nm) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .loadConst c, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.loadConst c) val rfl (by cases c <;> (unfold evalValuePS at h; unfold evalValuePSNoCall; exact h))
+  | s, s', .binOp op l r rt, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.binOp op l r rt) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .unaryOp op o rt, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.unaryOp op o rt) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .call fn args, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.call fn args) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .assert ref, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.assert ref) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .updateProp nm ref, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.updateProp nm ref) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .getStateScript, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' .getStateScript val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .checkPreimage pre fl sig, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.checkPreimage pre fl sig) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .deserializeState pre, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.deserializeState pre) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .addOutput sats sv pre, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.addOutput sats sv pre) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .addRawOutput sats sb, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.addRawOutput sats sb) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .addDataOutput sats sb, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.addDataOutput sats sb) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+  | s, s', .arrayLiteral elems, val, h => by
+      unfold evalValuePS evalValueP at h
+      cases h1 : elems.mapM (lookupRef s) with | error _ => rw [h1] at h; cases h | ok _ =>
+      rw [h1] at h; simp only [Bind.bind, Except.bind] at h
+      split at h <;> (injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl)
+  | s, s', .rawScript bs i o, val, h => evalValuePSNoCall_txCtx_eq_s props uc cp s s' (.rawScript bs i o) val rfl (by unfold evalValuePS at h; unfold evalValuePSNoCall; exact h)
+termination_by _ _ v _ _ => (sizeOf v, 0)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; omega))
+
+private theorem evalBindingsPS_txCtx_eq_s (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) :
+    ∀ (s s' : State) (bs : List ANFBinding),
+      evalBindingsPS props uc cp methods s bs = .ok s' → s'.txCtx = s.txCtx
+  | s, s', [], h => by rw [evalBindingsPS.eq_1] at h; injection h with hEq; subst hEq; rfl
+  | s, s', ⟨nm, val, loc⟩ :: rest, h => by
+      rw [evalBindingsPS.eq_2] at h; simp only [Bind.bind, Except.bind] at h
+      cases hV : evalValuePS props uc cp methods s val with
+      | error _ => rw [hV] at h; cases h
+      | ok p =>
+          rw [hV] at h
+          have h1 := evalValuePS_txCtx_eq_s props uc cp methods s p.2 val p.1 hV
+          have h2 := evalBindingsPS_txCtx_eq_s props uc cp methods (p.2.addBinding nm p.1) s' rest h
+          exact h2.trans h1
+termination_by _ _ bs _ => (sizeOf bs, 0)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; omega))
+
+private theorem runLoopPS_txCtx_eq_s (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
+    (methods : List ANFMethod) :
+    ∀ (iv : String) (body : List ANFBinding) (rem : Nat) (s s' : State) (cur step : Int),
+      runLoopPS props uc cp methods iv body rem s cur step = .ok s' → s'.txCtx = s.txCtx
+  | _, _, 0, s, s', _, _, h => by rw [runLoopPS.eq_1] at h; injection h with hEq; subst hEq; rfl
+  | iv, body, rem' + 1, s, s', cur, step, h => by
+      rw [runLoopPS.eq_2] at h; simp only [Bind.bind, Except.bind] at h
+      cases hB : evalBindingsPS props uc cp methods { s with params := (iv, .vBigint cur) :: s.params } body with
+      | error _ => rw [hB] at h; cases h
+      | ok sNext =>
+          rw [hB] at h
+          have h1 := evalBindingsPS_txCtx_eq_s props uc cp methods { s with params := (iv, .vBigint cur) :: s.params } sNext body hB
+          have h2 := runLoopPS_txCtx_eq_s props uc cp methods iv body rem' { sNext with params := sNext.params.filter (·.fst != iv) } s' (cur + step) step h
+          exact h2.trans h1
+termination_by _ body rem _ _ _ _ _ => (sizeOf body, rem + 1)
+decreasing_by all_goals (simp_wf; first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; omega))
+end
+
 /-- State-refinement invariant between direct stateful AST evaluation (`SASTState`)
 and stateful ANF evaluation (`ANF.Eval.State`). -/
 structure SStateRefines (props : List ANFProperty) (allowCall : Bool)
@@ -1852,6 +2122,7 @@ structure SStateRefines (props : List ANFProperty) (allowCall : Bool)
   localsEq     : ∀ x, x ∈ locals → anf.lookupBinding x = ast.lookupLocal x
   noExtraLocal : ∀ x, x ∉ locals → ast.lookupLocal x = none
   localsBound  : ∀ x, x ∈ locals → (ast.lookupLocal x).isSome = true
+  txCtxEq      : anf.txCtx = ast.txCtx
 
 /-- Soundness contract for private helper methods called via `.methodCall` / `.callMethod`. -/
 def CalleeSound (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
@@ -1870,6 +2141,7 @@ def CalleeSound (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
         (∀ p ∈ props, (sAst.lookupProp p.name).isSome = true) →
         sAnf.outputs = sAst.outputs →
         sAst.locals = [] →
+        sAnf.txCtx = sAst.txCtx →
         (endsWithReturnSStmts m.body = true →
           match evalSStmtsNoCall props uc cp sAst m.body with
           | .error err => evalBindingsPSNoCall props uc cp sAnf am.body = .error err
@@ -1903,7 +2175,8 @@ private theorem sStateRefines_pres {props : List ANFProperty} {allowCall : Bool}
     (hPr : ∀ k, (allowCall = false ∨ k ≠ "txPreimage" ∨ (ast.lookupParam "txPreimage").isNone) →
       anf'.lookupProp k = anf.lookupProp k)
     (hOut : anf'.outputs = anf.outputs)
-    (hSf : ∀ x, isSafeUserName x = true → anf'.lookupBinding x = anf.lookupBinding x) :
+    (hSf : ∀ x, isSafeUserName x = true → anf'.lookupBinding x = anf.lookupBinding x)
+    (hTx : anf'.txCtx = anf.txCtx) :
     SStateRefines props allowCall params locals ast anf' where
   paramsEq     := hP.trans hRef.paramsEq
   propsEq      := fun k hk => (hPr k hk).trans (hRef.propsEq k hk)
@@ -1912,6 +2185,7 @@ private theorem sStateRefines_pres {props : List ANFProperty} {allowCall : Bool}
   localsEq     := fun x hx => (hSf x (hSafeLoc x hx)).trans (hRef.localsEq x hx)
   noExtraLocal := hRef.noExtraLocal
   localsBound  := hRef.localsBound
+  txCtxEq      := hTx.trans hRef.txCtxEq
 
 private theorem lookupBinding_of_shape_pres {ctx : LowerCtx} {e : SExpr} {anf1 anf2 : State} {v : Value}
     (hSafeLoc : ∀ x ∈ ctx.locals, isSafeUserName x = true)
@@ -1993,7 +2267,8 @@ private theorem evalMethodCall_bridge
     (hParEq : anf.params = ast.params)
     (hPrEq : ∀ k, (k ≠ "txPreimage" ∨ (ast.lookupParam "txPreimage").isNone) → anf.lookupProp k = ast.lookupProp k)
     (hPrB : ∀ p ∈ props, (ast.lookupProp p.name).isSome = true)
-    (hOutEq : anf.outputs = ast.outputs) :
+    (hOutEq : anf.outputs = ast.outputs)
+    (hTxEq : anf.txCtx = ast.txCtx) :
     (endsWithReturnSStmts m.body = true →
       match evalMethodCallSAST props uc cp sMethods ast nm vs with
       | .error err => evalMethodCallPS props uc cp aMethods anf thisRef nm argRefs = .error err
@@ -2044,8 +2319,8 @@ private theorem evalMethodCall_bridge
       | some preV => ("txPreimage", preV) :: anf.props
       | none => anf.props
     else anf.props
-  let calleeAst : SASTState := { params := (m.params.map (·.name)).zip vs, props := calleeAstProps, locals := [], outputs := ast.outputs }
-  let calleeAnf : State := { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs }
+  let calleeAst : SASTState := { params := (m.params.map (·.name)).zip vs, props := calleeAstProps, locals := [], outputs := ast.outputs, txCtx := ast.txCtx }
+  let calleeAnf : State := { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs, txCtx := anf.txCtx }
   have hCalleePrEq : ∀ k, calleeAnf.lookupProp k = calleeAst.lookupProp k := by
     intro k
     dsimp only [calleeAnf, calleeAst, calleeAnfProps, calleeAstProps]
@@ -2067,7 +2342,7 @@ private theorem evalMethodCall_bridge
     | some preV =>
         have hNe : ("txPreimage" == p.name) = false := beq_false_of_ne (Ne.symm (hPropNePre p hp))
         simpa [SASTState.lookupProp, hNe] using hPrB p hp
-  have hSound := hBodySound calleeAst calleeAnf rfl hCalleePrEq hCalleePrB hOutEq rfl
+  have hSound := hBodySound calleeAst calleeAnf rfl hCalleePrEq hCalleePrB hOutEq rfl hTxEq
   have hLenNe : (vs.length != (m.params.map (·.name)).length) = false := by
     simp [hArity]
   have hRetHelper : ∀ (astOut : SASTState) (anfOut : State),
@@ -2114,14 +2389,14 @@ private theorem evalMethodCall_bridge
     cases hP : ast.lookupParam "txPreimage" with
     | none =>
         have hEv0 : evalSStmtsNoCall props uc cp calleeAst m.body =
-            evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ast.props, locals := [], outputs := ast.outputs } m.body := by
+            evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ast.props, locals := [], outputs := ast.outputs, txCtx := ast.txCtx } m.body := by
           simp [calleeAst, calleeAstProps, hNoPreDecl, hP]
         have hAnf0 : evalBindingsPSNoCall props uc cp
-            { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs } am.body =
-            evalBindingsPSNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := anf.props, outputs := anf.outputs } am.body := by
+            { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs, txCtx := anf.txCtx } am.body =
+            evalBindingsPSNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := anf.props, outputs := anf.outputs, txCtx := anf.txCtx } am.body := by
           simp [calleeAnfProps, hNoPreDecl, hParPre, hP]
         rw [hEv0] at hR
-        cases hEv : evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ast.props, locals := [], outputs := ast.outputs } m.body with
+        cases hEv : evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ast.props, locals := [], outputs := ast.outputs, txCtx := ast.txCtx } m.body with
         | error err =>
             rw [hEv] at hR; rw [hAnf0] at hR
             simp only [hR]
@@ -2136,14 +2411,14 @@ private theorem evalMethodCall_bridge
             exact ⟨_, rfl, rfl, rfl, hRetP.1, hRetP.2, hOutOut⟩
     | some preV =>
         have hEv0 : evalSStmtsNoCall props uc cp calleeAst m.body =
-            evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: ast.props, locals := [], outputs := ast.outputs } m.body := by
+            evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: ast.props, locals := [], outputs := ast.outputs, txCtx := ast.txCtx } m.body := by
           simp [calleeAst, calleeAstProps, hNoPreDecl, hP]
         have hAnf0 : evalBindingsPSNoCall props uc cp
-            { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs } am.body =
-            evalBindingsPSNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: anf.props, outputs := anf.outputs } am.body := by
+            { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs, txCtx := anf.txCtx } am.body =
+            evalBindingsPSNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: anf.props, outputs := anf.outputs, txCtx := anf.txCtx } am.body := by
           simp [calleeAnfProps, hNoPreDecl, hParPre, hP]
         rw [hEv0] at hR
-        cases hEv : evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: ast.props, locals := [], outputs := ast.outputs } m.body with
+        cases hEv : evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: ast.props, locals := [], outputs := ast.outputs, txCtx := ast.txCtx } m.body with
         | error err =>
             rw [hEv] at hR; rw [hAnf0] at hR
             simp only [hR]
@@ -2164,14 +2439,14 @@ private theorem evalMethodCall_bridge
     cases hP : ast.lookupParam "txPreimage" with
     | none =>
         have hEv0 : evalSStmtsNoCall props uc cp calleeAst m.body =
-            evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ast.props, locals := [], outputs := ast.outputs } m.body := by
+            evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ast.props, locals := [], outputs := ast.outputs, txCtx := ast.txCtx } m.body := by
           simp [calleeAst, calleeAstProps, hNoPreDecl, hP]
         have hAnf0 : evalBindingsPSNoCall props uc cp
-            { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs } am.body =
-            evalBindingsPSNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := anf.props, outputs := anf.outputs } am.body := by
+            { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs, txCtx := anf.txCtx } am.body =
+            evalBindingsPSNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := anf.props, outputs := anf.outputs, txCtx := anf.txCtx } am.body := by
           simp [calleeAnfProps, hNoPreDecl, hParPre, hP]
         rw [hEv0] at hB
-        cases hEv : evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ast.props, locals := [], outputs := ast.outputs } m.body with
+        cases hEv : evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ast.props, locals := [], outputs := ast.outputs, txCtx := ast.txCtx } m.body with
         | error err =>
             rw [hEv] at hB; rw [hAnf0] at hB
             simp only [hB]
@@ -2186,14 +2461,14 @@ private theorem evalMethodCall_bridge
             exact ⟨rv, _, rfl, rfl, rfl, hRetP.1, hRetP.2, hOutOut⟩
     | some preV =>
         have hEv0 : evalSStmtsNoCall props uc cp calleeAst m.body =
-            evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: ast.props, locals := [], outputs := ast.outputs } m.body := by
+            evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: ast.props, locals := [], outputs := ast.outputs, txCtx := ast.txCtx } m.body := by
           simp [calleeAst, calleeAstProps, hNoPreDecl, hP]
         have hAnf0 : evalBindingsPSNoCall props uc cp
-            { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs } am.body =
-            evalBindingsPSNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: anf.props, outputs := anf.outputs } am.body := by
+            { params := (m.params.map (·.name)).zip vs, props := calleeAnfProps, outputs := anf.outputs, txCtx := anf.txCtx } am.body =
+            evalBindingsPSNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: anf.props, outputs := anf.outputs, txCtx := anf.txCtx } am.body := by
           simp [calleeAnfProps, hNoPreDecl, hParPre, hP]
         rw [hEv0] at hB
-        cases hEv : evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: ast.props, locals := [], outputs := ast.outputs } m.body with
+        cases hEv : evalSStmtsNoCall props uc cp { params := (m.params.map (·.name)).zip vs, props := ("txPreimage", preV) :: ast.props, locals := [], outputs := ast.outputs, txCtx := ast.txCtx } m.body with
         | error err =>
             rw [hEv] at hB; rw [hAnf0] at hB
             simp only [hB]
@@ -2336,7 +2611,7 @@ theorem evalSExpr_lowerSExpr_eq
             have hPEq : ctx1Nil.params = ctx.params := hShL.2.1
             have hLEq : ctx1Nil.locals = ctx.locals := hShL.2.2.1
             rw [hPEq, hLEq]
-            exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+            exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
           have hSafe1 : ∀ x ∈ ctx1Nil.locals, isSafeUserName x = true := by
             have hLEq : ctx1Nil.locals = ctx.locals := hShL.2.2.1; rw [hLEq]; exact hSafeLoc
           have hWFR1 : checkSExprWF sMethods allowCall ctx1Nil.params ctx1Nil.locals r = true := by
@@ -2423,20 +2698,22 @@ theorem evalSExpr_lowerSExpr_eq
       | ok vs =>
           simp only [hEvA] at hIH
           obtain ⟨anf1, hEvB1, hMapA, hP1, hPr1, hOut1, hSf1, hTmp1⟩ := hIH
+          have hTx1 : anf1.txCtx = ast.txCtx :=
+            (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1).trans hRef.txCtxEq
           simp only [Bind.bind, Except.bind]
-          cases hCall : callBuiltinStateful? cp func vs with
+          cases hCall : callBuiltinStateful? cp func vs ast.txCtx with
           | error err =>
               simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1,
-                evalBindingsPS, evalValuePS, hMapA, hCall]
+                evalBindingsPS, evalValuePS, hMapA, hTx1, hCall]
           | ok ov =>
               cases ov with
               | none =>
                   simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1,
-                    evalBindingsPS, evalValuePS, hMapA, hCall]
+                    evalBindingsPS, evalValuePS, hMapA, hTx1, hCall]
               | some v =>
                   refine ⟨anf1.addBinding (tempName (lowerSExprs ctx args).2.nextTemp) v, ?_, ?_, hP1, hPr1, hOut1, ?_, ?_⟩
                   · simp [Bind.bind, Except.bind, Pure.pure, Except.pure,
-                      evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hMapA, hCall]
+                      evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hMapA, hTx1, hCall]
                   · exact lookupBinding_addBinding_self_s anf1 _ _
                   · intro x hx; exact (lookupBinding_addBinding_ne_s anf1 v (tempName_ne_of_safe hx)).trans (hSf1 x hx)
                   · intro k hk; exact (lookupBinding_addBinding_ne_s anf1 v (tempName_ne_of_lt_s (by omega))).trans (hTmp1 k hk)
@@ -2487,7 +2764,8 @@ theorem evalSExpr_lowerSExpr_eq
                 ast anf1T method m argRefs vs thisRef hLkM hPriv hNoOut hNoCall (by omega) hMapAT hLenA
                 (hP1.trans hRef.paramsEq)
                 (fun k hk => (hPr1 k (Or.inr hk)).trans (hRef.propsEq k (Or.inr hk)))
-                hRef.propsBound (hOut1.trans hRef.outputsEq)).1 hEndRet
+                hRef.propsBound (hOut1.trans hRef.outputsEq)
+                ((evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1).trans hRef.txCtxEq)).1 hEndRet
               simp only [Bind.bind, Except.bind]
               cases hMC : evalMethodCallSAST props uc cp sMethods ast method vs with
               | error err =>
@@ -2610,7 +2888,7 @@ theorem evalSExpr_lowerSExpr_eq
           have hLkCRef : lookupRef anf1 cRef = .ok cv := lookupRef_of_lookupBinding_s hLkC
           have hRef1 : SStateRefines props allowCall ctx1.params ctx1.locals ast anf1 := by
             rw [hShC.2.1, hShC.2.2.1]
-            exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+            exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
           have hSafe1 : ∀ x ∈ ctx1.locals, isSafeUserName x = true := by
             rw [hShC.2.2.1]; exact hSafeLoc
           simp only [Bind.bind, Except.bind]
@@ -2806,20 +3084,22 @@ theorem evalSExpr_lowerSExpr_eq
           | none =>
               simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs]
           | some bytes =>
-              by_cases hCP : Crypto.checkPreimage bytes = false
+              have hTx1 : anf1.txCtx = ast.txCtx :=
+                (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1).trans hRef.txCtxEq
+              by_cases hCP : Crypto.checkPreimageTx ast.txCtx bytes = false
               · simp only [hCP, Bool.not_false, ↓reduceIte]
                 refine ⟨anf1.addBinding (tempName (lowerSExpr ctx p).2.nextTemp) (.vBool false), ?_, ?_, hP1, hPr1, hOut1, ?_, ?_⟩
-                · simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs, hCP]
+                · simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs, hTx1, hCP]
                 · exact lookupBinding_addBinding_self_s anf1 _ _
                 · intro x hx; exact (lookupBinding_addBinding_ne_s anf1 _ (tempName_ne_of_safe hx)).trans (hSf1 x hx)
                 · intro k hk; exact (lookupBinding_addBinding_ne_s anf1 _ (tempName_ne_of_lt_s (by omega))).trans (hTmp1 k hk)
-              · have hCPt : Crypto.checkPreimage bytes = true := by cases h : Crypto.checkPreimage bytes <;> simp_all
+              · have hCPt : Crypto.checkPreimageTx ast.txCtx bytes = true := by cases h : Crypto.checkPreimageTx ast.txCtx bytes <;> simp_all
                 simp only [hCPt, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
                 cases uc with
                 | false =>
                     simp only [Bool.false_eq_true, ↓reduceIte]
                     refine ⟨anf1.addBinding (tempName (lowerSExpr ctx p).2.nextTemp) (.vBool (Stack.Eval.castToBoolBytes bytes)), ?_, ?_, hP1, hPr1, hOut1, ?_, ?_⟩
-                    · simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs, hCPt]
+                    · simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs, hTx1, hCPt]
                     · exact lookupBinding_addBinding_self_s anf1 _ _
                     · intro x hx; exact (lookupBinding_addBinding_ne_s anf1 _ (tempName_ne_of_safe hx)).trans (hSf1 x hx)
                     · intro k hk; exact (lookupBinding_addBinding_ne_s anf1 _ (tempName_ne_of_lt_s (by omega))).trans (hTmp1 k hk)
@@ -2827,11 +3107,11 @@ theorem evalSExpr_lowerSExpr_eq
                     simp only [↓reduceIte]
                     cases hAuth : authCodePartChecked props bytes cp with
                     | error err =>
-                        simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs, hCPt, hAuth]
+                        simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs, hTx1, hCPt, hAuth]
                     | ok u =>
                         simp only []
                         refine ⟨anf1.addBinding (tempName (lowerSExpr ctx p).2.nextTemp) (.vBool (Stack.Eval.castToBoolBytes bytes)), ?_, ?_, hP1, hPr1, hOut1, ?_, ?_⟩
-                        · simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs, hCPt, hAuth]
+                        · simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkPRef, hAs, hTx1, hCPt, hAuth]
                         · exact lookupBinding_addBinding_self_s anf1 _ _
                         · intro x hx; exact (lookupBinding_addBinding_ne_s anf1 _ (tempName_ne_of_safe hx)).trans (hSf1 x hx)
                         · intro k hk; exact (lookupBinding_addBinding_ne_s anf1 _ (tempName_ne_of_lt_s (by omega))).trans (hTmp1 k hk)
@@ -2888,13 +3168,15 @@ theorem evalSExpr_lowerSExpr_eq
                 (∀ k, k < ctx.nextTemp → anf'.lookupBinding (tempName k) = anf.lookupBinding (tempName k)) := by
         intro preRef ctx1 anf1 preV hGe hEv1 hLkPre hP1 hPr1 hOut1 hSf1 hTmp1
         dsimp only [LowerCtx.emitFresh]
+        have hExtEq : callBuiltinStateful? cp "extractLocktime" [preV] anf1.txCtx =
+            callBuiltinStateful? cp "extractLocktime" [preV] := rfl
         cases hExt : callBuiltinStateful? cp "extractLocktime" [preV] with
         | error err =>
-            simp [Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPS_append, hEv1, evalBindingsPS, evalValuePS, hLkPre, hExt]
+            simp [Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPS_append, hEv1, evalBindingsPS, evalValuePS, hLkPre, hExtEq, hExt]
         | ok ov =>
             cases ov with
             | none =>
-                simp [Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPS_append, hEv1, evalBindingsPS, evalValuePS, hLkPre, hExt]
+                simp [Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPS_append, hEv1, evalBindingsPS, evalValuePS, hLkPre, hExtEq, hExt]
                 rfl
             | some lt =>
                 let n := ctx1.nextTemp
@@ -2904,7 +3186,7 @@ theorem evalSExpr_lowerSExpr_eq
                     (ctx1.bindings ++ [⟨tempName n, .call "extractLocktime" [preRef], none⟩] ++
                      [⟨tempName (n + 1), .loadConst (.int 500000000), none⟩]) = .ok anf3 := by
                   rw [evalBindingsPS_append, evalBindingsPS_append, hEv1]
-                  simp [Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPS, evalValuePS, hLkPre, hExt, anf2, anf3]
+                  simp [Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPS, evalValuePS, hLkPre, hExtEq, hExt, anf2, anf3]
                 have hLkLt3 : lookupRef anf3 (tempName n) = .ok lt := by
                   apply lookupRef_of_lookupBinding_s
                   rw [lookupBinding_addBinding_ne_s anf2 _ (tempName_ne_of_lt_s (by omega)), lookupBinding_addBinding_self_s]
@@ -3058,7 +3340,7 @@ theorem evalSExprs_lowerSExprs_eq
           have hRef1 : SStateRefines props allowCall ctx1Nil.params ctx1Nil.locals ast anf1 := by
             have hPEq : ctx1Nil.params = ctx.params := hShE.2.1
             have hLEq : ctx1Nil.locals = ctx.locals := hShE.2.2.1
-            rw [hPEq, hLEq]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+            rw [hPEq, hLEq]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
           have hSafe1 : ∀ x ∈ ctx1Nil.locals, isSafeUserName x = true := by
             have hLEq : ctx1Nil.locals = ctx.locals := hShE.2.2.1; rw [hLEq]; exact hSafeLoc
           have hWFEs1 : checkSExprsWF sMethods allowCall ctx1Nil.params ctx1Nil.locals es = true := by
@@ -3107,6 +3389,7 @@ private theorem sStateRefines_restoreScope {props : List ANFProperty} {allowCall
     rw [SASTState.lookupLocal_restoreScope, hBefore.localsBound x hx]
     simp only [↓reduceIte]
     exact hAfter.localsBound x (hSub x hx)
+  txCtxEq := hAfter.txCtxEq
 
 private theorem sStateRefines_addTemp {props : List ANFProperty} {allowCall : Bool}
     {params locals : List String} {ast : SASTState} {anf : State} (n : Nat) (v : Value)
@@ -3121,6 +3404,7 @@ private theorem sStateRefines_addTemp {props : List ANFProperty} {allowCall : Bo
     (lookupBinding_addBinding_ne_s anf v (tempName_ne_of_safe (hSafeLoc x hx))).trans (hRef.localsEq x hx)
   noExtraLocal := hRef.noExtraLocal
   localsBound := hRef.localsBound
+  txCtxEq := hRef.txCtxEq
 
 private theorem sStateRefines_addOutput_aux {props : List ANFProperty} {allowCall : Bool}
     {params locals : List String} {ast : SASTState} {anf : State} (out : Output)
@@ -3135,6 +3419,7 @@ private theorem sStateRefines_addOutput_aux {props : List ANFProperty} {allowCal
   localsEq := hRef.localsEq
   noExtraLocal := hRef.noExtraLocal
   localsBound := hRef.localsBound
+  txCtxEq := hRef.txCtxEq
 
 private theorem sStateRefines_addNamedLocal {props : List ANFProperty} {allowCall : Bool}
     {params locals : List String} {ast : SASTState} {anf : State} (nm : String) (v : Value)
@@ -3163,6 +3448,7 @@ private theorem sStateRefines_addNamedLocal {props : List ANFProperty} {allowCal
     · have hNe : nm ≠ x := fun h => by subst h; exact not_mem_of_contains_false_s hNotLoc hx'
       rw [lookupLocal_setLocal_ne_s ast v hNe]
       exact hRef.localsBound x hx'
+  txCtxEq := hRef.txCtxEq
 
 private theorem evalSStmts_cons_eq (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
     (methods : List SMethodAST) (s : SASTState) (st : SStmt) (rest : List SStmt) :
@@ -3463,7 +3749,10 @@ theorem evalSStmts_lowerSStmts_eq
                     have hPrLast : ∀ k, (allowCall = false ∨ k ≠ "txPreimage" ∨ (ast.lookupParam "txPreimage").isNone) →
                         sLast.lookupProp k = anf.lookupProp k := fun k hk => by rw [hAnf1Eq] at hPr1; exact hPr1 k hk
                     have hOutLast : sLast.outputs = anf.outputs := by rw [hAnf1Eq] at hOut1; exact hOut1
-                    have hR1 := sStateRefines_pres hRef hSafeLoc hPLast hPrLast hOutLast hSfLast
+                    have hTxLast : sLast.txCtx = anf.txCtx := by
+                      have hTx1 := evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1
+                      rw [hAnf1Eq] at hTx1; exact hTx1
+                    have hR1 := sStateRefines_pres hRef hSafeLoc hPLast hPrLast hOutLast hSfLast hTxLast
                     refine ⟨sLast.addBinding nm vLast, hEvBs', ?_, hSafe2, hWF2,
                       fun _ h => by simp [endsWithReturnSStmts] at h,
                       fun _ _ => by
@@ -3494,7 +3783,7 @@ theorem evalSStmts_lowerSStmts_eq
                     · rw [evalBindingsPS_append, hEvB1]
                       simp [Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPS, evalValuePS, hLkRef]
                     · rw [hCtx1P, hCtx1L]
-                      exact sStateRefines_addNamedLocal nm v hNotLoc (sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1)
+                      exact sStateRefines_addNamedLocal nm v hNotLoc (sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1))
           · have hB1 : ctx1.bindings = ctx.bindings ++ (initCtx.bindings ++ [⟨nm, .loadConst (.refAlias valRef), none⟩]) := by
               unfold ctx1 lowerSStmt; simp [hPref, LowerCtx.emitNamed, initCtx, valRef, ctx0, List.append_assoc]
             apply hStepLift (initCtx.bindings ++ [⟨nm, .loadConst (.refAlias valRef), none⟩]) hB1
@@ -3514,7 +3803,7 @@ theorem evalSStmts_lowerSStmts_eq
                 · rw [evalBindingsPS_append, hEvB1]
                   simp [Bind.bind, Except.bind, Pure.pure, Except.pure, evalBindingsPS, evalValuePS, hLkRef]
                 · rw [hCtx1P, hCtx1L]
-                  exact sStateRefines_addNamedLocal nm v hNotLoc (sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1)
+                  exact sStateRefines_addNamedLocal nm v hNotLoc (sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1))
       | assign nm val =>
           subst hSt
           simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
@@ -3538,7 +3827,7 @@ theorem evalSStmts_lowerSStmts_eq
               obtain ⟨anf1, hEvB1, hLkV, hP1, hPr1, hOut1, hSf1, _⟩ := hIHE
               have hLkRef : lookupRef anf1 (lowerSExpr ctx0 val).1 = .ok v := lookupRef_of_lookupBinding_s hLkV
               have hNmMem : nm ∈ ctx.locals := List.contains_iff_mem.mp hInLoc
-              have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+              have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
               refine ⟨anf1.addBinding nm v, ?_, ?_, by rw [hCtx1L]; exact hSafeLoc,
                 fun _ => by rw [hCtx1P, hCtx1L]; exact hWFRest,
                 fun _ h => by simp [endsWithReturnSStmts] at h,
@@ -3564,7 +3853,8 @@ theorem evalSStmts_lowerSStmts_eq
                     localsBound := fun x hx => by
                       by_cases hEq : nm = x
                       · subst hEq; simp [lookupLocal_setLocal_self_s]
-                      · rw [lookupLocal_setLocal_ne_s ast v hEq]; exact hR1.localsBound x hx }
+                      · rw [lookupLocal_setLocal_ne_s ast v hEq]; exact hR1.localsBound x hx
+                    txCtxEq := hR1.txCtxEq }
       | updateProp nm val =>
           subst hSt
           simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
@@ -3588,7 +3878,7 @@ theorem evalSStmts_lowerSStmts_eq
               rw [hEvV] at hIHE
               obtain ⟨anf1, hEvB1, hLkV, hP1, hPr1, hOut1, hSf1, _⟩ := hIHE
               have hLkRef : lookupRef anf1 (lowerSExpr ctx0 val).1 = .ok v := lookupRef_of_lookupBinding_s hLkV
-              have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+              have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
               refine ⟨(anf1.setProp nm v).addBinding (tempName (lowerSExpr ctx0 val).2.nextTemp) v, ?_, ?_,
                 by rw [hCtx1L]; exact hSafeLoc,
                 fun _ => by rw [hCtx1P, hCtx1L]; exact hWFRest,
@@ -3614,7 +3904,8 @@ theorem evalSStmts_lowerSStmts_eq
                     outputsEq := hR1.outputsEq
                     localsEq := hR1.localsEq
                     noExtraLocal := hR1.noExtraLocal
-                    localsBound := hR1.localsBound }
+                    localsBound := hR1.localsBound
+                    txCtxEq := hR1.txCtxEq }
       | assert cond =>
           subst hSt
           simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
@@ -3644,7 +3935,7 @@ theorem evalSStmts_lowerSStmts_eq
                   | false =>
                       simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkRef]
                   | true =>
-                      have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                      have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
                       refine ⟨anf1.addBinding (tempName (lowerSExpr ctx0 cond).2.nextTemp) (.vBool true), ?_, ?_,
                         by rw [hCtx1L]; exact hSafeLoc,
                         fun _ => by rw [hCtx1P, hCtx1L]; exact hWFRest,
@@ -3755,7 +4046,7 @@ theorem evalSStmts_lowerSStmts_eq
               obtain ⟨anf1, hEvB1, hLkC, hP1, hPr1, hOut1, hSf1, _⟩ := hIHC
               have hLkRef : lookupRef anf1 cRef = .ok cv := lookupRef_of_lookupBinding_s hLkC
               have hRef1 : SStateRefines props allowCall ctxC.params ctxC.locals ast anf1 := by
-                rw [hCtxCP, hCtxCL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                rw [hCtxCP, hCtxCL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
               have hSafe1 : ∀ x ∈ ctxC.locals, isSafeUserName x = true := by rw [hCtxCL]; exact hSafeLoc
               cases cv with
               | vBigint _ | vBytes _ | vOpaque _ | vThis =>
@@ -3799,7 +4090,7 @@ theorem evalSStmts_lowerSStmts_eq
                               obtain ⟨anfTM, hEvM, hPM, hPrM, hOutM, hSfM⟩ :=
                                 evalBindingsPS_emitStatefulMergeTail props uc cp aMethods resultNames armProps tCtx.nextTemp anfT hResSafe hPrB hLocB
                               refine ⟨anfTM, by rw [evalBindingsPS_append, hAnfT]; exact hEvM,
-                                sStateRefines_pres hRefRestT hSafeLoc hPM (fun k _ => hPrM k) hOutM hSfM⟩
+                                sStateRefines_pres hRefRestT hSafeLoc hPM (fun k _ => hPrM k) hOutM hSfM (evalBindingsPS_txCtx_eq_s props uc cp aMethods anfT anfTM _ hEvM)⟩
                             · exact ⟨anfT, hAnfT, hRefRestT⟩
                           obtain ⟨anfTM, hEvBTM, hRefTM⟩ := hMergeT
                           have hIfOk := evalBindingsPS_ifVal_true_ok props uc cp aMethods anf1 anfTM
@@ -3850,7 +4141,7 @@ theorem evalSStmts_lowerSStmts_eq
                               obtain ⟨anfEM, hEvM, hPM, hPrM, hOutM, hSfM⟩ :=
                                 evalBindingsPS_emitStatefulMergeTail props uc cp aMethods resultNames armProps _ anfE hResSafe hPrB hLocB
                               refine ⟨anfEM, by rw [evalBindingsPS_append, hAnfE]; exact hEvM,
-                                sStateRefines_pres hRefRestE hSafeLoc hPM (fun k _ => hPrM k) hOutM hSfM⟩
+                                sStateRefines_pres hRefRestE hSafeLoc hPM (fun k _ => hPrM k) hOutM hSfM (evalBindingsPS_txCtx_eq_s props uc cp aMethods anfE anfEM _ hEvM)⟩
                             · exact ⟨anfE, hAnfE, hRefRestE⟩
                           obtain ⟨anfEM, hEvBEM, hRefEM⟩ := hMergeE
                           have hIfOk := evalBindingsPS_ifVal_false_ok props uc cp aMethods anf1 anfEM
@@ -3906,7 +4197,7 @@ theorem evalSStmts_lowerSStmts_eq
               obtain ⟨anf1, hEvB1, hLkC, hP1, hPr1, hOut1, hSf1, _⟩ := hIHC
               have hLkRef : lookupRef anf1 cRef = .ok cv := lookupRef_of_lookupBinding_s hLkC
               have hRef1 : SStateRefines props allowCall ctxC.params ctxC.locals ast anf1 := by
-                rw [hCtxCP, hCtxCL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                rw [hCtxCP, hCtxCL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
               have hSafe1 : ∀ x ∈ ctxC.locals, isSafeUserName x = true := by rw [hCtxCL]; exact hSafeLoc
               cases cv with
               | vBigint _ | vBytes _ | vOpaque _ | vThis =>
@@ -4091,7 +4382,7 @@ theorem evalSStmts_lowerSStmts_eq
                   | error err =>
                       simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1, evalBindingsPS, evalValuePS, hLkRef, hAs, hDec]
                   | ok decoded =>
-                      have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                      have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
                       have hSync := foldl_setProp_sync
                         (fun k => allowCall = false ∨ k ≠ "txPreimage" ∨ (ast.lookupParam "txPreimage").isNone)
                         props decoded ast anf1 hR1.propsEq hR1.propsBound
@@ -4124,7 +4415,9 @@ theorem evalSStmts_lowerSStmts_eq
                             noExtraLocal := fun x hx => by
                               unfold SASTState.lookupLocal; rw [hSync.2.2.2.2.2.1]; exact hR1.noExtraLocal x hx
                             localsBound := fun x hx => by
-                              unfold SASTState.lookupLocal; rw [hSync.2.2.2.2.2.1]; exact hR1.localsBound x hx }
+                              unfold SASTState.lookupLocal; rw [hSync.2.2.2.2.2.1]; exact hR1.localsBound x hx
+                            txCtxEq := (foldl_setProp_txCtx_s decoded anf1).trans
+                              (hR1.txCtxEq.trans (foldl_setProp_txCtx_sast decoded ast).symm) }
       | addOutput sats svs bindName =>
           subst hSt
           unfold checkSStmtsWF at hWF
@@ -4166,7 +4459,7 @@ theorem evalSStmts_lowerSStmts_eq
               obtain ⟨anf1, hEvB1, hLkSat, hP1, hPr1, hOut1, hSf1, _⟩ := hIH1
               have hRef1 : SStateRefines props allowCall ctxSNil.params ctxSNil.locals ast anf1 := by
                 change SStateRefines props allowCall ctxS.params ctxS.locals ast anf1
-                rw [hCtxSP, hCtxSL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                rw [hCtxSP, hCtxSL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
               have hSafe1 : ∀ x ∈ ctxSNil.locals, isSafeUserName x = true := by
                 change ∀ x ∈ ctxS.locals, isSafeUserName x = true; rw [hCtxSL]; exact hSafeLoc
               have hWFSvs1 : checkSExprsWF sMethods allowCall ctxSNil.params ctxSNil.locals svs = true := by
@@ -4213,6 +4506,7 @@ theorem evalSStmts_lowerSStmts_eq
                                 sStateRefines_pres hRef hSafeLoc (hP2.trans hP1)
                                   (fun k hk => (hPr2 k hk).trans (hPr1 k hk)) (hOut2.trans hOut1)
                                   (fun x hx => (hSf2 x hx).trans (hSf1 x hx))
+                                  ((evalBindingsPS_txCtx_eq_s props uc cp aMethods anf1 anf2 _ hEvB2).trans (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1))
                               simp only [hSer, hOut]
                               refine ⟨anf3, hEvSt, ?_, ?_, ?_,
                                 fun _ h => by simp [endsWithReturnSStmts] at h,
@@ -4280,7 +4574,7 @@ theorem evalSStmts_lowerSStmts_eq
               obtain ⟨anf1, hEvB1, hLkSat, hP1, hPr1, hOut1, hSf1, _⟩ := hIH1
               have hRef1 : SStateRefines props allowCall ctxSNil.params ctxSNil.locals ast anf1 := by
                 change SStateRefines props allowCall ctxS.params ctxS.locals ast anf1
-                rw [hCtxSP, hCtxSL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                rw [hCtxSP, hCtxSL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
               have hSafe1 : ∀ x ∈ ctxSNil.locals, isSafeUserName x = true := by
                 change ∀ x ∈ ctxS.locals, isSafeUserName x = true; rw [hCtxSL]; exact hSafeLoc
               have hWFSb1 : checkSExprWF sMethods allowCall ctxSNil.params ctxSNil.locals sb = true := by
@@ -4327,6 +4621,7 @@ theorem evalSStmts_lowerSStmts_eq
                                 sStateRefines_pres hRef hSafeLoc (hP2.trans hP1)
                                   (fun k hk => (hPr2 k hk).trans (hPr1 k hk)) (hOut2.trans hOut1)
                                   (fun x hx => (hSf2 x hx).trans (hSf1 x hx))
+                                  ((evalBindingsPS_txCtx_eq_s props uc cp aMethods anf1 anf2 _ hEvB2).trans (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1))
                               simp only [hScr, hOut]
                               refine ⟨anf3, hEvSt, ?_, ?_, ?_,
                                 fun _ h => by simp [endsWithReturnSStmts] at h,
@@ -4394,7 +4689,7 @@ theorem evalSStmts_lowerSStmts_eq
               obtain ⟨anf1, hEvB1, hLkSat, hP1, hPr1, hOut1, hSf1, _⟩ := hIH1
               have hRef1 : SStateRefines props allowCall ctxSNil.params ctxSNil.locals ast anf1 := by
                 change SStateRefines props allowCall ctxS.params ctxS.locals ast anf1
-                rw [hCtxSP, hCtxSL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                rw [hCtxSP, hCtxSL]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
               have hSafe1 : ∀ x ∈ ctxSNil.locals, isSafeUserName x = true := by
                 change ∀ x ∈ ctxS.locals, isSafeUserName x = true; rw [hCtxSL]; exact hSafeLoc
               have hWFSb1 : checkSExprWF sMethods allowCall ctxSNil.params ctxSNil.locals sb = true := by
@@ -4441,6 +4736,7 @@ theorem evalSStmts_lowerSStmts_eq
                                 sStateRefines_pres hRef hSafeLoc (hP2.trans hP1)
                                   (fun k hk => (hPr2 k hk).trans (hPr1 k hk)) (hOut2.trans hOut1)
                                   (fun x hx => (hSf2 x hx).trans (hSf1 x hx))
+                                  ((evalBindingsPS_txCtx_eq_s props uc cp aMethods anf1 anf2 _ hEvB2).trans (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1))
                               simp only [hScr, hOut]
                               refine ⟨anf3, hEvSt, ?_, ?_, ?_,
                                 fun _ h => by simp [endsWithReturnSStmts] at h,
@@ -4523,7 +4819,8 @@ theorem evalSStmts_lowerSStmts_eq
                     ast anf1T method m argRefs vs thisRef hLkM hPriv hNoOut hNoCall (by omega) hMapAT hLenA
                     (hP1.trans hRef.paramsEq)
                     (fun k hk => (hPr1 k (Or.inr hk)).trans (hRef.propsEq k (Or.inr hk)))
-                    hRef.propsBound (hOut1.trans hRef.outputsEq)).2 hEndBind
+                    hRef.propsBound (hOut1.trans hRef.outputsEq)
+                    ((evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1).trans hRef.txCtxEq)).2 hEndBind
                   simp only [Bind.bind, Except.bind]
                   cases hMC : evalMethodCallSAST props uc cp sMethods ast method vs with
                   | error err =>
@@ -4533,7 +4830,7 @@ theorem evalSStmts_lowerSStmts_eq
                   | ok pv =>
                       rcases pv with ⟨_, astRet⟩; rw [hMC] at hBridge
                       obtain ⟨rv, anfRet, hEvMC, hPRet, hBRet, hPrRet, hPrBRet, hOutRet⟩ := hBridge
-                      have hAstRetPar : astRet.params = ast.params ∧ astRet.locals = ast.locals := by
+                      have hAstRetPar : astRet.params = ast.params ∧ astRet.locals = ast.locals ∧ astRet.txCtx = ast.txCtx := by
                         unfold evalMethodCallSAST at hMC
                         have hArity' : (vs.length != (m.params.map (·.name)).length) = false := by
                           simp [hL2, hArity]
@@ -4546,7 +4843,7 @@ theorem evalSStmts_lowerSStmts_eq
                             | none => rw [hp] at hMC; cases hMC
                             | some _ =>
                                 rw [hp] at hMC; simp only [Except.ok.injEq, Prod.mk.injEq] at hMC
-                                rcases hMC with ⟨_, rfl⟩; exact ⟨rfl, rfl⟩
+                                rcases hMC with ⟨_, rfl⟩; exact ⟨rfl, rfl, rfl⟩
                       refine ⟨anfRet.addBinding resRef rv, ?_, ?_,
                         by rw [hCtx1L]; exact hSafeLoc,
                         fun _ => by rw [hCtx1P, hCtx1L]; exact hWFRest,
@@ -4574,12 +4871,17 @@ theorem evalSStmts_lowerSStmts_eq
                               have h2 : anf1T.lookupBinding x = anf1.lookupBinding x :=
                                 lookupBinding_addBinding_ne_s anf1 .vThis (tempName_ne_of_safe (hSafeLoc x hx))
                               have h3 : astRet.lookupLocal x = ast.lookupLocal x := by
-                                unfold SASTState.lookupLocal; rw [hAstRetPar.2]
+                                unfold SASTState.lookupLocal; rw [hAstRetPar.2.1]
                               rw [h1, h2, h3]; exact (hSf1 x (hSafeLoc x hx)).trans (hRef.localsEq x hx)
                             noExtraLocal := fun x hx => by
-                              unfold SASTState.lookupLocal; rw [hAstRetPar.2]; exact hRef.noExtraLocal x hx
+                              unfold SASTState.lookupLocal; rw [hAstRetPar.2.1]; exact hRef.noExtraLocal x hx
                             localsBound := fun x hx => by
-                              unfold SASTState.lookupLocal; rw [hAstRetPar.2]; exact hRef.localsBound x hx }
+                              unfold SASTState.lookupLocal; rw [hAstRetPar.2.1]; exact hRef.localsBound x hx
+                            txCtxEq := by
+                              have hAnfTx : anfRet.txCtx = anf1T.txCtx :=
+                                evalValuePS_txCtx_eq_s props uc cp aMethods anf1T anfRet (.methodCall thisRef method argRefs) rv (by unfold evalValuePS; exact hEvMC)
+                              rw [hAnfTx, hAstRetPar.2.2]
+                              exact (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1).trans hRef.txCtxEq }
       | exprStmt e =>
           subst hSt
           simp only [checkSStmtsWF, Bool.and_eq_true] at hWF
@@ -4605,7 +4907,7 @@ theorem evalSStmts_lowerSStmts_eq
                 fun _ h => by simp [endsWithReturnSStmts] at h,
                 fun _ h => by simp [endsWithBindingSStmts] at h,
                 fun _ hV hH => False.elim (isValidIfOutputArm_single_contradiction hV hH ⟨fun _ _ => by simp, fun _ _ => by simp, fun _ _ => by simp⟩)⟩
-              rw [hCtx1P, hCtx1L]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+              rw [hCtx1P, hCtx1L]; exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
       | returnStmt e =>
           subst hSt
           cases hRest : rest with
@@ -4655,7 +4957,7 @@ theorem evalSStmts_lowerSStmts_eq
                           fun hV hH => False.elim (isValidIfOutputArm_single_contradiction hV hH ⟨fun _ _ => by simp, fun _ _ => by simp, fun _ _ => by simp⟩)⟩
                         change SStateRefines props allowCall ctx1.params ctx1.locals ast anf1
                         rw [hCtx1P, hCtx1L]
-                        exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                        exact sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
               · have hNeedT : needsRefMaterialize eCtx.bindings rRef = true := by simp_all
                 have hCtx1Eq : ctx1 = (eCtx.emitFresh (.loadConst (.refAlias rRef))).2 := by
                   unfold ctx1 lowerSStmt; dsimp only; rw [hNilE.1]
@@ -4677,7 +4979,7 @@ theorem evalSStmts_lowerSStmts_eq
                     rw [hEvE] at hIHE
                     obtain ⟨anf1, hEvB1, hLkE, hP1, hPr1, hOut1, hSf1, _⟩ := hIHE
                     have hLkRef : lookupRef anf1 rRef = .ok v := lookupRef_of_lookupBinding_s hLkE
-                    have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1
+                    have hR1 := sStateRefines_pres hRef hSafeLoc hP1 hPr1 hOut1 hSf1 (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1)
                     refine ⟨anf1.addBinding (tempName eCtx.nextTemp) v, ?_, ?_,
                       fun _ => ⟨v, ⟨tempName eCtx.nextTemp, .loadConst (.refAlias rRef), none⟩, rfl,
                         by simpa [lowerSStmts, ctx1] using (by rw [hB1, ← List.append_assoc, List.getLast?_concat] : ctx1.bindings.getLast? = _),
@@ -4736,7 +5038,8 @@ theorem runSForLoop_lowerSLoop_eq
           outputsEq := hRef.outputsEq
           localsEq := hRef.localsEq
           noExtraLocal := hRef.noExtraLocal
-          localsBound := hRef.localsBound }
+          localsBound := hRef.localsBound
+          txCtxEq := hRef.txCtxEq }
       have hBody := evalSStmts_lowerSStmts_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
         body false bInit astW anfW hRefW hSafeLoc hWFBody
       dsimp only at hBody
@@ -4772,7 +5075,8 @@ theorem runSForLoop_lowerSLoop_eq
               outputsEq := hRefRest.outputsEq
               localsEq := hRefRest.localsEq
               noExtraLocal := hRefRest.noExtraLocal
-              localsBound := hRefRest.localsBound }
+              localsBound := hRefRest.localsBound
+              txCtxEq := hRefRest.txCtxEq }
           have hRec := runSForLoop_lowerSLoop_eq props uc cp sMethods aMethods allowCall hPropSafe hPropNePre hCallee
             body k iv step nextT params locals (cur + step) astStrip anfStrip hIvNe hRefStrip hSafeLoc hWFBody
           dsimp only at hRec
@@ -4808,7 +5112,7 @@ private theorem calleeSound_lowerStatefulContract
     unfold lowerStatefulContract lowerStatefulMethodOf
     exact lookupMethod_map_lower (c.properties.map (·.name)) c.methods nm c.methods m hLkM
   refine ⟨lowerStatefulMethodOf c m, hLkAM, by simp [lowerStatefulMethodOf, lowerStatefulMethodIn, effectiveStatefulParams, hPriv], ?_⟩
-  intro sAst sAnf hParEq hPrEq hPrB hOutEq hLocNil
+  intro sAst sAnf hParEq hPrEq hPrB hOutEq hLocNil hTxEq
   let initCtx : LowerCtx := { nextTemp := 0, params := m.params.map (·.name), locals := [], bindings := [] }
   have hBodyEq : (lowerStatefulMethodOf c m).body = (lowerSStmts (c.properties.map (·.name)) initCtx m.body).bindings := by
     simp [lowerStatefulMethodOf, lowerStatefulMethodIn, effectiveStatefulParams, expandStatefulBodyWith, hPriv, initCtx]
@@ -4824,7 +5128,8 @@ private theorem calleeSound_lowerStatefulContract
       outputsEq := hOutEq
       localsEq := fun _ h => nomatch h
       noExtraLocal := fun x _ => by simp [SASTState.lookupLocal, hLocNil]
-      localsBound := fun _ h => nomatch h }
+      localsBound := fun _ h => nomatch h
+      txCtxEq := hTxEq }
   have hSim := evalSStmts_lowerSStmts_eq c.properties uc cp c.methods (lowerStatefulContract c).methods false
     hPropSafe hPropNePre (fun h => by cases h) m.body true initCtx sAst sAnf hRef0 (fun _ h => nomatch h) hMWF
   dsimp only at hSim
@@ -4898,7 +5203,7 @@ theorem evalStatefulMethodAST_lowerStatefulContract_toOption_isSome_eq
     (m : SMethodAST) (hMem : m ∈ c.methods) (hPub : m.isPublic = true)
     (uc : Bool) (cp : ByteArray) (initialAnf : State)
     (hPropsB : ∀ p ∈ c.properties, (initialAnf.lookupProp p.name).isSome = true) :
-    (evalStatefulMethodAST c uc cp m initialAnf.params initialAnf.props initialAnf.outputs).toOption.isSome =
+    (evalStatefulMethodAST c uc cp m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx).toOption.isSome =
       (evalBindingsPS c.properties uc cp (lowerStatefulContract c).methods
         initialAnf (lowerStatefulMethodOf c m).body).toOption.isSome := by
   have hCallee := calleeSound_lowerStatefulContract c hWF uc cp
@@ -4927,7 +5232,7 @@ theorem evalStatefulMethodAST_lowerStatefulContract_toOption_isSome_eq
     checkSStmtsWF_liftUpdateChainsGo propNames c.methods (effParams.map (·.name)) body
       hParNoLu hPropNoLu hPropNePreMap hNoLuBody hBodyWF
   let initCtx : LowerCtx := { nextTemp := 0, params := effParams.map (·.name), locals := [], bindings := [] }
-  let ast0 : SASTState := { params := initialAnf.params, props := initialAnf.props, locals := [], outputs := initialAnf.outputs }
+  let ast0 : SASTState := { params := initialAnf.params, props := initialAnf.props, locals := [], outputs := initialAnf.outputs, txCtx := initialAnf.txCtx }
   have hAst0PropsB : ∀ p ∈ c.properties, (ast0.lookupProp p.name).isSome = true := hPropsB
   have hLiftEq := evalSStmts_liftUpdateChainsGo_eq c.properties uc cp c.methods
     (effParams.map (·.name)) hParNoLu body 0 [] ast0 ast0
@@ -4939,7 +5244,8 @@ theorem evalStatefulMethodAST_lowerStatefulContract_toOption_isSome_eq
       outputsEq := rfl
       localsEq := fun _ h => nomatch h
       noExtraLocal := fun _ _ => rfl
-      localsBound := fun _ h => nomatch h }
+      localsBound := fun _ h => nomatch h
+      txCtxEq := rfl }
   have hSim := evalSStmts_lowerSStmts_eq c.properties uc cp c.methods (lowerStatefulContract c).methods true
     hPropSafe hPropNePre (fun _ => hCallee) lifted false initCtx ast0 initialAnf hRef0 (fun _ h => nomatch h) hLiftedWF
   dsimp only at hSim
@@ -5012,14 +5318,14 @@ theorem ast_to_script_stateful_acceptAgrees_lowS
     (hSplit : splitStatefulBody (lowerStatefulMethodOf c m).body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
     (hComp : Pipeline.compileSafe (lowerStatefulContract c) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (lowerStatefulContract c) (lowerStatefulMethodOf c m)
       (methodUsesCodePart (lowerStatefulContract c).methods c.properties (lowerStatefulMethodOf c m))
       codePart Γ0 initialAnf initialStack) :
     acceptAgrees
       (evalStatefulMethodAST c
         (methodUsesCodePart (lowerStatefulContract c).methods c.properties (lowerStatefulMethodOf c m))
-        codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   obtain ⟨hPubL, hMem, hIsPub⟩ := lowerStatefulContract_public_single c m hPub
   have hBase := compileSafe_compSim_stateful_acceptAgrees_lowS
@@ -5046,14 +5352,14 @@ theorem ast_to_script_foldOn_stateful_acceptAgrees_lowS
     (hSplit : splitStatefulBody mFold.body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
     (hComp : Pipeline.compileSafe (foldConstantsAndPrune (lowerStatefulContract c)) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (foldConstantsAndPrune (lowerStatefulContract c)) mFold
       (methodUsesCodePart (foldConstantsAndPrune (lowerStatefulContract c)).methods c.properties mFold)
       codePart Γ0 initialAnf initialStack) :
     acceptAgrees
       (evalStatefulMethodAST c
         (methodUsesCodePart (foldConstantsAndPrune (lowerStatefulContract c)).methods c.properties mFold)
-        codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   obtain ⟨hPubL, hMem, hIsPub⟩ := lowerStatefulContract_public_single c m hPub
   have hBase := compileSafe_foldOn_compSim_stateful_acceptAgrees_lowS
@@ -5078,7 +5384,7 @@ theorem ast_to_script_statefulDispatch_acceptAgrees_lowS
     (hComp : Pipeline.compileSafe (lowerStatefulContract c) = .ok bytes)
     (hSplit : splitStatefulBody (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)).body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)) = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (lowerStatefulContract c)
       (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel))
       (methodUsesCodePart (lowerStatefulContract c).methods c.properties
@@ -5089,7 +5395,7 @@ theorem ast_to_script_statefulDispatch_acceptAgrees_lowS
         (methodUsesCodePart (lowerStatefulContract c).methods c.properties
           (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)))
         codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props initialAnf.outputs)
+        initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   have hSelL : sel < ((lowerStatefulContract c).methods.filter (·.isPublic)).length := by
@@ -5127,7 +5433,7 @@ theorem ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS
         rw [foldConstantsAndPrune_public_length _ hPrune, lowerStatefulContract_public_filter, List.length_map]
         exact hSel)).body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)) = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (foldConstantsAndPrune (lowerStatefulContract c))
       (((foldConstantsAndPrune (lowerStatefulContract c)).methods.filter (·.isPublic))[sel]'(by
         rw [foldConstantsAndPrune_public_length _ hPrune, lowerStatefulContract_public_filter, List.length_map]
@@ -5144,7 +5450,7 @@ theorem ast_to_script_foldOn_statefulDispatch_acceptAgrees_lowS
             rw [foldConstantsAndPrune_public_length _ hPrune, lowerStatefulContract_public_filter, List.length_map]
             exact hSel)))
         codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props initialAnf.outputs)
+        initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   have hSelL : sel < ((lowerStatefulContract c).methods.filter (·.isPublic)).length := by

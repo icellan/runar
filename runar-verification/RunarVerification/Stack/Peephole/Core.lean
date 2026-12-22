@@ -629,7 +629,7 @@ theorem runOpcode_CHECKSIG_def (s : StackState) :
            match vs with
            | [pk, sig] =>
                match asBytes? sig, asBytes? pk with
-               | some sigB, some pkB => .ok (s'.push (.vBool (checkSig sigB pkB)))
+               | some sigB, some pkB => .ok (s'.push (.vBool (checkSigTx s.preimage sigB pkB)))
                | _, _ => .error (.typeError "OP_CHECKSIG expects bytes")
            | _ => .error (.unsupported "OP_CHECKSIG popN bug")) := rfl
 
@@ -642,7 +642,7 @@ theorem runOpcode_CHECKSIGVERIFY_def (s : StackState) :
            | [pk, sig] =>
                match asBytes? sig, asBytes? pk with
                | some sigB, some pkB =>
-                   if checkSig sigB pkB then .ok s' else .error .assertFailed
+                   if checkSigTx s.preimage sigB pkB then .ok s' else .error .assertFailed
                | _, _ => .error (.typeError "OP_CHECKSIGVERIFY expects bytes")
            | _ => .error (.unsupported "OP_CHECKSIGVERIFY popN bug")) := rfl
 
@@ -650,7 +650,7 @@ theorem runOpcode_checkSig_bytes
     (s : StackState) (sig pk : ByteArray) (rest : List ANF.Eval.Value)
     (hs : s.stack = .vBytes pk :: .vBytes sig :: rest) :
     runOpcode "OP_CHECKSIG" s
-    = .ok (({ s with stack := rest } : StackState).push (.vBool (checkSig sig pk))) := by
+    = .ok (({ s with stack := rest } : StackState).push (.vBool (checkSigTx s.preimage sig pk))) := by
   rw [runOpcode_CHECKSIG_def, popN_two_cons s (.vBytes pk) (.vBytes sig) rest hs]
   simp [asBytes?]
 
@@ -658,7 +658,7 @@ theorem runOpcode_checkSigVerify_bytes
     (s : StackState) (sig pk : ByteArray) (rest : List ANF.Eval.Value)
     (hs : s.stack = .vBytes pk :: .vBytes sig :: rest) :
     runOpcode "OP_CHECKSIGVERIFY" s
-    = if checkSig sig pk then .ok ({ s with stack := rest } : StackState)
+    = if checkSigTx s.preimage sig pk then .ok ({ s with stack := rest } : StackState)
                           else .error .assertFailed := by
   rw [runOpcode_CHECKSIGVERIFY_def, popN_two_cons s (.vBytes pk) (.vBytes sig) rest hs]
   simp [asBytes?]
@@ -667,7 +667,7 @@ private theorem run_checkSig_then_verify_bytes_aux
     (s : StackState) (sig pk : ByteArray) (rest : List ANF.Eval.Value)
     (hs : s.stack = .vBytes pk :: .vBytes sig :: rest) :
     runOps [.opcode "OP_CHECKSIG", .opcode "OP_VERIFY"] s
-    = if checkSig sig pk then .ok ({ s with stack := rest } : StackState)
+    = if checkSigTx s.preimage sig pk then .ok ({ s with stack := rest } : StackState)
                           else .error .assertFailed := by
   show runOps (.opcode "OP_CHECKSIG" :: .opcode "OP_VERIFY" :: []) s = _
   unfold runOps
@@ -675,7 +675,7 @@ private theorem run_checkSig_then_verify_bytes_aux
   show runOps (.opcode "OP_VERIFY" :: []) (_) = _
   unfold runOps
   rw [stepNonIf_opcode, runOpcode_verify_vBool]
-  by_cases h : checkSig sig pk = true
+  by_cases h : checkSigTx s.preimage sig pk = true
   · simp [h, runOps_nil]
   · simp [h]
 
@@ -683,12 +683,12 @@ private theorem run_checkSigVerify_bytes_aux
     (s : StackState) (sig pk : ByteArray) (rest : List ANF.Eval.Value)
     (hs : s.stack = .vBytes pk :: .vBytes sig :: rest) :
     runOps [.opcode "OP_CHECKSIGVERIFY"] s
-    = if checkSig sig pk then .ok ({ s with stack := rest } : StackState)
+    = if checkSigTx s.preimage sig pk then .ok ({ s with stack := rest } : StackState)
                           else .error .assertFailed := by
   show runOps (.opcode "OP_CHECKSIGVERIFY" :: []) s = _
   unfold runOps
   rw [stepNonIf_opcode, runOpcode_checkSigVerify_bytes s sig pk rest hs]
-  by_cases h : checkSig sig pk = true
+  by_cases h : checkSigTx s.preimage sig pk = true
   · simp [h, runOps_nil]
   · simp [h]
 
@@ -1604,7 +1604,7 @@ theorem checkSigVerifyFuse_extends
     = runOps (.opcode "OP_CHECKSIGVERIFY" :: rest) s := by
   rw [runOps_cons_opcode_eq, stepNonIf_opcode, runOpcode_checkSig_bytes s sig pk rest_top hs]
   show runOps (.opcode "OP_VERIFY" :: rest)
-        ((({ s with stack := rest_top } : StackState).push (.vBool (checkSig sig pk)))) = _
+        ((({ s with stack := rest_top } : StackState).push (.vBool (checkSigTx s.preimage sig pk)))) = _
   rw [runOps_cons_opcode_eq, stepNonIf_opcode, runOpcode_verify_vBool]
   rw [runOps_cons_opcode_eq, stepNonIf_opcode, runOpcode_checkSigVerify_bytes s sig pk rest_top hs]
 
@@ -3542,15 +3542,15 @@ theorem checkSigVerifyFuse_extends_anyBytes
     rw [runOps_cons_opcode_eq, stepNonIf_opcode]
     rw [show runOpcode "OP_CHECKSIG" s
           = .ok (({ s with stack := rest_top } : StackState).push
-                  (.vBool (checkSig sig pk))) from by
+                  (.vBool (checkSigTx s.preimage sig pk))) from by
             rw [runOpcode_CHECKSIG_def, popN_two_cons s (.vBytes pk) (.vOpaque sig) rest_top hBO]
             simp [asBytes?]]
     show runOps (.opcode "OP_VERIFY" :: rest)
-          ((({ s with stack := rest_top } : StackState).push (.vBool (checkSig sig pk)))) = _
+          ((({ s with stack := rest_top } : StackState).push (.vBool (checkSigTx s.preimage sig pk)))) = _
     rw [runOps_cons_opcode_eq, stepNonIf_opcode, runOpcode_verify_vBool]
     rw [runOps_cons_opcode_eq, stepNonIf_opcode]
     rw [show runOpcode "OP_CHECKSIGVERIFY" s
-          = (if checkSig sig pk then .ok ({ s with stack := rest_top } : StackState)
+          = (if checkSigTx s.preimage sig pk then .ok ({ s with stack := rest_top } : StackState)
                                   else .error .assertFailed) from by
             rw [runOpcode_CHECKSIGVERIFY_def,
                 popN_two_cons s (.vBytes pk) (.vOpaque sig) rest_top hBO]
@@ -3559,15 +3559,15 @@ theorem checkSigVerifyFuse_extends_anyBytes
     rw [runOps_cons_opcode_eq, stepNonIf_opcode]
     rw [show runOpcode "OP_CHECKSIG" s
           = .ok (({ s with stack := rest_top } : StackState).push
-                  (.vBool (checkSig sig pk))) from by
+                  (.vBool (checkSigTx s.preimage sig pk))) from by
             rw [runOpcode_CHECKSIG_def, popN_two_cons s (.vOpaque pk) (.vBytes sig) rest_top hOB]
             simp [asBytes?]]
     show runOps (.opcode "OP_VERIFY" :: rest)
-          ((({ s with stack := rest_top } : StackState).push (.vBool (checkSig sig pk)))) = _
+          ((({ s with stack := rest_top } : StackState).push (.vBool (checkSigTx s.preimage sig pk)))) = _
     rw [runOps_cons_opcode_eq, stepNonIf_opcode, runOpcode_verify_vBool]
     rw [runOps_cons_opcode_eq, stepNonIf_opcode]
     rw [show runOpcode "OP_CHECKSIGVERIFY" s
-          = (if checkSig sig pk then .ok ({ s with stack := rest_top } : StackState)
+          = (if checkSigTx s.preimage sig pk then .ok ({ s with stack := rest_top } : StackState)
                                   else .error .assertFailed) from by
             rw [runOpcode_CHECKSIGVERIFY_def,
                 popN_two_cons s (.vOpaque pk) (.vBytes sig) rest_top hOB]
@@ -3576,15 +3576,15 @@ theorem checkSigVerifyFuse_extends_anyBytes
     rw [runOps_cons_opcode_eq, stepNonIf_opcode]
     rw [show runOpcode "OP_CHECKSIG" s
           = .ok (({ s with stack := rest_top } : StackState).push
-                  (.vBool (checkSig sig pk))) from by
+                  (.vBool (checkSigTx s.preimage sig pk))) from by
             rw [runOpcode_CHECKSIG_def, popN_two_cons s (.vOpaque pk) (.vOpaque sig) rest_top hOO]
             simp [asBytes?]]
     show runOps (.opcode "OP_VERIFY" :: rest)
-          ((({ s with stack := rest_top } : StackState).push (.vBool (checkSig sig pk)))) = _
+          ((({ s with stack := rest_top } : StackState).push (.vBool (checkSigTx s.preimage sig pk)))) = _
     rw [runOps_cons_opcode_eq, stepNonIf_opcode, runOpcode_verify_vBool]
     rw [runOps_cons_opcode_eq, stepNonIf_opcode]
     rw [show runOpcode "OP_CHECKSIGVERIFY" s
-          = (if checkSig sig pk then .ok ({ s with stack := rest_top } : StackState)
+          = (if checkSigTx s.preimage sig pk then .ok ({ s with stack := rest_top } : StackState)
                                   else .error .assertFailed) from by
             rw [runOpcode_CHECKSIGVERIFY_def,
                 popN_two_cons s (.vOpaque pk) (.vOpaque sig) rest_top hOO]
@@ -3598,7 +3598,7 @@ private theorem stepNonIf_OPCHECKSIG_anyBytes
           (s.stack = .vOpaque pk :: .vBytes sig :: rest_top) ∨
           (s.stack = .vOpaque pk :: .vOpaque sig :: rest_top)) :
     stepNonIf (.opcode "OP_CHECKSIG") s
-    = .ok ((({ s with stack := rest_top } : StackState).push (.vBool (checkSig sig pk)))) := by
+    = .ok ((({ s with stack := rest_top } : StackState).push (.vBool (checkSigTx s.preimage sig pk)))) := by
   rw [stepNonIf_opcode]
   rcases hs with hBB | hBO | hOB | hOO
   · rw [runOpcode_CHECKSIG_def, popN_two_cons s (.vBytes pk) (.vBytes sig) rest_top hBB]
@@ -3638,7 +3638,7 @@ theorem checkSigVerifyFuse_pass_sound :
     intro s' hStepCSV
     -- Reduce hStepCSV: stepNonIf OP_CHECKSIGVERIFY s = .ok s' under any of 4 byte forms.
     have hStepDef : stepNonIf (.opcode "OP_CHECKSIGVERIFY") s
-                  = (if checkSig sig pk then
+                  = (if checkSigTx s.preimage sig pk then
                       .ok ({ s with stack := rest_top } : StackState)
                      else .error .assertFailed) := by
       rw [stepNonIf_opcode]
@@ -3652,20 +3652,20 @@ theorem checkSigVerifyFuse_pass_sound :
       · rw [runOpcode_CHECKSIGVERIFY_def, popN_two_cons s (.vOpaque pk) (.vOpaque sig) rest_top hOO]
         simp [asBytes?]
     rw [hStepDef] at hStepCSV
-    by_cases hSig : checkSig sig pk = true
+    by_cases hSig : checkSigTx s.preimage sig pk = true
     · rw [hSig] at hStepCSV
       simp at hStepCSV
       have hSEq : s' = ({ s with stack := rest_top } : StackState) := hStepCSV.symm
       apply ih hRestNoIf s'
       have hStep1 : stepNonIf (.opcode "OP_CHECKSIG") s
                   = .ok (({ s with stack := rest_top } : StackState).push
-                          (.vBool (checkSig sig pk))) :=
+                          (.vBool (checkSigTx s.preimage sig pk))) :=
         stepNonIf_OPCHECKSIG_anyBytes s sig pk rest_top hStack
       have hWell1 := hCont _ hStep1
       have ⟨_, hCont1⟩ := wellTypedRun_cons _ _ _ |>.mp hWell1
       have hStep2 : stepNonIf (.opcode "OP_VERIFY")
                       (({ s with stack := rest_top } : StackState).push
-                        (.vBool (checkSig sig pk)))
+                        (.vBool (checkSigTx s.preimage sig pk)))
                   = .ok ({ s with stack := rest_top } : StackState) := by
         rw [stepNonIf_opcode, runOpcode_verify_vBool, hSig]
         rfl
@@ -3673,8 +3673,8 @@ theorem checkSigVerifyFuse_pass_sound :
         hCont1 _ hStep2
       rw [hSEq]
       exact hWellRest
-    · rw [show checkSig sig pk = false from by
-            rcases h : checkSig sig pk with _ | _
+    · rw [show checkSigTx s.preimage sig pk = false from by
+            rcases h : checkSigTx s.preimage sig pk with _ | _
             · rfl
             · exact absurd h hSig] at hStepCSV
       simp at hStepCSV
@@ -5015,7 +5015,7 @@ theorem applyCheckSigVerifyFuse_preserves_wellTypedRun :
       · simp [precondMet, hOO]
     · intro s' hStepCSV
       have hStepDef : stepNonIf (.opcode "OP_CHECKSIGVERIFY") s
-                    = (if checkSig sig pk then
+                    = (if checkSigTx s.preimage sig pk then
                         .ok ({ s with stack := rest_top } : StackState)
                        else .error .assertFailed) := by
         rw [stepNonIf_opcode]
@@ -5029,27 +5029,27 @@ theorem applyCheckSigVerifyFuse_preserves_wellTypedRun :
         · rw [runOpcode_CHECKSIGVERIFY_def, popN_two_cons s (.vOpaque pk) (.vOpaque sig) rest_top hOO]
           simp [asBytes?]
       rw [hStepDef] at hStepCSV
-      by_cases hSig : checkSig sig pk = true
+      by_cases hSig : checkSigTx s.preimage sig pk = true
       · rw [hSig] at hStepCSV
         simp at hStepCSV
         have hSEq : s' = ({ s with stack := rest_top } : StackState) := hStepCSV.symm
         have hStep1 : stepNonIf (.opcode "OP_CHECKSIG") s
                     = .ok (({ s with stack := rest_top } : StackState).push
-                            (.vBool (checkSig sig pk))) :=
+                            (.vBool (checkSigTx s.preimage sig pk))) :=
           stepNonIf_OPCHECKSIG_anyBytes s sig pk rest_top hStack
         have hWell1 := hCont _ hStep1
         have ⟨_, hCont1⟩ := wellTypedRun_cons _ _ _ |>.mp hWell1
         have hStep2 : stepNonIf (.opcode "OP_VERIFY")
                         (({ s with stack := rest_top } : StackState).push
-                          (.vBool (checkSig sig pk)))
+                          (.vBool (checkSigTx s.preimage sig pk)))
                     = .ok ({ s with stack := rest_top } : StackState) := by
           rw [stepNonIf_opcode, runOpcode_verify_vBool, hSig]; rfl
         have hWellRest : wellTypedRun rest' ({ s with stack := rest_top } : StackState) :=
           hCont1 _ hStep2
         rw [hSEq]
         exact ih hRest' _ hWellRest
-      · rw [show checkSig sig pk = false from by
-              rcases h : checkSig sig pk with _ | _
+      · rw [show checkSigTx s.preimage sig pk = false from by
+              rcases h : checkSigTx s.preimage sig pk with _ | _
               · rfl
               · exact absurd h hSig] at hStepCSV
         simp at hStepCSV

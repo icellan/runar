@@ -325,8 +325,14 @@ theorem sim_statefulBinding_crypto
                 (Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++ CryptoDispatch.cryptoBuiltinBody func,
                 structureFlatIfs_of_noFlatIfTokens hNoAll, ?_⟩
               rw [evalValuePS_call_helper]
-              have hCBS : ANF.Eval.callBuiltinStateful? cp func argVals = ANF.Eval.callBuiltin? func argVals :=
-                ANF.Eval.callBuiltinStateful?_of_not_override (CryptoDispatch.isStatefulBuiltinOverride_false_crypto hCD)
+              have hCBS : ANF.Eval.callBuiltinStateful? cp func argVals anf.txCtx =
+                  ANF.Eval.callBuiltin? func argVals ByteArray.empty := by
+                rw [ANF.Eval.callBuiltinStateful?_of_not_override (CryptoDispatch.isStatefulBuiltinOverride_false_crypto hCD)]
+                have h1 : func ≠ "checkSig" := by intro h; subst h; cases hCD
+                have h2 : func ≠ "checkMultiSig" := by intro h; subst h; cases hCD
+                have h3 : func ≠ "checkPreimage" := by intro h; subst h; cases hCD
+                unfold ANF.Eval.callBuiltin?
+                split <;> first | rfl | exact absurd rfl h1 | exact absurd rfl h2 | exact absurd rfl h3
               have hBody := CryptoDispatch.runOps_cryptoBuiltinBody_sim hCD hLenVals hTypesVals
                 (s0 := stk1) (rest := tail) hStk1
               rcases hBody with ⟨vRes, hAnfB, hStkB, hMatchRes⟩ | ⟨e1, e2, hAnfErr, hStkErr⟩
@@ -681,11 +687,11 @@ theorem sim_statefulBinding_merkle
                                 refine ⟨by rw [hSmArgs], rfl, _, structureFlatIfs_of_noFlatIfTokens hNoFull, ?_⟩
                                 rw [evalValuePS_call_helper]
                                 have hCBS : ANF.Eval.callBuiltinStateful? cp func
-                                    [.vBytes bLeaf, .vBytes bProof, .vBigint iIdx, .vBigint di] =
+                                    [.vBytes bLeaf, .vBytes bProof, .vBigint iIdx, .vBigint di] anf.txCtx =
                                     ANF.Eval.callBuiltin? func
-                                    [.vBytes bLeaf, .vBytes bProof, .vBigint iIdx, .vBigint di] :=
-                                  ANF.Eval.callBuiltinStateful?_of_not_override (by
-                                    rcases hFDisj with rfl | rfl <;> decide +kernel)
+                                    [.vBytes bLeaf, .vBytes bProof, .vBigint iIdx, .vBigint di] ByteArray.empty := by
+                                  rw [ANF.Eval.callBuiltinStateful?_of_not_override (by rcases hFDisj with rfl | rfl <;> decide +kernel)]
+                                  rcases hFDisj with rfl | rfl <;> rfl
                                 have hRunPrefix :
                                     runOps (dOps ++
                                       (Lower.loadRefOperand pDepth.1 leaf [leaf, proof, indexRef, depthArg] idx lu outerProt).1 ++
