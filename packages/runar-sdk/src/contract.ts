@@ -2132,6 +2132,14 @@ export class RunarContract {
           sequence: options?.sequence,
         },
       ));
+      if (isTerminalMethod && !(changeAmount > 0) && resolvedDataOutputs.length === 0) {
+        // F-1345: with no change the tx would have no output at all.
+        throw new Error(
+          `RunarContract.prepareCall: insufficient funds: the inputs of terminal method '${methodName}' ` +
+            'do not cover the fee, so nothing would be returned. Fund the signer address ' +
+            '(or pass fundingSigner) and call again.',
+        );
+      }
 
       // Second pass: recompute with final tx
       const { unlock: finalInput0Unlock, preimage } = await buildStatefulUnlock(

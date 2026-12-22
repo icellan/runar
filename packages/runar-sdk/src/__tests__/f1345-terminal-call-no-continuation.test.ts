@@ -82,6 +82,31 @@ describe('F-1345: terminal call without terminalOutputs', () => {
     expect(contract.getUtxo()).not.toBeNull();
   });
 
+  // A transaction without the change output is 34 bytes smaller, so for these
+  // values from 338 to 341 the fee check alone accepts a transaction with no outputs.
+  for (const satoshis of [337, 338, 339, 340, 341, 342]) {
+    const refuse = satoshis < 342;
+    it(`fee boundary, ${satoshis} sats: ${refuse ? 'refused by prepareCall and call' : 'one change output'}`, async () => {
+      const v = JSON.parse(readFileSync(resolve(root, 'conformance/sdk-call/terminal-call.json'), 'utf8'));
+      const signer = new LocalSigner(v.privKeyHex);
+      const provider = new MockProvider('testnet');
+      const utxo = { ...v.contractUtxo, satoshis };
+      provider.addContractUtxo('x', utxo);
+      const contract = RunarContract.fromUtxo(v.artifact, utxo);
+      contract.connect(provider, signer);
+      if (refuse) {
+        await expect(contract.prepareCall(v.method, [null])).rejects.toThrow(/insufficient funds/);
+        await expect(contract.call(v.method, [null])).rejects.toThrow(/insufficient funds/);
+        expect(provider.getBroadcastedTxs()).toEqual([]);
+        expect(contract.getUtxo()).toMatchObject(utxo);
+      } else {
+        const { tx } = await contract.call(v.method, [null]);
+        expect(tx.outputs).toEqual([{ satoshis: 1, script: buildP2PKHScript(await signer.getAddress()) }]);
+        expect(contract.getUtxo()).toBeNull();
+      }
+    });
+  }
+
   const refused: Array<[string, (c: RunarContract) => CallOptions]> = [
     ['outputs', (c) => ({ outputs: [{ satoshis: 1, state: { ...c.state } }] })],
     ['newState', (c) => ({ newState: { ...c.state } })],
