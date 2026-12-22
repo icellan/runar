@@ -2483,6 +2483,16 @@ func (p *parseContext) parseAsmCall(callNode, argsNode *sitter.Node) Expression 
 	for i := 0; i < int(objNode.ChildCount()); i++ {
 		prop := objNode.Child(i)
 		if prop.Type() != "pair" {
+			// F-0264: any other entry is refused, not skipped; a skipped
+			// arity fell back to its default.
+			if prop.IsNamed() && prop.Type() != "comment" {
+				loc := p.loc(prop)
+				p.errors = append(p.errors, Diagnostic{
+					Message:  fmt.Sprintf("asm() object-literal entries must be plain property assignments (got '%s'). Shorthand, spread, and method shorthand are not supported.", tsObjectEntryKind(prop)),
+					Severity: SeverityError,
+					Loc:      &loc,
+				})
+			}
 			continue
 		}
 		keyNode := prop.ChildByFieldName("key")
@@ -2538,6 +2548,28 @@ func (p *parseContext) parseAsmCall(callNode, argsNode *sitter.Node) Expression 
 		Args:          []Expression{bodyExpr, inArityExpr, outArityExpr},
 		AsmReturnType: asmReturnType,
 	}
+}
+
+// tsObjectEntryKind names an object-literal entry that is not a `name: value`
+// pair as the TS reference's AST does.
+func tsObjectEntryKind(entry *sitter.Node) string {
+	switch entry.Type() {
+	case "shorthand_property_identifier":
+		return "ShorthandPropertyAssignment"
+	case "spread_element":
+		return "SpreadAssignment"
+	case "method_definition":
+		for i := 0; i < int(entry.ChildCount()); i++ {
+			switch entry.Child(i).Type() {
+			case "get":
+				return "GetAccessor"
+			case "set":
+				return "SetAccessor"
+			}
+		}
+		return "MethodDeclaration"
+	}
+	return entry.Type()
 }
 
 // parseAsmGenericTypeArg parses the optional generic type argument on

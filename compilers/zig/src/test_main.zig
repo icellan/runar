@@ -146,6 +146,7 @@ test {
     _ = @import("tests/n134_oversize_hex_literal.zig");
     _ = @import("tests/n119_asm_push_oversize_literal.zig");
     _ = @import("tests/f0134_asm_push_wide_decimal.zig");
+    _ = @import("tests/f0264_ts_asm_object_entry.zig");
     _ = @import("tests/r125_wave3_placeholders.zig");
     _ = @import("passes/int_literal.zig");
     _ = @import("tests/n098_bytestring_satoshis.zig");
