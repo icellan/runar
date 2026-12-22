@@ -538,9 +538,38 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    companion parent-tx verification, lifted onto `compileHexSafe` + `scriptAcceptsClean`, while
    honestly documenting `SimpleNFT.burn`'s unconstrained spending outputs), and wires concrete
    `SpendingTx` output-commitment capstones directly into `CompileHexSafeComplete` + 4 live
-   end-to-end `SpendingTx` realizability witnesses (`StatefulOutputCapstones.lean`: `Auction.bid`,
-   `SimpleNFT.transfer`, `FungibleToken.transfer` split, and `FungibleToken.merge` 2-input merge).
+   `SpendingTx` preimage/serialization realizability witnesses (`StatefulOutputCapstones.lean`:
+   `Auction.bid` — updated in Wave 66 to a value-conserving 2-input 25,500-sat-in / 25,000-sat-out
+   tx satisfying both `totalIn ≥ totalOut` and `ShippedAuctionBidSpec`'s `newPot ≥ oldPot + newBid`,
+   `SimpleNFT.transfer`, `FungibleToken.transfer` split, and `FungibleToken.merge` 2-input merge;
+   note these 4 witnesses establish preimage/deserialization/output-hash realizability rather than
+   full concrete ECDSA-signed accepted spends).
    Waves 56–57 also provide BSV post-Genesis resource & spendability profiling (`ResourceProfile`
    in `tests/RunarVerify.lean` + `scripts/report-resource-profile.sh`, 13/13 flagship contracts
    profiled with accurate multisig `sigOpCount`, `maxStackEstimate`, and deploy + spending-tx fee
    estimates against the 10 MB BSV policy limit).
+8. **External Audit Remediation (Waves 66–70):**
+   - **Wave 66:** Fixed strict BSV VM parity in `Stack/Eval/Defs.lean`, `AxiomAuditCmd` exact-`Name`
+     allowlist matching, `Secp256k1Ecdsa` signature-derivation cleanliness, `RunarVerify`/`PipelineConformance`
+     hardening, value-conserving 2-input `Auction.bid` witness, and Go/TS/Zig CLI + TS SDK certificate checks.
+   - **Wave 67:** Made `authBackend` and `preimageBackend` tx-indexed via lossless `encodeTxAuthKey` /
+     `decodeTxAuthKey?` with `txCtx` propagated through `ANF/Eval` and `Stack/Eval`, proved
+     `AuthBackendTxBound` + multi-tx noncontradiction + unconditional `hash256_size_32_unconditional`,
+     closed `ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForAnyS`, and proved zero-`BsvConsensusBytesAligned`
+     signature capstones in `BsvConsensusStatic.lean`.
+   - **Wave 68:** Added syntactic `HashOutputsEpilogue` discharging `hAnfCommit` for compiled stateful
+     contracts, eliminated `hAnfCommit` and `PushTxOracleConsistent` from single-`SpendingTx`-bound
+     capstones in `StatefulOutputCapstones.lean`, proved output serialization injectivity, and exported
+     explicit `tx.outputs[i].satoshis`, `lockingScript`, and decoded state fields for `Auction.bid`,
+     `SimpleNFT.transfer`, and `FungibleToken.{send,transfer,merge}`.
+   - **Wave 69:** Added `Outpoint`, `TxInput.scriptSig`, `serializeSpendingTx`, and `txidOf` in
+     `Bip143TxDerivation.lean`, proved the full 33-statement companion-parent raw-tx walker inside
+     `ShippedFtMergeSpec`, and upgraded `MultiTxProtocolInvariants.lean` to outpoint-linked `FtUtxo` /
+     `FtPoolStep` (all 4 FT compiled scripts, deriving `otherBalance` from serialized companion parent
+     tx output 0 via `parseCompanionParentTxOutput0_serializeSpendingTx`) and outpoint-linked
+     `AuctionState` / `AuctionBidStep` (`auctionLifecycle_close_after_k_bids` + `k = 0`).
+   - **Wave 70:** Modeled `packages/runar-sdk`'s exact `getLockingScript()` pipeline in
+     `DeployedLockingScriptCapstone.lean` (per-slot `codeSepIndexSlots` tree splicing + `MINIMALDATA`,
+     in-place `codePartLenSlots` patching size preservation, `adjustCodeSepOffset` soundness,
+     unconditional zero-`hParse` 1sat ordinals inscription envelope no-op under `runBsvConsensusBytes`,
+     live byte-for-byte parity `#guard` against `packages/runar-sdk`, and `sdkGetLockingScript_bsvConsensus_capstone`).

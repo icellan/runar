@@ -26,46 +26,48 @@ open Lean Elab Command
 
 namespace RunarVerification.AxiomAudit
 
-/-- Name substrings that mark a `native_decide` / compiler-trust axiom. Their
-presence is *recorded* (the Lean compiler is then in the TCB) but is not itself
-an audit failure — `native_decide` is a disclosed, accepted part of the trust
-base. -/
-def nativeMarkers : List String := ["native_decide", "ofReduceBool"]
+/-- Exact fully-qualified names that mark a `native_decide` / compiler-trust axiom.
+Wave 66: replaced loose substring matching (`containsSub`) with exact `Name` / prefix
+matching so an axiom whose name merely contains `"propext"` or `"authBackend"` as a
+substring can never bypass the gate! -/
+def nativeExactNames : List Name :=
+  [ `Lean.ofReduceBool, `Lean.trustCompiler ]
 
-/-- The documented v1 trust base the omnibus capstone instantiations may depend
-on (besides `native_decide`). Matched as a component/substring of the fully
-qualified axiom name, so e.g. `RunarVerification.ANF.Eval.Crypto.authBackend`
-matches `"authBackend"`. Any axiom outside this set (or `sorryAx`) fails the
-build — which is the point: a newly-introduced or undisclosed dependency is
-caught at the gate.
-
-Kept deliberately tight (Wave 5b — ZERO compiler/codegen axioms; Wave 22 —
-`hashBackend` retired as a concrete FIPS 180-4 / RIPEMD-160 `def`): the capstone
-instantiations and CompSim theorems depend ONLY on the three Lean logical axioms
-and the two opaque signature/preimage VM backends (`authBackend`,
-`preimageBackend`). All three former composition/OP_PUSH_TX compiler axioms
-(`compileSafe_observational_correct_modulo_crypto_call_codegen`,
-`runOps_checkPreimageBindingRaw_eq`, `runOps_statefulFullParsedOps_scriptAccepts`)
-and `hashBackend` are RETIRED and removed from this allowlist so any regression
-turns the build red. -/
-def allowedSubstrings : List String :=
-  [ "propext", "Classical.choice", "Quot.sound",
-    "authBackend", "preimageBackend" ]
-
-private def containsSub (s : String) (sub : String) : Bool :=
-  (s.splitOn sub).length > 1
-
+/-- Detect Lean's auto-generated `..._native.native_decide.ax_N` compiler axioms or
+`Lean.ofReduceBool` / `Lean.trustCompiler` without allowing arbitrary user axioms to spoof
+a native marker. -/
 private def isNative (n : Name) : Bool :=
-  nativeMarkers.any (containsSub n.toString)
+  if nativeExactNames.contains n then true
+  else
+    match n with
+    | .str (.str (.str _ "_native") "native_decide") _ => true
+    | .str (.str _ "native_decide") _ => true
+    | _ => false
+
+/-- The documented v1 trust base the omnibus capstone instantiations may depend on
+(exact fully-qualified `Lean.Name` allowlist — NO substring matching!):
+- Lean 4 kernel logic axioms: `propext`, `Classical.choice`, `Quot.sound`
+- Two opaque signature/preimage VM backends:
+  `RunarVerification.ANF.Eval.Crypto.authBackend`,
+  `RunarVerification.ANF.Eval.Crypto.preimageBackend`.
+
+All former composition/OP_PUSH_TX compiler axioms and `hashBackend` are RETIRED and absent
+from this allowlist so any regression turns the build red. -/
+def allowedAxioms : List Name :=
+  [ `propext
+  , `Classical.choice
+  , `Quot.sound
+  , `RunarVerification.ANF.Eval.Crypto.authBackend
+  , `RunarVerification.ANF.Eval.Crypto.preimageBackend ]
 
 private def isAllowed (n : Name) : Bool :=
-  allowedSubstrings.any (containsSub n.toString)
+  allowedAxioms.contains n
 
 private def isSorry (n : Name) : Bool :=
-  n.toString = "sorryAx" || containsSub n.toString "sorryAx"
+  n == `sorryAx
 
 /-- `#audit_axioms foo` — fail the build unless `foo`'s axiom dependencies all
-lie in the documented v1 trust base; log `foo`'s native_decide exposure. -/
+lie in the documented v1 exact-`Name` trust base; log `foo`'s native_decide exposure. -/
 elab "#audit_axioms " id:ident : command => do
   let name ← liftCoreM <| realizeGlobalConstNoOverloadCore id.getId
   let axs ← liftCoreM <| collectAxioms name
@@ -84,7 +86,7 @@ elab "#audit_axioms " id:ident : command => do
     throwError
       "AXIOM AUDIT FAILED: {name} depends on UNDOCUMENTED axiom(s) {bad.toList}.\n\
        Either the proof regressed or the v1 trust base changed — if intended, add \
-       the axiom to `allowedSubstrings` in AxiomAuditCmd.lean AND justify it in \
+       the exact `Name` to `allowedAxioms` in AxiomAuditCmd.lean AND justify it in \
        TRUST_MANIFEST.md."
   logInfo m!"axiom audit OK: {name} — native_decide in TCB: {usesNative}"
 

@@ -62,18 +62,22 @@ export interface VerifyLeanCertificateOptions {
 }
 
 /**
- * Explicit certification coverage granularity for a deployed locking script (Wave 60, R6):
+ * Explicit certification coverage granularity for a deployed locking script (Waves 60 & 66, R6):
  * - `'deployed-exact'`: `deployment === 'direct'` and `getLockingScript() === artifact.script` byte-for-byte.
  * - `'direct-stateful-prefix'`: `deployment === 'direct'`, stateful artifact, and
  *   `getLockingScript() === artifact.script + '6a' + stateHex` (exact code prefix certified;
  *   trailing `OP_RETURN <state>` isolated by post-Genesis `runPostGenesisBytes`).
- * - `'direct-stateless'`: `deployment === 'direct'`, but post-certification splicing/patching/inscription
- *   modified the code bytes relative to `artifact.script`.
+ * - `'direct-modified'`: `deployment === 'direct'`, stateful artifact, whose final locking script
+ *   does NOT match `artifact.script` or `artifact.script + '6a' + ...` (e.g., inscription or
+ *   constructor splicing altered the code prefix).
+ * - `'direct-stateless'`: `deployment === 'direct'`, stateless artifact, whose code bytes were
+ *   modified relative to `artifact.script` (e.g., constructor-slot splicing or inscription).
  * - `'template'`: `deployment === 'canonical-ctor'` (template-level certificate).
  */
 export type DeployedCoverageLevel =
   | 'deployed-exact'
   | 'direct-stateful-prefix'
+  | 'direct-modified'
   | 'direct-stateless'
   | 'template';
 
@@ -243,8 +247,10 @@ function classifyCoverageLevel(
     return 'deployed-exact';
   }
   const hasStateFields = Array.isArray(artifact.stateFields) && artifact.stateFields.length > 0;
-  if (hasStateFields && finalLockingScript.startsWith(`${certifiedHex}6a`)) {
-    return 'direct-stateful-prefix';
+  if (hasStateFields) {
+    return finalLockingScript.startsWith(`${certifiedHex}6a`)
+      ? 'direct-stateful-prefix'
+      : 'direct-modified';
   }
   return 'direct-stateless';
 }

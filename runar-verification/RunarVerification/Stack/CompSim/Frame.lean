@@ -445,7 +445,7 @@ private theorem runOpcode_frame_21 (code : String) (h21 : isArity21 code = true)
   · exact liftBytesNumBinChecked_frame _ v1 v0 ts bot alt o p pre s' hRun
   · change (match Stack.Eval.asBytes? v0, Stack.Eval.asBytes? v1 with
       | some sb, some pb =>
-          Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBool (ANF.Eval.Crypto.checkSig sb pb)))
+          Except.ok (({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState).push (.vBool (ANF.Eval.Crypto.checkSigTx pre sb pb)))
       | _, _ => Except.error _) = .ok s' at hRun
     cases ha : Stack.Eval.asBytes? v0 with
     | none => simp [ha] at hRun
@@ -508,7 +508,7 @@ private theorem runOpcode_frame_20 (code : String) (h20 : isArity20 code = true)
           · cases hRun
   · change (match Stack.Eval.asBytes? v0, Stack.Eval.asBytes? v1 with
       | some sb, some pb =>
-          if ANF.Eval.Crypto.checkSig sb pb = true then Except.ok ({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState) else Except.error EvalError.assertFailed
+          if ANF.Eval.Crypto.checkSigTx pre sb pb = true then Except.ok ({ stack := ts ++ bot, altstack := alt, outputs := o, props := p, preimage := pre } : StackState) else Except.error EvalError.assertFailed
       | _, _ => Except.error _) = .ok s' at hRun
     cases ha : Stack.Eval.asBytes? v0 with
     | none => simp [ha] at hRun

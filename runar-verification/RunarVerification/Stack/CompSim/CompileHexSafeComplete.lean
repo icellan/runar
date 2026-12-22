@@ -2166,7 +2166,7 @@ private theorem completeStatefulArm_acceptAgreesClean_lowS
     (hArm : checkCompileHexCompleteStatefulArm p m sm sp.flag pinLen = true)
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
     (hGates : ParamsSatisfyGates p m initialStack)
     (hCodeLen : codePart.size = pinLen)
@@ -2313,7 +2313,7 @@ private theorem completeStatefulArm_acceptAgreesClean_lowS
                                                                                             simp only [Bool.and_eq_true] at hCleanP
                                                                                             have hFlagP : validPushTxFlagByte (pushTxFlagByte sp.flag) :=
                                                                                               validPushTxFlagByte_of_B hVF
-                                                                                            have hPushTxP := pushTxBindingSound_lowS sp.flag hFlagP hOracle
+                                                                                            have hPushTxP := pushTxBindingSoundFor_lowS initialStack.preimage sp.flag hFlagP hOracle
                                                                                             have hBlobEqP : pBlob = Lower.checkPreimageBindingBytesFor sp.flag .lowS := by
                                                                                               cases pBlob with | mk d1 =>
                                                                                               cases hB : Lower.checkPreimageBindingBytesFor sp.flag .lowS with | mk d2 =>
@@ -2411,8 +2411,8 @@ private theorem completeStatefulArm_acceptAgreesClean_lowS
                                                                           cases h : sp.bv <;> simp [h] at hB; rfl
                                                                         exact ⟨hBvEq, validPushTxFlagByte_of_B hLowS.1.2, hLowS.2⟩
                                                                       obtain ⟨hBvEq, hFlag, hFullM⟩ := hBvFlagFull
-                                                                      have hPushTx := pushTxBindingSound_lowS sp.flag hFlag hOracle
-                                                                      have hPushTxFor : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
+                                                                      have hPushTx := pushTxBindingSoundFor_lowS initialStack.preimage sp.flag hFlag hOracle
+                                                                      have hPushTxFor : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag sp.bv)
                                                                           (pushTxLowSOps (pushTxFlagByte sp.flag)) := by
                                                                         rw [hBvEq]; exact hPushTx
                                                                       have hBaseAcc := statefulMethod_core_acceptAgrees p m Γ0 codePart sp
@@ -2452,7 +2452,7 @@ theorem compileHexSafe_complete_stateful_acceptAgreesClean_lowS
     (hPub : p.methods.filter (·.isPublic) = [m])
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
     (hGates : ParamsSatisfyGates p m initialStack)
     (hCodeLen : codePart.size = compileHexPinLen p)
@@ -2871,7 +2871,7 @@ theorem compileHexSafe_complete_statefulDispatch_acceptAgreesClean_lowS
     (hVer : checkCompileHexCompleteStatefulDispatch p = true)
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack)

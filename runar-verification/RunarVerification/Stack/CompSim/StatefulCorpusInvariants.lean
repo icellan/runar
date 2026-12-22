@@ -232,7 +232,7 @@ theorem htlc_compiled_sel0_cleanAccept_iff_preimage_and_receiver
   have hWF : checkContractASTWF c = true := htlc_universal_wf hashLock receiverPk senderPk deadline
   have hSel : 0 < (anf.methods.filter (·.isPublic)).length := Nat.zero_lt_two
   have hInv : StackInv ([some "preimage", some "sig"]).reverse initAnf initStack := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>
@@ -324,7 +324,7 @@ theorem htlc_compiled_sel1_cleanAccept_iff_timelock_and_sender
   have hWF : checkContractASTWF c = true := htlc_universal_wf hashLock receiverPk senderPk deadline
   have hSel : 1 < (anf.methods.filter (·.isPublic)).length := Nat.one_lt_two
   have hInv : StackInv ([some "sig", some "locktime"]).reverse initAnf initStack := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>
@@ -476,6 +476,8 @@ private theorem statefulCounterDispatch_precheck_extract
       have hPreCheck : pre.size ≥ 156 ∧ Crypto.checkPreimage pre = true ∧ p1.2 = s0 := by
         simp only [evalSStmt, evalSExpr, s0, SASTState.lookupLocal, SASTState.lookupParam,
           List.find?, Option.map, String.reduceBEq, Value.asBytes?, Bind.bind, Except.bind] at hSt1
+        have hCPDef : Crypto.checkPreimageTx ByteArray.empty pre = Crypto.checkPreimage pre := rfl
+        rw [hCPDef] at hSt1
         cases hCP : Crypto.checkPreimage pre
         · simp [hCP] at hSt1
         · simp only [hCP, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hSt1
@@ -578,7 +580,7 @@ private theorem statefulCounterDispatch_epilogue_extract
     intro nm; simp [SASTState.lookupLocal, hLocEmpty]
   -- Epilogue 1: varDecl "___ep_inAmt" (extractAmount(txPreimage))
   rw [evalSStmts.eq_3] at hOk
-  have hCallA : callBuiltinStateful? codePart "extractAmount" [.vBytes pre] =
+  have hCallA : callBuiltinStateful? codePart "extractAmount" [.vBytes pre] sAfter.txCtx =
       .ok (some (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
     have hNotLt : ¬ (pre.size < 52) := by omega
     have hStarts : ("extractAmount" : String).startsWith "extract" = true := by decide +kernel
@@ -643,7 +645,7 @@ private theorem statefulCounterDispatch_epilogue_extract
           | ok p8 =>
               simp only [hSt8, Bind.bind, Except.bind] at hOk
               have hCallCSO :
-                  callBuiltinStateful? codePart "computeStateOutput" [.vBytes pre, .vBytes stateBytes, .vBigint newAmount] =
+                  callBuiltinStateful? codePart "computeStateOutput" [.vBytes pre, .vBytes stateBytes, .vBigint newAmount] s7.txCtx =
                   (do let ob ← computeStateOutputChecked codePart stateBytes newAmount; Except.ok (some (.vBytes ob))) := by
                 have hNotStarts : ("computeStateOutput" : String).startsWith "extract" = false := by decide +kernel
                 unfold callBuiltinStateful?; rw [hNotStarts]; rfl
@@ -669,11 +671,11 @@ private theorem statefulCounterDispatch_epilogue_extract
               change (evalSStmts props true codePart ms s8 _).isOk = true at hOk
               -- Epilogue 5: assert(hash256(___ep_stOut) === extractOutputHash(txPreimage))
               rw [evalSStmts.eq_2] at hOk
-              have hCallH : callBuiltinStateful? codePart "hash256" [.vBytes outBytes] =
+              have hCallH : callBuiltinStateful? codePart "hash256" [.vBytes outBytes] s8.txCtx =
                   .ok (some (.vBytes (Crypto.hash256 outBytes))) := by
                 have hNotStarts : ("hash256" : String).startsWith "extract" = false := by decide +kernel
                 unfold callBuiltinStateful?; rw [hNotStarts]; rfl
-              have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] =
+              have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] s8.txCtx =
                   .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8)))) := by
                 have hNotLt : ¬ (pre.size < 40) := by omega
                 have hStarts : ("extractOutputHash" : String).startsWith "extract" = true := by decide +kernel
@@ -753,7 +755,7 @@ theorem statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone
   have hMain := compileSafe_compSim_statefulDispatch_cleanStack_lowS p bytes 0 hSel
     [("_newAmount", .tInt), ("txPreimage", .tBytes)] codePart sp initAnf initialStack
     hVer hComp (by rw [hGet0]; exact hSplit) (by rw [hGet0]; exact hClean) rfl
-    (by rw [hFlag]; exact hOracle) (by rw [hGet0, hUsesP]; exact hEntry)
+    (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hGet0, hUsesP]; exact hEntry)
   have hAgr := hMain.1
   unfold acceptAgreesClean at hAgr
   rw [hGet0, hUsesP] at hAgr
@@ -856,7 +858,7 @@ theorem statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_
   have hMain := compileSafe_compSim_statefulDispatch_cleanStack_lowS p bytes 1 hSel
     [("_newAmount", .tInt), ("txPreimage", .tBytes)] codePart sp initAnf initialStack
     hVer hComp (by rw [hGet1]; exact hSplit) (by rw [hGet1]; exact hClean) rfl
-    (by rw [hFlag]; exact hOracle) (by rw [hGet1, hUsesP]; exact hEntry)
+    (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hGet1, hUsesP]; exact hEntry)
   have hAgr := hMain.1
   unfold acceptAgreesClean at hAgr
   rw [hGet1, hUsesP] at hAgr

@@ -808,7 +808,7 @@ theorem pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_preDeserialize_un
           exact hSel)).body = some sp)
     (hΓ0 : initialParamTypes?
       (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)) = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv
       (optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c)))
       (((optimizeEcProgram (foldConstantsAndPrune (lowerStatefulContract c))).methods.filter
@@ -900,7 +900,7 @@ theorem pass3M_to_compileHexSafe_foldOn_ecOpt_statefulDispatch_preDeserialize_un
                     lowerStatefulContract_public_filter_pd, List.length_map]
                 exact hSel)))
           codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
-          initialAnf.params initialAnf.props initialAnf.outputs)
+          initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
         (Pipeline.Soundness.runParsedBytes bytes
           { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
       (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes

@@ -75,16 +75,32 @@ theorem structureFlatIfs_ifOp_none_of_noFlat {thn : List StackOp}
             | succ _ => rfl
           simp [hNil]
 
+@[local simp] private theorem callBuiltinStateful?_safediv_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "safediv" args t = ANF.Eval.callBuiltinStateful? cp "safediv" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_safemod_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "safemod" args t = ANF.Eval.callBuiltinStateful? cp "safemod" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_divmod_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "divmod" args t = ANF.Eval.callBuiltinStateful? cp "divmod" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_percentOf_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "percentOf" args t = ANF.Eval.callBuiltinStateful? cp "percentOf" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_mulDiv_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "mulDiv" args t = ANF.Eval.callBuiltinStateful? cp "mulDiv" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_clamp_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "clamp" args t = ANF.Eval.callBuiltinStateful? cp "clamp" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltinStateful?_sign_txCtx (cp : ByteArray) (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "sign" args t = ANF.Eval.callBuiltinStateful? cp "sign" args ByteArray.empty := rfl
+
 private theorem callBuiltinStateful_of_not_extract {cp : ByteArray} {func : String} {args : List Value}
+    {txCtx : ByteArray}
     (h : ANF.Eval.isStatefulBuiltinOverride func = false) :
-    ANF.Eval.callBuiltinStateful? cp func args = ANF.Eval.callBuiltin? func args :=
+    ANF.Eval.callBuiltinStateful? cp func args txCtx = ANF.Eval.callBuiltin? func args txCtx :=
   ANF.Eval.callBuiltinStateful?_of_not_override h
 
 theorem evalValuePS_call_helper (props : List ANFProperty) (uc : Bool) (cp : ByteArray)
     (methods : List ANFMethod) (s : ANF.Eval.State) (func : String) (args : List String) :
     ANF.Eval.evalValuePS props uc cp methods s (.call func args) =
       (do let argVals ← args.mapM (ANF.Eval.lookupRef s)
-          match ← ANF.Eval.callBuiltinStateful? cp func argVals with
+          match ← ANF.Eval.callBuiltinStateful? cp func argVals s.txCtx with
           | some v => return (v, s)
           | none => .error (.unsupported s!"call {func}")) := by
   unfold ANF.Eval.evalValuePS; rfl
@@ -1068,7 +1084,7 @@ theorem sStateInv_push_iterParam {props : List ANFProperty} {cp : ByteArray}
       (stk.push (.vBigint cur)) := by
   refine ⟨?_, hInv.altEmpty, hInv.propsInv, hInv.tBind, ?_, hInv.tProp⟩
   · refine ⟨by simp [StackState.push, Lower.StackMap.push, hInv.stkInv.lenEq],
-            by simp [Lower.StackMap.push, length_maskParamTags _ _ _ hInv.stkInv.tagsLenEq], ?_⟩
+            by simp [Lower.StackMap.push, length_maskParamTags _ _ _ hInv.stkInv.tagsLenEq], ?_, hInv.stkInv.txCtxEq⟩
     intro i nm hi
     cases i with
     | zero =>
@@ -1137,7 +1153,7 @@ theorem sStateInv_strip_iterParam {props : List ANFProperty} {cp : ByteArray}
     SStateInv props cp γP γProp sm (maskParamTags sm tags iterVar) untouched γB
       { anf with params := anf.params.filter (·.fst != iterVar) } stk := by
   refine ⟨?_, hInv.altEmpty, hInv.propsInv, hInv.tBind, ?_, hInv.tProp⟩
-  · refine ⟨hInv.stkInv.lenEq, length_maskParamTags _ _ _ hInv.stkInv.tagsLenEq, ?_⟩
+  · refine ⟨hInv.stkInv.lenEq, length_maskParamTags _ _ _ hInv.stkInv.tagsLenEq, ?_, hInv.stkInv.txCtxEq⟩
     intro i nm hi
     rw [getElem?_maskParamTags sm tags iterVar i hInv.stkInv.tagsLenEq, hi]
     have hSlot := hInv.stkInv.slotEq i nm hi
@@ -1285,7 +1301,7 @@ theorem statefulInv_eraseIdx {cp : ByteArray} {sm : StackMap} {tags : List STag}
                  List.length_eraseIdx_of_lt hLt, hInv.lenEq],
           by rw [List.length_eraseIdx_of_lt (by rw [hInv.tagsLenEq]; exact hLt),
                  List.length_eraseIdx_of_lt hLt, hInv.tagsLenEq],
-          ?_⟩
+          ?_, hInv.txCtxEq⟩
   intro i nm hi
   rw [getElem?_eraseIdx] at hi
   rw [getElem?_eraseIdx]
@@ -1397,7 +1413,7 @@ theorem runOps_loadAndBindArgsS (idx : Nat) (lu : List (String × Nat))
                   have hFullInv : StatefulInv cp (pushedSm ++ smOuter)
                       (List.replicate pushedSm.length .dead ++ tagsOuter) anf stk := by
                     refine ⟨by simp [hStk, hPLen, hOutInv.lenEq],
-                            by simp [hOutInv.tagsLenEq], ?_⟩
+                            by simp [hOutInv.tagsLenEq], ?_, hOutInv.txCtxEq⟩
                     intro i nm hi
                     by_cases hLt : i < pushedSm.length
                     · rw [List.getElem?_append_left (by simp [hLt]), List.getElem?_replicate]
@@ -1622,7 +1638,7 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
         | none => anf.props
       else anf.props
     let calleeState : ANF.Eval.State :=
-      { params := List.zip (ΓC.map Prod.fst) argVals, props := calleeProps, outputs := anf.outputs }
+      { params := List.zip (ΓC.map Prod.fst) argVals, props := calleeProps, outputs := anf.outputs, txCtx := anf.txCtx }
     let γPropCallee := if exposePre then ("txPreimage", .tBytes) :: γProp else γProp
     SStateInv props cp ΓC γPropCallee
       ((pushedSm ++ smMut) ++ smTail)
@@ -1714,7 +1730,7 @@ theorem sStateInv_enterCallee {props : List ANFProperty} {cp : ByteArray}
   refine ⟨?_, hAlt, ?_, ?_, ?_, ?_⟩
   · -- StatefulInv
     refine ⟨by simp [hLenArgs, ← hSmEq, hOutInv.lenEq],
-            by simp [hMutLen, length_calleeTailTags _ _ _ hTailLen], ?_⟩
+            by simp [hMutLen, length_calleeTailTags _ _ _ hTailLen], ?_, hOutInv.txCtxEq⟩
     intro i nm hi
     have hPLenEq : (ΓC.map (fun kv => some kv.1)).reverse.length = ΓC.length := by simp
     have hRevArgsLen : argVals.reverse.length = ΓC.length := by simp [hLenArgs]
@@ -1934,7 +1950,7 @@ theorem sStateInv_exitCalleeBase {props : List ANFProperty} {cp : ByteArray}
   refine ⟨?_, hCallerAlt, ?_, hCallerTBind, hCallerTParam, ?_⟩
   · -- StatefulInv
     refine ⟨by simp [hStkOut, hTopLen, hTailInv.lenEq],
-            by simp [length_calleeTopToCallerTags, hTopTagLen, hTailInv.tagsLenEq], ?_⟩
+            by simp [length_calleeTopToCallerTags, hTopTagLen, hTailInv.tagsLenEq], ?_, hTailInv.txCtxEq⟩
     intro i nm hi
     by_cases hLt : i < smCalleeTop.length
     · have hSmAt : smCalleeTop[i]? = some (some nm) := by rwa [List.getElem?_append_left hLt] at hi
@@ -2081,7 +2097,7 @@ theorem evalValuePSNoCall_props_eq (props : List ANFProperty) (uc : Bool) (cp : 
   | s, s', .call func args, _, _, h => by
       unfold ANF.Eval.evalValuePSNoCall at h
       cases h1 : args.mapM (ANF.Eval.lookupRef s) with | error _ => simp [h1, Bind.bind, Except.bind] at h | ok vs =>
-      cases h2 : ANF.Eval.callBuiltinStateful? cp func vs with
+      cases h2 : ANF.Eval.callBuiltinStateful? cp func vs s.txCtx with
       | error _ => simp [h1, h2, Bind.bind, Except.bind] at h
       | ok opt =>
           cases opt with

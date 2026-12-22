@@ -984,28 +984,35 @@ def cryptoAxiomPendingProvenance : List AnchorProvenance := [
 -- moving the executable model fingerprint to v2:28f:1198245b:f49eb636f4ae625d.
 -- Full live `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors
 -- `[fresh]` (0ms–525ms) and 102/103 byte-exact.
-  ⟨"babybear",           .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"babybear-ext4",      .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"convergence-proof",  .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"ec-demo",            .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"ec-primitives",      .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"ec-unit",            .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"merkle-proof",       .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"p256-primitives",    .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"p256-wallet",        .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"p384-primitives",    .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"p384-wallet",        .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
-  ⟨"state-covenant",     .regenLive, "v2:28f:1198245b:f49eb636f4ae625d"⟩,
+-- Waves 66–67 (2026-12-22): strict BSV VM parity in `Stack/Eval/Defs.lean`
+-- (`OP_EQUAL`/`OP_EQUALVERIFY` canonical byte comparison, `OP_CAT`/`OP_SPLIT`/
+-- `OP_SIZE` canonicalization) and tx-indexed `authBackend`/`preimageBackend`
+-- (`txCtx` propagation in `ANF/Eval/Defs.lean` and `Stack/Eval/Defs.lean`),
+-- moving the executable model fingerprint to v2:28f:1199200b:f0b70d58523827db.
+-- Full live `RUNAR_VERIFICATION_REGEN=1` confirmed all 22 crypto anchors
+-- `[fresh]` (0ms–454ms) and 102/103 byte-exact.
+  ⟨"babybear",           .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"babybear-ext4",      .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"convergence-proof",  .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"ec-chained-rewrite", .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"ec-demo",            .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"ec-primitives",      .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"ec-unit",            .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"merkle-proof",       .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"p256-primitives",    .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"p256-wallet",        .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"p384-primitives",    .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"p384-wallet",        .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"r1-k1-wallet",       .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"post-quantum-slhdsa",      .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"post-quantum-slhdsa-128f", .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"post-quantum-slhdsa-192f", .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"post-quantum-slhdsa-192s", .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"post-quantum-slhdsa-256f", .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"post-quantum-slhdsa-256s", .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"schnorr-zkp",              .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"sphincs-wallet",           .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
+  ⟨"state-covenant",     .regenLive, "v2:28f:1199200b:f0b70d58523827db"⟩,
 ]
 
 /--

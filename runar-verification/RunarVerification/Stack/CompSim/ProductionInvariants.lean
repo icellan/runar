@@ -232,7 +232,7 @@ theorem hybrid_p256_wallet_compiled_cleanAccept_iff_dual_authorized
   have hΓ0 : initialParamTypes? (lowerMethod hybridP256SpendMethod).params = some Γ0 := rfl
   have hInv : StackInv ((lowerMethod hybridP256SpendMethod).params.map (fun q => some q.name)).reverse
       initAnf initStk := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>
@@ -382,9 +382,9 @@ private theorem step1_checkPreimage_flag_ok (props : List ANFProperty) (codePart
     (hLoc : s0.lookupLocal "txPreimage" = none)
     (hPar : s0.lookupParam "txPreimage" = some (.vBytes pre))
     (hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") flag)) = .ok p1) :
-    pre.size ≥ 156 ∧ Crypto.checkPreimage pre = true ∧ p1.2 = s0 := by
+    pre.size ≥ 156 ∧ Crypto.checkPreimageTx s0.txCtx pre = true ∧ p1.2 = s0 := by
   simp only [evalSStmt, evalSExpr, hLoc, hPar, Value.asBytes?, Bind.bind, Except.bind] at hSt1
-  cases hCP : Crypto.checkPreimage pre
+  cases hCP : Crypto.checkPreimageTx s0.txCtx pre
   · simp [hCP] at hSt1
   · simp only [hCP, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hSt1
     cases hAuth : authCodePartChecked props pre codePart with
@@ -406,7 +406,7 @@ private theorem step1_checkPreimage_ok (props : List ANFProperty) (codePart pre 
     (hLoc : s0.lookupLocal "txPreimage" = none)
     (hPar : s0.lookupParam "txPreimage" = some (.vBytes pre))
     (hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) = .ok p1) :
-    pre.size ≥ 156 ∧ Crypto.checkPreimage pre = true ∧ p1.2 = s0 :=
+    pre.size ≥ 156 ∧ Crypto.checkPreimageTx s0.txCtx pre = true ∧ p1.2 = s0 :=
   step1_checkPreimage_flag_ok props codePart pre (some 67) sMethods s0 p1 hLoc hPar hSt1
 
 private theorem step2_sighash_ok (props : List ANFProperty) (codePart pre : ByteArray)
@@ -417,7 +417,7 @@ private theorem step2_sighash_ok (props : List ANFProperty) (codePart pre : Byte
     (hSt2 : evalSStmt props true codePart sMethods s0
       (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit flagVal))) = .ok p2) :
     unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = flagVal ∧ p2.2 = s0 := by
-  have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] =
+  have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx =
       .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size)))) := by
     have hNotLt : ¬ (pre.size < 4) := by omega
     have hStarts : ("extractSigHashType" : String).startsWith "extract" = true := by decide +kernel
@@ -754,7 +754,7 @@ theorem tokenNft_compiled_cleanAccept_implies_owner_transfer
         props := initProps }
       initialStack
       hWF rfl hVer hSplit hClean rfl hComp
-      (by rw [hFlag]; exact hOracle)
+      (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle)
       (by rw [hUses]; exact hEntry)
   have hAgrees := hMain.1
   unfold acceptAgreesClean at hAgrees
@@ -944,7 +944,7 @@ private theorem auction_ast_accept_implies
                       | error e => simp [hSt6, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
                       | ok p6 =>
                           simp only [hSt6, Bind.bind, Except.bind] at hOk
-                          have hCallLT : callBuiltinStateful? codePart "extractLocktime" [.vBytes pre] =
+                          have hCallLT : callBuiltinStateful? codePart "extractLocktime" [.vBytes pre] s3.txCtx =
                               .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 8) (pre.size - 4))))) := by
                             have hNotLt8 : ¬ (pre.size < 8) := by omega
                             have hStarts : ("extractLocktime" : String).startsWith "extract" = true := by decide +kernel
@@ -1181,7 +1181,7 @@ theorem auction_bid_compiled_cleanAccept_implies_monotone_bid_and_deadline
         props := initProps }
       initialStack
       hWF rfl hVer hSplit hClean rfl hComp
-      (by rw [hFlag]; exact hOracle)
+      (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle)
       (by rw [hUses]; exact hEntry)
   have hAgrees := hMain.1
   unfold acceptAgreesClean at hAgrees
@@ -1362,7 +1362,7 @@ private theorem tokenFt_split_ast_accept_implies
               | error e => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
                   simp only [hSt4, Bind.bind, Except.bind] at hOk
-                  have hCallCS : callBuiltinStateful? codePart "checkSig" [.vBytes sig, .vBytes oldOwner] =
+                  have hCallCS : callBuiltinStateful? codePart "checkSig" [.vBytes sig, .vBytes oldOwner] s3.txCtx =
                       .ok (some (.vBool (Crypto.checkSig sig oldOwner))) := by
                     have hNS : ("checkSig" : String).startsWith "extract" = false := by decide +kernel
                     unfold callBuiltinStateful?; rw [hNS]; rfl
@@ -1545,7 +1545,7 @@ private theorem tokenFt_split_ast_accept_implies
                                               cases hB : buildChangeOutputChecked changePkh changeAmount with
                                               | error e =>
                                                   have hCallBCO : callBuiltinStateful? codePart "buildChangeOutput"
-                                                      [.vBytes changePkh, .vBigint changeAmount] = .error e := by
+                                                      [.vBytes changePkh, .vBigint changeAmount] s11.txCtx = .error e := by
                                                     have hNS : ("buildChangeOutput" : String).startsWith "extract" = false := by decide +kernel
                                                     unfold callBuiltinStateful?
                                                     rw [hNS]; simp only [Bool.false_eq_true, ↓reduceIte, valueAsBytesNum?, valueAsNum?,
@@ -1554,7 +1554,7 @@ private theorem tokenFt_split_ast_accept_implies
                                                     Bind.bind, Except.bind] at hSt12
                                               | ok cb =>
                                                   have hCallBCO : callBuiltinStateful? codePart "buildChangeOutput"
-                                                      [.vBytes changePkh, .vBigint changeAmount] = .ok (some (.vBytes cb)) := by
+                                                      [.vBytes changePkh, .vBigint changeAmount] s11.txCtx = .ok (some (.vBytes cb)) := by
                                                     have hNS : ("buildChangeOutput" : String).startsWith "extract" = false := by decide +kernel
                                                     unfold callBuiltinStateful?
                                                     rw [hNS]; simp only [Bool.false_eq_true, ↓reduceIte, valueAsBytesNum?, valueAsNum?,
@@ -1568,19 +1568,19 @@ private theorem tokenFt_split_ast_accept_implies
                                           change (evalSStmts props true codePart sMethods s12 _).isOk = true at hOk
                                           -- Step 13: assert(hash256(cat(cat(___ep_out_0, ___ep_out_1), ___ep_chgOut)) === extractOutputHash(txPreimage))
                                           rw [evalSStmts.eq_2] at hOk
-                                          have hCallCat1 : callBuiltinStateful? codePart "cat" [.vBytes outRecip, .vBytes outChange] =
+                                          have hCallCat1 : callBuiltinStateful? codePart "cat" [.vBytes outRecip, .vBytes outChange] s12.txCtx =
                                               .ok (some (.vBytes (outRecip ++ outChange))) := by
                                             have hNS : ("cat" : String).startsWith "extract" = false := by decide +kernel
                                             unfold callBuiltinStateful?; rw [hNS]; rfl
-                                          have hCallCat2 : callBuiltinStateful? codePart "cat" [.vBytes (outRecip ++ outChange), .vBytes chgBytes] =
+                                          have hCallCat2 : callBuiltinStateful? codePart "cat" [.vBytes (outRecip ++ outChange), .vBytes chgBytes] s12.txCtx =
                                               .ok (some (.vBytes ((outRecip ++ outChange) ++ chgBytes))) := by
                                             have hNS : ("cat" : String).startsWith "extract" = false := by decide +kernel
                                             unfold callBuiltinStateful?; rw [hNS]; rfl
-                                          have hCallH : callBuiltinStateful? codePart "hash256" [.vBytes ((outRecip ++ outChange) ++ chgBytes)] =
+                                          have hCallH : callBuiltinStateful? codePart "hash256" [.vBytes ((outRecip ++ outChange) ++ chgBytes)] s12.txCtx =
                                               .ok (some (.vBytes (Crypto.hash256 ((outRecip ++ outChange) ++ chgBytes)))) := by
                                             have hNS : ("hash256" : String).startsWith "extract" = false := by decide +kernel
                                             unfold callBuiltinStateful?; rw [hNS]; rfl
-                                          have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] =
+                                          have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] s12.txCtx =
                                               .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8)))) := by
                                             have hNotLt40 : ¬ (pre.size < 40) := by omega
                                             have hStarts : ("extractOutputHash" : String).startsWith "extract" = true := by decide +kernel
@@ -1691,13 +1691,14 @@ private theorem tokenFt_split_ast_accepts_witness
   have hNotLt40 : ¬ (pre.size < 40) := by omega
   have hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") none)) = .ok (none, s0) := by
     have hLkPre : s0.lookupLocal "txPreimage" = none ∧ s0.lookupParam "txPreimage" = some (.vBytes pre) := ⟨rfl, rfl⟩
+    have hCP0 : Crypto.checkPreimageTx s0.txCtx pre = true := hCheckPre
     simp only [evalSStmt, evalSExpr, hLkPre.1, hLkPre.2, Value.asBytes?,
-      hCheckPre, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind]
+      hCP0, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind]
     rw [hAuth]; simp only [hCastPre]
   have hSt2 : evalSStmt props true codePart sMethods s0
       (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))) = .ok (none, s0) := by
     have hLkPre : s0.lookupLocal "txPreimage" = none ∧ s0.lookupParam "txPreimage" = some (.vBytes pre) := ⟨rfl, rfl⟩
-    have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] =
+    have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx =
         .ok (some (.vBigint 65)) := by
       have hStarts : ("extractSigHashType" : String).startsWith "extract" = true := by decide +kernel
       unfold callBuiltinStateful?; rw [hStarts]
@@ -1710,7 +1711,7 @@ private theorem tokenFt_split_ast_accepts_witness
     simp only [evalSStmt, evalSExpr, hLkPre.1, hLkPre.2, Value.asBytes?, Bind.bind, Except.bind]
     rw [hDec]; rfl
   have hSt4 : evalSStmt props true codePart sMethods s3 (.assert (.call "checkSig" [.var "sig", .prop "owner"])) = .ok (none, s3) := by
-    have hCallCS : callBuiltinStateful? codePart "checkSig" [.vBytes sig, .vBytes oldOwner] = .ok (some (.vBool true)) := by
+    have hCallCS : callBuiltinStateful? codePart "checkSig" [.vBytes sig, .vBytes oldOwner] s3.txCtx = .ok (some (.vBool true)) := by
       have hNS : ("checkSig" : String).startsWith "extract" = false := by decide +kernel
       unfold callBuiltinStateful?; rw [hNS]
       show Except.ok (some (Value.vBool (Crypto.checkSig sig oldOwner))) = _
@@ -1788,21 +1789,21 @@ private theorem tokenFt_split_ast_accepts_witness
       constructor
       · simp [s12, s11, s10, s9, s8, s3, s0, SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, List.find?, String.reduceBEq]
       · rfl
-    have hCallCat1 : callBuiltinStateful? codePart "cat" [.vBytes outRecip, .vBytes outChange] =
+    have hCallCat1 : callBuiltinStateful? codePart "cat" [.vBytes outRecip, .vBytes outChange] s12.txCtx =
         .ok (some (.vBytes (outRecip ++ outChange))) := by
       have hNS : ("cat" : String).startsWith "extract" = false := by decide +kernel
       unfold callBuiltinStateful?; rw [hNS]; rfl
-    have hCallCat2 : callBuiltinStateful? codePart "cat" [.vBytes (outRecip ++ outChange), .vBytes ByteArray.empty] =
+    have hCallCat2 : callBuiltinStateful? codePart "cat" [.vBytes (outRecip ++ outChange), .vBytes ByteArray.empty] s12.txCtx =
         .ok (some (.vBytes (outRecip ++ outChange))) := by
       have hNS : ("cat" : String).startsWith "extract" = false := by decide +kernel
       unfold callBuiltinStateful?; rw [hNS]
       show Except.ok (some (Value.vBytes ((outRecip ++ outChange) ++ ByteArray.empty))) = _
       rw [ByteArray.append_empty]
-    have hCallH : callBuiltinStateful? codePart "hash256" [.vBytes (outRecip ++ outChange)] =
+    have hCallH : callBuiltinStateful? codePart "hash256" [.vBytes (outRecip ++ outChange)] s12.txCtx =
         .ok (some (.vBytes (Crypto.hash256 (outRecip ++ outChange)))) := by
       have hNS : ("hash256" : String).startsWith "extract" = false := by decide +kernel
       unfold callBuiltinStateful?; rw [hNS]; rfl
-    have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] =
+    have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] s12.txCtx =
         .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8)))) := by
       have hStarts : ("extractOutputHash" : String).startsWith "extract" = true := by decide +kernel
       unfold callBuiltinStateful?; rw [hStarts]
@@ -1886,7 +1887,7 @@ theorem tokenFt_split_compiled_cleanAccept_implies_supply_conservation
         props := initProps }
       initialStack
       hWF rfl hVer hSplit hClean rfl hComp
-      (by rw [hFlag]; exact hOracle)
+      (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle)
       (by rw [hUses]; exact hEntry)
   have hAgrees := hMain.1
   unfold acceptAgreesClean at hAgrees
@@ -1963,7 +1964,7 @@ theorem tokenFt_split_compiled_accepts_realizable_witness
         props := initProps }
       initialStack
       hWF rfl hVer hSplit hClean rfl hComp
-      (by rw [hFlag]; exact hOracle)
+      (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle)
       (by rw [hUses]; exact hEntry)
   have hAgrees := hMain.1
   unfold acceptAgreesClean at hAgrees

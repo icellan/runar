@@ -415,6 +415,8 @@ pub const Diagnostics = struct {
 pub const Pipeline = struct {
     /// Post-expansion contract (pre-expansion when `stop_after == .validate`).
     contract: types.ContractNode,
+    /// Pre-optimization Pass-4 ANF program (before Pass 4.25 constant folding & Pass 4.5 EC opt).
+    pre_opt_program: ?types.ANFProgram = null,
     program: ?types.ANFProgram = null,
     stack_program: ?types.StackProgram = null,
 };
@@ -548,6 +550,11 @@ pub fn runPipeline(
         error.OutOfMemory => return error.OutOfMemory,
     };
 
+    // Wave 66: snapshot the pre-optimization Pass-4 ANF program before Pass 4.25
+    // constant folding and Pass 4.5 EC optimization so `--verify-lean` passes true
+    // pre-optimization ANF to Lean's `runarVerify`.
+    const pre_opt_program = program;
+
     // Pass 4.25: Constant Fold
     if (!opts.disable_constant_folding) {
         program = constant_fold.foldConstantsAndPrune(work, program) catch |err| {
@@ -576,7 +583,7 @@ pub fn runPipeline(
     }
 
     if (opts.stop_after == .anf) {
-        return .{ .contract = expanded_contract, .program = program };
+        return .{ .contract = expanded_contract, .pre_opt_program = pre_opt_program, .program = program };
     }
 
     // Pass 5: Stack Lower + Peephole
@@ -603,6 +610,7 @@ pub fn runPipeline(
 
     return .{
         .contract = expanded_contract,
+        .pre_opt_program = pre_opt_program,
         .program = program,
         .stack_program = .{
             .methods = optimized_methods,

@@ -128,7 +128,7 @@ theorem runParsedBytes_statefulCleanStack_shape
     (finalOps : List StackOp) (initTypes : List ValType) (flag : Option Nat)
     (initialStack : StackState)
     (hClean : checkStatefulCleanStackOps finalOps initTypes flag = true)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte flag))
     (hMatch0 : StackAltMatch initialStack (initTypes, [])) :
     (∀ sFinal,
       Pipeline.Soundness.runParsedBytes (Emit.emitOpsFast finalOps) initialStack = .ok sFinal →
@@ -184,8 +184,8 @@ theorem runParsedBytes_statefulCleanStack_shape
                                       simp only [hMid, Bool.and_eq_true] at hClean
                                       obtain ⟨⟨⟨hEmitPre, hEmitPost⟩, hFixPre⟩, hCleanPost⟩ := hClean
                                       let decoded := pushTxLowSOps (pushTxFlagByte flag)
-                                      have hPushTx : PushTxBindingSound blob decoded :=
-                                        pushTxBindingSound_lowS flag (validPushTxFlagByte_of_B hFlagB) hOracle
+                                      have hPushTx : PushTxBindingSoundFor initialStack.preimage blob decoded :=
+                                        pushTxBindingSoundFor_lowS initialStack.preimage flag (validPushTxFlagByte_of_B hFlagB) hOracle
                                       let preFold := foldPushRollPick preS
                                       let postFold := foldPushRollPick postS
                                       have hSplitEq := splitAtRawBytes_eq hSplit
@@ -252,8 +252,9 @@ theorem runParsedBytes_statefulCleanStack_shape
                                                 | vBigint _ | vBool _ | vOpaque _ | vThis =>
                                                     simp [StackAltMatch, StackMatchesTypes, hStk1, valMatchesType] at hMidMatch
                                                 | vBytes preBs =>
-                                                    rw [hPushTx.runSpec preBs rest1 s1 hStk1] at hOk
-                                                    cases hCP : ANF.Eval.Crypto.checkPreimage preBs with
+                                                    have hPre1 := runOps_preserves_preimage preS initialStack s1 hPreS_ok
+                                                    rw [hPushTx.runSpec preBs rest1 s1 hPre1 hStk1] at hOk
+                                                    cases hCP : ANF.Eval.Crypto.checkPreimageTx initialStack.preimage preBs with
                                                     | false => simp [hCP] at hOk
                                                     | true =>
                                                         simp only [hCP, ↓reduceIte] at hOk
@@ -338,7 +339,7 @@ theorem compileSafe_compSim_stateful_cleanStack_lowS
     (hClean : checkStatefulCleanStackMethod p m sp.flag = true)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe p = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     acceptAgreesClean
@@ -378,7 +379,7 @@ theorem compileSafe_compSim_stateful_consensusHardened_lowS
     (hMin : programMinimalSafe (Pipeline.peepholeProgram (Lower.lower p)) = true)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe p = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     acceptAgreesClean
@@ -432,7 +433,7 @@ theorem compileSafe_compSim_statefulDispatch_cleanStack_lowS
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hClean : checkStatefulCleanStackMethod p ((p.methods.filter (·.isPublic))[sel]'hSel) sp.flag = true)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack) :
@@ -519,14 +520,14 @@ theorem ast_to_script_stateful_cleanStack_lowS
       (Frontend.lowerStatefulMethodOf c m) sp.flag = true)
     (hΓ0 : initialParamTypes? (Frontend.effectiveStatefulParams m) = some Γ0)
     (hComp : Pipeline.compileSafe (Frontend.lowerStatefulContract c) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (Frontend.lowerStatefulContract c) (Frontend.lowerStatefulMethodOf c m)
       (methodUsesCodePart (Frontend.lowerStatefulContract c).methods c.properties (Frontend.lowerStatefulMethodOf c m))
       codePart Γ0 initialAnf initialStack) :
     acceptAgreesClean
       (Frontend.evalStatefulMethodAST c
         (methodUsesCodePart (Frontend.lowerStatefulContract c).methods c.properties (Frontend.lowerStatefulMethodOf c m))
-        codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
     (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
       sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
@@ -573,14 +574,14 @@ theorem ast_to_script_foldOn_stateful_cleanStack_lowS
     (hΓ0 : initialParamTypes? (Frontend.effectiveStatefulParams m) = some Γ0)
     (hΓ0F : initialParamTypes? mFold.params = some Γ0)
     (hComp : Pipeline.compileSafe (ConstantFold.foldConstantsAndPrune (Frontend.lowerStatefulContract c)) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (ConstantFold.foldConstantsAndPrune (Frontend.lowerStatefulContract c)) mFold
       (methodUsesCodePart (ConstantFold.foldConstantsAndPrune (Frontend.lowerStatefulContract c)).methods c.properties mFold)
       codePart Γ0 initialAnf initialStack) :
     acceptAgreesClean
       (Frontend.evalStatefulMethodAST c
         (methodUsesCodePart (ConstantFold.foldConstantsAndPrune (Frontend.lowerStatefulContract c)).methods c.properties mFold)
-        codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
     (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
       sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
