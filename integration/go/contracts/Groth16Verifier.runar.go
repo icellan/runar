@@ -6,6 +6,10 @@ import runar "github.com/icellan/runar/packages/runar-go"
 // (alt_bn128) elliptic curve. This is the on-chain verifier for SP1
 // Groth16 proofs, enabling succinct verification of arbitrary computation.
 //
+// WARNING: this contract must not guard funds on its own. A proof is not bound
+// to the spending transaction, so anyone who sees a valid proof (for example in
+// the mempool) can reuse it in a different transaction and take the output.
+//
 // # Groth16 Verification Equation
 //
 // The verifier checks a product of four pairings equals the identity in
@@ -92,6 +96,10 @@ type Groth16Verifier struct {
 	// scalar derived from the SP1 public values (SHA-256 hash with top 3 bits
 	// zeroed). It is fixed at deployment. A spender-supplied value would let
 	// a valid proof of any other statement unlock the output.
+	//
+	// It MUST be non-zero mod r. With 0 or a multiple of r, PublicInput * IC1
+	// is the point at infinity, which the script rejects, so the output is
+	// permanently unspendable. Nothing checks this at deployment.
 	PublicInput runar.Bigint `runar:"readonly"`
 }
 

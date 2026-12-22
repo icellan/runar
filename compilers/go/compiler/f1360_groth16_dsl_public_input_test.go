@@ -6,9 +6,9 @@ package compiler
 // among its constructor arguments and executed under the go-sdk interpreter.
 //
 // Proves: the honest proof for statement 1 is accepted, and a proof that is
-// valid for statement 2 under the same key is refused at the pairing result,
-// including when the spender offers 2 as an argument. Does not prove anything
-// about a node, or that a deployer picks the right publicInput.
+// valid for statement 2 under the same key is refused at the pairing result.
+// Does not prove anything about a node, or that a deployer picks the right
+// publicInput.
 //
 // The name starts with TestF058 so that ci.yml runs it with the F-058 tests,
 // outside the -race step: compiling this script under -race takes ~8 GB.
