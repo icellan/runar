@@ -178,6 +178,11 @@ public final class BuiltinArity {
         Map.entry("__never__", List.of(0))
     );
 
+    /** Whether {@code name} is exactly the name of a built-in function (F-0029). */
+    static boolean isBuiltinName(String name) {
+        return (ARITY.containsKey(name) && !name.equals("__never__")) || "merkleRootPoseidon2KB".equals(name);
+    }
+
     /** Case- and underscore-insensitive spelling of a name (F-0033). */
     public static String lookalikeKey(String name) {
         return name.replace("_", "").toLowerCase(java.util.Locale.ROOT);

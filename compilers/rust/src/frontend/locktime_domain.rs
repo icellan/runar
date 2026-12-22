@@ -673,7 +673,7 @@ const LOWERER_FIRST: &[&str] = &[
 ];
 
 /// True when the lowerer emits the intrinsic for this bare call, not a private helper.
-fn lowers_as_intrinsic(name: &str, args: &[Expression]) -> bool {
+pub(crate) fn lowers_as_intrinsic(name: &str, args: &[Expression]) -> bool {
     if !LOWERER_FIRST.contains(&name) {
         return false;
     }

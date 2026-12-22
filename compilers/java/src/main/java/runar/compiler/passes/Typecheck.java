@@ -1330,6 +1330,19 @@ public final class Typecheck {
             // Direct builtin / contract-method call
             if (callee instanceof Identifier id) {
                 String name = id.name();
+                // F-0029: a bare call that lowering would hand to a private method named
+                // exactly like a built-in (same argument count, not an intrinsic
+                // lowering takes first) would replace the built-in, so refuse it. A count
+                // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+                // own method and stays legal.
+                if (BuiltinArity.isBuiltinName(name)
+                    && !LocktimeDomain.lowersAsIntrinsic(name, e.args())
+                    && contract.methods().stream().anyMatch(m -> m.visibility() == Visibility.PRIVATE
+                        && m.name().equals(name) && m.params().size() == e.args().size())) {
+                    error("Private method '" + name + "' is named like a built-in function, "
+                        + "so the call to '" + name + "' "
+                        + "is ambiguous; rename the method.");
+                }
                 var sig = BuiltinRegistry.lookup(name);
                 if (sig.isPresent()) {
                     return checkCallArgs(

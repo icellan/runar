@@ -170,6 +170,11 @@ export function builtinArityViolation(func: string, args: number): string | null
   return `${allowed.slice(0, -1).join(', ')} or ${allowed[allowed.length - 1]}`;
 }
 
+/** Whether `name` is exactly the name of a built-in function (F-0029). */
+export function isBuiltinName(name: string): boolean {
+  return Object.hasOwn(BUILTIN_ARITY, name) || name === 'merkleRootPoseidon2KB';
+}
+
 /** Case- and underscore-insensitive spelling of a name (F-0033). */
 export function builtinLookalikeKey(name: string): string {
   return name.replace(/_/g, '').toLowerCase();

@@ -2053,6 +2053,22 @@ module RunarCompiler
         # Direct builtin call
         if expr.callee.is_a?(Identifier)
           name = expr.callee.name
+          # F-0029: a bare call that lowering would hand to a private method named
+          # exactly like a built-in (same argument count, not an intrinsic
+          # lowering takes first) would replace the built-in, so refuse it. A count
+          # mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+          # own method and stays legal.
+          if (@contract.methods || []).any? { |m| m.visibility == "private" && m.name == name && (m.params || []).length == expr.args.length } &&
+             !LocktimeDomain.lowers_as_intrinsic?(name, expr.args)
+            # Lazy: validator.rb requires this file.
+            require_relative "validator"
+            if (BUILTIN_FUNCTIONS.key?(name) && !COMPILER_INTERNAL_BUILTINS.include?(name)) ||
+               ValidationContext::GO_ONLY_BUILTIN_NAMES.include?(name)
+              add_error("Private method '#{name}' is named like a built-in " \
+                        "function, so the call to '#{name}' " \
+                        "is ambiguous; rename the method.")
+            end
+          end
           # N-459: compiler-internal builtins sit in BUILTIN_FUNCTIONS for the IR
           # loader and anf_lower, but a source call to one is not part of the
           # language; refuse it here like the other six tiers.

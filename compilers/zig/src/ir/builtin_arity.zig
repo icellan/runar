@@ -174,6 +174,11 @@ pub fn lookalike(a: []const u8, b: []const u8) bool {
     }
 }
 
+/// Whether `name` is exactly the name of a built-in function (F-0029).
+pub fn isBuiltinName(name: []const u8) bool {
+    return builtin_arity.has(name) or std.mem.eql(u8, name, "merkleRootPoseidon2KB");
+}
+
 /// F-0033: whether `name` is spelled like a built-in function, ignoring case
 /// and underscores. The builtin set is the one all seven tiers share (this
 /// table plus the variadic `merkleRootPoseidon2KB`). The comparison is loose

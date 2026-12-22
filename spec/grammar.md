@@ -612,8 +612,8 @@ Reserved words follow TypeScript conventions. Additionally, the following are re
 - All type names listed in section 8
 - All built-in function names (e.g., `assert`, `checkSig`, `hash256`, `hash160`)
 
-On every source format except `.runar.ts` a private method may not take the
-place of a built-in function it is named like. Names are compared ignoring case and underscores, so
+A private method may not take the place of a built-in function it is named like.
+Except on `.runar.ts`, names are compared ignoring case and underscores, so
 `_check_sig`, `checkSig` and `check_sig_` all count as `checkSig`. The refusal
 reads `Private method '<name>' is named like a built-in function`:
 
@@ -634,6 +634,14 @@ reads `Private method '<name>' is named like a built-in function`:
   a built-in is refused by the rule above instead.
 - `.runar.zig`, `.runar.rb`, `.runar.sol`, `.runar.java`: such a private method
   is refused where it is declared.
+- `.runar.ts`: a bare call `checkSig(...)` is refused when the contract has a
+  private method of exactly that name with as many parameters as the call has
+  arguments. (With any other parameter count the call is refused as an argument
+  count mismatch.) `this.checkSig(...)` names the contract's own method and
+  stays legal. A few built-ins are always compiled as the built-in, even when a
+  private method has the name, so a bare call of them is not refused: `assert`,
+  `checkPreimage`, `extractPrevOutputScript`, `requireOutputP2PKH`,
+  `continuationAmount`, `currentBlockHeight`, and `toByteString` with a literal.
 
 ---
 

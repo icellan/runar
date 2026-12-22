@@ -12,6 +12,7 @@ use num_bigint::BigInt;
 
 use super::ast::*;
 use super::diagnostic::Diagnostic;
+use super::locktime_domain::lowers_as_intrinsic;
 use super::side_effect_summary::{compute_side_effect_summary, MethodEffects, SideEffectSummary};
 
 // ---------------------------------------------------------------------------
@@ -2012,6 +2013,21 @@ terminal (no state mutation)",
 
         // Direct builtin call: assert(...), checkSig(...), sha256(...), etc.
         if let Expression::Identifier { name, .. } = callee {
+            // F-0029: a bare call that lowering would hand to a private method named
+            // exactly like a built-in (same argument count, not an intrinsic
+            // lowering takes first) would replace the built-in, so refuse it. A count
+            // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+            // own method and stays legal.
+            let captured = self.contract.methods.iter().any(|m| {
+                m.visibility == Visibility::Private && m.name == *name && m.params.len() == args.len()
+            });
+            if captured && builtin_function_names().iter().any(|b| *b == name.as_str()) && !lowers_as_intrinsic(name, args) {
+                self.add_error(format!(
+                    "Private method '{}' is named like a built-in function, so the call to '{}' is ambiguous; rename the method.",
+                    name, name
+                ));
+            }
+
             if let Some(sig) = self.builtins.get(name.as_str()) {
                 let sig_params = sig.params.clone();
                 let sig_return_type = sig.return_type;

@@ -20,7 +20,8 @@ import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { continuationVerdict } from './continuation-rules.js';
-import { comparesCurrentBlockHeightToTimestamp, contractReadsLocktime, hasUnpinnedLocktimeGate } from './locktime-domain.js';
+import { isBuiltinName } from '../ir/builtin-arity.js';
+import { comparesCurrentBlockHeightToTimestamp, contractReadsLocktime, hasUnpinnedLocktimeGate, lowersAsIntrinsic } from './locktime-domain.js';
 import type { MethodEffects, SideEffectSummary } from './side-effect-summary.js';
 
 // ---------------------------------------------------------------------------
@@ -1965,6 +1966,22 @@ class TypeChecker {
           return expr.asmReturnType;
         }
         return VOID;
+      }
+
+      // F-0029: a bare call that lowering would hand to a private method named
+      // exactly like a built-in (same argument count, not an intrinsic
+      // lowering takes first) would replace the built-in, so refuse it. A count
+      // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+      // own method and stays legal.
+      if (
+        this.contract.methods.some(m => m.visibility === 'private' && m.name === callee.name && m.params.length === args.length) &&
+        isBuiltinName(callee.name) && !lowersAsIntrinsic(callee.name, args)
+      ) {
+        this.errors.push(makeDiagnostic(
+          `Private method '${callee.name}' is named like a built-in function, so the call to '${callee.name}' is ambiguous; rename the method.`,
+          'error',
+          expr.sourceLocation ?? this.currentStmtLoc,
+        ));
       }
 
       const sig = BUILTIN_FUNCTIONS.get(callee.name);

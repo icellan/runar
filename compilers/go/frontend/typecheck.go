@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/icellan/runar/compilers/go/codegen"
+	"github.com/icellan/runar/compilers/go/ir"
 )
 
 // ---------------------------------------------------------------------------
@@ -1882,6 +1883,19 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 				return e.AsmReturnType
 			}
 			return "void"
+		}
+		// F-0029: a bare call that lowering would hand to a private method named
+		// exactly like a built-in (same argument count, not an intrinsic
+		// lowering takes first) would replace the built-in, so refuse it. A count
+		// mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+		// own method and stays legal.
+		if _, ok := ir.BuiltinArity[id.Name]; (ok || id.Name == "merkleRootPoseidon2KB") && !ltLowersAsIntrinsic(id.Name, e.Args) {
+			for _, m := range tc.contract.Methods {
+				if m.Visibility == "private" && m.Name == id.Name && len(m.Params) == len(e.Args) {
+					tc.addError(fmt.Sprintf("Private method '%s' is named like a built-in function, so the call to '%s' is ambiguous; rename the method.", id.Name, id.Name))
+					break
+				}
+			}
 		}
 		// GK-BUG-006: the raw witness-assisted Groth16 marker is a compile
 		// error. Stack lowering refuses it too, for --ir input.

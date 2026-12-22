@@ -812,8 +812,8 @@ module RunarCompiler
       #     into a receiver call before this pass, so the call cannot be told
       #     apart here. Refuse the private method at its declaration.
       #
-      # .runar.ts is not covered: a private method named exactly like a
-      # built-in there is F-0029.
+      # .runar.ts is not covered here: names are exact there, and the type
+      # checker refuses the bare call a private method would capture (F-0029).
       #
       # The comparison ignores case and underscores: the snake_case surfaces
       # spell builtins differently (safe_div, verify_wots) and the tiers do

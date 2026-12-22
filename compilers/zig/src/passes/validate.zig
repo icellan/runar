@@ -280,8 +280,8 @@ fn checkDuplicateParams(
 /// their built-in before comparing (see `builtin_arity.surfaceLookalike`), so
 /// a helper spelled like an alias is refused the same way in every tier.
 ///
-/// `.runar.ts` is not covered: a private method named exactly like a built-in
-/// there is F-0029.
+/// `.runar.ts` is not covered here: names are exact there, and the type checker
+/// refuses the bare call a private method would capture (F-0029).
 fn checkBuiltinCapturedByPrivateMethod(
     allocator: Allocator,
     contract: ContractNode,

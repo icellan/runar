@@ -246,8 +246,8 @@ function checkDuplicatePropertiesAndParams(ctx: ValidationContext): void {
  * their built-in before comparing (see `surfaceBuiltinLookalikeKey`), so a
  * helper spelled like an alias is refused the same way in every tier.
  *
- * `.runar.ts` is not covered: a private method named exactly like a built-in
- * there is F-0029.
+ * `.runar.ts` is not covered here: names are exact there, and the type checker
+ * refuses the bare call a private method would capture (F-0029).
  */
 function checkBuiltinCapturedByPrivateMethod(ctx: ValidationContext): void {
   // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
