@@ -445,6 +445,10 @@ func parseTsSurface(source []byte, fileName string) *ParseResult {
 	// chaining is disallowed; refuse it.
 	p.checkOptionalChaining(root)
 
+	// F-0029: tree-sitter keeps a unicode escape in a name as text, so
+	// `sha\u0032\u0035\u0036` was not seen as the name `sha256`. Refuse it.
+	p.checkIdentifierEscapes(root)
+
 	// tree-sitter is error-tolerant: malformed source still yields a tree, with
 	// the bad region marked ERROR/MISSING. Walking such a tree silently DROPS
 	// whatever failed to resolve (a statement parser returning nil is simply
@@ -546,6 +550,19 @@ func (p *parseContext) checkOptionalChaining(root *sitter.Node) {
 	tsWalk(root, func(n *sitter.Node) bool {
 		if n.Type() == "optional_chain" || n.Type() == "?." {
 			p.errors = append(p.errors, lexDiag(OptionalChainingMsg, p.fileName, int(n.StartPoint().Row)+1, p.origCol(n.StartPoint())))
+			return false
+		}
+		return true
+	})
+}
+
+// checkIdentifierEscapes refuses the first name in the tree that holds a
+// backslash. A TypeScript name may spell its characters as `\uXXXX` or
+// `\u{X}`; Rúnar takes none of them, as the Python, Zig, Ruby and Java tiers.
+func (p *parseContext) checkIdentifierEscapes(root *sitter.Node) {
+	tsWalk(root, func(n *sitter.Node) bool {
+		if strings.Contains(n.Type(), "identifier") && n.ChildCount() == 0 && strings.Contains(p.nodeText(n), "\\") {
+			p.errors = append(p.errors, lexDiag("Unexpected character '\\'", p.fileName, int(n.StartPoint().Row)+1, p.origCol(n.StartPoint())))
 			return false
 		}
 		return true

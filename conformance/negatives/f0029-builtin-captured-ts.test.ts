@@ -31,7 +31,8 @@ import { buildSourceTiers, judge, compileHex, REPO, type Tier } from './tier-har
  * helper, an `if` condition and an `else` arm are refused with the shared
  * sentence; the rule holds for every name in the shared arity table that takes
  * a fixed argument count; a count mismatch is refused too (by the type checker
- * or by R-189 in lowering, so only the verdict is pinned); the KEEP rows
+ * or by R-189 in lowering, so only the verdict is pinned); so is the capture
+ * with the name spelled in unicode escapes (verdict only); the KEEP rows
  * compile to the hex they had before the rule.
  * What it does NOT prove: anything about execution; `--ir` inputs; a PUBLIC
  * method named like a built-in; an import alias.
@@ -80,6 +81,12 @@ const REFUSE: Array<{ name: string; text: string; file?: string }> = [
 const REFUSED_ANYWAY: Array<{ name: string; text: string }> = [
   { name: 'helper with fewer parameters than the call has arguments (R-189)', text: shadow('  private checkSig(sig: Sig): boolean { return true; }\n', 'assert(checkSig(sig, this.owner));') },
   { name: 'helper with an extra, unread parameter (R-189)', text: shadow('  private checkSig(sig: Sig, pk: PubKey, x: bigint): boolean { return true; }\n', 'assert(checkSig(sig, this.owner));') },
+  // `sha\u0032\u0035\u0036` is the identifier `sha256`. ts and rust decode it; the others refuse the backslash.
+  { name: 'sha256 spelled with \\uXXXX escapes in the method and the call', text: hashLock('  private sha\\u0032\\u0035\\u0036(x: ByteString): Sha256 { return x as Sha256; }\n', 'preimage: ByteString', 'assert(sha\\u0032\\u0035\\u0036(preimage) === this.h);') },
+  { name: 'sha256 spelled with a \\u{X} escape in the method and the call', text: hashLock('  private sha\\u{32}56(x: ByteString): Sha256 { return x as Sha256; }\n', 'preimage: ByteString', 'assert(sha\\u{32}56(preimage) === this.h);') },
+  { name: 'checkSig spelled with a \\uXXXX escape in the method and the call', text: shadow('  private check\\u0053ig(sig: Sig, pk: PubKey): boolean { return true; }\n', 'assert(check\\u0053ig(sig, this.owner));') },
+  { name: 'checkSig spelled with a \\uXXXX escape in the call only', text: shadow(ALWAYS_TRUE, 'assert(check\\u0053ig(sig, this.owner));') },
+  { name: 'checkSig spelled with a \\uXXXX escape in the method only', text: shadow('  private check\\u0053ig(sig: Sig, pk: PubKey): boolean { return true; }\n', 'assert(checkSig(sig, this.owner));') },
 ];
 
 /** Hex measured before the rule. */
