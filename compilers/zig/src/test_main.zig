@@ -245,6 +245,7 @@ test {
     _ = @import("passes/helpers/merkle_emitters.zig");
     _ = @import("passes/helpers/babybear_emitters.zig");
     _ = @import("passes/helpers/stateful_templates.zig");
+    _ = @import("tests/f1770_state_width_tables_agree.zig");
     // CLI flag plumbing tests for --parse-only (GAP-015).
     _ = @import("main.zig");
 }

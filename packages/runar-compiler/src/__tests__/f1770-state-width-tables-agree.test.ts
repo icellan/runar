@@ -1,0 +1,91 @@
+// F-1770: a stack lowerer keeps several hand-written copies of the fixed-width
+// table: the state reader, the pinned state-section length, the two state
+// writers, and the constructor-slot growth. If one drifts, a contract deploys and
+// its funds lock. This compiles one contract per fixed-width type and reads the
+// width each copy put in the script, so a drift in any copy fails here.
+//
+// Byte patterns, where <n> is the minimal push of n:
+//   reader        OP_SIZE <w+8> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
+//   state length  OP_SIZE <1+w+8> OP_NUMEQUALVERIFY
+//   writer        <w> OP_NUM2BIN (numeric), or OP_SIZE <w> OP_NUMEQUALVERIFY
+//   slot growth   OP_DUP <4-byte code-part length> OP_BIN2NUM OP_NUMEQUAL
+//                 OP_VERIFY; the length exceeds the template by the push header
+//                 plus w minus the one-byte placeholder
+//
+// Does not prove: that the script runs on chain, that other tiers agree (the
+// conformance suite does that), or anything about the push-data framed types
+// (ByteString, Sig, SigHashPreimage), which have no fixed width.
+
+import { describe, it, expect } from 'vitest';
+import { compile } from '../index.js';
+
+const STATE = `import { StatefulSmartContract } from 'runar-lang';
+class WidthTie extends StatefulSmartContract {
+  v: @T;
+  tail: bigint;
+  constructor(v: @T, tail: bigint) { super(v, tail); this.v = v; this.tail = tail; }
+  public update(next: @T) { this.v = next;@O }
+}
+`;
+const SLOT = `import { StatefulSmartContract, assert } from 'runar-lang';
+class WidthTieSlot extends StatefulSmartContract {
+  readonly k: @T;
+  note: ByteString;
+  constructor(k: @T, note: ByteString) { super(k, note); this.k = k; this.note = note; }
+  public update(next: @T, note: ByteString) { assert(this.k === next); this.note = note; }
+}
+`;
+const ADD_OUTPUT = ' this.addOutput(1000n, next, this.tail);';
+
+/** [type, declared width, is a raw byte type (else a script number)] */
+const WIDTHS: ReadonlyArray<readonly [string, number, boolean]> = [
+  ['bigint', 8, false],
+  ['RabinSig', 8, false],
+  ['RabinPubKey', 8, false],
+  ['boolean', 1, false],
+  ['PubKey', 33, true],
+  ['Addr', 20, true],
+  ['Ripemd160', 20, true],
+  ['Sha256', 32, true],
+  ['Point', 64, true],
+  ['P256Point', 64, true],
+  ['P384Point', 96, true],
+];
+
+function hexOf(source: string, type: string, extra = ''): string {
+  const r = compile(source.replaceAll('@T', type).replace('@O', extra), { fileName: 'WidthTie.runar.ts' });
+  if (!r.success || !r.scriptHex) throw new Error(r.diagnostics.map(d => d.message).join('; '));
+  return r.scriptHex;
+}
+
+const byte = (n: number): string => n.toString(16).padStart(2, '0');
+const push = (n: number): string => (n <= 16 ? byte(0x50 + n) : `01${byte(n)}`);
+const count = (hex: string, needle: string): number => hex.split(needle).length - 1;
+
+describe('F-1770: every fixed-width table of the stack lowerer agrees', () => {
+  for (const [type, width, raw] of WIDTHS) {
+    for (const extra of ['', ADD_OUTPUT]) {
+      it(`${type}: state reader, section length and ${extra ? 'addOutput' : 'continuation'} writer use ${width}`, () => {
+        const hex = hexOf(STATE, type, extra);
+        expect(count(hex, `82${push(width + 8)}947f77${push(width)}7f`), 'reader').toBeGreaterThanOrEqual(1);
+        expect(count(hex, `82${push(1 + width + 8)}9d`), 'state length').toBe(1);
+        if (raw) {
+          // One check at method entry, one in the writer.
+          expect(count(hex, `82${push(width)}9d`), 'writer').toBeGreaterThanOrEqual(2);
+        } else {
+          // The PubKey contract has the same other NUM2BIN words and none for `v`.
+          const word = `${push(width)}80`;
+          expect(count(hex, word), 'writer').toBe(count(hexOf(STATE, 'PubKey', extra), word) + 1);
+        }
+      });
+    }
+
+    it(`${type}: a constructor slot grows the code part by its pushed width`, () => {
+      const hex = hexOf(SLOT, type);
+      const pin = /7604(.{8})819c69/.exec(hex);
+      expect(pin).not.toBeNull();
+      const pinned = Buffer.from(pin![1]!, 'hex').readUInt32LE(0);
+      expect(pinned - hex.length / 2).toBe(raw ? (width <= 75 ? 1 : 2) + width - 1 : 0);
+    });
+  }
+});
