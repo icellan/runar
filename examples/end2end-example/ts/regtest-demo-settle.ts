@@ -782,8 +782,9 @@ async function main(): Promise<void> {
 
     heading('Script execution trace (cancel path)');
     console.log('    Stack after scriptSig:       [ aliceSig, bobSig, 1 ]');
-    console.log('    OP_DUP OP_1 OP_NUMEQUAL:     [ ..., true ]  (1 == 1)');
-    console.log('    OP_IF (cancel):               enters cancel branch');
+    console.log('    OP_DUP OP_0 OP_NUMEQUAL:     [ ..., false ]  (1 != 0)');
+    console.log('    OP_IF → OP_ELSE (cancel):     enters cancel branch');
+    console.log('    OP_1 OP_NUMEQUALVERIFY:       [ aliceSig, bobSig ]  (1 == 1)');
     console.log(`    checkSig(aliceSig, alicePK):  ECDSA verify  ${C.green}✓${C.reset}`);
     console.log(`    checkSig(bobSig, bobPK):      ECDSA verify  ${C.green}✓${C.reset}`);
   } else {

@@ -623,7 +623,7 @@ async function main(): Promise<void> {
   console.log('    Stack after scriptSig:       [ aliceSig, bobSig, 1 ]');
   console.log('    OP_DUP OP_0 OP_NUMEQUAL:     [ ..., false ]  (1 != 0)');
   console.log('    OP_IF → OP_ELSE (cancel):    [ aliceSig, bobSig, 1 ]');
-  console.log('    OP_DROP:                      [ aliceSig, bobSig ]');
+  console.log('    OP_1 OP_NUMEQUALVERIFY:       [ aliceSig, bobSig ]  (1 == 1)');
   console.log('    OP_SWAP:                      [ bobSig, aliceSig ]');
   console.log(`    push <alicePK> CHECKSIGVERIFY [ bobSig ]              ${C.green}✓${C.reset}`);
   console.log(`    push <bobPK>   CHECKSIG       [ true ]               ${C.green}✓${C.reset}`);
