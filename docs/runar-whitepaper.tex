@@ -1714,13 +1714,13 @@ Several observations emerge from these measurements:
     14.8~KB of script. This illustrates the size--generality tradeoff
     inherent in full loop unrolling.
   \item \textbf{Post-quantum scripts are large but feasible.}
-    \texttt{PostQuantumWallet} at 10.5~KB is 2--3 orders of magnitude
+    \texttt{PostQuantumWallet} at about 20~KB is roughly two orders of magnitude
     larger than typical contracts, but remains well under Bitcoin SV's
     10~MB script size limit.
   \item \textbf{Opcode-to-byte ratio varies.} Contracts with many push
     data operations (CovenantVault, NFTExample) have lower opcode-to-byte
     ratios due to inline data, while computation-heavy contracts
-    (MathDemo, PostQuantumWallet) have ratios near 1:1.
+    (MathDemo) have ratios near 1:1.
 \end{itemize}
 
 %-----------------------------------------------------------------------------

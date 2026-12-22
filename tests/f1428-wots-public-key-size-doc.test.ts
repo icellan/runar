@@ -35,4 +35,10 @@ describe('F-1428: WOTS+ public key size', () => {
     expect(tex).not.toContain('extract 15 bytes');
     expect(tex).not.toContain('which uses plain SHA-256');
   });
+
+  it('whitepaper discussion agrees with its own size table', () => {
+    const tex = read('docs/runar-whitepaper.tex');
+    expect(tex).not.toContain('10.5~KB');
+    expect(tex).not.toContain('(MathDemo, PostQuantumWallet) have ratios');
+  });
 });
