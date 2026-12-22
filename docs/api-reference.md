@@ -335,6 +335,8 @@ async call(
 
 For stateful contracts, a new UTXO is created with the updated state. For stateless contracts, the UTXO is consumed.
 
+A terminal stateful method (`isTerminal` in the ABI, e.g. an NFT `burn`) has no continuation: without `terminalOutputs` the contract is spent and its value, less the fee, returns to the change address. `outputs`, `newState` and `satoshis` are refused on such a method.
+
 #### `connect(provider, signer)`
 
 Store a provider and signer on the contract instance so they do not need to be passed to every `deploy()` and `call()` invocation.

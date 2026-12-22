@@ -477,6 +477,15 @@ module Runar
         )
         address        = signer.get_address
         opts           = options || CallOptions.new
+
+        # F-1345: a terminal stateful method has no continuation output. Without
+        # terminal_outputs the contract value goes back to the caller as change;
+        # re-creating the contract here would report e.g. a burn that never
+        # happened. Options that describe a continuation are refused. An artifact
+        # without the flag keeps the continuation: absent also means "not terminal".
+        is_terminal_method = is_stateful && method.is_terminal == true
+        refuse_continuation_options(method_name, opts) if is_terminal_method
+
         change_address = opts.change_address.to_s.empty? ? address : opts.change_address
         # Funding (and terminal fee) inputs are signed by funding_signer when
         # set (#134). The method's own Sig args stay with the connected signer.
@@ -673,7 +682,7 @@ module Runar
             state_hex = State.serialize_state(@artifact.state_fields, with_outpoint_binding.call(state_dict))
             { script: "#{code_script}6a#{state_hex}", satoshis: sats }
           end
-        else
+        elsif !is_terminal_method
           new_locking_script, new_satoshis = build_continuation(is_stateful, opts, anf_ordered_outputs)
         end
 
@@ -822,6 +831,10 @@ module Runar
             new_locking_script.length / 2
           elsif contract_outputs && contract_outputs.first
             contract_outputs.first[:script].length / 2
+          elsif is_terminal_method
+            # No continuation, but the unlock still carries a preimage (and maybe
+            # codePart) as long as the spent script (F-1345).
+            contract_utxo.script.length / 2
           else
             0
           end
@@ -969,6 +982,12 @@ module Runar
             funding_signer: funding_signer,
             method_uses_code_part: method_uses_code_part
           )
+        if is_terminal_method && change_amount <= 0 && resolved_data_outputs.empty?
+          # F-1345: with no change the tx would have no output at all.
+          raise "RunarContract.prepare_call: insufficient funds: the inputs of terminal method '#{method_name}' " \
+                'do not cover the fee, so nothing would be returned. Fund the signer address (or pass ' \
+                'funding_signer) and call again.'
+        end
 
         # D25: the ALL|FORKID digest when the covenant mode differs.
         sighash = user_sig_digest(final_preimage, signed_tx, contract_utxo, code_sep_idx, method_name)
@@ -2142,6 +2161,21 @@ module Runar
           raise ArgumentError, SDK.change_address_mismatch_message(opts.change_address)
         end
         pkh
+      end
+
+      # F-1345: outputs / new_state / satoshis describe a continuation output,
+      # which a terminal stateful method does not have.
+      def refuse_continuation_options(method_name, opts)
+        unusable = []
+        unusable << 'CallOptions.outputs' unless Array(opts.outputs).empty?
+        unusable << 'CallOptions.new_state' unless opts.new_state.nil? || opts.new_state.empty?
+        unusable << 'CallOptions.satoshis' unless opts.satoshis.nil? || opts.satoshis.zero?
+        return if unusable.empty?
+
+        raise ArgumentError,
+              "RunarContract.prepare_call: method '#{method_name}' is terminal and has no continuation output, " \
+              "so #{unusable.join(', ')} cannot be used. Pass terminal_outputs to choose the outputs, or omit " \
+              'it to return the contract value as change.'
       end
 
       def build_continuation(is_stateful, opts, anf_ordered_outputs = [])

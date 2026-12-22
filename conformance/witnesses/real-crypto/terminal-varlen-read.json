@@ -28,9 +28,7 @@
       ],
       "expect": "accept",
       "note": "len(message)=4 > minLen 2",
-      "expectedState": {
-        "message": "0xdeadbeef"
-      }
+      "noContinuation": true
     },
     {
       "method": "post",
@@ -52,9 +50,7 @@
       ],
       "expect": "accept",
       "note": "N-044: before the fix every tier read a PUSHDATA state length with bare OP_BIN2NUM (signed), so a 128-byte message (4c 80) read as length 0 and reveal(127) failed on the owner's own state. Now len(message)=128 > 127",
-      "expectedState": {
-        "message": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-      }
+      "noContinuation": true
     },
     {
       "method": "reveal",
@@ -78,9 +74,7 @@
       ],
       "expect": "accept",
       "note": "N-044: before the fix every tier read a PUSHDATA state length with bare OP_BIN2NUM (signed), so a 129-byte message (4c 81) read as -1 and OP_SPLIT aborted. Now len(message)=129 > 128",
-      "expectedState": {
-        "message": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-      }
+      "noContinuation": true
     },
     {
       "method": "reveal",
@@ -92,9 +86,7 @@
       ],
       "expect": "accept",
       "note": "N-044: a 256-byte message takes the PUSHDATA2 frame (4d 00 01); len(message)=256 > 255",
-      "expectedState": {
-        "message": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-      }
+      "noContinuation": true
     }
   ],
   "goldenHashes": {

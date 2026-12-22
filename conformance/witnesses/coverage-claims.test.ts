@@ -349,6 +349,7 @@ interface StatefulSpendSpec {
   tamperOutput?: boolean;
   expectedState?: Record<string, unknown> | null;
   noStateCheck?: boolean;
+  noContinuation?: unknown;
   note?: string;
   issue?: string;
   [key: string]: unknown;
@@ -408,6 +409,21 @@ function checkExpectedStatePins(
       // Mirror real-crypto-execution.test.ts's exact gate condition
       // (`s.expect === 'accept' && !s.tamperOutput`) so the static claim here
       // and the runtime enforcement there can never silently diverge.
+      // F-1345: a terminal spend has no post-state to pin; it asserts that no
+      // output re-creates the contract instead. Only `true`, only on an accept,
+      // and never together with another state claim.
+      if (s.noContinuation !== undefined) {
+        if (
+          s.noContinuation !== true || s.expect !== 'accept' ||
+          s.expectedState !== undefined || s.noStateCheck !== undefined
+        ) {
+          failures.push(
+            `${f}: ${spec.fixture}.${s.method} "noContinuation" must be true, on an accept, without ` +
+              `"expectedState" or "noStateCheck"`,
+          );
+        }
+        continue;
+      }
       if (s.expect !== 'accept' || s.tamperOutput) continue;
       const hasState =
         s.expectedState !== undefined &&
@@ -443,7 +459,7 @@ function checkExpectedStatePins(
       if (!hasState) {
         failures.push(
           `${f}: ${spec.fixture}.${s.method} is a stateful accept spend with no non-empty ` +
-            `"expectedState" and no "noStateCheck": true opt-out — accept alone does not prove ` +
+            `"expectedState", no "noContinuation": true and no "noStateCheck": true opt-out — accept alone does not prove ` +
             `correct post-state (PALMER-1 class)`,
         );
       }

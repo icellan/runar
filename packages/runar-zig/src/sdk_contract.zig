@@ -295,7 +295,29 @@ pub const ContractError = error{
     /// prepared tx, and a tx without them fails the covenant's hashOutputs
     /// check, so it is refused rather than built. Use `call` for such methods.
     PrepareCallExtraOutputsUnsupported,
+    /// F-1345: `options.outputs`, `options.new_state` or `options.satoshis` on
+    /// a terminal stateful method. They describe a continuation output, which
+    /// such a method does not have. Pass `terminal_outputs` to choose the
+    /// outputs, or omit it to return the contract value as change.
+    TerminalContinuationOptionsUnsupported,
 };
+
+/// F-1345: a terminal stateful method has no continuation output. Without
+/// `terminal_outputs` the contract value goes back to the caller as change;
+/// re-creating the contract would report e.g. a burn that never happened. An
+/// artifact without the flag keeps the continuation: absent also means "not
+/// terminal".
+fn isTerminalMethod(artifact: *const types.RunarArtifact, method: *const types.ABIMethod) bool {
+    return artifact.state_fields.len > 0 and (method.is_terminal orelse false);
+}
+
+/// Refuses the options that describe a continuation output (F-1345).
+fn refuseContinuationOptions(options: ?types.CallOptions) ContractError!void {
+    const o = options orelse return;
+    const has_outputs = if (o.outputs) |v| v.len > 0 else false;
+    const has_state = if (o.new_state) |v| v.len > 0 else false;
+    if (has_outputs or has_state or o.satoshis != 0) return ContractError.TerminalContinuationOptionsUnsupported;
+}
 
 /// A `finalizeCallWithLateArgs` late argument: the hex value of user arg
 /// `index`, a byte-string param whose value is only known after signing (for
@@ -1090,6 +1112,8 @@ pub const RunarContract = struct {
         // N-038: "has a continuation" for the state auto-compute below. A
         // SIGHASH_SINGLE method continues without a _changePKH param.
         const has_continuation = abi_method.hasContinuation();
+        const is_terminal_method = isTerminalMethod(self.artifact, abi_method);
+        if (is_terminal_method) try refuseContinuationOptions(options);
 
         // Drop auto-injected continuation params AND intent-intrinsic
         // witness params (`_prevOutScript_<i>`, `_serialisedOutputs`) from
@@ -1341,7 +1365,7 @@ pub const RunarContract = struct {
         const no_state_continuation = parent_stateful and !is_stateful;
         const suppress_continuation = is_terminal_call or no_state_continuation;
 
-        if (is_stateful and !is_terminal_call) {
+        if (is_stateful and !is_terminal_call and !is_terminal_method) {
             new_satoshis = contract_utxo.satoshis;
             if (options) |o| {
                 if (o.satoshis > 0) new_satoshis = o.satoshis;
@@ -1685,6 +1709,10 @@ pub const RunarContract = struct {
                 new_locking_script.len / 2
             else if (has_multi_output and multi_outputs_hex.items.len > 0)
                 multi_outputs_hex.items[0].script.len / 2
+            else if (is_terminal_method)
+                // No continuation, but the unlock still carries a preimage (and
+                // maybe codePart) as long as the spent script (F-1345).
+                contract_utxo.script.len / 2
             else
                 0;
 
@@ -1958,9 +1986,9 @@ pub const RunarContract = struct {
         // contract_outputs (raw_ordered_hex), so the single new_locking_script
         // slot must be empty to avoid double-emitting it (finding G1).
         const stateful_new_locking_script: []const u8 =
-            if (suppress_continuation or has_multi_output or has_raw_ordered) "" else new_locking_script;
+            if (suppress_continuation or is_terminal_method or has_multi_output or has_raw_ordered) "" else new_locking_script;
         const stateful_new_satoshis: i64 =
-            if (suppress_continuation or has_multi_output or has_raw_ordered) 0 else new_satoshis;
+            if (suppress_continuation or is_terminal_method or has_multi_output or has_raw_ordered) 0 else new_satoshis;
 
         const build_opts: call_mod.CallBuildOptions = .{
             .contract_outputs = stateful_contract_outputs,
@@ -2109,6 +2137,11 @@ pub const RunarContract = struct {
         }
 
         self.allocator.free(first_unlock);
+        if (is_terminal_method and !is_terminal_call and change_amount <= 0 and data_outputs_hex.items.len == 0) {
+            // F-1345: with no change the tx would have no output at all.
+            ptx_result.deinit(self.allocator);
+            return ContractError.InsufficientFunds;
+        }
 
         // Re-sign P2PKH funding inputs. Input layout in the tx:
         //   0:                       primary contract input
@@ -2251,7 +2284,7 @@ pub const RunarContract = struct {
         // fully spent (no continuation) — drop the current UTXO. For
         // non-terminal stateful calls, the continuation lives at output 0
         // of the broadcast tx.
-        if (suppress_continuation) {
+        if (suppress_continuation or is_terminal_method) {
             // Terminal call or zero-mutable stateful spend: fully spent, no
             // continuation UTXO to track.
             if (self.current_utxo) |*old| {
@@ -2634,6 +2667,8 @@ pub const RunarContract = struct {
         }
         // _codePart prefix decision (issue #100); see other call site.
         const method_uses_code_part = abi_method.uses_code_part orelse needs_change;
+        const is_terminal_method = isTerminalMethod(self.artifact, abi_method);
+        if (is_terminal_method) try refuseContinuationOptions(options);
 
         // ---- Filter user params ------------------------------------------
         // Drop auto-injected continuation params AND intent-intrinsic
@@ -2824,12 +2859,13 @@ pub const RunarContract = struct {
         }
 
         // Continuation locking script — empty for terminal calls.
-        const new_locking_script: []u8 = if (is_terminal_call)
+        const no_continuation = is_terminal_call or is_terminal_method;
+        const new_locking_script: []u8 = if (no_continuation)
             try self.allocator.alloc(u8, 0)
         else
             try self.getLockingScript();
         errdefer self.allocator.free(new_locking_script);
-        const stateful_new_satoshis: i64 = if (is_terminal_call) 0 else new_satoshis;
+        const stateful_new_satoshis: i64 = if (no_continuation) 0 else new_satoshis;
         const stateful_change_address: ?[]const u8 =
             if (is_terminal_call) null else change_address;
 
@@ -2918,7 +2954,13 @@ pub const RunarContract = struct {
         // blind to, plus the 2*fundingLockLen + 512 per-input overhead. N-286:
         // every additional contract input counts too, as in call().
         {
-            const funding_lock_len: usize = if (new_locking_script.len > 0) new_locking_script.len / 2 else 0;
+            const funding_lock_len: usize = if (new_locking_script.len > 0)
+                new_locking_script.len / 2
+            else if (is_terminal_method)
+                // See `call()`: sized from the spent script (F-1345).
+                contract_utxo.script.len / 2
+            else
+                0;
             const per_contract_input_overhead: i64 = 2 * @as(i64, @intCast(funding_lock_len)) + 512;
             var contract_input_bytes: i64 =
                 contractInputSerializedBytes(placeholder_unlock.len) + per_contract_input_overhead;
@@ -3027,6 +3069,11 @@ pub const RunarContract = struct {
             signed_tx = rebuilt_tx;
             rebuild_result.deinit(self.allocator);
             self.allocator.free(first_unlock);
+        }
+        if (is_terminal_method and !is_terminal_call and change_amount <= 0) {
+            // F-1345: with no change the tx would have no output at all.
+            ptx_result.deinit(self.allocator);
+            return ContractError.InsufficientFunds;
         }
 
         try signFundingInputs(self, &signed_tx, funding_sign, additional_utxos.items, 1 + extra_contract_utxos.len, 1 + extra_contract_utxos.len + additional_utxos.items.len);

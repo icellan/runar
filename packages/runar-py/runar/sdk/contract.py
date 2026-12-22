@@ -934,6 +934,23 @@ class RunarContract:
         )
         address = signer.get_address()
         opts = options or CallOptions()
+
+        # F-1345: a terminal stateful method has no continuation output. Without
+        # terminal_outputs the contract value goes back to the caller as change;
+        # re-creating the contract here would report e.g. a burn that never
+        # happened. Options that describe a continuation are refused. An artifact
+        # without the flag keeps the continuation: absent also means "not terminal".
+        is_terminal_method = is_stateful and method.is_terminal is True
+        if is_terminal_method:
+            unusable = [f'CallOptions.{name}' for name in ('outputs', 'new_state', 'satoshis') if getattr(opts, name)]
+            if unusable:
+                raise ValueError(
+                    f"RunarContract.prepare_call: method '{method_name}' is terminal and has no "
+                    f"continuation output, so {', '.join(unusable)} cannot be used. Pass "
+                    f"terminal_outputs to choose the outputs, or omit it to return the contract "
+                    f"value as change."
+                )
+
         change_address = opts.change_address or address
 
         # Detect Sig/PubKey/SigHashPreimage/ByteString params that need auto-compute (user passed None)
@@ -1290,7 +1307,7 @@ class RunarContract:
                     'script': code_script + '6a' + state_hex,
                     'satoshis': sats,
                 })
-        elif is_stateful:
+        elif is_stateful and not is_terminal_method:
             # For single-output continuations, the on-chain script uses the input amount
             # (extracted from the preimage). The SDK output must match.
             #
@@ -1449,6 +1466,10 @@ class RunarContract:
             funding_lock_len = len(new_locking_script) // 2
         elif contract_outputs:
             funding_lock_len = len(contract_outputs[0]['script']) // 2
+        elif is_terminal_method:
+            # No continuation, but the unlock still carries a preimage (and maybe
+            # codePart) as long as the spent script (F-1345).
+            funding_lock_len = len(contract_utxo.script) // 2
         else:
             funding_lock_len = 0
 
@@ -1651,6 +1672,13 @@ class RunarContract:
                 sequence=opts.sequence,
             )
             signed_tx = tx_hex
+            if is_terminal_method and change_amount <= 0 and not resolved_data_outputs:
+                # F-1345: with no change the tx would have no output at all.
+                raise ValueError(
+                    f"RunarContract.prepare_call: insufficient funds: the inputs of terminal method "
+                    f"'{method_name}' do not cover the fee, so nothing would be returned. Fund the "
+                    f"signer address (or pass funding_signer) and call again."
+                )
 
             # Re-sign P2PKH funding inputs after rebuild (funding_signer — #134)
             p2pkh_start_idx = 1 + len(extra_contract_utxos)

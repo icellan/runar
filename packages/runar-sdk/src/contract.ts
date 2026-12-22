@@ -1122,6 +1122,26 @@ export class RunarContract {
     // builders AND terminal var-length-state readers — issue #100). Older
     // artifacts lack it; fall back to the legacy rule (codePart iff continuation).
     const methodUsesCodePart = method.usesCodePart ?? methodNeedsChange;
+    // F-1345: a terminal stateful method has no continuation output. Without
+    // `terminalOutputs` the contract value goes back to the caller as change;
+    // re-creating the contract here would report e.g. a burn that never
+    // happened. Options that describe a continuation are refused. An artifact
+    // without the flag keeps the continuation: absent also means "not terminal".
+    const isTerminalMethod = isStateful && method.isTerminal === true;
+    if (isTerminalMethod) {
+      const unusable = [
+        ...(options?.outputs?.length ? ['CallOptions.outputs'] : []),
+        ...(options?.newState && Object.keys(options.newState).length > 0 ? ['CallOptions.newState'] : []),
+        ...(options?.satoshis !== undefined ? ['CallOptions.satoshis'] : []),
+      ];
+      if (unusable.length > 0) {
+        throw new Error(
+          `RunarContract.prepareCall: method '${methodName}' is terminal and has no continuation output, so ` +
+            `${unusable.join(', ')} cannot be used. Pass terminalOutputs to choose the outputs, or omit it to ` +
+            'return the contract value as change.',
+        );
+      }
+    }
     // Drop auto-injected continuation params AND intent-intrinsic witness
     // params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
     // user-facing arg count check. Witness values come from
@@ -1675,7 +1695,7 @@ export class RunarContract {
         const stateHex = serializeState(this.artifact.stateFields!, withOutpointBinding(out.state));
         return { script: codeScript + '6a' + stateHex, satoshis: out.satoshis ?? 1 };
       });
-    } else if (isStateful) {
+    } else if (isStateful && !isTerminalMethod) {
       // Honor an explicit `this.addOutput(<sats>, ...)` state continuation: the
       // ANF interpreter records that amount in `anfOrderedOutputs` (one
       // `kind:'state'` entry per addOutput). A method with a single explicit
@@ -1880,9 +1900,12 @@ export class RunarContract {
       + extraContractUtxos.reduce((sum, u) => sum + u.satoshis, 0);
     const fundingTarget = Math.max(0, contractOutputSats - contractInputSats);
     // Fee sizing hint for selectUtxos: the continuation script length (falls
-    // back to the first multi-output script, else 0 for stateless calls).
+    // back to the first multi-output script, else 0 for stateless calls). A
+    // terminal method has no continuation, but its unlock still carries a
+    // preimage (and maybe codePart) as long as the spent script (F-1345).
     const fundingLockLen =
-      (newLockingScript?.length ?? contractOutputs?.[0]?.script.length ?? 0) / 2;
+      (newLockingScript?.length ?? contractOutputs?.[0]?.script.length
+        ?? (isTerminalMethod ? contractUtxo.script.length : 0)) / 2;
     // Contract-input unlock bytes. selectUtxos/estimateDeployFee otherwise model
     // ONLY the funding inputs (148-byte P2PKH each) + continuation + change —
     // they are blind to the contract input(s) being spent. For a MERGE each

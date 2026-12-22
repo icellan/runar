@@ -233,6 +233,13 @@ function checkExampleVerdict(
     return;
   }
   expect(r.vmAccepted, `${label}: ${r.vmError}`).toBe(true);
+  if (r.artifact!.abi.methods.find((m) => m.name === c.method)!.isTerminal) {
+    // F-1345: a terminal method leaves no continuation to read. It writes no
+    // state, so the vector's native result must be the value it started from.
+    expect(r.contractOutputs, label).toEqual([]);
+    expect(c.expect, label).toBe(c.init);
+    return;
+  }
   expect(r.continuationState?.[field], label).toBe(c.expect);
 }
 

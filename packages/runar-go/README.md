@@ -358,7 +358,7 @@ For multi-contract-input spends like merge/swap patterns, drop the extra UTXOs i
 
 ### Terminal methods
 
-When a contract method burns its UTXO instead of producing a continuation (e.g. an auction settlement that sends value to the winner and seller), use `CallOptions.TerminalOutputs`. With `TerminalOutputs` set, the SDK builds a transaction with **only** the contract UTXO as input (no funding inputs, no change output) — fees come from the contract balance. Pass `FundingUtxos` to add P2PKH funding when the contract balance can't cover the outputs + fee.
+When a contract method burns its UTXO instead of producing a continuation (e.g. an auction settlement that sends value to the winner and seller), use `CallOptions.TerminalOutputs`. With `TerminalOutputs` set, the SDK builds a transaction with **only** the contract UTXO as input (no funding inputs, no change output) — fees come from the contract balance. Pass `FundingUtxos` to add P2PKH funding when the contract balance can't cover the outputs + fee. Without `TerminalOutputs`, a terminal stateful method still spends the contract fully and returns its value, less the fee, to the change address; `Outputs`, `NewState` and `Satoshis` are refused.
 
 ### OP_CODESEPARATOR
 

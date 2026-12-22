@@ -22,12 +22,7 @@
       "lockTime": 2000,
       "expect": "accept",
       "note": "auctioneer sig + locktime 2000 >= deadline 1000",
-      "expectedState": {
-        "highestBidder": {
-          "$pubkey": "alice"
-        },
-        "highestBid": "1n"
-      }
+      "noContinuation": true
     },
     {
       "method": "close",
@@ -199,12 +194,7 @@
       "sequence": 4294967293,
       "expect": "accept",
       "note": "W7 DISCRIMINATOR: identical spend at nSequence 0xfffffffd. Accepted, so the reject above is the finality sentinel specifically and not a fee/size/binding difference.",
-      "expectedState": {
-        "highestBidder": {
-          "$pubkey": "alice"
-        },
-        "highestBid": "1n"
-      }
+      "noContinuation": true
     },
     {
       "method": "close",
@@ -248,12 +238,7 @@
       "sequence": 4294967293,
       "expect": "accept",
       "note": "D26 DISCRIMINATOR: identical spend at nLockTime 499999999, the largest block height. Accepted, so the reject above is the domain pin specifically and not a fee/size/binding difference.",
-      "expectedState": {
-        "highestBidder": {
-          "$pubkey": "alice"
-        },
-        "highestBid": "1n"
-      }
+      "noContinuation": true
     },
     {
       "method": "bid",

@@ -263,7 +263,7 @@ for (const tier of TIERS) {
           if (u.accepted) {
             // Show what the accepted update bought the stranger.
             const w = await asAttackerWithSha256Width(66, () =>
-              call(s, 'withdraw', [null], STRANGER, DEPLOY_SATS));
+              call(s, 'withdraw', [null], STRANGER));
             consequence = ` — and the stranger's withdraw was then ${w.accepted ? 'ACCEPTED (owner hijacked)' : `rejected: ${w.error}`}`;
           }
           expect(u.reachedEngine, `never reached Spend: ${u.error ?? '(accepted)'}`).toBe(true);
@@ -287,11 +287,11 @@ for (const tier of TIERS) {
           expect(u.accepted, `honest update must be accepted: ${u.error}`).toBe(true);
           expect(s.contract.state).toEqual({ root: next, owner: OWNER.pubKey, memo: '' });
 
-          const sw = await call(s, 'withdraw', [null], STRANGER, DEPLOY_SATS);
+          const sw = await call(s, 'withdraw', [null], STRANGER);
           expect(sw.reachedEngine, `never reached Spend: ${sw.error ?? '(accepted)'}`).toBe(true);
           expect(sw.accepted).toBe(false);
 
-          const ow = await call(s, 'withdraw', [null], OWNER, DEPLOY_SATS);
+          const ow = await call(s, 'withdraw', [null], OWNER);
           expect(ow.accepted, `owner's withdraw must be accepted: ${ow.error}`).toBe(true);
           expect(s.contract.state).toEqual({ root: next, owner: OWNER.pubKey, memo: '' });
         }, 120_000);

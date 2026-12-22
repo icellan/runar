@@ -438,8 +438,12 @@ state transition (PALMER-1 Face B).
 }
 ```
 
+A terminal method leaves no continuation, so its accepted spends declare
+`noContinuation: true` instead: the run fails if any output of the call
+transaction carries the contract's code part (F-1345).
+
 Each fixture carries **≥1 accept and ≥1 reject/near-miss**. The only escape
-from the `expectedState` requirement is `noStateCheck: true`, which additionally
+from pinning `expectedState` or `noContinuation` is `noStateCheck: true`, which additionally
 requires a non-empty `note` **and** a non-empty `issue`, and is **ratcheted at
 zero occurrences** — adding one means editing that assertion in the open. (The
 remediation plan sketched a `terminal` / `expectedState: null` pair for this;

@@ -1000,6 +1000,34 @@ impl RunarContract {
         // continuation builders AND terminal var-length-state readers — issue
         // #100). Older artifacts lack it; fall back to the legacy rule.
         let method_uses_code_part = method.uses_code_part.unwrap_or(method_needs_change);
+        // F-1345: a terminal stateful method has no continuation output.
+        // Without `terminal_outputs` the contract value goes back to the caller
+        // as change; re-creating the contract here would report e.g. a burn
+        // that never happened. Options that describe a continuation are
+        // refused. An artifact without the flag keeps the continuation: absent
+        // also means "not terminal".
+        let is_terminal_method = is_stateful && method.is_terminal == Some(true);
+        if let (true, Some(o)) = (is_terminal_method, options) {
+            let mut unusable: Vec<&str> = Vec::new();
+            if o.outputs.as_ref().map_or(false, |v| !v.is_empty()) {
+                unusable.push("CallOptions.outputs");
+            }
+            if o.new_state.as_ref().map_or(false, |m| !m.is_empty()) {
+                unusable.push("CallOptions.new_state");
+            }
+            if o.satoshis.is_some() {
+                unusable.push("CallOptions.satoshis");
+            }
+            if !unusable.is_empty() {
+                return Err(format!(
+                    "RunarContract.prepareCall: method '{}' is terminal and has no continuation output, \
+                     so {} cannot be used. Pass terminal_outputs to choose the outputs, or omit it to \
+                     return the contract value as change.",
+                    method_name,
+                    unusable.join(", ")
+                ));
+            }
+        }
         // Drop auto-injected continuation params AND intent-intrinsic witness
         // params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
         // user-facing arg count check. Witness values come from
@@ -1434,7 +1462,7 @@ impl RunarContract {
                     }
                 }).collect()
             );
-        } else if is_stateful {
+        } else if is_stateful && !is_terminal_method {
             // For single-output continuations, the on-chain script uses the input amount
             // (extracted from the preimage). The SDK output must match.
             //
@@ -1649,7 +1677,10 @@ impl RunarContract {
             .as_ref()
             .map(|s| s.len())
             .or_else(|| contract_outputs.as_ref().and_then(|c| c.first()).map(|o| o.script.len()))
-            .unwrap_or(0)
+            // A terminal method has no continuation, but its unlock still
+            // carries a preimage (and maybe codePart) as long as the spent
+            // script (F-1345).
+            .unwrap_or(if is_terminal_method { current_utxo.script.len() } else { 0 })
             / 2;
         // C2: contract-input unlock bytes. select_utxos / estimate_deploy_fee
         // otherwise model ONLY the funding inputs (148-byte P2PKH each) +
@@ -1972,6 +2003,15 @@ impl RunarContract {
             )?;
             signed_tx = rebuilt_tx;
             change_amount = rebuilt_change;
+            if is_terminal_method && change_amount <= 0 && resolved_data_outputs.is_empty() {
+                // F-1345: with no change the tx would have no output at all.
+                return Err(format!(
+                    "RunarContract.prepareCall: insufficient funds: the inputs of terminal method '{}' \
+                     do not cover the fee, so nothing would be returned. Fund the signer address (or pass \
+                     funding_signer) and call again.",
+                    method_name
+                ));
+            }
 
             // Second pass: recompute with final tx (preimage changes with unlock size)
             // N-213/N-253: build_stateful_unlock computes no OP_PUSH_TX

@@ -16,6 +16,7 @@ import { compile } from '../../packages/runar-compiler/src/index.js';
 import { RunarContract } from '../../packages/runar-sdk/src/contract.js';
 import type { RunarArtifact } from '../../packages/runar-ir-schema/src/index.js';
 import {
+  assertNoContinuation,
   loadSource,
   placeholder,
   stateValue,
@@ -303,6 +304,7 @@ export class FoldExec extends SmartContract {
                   (r.stateDecodeError ? ` — state decode error: ${r.stateDecodeError}` : ''),
               ).toEqual(expectedStateOf(s, r.deployTxid));
             }
+            if (s.noContinuation) assertNoContinuation(`${spec.fixture}.${s.method} (fold-OFF)`, r);
           }
         });
       }

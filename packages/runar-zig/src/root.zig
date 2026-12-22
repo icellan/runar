@@ -377,6 +377,7 @@ test {
     _ = @import("runtime_vectors_test.zig");
     _ = @import("wots_plus_test.zig");
     _ = @import("sdk_wots_plus_wallet_test.zig");
+    _ = @import("sdk_f1345_terminal_call_no_continuation_test.zig");
     _ = @import("builtins_math_onchain_test.zig");
     _ = @import("builtins_n171_substr_onchain_test.zig");
     _ = @import("builtins_n173_panic_text_test.zig");

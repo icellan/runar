@@ -34,10 +34,8 @@
       ],
       "signerKey": "alice",
       "expect": "accept",
-      "note": "owner burn: real checkSig(alice) passes. burn(sig) only asserts checkSig — it does NOT touch `message` — so the continuation must PRESERVE the constructor value 0x00. This expectation used to read \"0x\" (empty), which was the deep-review C9 bug recorded as if it were correct behaviour: the SDK encoded a 1-byte 0x00 ByteString as OP_0, and OP_0 pushes the EMPTY array, so the state round-tripped 0x00 -> '' and a byte of on-chain state was silently destroyed. With C9/S1 fixed (1-byte 0x00 now encodes as the direct push 01 00, matching the compiler's encodePushBytesHex) the value survives, and this witness records the true on-chain state.",
-      "expectedState": {
-        "message": "0x00"
-      }
+      "note": "owner burn: real checkSig(alice) passes with a 1-byte 0x00 message on chain, which must be framed as the direct push 01 00, not OP_0 (deep-review C9/S1), for the script to read its own state. burn is terminal: no output re-creates the contract (F-1345). The post rows pin the message bytes a continuation carries.",
+      "noContinuation": true
     },
     {
       "method": "burn",
@@ -68,10 +66,8 @@
       ],
       "signerKey": "alice",
       "expect": "accept",
-      "note": "N-044: owner burn with a 128-byte message (framed 4c 80). The continuation must carry the 128-byte message through unchanged, so the on-chain writer and the SDK agree on the unsigned PUSHDATA1 length",
-      "expectedState": {
-        "message": "0xefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
-      }
+      "note": "N-044: owner burn with a 128-byte message (framed 4c 80), so the script must read the unsigned PUSHDATA1 length of its own state. burn is terminal: no output re-creates the contract (F-1345).",
+      "noContinuation": true
     },
     {
       "method": "post",

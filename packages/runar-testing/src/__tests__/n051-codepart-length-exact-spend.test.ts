@@ -222,7 +222,8 @@ async function call(s: Session, method: string, args: unknown[], who: { privKey:
   try {
     await s.contract.call(method, args, s.provider, new LocalSigner(who.privKey), {
       dryRun: true,
-      satoshis: DEPLOY_SATS,
+      // `burn` is terminal: it has no continuation, so the SDK refuses an amount.
+      ...(method === 'burn' ? {} : { satoshis: DEPLOY_SATS }),
       ...extra,
     });
   } catch (e) {

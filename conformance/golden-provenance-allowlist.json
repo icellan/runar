@@ -4094,6 +4094,15 @@
       "reviewer": "fix-session: F-0712 verifyWOTS; independent review: remediation/reviews/F-0712.md (Fable)",
       "date": "2026-12-20",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/terminal-call.json",
+      "sha256": "fdda9816a751fdb521636314268bfbeb2db43a248f23911acaaa66ffa640e044",
+      "verified-against": "second-implementation",
+      "reason": "F-1345: NEW cross-SDK call vector, no existing golden moved (shared vector chosen by the user, 2026-12-22). A terminal stateful method (TerminalVault.burn) called without terminalOutputs, once with a wallet UTXO and once without; stamped by the TS SDK's prepareCall()/call() via conformance/sdk-call/generate-terminal-call.ts (--check reproduces it). Oracles actually run: conformance/sdk-call/terminal-call.test.ts runs every input on the real @bsv/sdk Spend, rejects the contract input when the output value changes, and requires a hand-written P2PKH script as the only output, holding the input value minus the fee; the Go, Rust, Python, Ruby and Java SDKs reproduce the sighash and the whole broadcast tx byte for byte. The Zig test reads the same file but was not compiled or run (host Zig 0.17.1), only read and passed through zig ast-check.",
+      "reviewer": "fix-session: F-1345 terminal calls (author only; independent review pending)",
+      "date": "2026-12-22",
+      "review-status": "pending"
     }
   ]
 }

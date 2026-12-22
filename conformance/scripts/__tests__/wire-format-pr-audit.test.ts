@@ -33,6 +33,7 @@ import {
   WIRE_FORMAT_GLOBS,
   WIRE_FORMAT_ANCHORS,
   WIRE_FAMILY_PIN_GLOBS,
+  PIN_PATH_SCOPE,
   WITNESS_KIND_REQUIREMENTS,
   BYTE_ARTIFACT_PIN_GLOBS,
   CONTENT_SENSITIVE_PIN_GLOBS,
@@ -819,6 +820,71 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     ]);
     expect(bad.ok).toBe(false);
     expect(bad.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-multi-contract-assembly']);
+  });
+
+  // --- F-1345: the terminal-call vector ------------------------------------
+  // It counts for the seven SDK contract files, when its transactions move,
+  // and for nothing else.
+  const TERMINAL = 'conformance/sdk-call/terminal-call.json';
+  const terminalVector = (over: Record<string, unknown> = {}) => {
+    const c = { preparedTxHex: 'aa', sighash: 'bb', broadcastTxHex: 'cc' };
+    return JSON.stringify({ notes: 'n', artifact: { asm: 'x' }, funded: c, unfunded: c, ...over });
+  };
+  const movedTx = terminalVector({ funded: { preparedTxHex: 'aa', sighash: 'bb', broadcastTxHex: 'cd' } });
+  const withTerminal = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, TERMINAL], {
+      content: { sha256: () => null, pinContent: (p) => (p === TERMINAL ? { before, after } : null) },
+    });
+
+  it('terminal-call vector: a moved transaction covers each SDK contract file, and all seven together', () => {
+    const files = PIN_PATH_SCOPE[TERMINAL]!;
+    expect(files.length).toBe(7);
+    const splicing = WIRE_FORMAT_RULES.find((r) => r.family === 'constructor-slot-splicing')!;
+    for (const f of files) expect(splicing.globs).toContain(f);
+    for (const paths of [...files.map((f) => [f]), [...files]]) {
+      expect(withTerminal(paths, terminalVector(), movedTx).ok, paths.join()).toBe(true);
+      expect(withTerminal(paths, null, terminalVector()).ok, `new vector: ${paths.join()}`).toBe(true);
+      expect(auditChangedPaths(paths).ok, `no pin: ${paths.join()}`).toBe(false);
+    }
+  });
+
+  it('terminal-call vector: covers no other wire-format file, alone or next to a contract file', () => {
+    const scope = PIN_PATH_SCOPE[TERMINAL]!;
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    expect(others).toContain('packages/runar-java/src/main/java/runar/lang/sdk/ContractScript.java');
+    for (const p of others) {
+      expect(withTerminal([p], terminalVector(), movedTx).ok, p).toBe(false);
+      expect(withTerminal([scope[0]!, p], terminalVector(), movedTx).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(TERMINAL)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('terminal-call vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = [PIN_PATH_SCOPE[TERMINAL]![0]!];
+    const base = terminalVector();
+    const cases: Array<[string, string | null]> = [
+      ['notes', terminalVector({ notes: 'rewritten' })],
+      ['artifact', terminalVector({ artifact: { asm: 'y' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['a case removed', terminalVector({ unfunded: undefined })],
+      ['an empty transaction', terminalVector({ funded: { preparedTxHex: 'aa', sighash: 'bb', broadcastTxHex: '' } })],
+    ];
+    for (const [name, after] of cases) expect(withTerminal(file, base, after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, TERMINAL]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('terminal-call vector: nothing else in sdk-call/ is a pin, and the checked-in file is readable as one', () => {
+    for (const f of ['stateful-merge-prepared.json', 'expected-script.hex', 'generate-terminal-call.ts', 'TerminalVault.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, TERMINAL), 'utf8');
+    expect(withTerminal([...PIN_PATH_SCOPE[TERMINAL]!], null, real).ok).toBe(true);
   });
 
   // --- F-0125 review round 2 -------------------------------------------------
@@ -1722,20 +1788,18 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // versions that this branch's own edits replaced, so the pins no longer match
     // and the entries suppress nothing; the goldens move in the same change, which
     // is what the gate asks for.
+    // 2026-12-22 — SPENT and deleted (user decision): F-1345 edits
+    // `packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java` and
+    // `packages/runar-zig/src/sdk_contract.zig` and moves its own pins (the
+    // terminal-call vector and six real-crypto witnesses), so both content pins no
+    // longer match and the entries suppressed nothing.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
-    const smallmiscReviewer =
-      'fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)';
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
-      'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': {
-        expires: '2027-06-16',
-        reviewer: smallmiscReviewer,
-      },
       'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
-      'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-zig/src/sdk_state.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },

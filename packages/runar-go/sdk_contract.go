@@ -1085,6 +1085,31 @@ func (c *RunarContract) prepareCallInner(
 	if method.UsesCodePart != nil {
 		methodUsesCodePart = *method.UsesCodePart
 	}
+	// F-1345: a terminal stateful method has no continuation output. Without
+	// TerminalOutputs the contract value goes back to the caller as change;
+	// re-creating the contract here would report e.g. a burn that never
+	// happened. Options that describe a continuation are refused. An artifact
+	// without the flag keeps the continuation: absent also means "not terminal".
+	isTerminalMethod := isStateful && method.IsTerminal != nil && *method.IsTerminal
+	if isTerminalMethod && options != nil {
+		var unusable []string
+		if len(options.Outputs) > 0 {
+			unusable = append(unusable, "CallOptions.Outputs")
+		}
+		if len(options.NewState) > 0 {
+			unusable = append(unusable, "CallOptions.NewState")
+		}
+		if options.Satoshis != 0 {
+			unusable = append(unusable, "CallOptions.Satoshis")
+		}
+		if len(unusable) > 0 {
+			return nil, fmt.Errorf(
+				"RunarContract.PrepareCall: method '%s' is terminal and has no continuation output, so %s cannot be used. "+
+					"Pass TerminalOutputs to choose the outputs, or omit it to return the contract value as change",
+				methodName, strings.Join(unusable, ", "),
+			)
+		}
+	}
 	// Drop auto-injected continuation params AND intent-intrinsic witness
 	// params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
 	// user-facing arg count check. Witness values come from
@@ -1493,7 +1518,7 @@ func (c *RunarContract) prepareCallInner(
 				Satoshis: out.Satoshis,
 			})
 		}
-	} else if isStateful {
+	} else if isStateful && !isTerminalMethod {
 		newSatoshis = c.currentUtxo.Satoshis
 		// A method whose body is a single this.addOutput(...) (no raw outputs,
 		// no auto-injected continuation) records its satoshis in the ANF
@@ -1708,6 +1733,10 @@ func (c *RunarContract) prepareCallInner(
 		fundingLockLen = len(newLockingScript) / 2
 	} else if len(contractOutputs) > 0 {
 		fundingLockLen = len(contractOutputs[0].Script) / 2
+	} else if isTerminalMethod {
+		// No continuation, but the unlock still carries a preimage (and maybe
+		// codePart) as long as the spent script (F-1345).
+		fundingLockLen = len(contractUtxo.Script) / 2
 	}
 	// C2 — contract-input unlock bytes. SelectUtxos/EstimateDeployFee otherwise
 	// model ONLY the funding inputs (148-byte P2PKH each) + continuation + change;
@@ -1982,6 +2011,12 @@ func (c *RunarContract) prepareCallInner(
 		)
 		if rebuildErr != nil {
 			return nil, fmt.Errorf("RunarContract.PrepareCall: %w", rebuildErr)
+		}
+		if isTerminalMethod && rebuildChange <= 0 && len(resolvedDataOutputs) == 0 {
+			// F-1345: with no change the tx would have no output at all.
+			return nil, fmt.Errorf(
+				"RunarContract.PrepareCall: insufficient funds: the inputs of terminal method '%s' do not cover the fee, "+
+					"so nothing would be returned. Fund the signer address (or pass FundingSigner) and call again", methodName)
 		}
 		inputCount = rebuildCount
 		changeAmount = rebuildChange

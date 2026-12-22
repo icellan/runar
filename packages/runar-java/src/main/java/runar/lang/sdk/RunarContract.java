@@ -918,6 +918,31 @@ public final class RunarContract {
     }
 
     /**
+     * F-1345: a terminal stateful method has no continuation output. Without
+     * {@code terminalOutputs} the contract value goes back to the caller as
+     * change; re-creating the contract would report e.g. a burn that never
+     * happened. An artifact without the flag keeps the continuation: absent
+     * also means "not terminal".
+     */
+    private static boolean isTerminalMethod(RunarArtifact.ABIMethod m, boolean isStateful) {
+        return isStateful && Boolean.TRUE.equals(m.isTerminal());
+    }
+
+    /** Refuses the options that describe a continuation output (F-1345). */
+    private static void refuseContinuationOptions(String api, String methodName, CallOptions options) {
+        if (options == null) return;
+        List<String> unusable = new ArrayList<>();
+        if (options.outputs != null && !options.outputs.isEmpty()) unusable.add("CallOptions.outputs");
+        if (options.newState != null && !options.newState.isEmpty()) unusable.add("CallOptions.newState");
+        if (options.satoshis != null) unusable.add("CallOptions.satoshis");
+        if (unusable.isEmpty()) return;
+        throw new IllegalArgumentException(
+            "RunarContract." + api + ": method '" + methodName + "' is terminal and has no continuation "
+                + "output, so " + String.join(", ", unusable) + " cannot be used. Pass terminalOutputs to "
+                + "choose the outputs, or omit it to return the contract value as change.");
+    }
+
+    /**
      * Everything {@link #planCall} settles before a call is laid out: the
      * method, its resolved user args (Sig slots as 72-byte placeholders), the
      * interpreter-derived data / ordered outputs, and the path flags.
@@ -975,6 +1000,8 @@ public final class RunarContract {
         // OP_CODESEPARATOR and must sign the trimmed subscript. parentClass is
         // the authoritative signal; falls back to isStateful for older artifacts.
         boolean parentStateful = artifact.parentStateful();
+
+        if (isTerminalMethod(m, isStateful)) refuseContinuationOptions(api, methodName, options);
 
         // Identify the "user" params — every formal param except those the
         // compiler injects implicitly for stateful contracts. The args list
@@ -1508,7 +1535,8 @@ public final class RunarContract {
         // Continuation output (stateful contracts).
         String newLockingScript = null;
         long newSats = 0;
-        if (isStateful) {
+        boolean terminalMethod = isTerminalMethod(m, isStateful);
+        if (isStateful && !terminalMethod) {
             String codePart = ContractScript.extractCodePart(currentUtxo.scriptHex());
             String stateHex = StateSerializer.serialize(artifact.stateFields(), state);
             newLockingScript = codePart + "6a" + stateHex;
@@ -1879,6 +1907,13 @@ public final class RunarContract {
             );
         long finalChangeAmount = secondPass.changeAmount();
         RawTx tx = secondPass.tx();
+        if (terminalMethod && finalChangeAmount <= 0 && dataOutputs.isEmpty()) {
+            // F-1345: with no change the tx would have no output at all.
+            throw new IllegalStateException(
+                "RunarContract.call(" + methodName + "): insufficient funds: the inputs of this terminal "
+                    + "method do not cover the fee, so nothing would be returned. Fund the signer "
+                    + "address (or pass fundingSigner) and call again.");
+        }
 
         // Funding inputs actually placed on the tx (issue #133): the builder
         // coin-selects the smallest largest-first set that covers outputs + fee,
@@ -3113,6 +3148,7 @@ public final class RunarContract {
         // F-0593: the user-arg arity planCall enforces for call().
         requireUserArgCount("prepareCall", methodName, m, args);
         boolean isStateful = artifact.isStateful();
+        if (isTerminalMethod(m, isStateful)) refuseContinuationOptions("prepareCall", methodName, options);
         boolean methodNeedsChange = hasParam(m, "_changePKH");
         boolean methodNeedsNewAmount = hasParam(m, "_newAmount");
         // parentStateful pulls a zero-mutable-field StatefulSmartContract into

@@ -43,6 +43,7 @@ import {
   testKey,
 } from '../../packages/runar-testing/src/index.js';
 import {
+  assertNoContinuation,
   loadSource,
   placeholder,
   scalar,
@@ -302,8 +303,15 @@ describe('real-crypto execution (source vs real @bsv/sdk Spend, fold-ON)', () =>
             // an ANF state-transition miscompile that produces the same wrong
             // state in both the SDK-built output and the covenant. Decode the
             // on-chain continuation state and compare to a hand-authored value.
+            if (s.noContinuation && (s.expect !== 'accept' || s.expectedState !== undefined)) {
+              throw new Error(
+                `${spec.fixture}.${s.method}: "noContinuation" is for an accepted spend without "expectedState"`,
+              );
+            }
             if (s.expect === 'accept' && !s.tamperOutput) {
-              if (s.expectedState !== undefined) {
+              if (s.noContinuation) {
+                assertNoContinuation(`${spec.fixture}.${s.method}`, r);
+              } else if (s.expectedState !== undefined) {
                 const want: Record<string, unknown> = {};
                 for (const [k, v] of Object.entries(s.expectedState)) {
                   const p = placeholder(v);
@@ -321,7 +329,8 @@ describe('real-crypto execution (source vs real @bsv/sdk Spend, fold-ON)', () =>
               } else if (!s.noStateCheck) {
                 throw new Error(
                   `${spec.fixture}: stateful accept spend "${s.method}" must declare ` +
-                    `"expectedState" (independent state-value check, audit #4) or set ` +
+                    `"expectedState" (independent state-value check, audit #4), or ` +
+                    `"noContinuation": true for a terminal method, or set ` +
                     `"noStateCheck": true with a reason in "note"`,
                 );
               } else {
@@ -349,6 +358,38 @@ describe('real-crypto execution (source vs real @bsv/sdk Spend, fold-ON)', () =>
       }
     });
   }
+});
+
+// F-1345: `noContinuation` replaces the state check on terminal spends, so prove
+// it can fail: a real accepted spend that re-creates the contract is refused.
+describe('real-crypto "noContinuation" check (F-1345)', () => {
+  const spendOf = (fixture: string, method: string, args: unknown[], constructorArgs: unknown[]) =>
+    runStatefulSpend({
+      ...loadSource(fixture),
+      method,
+      args: resolveStatefulArgs(args),
+      constructorArgs: resolveCtorArray(constructorArgs),
+      signerKey: 'alice',
+    });
+  const nftArgs = [{ $pubkey: 'alice' }, '01', '02'];
+
+  it('refuses an accepted spend whose output re-creates the contract', async () => {
+    const r = await spendOf('token-nft', 'transfer', [null, { $pubkey: 'bob' }, '1n'], nftArgs);
+    expect(r.vmAccepted, r.vmError).toBe(true);
+    expect(r.contractOutputs).toEqual([0]);
+    expect(() => assertNoContinuation('transfer', r)).toThrow(/re-created at output\(s\) \[0\]/);
+  });
+
+  it('refuses a re-created contract at an output other than 0, and a spend with no evidence', () => {
+    expect(() => assertNoContinuation('x', { contractOutputs: [1], continuationState: null })).toThrow(/\[1\]/);
+    expect(() => assertNoContinuation('x', {})).toThrow(/accepted, untampered/);
+  });
+
+  it('passes for the terminal method of the same contract', async () => {
+    const r = await spendOf('token-nft', 'burn', [null], nftArgs);
+    expect(r.vmAccepted, r.vmError).toBe(true);
+    expect(() => assertNoContinuation('burn', r)).not.toThrow();
+  });
 });
 
 // N-314: a `precompiled-hex` spec is route (A) evidence for a golden nothing in

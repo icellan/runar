@@ -124,6 +124,10 @@ export interface RealExecResult {
    *  script-guard rejection. `continuationState` stays `undefined` in this
    *  case; `vmAccepted` still reflects the real engine's verdict. */
   stateDecodeError?: string;
+  /** For an ACCEPTED, untampered stateful spend: the indices of the call tx
+   *  outputs whose script starts with the deployed contract's code part, i.e.
+   *  the outputs that re-create the contract. Empty after a terminal call. */
+  contractOutputs?: number[];
   /** Did execution actually reach the real Spend engine (`spend.validate()` /
    *  `validateSpend()` was invoked)? `false` means a harness/SDK error occurred
    *  BEFORE the engine ran (e.g. `RunarContract.call()` threw pre-broadcast, a
@@ -767,6 +771,12 @@ export async function runStatefulSpend(opts: StatefulSpendOptions): Promise<Real
   await contract.deploy(provider, signer, opts.deploySatoshis !== undefined ? { satoshis: opts.deploySatoshis } : {});
   const deployTx = Transaction.fromHex(provider.getBroadcastedTxs()[0]!);
   auditDeployShape(deployTx, opts);
+  // Read before `truncatedCodePart` can rewrite the SDK's copy, and tied to the
+  // bytes on chain.
+  const codePart = contract.getCodePartHex();
+  if (codePart.length === 0 || !deployTx.outputs[0]!.lockingScript.toHex().startsWith(codePart)) {
+    shapeFault('the deployed output does not start with the contract code part');
+  }
 
   if (opts.truncatedCodePart) {
     const trueCode = contract.getCodePartHex();
@@ -786,6 +796,7 @@ export async function runStatefulSpend(opts: StatefulSpendOptions): Promise<Real
   let vmError: string | undefined;
   let continuationState: Record<string, unknown> | null | undefined;
   let stateDecodeError: string | undefined;
+  let contractOutputs: number[] | undefined;
   let reachedEngine = false;
   let callTx: Transaction | undefined;
   try {
@@ -863,6 +874,8 @@ export async function runStatefulSpend(opts: StatefulSpendOptions): Promise<Real
   // reject. Recorded separately as `stateDecodeError`, which never touches
   // `vmAccepted`.
   if (vmAccepted && !opts.tamperOutput && callTx) {
+    contractOutputs = callTx.outputs.flatMap((o, i) =>
+      o.lockingScript.toHex().startsWith(codePart) ? [i] : []);
     const contOutput = callTx.outputs[0];
     if (contOutput) {
       try {
@@ -877,6 +890,7 @@ export async function runStatefulSpend(opts: StatefulSpendOptions): Promise<Real
     vmAccepted,
     vmError,
     continuationState,
+    contractOutputs,
     reachedEngine,
     stateDecodeError,
     lockingHex: deployTx.outputs[0]!.lockingScript.toHex(),

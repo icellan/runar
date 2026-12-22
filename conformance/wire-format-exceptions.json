@@ -2,27 +2,11 @@
   "documentation": "Escape hatch for the must-move-a-golden gate (conformance/scripts/wire-format-pr-audit.ts). An entry suppresses ONE exact wire-format path for the PR that adds it, when that change genuinely cannot move any pinned bytes (e.g. a comment-only touch, or a private-helper rename proven byte-identical over the state value-class matrix). Every field is required: \"path\" (exact, no globs), \"reason\" (>= 20 chars), \"date\" (ISO, when it was granted), \"expires\" (ISO, at most 180 days after \"date\" — hard failure once passed), \"sha256\" (64 hex chars: the sha256 of that file's REVIEWED content, so the entry authorises one version of the file and self-invalidates on the next edit, exactly like conformance/golden-provenance-allowlist.json), and \"reviewer\" (sign-off marker, e.g. \"gh:handle\"). Entries are printed on EVERY run of the gate and are reviewed in the diff like any other code. The entry COUNT is asserted to be zero by scripts/__tests__/wire-format-pr-audit.test.ts, so adding one is a deliberate, reviewed edit to that assertion — never a quiet JSON append. Prefer moving a golden. See conformance/README.md -> 'Encoding-change checklist'.",
   "entries": [
     {
-      "path": "packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java",
-      "reason": "refuse-only / bookkeeping-only (F-0593, F-0677): prepareCall refuses a wrong user-arg count and an oversized script before any tx is built; finalizeCall of an already-committed PreparedCall no longer moves the tracked currentUtxo back to the spent output; no encoder or splicing path changes, so no pinned byte can move",
-      "date": "2026-12-18",
-      "expires": "2027-06-16",
-      "sha256": "cc3f60c15ec1f6a81e9e546438bdf17493f8245b21c682bb6b079a72c2874a22",
-      "reviewer": "fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)"
-    },
-    {
       "path": "packages/runar-zig/src/sdk_call.zig",
       "reason": "refuse-only (F-0639): checked satoshi sums, fee product and output-index casts return typed errors on inputs that previously panicked, and estimateCallFee saturates on overflow; in-range inputs build the same bytes, so no pinned byte can move",
       "date": "2026-12-18",
       "expires": "2027-06-16",
       "sha256": "c9a9d84971689c6977f662642e59816f4b792091be4addd45561073432d342ed",
-      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
-    },
-    {
-      "path": "packages/runar-zig/src/sdk_contract.zig",
-      "reason": "refuse-only (F-0639, F-0641, F-0642): overflow, OOM, fee-rate and unresolved-state errors now propagate instead of silent defaults; F-0642 resizes the allPrevouts placeholder only for calls funded by more than one input, and no pinned call vector covers allPrevouts; no splicing code changed",
-      "date": "2026-12-18",
-      "expires": "2027-06-16",
-      "sha256": "e13f50416402b3988feebec8f97d4d5502d8e204ee43400c6e6a72878f0c04fc",
       "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
     },
     {

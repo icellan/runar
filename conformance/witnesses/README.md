@@ -105,6 +105,12 @@ requires the TS fold-OFF compile to equal `expected-script.hex`. It then runs
 each spend on exactly those golden bytes and asserts the same declared verdict
 and `expectedState`. Both lanes read the specs through `real-crypto-spec.ts`.
 
+An accepted spend of a terminal method has no continuation, so it declares
+`noContinuation: true` instead of `expectedState` (F-1345). Both lanes then
+fail when any output of the call transaction starts with the contract's
+deployed code part. `coverage-claims.test.ts` refuses the flag on a reject or
+next to `expectedState` or `noStateCheck`.
+
 Each fixture carries ≥1 accept and ≥1 reject/near-miss, ENFORCED in code by
 `coverage-claims.test.ts` (same `acceptOnly` opt-out convention as above). A
 near-miss is a wrong key, a wrong signer (`owner` ≠ the call signer), or a

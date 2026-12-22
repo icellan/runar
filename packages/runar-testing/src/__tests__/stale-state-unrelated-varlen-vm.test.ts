@@ -125,7 +125,7 @@ describe.each(['ByteString', 'bigint'] as const)(
       // deploy-time placeholder, `assert(this.count === 7)` would compare
       // 1 === 7 and the spend would not validate.
       await expect(
-        contract.call('check', [UPDATED_COUNT], { satoshis: 60_000 }),
+        contract.call('check', [UPDATED_COUNT]),
       ).resolves.toBeDefined();
     });
 
@@ -135,7 +135,7 @@ describe.each(['ByteString', 'bigint'] as const)(
       // that still accepts the value the contract was deployed with, after
       // that value has been updated on-chain, is a stuck authorisation.
       await expect(
-        contract.call('check', [DEPLOYED_COUNT], { satoshis: 60_000 }),
+        contract.call('check', [DEPLOYED_COUNT]),
       ).rejects.toThrow();
     });
   },

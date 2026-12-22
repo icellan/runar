@@ -415,6 +415,11 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   // finalize late-argument path in all seven SDK contract files. CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/sdk-wots-plus-wallet/fixture.json',
+  // Cross-SDK terminal-call vector (F-1345): the prepared and broadcast
+  // transactions every SDK's RunarContract builds for a terminal method.
+  // CONTENT SENSITIVE and limited to the SDK contract files, see PIN_PATH_SCOPE.
+  // The other files in sdk-call/ are not registered.
+  'conformance/sdk-call/terminal-call.json',
   // Real-crypto execution witnesses (accept/reject + expectedState). CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/witnesses/real-crypto/*.json',
@@ -429,6 +434,7 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
 export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/witnesses/real-crypto/*.json',
   'conformance/sdk-wots-plus-wallet/fixture.json',
+  'conformance/sdk-call/terminal-call.json',
 ];
 
 /** Evidence ABOUT bytes, in a repo-level file rather than a tier's test root. */
@@ -540,6 +546,28 @@ const ANF_INTERPRETER_PINS = ['conformance/anf-interpreter/expected*/*.json'] as
 const BIP143_FIXTURE_PINS = ['conformance/sdk-bip143/fixtures.json'] as const;
 const REAL_CRYPTO_WITNESS_PINS = ['conformance/witnesses/real-crypto/*.json'] as const;
 const MULTI_CONTRACT_VECTOR_PINS = ['conformance/sdk-multi-contract/vectors.json'] as const;
+const TERMINAL_CALL_VECTOR = 'conformance/sdk-call/terminal-call.json';
+
+/**
+ * Strong pins that evidence only SOME files of a family. Such a pin covers a
+ * family only when every changed wire path of that family is listed here.
+ *
+ * The terminal-call vector is replayed by the RunarContract of all seven SDKs,
+ * so it evidences those seven files. It does not evidence the rest of
+ * `constructor-slot-splicing`: contract.ts never calls slot-layout.ts, and
+ * ContractScript.java (the splicing itself) is pinned by the deploy-time hexes.
+ */
+export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
+  [TERMINAL_CALL_VECTOR]: [
+    'packages/runar-sdk/src/contract.ts',
+    'packages/runar-go/sdk_contract.go',
+    'packages/runar-rs/src/sdk/contract.rs',
+    'packages/runar-py/runar/sdk/contract.py',
+    'packages/runar-zig/src/sdk_contract.zig',
+    'packages/runar-rb/lib/runar/sdk/contract.rb',
+    'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java',
+  ],
+};
 
 export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> = {
   // The state section is part of the deployed locking script: sdk-output pins
@@ -566,8 +594,14 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   ],
   // Splicing happens at deploy time in the SDK: sdk-vertical is the C3 pin for
   // it, sdk-output is the spliced locking script, a stateful witness deploys
-  // through RunarContract.
-  'constructor-slot-splicing': [...SDK_OUTPUT_PINS, ...SDK_VERTICAL_PINS, ...REAL_CRYPTO_WITNESS_PINS],
+  // through RunarContract. The terminal-call vector counts for the seven SDK
+  // contract files of this family only (PIN_PATH_SCOPE).
+  'constructor-slot-splicing': [
+    ...SDK_OUTPUT_PINS,
+    ...SDK_VERTICAL_PINS,
+    ...REAL_CRYPTO_WITNESS_PINS,
+    TERMINAL_CALL_VECTOR,
+  ],
   // Emit moves the compiler goldens; sdk-vertical is the C4 pin (codesep
   // indices vs the real opcode walk, plus the compiled artifacts); sdk-output
   // embeds compiled artifacts and splices at their constructorSlots; a stateful
@@ -699,8 +733,12 @@ function pinCoversFamily(
   family: string,
   acceptable: readonly string[],
   witnesses: ReadonlyMap<string, WitnessInfo>,
+  famPaths: readonly string[],
+  unverifiedPins: readonly string[],
 ): boolean {
   if (!matchesAnyGlob(pin, acceptable)) return false;
+  const scope = ownEntry(PIN_PATH_SCOPE, pin);
+  if (scope) return !unverifiedPins.includes(pin) && famPaths.every((p) => scope.includes(p));
   if (!matchesAnyGlob(pin, REAL_CRYPTO_WITNESS_PINS)) return true;
   const req = ownEntry(WITNESS_KIND_REQUIREMENTS, family);
   const info = witnesses.get(pin);
@@ -712,6 +750,8 @@ function acceptedPinsText(family: string, acceptable: readonly string[]): string
   const req = ownEntry(WITNESS_KIND_REQUIREMENTS, family);
   return acceptable
     .map((g) => {
+      const scope = ownEntry(PIN_PATH_SCOPE, g);
+      if (scope) return `${g} (only for changes limited to: ${scope.join(', ')})`;
       if (!REAL_CRYPTO_WITNESS_PINS.includes(g as (typeof REAL_CRYPTO_WITNESS_PINS)[number])) return g;
       if (!req) return `${g} (no witness kind accepted)`;
       return `${g} (kind ${req.kinds.join('/')}${req.needsExpectedState ? ' with expectedState' : ''}, content readable)`;
@@ -812,6 +852,29 @@ export function pinDiffIsMaterial(before: string | null, after: string | null): 
     return true;
   }
   return JSON.stringify(stripFreeText(beforeJson)) !== JSON.stringify(stripFreeText(afterJson));
+}
+
+/** The recorded transactions of the terminal-call vector, or null if unreadable. */
+function terminalCallTxs(content: string | null): string | null {
+  if (content === null) return null;
+  try {
+    const v = JSON.parse(content);
+    const txs = [v.funded, v.unfunded].flatMap((c) => [c.preparedTxHex, c.sighash, c.broadcastTxHex]);
+    return txs.every((t) => typeof t === 'string' && t.length > 0) ? txs.join() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Did this diff move the evidence of a content-sensitive pin? The terminal-call
+ * vector also carries a compiled artifact, so only its recorded transactions
+ * count, and a deleted or unreadable vector is no evidence.
+ */
+function pinEvidenceMoved(path: string, c: PinContent): boolean {
+  if (path !== TERMINAL_CALL_VECTOR) return pinDiffIsMaterial(c.before, c.after);
+  const after = terminalCallTxs(c.after);
+  return after !== null && after !== terminalCallTxs(c.before);
 }
 
 // --- Exceptions -------------------------------------------------------------
@@ -1121,7 +1184,7 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
       // it is the only evidence for a family, the gate fails closed.
       unverifiedPins.push(p);
       pinHits.push(p);
-    } else if (pinDiffIsMaterial(c.before, c.after)) {
+    } else if (pinEvidenceMoved(p, c)) {
       pinHits.push(p);
       if (matchesAnyGlob(p, REAL_CRYPTO_WITNESS_PINS)) {
         const info = witnessInfoOf(c.after);
@@ -1151,7 +1214,7 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
   const uncoveredFamilies: UncoveredFamily[] = [];
   for (const [family, { rule, paths: famPaths }] of hitsByFamily) {
     const acceptable = ownEntry(WIRE_FAMILY_PIN_GLOBS, family);
-    if (acceptable !== null && strongPins.some((p) => pinCoversFamily(p, family, acceptable, witnesses))) {
+    if (acceptable !== null && strongPins.some((p) => pinCoversFamily(p, family, acceptable, witnesses, famPaths, unverifiedPins))) {
       continue;
     }
     uncoveredFamilies.push({ family, what: rule.what, paths: famPaths, acceptable });
@@ -1207,7 +1270,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   }
 
   if (res.immaterialPins.length > 0) {
-    lines.push('Pin(s) that did NOT count — only free text changed:');
+    lines.push('Pin(s) that did NOT count — only free text changed, or no recorded transaction moved:');
     for (const p of res.immaterialPins) lines.push(`    ~ ${p}`);
     lines.push(
       '    A witness whose spends / expectedState did not move is prose, not evidence that ' +
@@ -1277,6 +1340,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/sdk-bip143/fixtures.json             (cross-tier sighash preimage)');
     lines.push('        conformance/sdk-multi-contract/vectors.json      (TS multi-contract call vector)');
     lines.push('        conformance/sdk-wots-plus-wallet/fixture.json    (cross-SDK WOTS+ wallet helper)');
+    lines.push('        conformance/sdk-call/terminal-call.json          (terminal calls; SDK contract files only)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
     lines.push('The wire-format path(s) that need it, by family:');
@@ -1326,6 +1390,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-bip143/fixtures.json                 (cross-tier sighash preimage)');
   lines.push('        conformance/sdk-multi-contract/vectors.json          (TS multi-contract call vector)');
   lines.push('        conformance/sdk-wots-plus-wallet/fixture.json        (cross-SDK WOTS+ wallet helper)');
+  lines.push('        conformance/sdk-call/terminal-call.json              (terminal calls; SDK contract files only)');
   lines.push('        conformance/witnesses/real-crypto/*.json             (spends + expectedState)');
   lines.push('      An `input.json`, a runner, a generator or a note is NOT a pin, and a');
   lines.push('      tier-local unit test is only a WEAK pin — it never satisfies this gate');
