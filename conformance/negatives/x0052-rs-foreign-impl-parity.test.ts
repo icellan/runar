@@ -21,6 +21,10 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
  *     module, a function, a macro body), is REFUSED. rustc may or may not add
  *     such a block to the contract type, and dropping it silently could remove
  *     a spending path the author wants;
+ *   - a second contract struct, and a contract struct inside another item, is
+ *     REFUSED: the fields and the name of one were mixed with the impl of the
+ *     other;
+ *   - anything but functions in an impl block is REFUSED;
  *   - any other `#[cfg(...)]`, and every `#[cfg_attr(...)]`, on a top-level item
  *     or on an impl member is REFUSED: the compiler does not evaluate
  *     conditions, and `#[cfg_attr(all(), cfg(test))]` is a `#[cfg(test)]`.
@@ -65,6 +69,10 @@ const IGNORED: Array<{ name: string; text: string }> = [
   { name: 'a second contract struct in a #[cfg(test)] module', text: `${P2PK}\n#[cfg(test)]\nmod tests { #[runar::contract] pub struct V { #[readonly] pub q: i64 } impl V { ${BACKDOOR} } }\n` },
   { name: '#[cfg(test)] use with braces, then the contract impl', text: `${CONTRACT}\n#[cfg(test)]\nuse runar::{mock_sig, mock_pub_key};\n${IMPL}` },
   { name: '#[cfg(test)] const, then the contract impl', text: `${CONTRACT}\n#[cfg(test)]\nconst K: [u8; 2] = [1, 2];\n${IMPL}` },
+  // `const` / `static` / `use` / `type` items end at `;`, not at a `}`.
+  { name: '#[cfg(test)] const with a block operand inside the contract impl', text: `${CONTRACT}\nimpl U {\n    #[cfg(test)]\n    pub(crate) const K: i64 = {1} + { ${BACKDOOR} 2 };\n    pub fn unlock(&self, sig: &Sig) { assert!(check_sig(sig, &self.owner)); }\n}\n` },
+  { name: '#[cfg(test)] static with a block operand at the top level', text: `${P2PK}\n#[cfg(test)]\nstatic K: i64 = {1} + { impl U { ${BACKDOOR} } 2 };\n` },
+  { name: '#[cfg(test)] const fn, then the contract impl', text: `${CONTRACT}\n#[cfg(test)]\nconst fn k() -> i64 { 1 }\n${IMPL}` },
   { name: 'a closing brace in a string of the test module', text: `${P2PK}\n#[cfg(test)]\nmod tests { #[test] fn t() { let a = "}}"; } impl U { ${BACKDOOR} } }\n` },
   { name: 'a helper struct without an impl block', text: `${P2PK}\npub struct Other { pub x: i64 }\n` },
   { name: 'two impl blocks of the contract struct', text: `${CONTRACT}\nimpl U { fn ok(&self, sig: &Sig) -> bool { check_sig(sig, &self.owner) } }\nimpl U { pub fn unlock(&self, sig: &Sig) { assert!(self.ok(sig)); } }\n` },
@@ -74,10 +82,19 @@ const FOREIGN = "impl block for 'Other' is not allowed in a contract file: only 
 const NESTED = 'impl block inside another item (module, function or macro)';
 const CFG = 'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is';
 
+const SECOND = 'more than one contract struct in the file';
+const INNER = 'contract struct inside another item (module, function or macro)';
+
 const REFUSED: Array<{ name: string; text: string; needle: string }> = [
   { name: 'impl for a helper struct', text: `${P2PK}\npub struct Other { pub x: i64 }\nimpl Other { ${BACKDOOR} }\n`, needle: FOREIGN },
   { name: 'impl for a helper struct before the contract', text: `use runar::prelude::*;\nimpl Other { ${BACKDOOR} }\n${P2PK.replace('use runar::prelude::*;\n', '')}`, needle: FOREIGN },
   { name: 'a second contract struct', text: `${P2PK}\n#[runar::contract]\npub struct V { #[readonly] pub q: i64 }\nimpl V { ${BACKDOOR} }\n`, needle: "impl block for 'U' is not allowed in a contract file: only the contract struct 'V' may have impl blocks" },
+  { name: 'a second contract struct, no impl block for the first', text: `${CONTRACT}\n#[runar::contract]\npub struct V { #[readonly] pub q: PubKey }\nimpl V { pub fn go(&self, sig: &Sig) { assert!(check_sig(sig, &self.q)); } }\n`, needle: SECOND },
+  { name: 'a second contract struct of another kind', text: `${CONTRACT}\n#[runar::stateful_contract]\npub struct U { pub n: i64 }\nimpl U { pub fn go(&self) { assert!(true); } }\n`, needle: SECOND },
+  { name: 'the contract struct in a module', text: `use runar::prelude::*;\nmod m {\n    #[runar::contract]\n    pub struct U { #[readonly] pub owner: PubKey }\n}\n${IMPL}`, needle: INNER },
+  { name: 'the contract struct in the parentheses of a macro call', text: `use runar::prelude::*;\nm!( #[runar::contract] pub struct U { #[readonly] pub owner: PubKey } );\n${IMPL}`, needle: INNER },
+  // The native tiers already refused this one with their own sentence.
+  { name: 'a const that holds a pub fn inside the contract impl', text: `${CONTRACT}\nimpl U {\n    const K: i64 = { ${BACKDOOR} 1 };\n    pub fn unlock(&self, sig: &Sig) { assert!(check_sig(sig, &self.owner)); }\n}\n`, needle: '' },
   { name: 'impl for a same-named struct in a module', text: `${P2PK}\nmod h { pub struct U {} impl U { ${BACKDOOR} } }\n`, needle: NESTED },
   { name: 'impl in a macro body', text: `${P2PK}\nmacro_rules! m { () => { impl U { ${BACKDOOR} } } }\n`, needle: NESTED },
   { name: 'impl in the parentheses of a macro call', text: `${P2PK}\nm!( impl U { ${BACKDOOR} } );\n`, needle: NESTED },

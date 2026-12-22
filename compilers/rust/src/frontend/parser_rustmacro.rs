@@ -19,6 +19,8 @@ use super::parser::ParseResult;
 // X-0052: which impl blocks may hold contract methods. Same sentences in all
 // seven tiers.
 const NESTED_IMPL_MESSAGE: &str = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+const SECOND_CONTRACT_MESSAGE: &str = "more than one contract struct in the file: a contract file holds exactly one contract struct";
+const NESTED_CONTRACT_MESSAGE: &str = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
 const UNSUPPORTED_CFG_MESSAGE: &str = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
 
 /// Whether the attribute compiles its item conditionally.
@@ -405,6 +407,14 @@ impl RustDslParser {
                     || attr == "runar::stateful_contract"
                     || attr == "runar::unsafe_contract"
                 {
+                    // X-0052: exactly one contract struct, at the top level.
+                    let struct_loc = self.loc();
+                    if !contract_name.is_empty() {
+                        self.errors.push(Diagnostic::error(SECOND_CONTRACT_MESSAGE, Some(struct_loc.clone())));
+                    }
+                    if depth != 0 {
+                        self.errors.push(Diagnostic::error(NESTED_CONTRACT_MESSAGE, Some(struct_loc)));
+                    }
                     if attr == "runar::stateful_contract" {
                         parent_class = "StatefulSmartContract".to_string();
                     } else if attr == "runar::unsafe_contract" {
@@ -650,11 +660,32 @@ impl RustDslParser {
 
     /// X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
     /// contract, so its impl blocks and functions are not contract methods.
+    /// `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+    /// depth 0 can close a block operand (`{1} + {2}`). Any other item also
+    /// ends at the `}` of its body.
     fn skip_test_only_item(&mut self) {
+        #[derive(PartialEq)]
+        enum Item { Unknown, Const, Semi, Block }
         let loc = self.loc();
         let mut depth = 0;
+        let mut item = Item::Unknown;
         while !matches!(self.current().typ, TokenType::Eof) {
             let typ = self.current().typ.clone();
+            if depth == 0 && item == Item::Const {
+                item = match &typ {
+                    TokenType::Fn => Item::Block,
+                    TokenType::Ident(v) if matches!(v.as_str(), "unsafe" | "async" | "extern") => Item::Block,
+                    _ => Item::Semi,
+                };
+            } else if depth == 0 && item == Item::Unknown {
+                item = match &typ {
+                    TokenType::HashBracket | TokenType::LParen | TokenType::Pub => Item::Unknown,
+                    TokenType::Use => Item::Semi,
+                    TokenType::Ident(v) if v == "const" => Item::Const,
+                    TokenType::Ident(v) if v == "static" || v == "type" => Item::Semi,
+                    _ => Item::Block,
+                };
+            }
             match typ {
                 TokenType::LParen | TokenType::LBracket | TokenType::HashBracket | TokenType::LBrace => depth += 1,
                 TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
@@ -666,11 +697,7 @@ impl RustDslParser {
                 _ => {}
             }
             self.advance_clone();
-            if depth == 0 && matches!(typ, TokenType::RBrace) {
-                self.match_tok(&TokenType::Semi);
-                return;
-            }
-            if depth == 0 && matches!(typ, TokenType::Semi) {
+            if depth == 0 && (matches!(typ, TokenType::Semi) || matches!(typ, TokenType::RBrace) && item != Item::Semi) {
                 return;
             }
         }

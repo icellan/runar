@@ -715,6 +715,9 @@ const Parser = struct {
                 const attr = self.parseAttribute();
 
                 if (std.mem.eql(u8, attr, "runar::contract") or std.mem.eql(u8, attr, "runar::stateful_contract") or std.mem.eql(u8, attr, "runar::unsafe_contract")) {
+                    // X-0052: exactly one contract struct, at the top level.
+                    if (contract_name.len != 0) self.addError(SECOND_CONTRACT_MESSAGE);
+                    if (depth != 0) self.addError(NESTED_CONTRACT_MESSAGE);
                     if (std.mem.eql(u8, attr, "runar::stateful_contract")) {
                         parent_class = .stateful_smart_contract;
                     } else if (std.mem.eql(u8, attr, "runar::unsafe_contract")) {
@@ -1129,6 +1132,8 @@ const Parser = struct {
     // X-0052: which impl blocks may hold contract methods. Same sentences in
     // all seven tiers.
     const NESTED_IMPL_MESSAGE = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+    const SECOND_CONTRACT_MESSAGE = "more than one contract struct in the file: a contract file holds exactly one contract struct";
+    const NESTED_CONTRACT_MESSAGE = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
     const UNSUPPORTED_CFG_MESSAGE = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
 
     /// Whether the attribute compiles its item conditionally.
@@ -1138,11 +1143,27 @@ const Parser = struct {
 
     /// X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
     /// contract, so its impl blocks and functions are not contract methods.
+    /// `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+    /// depth 0 can close a block operand (`{1} + {2}`). Any other item also
+    /// ends at the `}` of its body.
     fn skipTestOnlyItem(self: *Parser) void {
         const loc = self.currentSourceLoc();
         var depth: usize = 0;
+        var item: enum { unknown, constant, semi, block } = .unknown;
         while (self.current.kind != .eof) {
             const kind = self.current.kind;
+            if (depth == 0 and item == .constant) {
+                const is_fn = self.checkIdent("fn") or self.checkIdent("unsafe") or self.checkIdent("async") or self.checkIdent("extern");
+                item = if (is_fn) .block else .semi;
+            } else if (depth == 0 and item == .unknown and kind != .hash_bracket and kind != .lparen and !self.checkIdent("pub")) {
+                if (self.checkIdent("const")) {
+                    item = .constant;
+                } else if (self.checkIdent("static") or self.checkIdent("use") or self.checkIdent("type")) {
+                    item = .semi;
+                } else {
+                    item = .block;
+                }
+            }
             switch (kind) {
                 .lparen, .lbracket, .hash_bracket, .lbrace => depth += 1,
                 .rparen, .rbracket, .rbrace => {
@@ -1152,11 +1173,7 @@ const Parser = struct {
                 else => {},
             }
             _ = self.bump();
-            if (depth == 0 and kind == .rbrace) {
-                _ = self.match(.semicolon);
-                return;
-            }
-            if (depth == 0 and kind == .semicolon) return;
+            if (depth == 0 and (kind == .semicolon or (kind == .rbrace and item != .semi))) return;
         }
         self.addErrorAtLoc(loc, "unterminated #[cfg(test)] item");
     }

@@ -638,6 +638,13 @@ module RunarCompiler
             attr = parse_attribute
             if attr == "runar::contract" || attr == "runar::stateful_contract" ||
                attr == "runar::unsafe_contract"
+              # X-0052: exactly one contract struct, at the top level.
+              if @contract_name && !@contract_name.empty?
+                @errors << Diagnostic.new(message: SECOND_CONTRACT_MESSAGE, severity: Severity::ERROR, loc: loc)
+              end
+              unless depth.zero?
+                @errors << Diagnostic.new(message: NESTED_CONTRACT_MESSAGE, severity: Severity::ERROR, loc: loc)
+              end
               # Optional pub before struct
               advance if check(TOK_PUB)
               if check(TOK_STRUCT)
@@ -805,6 +812,8 @@ module RunarCompiler
       # -- Which impl blocks may hold contract methods (X-0052) ---------------
 
       NESTED_IMPL_MESSAGE = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file"
+      SECOND_CONTRACT_MESSAGE = 'more than one contract struct in the file: a contract file holds exactly one contract struct'
+      NESTED_CONTRACT_MESSAGE = 'contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file'
       UNSUPPORTED_CFG_MESSAGE = 'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract'
 
       # X-0052: classify the attribute just parsed, whose `#` token is at
@@ -821,11 +830,24 @@ module RunarCompiler
 
       # X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
       # contract, so its impl blocks and functions are not contract methods.
+      # `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+      # depth 0 can close a block operand (`{1} + {2}`). Any other item also
+      # ends at the `}` of its body.
       def skip_test_only_item
         start_loc = loc
         depth = 0
+        item = :unknown # then :const, :semi or :block
         until check(TOK_EOF)
           kind = peek.kind
+          value = peek.value
+          if depth.zero? && item == :const
+            item = %w[fn unsafe async extern].include?(value) ? :block : :semi
+          elsif depth.zero? && item == :unknown && ![TOK_HASH, TOK_LBRACKET, TOK_LPAREN, TOK_PUB].include?(kind)
+            item = if value == "const" then :const
+                   elsif %w[static use type].include?(value) then :semi
+                   else :block
+                   end
+          end
           case kind
           when TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE
             depth += 1
@@ -837,11 +859,7 @@ module RunarCompiler
           advance
           next unless depth.zero?
 
-          if kind == TOK_RBRACE
-            match_tok(TOK_SEMI)
-            return
-          end
-          return if kind == TOK_SEMI
+          return if kind == TOK_SEMI || (kind == TOK_RBRACE && item != :semi)
         end
         @errors << Diagnostic.new(message: 'unterminated #[cfg(test)] item', severity: Severity::ERROR, loc: start_loc)
       end
@@ -1022,6 +1040,7 @@ module RunarCompiler
         expect(TOK_LBRACE)
 
         methods = []
+        reported = false # one error for a run of unexpected tokens
         while !check(TOK_RBRACE) && !check(TOK_EOF)
           # N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
           # #[embed_always] on a method annotates nothing and is refused.
@@ -1076,6 +1095,8 @@ module RunarCompiler
               @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
                                         severity: Severity::ERROR, loc: loc)
             end
+            add_error("expected 'fn' in an impl block") unless reported
+            reported = true
             advance
           end
         end

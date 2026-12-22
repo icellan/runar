@@ -44,6 +44,12 @@ _NESTED_IMPL_MESSAGE = (
     "impl block inside another item (module, function or macro): a contract's "
     "impl blocks must be at the top level of the file"
 )
+_SECOND_CONTRACT_MESSAGE = (
+    "more than one contract struct in the file: a contract file holds exactly one contract struct"
+)
+_NESTED_CONTRACT_MESSAGE = (
+    "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file"
+)
 _UNSUPPORTED_CFG_MESSAGE = (
     "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item "
     "under it is not part of the contract"
@@ -738,6 +744,13 @@ class _RustParser:
                     "runar::stateful_contract",
                     "runar::unsafe_contract",
                 ):
+                    # X-0052: exactly one contract struct, at the top level.
+                    if contract_name:
+                        self.errors.append(Diagnostic(
+                            message=_SECOND_CONTRACT_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+                    if depth != 0:
+                        self.errors.append(Diagnostic(
+                            message=_NESTED_CONTRACT_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
                     if attr == "runar::stateful_contract":
                         parent_class = "StatefulSmartContract"
                     elif attr == "runar::unsafe_contract":
@@ -944,11 +957,19 @@ class _RustParser:
     def skip_test_only_item(self) -> None:
         """X-0052: skip the item under ``#[cfg(test)]``. rustc leaves it out of
         the contract, so its impl blocks and functions are not contract
-        methods."""
+        methods. ``const``, ``static``, ``use`` and ``type`` items end at their
+        ``;``: a ``}`` at depth 0 can close a block operand (``{1} + {2}``). Any
+        other item also ends at the ``}`` of its body."""
         loc = self.loc()
         depth = 0
+        item = "unknown"  # then "const", "semi" or "block"
         while not self.check(TOK_EOF):
             kind = self.peek().kind
+            value = self.peek().value
+            if depth == 0 and item == "const":
+                item = "block" if value in ("fn", "unsafe", "async", "extern") else "semi"
+            elif depth == 0 and item == "unknown" and kind not in (TOK_HASH_BRACKET, TOK_LPAREN, TOK_PUB):
+                item = "const" if value == "const" else "semi" if value in ("static", "use", "type") else "block"
             if kind in (TOK_LPAREN, TOK_LBRACKET, TOK_HASH_BRACKET, TOK_LBRACE):
                 depth += 1
             elif kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
@@ -956,10 +977,7 @@ class _RustParser:
                     return  # the enclosing block ends
                 depth -= 1
             self.advance()
-            if depth == 0 and kind == TOK_RBRACE:
-                self.match_tok(TOK_SEMI)
-                return
-            if depth == 0 and kind == TOK_SEMI:
+            if depth == 0 and (kind == TOK_SEMI or (kind == TOK_RBRACE and item != "semi")):
                 return
         self.errors.append(Diagnostic(
             message="unterminated #[cfg(test)] item", severity=Severity.ERROR, loc=loc))

@@ -547,6 +547,14 @@ func (p *rustMacroParser) parse() *ContractNode {
 
 			switch {
 			case attr == "runar::contract" || attr == "runar::stateful_contract" || attr == "runar::unsafe_contract":
+				// X-0052: exactly one contract struct, at the top level.
+				structLoc := p.loc()
+				if contractName != "" {
+					p.errors = append(p.errors, Diagnostic{Message: rustSecondContractMsg, Severity: SeverityError, Loc: &structLoc})
+				}
+				if depth != 0 {
+					p.errors = append(p.errors, Diagnostic{Message: rustNestedContractMsg, Severity: SeverityError, Loc: &structLoc})
+				}
 				if attr == "runar::stateful_contract" {
 					parentClass = "StatefulSmartContract"
 				} else if attr == "runar::unsafe_contract" {
@@ -958,6 +966,8 @@ func rustMapType(name string) string {
 // seven tiers.
 const (
 	rustNestedImplMsg     = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file"
+	rustSecondContractMsg = "more than one contract struct in the file: a contract file holds exactly one contract struct"
+	rustNestedContractMsg = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file"
 	rustUnsupportedCfgMsg = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract"
 )
 
@@ -968,11 +978,30 @@ func isRustCfgAttr(attr string) bool {
 
 // skipTestOnlyItem (X-0052) skips the item under `#[cfg(test)]`. rustc leaves it out of the
 // contract, so its impl blocks and functions are not contract methods.
+// `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+// depth 0 can close a block operand (`{1} + {2}`). Any other item also
+// ends at the `}` of its body.
 func (p *rustMacroParser) skipTestOnlyItem() {
 	loc := p.loc()
 	depth := 0
+	item := "unknown" // then "const", "semi" or "block"
 	for p.current().kind != rustTokEOF {
 		kind := p.current().kind
+		if depth == 0 && item == "const" {
+			item = "semi"
+			if v := p.current().value; kind == rustTokFn || v == "unsafe" || v == "async" || v == "extern" {
+				item = "block"
+			}
+		} else if depth == 0 && item == "unknown" && kind != rustTokHashBracket && kind != rustTokLParen && kind != rustTokPub {
+			switch v := p.current().value; {
+			case v == "const":
+				item = "const"
+			case kind == rustTokUse || v == "static" || v == "type":
+				item = "semi"
+			default:
+				item = "block"
+			}
+		}
 		switch kind {
 		case rustTokLParen, rustTokLBracket, rustTokHashBracket, rustTokLBrace:
 			depth++
@@ -983,11 +1012,7 @@ func (p *rustMacroParser) skipTestOnlyItem() {
 			depth--
 		}
 		p.advance()
-		if depth == 0 && kind == rustTokRBrace {
-			p.match(rustTokSemi)
-			return
-		}
-		if depth == 0 && kind == rustTokSemi {
+		if depth == 0 && (kind == rustTokSemi || kind == rustTokRBrace && item != "semi") {
 			return
 		}
 	}

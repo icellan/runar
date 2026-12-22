@@ -884,6 +884,13 @@ public final class RustParser {
                 if (attr.equals("runar::contract")
                     || attr.equals("runar::stateful_contract")
                     || attr.equals("runar::unsafe_contract")) {
+                    // X-0052: exactly one contract struct, at the top level.
+                    if (!contractName.isEmpty()) {
+                        s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), SECOND_CONTRACT_MESSAGE));
+                    }
+                    if (depth != 0) {
+                        s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), NESTED_CONTRACT_MESSAGE));
+                    }
                     if (attr.equals("runar::stateful_contract")) {
                         parentClass = ParentClass.STATEFUL_SMART_CONTRACT;
                     } else if (attr.equals("runar::unsafe_contract")) {
@@ -1108,6 +1115,10 @@ public final class RustParser {
     // all seven tiers.
     private static final String NESTED_IMPL_MESSAGE =
         "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+    private static final String SECOND_CONTRACT_MESSAGE =
+        "more than one contract struct in the file: a contract file holds exactly one contract struct";
+    private static final String NESTED_CONTRACT_MESSAGE =
+        "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
     private static final String UNSUPPORTED_CFG_MESSAGE =
         "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
 
@@ -1119,12 +1130,24 @@ public final class RustParser {
     /**
      * X-0052: skip the item under {@code #[cfg(test)]}. rustc leaves it out of
      * the contract, so its impl blocks and functions are not contract methods.
+     * {@code const}, {@code static}, {@code use} and {@code type} items end at
+     * their {@code ;}: a closing brace at depth 0 can close a block operand. Any
+     * other item also ends at the closing brace of its body.
      */
     private static void skipTestOnlyItem(State s) {
         SourceLocation loc = s.loc();
         int depth = 0;
+        String item = "unknown"; // then "const", "semi" or "block"
         while (!s.check(TOK_EOF)) {
             int kind = s.peek().kind;
+            String value = s.peek().value;
+            if (depth == 0 && item.equals("const")) {
+                item = List.of("fn", "unsafe", "async", "extern").contains(value) ? "block" : "semi";
+            } else if (depth == 0 && item.equals("unknown")
+                && kind != TOK_HASH_BRACKET && kind != TOK_LPAREN && kind != TOK_PUB) {
+                item = value.equals("const") ? "const"
+                    : List.of("static", "use", "type").contains(value) ? "semi" : "block";
+            }
             if (kind == TOK_LPAREN || kind == TOK_LBRACKET || kind == TOK_HASH_BRACKET || kind == TOK_LBRACE) {
                 depth++;
             } else if (kind == TOK_RPAREN || kind == TOK_RBRACKET || kind == TOK_RBRACE) {
@@ -1132,11 +1155,7 @@ public final class RustParser {
                 depth--;
             }
             s.advance();
-            if (depth == 0 && kind == TOK_RBRACE) {
-                s.matchTok(TOK_SEMI);
-                return;
-            }
-            if (depth == 0 && kind == TOK_SEMI) return;
+            if (depth == 0 && (kind == TOK_SEMI || (kind == TOK_RBRACE && !item.equals("semi")))) return;
         }
         s.addError(LexDiag.at(s.filename, loc.line(), loc.column(), "unterminated #[cfg(test)] item"));
     }

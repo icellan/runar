@@ -96,6 +96,10 @@ const KEYWORDS = new Map<string, TokenType>([
 // seven tiers.
 const NESTED_IMPL_MESSAGE =
   "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+const SECOND_CONTRACT_MESSAGE =
+  'more than one contract struct in the file: a contract file holds exactly one contract struct';
+const NESTED_CONTRACT_MESSAGE =
+  'contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file';
 const UNSUPPORTED_CFG_MESSAGE =
   'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract';
 function foreignImplMessage(type: string, contract: string): string {
@@ -430,6 +434,9 @@ class RustParser extends ParserCore<RustToken> {
           attr === 'runar::stateful_contract' ||
           attr === 'runar::unsafe_contract'
         ) {
+          // X-0052: exactly one contract struct, at the top level.
+          if (this.contractName !== '') this.errors.push(makeDiagnostic(SECOND_CONTRACT_MESSAGE, 'error', this.loc()));
+          if (depth !== 0) this.errors.push(makeDiagnostic(NESTED_CONTRACT_MESSAGE, 'error', this.loc()));
           // Optional pub keyword before struct
           if (this.current().type === 'pub') this.advance();
           if (this.current().type === 'struct') {
@@ -615,20 +622,30 @@ class RustParser extends ParserCore<RustToken> {
   /**
    * X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
    * contract, so its impl blocks and functions are not contract methods.
+   * `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+   * depth 0 can close a block operand (`{1} + {2}`). Any other item also
+   * ends at the `}` of its body.
    */
   private skipTestOnlyItem(): void {
     const loc = this.loc();
     let depth = 0;
+    let kind: 'unknown' | 'const' | 'semi' | 'block' = 'unknown';
     while (this.current().type !== 'eof') {
       const t = this.current().type;
+      const v = this.current().value;
+      if (depth === 0 && kind === 'const') {
+        kind = ['fn', 'unsafe', 'async', 'extern'].includes(v) ? 'block' : 'semi';
+      } else if (depth === 0 && kind === 'unknown' && !['#', '(', '[', 'pub'].includes(t)) {
+        kind = v === 'const' ? 'const' : ['static', 'use', 'type'].includes(v) ? 'semi' : 'block';
+      }
       if (t === '(' || t === '[' || t === '{') depth++;
       else if (t === ')' || t === ']' || t === '}') {
         if (depth === 0) return; // the enclosing block ends
         depth--;
       }
       this.advance();
-      if (depth === 0 && t === '}') this.match(';');
-      if (depth === 0 && (t === ';' || t === '}')) return;
+      if (depth === 0 && t === ';') return;
+      if (depth === 0 && t === '}' && kind !== 'semi') return;
     }
     this.errors.push(makeDiagnostic('unterminated #[cfg(test)] item', 'error', loc));
   }
@@ -826,6 +843,7 @@ class RustParser extends ParserCore<RustToken> {
     this.expect('{');
 
     const methods: MethodNode[] = [];
+    let reported = false; // one error for a run of unexpected tokens
     while (this.current().type !== '}' && this.current().type !== 'eof') {
       // #[public] is no longer supported — `pub fn` marks public methods.
       // Emit a migration diagnostic for any leftover attribute, then recover.
@@ -882,6 +900,8 @@ class RustParser extends ParserCore<RustToken> {
         for (const _ of sighashSpecs) {
           this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', this.loc()));
         }
+        if (!reported) this.errors.push(makeDiagnostic("expected 'fn' in an impl block", 'error', this.loc()));
+        reported = true;
         this.advance(); // skip unknown tokens in impl block
       }
     }
