@@ -9,7 +9,7 @@
 import { PrivateKey, Hash } from '@bsv/sdk';
 import { LocalSigner, ExternalSigner, RPCProvider } from 'runar-sdk';
 import type { Signer } from 'runar-sdk';
-import { fundAddress, mine, rpcCall } from './node.js';
+import { fundAddress, mine, rpcCall, sendToAddress } from './node.js';
 import { createHash } from 'crypto';
 
 export interface TestWallet {
@@ -98,7 +98,7 @@ export async function splitFundParallel(
     const addr = regtestAddress(w.pubKeyHash);
     wallets.push({ ...w, address: addr });
     await rpcCall('importaddress', addr, '', false);
-    await rpcCall('sendtoaddress', addr, btcPerWallet);
+    await sendToAddress(addr, btcPerWallet);
   }
 
   await mine(1);

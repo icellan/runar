@@ -281,6 +281,10 @@ export async function isNodeAvailable(): Promise<boolean> {
 }
 
 export async function sendToAddress(address: string, amount: number): Promise<string> {
+  const { chain } = (await rpcCall('getblockchaininfo')) as { chain?: string };
+  if (chain !== 'regtest') {
+    throw new Error(`SAFETY: Connected to '${chain}' network, not regtest! Refusing to send.`);
+  }
   return (await rpcCall('sendtoaddress', address, amount)) as string;
 }
 

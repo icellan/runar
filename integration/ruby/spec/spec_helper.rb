@@ -105,12 +105,19 @@ module IntegrationHelpers
     rpc_call('generatetoaddress', blocks, addr)
   end
 
+  # Raise unless the node reports regtest. Called before every send.
+  def assert_regtest!
+    chain = rpc_call('getblockchaininfo')['chain']
+    raise "SAFETY: Connected to #{chain.inspect}, not regtest! Refusing to send." unless chain == 'regtest'
+  end
+
   # Import an address and send coins to it, then mine a block.
   #
   # @param address    [String]  BSV address
   # @param btc_amount [Float]   amount in BTC (default: 1.0)
   def fund_address(address, btc_amount = 1.0)
     rpc_call('importaddress', address, '', false)
+    assert_regtest!
     rpc_call('sendtoaddress', address, btc_amount)
     mine(1)
   end
@@ -191,6 +198,7 @@ module IntegrationHelpers
     address = regtest_address(wallet[:pub_key_hash])
 
     rpc_call('importaddress', address, '', false)
+    assert_regtest!
     rpc_call('sendtoaddress', address, btc_amount)
     mine(1)
 
