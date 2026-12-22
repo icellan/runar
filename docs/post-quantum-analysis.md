@@ -80,16 +80,18 @@ The simplest viable post-quantum scheme. Verification is completing hash chains.
 |----------|-------|
 | Hash function | SHA-256 only |
 | Signature size | 2,144 bytes |
-| Public key size | 32 bytes |
+| Public key size | 64 bytes (pubSeed ‖ pkRoot) |
 | SHA-256 ops for verification | ~550-600 |
-| Estimated script size | ~12 KB |
+| Compiled script size | 19,584 bytes |
 | One-time use? | Yes |
 
 **How it works:**
 1. Message is hashed to 256 bits, split into 64 base-16 digits
 2. Checksum is computed and encoded as 3 more digits (67 total)
 3. For each of 67 chain elements: hash the signature element `(15 - digit)` times
-4. SHA-256 all 67 chain endpoints → compare to public key
+4. SHA-256 all 67 chain endpoints → compare to `pkRoot`, the second 32 bytes of the public key
+
+> **Warning: funds can be locked.** A wallet that commits to the public key by hash must use hash160 of the full 64-byte key (`pubSeed ‖ pkRoot`). A commitment to a 32-byte value has no accepting spend, and nothing at deploy time can detect it from the 20-byte hash.
 
 **UTXO compatibility:** The one-time constraint is natural for Bitcoin's UTXO model — each output is spent exactly once. Address reuse is already discouraged.
 
@@ -157,7 +159,7 @@ Both WOTS+ and SLH-DSA are fully implemented in the maintained compiler set (Typ
 
 | Scheme | Measured Script Size | Conformance Status |
 |--------|---------------------|-------------------|
-| WOTS+ (`verifyWOTS`) | 10,530 bytes | TS, Go, Rust, Python, Zig, Ruby, Java: byte-identical |
+| WOTS+ (`verifyWOTS`) | 19,584 bytes | TS, Go, Rust, Python, Zig, Ruby, Java: byte-identical |
 | SLH-DSA-SHA2-128s | 207,874 bytes | TS, Go, Rust, Python, Zig, Ruby, Java: byte-identical |
 | SLH-DSA-SHA2-128f | 612,518 bytes | TS, Go, Rust, Python, Zig, Ruby, Java: byte-identical |
 | SLH-DSA-SHA2-192s | 306,049 bytes | TS, Go, Rust, Python, Zig, Ruby, Java: byte-identical |
@@ -196,10 +198,10 @@ Locking:
   OP_DUP OP_HASH160 <wotsPubKeyHash(20B)> OP_EQUALVERIFY
   // --- WOTS+ verification ---
   OP_FROMALTSTACK OP_ROT OP_ROT
-  <verifyWOTS ~10KB inline>
+  <verifyWOTS ~20KB inline>
 ```
 
-**Script size:** ~10 KB (same as pure WOTS+, the ECDSA part adds negligible overhead).
+**Script size:** ~20 KB (same as pure WOTS+, the ECDSA part adds negligible overhead).
 
 **Spending flow (two-pass):**
 1. Build the unsigned spending transaction
@@ -221,13 +223,13 @@ The same pattern applies with SLH-DSA instead of WOTS+, providing NIST-standardi
 |----------|-----------|---------------------|------------------------|
 | Transaction binding | None (arbitrary message) | OP_CHECKSIG (sighash) | OP_CHECKSIG (sighash) |
 | Quantum resistance | Full | Full | Full (NIST FIPS 205) |
-| Script size | ~10 KB | ~10 KB | ~200-900 KB |
+| Script size | ~20 KB | ~20 KB | ~200-900 KB |
 | ECDSA key required? | No | Yes | Yes |
 | Multi-use keypair? | No | No (WOTS) | Yes (SLH-DSA) |
 
 ## Recommendation
 
-1. **Hybrid ECDSA + WOTS+** for simplest quantum-resistant wallet — one-time signature, natural UTXO fit, ~10 KB script, real transaction binding via ECDSA
+1. **Hybrid ECDSA + WOTS+** for simplest quantum-resistant wallet — one-time signature, natural UTXO fit, ~20 KB script, real transaction binding via ECDSA
 2. **Hybrid ECDSA + SLH-DSA-SHA2-128s** for production — NIST-standardized (FIPS 205), stateless, multi-use, ~200 KB script
 3. **Pure WOTS+/SLH-DSA** for demonstration or message-signing use cases only
 4. **ML-DSA** only if BSV adds OP_KECCAK — until then, hash-based is 1000x more practical
