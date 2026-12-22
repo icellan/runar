@@ -6,12 +6,11 @@ This document describes the internal architecture of the Rúnar compiler for con
 
 ## Nanopass Overview
 
-The Rúnar compiler is structured as six small, composable passes. Each pass does one thing, transforms one intermediate representation (IR) into the next, and is small enough to audit in a single sitting. This design is based on the nanopass framework (Sarkar, Waddell & Dybvig, ICFP 2004).
+The Rúnar compiler is structured as a short chain of small, composable passes (numbered 1-6, plus a fixed-array expansion pass after type-checking). Each pass does one thing, transforms one intermediate representation (IR) into the next, and is small enough to audit in a single sitting. This design is based on the nanopass framework (Sarkar, Waddell & Dybvig, ICFP 2004).
 
 ```
-.runar.ts --> [Parse] --> [Validate] --> [Type-check] --> [ANF Lower] --> [EC Optimize] --> [Stack Lower] --> [Emit]
-source       Pass 1       Pass 2         Pass 3           Pass 4          Pass 4.5          Pass 5          Pass 6
-           ~1120 LOC     ~730 LOC      ~1110 LOC        ~1030 LOC       (always-on)       ~3580 LOC        ~570 LOC
+.runar.ts --> [Parse] --> [Validate] --> [Type-check] --> [Expand FixedArray] --> [ANF Lower] --> [EC Optimize] --> [Stack Lower] --> [Emit]
+source       Pass 1       Pass 2         Pass 3           Pass 3b                 Pass 4          Pass 4.5          Pass 5          Pass 6
 ```
 
 Each pass lives in its own file under `packages/runar-compiler/src/passes/`:
@@ -21,11 +20,13 @@ Each pass lives in its own file under `packages/runar-compiler/src/passes/`:
 | `01-parse.ts` | Parse | `.runar.ts` source | Rúnar AST |
 | `02-validate.ts` | Validate | Rúnar AST | Validated AST |
 | `03-typecheck.ts` | Type-check | Validated AST | Validated AST (type-checked, not transformed) |
+| `03b-expand-fixed-arrays.ts` | Expand FixedArray | Validated AST | AST with `FixedArray` properties split into scalar siblings |
 | `04-anf-lower.ts` | ANF Lower | Validated AST | ANF IR |
 | `05-stack-lower.ts` | Stack Lower | ANF IR | Stack IR |
 | `slh-dsa-codegen.ts` | SLH-DSA Codegen | (called by Pass 5) | Stack IR fragment |
 | `ec-codegen.ts` | EC Codegen | (called by Pass 5) | Stack IR fragment |
 | `sha256-codegen.ts` | SHA-256 Codegen | (called by Pass 5) | Stack IR fragment |
+| `wots-codegen.ts` | WOTS+ Codegen | (called by Pass 5) | Stack IR fragment |
 | `06-emit.ts` | Emit | Stack IR | Bitcoin Script (hex) |
 
 The key benefit of this approach: each pass can be tested and verified in isolation. You can unit-test Pass 4 without caring about Passes 1-3, and you can swap out Pass 1 entirely (as the Go and Rust compilers do) while keeping Passes 4-6.
@@ -271,8 +272,8 @@ Constructor parameters appear as `<paramName>` placeholders in the script templa
 
 Complex built-in functions like `verifyWOTS` and `verifySLHDSA_SHA2_*` are handled by dedicated codegen modules called from the stack lowerer:
 
-- **WOTS+** (`verifyWOTS`): Inline in `05-stack-lower.ts`. Emits ~10 KB of Bitcoin Script with 67 conditional hash chain loops. Uses the same `emitOp` pattern as other builtins.
-- **SLH-DSA** (`verifySLHDSA_SHA2_*`): In separate module `slh-dsa-codegen.ts`. Emits 200-900 KB of Bitcoin Script depending on parameter set. Uses a `SLHTracker` class to manage named stack positions across ~2,100 tweakable hash operations. Each hash uses a dynamically-constructed 22-byte ADRS for domain separation.
+- **WOTS+** (`verifyWOTS`): In separate module `wots-codegen.ts`. Emits ~20 KB of Bitcoin Script with 67 conditional hash chain loops. Uses the same `emitOp` pattern as other builtins.
+- **SLH-DSA** (`verifySLHDSA_SHA2_*`): In separate module `slh-dsa-codegen.ts`. Emits 189-788 KB of Bitcoin Script depending on parameter set. Uses a `SLHTracker` class to manage named stack positions across ~2,100 tweakable hash operations. Each hash uses a dynamically-constructed 22-byte ADRS for domain separation.
 
 The SLH-DSA codegen is replicated across all seven maintained compilers:
 - TypeScript: `packages/runar-compiler/src/passes/slh-dsa-codegen.ts`
@@ -306,7 +307,7 @@ All seven produce byte-identical Bitcoin Script on the shared conformance corpus
 
 The `sha256Compress` and `sha256Finalize` built-in functions are handled by a dedicated codegen module:
 
-- **SHA-256 codegen** (`sha256-codegen.ts`): Inlines one round of SHA-256 compression (~3000 opcodes, ~74 KB of script). Uses little-endian stack representation during computation for efficiency (3 ops for LE-to-number vs 15 for BE). Bitwise operations (AND, OR, XOR, INVERT) work endian-agnostic on equal-length byte arrays. Rotation uses arithmetic (`OP_DIV`/`OP_MUL`/`OP_MOD`) instead of `OP_LSHIFT` for numeric correctness.
+- **SHA-256 codegen** (`sha256-codegen.ts`): Inlines one round of SHA-256 compression (~23 KB of script). Uses little-endian stack representation during computation for efficiency (3 ops for LE-to-number vs 15 for BE). Bitwise operations (AND, OR, XOR, INVERT) work endian-agnostic on equal-length byte arrays. Rotation uses native shifts (`OP_RSHIFT`, `OP_LSHIFT`, `OP_OR`) on big-endian words.
 
 The SHA-256 codegen is replicated across all seven maintained compilers:
 - TypeScript: `packages/runar-compiler/src/passes/sha256-codegen.ts`
@@ -354,7 +355,7 @@ The optimizer consists of three components in `packages/runar-compiler/src/optim
 
 ### Peephole Optimizer (`peephole.ts`)
 
-Runs on Stack IR between Pass 5 (Stack Lower) and Pass 6 (Emit). Always enabled. Pattern-matches on sequences of Stack IR instructions and replaces them with shorter equivalents:
+Runs on Stack IR between Pass 5 (Stack Lower) and Pass 6 (Emit). On by default; the TypeScript CLI can turn it off with `--disable-peephole` (the other six CLIs have no such flag). Pattern-matches on sequences of Stack IR instructions and replaces them with shorter equivalents:
 
 | Pattern | Replacement | Savings |
 |---------|-------------|---------|
@@ -366,7 +367,7 @@ Runs on Stack IR between Pass 5 (Stack Lower) and Pass 6 (Emit). Always enabled.
 
 ### ANF EC Optimizer (`anf-ec.ts`)
 
-Runs on ANF IR between Pass 4 (ANF Lower) and Pass 5 (Stack Lower). Always enabled. Applies 12 algebraic simplification rules for secp256k1 elliptic curve operations (e.g., `ecAdd(P, ecNegate(P))` → identity, `ecMul(P, 1)` → `P`). Dead bindings eliminated after rule application. Replicated across the maintained compiler set, including `anf-ec.ts`, `anf_optimize.go`, `anf_optimize.rs`, `anf_optimize.py`, and `compilers/zig/src/passes/ec_optimizer.zig`.
+Runs on ANF IR between Pass 4 (ANF Lower) and Pass 5 (Stack Lower). On by default; the TypeScript CLI can turn it off with `--disable-ec-optimizer` (the other six CLIs have no such flag). Applies 12 algebraic simplification rules for secp256k1 elliptic curve operations (e.g., `ecAdd(P, ecNegate(P))` → identity, `ecMul(P, 1)` → `P`). Dead bindings eliminated after rule application. Replicated across the maintained compiler set, including `anf-ec.ts`, `anf_optimize.go`, `anf_optimize.rs`, `anf_optimize.py`, and `compilers/zig/src/passes/ec_optimizer.zig`.
 
 ### Constant Folder (`constant-fold.ts`)
 
@@ -400,7 +401,7 @@ Key fields: `script` (hex template with `<param>` placeholders), `asm` (human-re
 
 ### Source maps
 
-Every tier supports an opt-in `--emit-source-map=<path>` CLI flag (GAP-002). When passed, after a successful compile the tier writes the artifact's `sourceMap` field as a canonical `{"mappings":[...]}` JSON object to the given path. The default behaviour (no flag) is unchanged across all tiers. Every tier's artifact carries a `sourceMap` by default; the `--no-source-map` flag (N-445) omits that key (it is a usage error together with `--emit-source-map`). It exists for artifacts too large to hold as one string, e.g. the Go-only `bn254-pairing` fixture, whose `sourceMap` alone is ~566 MB.
+Every tier supports an opt-in `--emit-source-map=<path>` CLI flag (GAP-002). When passed, after a successful compile the tier writes the artifact's `sourceMap` field as a canonical `{"mappings":[...]}` JSON object to the given path. The default behaviour (no flag) is unchanged across all tiers. Every tier's artifact carries a `sourceMap` by default; in the Go, Rust, Python, Zig, Ruby and Java CLIs the `--no-source-map` flag (N-445) omits that key (the TypeScript CLI has no such flag) (it is a usage error together with `--emit-source-map`). It exists for artifacts too large to hold as one string, e.g. the Go-only `bn254-pairing` fixture, whose `sourceMap` alone is ~566 MB.
 
 The schema is defined once in `packages/runar-ir-schema/src/artifact.ts`:
 
