@@ -102,6 +102,8 @@ const NESTED_CONTRACT_MESSAGE =
   'contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file';
 const UNSUPPORTED_CFG_MESSAGE =
   'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract';
+const RAW_STRING_MESSAGE =
+  'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string';
 function foreignImplMessage(type: string, contract: string): string {
   return `impl block for '${type}' is not allowed in a contract file: only the contract struct '${contract}' may have impl blocks; move it to another file`;
 }
@@ -233,6 +235,11 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): R
       let val = '';
       while (pos < source.length && /[a-zA-Z0-9_]/.test(peek())) {
         val += advance();
+      }
+      // X-0052: a raw string has no escapes, so read as an ordinary string
+      // `r"\"` ran on and the text of the next string became code.
+      if (/^(r|br|cr)$/.test(val) && /#*"/y.test(source.slice(pos))) {
+        errors.push(makeDiagnostic(RAW_STRING_MESSAGE, 'error', { file, line: l, column: c }));
       }
       const kwType = KEYWORDS.get(val);
       add(kwType || 'ident', val, l, c);
@@ -739,6 +746,7 @@ class RustParser extends ParserCore<RustToken> {
       // #[embed_always] (the native spelling of `@embedAlways`). A
       // #[sighash(...)] here annotates nothing and is refused.
       while (this.current().type === '#') {
+        const attrStart = this.pos;
         const attr = this.parseDirectiveAttribute();
         if (attr.kind === 'embed_always') {
           embedAlways = true;
@@ -746,6 +754,8 @@ class RustParser extends ParserCore<RustToken> {
           this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', attr.loc));
         } else if (attr.content === 'readonly') {
           readonly = true;
+        } else if (this.cfgKind(attrStart) !== null) {
+          this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
         }
       }
 

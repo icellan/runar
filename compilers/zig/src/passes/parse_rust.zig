@@ -101,7 +101,7 @@ pub fn parseRust(allocator: Allocator, source: []const u8, file_name: []const u8
     while (guard <= source.len) : (guard += 1) {
         if (t.next().kind == .eof) break;
     }
-    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated), file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment);
+    const lex_errs = lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated), file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment), file_name, RAW_STRING_MESSAGE, t.raw_string);
     // N-344: a `let` without `mut` cannot be reassigned.
     const errs = if (r.contract) |c| const_reassign.check(allocator, file_name, c, lex_errs) else lex_errs;
     return .{ .contract = r.contract, .errors = errs };
@@ -175,6 +175,8 @@ const Token = struct {
 // Tokenizer
 // ============================================================================
 
+const RAW_STRING_MESSAGE = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
+
 const Tokenizer = struct {
     source: []const u8,
     /// F-011: the first unterminated quoted literal, if any.
@@ -183,6 +185,8 @@ const Tokenizer = struct {
     unterminated_comment: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
+    /// X-0052: the first raw string literal, if any.
+    raw_string: ?lex_diag.Pos = null,
     pos: usize,
     line: u32,
     col: u32,
@@ -313,6 +317,15 @@ const Tokenizer = struct {
         if (isIdentStart(c)) {
             while (self.pos < self.source.len and isIdentChar(self.source[self.pos])) _ = self.advance();
             const text = self.source[start..self.pos];
+            // X-0052: a raw string has no escapes, so read as an ordinary string
+            // `r"\"` ran on and the text of the next string became code.
+            if (std.mem.eql(u8, text, "r") or std.mem.eql(u8, text, "br") or std.mem.eql(u8, text, "cr")) {
+                var q = self.pos;
+                while (q < self.source.len and self.source[q] == '#') q += 1;
+                if (q < self.source.len and self.source[q] == '"' and self.raw_string == null) {
+                    self.raw_string = .{ .line = sl, .col = sc };
+                }
+            }
             // Check for assert! and assert_eq! macro syntax
             if (self.pos < self.source.len and self.source[self.pos] == '!') {
                 if (std.mem.eql(u8, text, "assert") or std.mem.eql(u8, text, "assert_eq")) {
@@ -753,6 +766,8 @@ const Parser = struct {
                                 .sighash => self.addErrorAtLoc(field_attr.loc, sighash_directive.LOST_SIGHASH_ERROR),
                                 .other => if (std.mem.eql(u8, field_attr.content, "readonly")) {
                                     readonly = true;
+                                } else if (isCfgAttr(field_attr.content)) {
+                                    self.addError(UNSUPPORTED_CFG_MESSAGE);
                                 },
                             }
                         }

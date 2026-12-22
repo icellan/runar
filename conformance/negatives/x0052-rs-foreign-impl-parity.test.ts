@@ -27,13 +27,13 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
  *   - anything but functions in an impl block is REFUSED;
  *   - any other `#[cfg(...)]`, and every `#[cfg_attr(...)]`, on a top-level item
  *     or on an impl member is REFUSED: the compiler does not evaluate
- *     conditions, and `#[cfg_attr(all(), cfg(test))]` is a `#[cfg(test)]`.
+ *     conditions, and `#[cfg_attr(all(), cfg(test))]` is a `#[cfg(test)]`. On a
+ *     field of the contract struct `#[cfg(test)]` is REFUSED too;
+ *   - a raw string literal (`r"..."`, `r#"..."#`, `br`, `cr`) is REFUSED.
  *
  * What this proves, per tier: the rows below, with the shared sentences for the
  * refusals, and the no-backdoor hex for the ignored items.
- * What it does NOT prove: `#[cfg]` on a struct FIELD (still ignored: the field
- * stays in the contract); that the other formats have no
- * such shape.
+ * What it does NOT prove: that the other formats have no such shape.
  *
  * The Zig rows fail locally until runar-zig is rebuilt with Zig 0.16.0.
  */
@@ -74,6 +74,8 @@ const IGNORED: Array<{ name: string; text: string }> = [
   { name: '#[cfg(test)] static with a block operand at the top level', text: `${P2PK}\n#[cfg(test)]\nstatic K: i64 = {1} + { impl U { ${BACKDOOR} } 2 };\n` },
   { name: '#[cfg(test)] const fn, then the contract impl', text: `${CONTRACT}\n#[cfg(test)]\nconst fn k() -> i64 { 1 }\n${IMPL}` },
   { name: 'a closing brace in a string of the test module', text: `${P2PK}\n#[cfg(test)]\nmod tests { #[test] fn t() { let a = "}}"; } impl U { ${BACKDOOR} } }\n` },
+  { name: 'strings that end in an escaped backslash or an escaped quote', text: `${P2PK}\nconst A: &str = "\\\\"; const B: &str = " impl U { ${BACKDOOR} } // ";\nconst C: &str = "\\""; const D: &str = " impl U { ${BACKDOOR} } // ";\nconst E: &str = "\\u{22}"; const F: &str = " impl U { ${BACKDOOR} } // ";\n` },
+  { name: 'a raw string in a comment; r, br and cr as ordinary names', text: `${P2PK}\n// r"\\"\n/* r#"x"# */\npub struct Other { pub r: i64, pub br: i64, pub cr: i64 }\n` },
   { name: 'a helper struct without an impl block', text: `${P2PK}\npub struct Other { pub x: i64 }\n` },
   { name: 'two impl blocks of the contract struct', text: `${CONTRACT}\nimpl U { fn ok(&self, sig: &Sig) -> bool { check_sig(sig, &self.owner) } }\nimpl U { pub fn unlock(&self, sig: &Sig) { assert!(self.ok(sig)); } }\n` },
 ];
@@ -105,6 +107,16 @@ const REFUSED: Array<{ name: string; text: string; needle: string }> = [
   { name: '#[cfg_attr(all(), cfg(test))] fn inside the contract impl', text: `${CONTRACT}\nimpl U {\n    #[cfg_attr(all(), cfg(test))]\n    ${BACKDOOR}\n    pub fn unlock(&self, sig: &Sig) { assert!(check_sig(sig, &self.owner)); }\n}\n`, needle: CFG },
   // The native tiers refuse the raw identifier itself, so no shared sentence.
   { name: '#[r#cfg(test)] impl U', text: `${P2PK}\n#[r#cfg(test)]\nimpl U { ${BACKDOOR} }\n`, needle: '' },
+  // A raw string has no escapes, so `r"\"` ends at its second quote. Read as an
+  // ordinary string it ran on, and the text of the next string became code.
+  // `r#"` was already refused by the five native tiers, for the `#`.
+  { name: 'raw string ending in a backslash in a test module', text: `${P2PK}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    const A: &str = r"\\"; const B: &str = r" } impl U { ${BACKDOOR} } mod z { // ";\n}\n`, needle: '' },
+  ...['r', 'br', 'cr'].map((p) => ({ name: `${p}"..." ending in a backslash at the top level`, text: `${P2PK}\nconst A: &str = ${p}"\\"; const B: &str = r" impl U { ${BACKDOOR} } // ";\n`, needle: '' })),
+  { name: 'raw string in a statement of the contract', text: P2PK.replace('assert!(check', 'let x = r"00"; assert!(check'), needle: '' },
+  ...['r', 'br', 'cr'].map((p) => ({ name: `${p}#"..."# with a quote inside, in a test module`, text: `${P2PK}\n#[cfg(test)]\nmod tests { fn t() { let s = ${p}#"x"; } } impl U { ${BACKDOOR} } #[cfg(test)] mod z { fn q() { let t = "y"#; } }\n`, needle: '' })),
+  { name: '#[cfg(test)] on a contract struct field', text: `${CONTRACT.replace('PubKey,\n', 'PubKey,\n    #[cfg(test)]\n    pub counter: i64,\n')}${IMPL}`, needle: CFG },
+  { name: '#[cfg(not(test))] on a contract struct field', text: `${CONTRACT.replace('PubKey,\n', 'PubKey,\n    #[readonly]\n    #[cfg(not(test))]\n    pub limit: i64,\n')}${IMPL}`, needle: CFG },
+  { name: '#[cfg_attr(test, readonly)] on a contract struct field', text: `${CONTRACT.replace('#[readonly]', '#[cfg_attr(test, readonly)]')}${IMPL}`, needle: CFG },
   { name: 'a #[cfg(test)] module that is never closed', text: `${CONTRACT}\n#[cfg(test)]\nmod tests {\n${IMPL}`, needle: 'unterminated #[cfg(test)] item' },
 ];
 

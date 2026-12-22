@@ -82,7 +82,8 @@ impl P2PKH {
 
 - A plain `impl ContractName` block holds the contract's methods — no attribute is required, and multiple `impl` blocks for the same contract are merged in source order.
 - Only the contract struct's own `impl` blocks hold contract methods, and they must be at the top level of the file. An `impl` block for another type, or one inside a module, a function or a macro, is refused. So is a second contract struct in the file, a contract struct that is not at the top level, and anything but functions in an `impl` block.
-- An item under `#[cfg(test)]` (a test module, an `impl` block, one function in the contract's `impl` block) is not part of the contract, as in `rustc`: the compilers skip it. Any other `#[cfg(...)]`, and every `#[cfg_attr(...)]`, on a top-level item or on a function in an `impl` block is refused.
+- An item under `#[cfg(test)]` (a test module, an `impl` block, one function in the contract's `impl` block) is not part of the contract, as in `rustc`: the compilers skip it. Any other `#[cfg(...)]`, and every `#[cfg_attr(...)]`, on a top-level item or on a function in an `impl` block is refused. On a field of the contract struct, `#[cfg(...)]` (also `#[cfg(test)]`) and `#[cfg_attr(...)]` are refused.
+- Raw string literals (`r"..."`, `r#"..."#`, `br"..."`, `cr"..."`), char literals (`'x'`) and lifetimes (`'a`) are refused everywhere except in a comment or an ordinary string, also in a `#[cfg(test)]` module. Tests that need them go in a separate file.
 - `pub fn` marks a spending entry point; a bare `fn` (no `pub`) is a private helper.
 - The first parameter is `&self` (stateless) or `&mut self` (stateful).
 - Byte-type parameters use references (`&Sig`, `&PubKey`) to avoid ownership issues.

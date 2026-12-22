@@ -295,6 +295,8 @@ module RunarCompiler
 
     HEX_DIGITS_SET = "0123456789abcdefABCDEF"
 
+    RUST_RAW_STRING_MESSAGE = 'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string'
+
     def self.tokenize_rust(source, lex = [], file_name = "")
       tokens = []
       n = source.length
@@ -509,6 +511,14 @@ module RunarCompiler
             col += 1
             tokens << RustToken.new(kind: RustTokens::TOK_ASSERT_MACRO, value: "#{word}!", line: l, col: c)
             next
+          end
+
+          # X-0052: a raw string has no escapes, so read as an ordinary string
+          # `r"\"` ran on and the text of the next string became code.
+          if %w[r br cr].include?(word)
+            q = pos
+            q += 1 while q < n && source[q] == "#"
+            lex << Frontend.lex_error(RUST_RAW_STRING_MESSAGE, file_name, l, c) if q < n && source[q] == '"'
           end
 
           kw_kind = RUST_KEYWORDS[word]
@@ -937,6 +947,7 @@ module RunarCompiler
           # #[embed_always] (the native spelling of `@embedAlways`). A
           # #[sighash(...)] here annotates nothing and is refused.
           while check(TOK_HASH)
+            attr_start = @pos
             attr = parse_directive_attribute
             case attr[:kind]
             when :embed_always
@@ -946,6 +957,9 @@ module RunarCompiler
                                         severity: Severity::ERROR, loc: attr[:loc])
             else
               is_readonly = true if attr[:content] == "readonly"
+              if cfg_kind(attr_start)
+                @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
+              end
             end
           end
 

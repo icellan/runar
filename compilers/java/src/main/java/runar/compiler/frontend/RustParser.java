@@ -576,6 +576,16 @@ public final class RustParser {
                     continue;
                 }
 
+                // X-0052: a raw string has no escapes, so read as an ordinary string
+                // `r"\"` ran on and the text of the next string became code.
+                if (word.equals("r") || word.equals("br") || word.equals("cr")) {
+                    int q = pos;
+                    while (q < n && source.charAt(q) == '#') q++;
+                    if (q < n && source.charAt(q) == '"') {
+                        lex.add(LexDiag.at(filename, startLine, startCol, RAW_STRING_MESSAGE));
+                    }
+                }
+
                 Integer kw = KEYWORDS.get(word);
                 if (kw != null) {
                     tokens.add(new Token(kw, word, startLine, startCol));
@@ -925,6 +935,8 @@ public final class RustParser {
                                 s.addError(SighashDirective.lostDirectiveMessage("@sighash"));
                             } else if (fieldAttr.content().equals("readonly")) {
                                 readonly = true;
+                            } else if (isCfgAttr(fieldAttr.content())) {
+                                s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
                             }
                         }
 
@@ -1121,6 +1133,8 @@ public final class RustParser {
         "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
     private static final String UNSUPPORTED_CFG_MESSAGE =
         "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+    private static final String RAW_STRING_MESSAGE =
+        "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
 
     /** Whether the attribute compiles its item conditionally. */
     private static boolean isCfgAttr(String attr) {

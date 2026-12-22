@@ -22,6 +22,7 @@ const NESTED_IMPL_MESSAGE: &str = "impl block inside another item (module, funct
 const SECOND_CONTRACT_MESSAGE: &str = "more than one contract struct in the file: a contract file holds exactly one contract struct";
 const NESTED_CONTRACT_MESSAGE: &str = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
 const UNSUPPORTED_CFG_MESSAGE: &str = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+const RAW_STRING_MESSAGE: &str = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
 
 /// Whether the attribute compiles its item conditionally.
 fn is_cfg_attr(attr: &str) -> bool {
@@ -241,6 +242,13 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> Vec<Token
                 tokens.push(Token { typ: tok, line: l, col: c });
                 continue;
             }
+            // X-0052: a raw string has no escapes, so read as an ordinary string
+            // `r"\"` ran on and the text of the next string became code.
+            if matches!(val.as_str(), "r" | "br" | "cr")
+                && chars[pos..].iter().find(|&&x| x != '#') == Some(&'"')
+            {
+                errors.push(lex_error(RAW_STRING_MESSAGE, file, l, c - 1));
+            }
             let tok = match val.as_str() {
                 "use" => TokenType::Use,
                 "struct" => TokenType::Struct,
@@ -445,7 +453,12 @@ impl RustDslParser {
                                     Some(loc),
                                 )),
                                 DirectiveAttr::Other(field_attr) => {
-                                    if field_attr == "readonly" { readonly = true; }
+                                    if field_attr == "readonly" {
+                                        readonly = true;
+                                    } else if is_cfg_attr(&field_attr) {
+                                        let loc = self.loc();
+                                        self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
+                                    }
                                 }
                             }
                         }

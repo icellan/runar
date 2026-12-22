@@ -363,6 +363,17 @@ func rustTokenize(source, fileName string) ([]rustToken, []Diagnostic) {
 				tokens = append(tokens, rustToken{kind: kind, line: l, col: c})
 				continue
 			}
+			// X-0052: a raw string has no escapes, so read as an ordinary string
+			// `r"\"` ran on and the text of the next string became code.
+			if name == "r" || name == "br" || name == "cr" {
+				q := pos
+				for q < len(chars) && chars[q] == '#' {
+					q++
+				}
+				if q < len(chars) && chars[q] == '"' {
+					errs = append(errs, lexDiag(rustRawStringMsg, fileName, l, c))
+				}
+			}
 			kind := rustKeyword(name)
 			tokens = append(tokens, rustToken{kind: kind, value: name, line: l, col: c})
 			continue
@@ -587,6 +598,9 @@ func (p *rustMacroParser) parse() *ContractNode {
 							p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: &errLoc})
 						case fieldAttr.content == "readonly":
 							readonly = true
+						case isRustCfgAttr(fieldAttr.content):
+							errLoc := p.loc()
+							p.errors = append(p.errors, Diagnostic{Message: rustUnsupportedCfgMsg, Severity: SeverityError, Loc: &errLoc})
 						}
 					}
 
@@ -969,6 +983,7 @@ const (
 	rustSecondContractMsg = "more than one contract struct in the file: a contract file holds exactly one contract struct"
 	rustNestedContractMsg = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file"
 	rustUnsupportedCfgMsg = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract"
+	rustRawStringMsg      = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string"
 )
 
 // isRustCfgAttr reports whether the attribute compiles its item conditionally.

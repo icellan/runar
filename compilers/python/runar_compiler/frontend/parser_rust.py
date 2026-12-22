@@ -54,6 +54,7 @@ _UNSUPPORTED_CFG_MESSAGE = (
     "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item "
     "under it is not part of the contract"
 )
+_RAW_STRING_MESSAGE = 'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string'
 
 # D10 -- the diagnostic every tier shares. A `tx_preimage` field is the
 # implicit preimage of a stateful contract; in a contract that resolves to
@@ -507,6 +508,15 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                     tokens.append(Token(TOK_ASSERT_EQ_MACRO, "assert_eq!", l, c))
                 continue
 
+            # X-0052: a raw string has no escapes, so read as an ordinary string
+            # `r"\"` ran on and the text of the next string became code.
+            if word in ("r", "br", "cr"):
+                q = pos
+                while q < n and chars[q] == "#":
+                    q += 1
+                if q < n and chars[q] == '"':
+                    lex.append(lex_error(_RAW_STRING_MESSAGE, file_name, l, c))
+
             kw_kind = _KEYWORDS.get(word)
             if kw_kind is not None:
                 tokens.append(Token(kw_kind, word, l, c))
@@ -786,6 +796,9 @@ class _RustParser:
                                     severity=Severity.ERROR, loc=attr_loc))
                             elif field_attr == "readonly":
                                 readonly = True
+                            elif field_attr.startswith(("cfg(", "cfg_attr(")):
+                                self.errors.append(Diagnostic(
+                                    message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
 
                         # Skip optional `pub` visibility modifier
                         if self.check(TOK_PUB):
