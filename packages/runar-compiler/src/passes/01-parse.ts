@@ -1396,49 +1396,9 @@ function parseForUpdate(
 ): Statement {
   const loc = locFromNode(node, file);
 
-  // i++ or i--
-  if (node.isKind(SyntaxKind.PostfixUnaryExpression)) {
-    const postfix = node.asKindOrThrow(SyntaxKind.PostfixUnaryExpression);
-    const operand = parseExpression(postfix.getOperand(), file, errors);
-    const op = postfix.getOperatorToken();
-
-    if (op === SyntaxKind.PlusPlusToken) {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'increment_expr', operand, prefix: false, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    } else {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'decrement_expr', operand, prefix: false, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    }
-  }
-
-  // ++i or --i
-  if (node.isKind(SyntaxKind.PrefixUnaryExpression)) {
-    const prefix = node.asKindOrThrow(SyntaxKind.PrefixUnaryExpression);
-    const operand = parseExpression(prefix.getOperand(), file, errors);
-    const op = prefix.getOperatorToken();
-
-    if (op === SyntaxKind.PlusPlusToken) {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'increment_expr', operand, prefix: true, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    } else {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'decrement_expr', operand, prefix: true, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    }
-  }
-
-  // i += 1 etc. -- parse as expression statement
+  // Every update form goes through the ordinary expression converter, which
+  // tells `++` / `--` apart from the non-mutating operators (F-0270). The
+  // validator then refuses an update the loop model cannot represent.
   const expr = parseExpression(node, file, errors);
   return {
     kind: 'expression_statement',
