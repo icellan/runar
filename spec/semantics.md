@@ -358,7 +358,7 @@ The loop variable `i` is substituted with the concrete iteration value in each u
 
 > **Implementers:** `start` and `step` are on-the-wire fields of the `loop` node, not optional decorations — see `ir-format.md` §4.9. Both are always serialized, including `start: 0` and `step: 1`.
 
-**Increment and decrement as expressions.** `++` and `--` may also appear where a value is used. Postfix `x++` / `x--` yields the value before the update; prefix `++x` / `--x` yields the value after it. An expression that reads a local which a later sibling of the same expression changes with `++` / `--` (for example `x + x++`) is a compile error.
+**Increment and decrement as expressions.** `++` and `--` may also appear where a value is used. Postfix `x++` / `x--` yields the value before the update; prefix `++x` / `--x` yields the value after it. It is a compile error when an operand that is a bare local (not a parameter) is followed by a sibling operand that changes it with `++` / `--` (for example `x + x++`). Other shapes, such as `(x + 1n) + x++` or `p + p++` on a parameter `p`, compile and evaluate left to right.
 
 ### 4.5 Expression Statement
 

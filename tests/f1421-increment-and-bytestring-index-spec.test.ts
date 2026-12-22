@@ -17,6 +17,10 @@ describe('F-1421: spec rules', () => {
     expect(read('spec/semantics.md')).toContain('Postfix `x++` / `x--` yields the value before the update');
   });
 
+  it('semantics limits the read-before-++/-- refusal to bare locals', () => {
+    expect(read('spec/semantics.md')).toContain('an operand that is a bare local (not a parameter)');
+  });
+
   it('grammar does not leave ByteString indexing unstated', () => {
     expect(read('spec/grammar.md')).toContain('Indexing a `ByteString` has no defined meaning');
   });
