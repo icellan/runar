@@ -970,7 +970,7 @@ These primitives are synthesized from base opcodes, so they are **large** — la
 | `verifyECDSA_P256` | 974,024 | **1.95× over** |
 | `verifyECDSA_P384` | 1,987,394 | **3.97× over** |
 
-Whole contracts over the default, as compiled locking-script sizes (conformance goldens, except the hybrid wallets, whose sizes are those of their TypeScript examples):
+Conformance fixtures over the default, as compiled locking-script sizes taken from their goldens (constant folding off, before constructor arguments are spliced in). Your own contracts can exceed it too.
 
 | Contract or builtin | Locking script bytes |
 |---|---:|
@@ -978,9 +978,13 @@ Whole contracts over the default, as compiled locking-script sizes (conformance 
 | `verifySLHDSA_SHA2_256f` contract | 733,839 |
 | `verifySLHDSA_SHA2_192f` contract | 787,976 |
 | SchnorrZKP | 874,980 |
+| P-256 primitives | 927,607 |
 | P256Wallet (hybrid) | 955,755 |
-| EC demo | 1,331,645 |
+| R1K1Wallet (hybrid) | 956,217 |
+| EC demo, EC primitives | 1,331,645 |
+| P-384 primitives | 1,882,652 |
 | P384Wallet (hybrid) | 1,958,727 |
+| BN254 pairing (Go compiler only) | 4,723,146 |
 
 The `128s`, `192s` and `256s` SLH-DSA verifier contracts (188,579, 276,565 and 369,152 bytes) are under it.
 
