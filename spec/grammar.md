@@ -319,6 +319,8 @@ bad: FixedArray<bigint, 3> = [0n, hash(x), 0n];
 
 **Indexing semantics:**
 
+Indexing a `ByteString` has no defined meaning. The compilers do not yet refuse it consistently (the TypeScript compiler rejects `data[0n]` as an operand of `===`, `>` or `+`, but accepts `const b: ByteString = data[0n]`), so do not use it; use `substr`, `left`, `right` or `split`.
+
 - `this.arr[K]` where `K` is a bigint literal in `[0, N)` lowers to a
   direct field access. The emitted Bitcoin Script is identical to a
   hand-rolled `this.arr_K` reference -- there is no array-like runtime
