@@ -501,7 +501,7 @@ In the Bitcoin contract context, the spender provides only `(R, s)` in the unloc
 - `ecAdd(rPoint, eP)` -- computes `R + e*P` (point addition)
 - `ecPointX` / `ecPointY` -- extracts coordinates for comparison
 
-> **Note:** Each `ecMul`/`ecMulGen` call generates roughly 424 KB of Bitcoin Script due to the 257-iteration double-and-add loop. This contract's compiled script is substantial but well within BSV's limits (no opcode count limit, 32 MB stack memory limit).
+> **Note:** Each `ecMul`/`ecMulGen` call generates roughly 424 KB of Bitcoin Script due to the 257-iteration double-and-add loop. The compiled locking script is 874,980 bytes. That is within consensus limits but over the 500,000-byte default script-size policy of a BSV node, so a stock-policy node will not relay a spend of it; see [Script size and relay policy](language-reference.md#script-size-and-relay-policy).
 
 ---
 

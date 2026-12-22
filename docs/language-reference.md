@@ -970,6 +970,20 @@ These primitives are synthesized from base opcodes, so they are **large** — la
 | `verifyECDSA_P256` | 974,024 | **1.95× over** |
 | `verifyECDSA_P384` | 1,987,394 | **3.97× over** |
 
+Whole contracts over the default, as compiled locking-script sizes (conformance goldens, except the hybrid wallets, whose sizes are those of their TypeScript examples):
+
+| Contract or builtin | Locking script bytes |
+|---|---:|
+| `verifySLHDSA_SHA2_128f` contract | 533,848 |
+| `verifySLHDSA_SHA2_256f` contract | 733,839 |
+| `verifySLHDSA_SHA2_192f` contract | 787,976 |
+| SchnorrZKP | 874,980 |
+| P256Wallet (hybrid) | 955,755 |
+| EC demo | 1,331,645 |
+| P384Wallet (hybrid) | 1,958,727 |
+
+The `128s`, `192s` and `256s` SLH-DSA verifier contracts (188,579, 276,565 and 369,152 bytes) are under it.
+
 The BSV node default is `DEFAULT_MAX_SCRIPT_SIZE_POLICY_AFTER_GENESIS = 500 * ONE_KILOBYTE` (500,000 B), applied **per script** — the locking script and each unlocking script are checked separately (`src/policy/policy.h`). So a single `verifyECDSA_P256` call puts the locking script over the default on its own, before any contract logic; `verifyECDSA_P384` puts it 4× over. Even one `ecMul` plus modest surrounding logic will exceed it. There is no consensus limit in play here (`maxscriptsizepolicy` is unlimited within consensus, and `maxtxsizepolicy` defaults to 10 MB), so acceptance depends entirely on the receiving miner: a node on stock policy rejects the transaction as non-standard, a node running `maxscriptsizepolicy ≥ 2 MB` accepts and mines it. Coordinate with the target pool before the first mainnet broadcast, the same way [`docs/fri-verifier-measurements.md`](fri-verifier-measurements.md) does for the SP1 FRI verifier.
 
 > **The in-tree on-chain evidence does not test this.** `integration/regtest.sh` starts its node with `maxscriptsizepolicy=0` (unlimited), so every regtest broadcast these primitives have ever passed was against a node with the limit **disabled**. Broadcast success in the integration suite is evidence that the script is *valid*, not that it is *relayable*.
