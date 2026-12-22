@@ -3,7 +3,7 @@
 **Version:** 1.0.0-rc.1
 **Status:** Draft
 
-This document specifies the **language-agnostic contract** of Rúnar frontend parsers. Every parser -- regardless of input format (TypeScript, Solidity-like, Move-like, Go, Rust, Python, Zig, Ruby) -- must produce a `ContractNode` AST that conforms to this specification. The AST is the universal interface between the frontend (parsing) and the backend (validate, typecheck, ANF lower, stack lower, emit).
+This document specifies the **language-agnostic contract** of Rúnar frontend parsers. Every parser -- regardless of input format (TypeScript, Solidity-like, Move-like, Go, Rust, Python, Zig, Ruby, Java) -- must produce a `ContractNode` AST that conforms to this specification. The AST is the universal interface between the frontend (parsing) and the backend (validate, typecheck, ANF lower, stack lower, emit).
 
 ---
 
@@ -24,7 +24,7 @@ The root of the AST. Every parser produces exactly one `ContractNode`.
 ContractNode = {
     kind: "contract",
     name: string,                              // PascalCase contract name
-    parentClass: "SmartContract" | "StatefulSmartContract",
+    parentClass: "SmartContract" | "StatefulSmartContract" | "UnsafeSmartContract",
     properties: PropertyNode[],                // in declaration order
     constructor: MethodNode,                   // always present
     methods: MethodNode[],                     // in declaration order (excludes constructor)
@@ -35,7 +35,7 @@ ContractNode = {
 ### Rules
 
 - `name` must be a valid PascalCase identifier.
-- `parentClass` must be exactly `"SmartContract"` or `"StatefulSmartContract"`.
+- `parentClass` must be exactly `"SmartContract"`, `"StatefulSmartContract"` or `"UnsafeSmartContract"`. `UnsafeSmartContract` is stateless and additionally allows the `asm()` escape hatch (see `grammar.md`).
 - `properties` must be in the same order as they appear in the source (or struct definition).
 - `constructor` is the synthetic or explicit constructor method.
 - `methods` must be in declaration order and must not include the constructor.
@@ -44,11 +44,15 @@ ContractNode = {
 
 | Format | Contract name source | parentClass source |
 |--------|--------------------|--------------------|
-| TypeScript | `class Name extends Base` | `extends SmartContract` / `extends StatefulSmartContract` |
-| Solidity | `contract Name is Base` | `is SmartContract` / `is StatefulSmartContract` |
-| Move | `module Name { ... }` | `use runar::SmartContract` / `use runar::StatefulSmartContract` |
-| Go | `type Name struct { runar.SmartContract; ... }` | embedded `runar.SmartContract` / `runar.StatefulSmartContract` |
-| Rust | `#[runar::contract] struct Name` / `#[runar::stateful_contract] struct Name` | `#[runar::contract]` (auto-detects if any field lacks `#[readonly]`) / `#[runar::stateful_contract]` |
+| TypeScript | `class Name extends Base` | `extends SmartContract` / `StatefulSmartContract` / `UnsafeSmartContract` |
+| Solidity | `contract Name is Base` | `is SmartContract` / `is StatefulSmartContract` / `is UnsafeSmartContract` |
+| Move | `module Name { ... }` | Inferred: stateful if it has a `resource struct`, a mutable field or a `&mut` receiver; `unsafe module` selects `UnsafeSmartContract` |
+| Go | `type Name struct { runar.SmartContract; ... }` | embedded `runar.SmartContract` / `runar.StatefulSmartContract` / `runar.UnsafeSmartContract` |
+| Rust | `#[runar::contract] struct Name` / `#[runar::stateful_contract] struct Name` | `#[runar::contract]` (auto-detects if any field lacks `#[readonly]`) / `#[runar::stateful_contract]` / `#[runar::unsafe_contract]` |
+| Python | `class Name(Base)` | `SmartContract` / `StatefulSmartContract` / `UnsafeSmartContract` base class |
+| Zig | `pub const Name = struct` | `pub const Contract = runar.SmartContract;` / `runar.StatefulSmartContract` / `runar.UnsafeSmartContract` |
+| Ruby | `class Name < Base` | `< Runar::SmartContract` / `Runar::StatefulSmartContract` / `Runar::UnsafeSmartContract` |
+| Java | `class Name extends Base` | `extends SmartContract` / `StatefulSmartContract` / `UnsafeSmartContract` |
 
 ---
 
@@ -63,6 +67,8 @@ PropertyNode = {
     type: TypeNode,                  // the property's type
     readonly: boolean,               // true = immutable, false = mutable (stateful)
     initializer?: Expression,        // optional literal default value
+    embedAlways?: boolean,           // keep a readonly field in the script even if unused
+    __syntheticArrayChain?: { base, index, length }[],  // set by pass 3b only, never by a parser
     sourceLocation: SourceLocation
 }
 ```
@@ -84,6 +90,11 @@ PropertyNode = {
 | Python | `name: Type` / `name: Readonly[Type]` | `Readonly[T]` wrapper | `= value` after type |
 | Go | `Name runar.Type \`runar:"readonly"\`` | struct tag | `init()` method |
 | Rust | `#[readonly] name: Type` / `name: Type` | `#[readonly]` attribute | `init()` method |
+| Zig | `name: runar.Type,` / `name: runar.Readonly(T),` | `runar.Readonly(T)`, or inferred | `= value` after type |
+| Ruby | `prop :name, Type` / `prop :name, Type, readonly: true` | `readonly: true` option | `default:` option |
+| Java | `Type name;` / `@Readonly Type name;` | `@Readonly` annotation | `= value` after name |
+
+`embedAlways` is spelled `/** @embedAlways */` (TypeScript), the `embedAlways` modifier (Solidity), `#[embed_always]` (Move, Rust), `EmbedAlways[T]` (Python), the `runar:"readonly,embedAlways"` struct tag (Go), `runar.EmbedAlways(T)` (Zig), `embed_always: true` (Ruby) or `@EmbedAlways` (Java). It is only meaningful on readonly fields.
 
 ---
 
@@ -98,6 +109,9 @@ MethodNode = {
     params: ParamNode[],                 // in declaration order
     body: Statement[],                   // statement list
     visibility: "public" | "private",
+    sighashType?: number,                // declared BIP-143 sighash type; absent = ALL|FORKID (0x41)
+    bindingVariant?: "lowS" | "all",     // `.runar.ts` only; absent = "lowS"
+    returnType?: TypeNode,               // declared return type, when the surface can spell one
     sourceLocation: SourceLocation
 }
 ```
@@ -120,6 +134,12 @@ MethodNode = {
 | Move | `public fun name(...)` | `fun name(...)` |
 | Go | `func (c *T) Name(...)` (exported) | `func (c *T) name(...)` (unexported) |
 | Rust | `pub fn name(...)` | `fn name(...)` |
+| Python | `@public` decorator | no decorator |
+| Zig | `pub fn name(...)` | `fn name(...)` |
+| Ruby | `runar_public` before `def` | `def` without `runar_public` |
+| Java | `@Public` annotation | no `@Public` |
+
+A public method may declare its sighash type: `/** @sighash <FLAGS> */` (TypeScript), the `sighash(<FLAGS>)` modifier (Solidity), `#[sighash(<FLAGS>)]` (Move, Rust), `@public(sighash="<FLAGS>")` (Python), `//runar:sighash <FLAGS>` (Go), `runar_sighash '<FLAGS>'` (Ruby), the return type `runar.Sighash("<FLAGS>")` (Zig) or `@Sighash("<FLAGS>")` (Java). `@bindingVariant` exists only in TypeScript.
 
 ### ParamNode
 
@@ -356,7 +376,9 @@ Used for function calls (including `assert`), increment/decrement as statements,
     kind: "binary_expr",
     op: BinaryOp,
     left: Expression,
-    right: Expression
+    right: Expression,
+    operandType?: "bytes" | "numeric",   // set by the type checker, never by a parser
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -375,7 +397,9 @@ BinaryOp = "+" | "-" | "*" | "/" | "%" |
 {
     kind: "unary_expr",
     op: UnaryOp,
-    operand: Expression
+    operand: Expression,
+    operandType?: "bytes" | "numeric",   // set by the type checker, never by a parser
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -389,7 +413,9 @@ UnaryOp = "!" | "-" | "~"
 {
     kind: "call_expr",
     callee: Expression,         // Identifier or MemberExpr
-    args: Expression[]
+    args: Expression[],
+    asmReturnType?: PrimitiveTypeName,   // only on the expression form `asm<T>({...})`, `.runar.ts`
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -399,7 +425,8 @@ UnaryOp = "!" | "-" | "~"
 {
     kind: "member_expr",
     object: Expression,
-    property: string            // camelCase
+    property: string,   // camelCase
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -408,7 +435,8 @@ UnaryOp = "!" | "-" | "~"
 ```
 {
     kind: "identifier",
-    name: string                // camelCase
+    name: string,   // camelCase
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -417,7 +445,8 @@ UnaryOp = "!" | "-" | "~"
 ```
 {
     kind: "bigint_literal",
-    value: bigint               // arbitrary-precision integer
+    value: bigint,   // arbitrary-precision integer
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -428,7 +457,8 @@ All integer literals from all formats (with or without `n` suffix) must be repre
 ```
 {
     kind: "bool_literal",
-    value: boolean
+    value: boolean,
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -437,7 +467,8 @@ All integer literals from all formats (with or without `n` suffix) must be repre
 ```
 {
     kind: "bytestring_literal",
-    value: string               // hex-encoded, lowercase, even number of characters
+    value: string,   // hex-encoded, lowercase, even number of characters
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -448,7 +479,8 @@ All integer literals from all formats (with or without `n` suffix) must be repre
     kind: "ternary_expr",
     condition: Expression,
     consequent: Expression,
-    alternate: Expression
+    alternate: Expression,
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -456,16 +488,21 @@ All integer literals from all formats (with or without `n` suffix) must be repre
 |--------|---------------|
 | TypeScript | `cond ? a : b` |
 | Solidity | `cond ? a : b` |
-| Move | `if (cond) a else b` (expression) |
+| Python | `a if cond else b` |
+| Ruby | `cond ? a : b` |
+| Java | `cond ? a : b` |
+| Move | Not supported (use if/else statement) |
 | Go | Not supported (use if/else statement) |
 | Rust | Not supported (use if/else statement) |
+| Zig | Not supported (use if/else statement) |
 
 ### PropertyAccessExpr
 
 ```
 {
     kind: "property_access",
-    property: string            // camelCase property name
+    property: string,   // camelCase property name
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -477,7 +514,8 @@ Represents `this.x` access. The `this`/`self`/`c.` prefix is stripped; only the 
 {
     kind: "index_access",
     object: Expression,
-    index: Expression
+    index: Expression,
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -487,7 +525,8 @@ Represents `this.x` access. The `this`/`self`/`c.` prefix is stripped; only the 
 {
     kind: "increment_expr",
     operand: Expression,
-    prefix: boolean
+    prefix: boolean,
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -505,7 +544,8 @@ Represents `this.x` access. The `this`/`self`/`c.` prefix is stripped; only the 
 {
     kind: "decrement_expr",
     operand: Expression,
-    prefix: boolean
+    prefix: boolean,
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -516,7 +556,8 @@ Same pattern as IncrementExpr, with `--` / `-= 1` / `x = x - 1`.
 ```
 {
     kind: "array_literal",
-    elements: Expression[]
+    elements: Expression[],
+    sourceLocation?: SourceLocation
 }
 ```
 
@@ -538,7 +579,7 @@ SourceLocation = {
 }
 ```
 
-Source locations are attached to all `PropertyNode`, `MethodNode`, and `Statement` nodes. They are used for error reporting and are not part of conformance testing (different parsers may report slightly different positions for the same logical construct).
+Source locations are attached to all `PropertyNode`, `MethodNode`, and `Statement` nodes. Expression nodes may carry one too. They are used for error reporting and are not part of conformance testing (different parsers may report slightly different positions for the same logical construct).
 
 ---
 
