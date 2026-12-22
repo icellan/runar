@@ -157,11 +157,13 @@ including the 188 KB SLH-DSA script. That compares two inputs to the Java
 compiler; it is not a comparison with the TypeScript compiler's output
 (the conformance suite covers cross-compiler agreement). Raising any of
 these rows to "Deploy + Spend" needs the raw two-pass unlocking-script
-construction in that tier's integration test, mirroring the Go tests. It
-does not need a new signer: several SDKs already ship one (for example
-`SlhDsa.keygen` / `SlhDsa.sign` in Java, `Runar::SLHDSA` in Ruby,
-`slh_keygen` in Python, which requires the `slh-dsa` package, and
-`slh_sign` / `wots_sign` in Rust).
+construction in that tier's integration test, mirroring the Go tests.
+For `PostQuantumWallet` that is the only missing piece: every tier already
+has a WOTS+ signer in its SDK or test helpers. For `SPHINCSWallet`,
+TypeScript (`slhSign` in `runar-testing`), Java (`SlhDsa.keygen` /
+`SlhDsa.sign`), Ruby (`Runar::SLHDSA`), Python (`slh_keygen`, which
+requires the `slh-dsa` package) and Rust (`slh_sign`) also have signers.
+The Zig row still needs one: `runar-zig` ships SLH-DSA verification only.
 
 The fixture-level record of this is
 `conformance/witnesses/coverage-ledger.json`, where `post-quantum-wallet`
