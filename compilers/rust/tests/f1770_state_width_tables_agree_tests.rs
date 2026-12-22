@@ -70,17 +70,19 @@ fn f1770_state_width_tables_agree() {
         for extra in ["", " this.addOutput(1000n, next, this.tail);"] {
             let hex = hex_of(STATE, typ, extra);
             let reader = format!("82{}947f77{w}7f", push(width + 8));
-            assert!(count(&hex, &reader) >= 1, "{typ}{extra}: state reader width");
+            // The control has every other occurrence of these patterns and none for `v`.
+            // (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
+            // plain `at least one` would miss a drifted Sha256 reader.)
+            let control = hex_of(STATE, if typ == "PubKey" { "Addr" } else { "PubKey" }, extra);
+            let added = |needle: &str| count(&hex, needle) as i64 - count(&control, needle) as i64;
+            assert_eq!(added(&reader), 1, "{typ}{extra}: state reader width");
             let pin = format!("82{}9d", push(1 + width + 8));
             assert_eq!(count(&hex, &pin), 1, "{typ}{extra}: pinned state length");
             if raw {
                 // One check at method entry, one in the writer.
-                assert!(count(&hex, &format!("82{w}9d")) >= 2, "{typ}{extra}: state writer width");
+                assert_eq!(added(&format!("82{w}9d")), 2, "{typ}{extra}: state writer width");
             } else {
-                // The PubKey contract has the same other NUM2BIN words and none for `v`.
-                let word = format!("{w}80");
-                let control = count(&hex_of(STATE, "PubKey", extra), &word);
-                assert_eq!(count(&hex, &word), control + 1, "{typ}{extra}: state writer width");
+                assert_eq!(added(&format!("{w}80")), 1, "{typ}{extra}: state writer width");
             }
         }
 

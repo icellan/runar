@@ -67,15 +67,18 @@ describe('F-1770: every fixed-width table of the stack lowerer agrees', () => {
     for (const extra of ['', ADD_OUTPUT]) {
       it(`${type}: state reader, section length and ${extra ? 'addOutput' : 'continuation'} writer use ${width}`, () => {
         const hex = hexOf(STATE, type, extra);
-        expect(count(hex, `82${push(width + 8)}947f77${push(width)}7f`), 'reader').toBeGreaterThanOrEqual(1);
+        // The control has every other occurrence of these patterns and none for `v`.
+        // (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
+        // plain `at least one` would miss a drifted Sha256 reader.)
+        const control = hexOf(STATE, type === 'PubKey' ? 'Addr' : 'PubKey', extra);
+        const added = (needle: string): number => count(hex, needle) - count(control, needle);
+        expect(added(`82${push(width + 8)}947f77${push(width)}7f`), 'reader').toBe(1);
         expect(count(hex, `82${push(1 + width + 8)}9d`), 'state length').toBe(1);
         if (raw) {
           // One check at method entry, one in the writer.
-          expect(count(hex, `82${push(width)}9d`), 'writer').toBeGreaterThanOrEqual(2);
+          expect(added(`82${push(width)}9d`), 'writer').toBe(2);
         } else {
-          // The PubKey contract has the same other NUM2BIN words and none for `v`.
-          const word = `${push(width)}80`;
-          expect(count(hex, word), 'writer').toBe(count(hexOf(STATE, 'PubKey', extra), word) + 1);
+          expect(added(`${push(width)}80`), 'writer').toBe(1);
         }
       });
     }

@@ -75,14 +75,21 @@ def _push(n: int) -> str:
 def test_state_reader_length_and_writer_widths(typ: str, width: int, raw: bool, extra: str) -> None:
     script = _hex(STATE, typ, extra)
     w = _push(width)
-    assert script.count(f"82{_push(width + 8)}947f77{w}7f") >= 1, "reader"
+    # The control has every other occurrence of these patterns and none for `v`.
+    # (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
+    # plain `at least one` would miss a drifted Sha256 reader.)
+    control = _hex(STATE, "Addr" if typ == "PubKey" else "PubKey", extra)
+
+    def added(needle: str) -> int:
+        return script.count(needle) - control.count(needle)
+
+    assert added(f"82{_push(width + 8)}947f77{w}7f") == 1, "reader"
     assert script.count(f"82{_push(1 + width + 8)}9d") == 1, "state length"
     if raw:
         # One check at method entry, one in the writer.
-        assert script.count(f"82{w}9d") >= 2, "writer"
+        assert added(f"82{w}9d") == 2, "writer"
     else:
-        # The PubKey contract has the same other NUM2BIN words and none for `v`.
-        assert script.count(f"{w}80") == _hex(STATE, "PubKey", extra).count(f"{w}80") + 1, "writer"
+        assert added(f"{w}80") == 1, "writer"
 
 
 @pytest.mark.parametrize("typ,width,raw", WIDTHS)

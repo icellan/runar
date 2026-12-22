@@ -85,7 +85,16 @@ func TestF1770_StateWidthTablesAgree(t *testing.T) {
 		w := f1770Push(c.width)
 		for _, extra := range []string{"", " this.addOutput(1000n, next, this.tail);"} {
 			script := f1770Hex(t, f1770State, c.typ, extra)
-			if strings.Count(script, "82"+f1770Push(c.width+8)+"947f77"+w+"7f") < 1 {
+			// The control has every other occurrence of these patterns and none for `v`.
+			// (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
+			// plain `at least one` would miss a drifted Sha256 reader.)
+			other := "PubKey"
+			if c.typ == other {
+				other = "Addr"
+			}
+			control := f1770Hex(t, f1770State, other, extra)
+			added := func(needle string) int { return strings.Count(script, needle) - strings.Count(control, needle) }
+			if added("82"+f1770Push(c.width+8)+"947f77"+w+"7f") != 1 {
 				t.Errorf("%s%s: the state reader does not use width %d", c.typ, extra, c.width)
 			}
 			if strings.Count(script, "82"+f1770Push(1+c.width+8)+"9d") != 1 {
@@ -93,11 +102,10 @@ func TestF1770_StateWidthTablesAgree(t *testing.T) {
 			}
 			if c.raw {
 				// One check at method entry, one in the writer.
-				if strings.Count(script, "82"+w+"9d") < 2 {
+				if added("82"+w+"9d") != 2 {
 					t.Errorf("%s%s: the state writer does not check width %d", c.typ, extra, c.width)
 				}
-			} else if control := f1770Hex(t, f1770State, "PubKey", extra); strings.Count(script, w+"80") != strings.Count(control, w+"80")+1 {
-				// The PubKey contract has the same other NUM2BIN words and none for v.
+			} else if added(w+"80") != 1 {
 				t.Errorf("%s%s: the state writer does not use width %d", c.typ, extra, c.width)
 			}
 		}

@@ -78,18 +78,22 @@ class F1770StateWidthTablesAgreeTest < Minitest::Test
 
   def test_state_reader_length_and_writer_widths
     ['', ADD_OUTPUT].each do |extra|
-      # Has the same other NUM2BIN words as a numeric contract and none for `v`.
-      control = compile_hex(STATE, 'PubKey', extra)
+      # The control has every other occurrence of these patterns and none for `v`.
+      # (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
+      # plain `at least one` would miss a drifted Sha256 reader.)
+      controls = { 'PubKey' => compile_hex(STATE, 'PubKey', extra), 'Addr' => compile_hex(STATE, 'Addr', extra) }
       WIDTHS.each do |type, width, raw|
         hex = compile_hex(STATE, type, extra)
         w = push(width)
-        assert_operator hex.scan("82#{push(width + 8)}947f77#{w}7f").size, :>=, 1, "#{type}#{extra}: reader"
+        control = controls.fetch(type == 'PubKey' ? 'Addr' : 'PubKey')
+        added = ->(needle) { hex.scan(needle).size - control.scan(needle).size }
+        assert_equal 1, added.call("82#{push(width + 8)}947f77#{w}7f"), "#{type}#{extra}: reader"
         assert_equal 1, hex.scan("82#{push(1 + width + 8)}9d").size, "#{type}#{extra}: state length"
         if raw
           # One check at method entry, one in the writer.
-          assert_operator hex.scan("82#{w}9d").size, :>=, 2, "#{type}#{extra}: writer"
+          assert_equal 2, added.call("82#{w}9d"), "#{type}#{extra}: writer"
         else
-          assert_equal control.scan("#{w}80").size + 1, hex.scan("#{w}80").size, "#{type}#{extra}: writer"
+          assert_equal 1, added.call("#{w}80"), "#{type}#{extra}: writer"
         end
       end
     end

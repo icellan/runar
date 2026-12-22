@@ -95,17 +95,20 @@ test "F-1770: every fixed-width table of the stack lowerer agrees" {
         for ([_][]const u8{ "", ADD_OUTPUT }) |extra| {
             const hex = try hexOf(a, STATE, c.typ, extra);
             const reader = try std.fmt.allocPrint(a, "82{s}947f77{s}7f", .{ try push(a, c.width + 8), w });
-            try std.testing.expect(count(hex, reader) >= 1);
+            // The control has every other occurrence of these patterns and none for `v`.
+            // (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
+            // plain `at least one` would miss a drifted Sha256 reader.)
+            const other = if (std.mem.eql(u8, c.typ, "PubKey")) "Addr" else "PubKey";
+            const control = try hexOf(a, STATE, other, extra);
+            try std.testing.expectEqual(count(control, reader) + 1, count(hex, reader));
             const pin = try std.fmt.allocPrint(a, "82{s}9d", .{try push(a, 1 + c.width + 8)});
             try std.testing.expectEqual(@as(usize, 1), count(hex, pin));
             if (c.raw) {
                 // One check at method entry, one in the writer.
                 const check = try std.fmt.allocPrint(a, "82{s}9d", .{w});
-                try std.testing.expect(count(hex, check) >= 2);
+                try std.testing.expectEqual(count(control, check) + 2, count(hex, check));
             } else {
-                // The PubKey contract has the same other NUM2BIN words and none for `v`.
                 const word = try std.fmt.allocPrint(a, "{s}80", .{w});
-                const control = try hexOf(a, STATE, "PubKey", extra);
                 try std.testing.expectEqual(count(control, word) + 1, count(hex, word));
             }
         }

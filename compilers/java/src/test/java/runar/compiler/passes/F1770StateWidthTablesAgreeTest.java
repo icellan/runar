@@ -79,15 +79,18 @@ class F1770StateWidthTablesAgreeTest {
         String w = push(width);
         for (String extra : new String[] {"", ADD_OUTPUT}) {
             String script = hex(STATE, type, extra);
-            assertTrue(count(script, "82" + push(width + 8) + "947f77" + w + "7f") >= 1, extra + " reader");
+            // The control has every other occurrence of these patterns and none for `v`.
+            // (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
+            // plain `at least one` would miss a drifted Sha256 reader.)
+            String control = hex(STATE, type.equals("PubKey") ? "Addr" : "PubKey", extra);
+            String reader = "82" + push(width + 8) + "947f77" + w + "7f";
+            assertEquals(count(control, reader) + 1, count(script, reader), extra + " reader");
             assertEquals(1, count(script, "82" + push(1 + width + 8) + "9d"), extra + " state length");
             if (raw) {
                 // One check at method entry, one in the writer.
-                assertTrue(count(script, "82" + w + "9d") >= 2, extra + " writer");
+                assertEquals(count(control, "82" + w + "9d") + 2, count(script, "82" + w + "9d"), extra + " writer");
             } else {
-                // The PubKey contract has the same other NUM2BIN words and none for `v`.
-                assertEquals(count(hex(STATE, "PubKey", extra), w + "80") + 1, count(script, w + "80"),
-                    extra + " writer");
+                assertEquals(count(control, w + "80") + 1, count(script, w + "80"), extra + " writer");
             }
         }
 
