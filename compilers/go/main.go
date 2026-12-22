@@ -303,6 +303,15 @@ func main() {
 		var anfErr error
 		if *irFile != "" {
 			anfBytes, anfErr = os.ReadFile(*irFile)
+		} else if *sourceFile != "" {
+			// Wave 66: always obtain true pre-optimization Pass-4 ANF (before Pass 4.25
+			// constant folding and Pass 4.5 EC optimization) for BOTH stateless and stateful
+			// contracts so Lean verifies every post-Pass-4 optimization inside its own proved
+			// pipeline (avoiding missing artifact.ANF on stateless and double-folding on stateful).
+			preOptOpts := opts
+			preOptOpts.DisableConstantFolding = true
+			preOptOpts.DisableEcOptimizer = true
+			anfBytes, _, anfErr = sourceToIRJSON(*sourceFile, preOptOpts)
 		} else if artifact.ANF != nil {
 			anfBytes, anfErr = json.Marshal(artifact.ANF)
 		} else {
@@ -313,7 +322,8 @@ func main() {
 			os.Exit(1)
 		}
 		foldOn := *sourceFile != "" && !*disableConstFold
-		cert, lErr := verifyArtifactWithLean(anfBytes, artifact.Script, foldOn, *verifyLeanDirect)
+		ecOptOn := true
+		cert, lErr := verifyArtifactWithLean(anfBytes, artifact.Script, foldOn, ecOptOn, *verifyLeanDirect)
 		if lErr != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", lErr)
 			os.Exit(1)

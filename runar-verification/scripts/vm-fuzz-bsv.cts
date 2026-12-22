@@ -732,14 +732,14 @@ function genUnaryShiftEdgeCase(rng: Rng, idx: number): FuzzCase {
   return { name: `unary_shift_${idx}`, family: 'unary_shift_edge', unlockHex, lockHex };
 }
 
-function runBsvSpend(unlockHex: string, lockHex: string): { accepted: boolean; error?: string } {
+function runBsvSpend(unlockHex: string, lockHex: string, txVersion: 1 | 2 = 2): { accepted: boolean; error?: string } {
   try {
     const spend = new Spend({
       sourceTXID: '00'.repeat(32),
       sourceOutputIndex: 0,
       sourceSatoshis: 100000,
       lockingScript: LockingScript.fromHex(lockHex),
-      transactionVersion: 2,
+      transactionVersion: txVersion,
       otherInputs: [],
       outputs: [],
       inputIndex: 0,
@@ -868,7 +868,7 @@ function main() {
     const tsvPath = path.join(tmpDir, 'cases.tsv');
     fs.writeFileSync(tsvPath, cases.map((c) => `${c.name}\t${c.unlockHex}\t${c.lockHex}`).join('\n') + '\n', 'utf8');
 
-    const rawOut = execFileSync(BIN_PATH, ['--batch', tsvPath], {
+    const rawOut = execFileSync(BIN_PATH, ['--tx-version', '2', '--batch', tsvPath], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });
@@ -878,6 +878,28 @@ function main() {
       leanMap.set(r.name, r);
     }
 
+    // Wave 66: Also fuzz strict nVersion=1 (`runBsvConsensusBytes` with `requireMinimalNum = true`)
+    // across all non-Chronicle families (excluding Chronicle-only `unary_shift_edge` / `OP_2MUL`/`2DIV`/`LSHIFTNUM`/`RSHIFTNUM`)!
+    const v1Cases = cases.filter(
+      (c) =>
+        c.family !== 'unary_shift_edge' &&
+        !scriptContainsOpcode(c.lockHex, 0x8d) &&
+        !scriptContainsOpcode(c.lockHex, 0x8e) &&
+        !scriptContainsOpcode(c.lockHex, 0xb6) &&
+        !scriptContainsOpcode(c.lockHex, 0xb7),
+    );
+    const tsvV1Path = path.join(tmpDir, 'cases-v1.tsv');
+    fs.writeFileSync(tsvV1Path, v1Cases.map((c) => `${c.name}\t${c.unlockHex}\t${c.lockHex}`).join('\n') + '\n', 'utf8');
+    const rawV1Out = execFileSync(BIN_PATH, ['--tx-version', '1', '--batch', tsvV1Path], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const leanV1Map = new Map<string, LeanVmResult>();
+    for (const line of rawV1Out.split('\n').filter((l) => l.trim().length > 0)) {
+      const r = JSON.parse(line) as LeanVmResult;
+      leanV1Map.set(r.name, r);
+    }
+
     // Wave 63: 3-way differential fuzzing with Go go-sdk interpreter when present.
     const useGoOracle = fs.existsSync(GO_ORACLE_PATH);
     if (REQUIRE_GO_ORACLE && !useGoOracle) {
@@ -885,14 +907,23 @@ function main() {
       process.exit(2);
     }
     const goMap = new Map<string, { accepted: boolean; error: string | null }>();
+    const goV1Map = new Map<string, { accepted: boolean; error: string | null }>();
     if (useGoOracle) {
-      const goRaw = execFileSync(GO_ORACLE_PATH, ['--batch', tsvPath], {
+      const goRaw = execFileSync(GO_ORACLE_PATH, ['-tx-version', '2', '--batch', tsvPath], {
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
       });
       for (const line of goRaw.split('\n').filter((l) => l.trim().length > 0)) {
         const r = JSON.parse(line) as { name: string; accepted: boolean; error: string | null };
         goMap.set(r.name, r);
+      }
+      const goV1Raw = execFileSync(GO_ORACLE_PATH, ['-tx-version', '1', '--batch', tsvV1Path], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      for (const line of goV1Raw.split('\n').filter((l) => l.trim().length > 0)) {
+        const r = JSON.parse(line) as { name: string; accepted: boolean; error: string | null };
+        goV1Map.set(r.name, r);
       }
     }
 
@@ -913,7 +944,7 @@ function main() {
         console.error(`FATAL: missing Lean result for ${c.name}`);
         process.exit(2);
       }
-      const bsv = runBsvSpend(c.unlockHex, c.lockHex);
+      const bsv = runBsvSpend(c.unlockHex, c.lockHex, 2);
       const goRes = useGoOracle ? goMap.get(c.name) : undefined;
       if (useGoOracle && !goRes) {
         console.error(`FATAL: missing Go go-sdk result for ${c.name}`);
@@ -943,11 +974,28 @@ function main() {
       byFamily.set(c.family, stat);
     }
 
+    let v1Drifts = 0;
+    for (const c of v1Cases) {
+      const lean = leanV1Map.get(c.name);
+      if (!lean) {
+        console.error(`FATAL: missing Lean v1 result for ${c.name}`);
+        process.exit(2);
+      }
+      const bsv = runBsvSpend(c.unlockHex, c.lockHex, 1);
+      const goRes = useGoOracle ? goV1Map.get(c.name) : undefined;
+      const leanBsvDrift = lean.accepted !== bsv.accepted;
+      const goDrift = goRes !== undefined && goRes.accepted !== lean.accepted;
+      if (leanBsvDrift || goDrift) {
+        v1Drifts++;
+        drifts.push({ c: { ...c, name: `v1/${c.name}` }, lean, bsv, go: goRes });
+      }
+    }
+
     const modeTag = useGoOracle
       ? `3-way (Lean == @bsv/sdk == go-sdk; ${goKnownRShiftNumBugs} known upstream go-sdk v1.2.21 negative-OP_RSHIFTNUM bug)`
       : '2-way (Lean == @bsv/sdk)';
     console.log(
-      `[vm-fuzz-bsv] ${modeTag} seed=${opts.seed} programs=${cases.length} accepted=${acceptedCount} rejected=${rejectedCount} unexpectedDrifts=${drifts.length}`,
+      `[vm-fuzz-bsv] ${modeTag} seed=${opts.seed} programs=${cases.length} v2 + ${v1Cases.length} strict-v1 (accepted=${acceptedCount}, rejected=${rejectedCount}, v1Drifts=${v1Drifts}, unexpectedDrifts=${drifts.length})`,
     );
     for (const [fam, st] of [...byFamily.entries()].sort()) {
       console.log(`  ${fam.padEnd(14)}: ${st.total} programs (${st.accepted} accepted, ${st.total - st.accepted} rejected, ${st.drifts} drifts)`);

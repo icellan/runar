@@ -1204,7 +1204,7 @@ theorem ast_to_script_cf_cleanStack_acceptAgrees
     (hProps : PropsMatch c.properties initialAnf)
     (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
     acceptAgreesClean
-      (Frontend.evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (Frontend.evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
     (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
       sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by
@@ -1263,7 +1263,7 @@ theorem ast_to_script_foldOn_cf_cleanStack_acceptAgrees
     (hProps : PropsMatch c.properties initialAnf)
     (hParams : ParamsBound (m.params.map (·.name)) initialAnf) :
     acceptAgreesClean
-      (Frontend.evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (Frontend.evalMethodAST Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
     (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
       sFinal.stack.length = 1 ∧ sFinal.altstack = []) := by

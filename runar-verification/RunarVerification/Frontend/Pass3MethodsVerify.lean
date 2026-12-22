@@ -410,7 +410,7 @@ theorem typecheckExprM_sound (methods : List MethodAST) :
       | error _ => rw [hEvs] at hEval; cases hEval
       | ok vs =>
           rw [hEvs] at hEval; dsimp only at hEval
-          cases hCall : callBuiltin? fn vs with
+          cases hCall : callBuiltin? fn vs s.txCtx with
           | error _ => rw [hCall] at hEval; cases hEval
           | ok optV =>
               rw [hCall] at hEval; dsimp only at hEval
@@ -459,7 +459,7 @@ theorem typecheckExprM_sound (methods : List MethodAST) :
                     rw [hEvs] at hEval; dsimp only at hEval
                     rw [hLk] at hEval; dsimp only at hEval
                     cases hBody : evalStmtsFuel methods fuel
-                        { params := bindASTArgs vs (callee.params.map (·.name)), props := s.props, locals := [] }
+                        { params := bindASTArgs vs (callee.params.map (·.name)), props := s.props, locals := [], txCtx := s.txCtx }
                         callee.body with
                     | error _ => rw [hBody] at hEval; cases hEval
                     | ok pair =>
@@ -468,11 +468,11 @@ theorem typecheckExprM_sound (methods : List MethodAST) :
                         have hArgsTy := typecheckExprsM_sound methods (fuel + 1) Γp Γprop Γl s args argTys vs hState hArgs hEvs
                         have hParamsTy := envTyped_bindASTArgs callee.params vs (allPairwiseP_of_eq_map hArgsTy hEq)
                         have hCalleeState : TypedState (paramsToTyCtx callee.params) Γprop []
-                            { params := bindASTArgs vs (callee.params.map (·.name)), props := s.props, locals := [] } :=
+                            { params := bindASTArgs vs (callee.params.map (·.name)), props := s.props, locals := [], txCtx := s.txCtx } :=
                           ⟨hParamsTy, hState.propsOk, fun _ _ h => by simp [lookupTy] at h, fun _ _ => rfl⟩
                         have hRet := typecheckHelperRetM_sound methods fuel
                           (paramsToTyCtx callee.params) Γprop []
-                          { params := bindASTArgs vs (callee.params.map (·.name)), props := s.props, locals := [] }
+                          { params := bindASTArgs vs (callee.params.map (·.name)), props := s.props, locals := [], txCtx := s.txCtx }
                           callee.body τ retOpt sOut hCalleeState hTy hBody
                         cases retOpt with
                         | some rv =>
@@ -905,17 +905,18 @@ def typecheckContractStrictM (c : ContractAST) : Bool :=
 theorem typecheckMethodStrictM_sound
     (c : ContractAST) (m : MethodAST) (fuel : Nat) (Γl' : TyCtx)
     (params props : List (String × Value)) (ret : Option Value) (s' : ASTState)
+    {initTxCtx : ByteArray}
     (hTy : typecheckMethodStrictM c.methods c.properties fuel m = some Γl')
     (hParams : EnvTyped (paramsToTyCtx m.params) params)
     (hProps : EnvTyped (propsToTyCtx c.properties) props)
-    (hEval : evalMethodAST fuel c m params props = .ok (ret, s')) :
+    (hEval : evalMethodAST fuel c m params props initTxCtx = .ok (ret, s')) :
     TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none := by
   have hInit : TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) []
-      { params := params, props := props, locals := [] } :=
+      { params := params, props := props, locals := [], txCtx := initTxCtx } :=
     ⟨hParams, hProps, fun _ _ h => by simp [lookupTy] at h, fun _ _ => rfl⟩
   have ⟨hSt, hRet⟩ := typecheckStmtsStrictM_sound c.methods fuel m.body
     (paramsToTyCtx m.params) (propsToTyCtx c.properties) [] Γl' none
-    { params := params, props := props, locals := [] } s' ret hInit hTy hEval
+    { params := params, props := props, locals := [], txCtx := initTxCtx } s' ret hInit hTy hEval
   refine ⟨hSt, ?_⟩
   cases ret with
   | none => rfl
@@ -939,10 +940,10 @@ theorem pass3M_to_script_cf_acceptAgrees
     (hTyParams : EnvTyped (paramsToTyCtx m.params) initialAnf.params)
     (hTyProps : EnvTyped (propsToTyCtx c.properties) initialAnf.props) :
     (∃ Γl', typecheckMethodStrictM c.methods c.properties Stack.Lower.defaultInlineBudget m = some Γl' ∧
-      ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props = .ok (ret, s') →
+      ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx = .ok (ret, s') →
         TypedState (paramsToTyCtx m.params) (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     Stack.Eval.acceptAgrees
-      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props)
+      (evalMethodAST Stack.Lower.defaultInlineBudget c m initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   have hM : (typecheckMethodStrictM c.methods c.properties Stack.Lower.defaultInlineBudget m).isSome = true := by
     unfold typecheckContractStrictM at hPass3
@@ -981,12 +982,12 @@ theorem pass3M_to_script_dispatch_acceptAgrees
     (∃ Γl', typecheckMethodStrictM c.methods c.properties Stack.Lower.defaultInlineBudget
         ((c.methods.filter (·.isPublic))[sel]'hSel) = some Γl' ∧
       ∀ ret s', evalMethodAST Stack.Lower.defaultInlineBudget c
-          ((c.methods.filter (·.isPublic))[sel]'hSel) initialAnf.params initialAnf.props = .ok (ret, s') →
+          ((c.methods.filter (·.isPublic))[sel]'hSel) initialAnf.params initialAnf.props initialAnf.txCtx = .ok (ret, s') →
         TypedState (paramsToTyCtx ((c.methods.filter (·.isPublic))[sel]'hSel).params)
           (propsToTyCtx c.properties) Γl' s' ∧ ret = none) ∧
     Stack.Eval.acceptAgrees
       (evalMethodAST Stack.Lower.defaultInlineBudget c ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props)
+        initialAnf.params initialAnf.props initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   let m := (c.methods.filter (·.isPublic))[sel]'hSel

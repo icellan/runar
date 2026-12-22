@@ -714,12 +714,26 @@ theorem op0NotEqual_bytes_17_accepts :
 
 /-! ## Part 3: Transaction-Bound `OP_CHECKSIG` + `OP_CODESEPARATOR` + `NULLFAIL` (F3, D2) -/
 
-/-- BSV execution policy/consensus flags relevant to script verification. -/
+/-- BSV execution policy/consensus flags relevant to script verification.
+Wave 66: separates BIP-147 `requireNullDummy` from BIP-146 `requireNullFail` and provides
+explicit `nVersion1` (strict numeric `MINIMALDATA`) and `nVersion2` (Chronicle / relaxed
+numeric `MINIMALDATA`) presets. -/
 structure BsvExecFlags where
   requireNullFail : Bool := true
+  requireNullDummy : Bool := true
   requireMinimalNum : Bool := true
   postGenesis : Bool := true
   deriving Repr, DecidableEq
+
+/-- Post-Genesis BSV consensus flags for `nVersion = 1` transactions (`SCRIPT_VERIFY_MINIMALDATA`
++ BIP-146 `NULLFAIL` + BIP-147 `NULLDUMMY`). -/
+def BsvExecFlags.nVersion1 : BsvExecFlags :=
+  { requireNullFail := true, requireNullDummy := true, requireMinimalNum := true, postGenesis := true }
+
+/-- Post-Genesis BSV execution flags for `nVersion = 2` (Chronicle) transactions, where
+`@bsv/sdk` and `go-sdk` relax numeric `MINIMALDATA` checks while retaining `NULLFAIL` + `NULLDUMMY`. -/
+def BsvExecFlags.nVersion2 : BsvExecFlags :=
+  { requireNullFail := true, requireNullDummy := true, requireMinimalNum := false, postGenesis := true }
 
 /-- Transaction-bound `OP_CHECKSIG` step parameterized by an explicit ECDSA verifier
 `ecdsaVerify (derSig, pubKey, sighash32)`, a BIP-143 sighash computation
@@ -803,17 +817,17 @@ theorem txBoundCheckSig_agrees_with_base_when_bound
     (sig pk : ByteArray) (rest : List Value) (s : StackState)
     (hStk : s.stack = .vBytes pk :: .vBytes sig :: rest)
     (hBound :
-      ANF.Eval.Crypto.checkSig sig pk =
+      ANF.Eval.Crypto.checkSigTx s.preimage sig pk =
         (if sig.size == 0 then false
          else if (sig.get! (sig.size - 1) &&& 0x40) == 0 then false
          else match computeSighash codeSep (sig.get! (sig.size - 1)) with
               | some sh => ecdsaVerify (sig.extract 0 (sig.size - 1)) pk sh
               | none => false))
-    (hNullFailSafe : sig.size = 0 ∨ ANF.Eval.Crypto.checkSig sig pk = true) :
+    (hNullFailSafe : sig.size = 0 ∨ ANF.Eval.Crypto.checkSigTx s.preimage sig pk = true) :
     txBoundCheckSig ecdsaVerify computeSighash codeSep flags sig pk rest s =
       runOpcode "OP_CHECKSIG" s := by
   have hBase : runOpcode "OP_CHECKSIG" s =
-      .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSig sig pk))) := by
+      .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSigTx s.preimage sig pk))) := by
     cases s; simp only at hStk; subst hStk; rfl
   rw [hBase]
   unfold txBoundCheckSig

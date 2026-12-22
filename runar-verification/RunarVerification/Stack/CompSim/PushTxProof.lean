@@ -1114,7 +1114,7 @@ private theorem runOps_pushTxDerAndVerify (h pre : ByteArray) (flag : UInt8)
     (rest : List Value) (s : StackState)
     (hStk : s.stack = .vBytes (reverseBytes (encodeMinimalLE (anySScalar h))) :: .vBytes pre :: rest) :
     runOps (pushTxDerPreFlagOps ++ [.push (.bytes (ByteArray.mk #[flag]))] ++ pushTxDerPostFlagOps) s =
-      if Crypto.checkSig (anySDerSig h flag) anySPubKey then
+      if Crypto.checkSigTx s.preimage (anySDerSig h flag) anySPubKey then
         .ok { s with stack := .vBytes pre :: rest }
       else
         .error .assertFailed := by
@@ -1134,20 +1134,20 @@ private theorem runOps_pushTxDerAndVerify (h pre : ByteArray) (flag : UInt8)
   simp only at hStk; subst hStk
   simp only [anySDerSig, runOps, stepNonIf, runOpcode, liftBytesBin, popN,
     StackState.pop?, StackState.push, asBytesNum?, asBytes?]
-  cases Crypto.checkSig _ anySPubKey <;> rfl
+  cases Crypto.checkSigTx preImg _ anySPubKey <;> rfl
 
 /-- **Master Symbolic Execution Theorem for the 422-Byte `OP_PUSH_TX` Blob.**
 
 For **every** preimage `pre` with `(Crypto.hash256 pre).size = 32`, **every** sighash
 flag byte `flag : UInt8`, and **every** stack tail `rest`, running the exact decoded
 316-op `pushTxLowSOps flag` on `.vBytes pre :: rest` evaluates deterministically to
-`OP_CHECKSIGVERIFY(anySDerSig (hash256 pre) flag, anySPubKey)` and leaves `s` untouched
+`OP_CHECKSIGVERIFY(anySDerSig (hash256 pre) flag, anySPubKey)` under `s.preimage` and leaves `s` untouched
 on acceptance (or `.error .assertFailed` on rejection). -/
 theorem runOps_pushTxLowSOps_eq (flag : UInt8) (pre : ByteArray) (rest : List Value) (s : StackState)
     (hHash32 : (Crypto.hash256 pre).size = 32)
     (hStk : s.stack = .vBytes pre :: rest) :
     runOps (pushTxLowSOps flag) s =
-      if Crypto.checkSig (anySDerSig (Crypto.hash256 pre) flag) anySPubKey then .ok s
+      if Crypto.checkSigTx s.preimage (anySDerSig (Crypto.hash256 pre) flag) anySPubKey then .ok s
       else .error .assertFailed := by
   unfold pushTxLowSOps pushTxPrefixOps
   simp only [List.append_assoc]
@@ -1175,41 +1175,46 @@ theorem runOps_pushTxLowSOps_eq (flag : UInt8) (pre : ByteArray) (rest : List Va
     cases s; simp only at hStk; subst hStk; rfl
   rw [hEqS]
 
-/-! ## 7. Direct Zero-Axiom Discharge of `PushTxBindingSound` -/
+/-! ## 7. Direct Zero-Axiom Discharge of `PushTxBindingSoundFor` -/
 
-/-- Semantic consistency between the abstract `authBackend`, `hashBackend`, and
-`preimageBackend` oracles for a sighash flag byte `flag`:
+/-- Transaction-indexed semantic consistency between the abstract `authBackend`,
+`hashBackend`, and `preimageBackend` oracles for a transaction context `txCtx` and
+sighash flag byte `flag`:
 1. `hash256` always returns a 32-byte digest.
 2. Checking the derived Any-S low-S DER signature `anySDerSig (hash256 pre) flag`
-   under `anySPubKey` agrees with `Crypto.checkPreimage pre` (justified by
-   `anySPrivKey_mul_G_eq_anySPub` + `anyS_ecdsa_congruence`). -/
-structure PushTxOracleConsistent (flag : UInt8) : Prop where
+   under `anySPubKey` at `txCtx` agrees with `Crypto.checkPreimageTx txCtx pre`. -/
+structure PushTxOracleConsistentFor (txCtx : ByteArray) (flag : UInt8) : Prop where
   hash256_size : ∀ pre : ByteArray, (Crypto.hash256 pre).size = 32
   checkSig_anyS_eq_checkPreimage : ∀ pre : ByteArray,
-    Crypto.checkSig (anySDerSig (Crypto.hash256 pre) flag) anySPubKey =
-      Crypto.checkPreimage pre
+    Crypto.checkSigTx txCtx (anySDerSig (Crypto.hash256 pre) flag) anySPubKey =
+      Crypto.checkPreimageTx txCtx pre
 
-/-- **Direct Wave 3b Discharge of `PushTxBindingSound` for the 422-Byte `OP_PUSH_TX` Blob.**
+/-- Legacy `ByteArray.empty`-context abbreviation for `PushTxOracleConsistentFor`. -/
+abbrev PushTxOracleConsistent (flag : UInt8) : Prop :=
+  PushTxOracleConsistentFor ByteArray.empty flag
 
-Eliminates the opaque blob assumption from `compileSafe_compSim_stateful_acceptAgrees`:
-given `validPushTxFlagByte fByte` (holds for `0x41` and every `SIGHASH_FORKID` flag)
-and `PushTxOracleConsistent fByte`, the exact 316-op sequence `pushTxLowSOps fByte`
-satisfies all 4 fields of `PushTxBindingSound` (`emittable`, `emitEq`, `canonFix`,
-`runSpec`) for `Lower.checkPreimageBindingBytesFor flag .lowS`.
-
-Zero axioms, zero `sorry`, zero `native_decide`. -/
-theorem pushTxBindingSound_lowS (flag : Option Nat)
+/-- **Direct Wave 67 Tx-Indexed Discharge of `PushTxBindingSoundFor` for the 422-Byte `OP_PUSH_TX` Blob.** -/
+theorem pushTxBindingSoundFor_lowS (txCtx : ByteArray) (flag : Option Nat)
     (hf : validPushTxFlagByte (pushTxFlagByte flag))
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte flag)) :
-    PushTxBindingSound
+    (hOracle : PushTxOracleConsistentFor txCtx (pushTxFlagByte flag)) :
+    PushTxBindingSoundFor txCtx
       (Lower.checkPreimageBindingBytesFor flag .lowS)
       (pushTxLowSOps (pushTxFlagByte flag)) where
   emittable := compEmittableOpsExt_pushTxLowSOps (pushTxFlagByte flag) hf
   emitEq    := emitOps_pushTxLowSOps_for flag hf
   canonFix  := canonOpsExt_pushTxLowSOps (pushTxFlagByte flag) hf
-  runSpec   := fun pre rest s hStk => by
+  runSpec   := fun pre rest s hPre hStk => by
     rw [runOps_pushTxLowSOps_eq (pushTxFlagByte flag) pre rest s (hOracle.hash256_size pre) hStk,
-      hOracle.checkSig_anyS_eq_checkPreimage pre]
+      hPre, hOracle.checkSig_anyS_eq_checkPreimage pre]
+
+/-- Legacy `ByteArray.empty`-context specialization of `pushTxBindingSoundFor_lowS`. -/
+theorem pushTxBindingSound_lowS (flag : Option Nat)
+    (hf : validPushTxFlagByte (pushTxFlagByte flag))
+    (hOracle : PushTxOracleConsistent (pushTxFlagByte flag)) :
+    PushTxBindingSound
+      (Lower.checkPreimageBindingBytesFor flag .lowS)
+      (pushTxLowSOps (pushTxFlagByte flag)) :=
+  pushTxBindingSoundFor_lowS ByteArray.empty flag hf hOracle
 
 end CompSim
 end RunarVerification.Stack

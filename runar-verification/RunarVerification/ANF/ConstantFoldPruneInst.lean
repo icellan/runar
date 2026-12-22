@@ -40,7 +40,7 @@ theorem isNonNest_noLoop {v : ANFValue} (h : isNonNest v = true) :
 the same non-binding state components. -/
 def LeafRel : EvalResult (Value × State) → EvalResult (Value × State) → Prop
   | .ok (v1, t1), .ok (v2, t2) =>
-      v1 = v2 ∧ t1.params = t2.params ∧ t1.props = t2.props ∧ t1.outputs = t2.outputs
+      v1 = v2 ∧ t1.params = t2.params ∧ t1.props = t2.props ∧ t1.outputs = t2.outputs ∧ t1.txCtx = t2.txCtx
   | .error _, .error _ => True
   | _, _ => False
 
@@ -52,7 +52,7 @@ theorem LeafRel.bind {α : Type} {X : EvalResult α} {k1 k2 : α → EvalResult 
 
 theorem LeafRel.okSame {v : Value} {t1 t2 : State} {N : List String} (h : PRel N t1 t2) :
     LeafRel (.ok (v, t1)) (.ok (v, t2)) :=
-  ⟨rfl, h.1, h.2.1, h.2.2.1⟩
+  ⟨rfl, h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
 
 /-- Leaf congruence + bindings-untouched ⇒ the `PairOK.leaf` obligation. -/
 theorem leaf_of_leafRel {F1 F2 : EvalFam} (L1 : F1.Laws) (L2 : F2.Laws)
@@ -74,11 +74,11 @@ theorem leaf_of_leafRel {F1 F2 : EvalFam} (L1 : F1.Laws) (L2 : F2.Laws)
           obtain ⟨val1, t1⟩ := q1
           obtain ⟨val2, t2⟩ := q2
           rw [e1, e2] at hl
-          obtain ⟨hv, hpa, hpr, ho⟩ := hl
+          obtain ⟨hv, hpa, hpr, ho, htx⟩ := hl
           have hb1 := L1.leafBind s1 v val1 t1 hNN e1
           have hb2 := L2.leafBind s2 v val2 t2 hNN e2
-          refine ⟨fun _ => hv, hpa, hpr, ho, fun x hx => ?_⟩
-          have hx' := hP.2.2.2 x (by simp [hx])
+          refine ⟨fun _ => hv, hpa, hpr, ho, htx, fun x hx => ?_⟩
+          have hx' := hP.2.2.2.2 x (by simp [hx])
           unfold State.lookupBinding at hx' ⊢
           rw [hb1, hb2]; exact hx'
 
@@ -187,7 +187,7 @@ theorem leafRel_core (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
       exact LeafRel.bind fun _ => LeafRel.bind fun _ => okS _
   | call func args =>
       have h1 := hP.mapM_lookupRef_eq args (by intro x hx; simpa [collectRefsFromValue] using hx)
-      unfold evalValue; rw [← h1]
+      unfold evalValue; rw [← h1, hP.2.2.2.1]
       refine LeafRel.bind fun _ => LeafRel.bind fun r => ?_
       cases r
       · exact trivial
@@ -205,11 +205,11 @@ theorem leafRel_core (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
       have h1 := hP.lookupRef_eq (x := ref) (by simp [collectRefsFromValue])
       unfold evalValue; simp only [← h1]
       refine LeafRel.bind fun w => ?_
-      exact ⟨rfl, hP.1, by simp [State.setProp, hP.2.1], hP.2.2.1⟩
+      exact ⟨rfl, hP.1, by simp [State.setProp, hP.2.1], hP.2.2.1, hP.2.2.2.1⟩
   | getStateScript => unfold evalValue; exact okS _
   | checkPreimage pre _ _ =>
       have h1 := hP.lookupRef_eq (x := pre) (by simp [collectRefsFromValue])
-      unfold evalValue; simp only [← h1]
+      unfold evalValue; simp only [← h1, hP.2.2.2.1]
       refine LeafRel.bind fun w => ?_
       cases w.asBytes?
       · exact trivial
@@ -220,19 +220,19 @@ theorem leafRel_core (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
       have h2 := hP.mapM_lookupRef_eq sv (by intro x hx; simp [collectRefsFromValue, hx])
       rw [evalValue_addOutput_eq, evalValue_addOutput_eq]; simp only [← h1, ← h2]
       exact LeafRel.bind fun _ => LeafRel.bind fun _ =>
-        ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1]⟩
+        ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1], hP.2.2.2.1⟩
   | addRawOutput sats sb =>
       have h1 := lookupInt_congr (hP.lookupRef_eq (x := sats) (by simp [collectRefsFromValue]))
       have h2 := lookupBytes_congr (hP.lookupRef_eq (x := sb) (by simp [collectRefsFromValue]))
       rw [evalValue_addRawOutput_eq, evalValue_addRawOutput_eq]; simp only [← h1, ← h2]
       exact LeafRel.bind fun _ => LeafRel.bind fun _ =>
-        ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1]⟩
+        ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1], hP.2.2.2.1⟩
   | addDataOutput sats sb =>
       have h1 := lookupInt_congr (hP.lookupRef_eq (x := sats) (by simp [collectRefsFromValue]))
       have h2 := lookupBytes_congr (hP.lookupRef_eq (x := sb) (by simp [collectRefsFromValue]))
       rw [evalValue_addDataOutput_eq, evalValue_addDataOutput_eq]; simp only [← h1, ← h2]
       exact LeafRel.bind fun _ => LeafRel.bind fun _ =>
-        ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1]⟩
+        ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1], hP.2.2.2.1⟩
   | arrayLiteral elems =>
       have h1 := hP.mapM_lookupRef_eq elems (by intro x hx; simpa [collectRefsFromValue] using hx)
       unfold evalValue; rw [← h1]
@@ -350,18 +350,18 @@ theorem leafRel_methodCall_P (ms1 ms2 : List ANFMethod) (hms : checkPruneMethods
   · rw [h1, h2]
     obtain ⟨_, hpar, _, hbody⟩ := checkPruneMethodB_spec hc
     dsimp only
-    rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP.lookupRef_eq (by simp [hx])), ← hP.2.1]
+    rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP.lookupRef_eq (by simp [hx])), ← hP.2.1, ← hP.2.2.2.1]
     refine LeafRel.bind fun bp => ?_
     have hSim := simB corePair m1.body m2.body [] [] true
-      { params := bp, props := s1.props } { params := bp, props := s1.props }
+      { params := bp, props := s1.props, txCtx := s1.txCtx } { params := bp, props := s1.props, txCtx := s1.txCtx }
       hbody (PRel.refl _ _) (BoundIn.nil _)
-    cases hE1 : evalBindings { params := bp, props := s1.props } m1.body with
+    cases hE1 : evalBindings { params := bp, props := s1.props, txCtx := s1.txCtx } m1.body with
     | error _ =>
-        cases hE2 : evalBindings { params := bp, props := s1.props } m2.body with
+        cases hE2 : evalBindings { params := bp, props := s1.props, txCtx := s1.txCtx } m2.body with
         | error _ => exact trivial
         | ok _ => simp only [coreFam] at hSim; rw [hE1, hE2] at hSim; exact absurd hSim id
     | ok c1 =>
-        cases hE2 : evalBindings { params := bp, props := s1.props } m2.body with
+        cases hE2 : evalBindings { params := bp, props := s1.props, txCtx := s1.txCtx } m2.body with
         | error _ => simp only [coreFam] at hSim; rw [hE1, hE2] at hSim; exact absurd hSim id
         | ok c2 =>
             simp only [coreFam] at hSim
@@ -379,7 +379,7 @@ theorem leafRel_methodCall_P (ms1 ms2 : List ANFMethod) (hms : checkPruneMethods
               rw [hLast, hg]
               cases c2.lookupBinding b2.name
               · exact trivial
-              · exact ⟨rfl, hP.1, hP.2.1, hP.2.2.1⟩
+              · exact ⟨rfl, hP.1, hP.2.1, hP.2.2.1, hP.2.2.2.1⟩
 
 def pFam (ms : List ANFMethod) : EvalFam :=
   ⟨evalValueP ms, evalBindingsP ms, fun b iv n s cur step => runLoopP ms n b iv s cur step⟩
@@ -481,17 +481,19 @@ theorem serializeStatePropsChecked_congr (props : List ANFProperty) {s1 s2 : Sta
 
 theorem foldl_setProp_rel :
     ∀ (xs : List (String × Value)) (s1 s2 : State),
-      s1.params = s2.params → s1.props = s2.props → s1.outputs = s2.outputs →
+      s1.params = s2.params → s1.props = s2.props → s1.outputs = s2.outputs → s1.txCtx = s2.txCtx →
       (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s1).params =
         (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s2).params ∧
       (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s1).props =
         (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s2).props ∧
       (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s1).outputs =
-        (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s2).outputs
-  | [], _, _, h1, h2, h3 => ⟨h1, h2, h3⟩
-  | (nm, val) :: rest, s1, s2, h1, h2, h3 => by
+        (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s2).outputs ∧
+      (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s1).txCtx =
+        (xs.foldl (fun st (p : String × Value) => st.setProp p.1 p.2) s2).txCtx
+  | [], _, _, h1, h2, h3, h4 => ⟨h1, h2, h3, h4⟩
+  | (nm, val) :: rest, s1, s2, h1, h2, h3, h4 => by
       simp only [List.foldl_cons]
-      exact foldl_setProp_rel rest _ _ h1 (by simp [State.setProp, h2]) h3
+      exact foldl_setProp_rel rest _ _ h1 (by simp [State.setProp, h2]) h3 h4
 
 section Stateful
 
@@ -531,7 +533,7 @@ theorem leafRel_noCall (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
   | arrayLiteral _ => simp [isCoreLeafNC] at hC
   | call func args =>
       have h1 := hP.mapM_lookupRef_eq args (by intro x hx; simpa [collectRefsFromValue] using hx)
-      unfold evalValuePSNoCall; rw [← h1]
+      unfold evalValuePSNoCall; rw [← h1, hP.2.2.2.1]
       refine LeafRel.bind fun _ => LeafRel.bind fun r => ?_
       cases r
       · exact trivial
@@ -543,13 +545,13 @@ theorem leafRel_noCall (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
       exact LeafRel.bind fun _ => okS _
   | checkPreimage pre _ _ =>
       have h1 := hP.lookupRef_eq (x := pre) (by simp [collectRefsFromValue])
-      unfold evalValuePSNoCall; simp only [← h1]
+      unfold evalValuePSNoCall; simp only [← h1, hP.2.2.2.1]
       refine LeafRel.bind fun w => ?_
       cases w.asBytes? with
       | none => exact trivial
       | some bytes =>
           dsimp only
-          by_cases hc : (!Crypto.checkPreimage bytes) = true
+          by_cases hc : (!Crypto.checkPreimageTx s2.txCtx bytes) = true
           · simp only [hc, ↓reduceIte]; exact okS _
           · simp only [hc, Bool.false_eq_true, ↓reduceIte]
             cases uc
@@ -564,8 +566,8 @@ theorem leafRel_noCall (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
       | some bytes =>
           dsimp only
           refine LeafRel.bind fun decoded => ?_
-          have hf := foldl_setProp_rel decoded s1 s2 hP.1 hP.2.1 hP.2.2.1
-          exact ⟨rfl, hf.1, hf.2.1, hf.2.2⟩
+          have hf := foldl_setProp_rel decoded s1 s2 hP.1 hP.2.1 hP.2.2.1 hP.2.2.2.1
+          exact ⟨rfl, hf.1, hf.2.1, hf.2.2.1, hf.2.2.2⟩
   | addOutput sats sv pre =>
       have h1 := hP.lookupRef_eq (x := sats) (by simp [collectRefsFromValue])
       have h2 := hP.mapM_lookupRef_eq sv (by intro x hx; simp [collectRefsFromValue, hx])
@@ -576,7 +578,7 @@ theorem leafRel_noCall (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
       | some _ =>
           dsimp only
           exact LeafRel.bind fun _ => LeafRel.bind fun _ =>
-            ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1]⟩
+            ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1], hP.2.2.2.1⟩
   | addRawOutput sats sb =>
       have h1 := hP.lookupRef_eq (x := sats) (by simp [collectRefsFromValue])
       have h2 := hP.lookupRef_eq (x := sb) (by simp [collectRefsFromValue])
@@ -586,7 +588,7 @@ theorem leafRel_noCall (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
       all_goals first
         | exact trivial
         | (dsimp only
-           exact LeafRel.bind fun _ => ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1]⟩)
+           exact LeafRel.bind fun _ => ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1], hP.2.2.2.1⟩)
   | addDataOutput sats sb =>
       have h1 := hP.lookupRef_eq (x := sats) (by simp [collectRefsFromValue])
       have h2 := hP.lookupRef_eq (x := sb) (by simp [collectRefsFromValue])
@@ -596,7 +598,7 @@ theorem leafRel_noCall (v : ANFValue) (s1 s2 : State) (hNN : isNonNest v = true)
       all_goals first
         | exact trivial
         | (dsimp only
-           exact LeafRel.bind fun _ => ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1]⟩)
+           exact LeafRel.bind fun _ => ⟨rfl, hP.1, hP.2.1, by simp [hP.2.2.1], hP.2.2.2.1⟩)
 
 def ncFam : EvalFam :=
   ⟨evalValuePSNoCall props uc cp, evalBindingsPSNoCall props uc cp,
@@ -658,7 +660,7 @@ theorem leafRel_methodCall_PS (ms1 ms2 : List ANFMethod) (hms : checkPruneMethod
     obtain ⟨_, hpar, _, hbody⟩ := checkPruneMethodB_spec hc
     dsimp only
     rw [← hpar, ← bindCallArgs_congr a _ (fun x hx => hP.lookupRef_eq (by simp [hx])),
-      lookupParam_congr hP "txPreimage", ← hP.2.1, ← hP.2.2.1]
+      lookupParam_congr hP "txPreimage", ← hP.2.1, ← hP.2.2.1, ← hP.2.2.2.1]
     refine LeafRel.bind fun bp => ?_
     refine calleeLift (simB (ncPair props uc cp) m1.body m2.body [] [] true _ _ hbody
       (PRel.refl _ _) (BoundIn.nil _)) _ _ ?_
@@ -673,7 +675,7 @@ theorem leafRel_methodCall_PS (ms1 ms2 : List ANFMethod) (hms : checkPruneMethod
       rw [hLast, hg]
       cases c2.lookupBinding b2.name
       · exact trivial
-      · refine ⟨rfl, hP.1, ?_, hPc.2.2.1⟩
+      · refine ⟨rfl, hP.1, ?_, hPc.2.2.1, rfl⟩
         simp only [hPc.2.1]
 
 def psFam (ms : List ANFMethod) : EvalFam :=

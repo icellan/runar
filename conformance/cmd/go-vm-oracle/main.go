@@ -12,6 +12,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	bsvscript "github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/script/interpreter"
+	"github.com/bsv-blockchain/go-sdk/script/interpreter/scriptflag"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 )
 
@@ -25,7 +26,7 @@ type oracleResult struct {
 // (version=2, sourceTXID=00*32, sourceOutputIndex=0, sourceSatoshis=100000,
 // sequence=0xffffffff, lockTime=0, zero outputs) with post-Genesis +
 // post-Chronicle + ForkID enabled.
-func runGoSdkSpend(unlockHex, lockHex string) (accepted bool, errMsg *string) {
+func runGoSdkSpend(unlockHex, lockHex string, txVersion uint32) (accepted bool, errMsg *string) {
 	unlockBytes, err := hex.DecodeString(strings.TrimSpace(unlockHex))
 	if err != nil {
 		msg := "invalid unlock hex: " + err.Error()
@@ -45,7 +46,7 @@ func runGoSdkSpend(unlockHex, lockHex string) (accepted bool, errMsg *string) {
 		LockingScript: lockScript,
 	}
 	tx := transaction.NewTransaction()
-	tx.Version = 2
+	tx.Version = txVersion
 	tx.LockTime = 0
 	tx.Inputs = []*transaction.TransactionInput{{
 		SourceTXID:       &chainhash.Hash{},
@@ -62,13 +63,30 @@ func runGoSdkSpend(unlockHex, lockHex string) (accepted bool, errMsg *string) {
 		}
 	}()
 
-	execErr := interpreter.NewEngine().Execute(
+	opts := []interpreter.ExecutionOptionFunc{
 		interpreter.WithTx(tx, 0, prevOut),
 		interpreter.WithScripts(lockScript, unlockScript),
-		interpreter.WithAfterGenesis(),
-		interpreter.WithAfterChronicle(),
-		interpreter.WithForkID(),
-	)
+	}
+	if txVersion >= 2 {
+		opts = append(opts,
+			interpreter.WithAfterGenesis(),
+			interpreter.WithAfterChronicle(),
+			interpreter.WithForkID(),
+		)
+	} else {
+		// Wave 66: strict nVersion=1 BSV consensus flags matching @bsv/sdk transactionVersion=1
+		// and Lean BsvExecFlags.nVersion1 (MINIMALDATA + CLEANSTACK + NULLDUMMY + NULLFAIL + Genesis + ForkID).
+		opts = append(opts, interpreter.WithFlags(
+			scriptflag.Bip16|
+				scriptflag.UTXOAfterGenesis|
+				scriptflag.EnableSighashForkID|
+				scriptflag.VerifyMinimalData|
+				scriptflag.VerifyCleanStack|
+				scriptflag.StrictMultiSig|
+				scriptflag.VerifyNullFail,
+		))
+	}
+	execErr := interpreter.NewEngine().Execute(opts...)
 	if execErr != nil {
 		msg := execErr.Error()
 		return false, &msg
@@ -78,10 +96,11 @@ func runGoSdkSpend(unlockHex, lockHex string) (accepted bool, errMsg *string) {
 
 func main() {
 	batchPath := flag.String("batch", "", "path to TSV manifest (<name>\\t<unlockHex>\\t<lockHex>)")
+	txVersion := flag.Uint("tx-version", 2, "transaction nVersion (1 = strict MINIMALDATA, 2 = Chronicle)")
 	flag.Parse()
 
 	if *batchPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: go-vm-oracle --batch <manifest.tsv>")
+		fmt.Fprintln(os.Stderr, "usage: go-vm-oracle [-tx-version 1|2] --batch <manifest.tsv>")
 		os.Exit(2)
 	}
 
@@ -110,7 +129,7 @@ func main() {
 			os.Exit(2)
 		}
 		name, unlockHex, lockHex := parts[0], parts[1], parts[2]
-		ok, errMsg := runGoSdkSpend(unlockHex, lockHex)
+		ok, errMsg := runGoSdkSpend(unlockHex, lockHex, uint32(*txVersion))
 		if err := enc.Encode(oracleResult{
 			Name:     name,
 			Accepted: ok,

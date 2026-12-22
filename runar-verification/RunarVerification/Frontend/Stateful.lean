@@ -771,6 +771,7 @@ structure SASTState where
   props   : List (String × Value) := []
   locals  : List (String × Value) := []
   outputs : List Output := []
+  txCtx   : ByteArray := ByteArray.empty
   deriving Inhabited
 
 def SASTState.lookupParam (s : SASTState) (nm : String) : Option Value :=
@@ -826,7 +827,7 @@ def evalSExprNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart :
       evalUnaryOp op ov rt
   | .call func args => do
       let vs ← evalSExprsNoCall props usesCodePart codePart s args
-      match ← callBuiltinStateful? codePart func vs with
+      match ← callBuiltinStateful? codePart func vs s.txCtx with
       | some v => .ok v
       | none => .error (.unsupported s!"call {func}")
   | .methodCall nm _ => .error (.unsupported s!"nested method_call {nm}")
@@ -843,7 +844,7 @@ def evalSExprNoCall (props : List ANFProperty) (usesCodePart : Bool) (codePart :
       let pv ← evalSExprNoCall props usesCodePart codePart s pre
       match pv.asBytes? with
       | some bytes =>
-          if !(Crypto.checkPreimage bytes) then
+          if !(Crypto.checkPreimageTx s.txCtx bytes) then
             .ok (.vBool false)
           else if usesCodePart then do
             authCodePartChecked props bytes codePart
@@ -1035,7 +1036,7 @@ def evalMethodCallSAST (props : List ANFProperty) (usesCodePart : Bool) (codePar
             | none => s.props
           else s.props
         let calleeState : SASTState :=
-          { params := boundParams, props := calleeProps, locals := [], outputs := s.outputs }
+          { params := boundParams, props := calleeProps, locals := [], outputs := s.outputs, txCtx := s.txCtx }
         let (v?, calleeOut) ← evalSStmtsNoCall props usesCodePart codePart calleeState m.body
         let outProps : List (String × Value) :=
           if addedPreProp then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props
@@ -1073,7 +1074,7 @@ def evalSExpr (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
       evalUnaryOp op ov rt
   | .call func args => do
       let vs ← evalSExprs props usesCodePart codePart methods s args
-      match ← callBuiltinStateful? codePart func vs with
+      match ← callBuiltinStateful? codePart func vs s.txCtx with
       | some v => .ok v
       | none => .error (.unsupported s!"call {func}")
   | .methodCall method args => do
@@ -1093,7 +1094,7 @@ def evalSExpr (props : List ANFProperty) (usesCodePart : Bool) (codePart : ByteA
       let pv ← evalSExpr props usesCodePart codePart methods s pre
       match pv.asBytes? with
       | some bytes =>
-          if !(Crypto.checkPreimage bytes) then
+          if !(Crypto.checkPreimageTx s.txCtx bytes) then
             .ok (.vBool false)
           else if usesCodePart then do
             authCodePartChecked props bytes codePart
@@ -1268,10 +1269,11 @@ end
 
 /-- Top-level direct evaluation of a stateful AST method. -/
 def evalStatefulMethodAST (c : SContractAST) (usesCodePart : Bool) (codePart : ByteArray)
-    (m : SMethodAST) (params props : List (String × Value)) (outputs : List Output := []) :
+    (m : SMethodAST) (params props : List (String × Value)) (outputs : List Output := [])
+    (initTxCtx : ByteArray := ByteArray.empty) :
     EvalResult (Option Value × SASTState) :=
   evalSStmts c.properties usesCodePart codePart c.methods
-    { params, props, locals := [], outputs } (expandStatefulBodyWith c.methods m)
+    { params, props, locals := [], outputs, txCtx := initTxCtx } (expandStatefulBodyWith c.methods m)
 
 /-! ## Executable Stateful Pass-4 AST → ANF Lowering -/
 

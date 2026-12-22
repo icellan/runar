@@ -54,6 +54,7 @@ structure StatefulInv (codePart : ByteArray) (sm : StackMap) (tags : List STag)
     | some .prop     => stk.stack[i]? = anf.lookupProp nm
     | some .codePart => nm = "_codePart" ∧ stk.stack[i]? = some (.vBytes codePart)
     | _              => True
+  txCtxEq : anf.txCtx = stk.preimage := by rfl
 
 /-- Property table consistency: every readonly property and every mutable
 property still in `untouched` holds `propDefaultVal` in `anf.props`. -/
@@ -321,6 +322,7 @@ theorem statefulInv_addBinding_only {cp : ByteArray} {sm : StackMap} {tags : Lis
               have hs := hInv.slotEq i nm hGet; rw [hT] at hs
               rw [lookupBinding_addBinding_ne anf bn nm v hEq]
               exact hs
+  txCtxEq := hInv.txCtxEq
 
 theorem statefulInv_setProp_only {cp : ByteArray} {sm : StackMap} {tags : List STag}
     {anf : ANF.Eval.State} {stk : StackState}
@@ -347,6 +349,7 @@ theorem statefulInv_setProp_only {cp : ByteArray} {sm : StackMap} {tags : List S
               have hs := hInv.slotEq i nm hGet; rw [hT] at hs
               rw [lookupProp_setProp_ne anf pn nm v hEq]
               exact hs
+  txCtxEq := hInv.txCtxEq
 
 theorem statefulInv_push {cp : ByteArray} {sm : StackMap} {tags : List STag}
     {anf : ANF.Eval.State} {stk : StackState}
@@ -371,6 +374,7 @@ theorem statefulInv_push {cp : ByteArray} {sm : StackMap} {tags : List STag}
         | _ => simp only [StackState.push, List.getElem?_cons_zero]; exact hTop
     | succ j =>
         exact hInv.slotEq j n hi
+  txCtxEq := hInv.txCtxEq
 
 theorem statefulInv_push_bind {cp : ByteArray} {sm : StackMap} {tags : List STag}
     {anf : ANF.Eval.State} {stk : StackState}
@@ -397,6 +401,7 @@ theorem statefulInv_popN {cp : ByteArray} {sm : StackMap} {tags : List STag}
     rw [stackMap_popN_eq_drop] at hi
     simp only [List.getElem?_drop] at hi ⊢
     exact hInv.slotEq (k + i) nm hi
+  txCtxEq := hInv.txCtxEq
 
 theorem statefulInv_withAlt {cp : ByteArray} {sm : StackMap} {tags : List STag}
     {anf : ANF.Eval.State} {stk : StackState}
@@ -405,6 +410,7 @@ theorem statefulInv_withAlt {cp : ByteArray} {sm : StackMap} {tags : List STag}
   lenEq := hInv.lenEq
   tagsLenEq := hInv.tagsLenEq
   slotEq := hInv.slotEq
+  txCtxEq := hInv.txCtxEq
 
 theorem statefulInv_withOutputs {cp : ByteArray} {sm : StackMap} {tags : List STag}
     {anf : ANF.Eval.State} {stk : StackState}
@@ -413,6 +419,7 @@ theorem statefulInv_withOutputs {cp : ByteArray} {sm : StackMap} {tags : List ST
   lenEq := hInv.lenEq
   tagsLenEq := hInv.tagsLenEq
   slotEq := hInv.slotEq
+  txCtxEq := hInv.txCtxEq
 
 /-! ## 3. Universal Arbitrary-Depth `bringToTop` for `StatefulInv` -/
 
@@ -456,7 +463,7 @@ theorem runOps_bringToTop_stateful {cp : ByteArray} {sm : StackMap} {tags : List
     | false => exact hInv
     | true =>
         simp only [↓reduceIte]
-        refine ⟨?_, ?_, ?_⟩
+        refine ⟨?_, ?_, ?_, hInv.txCtxEq⟩
         · simp only [List.length_eraseIdx_of_lt hLtStk, List.length_eraseIdx_of_lt hLt, hInv.lenEq]
         · simp only [List.length_eraseIdx_of_lt hLtTags, List.length_eraseIdx_of_lt hLt, hInv.tagsLenEq]
         · intro i nm hi
@@ -1459,7 +1466,7 @@ theorem runOps_addOutput_stateful {cp : ByteArray} {sm : StackMap} {tags : List 
                 rw [hSmS5Eq, hSm3C]
                 refine ⟨by simp [stkS5]; have := hInv3.lenEq; simp [hSm3C] at this; exact this,
                         by have := hInv3.tagsLenEq; simp [hSm3C] at this; simp [this],
-                        ?_⟩
+                        ?_, hInv3.txCtxEq⟩
                 intro i nm hi
                 cases i with
                 | zero => simp
@@ -1509,7 +1516,7 @@ theorem runOps_addOutput_stateful {cp : ByteArray} {sm : StackMap} {tags : List 
                 rw [hSmS5Eq, hSm3C]
                 refine ⟨by simp [stkS5]; have := hInv3.lenEq; simp [hSm3C] at this; exact this,
                         by have := hInv3.tagsLenEq; simp [hSm3C] at this; simp [this],
-                        ?_⟩
+                        ?_, hInv3.txCtxEq⟩
                 intro i nm hi
                 cases i with
                 | zero => simp

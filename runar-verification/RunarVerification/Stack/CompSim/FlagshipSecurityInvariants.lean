@@ -329,9 +329,9 @@ private theorem step1_checkPreimage_rg (props : List ANFProperty) (codePart pre 
     (hLoc : s0.lookupLocal "txPreimage" = none)
     (hPar : s0.lookupParam "txPreimage" = some (.vBytes pre))
     (hSt1 : evalSStmt props true codePart sMethods s0 (.assert (.checkPreimage (.var "txPreimage") (some 67))) = .ok p1) :
-    pre.size ≥ 156 ∧ Crypto.checkPreimage pre = true ∧ p1.2 = s0 := by
+    pre.size ≥ 156 ∧ Crypto.checkPreimageTx s0.txCtx pre = true ∧ p1.2 = s0 := by
   simp only [evalSStmt, evalSExpr, hLoc, hPar, Value.asBytes?, Bind.bind, Except.bind] at hSt1
-  cases hCP : Crypto.checkPreimage pre
+  cases hCP : Crypto.checkPreimageTx s0.txCtx pre
   · simp [hCP] at hSt1
   · simp only [hCP, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hSt1
     cases hAuth : authCodePartChecked props pre codePart with
@@ -356,7 +356,7 @@ private theorem step2_sighash67_rg (props : List ANFProperty) (codePart pre : By
     (hSt2 : evalSStmt props true codePart sMethods s0
       (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))) = .ok p2) :
     unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧ p2.2 = s0 := by
-  have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] =
+  have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx =
       .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size)))) := by
     have hNotLt : ¬ (pre.size < 4) := by omega
     have hStarts : ("extractSigHashType" : String).startsWith "extract" = true := by decide +kernel
@@ -474,7 +474,7 @@ private theorem replayGuard_sast_isOk_implies_monotonic_nonce
               | error _ => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
                   simp only [hSt4, Bind.bind, Except.bind] at hOk
-                  have hCallCS : callBuiltinStateful? codePart "checkSig" [.vBytes sig, .vBytes ownerPk] =
+                  have hCallCS : callBuiltinStateful? codePart "checkSig" [.vBytes sig, .vBytes ownerPk] s3.txCtx =
                       .ok (some (.vBool (Crypto.checkSig sig ownerPk))) := by
                     have hNS : ("checkSig" : String).startsWith "extract" = false := by decide +kernel
                     unfold callBuiltinStateful?; rw [hNS]; rfl
@@ -649,7 +649,7 @@ theorem replayGuard_activePin_compiled_cleanAccept_implies_monotonic_nonce
     (hUses : methodUsesCodePart (lowerStatefulContract (replayGuardContract ownerPk)).methods
       (lowerStatefulContract (replayGuardContract ownerPk)).properties
       replayGuardLoweredMethod = true)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initStk.preimage (pushTxFlagByte sp.flag))
     (hCodeLen : codePart.size = compileHexPinLen (lowerStatefulContract (replayGuardContract ownerPk)))
     (hEntry : StatefulEntryInv (lowerStatefulContract (replayGuardContract ownerPk))
       replayGuardLoweredMethod true codePart
@@ -741,7 +741,7 @@ theorem replayGuard_activePin_rejects_replay
     (hUses : methodUsesCodePart (lowerStatefulContract (replayGuardContract ownerPk)).methods
       (lowerStatefulContract (replayGuardContract ownerPk)).properties
       replayGuardLoweredMethod = true)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initStk.preimage (pushTxFlagByte sp.flag))
     (hCodeLen : codePart.size = compileHexPinLen (lowerStatefulContract (replayGuardContract ownerPk)))
     (hEntry : StatefulEntryInv (lowerStatefulContract (replayGuardContract ownerPk))
       replayGuardLoweredMethod true codePart
@@ -795,7 +795,7 @@ theorem replayGuard_activePin_rejects_truncated_codePart
     (hUses : methodUsesCodePart (lowerStatefulContract (replayGuardContract ownerPk)).methods
       (lowerStatefulContract (replayGuardContract ownerPk)).properties
       replayGuardLoweredMethod = true)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initStk.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (lowerStatefulContract (replayGuardContract ownerPk))
       replayGuardLoweredMethod true codePart
       [("sig", .tBytes), ("newNonce", .tInt), ("_newAmount", .tInt), ("txPreimage", .tBytes)]
@@ -983,7 +983,7 @@ theorem merkleOracle_compiled_cleanAccept_iff_valid_proof_and_oracle
   have hPub : c.methods.filter (·.isPublic) = [merkleOracleSettleMethod] := rfl
   have hΓ0 : initialParamTypes? merkleOracleSettleMethod.params = some Γ0 := rfl
   have hInv : StackInv (merkleOracleSettleMethod.params.map (fun q => some q.name)).reverse initAnf initStk := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>
@@ -1147,7 +1147,7 @@ theorem wotsWallet_compiled_accept_iff_valid_wots
   have hPub : p.methods.filter (·.isPublic) = [wotsWalletSpendMethod] := rfl
   have hΓ0 : initialParamTypes? wotsWalletSpendMethod.params = some Γ0 := rfl
   have hInv : StackInv (wotsWalletSpendMethod.params.map (fun q => some q.name)).reverse initAnf initStk := by
-    refine ⟨rfl, ?_⟩
+    refine ⟨rfl, ?_, rfl⟩
     intro i name hi
     cases i with
     | zero =>

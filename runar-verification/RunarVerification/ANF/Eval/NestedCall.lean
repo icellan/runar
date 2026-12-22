@@ -88,7 +88,7 @@ def evalValuePFuel (fuel : Nat) (methods : List ANFMethod) (s : State)
           | none => .error (.unsupported s!"method_call: unresolved method {method}")
           | some m => do
               let boundParams ← bindCallArgs s args (m.params.map (·.name))
-              let calleeState : State := { params := boundParams, props := s.props }
+              let calleeState : State := { params := boundParams, props := s.props, txCtx := s.txCtx }
               let calleeOut ← evalBindingsPFuel fuel' methods calleeState m.body
               match m.body.getLast? with
               | some b =>
@@ -289,7 +289,7 @@ theorem evalValuePFuel_eq_evalValueP (fuel : Nat) (methods : List ANFMethod) (s 
           | error e => rfl
           | ok boundParams =>
               dsimp only [Bind.bind, Except.bind]
-              rw [evalBindingsPFuel_eq_evalBindings fuel methods { params := boundParams, props := s.props } m.body h]; rfl
+              rw [evalBindingsPFuel_eq_evalBindings fuel methods { params := boundParams, props := s.props, txCtx := s.txCtx } m.body h]; rfl
   | .ifVal cond thn els _, h => by
       simp only [callDepth1Value, Bool.and_eq_true] at h
       unfold evalValuePFuel evalValueP
@@ -369,7 +369,7 @@ def evalValuePSFuel (props : List ANFProperty) (usesCodePart : Bool) (codePart :
                   | none => s.props
                 else s.props
               let calleeState : State :=
-                { params := boundParams, props := calleeProps, outputs := s.outputs }
+                { params := boundParams, props := calleeProps, outputs := s.outputs, txCtx := s.txCtx }
               let calleeOut ← evalBindingsPSFuel props usesCodePart codePart fuel' methods calleeState m.body
               let outProps : List (String × Value) :=
                 if addedPreProp then calleeOut.props.filter (·.fst != "txPreimage") else calleeOut.props

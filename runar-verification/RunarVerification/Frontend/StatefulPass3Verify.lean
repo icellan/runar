@@ -593,9 +593,9 @@ private theorem evalExtractor_sound {fn : String} {argTys : List BaseType} {tout
 
 private theorem typecheckStatefulOverrideBuiltin_sound {cp : ByteArray}
     {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckStatefulOverrideBuiltin fn argTys = some tout)
-    (hEval : callBuiltinStateful? cp fn vs = .ok (some out)) :
+    (hEval : callBuiltinStateful? cp fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckStatefulOverrideBuiltin at hTy
   split at hTy <;> try cases hTy
@@ -708,10 +708,10 @@ private theorem typecheckStatefulOverrideBuiltin_sound {cp : ByteArray}
 
 private theorem typecheckBytesBuiltin_sound_core
     {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckBytesBuiltin fn argTys = some tout)
     (hArgsTy : AllPairwise ValueHasType vs argTys)
-    (hEval : callBuiltin? fn vs = .ok (some out)) :
+    (hEval : callBuiltin? fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckBytesBuiltin at hTy
   split at hTy <;> try cases hTy
@@ -728,7 +728,9 @@ private theorem typecheckBytesBuiltin_sound_core
         cases a <;> cases b <;> cases c <;> simp only [ValueHasType] at ha hb hc <;>
           try exact False.elim ha <;> try exact False.elim hb <;> try exact False.elim hc
         rename_i bs st ln
-        rw [Stack.CompSim.callBuiltin_substr_eq] at hEval
+        have hSub : callBuiltin? "substr" [.vBytes bs, .vBigint st, .vBigint ln] txCtx =
+            callBuiltin? "substr" [.vBytes bs, .vBigint st, .vBigint ln] ByteArray.empty := rfl
+        rw [hSub, Stack.CompSim.callBuiltin_substr_eq] at hEval
         repeat (any_goals split at hEval)
         all_goals first | (injection hEval with h1; injection h1 with h2; subst h2; trivial) | cases hEval
   · -- num2bin : [.bigint, .bigint] → .bytes
@@ -736,7 +738,7 @@ private theorem typecheckBytesBuiltin_sound_core
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i n sz
-        have hEq : callBuiltin? "num2bin" [.vBigint n, .vBigint sz] =
+        have hEq : callBuiltin? "num2bin" [.vBigint n, .vBigint sz] txCtx =
             ((if sz < 0 then .error (.typeError "num2bin expects non-negative byte length") else .ok sz.toNat) >>=
               fun size => match Stack.num2binEncode? n size with
                 | some o => .ok (some (.vBytes o))
@@ -753,7 +755,7 @@ private theorem typecheckBytesBuiltin_sound_core
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i n sz
-        have hEq : callBuiltin? "int2str" [.vBigint n, .vBigint sz] =
+        have hEq : callBuiltin? "int2str" [.vBigint n, .vBigint sz] txCtx =
             ((if sz < 0 then .error (.typeError "int2str expects non-negative byte length") else .ok sz.toNat) >>=
               fun size => match Stack.num2binEncode? n size with
                 | some o => .ok (some (.vBytes o))
@@ -791,7 +793,9 @@ private theorem typecheckBytesBuiltin_sound_core
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i bs idx
-        rw [Stack.CompSim.callBuiltin_split_eq] at hEval
+        have hSpl : callBuiltin? "split" [.vBytes bs, .vBigint idx] txCtx =
+            callBuiltin? "split" [.vBytes bs, .vBigint idx] ByteArray.empty := rfl
+        rw [hSpl, Stack.CompSim.callBuiltin_split_eq] at hEval
         repeat (any_goals split at hEval)
         all_goals first | (injection hEval with h1; injection h1 with h2; subst h2; trivial) | cases hEval
   · -- reverseBytes : [.bytes] → .bytes
@@ -799,7 +803,7 @@ private theorem typecheckBytesBuiltin_sound_core
     | [a], .cons ha .nil =>
         cases a <;> simp only [ValueHasType] at ha <;> try exact False.elim ha
         rename_i bs
-        have hEq : callBuiltin? "reverseBytes" [.vBytes bs] =
+        have hEq : callBuiltin? "reverseBytes" [.vBytes bs] txCtx =
             (if bs.size > 520 then .error (.typeError "reverseBytes input exceeds the 520-byte limit")
              else .ok (some (.vBytes (ByteArray.mk (bs.toList.reverse.toArray))))) := rfl
         rw [hEq] at hEval
@@ -811,7 +815,7 @@ private theorem typecheckBytesBuiltin_sound_core
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i bs ln
-        have hEq : callBuiltin? "left" [.vBytes bs, .vBigint ln] =
+        have hEq : callBuiltin? "left" [.vBytes bs, .vBigint ln] txCtx =
             ((if ln < 0 then .error (.typeError "left expects non-negative length") else .ok ln.toNat) >>=
               fun len' => .ok (some (.vBytes (bs.extract 0 (0 + len'))))) := rfl
         rw [hEq] at hEval
@@ -824,7 +828,7 @@ private theorem typecheckBytesBuiltin_sound_core
     | [a, b], .cons ha (.cons hb .nil) =>
         cases a <;> cases b <;> simp only [ValueHasType] at ha hb <;> try exact False.elim ha <;> try exact False.elim hb
         rename_i bs ln
-        have hEq : callBuiltin? "right" [.vBytes bs, .vBigint ln] =
+        have hEq : callBuiltin? "right" [.vBytes bs, .vBigint ln] txCtx =
             ((if ln < 0 then .error (.typeError "right expects non-negative length") else .ok ln.toNat) >>=
               fun len' => .ok (some (.vBytes (bs.extract (bs.size - len') bs.size)))) := rfl
         rw [hEq] at hEval
@@ -843,10 +847,10 @@ private theorem typecheckBytesBuiltin_sound_core
 /-- Soundness of `typecheckStatefulBuiltinCall` against `ANF.Eval.callBuiltinStateful?`. -/
 theorem typecheckStatefulBuiltinCall_sound {cp : ByteArray}
     {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value}
+    {vs : List Value} {out : Value} {txCtx : ByteArray}
     (hTy : typecheckStatefulBuiltinCall fn argTys = some tout)
     (hArgsTy : AllPairwise ValueHasType vs argTys)
-    (hEval : callBuiltinStateful? cp fn vs = .ok (some out)) :
+    (hEval : callBuiltinStateful? cp fn vs txCtx = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckStatefulBuiltinCall at hTy
   cases hExt : fn.startsWith "extract" with
@@ -1051,7 +1055,7 @@ theorem typecheckSExprNoCall_sound
                     have h1 := sizeOf_lt_of_mem_sexpr he'; simp_wf; omega
                   typecheckSExprNoCall_sound props uc cp hState e' τ' v' ht he)
                 hArgs hEvs
-              cases hCall : callBuiltinStateful? cp fn vs with
+              cases hCall : callBuiltinStateful? cp fn vs s.txCtx with
               | error _ => rw [hCall] at hEval; cases hEval
               | ok optV =>
                   rw [hCall] at hEval; dsimp only at hEval
@@ -2280,7 +2284,7 @@ theorem typecheckSExpr_sound
                     have h1 := sizeOf_lt_of_mem_sexpr he'; simp_wf; omega
                   typecheckSExpr_sound props uc cp methods hCons hState e' τ' v' ht he)
                 hArgs hEvs
-              cases hCall : callBuiltinStateful? cp fn vs with
+              cases hCall : callBuiltinStateful? cp fn vs s.txCtx with
               | error _ => rw [hCall] at hEval; cases hEval
               | ok optV =>
                   rw [hCall] at hEval; dsimp only at hEval
@@ -2338,7 +2342,7 @@ theorem typecheckSExpr_sound
                                       | some preV => ("txPreimage", preV) :: s.props
                                       | none => s.props
                                     else s.props
-                                  locals := [], outputs := s.outputs } :=
+                                  locals := [], outputs := s.outputs, txCtx := s.txCtx } :=
                               ⟨hCalleeParams, hCalleeProps, fun _ _ h => by simp [lookupTy] at h, fun _ _ => rfl⟩
                             have ⟨_, ⟨w, hwEq, hwTy⟩⟩ := typecheckSStmtsReturnNoCall_sound props uc cp
                               (paramsToTyCtx m.params) (helperPropTyCtx props Γp)
@@ -3227,7 +3231,7 @@ theorem typecheckSStmtStrict_sound
                                           | some preV => ("txPreimage", preV) :: s.props
                                           | none => s.props
                                         else s.props
-                                      locals := [], outputs := s.outputs } :=
+                                      locals := [], outputs := s.outputs, txCtx := s.txCtx } :=
                                   ⟨hCalleeParams, hCalleeProps, fun _ _ h => by simp [lookupTy] at h, fun _ _ => rfl⟩
                                 have hCalleeOutSt := typecheckSStmtsNoCall_sound props uc cp
                                   (paramsToTyCtx m.params) (helperPropTyCtx props Γp) [] Γm
@@ -3371,11 +3375,11 @@ types, every successful `evalStatefulMethodAST` run ends in a well-typed `SASTSt
 theorem typecheckSMethodStrict_sound
     (c : SContractAST) (m : SMethodAST) (uc : Bool) (cp : ByteArray) (Γl' : TyCtx)
     (params props : List (String × Value)) (outputs : List Output)
-    (ret : Option Value) (s' : SASTState)
+    (ret : Option Value) (s' : SASTState) {initTxCtx : ByteArray}
     (hTC : typecheckSMethodStrict c m = some Γl')
     (hParams : EnvTyped (paramsToTyCtx (effectiveStatefulParams m)) params)
     (hProps : EnvTyped (statefulPropsToTyCtx c.properties) props)
-    (hEv : evalStatefulMethodAST c uc cp m params props outputs = .ok (ret, s')) :
+    (hEv : evalStatefulMethodAST c uc cp m params props outputs initTxCtx = .ok (ret, s')) :
     STypedState (paramsToTyCtx (effectiveStatefulParams m)) (statefulPropsToTyCtx c.properties) Γl' s' := by
   unfold typecheckSMethodStrict at hTC
   cases hCons : propsTyConsistent c.properties (statefulPropsToTyCtx c.properties) with
@@ -3383,11 +3387,11 @@ theorem typecheckSMethodStrict_sound
   | true =>
       simp only [hCons, ↓reduceIte] at hTC
       have hInit : STypedState (paramsToTyCtx (effectiveStatefulParams m)) (statefulPropsToTyCtx c.properties) []
-          { params, props, locals := [], outputs } :=
+          { params, props, locals := [], outputs, txCtx := initTxCtx } :=
         ⟨hParams, hProps, fun _ _ h => by simp [lookupTy] at h, fun _ _ => rfl⟩
       exact typecheckSStmtsStrict_sound c.properties uc cp c.methods
         (paramsToTyCtx (effectiveStatefulParams m)) [] Γl' hCons
-        { params, props, locals := [], outputs } (expandStatefulBodyWith c.methods m) ret s'
+        { params, props, locals := [], outputs, txCtx := initTxCtx } (expandStatefulBodyWith c.methods m) ret s'
         hInit hTC hEv
 
 /-! ## 6. Five End-to-End Stateful Pass-3 → Pass-6 (`OP_PUSH_TX` Low-S) Capstones -/
@@ -3404,7 +3408,7 @@ theorem pass3_to_script_stateful_acceptAgrees_lowS
     (hSplit : splitStatefulBody (lowerStatefulMethodOf c m).body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
     (hComp : Pipeline.compileSafe (lowerStatefulContract c) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (lowerStatefulContract c) (lowerStatefulMethodOf c m)
       (methodUsesCodePart (lowerStatefulContract c).methods c.properties (lowerStatefulMethodOf c m))
       codePart Γ0 initialAnf initialStack)
@@ -3418,7 +3422,7 @@ theorem pass3_to_script_stateful_acceptAgrees_lowS
     acceptAgrees
       (evalStatefulMethodAST c
         (methodUsesCodePart (lowerStatefulContract c).methods c.properties (lowerStatefulMethodOf c m))
-        codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   have hM : (typecheckSMethodStrict c m).isSome = true := by
     unfold typecheckSContractStrict at hPass3; rw [hPub] at hPass3; simpa using hPass3
@@ -3445,7 +3449,7 @@ theorem pass3_to_script_foldOn_stateful_acceptAgrees_lowS
     (hSplit : splitStatefulBody mFold.body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
     (hComp : Pipeline.compileSafe (ConstantFold.foldConstantsAndPrune (lowerStatefulContract c)) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (ConstantFold.foldConstantsAndPrune (lowerStatefulContract c)) mFold
       (methodUsesCodePart (ConstantFold.foldConstantsAndPrune (lowerStatefulContract c)).methods c.properties mFold)
       codePart Γ0 initialAnf initialStack)
@@ -3459,7 +3463,7 @@ theorem pass3_to_script_foldOn_stateful_acceptAgrees_lowS
     acceptAgrees
       (evalStatefulMethodAST c
         (methodUsesCodePart (ConstantFold.foldConstantsAndPrune (lowerStatefulContract c)).methods c.properties mFold)
-        codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) := by
   have hM : (typecheckSMethodStrict c m).isSome = true := by
     unfold typecheckSContractStrict at hPass3; rw [hPub] at hPass3; simpa using hPass3
@@ -3487,7 +3491,7 @@ theorem pass3_to_script_stateful_cleanStack_lowS
     (hMin : programMinimalSafe (Pipeline.peepholeProgram (Lower.lower (lowerStatefulContract c))) = true)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams m) = some Γ0)
     (hComp : Pipeline.compileSafe (lowerStatefulContract c) = .ok bytes)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (lowerStatefulContract c) (lowerStatefulMethodOf c m)
       (methodUsesCodePart (lowerStatefulContract c).methods c.properties (lowerStatefulMethodOf c m))
       codePart Γ0 initialAnf initialStack)
@@ -3501,7 +3505,7 @@ theorem pass3_to_script_stateful_cleanStack_lowS
     acceptAgreesClean
       (evalStatefulMethodAST c
         (methodUsesCodePart (lowerStatefulContract c).methods c.properties (lowerStatefulMethodOf c m))
-        codePart m initialAnf.params initialAnf.props initialAnf.outputs)
+        codePart m initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes initialStack) ∧
     (∀ sFinal, Pipeline.Soundness.runParsedBytes bytes initialStack = .ok sFinal →
       sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
@@ -3531,7 +3535,7 @@ theorem pass3_to_script_statefulDispatch_acceptAgrees_lowS
     (hComp : Pipeline.compileSafe (lowerStatefulContract c) = .ok bytes)
     (hSplit : splitStatefulBody (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)).body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)) = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (lowerStatefulContract c)
       (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel))
       (methodUsesCodePart (lowerStatefulContract c).methods c.properties
@@ -3552,7 +3556,7 @@ theorem pass3_to_script_statefulDispatch_acceptAgrees_lowS
         (methodUsesCodePart (lowerStatefulContract c).methods c.properties
           (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[sel]'hSel)))
         codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props initialAnf.outputs)
+        initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   let m := (c.methods.filter (·.isPublic))[sel]'hSel
@@ -3601,7 +3605,7 @@ theorem pass3_to_script_foldOn_statefulDispatch_acceptAgrees_lowS
         rw [ConstantFold.foldConstantsAndPrune_public_length _ hPrune, lowerStatefulContract_public_filter_s, List.length_map]
         exact hSel)).body = some sp)
     (hΓ0 : initialParamTypes? (effectiveStatefulParams ((c.methods.filter (·.isPublic))[sel]'hSel)) = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (ConstantFold.foldConstantsAndPrune (lowerStatefulContract c))
       (((ConstantFold.foldConstantsAndPrune (lowerStatefulContract c)).methods.filter (·.isPublic))[sel]'(by
         rw [ConstantFold.foldConstantsAndPrune_public_length _ hPrune, lowerStatefulContract_public_filter_s, List.length_map]
@@ -3630,7 +3634,7 @@ theorem pass3_to_script_foldOn_statefulDispatch_acceptAgrees_lowS
             rw [ConstantFold.foldConstantsAndPrune_public_length _ hPrune, lowerStatefulContract_public_filter_s, List.length_map]
             exact hSel)))
         codePart ((c.methods.filter (·.isPublic))[sel]'hSel)
-        initialAnf.params initialAnf.props initialAnf.outputs)
+        initialAnf.params initialAnf.props initialAnf.outputs initialAnf.txCtx)
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) := by
   let m := (c.methods.filter (·.isPublic))[sel]'hSel

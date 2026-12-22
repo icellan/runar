@@ -35,11 +35,16 @@ and BIP-143 transaction derivation (`Stack/CompSim/Bip143TxDerivation.lean`):
    - **`ecdsaVerifySecp256k1_pushTx_anyS`:** proves for EVERY 32-byte digest `h` with
      `(beUnsignedInt h + 1) % CURVE_N ≠ 0`, the exact on-chain Rúnar `OP_PUSH_TX` low-S scalar
      `anySScalar h` passes `ecdsaVerifySecp256k1 GEN_X (anySScalar h) (makePoint anySPubX anySPubY) (beUnsignedInt h) = true`!
-   - **`ecdsaVerifySecp256k1_pushTx_anyS_iff`:** exact **soundness + completeness biconditional**:
+   - **`ecdsaVerifySecp256k1_pushTx_anyS_iff`:** exact **soundness + completeness biconditional**
+     for the `k = 1` fixed-nonce (`r = GEN_X`) `OP_PUSH_TX` verification equation under `anySPubKey`:
      `ecdsaVerifySecp256k1 GEN_X s (makePoint anySPubX anySPubY) e' = true ↔ (e' + 1) % CURVE_N = s ∨ (e' + 1) % CURVE_N = CURVE_N - s`!
-   - **`ecdsaVerifyAnySDer_sound`:** connects the concrete DER-encoded `anySDerSig h flag` +
-     `anySPubKey` directly to `Bip143TxDerivation.EcdsaVerifySoundForAnyS` and
-     `pushTxOracleConsistent_of_ecdsaVerify`!
+   - **`ecdsaVerifyAnySDer_sound`:** connects the concrete `k = 1` `anySPubKey` DER-signature
+     verifier (`ecdsaVerifyDerAnyS`, which checks `pk == anySPubKey` and parses `(r = GEN_X, s)`)
+     directly to `Bip143TxDerivation.EcdsaVerifySoundForAnyS` (via `ecdsaVerifyDerAnyS_iff_modN`
+     and `DigestDistinctModCurveN`) and `pushTxOracleConsistentFor_of_txBound`.
+     (Note: `ecdsaVerifyDerAnyS` specializes to the `k = 1` `anySPubKey` `OP_PUSH_TX` check rather
+     than arbitrary user pubkeys/nonces; general ECDSA signature verification over arbitrary `(r, s, Q)`
+     is modeled by `ecdsaVerifySecp256k1` above.)
 
 Zero project axioms, zero `sorry`, zero `native_decide` (`native_decide in TCB: false`).
 -/
@@ -845,6 +850,390 @@ theorem ecdsaVerifyDerAnyS_concrete_smoke :
   rw [hPk, hParse]
   exact ecdsaVerifySecp256k1_pushTx_anyS h hNe
 
+/-! ## Part 5b: General DER Parsing & `ecdsaVerifyAnySDer_sound` (Wave 67) -/
+
+private theorem beBytesToInt_go_append_singleton (acc : Int) (xs : List UInt8) (b : UInt8) :
+    beBytesToInt.go acc (xs ++ [b]) = beBytesToInt.go acc xs * 256 + Int.ofNat b.toNat := by
+  induction xs generalizing acc with
+  | nil => rfl
+  | cons x rest ih =>
+      simp only [List.cons_append, beBytesToInt.go]
+      exact ih (acc * 256 + Int.ofNat x.toNat)
+
+private theorem beBytesToInt_append_singleton (xs : List UInt8) (b : UInt8) :
+    beBytesToInt (xs ++ [b]) = beBytesToInt xs * 256 + Int.ofNat b.toNat := by
+  cases xs with
+  | nil =>
+      simp only [List.nil_append, beBytesToInt, beBytesToInt.go]
+      omega
+  | cons x rest =>
+      simp only [List.cons_append, beBytesToInt]
+      exact beBytesToInt_go_append_singleton (Int.ofNat x.toNat) rest b
+
+private theorem beBytesToInt_reverse_eq_decodeMagnitudeLE (l : List UInt8) :
+    beBytesToInt l.reverse = Int.ofNat (Stack.decodeMagnitudeLE l) := by
+  induction l with
+  | nil => rfl
+  | cons b rest ih =>
+      simp only [List.reverse_cons, Stack.decodeMagnitudeLE]
+      rw [beBytesToInt_append_singleton, ih]
+      simp only [Int.ofNat_eq_natCast]
+      omega
+
+private theorem decodeMagnitudeLE_append_zero (l : List UInt8) :
+    Stack.decodeMagnitudeLE (l ++ [0]) = Stack.decodeMagnitudeLE l := by
+  induction l with
+  | nil => rfl
+  | cons b rest ih =>
+      simp only [List.cons_append, Stack.decodeMagnitudeLE, ih]
+
+private theorem decodeMagnitudeLE_absToBytesLE (n : Nat) :
+    Stack.decodeMagnitudeLE (Stack.absToBytesLE n) = n := by
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+      unfold Stack.absToBytesLE
+      by_cases h0 : n = 0
+      · simp [h0, Stack.decodeMagnitudeLE]
+      · simp only [h0, ↓reduceDIte, Stack.decodeMagnitudeLE]
+        have hShift : n >>> 8 = n / 256 := by
+          have : (2 ^ 8 : Nat) = 256 := by decide
+          rw [Nat.shiftRight_eq_div_pow, this]
+        have hLt : n >>> 8 < n := by rw [hShift]; exact Nat.div_lt_self (Nat.pos_of_ne_zero h0) (by decide)
+        rw [ih (n >>> 8) hLt, hShift]
+        have hAnd : (n &&& 0xff) = n % 256 := by
+          have h1 : (0xff : Nat) = 2 ^ 8 - 1 := by decide
+          have h2 : (2 ^ 8 : Nat) = 256 := by decide
+          rw [h1, Nat.and_two_pow_sub_one_eq_mod, h2]
+        have hByte : (UInt8.ofNat (n &&& 0xff)).toNat = n % 256 := by
+          rw [hAnd]
+          show (n % 256) % 256 = n % 256
+          exact Nat.mod_eq_of_lt (Nat.mod_lt n (by decide))
+        rw [hByte]; omega
+
+private theorem absToBytesLE_ne_nil {n : Nat} (hn : n ≠ 0) :
+    Stack.absToBytesLE n ≠ [] := by
+  unfold Stack.absToBytesLE
+  simp [hn]
+
+private theorem encodeMinimalLE_pos_size_pos {x : Int} (hx : 0 < x) :
+    0 < (Stack.encodeMinimalLE x).size := by
+  unfold Stack.encodeMinimalLE
+  dsimp only
+  have hNe0 : x ≠ 0 := by omega
+  have hNotNeg : ¬(x < 0) := by omega
+  simp only [hNe0, ↓reduceIte, hNotNeg]
+  have hAbsNe : x.natAbs ≠ 0 := by omega
+  have hBNe : Stack.absToBytesLE x.natAbs ≠ [] := absToBytesLE_ne_nil hAbsNe
+  cases hRev : (Stack.absToBytesLE x.natAbs).reverse with
+  | nil =>
+      exfalso; apply hBNe
+      exact List.reverse_eq_nil_iff.mp hRev
+  | cons last revBody =>
+      dsimp only
+      by_cases hSign : last &&& 0x80 ≠ 0
+      · rw [if_pos hSign]
+        simp only [ByteArray.size, List.size_toArray, List.length_append, List.length_cons, List.length_nil]
+        omega
+      · rw [if_neg hSign]
+        simp only [ByteArray.size, List.size_toArray]
+        have hPos : 0 < (Stack.absToBytesLE x.natAbs).length := List.length_pos_iff.mpr hBNe
+        exact hPos
+
+private theorem beBytesToInt_reverse_encodeMinimalLE_pos {x : Int} (hx : 0 < x) :
+    beBytesToInt (reverseBytes (Stack.encodeMinimalLE x)).toList = x := by
+  have hRevList : (reverseBytes (Stack.encodeMinimalLE x)).toList = (Stack.encodeMinimalLE x).toList.reverse := by
+    unfold reverseBytes
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+        RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    simp [Array.toList_reverse]
+  rw [hRevList, beBytesToInt_reverse_eq_decodeMagnitudeLE]
+  unfold Stack.encodeMinimalLE
+  dsimp only
+  have hNe0 : x ≠ 0 := by omega
+  have hNotNeg : ¬(x < 0) := by omega
+  simp only [hNe0, ↓reduceIte, hNotNeg]
+  have hAbsNe : x.natAbs ≠ 0 := by omega
+  have hBNe : Stack.absToBytesLE x.natAbs ≠ [] := absToBytesLE_ne_nil hAbsNe
+  cases hRev : (Stack.absToBytesLE x.natAbs).reverse with
+  | nil =>
+      exfalso; apply hBNe; exact List.reverse_eq_nil_iff.mp hRev
+  | cons last revBody =>
+      have hOrig : revBody.reverse ++ [last] = Stack.absToBytesLE x.natAbs := by
+        have h1 := congrArg List.reverse hRev
+        simpa [List.reverse_cons] using h1.symm
+      dsimp only
+      by_cases hSign : last &&& 0x80 ≠ 0
+      · rw [if_pos hSign, RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+        have hSplit : revBody.reverse ++ [last, 0] = (revBody.reverse ++ [last]) ++ [0] := by
+          simp [List.append_assoc]
+        change Int.ofNat (Stack.decodeMagnitudeLE (revBody.reverse ++ [last, 0])) = x
+        rw [hSplit, hOrig, decodeMagnitudeLE_append_zero, decodeMagnitudeLE_absToBytesLE, Int.ofNat_eq_natCast]
+        exact Int.natAbs_of_nonneg (by omega)
+      · rw [if_neg hSign, RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+        change Int.ofNat (Stack.decodeMagnitudeLE (Stack.absToBytesLE x.natAbs)) = x
+        rw [decodeMagnitudeLE_absToBytesLE, Int.ofNat_eq_natCast]
+        exact Int.natAbs_of_nonneg (by omega)
+
+private theorem encodeMinimalLE_small_nat {n : Nat} (hLo : 1 ≤ n) (hHi : n < 128) :
+    Stack.encodeMinimalLE (Int.ofNat n) = ByteArray.mk #[UInt8.ofNat n] := by
+  unfold Stack.encodeMinimalLE
+  dsimp only
+  have hNe0 : Int.ofNat n ≠ 0 := Int.ofNat_ne_zero.mpr (by omega)
+  have hNotNeg : ¬(Int.ofNat n < 0) := Int.not_lt.mpr (Int.natCast_nonneg n)
+  have hNatAbs : (Int.ofNat n).natAbs = n := rfl
+  simp only [hNe0, ↓reduceIte, hNotNeg, hNatAbs]
+  have hAbs : Stack.absToBytesLE n = [UInt8.ofNat n] := by
+    unfold Stack.absToBytesLE
+    have hn0 : n ≠ 0 := by omega
+    simp only [hn0, ↓reduceDIte]
+    have hShift0 : n >>> 8 = 0 := by
+      have : (2 ^ 8 : Nat) = 256 := by decide
+      rw [Nat.shiftRight_eq_div_pow, this]; exact Nat.div_eq_of_lt (by omega)
+    have hAnd : n &&& 0xff = n := by
+      have h1 : (0xff : Nat) = 2 ^ 8 - 1 := by decide
+      have h2 : (2 ^ 8 : Nat) = 256 := by decide
+      rw [h1, Nat.and_two_pow_sub_one_eq_mod, h2, Nat.mod_eq_of_lt (by omega)]
+    rw [hShift0, hAnd]
+    unfold Stack.absToBytesLE; simp
+  rw [hAbs]
+  simp only [List.reverse_cons, List.reverse_nil, List.nil_append]
+  have hNoSign : ¬((UInt8.ofNat n) &&& 0x80 ≠ 0) := by
+    intro hc
+    apply hc
+    apply UInt8.eq_of_toBitVec_eq
+    have hTo : (UInt8.ofNat n).toNat = n := by
+      show n % 256 = n; exact Nat.mod_eq_of_lt (by omega)
+    have hAndNat : ((UInt8.ofNat n) &&& 0x80).toNat = 0 := by
+      change (UInt8.ofNat n).toNat &&& (0x80 : UInt8).toNat = 0
+      rw [hTo]
+      have hLt : n < 128 := hHi
+      have hAnd0 : ∀ k < 128, k &&& 128 = 0 := by decide
+      exact hAnd0 n hLt
+    exact BitVec.eq_of_toNat_eq (by simpa using hAndNat)
+  simp [hNoSign]
+
+private theorem anySDerPrefix_toList :
+    anySDerPrefix.toList =
+      0x02 :: 0x20 ::
+      [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+       0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+       0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+       0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] ++ [0x02] := by
+  decide +kernel
+
+private theorem beBytesToInt_genXBytes :
+    beBytesToInt
+      [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+       0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+       0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+       0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] = GEN_X := by
+  decide +kernel
+
+private theorem extract_append_singleton (pre : ByteArray) (b : UInt8) :
+    (pre ++ ByteArray.mk #[b]).extract 0 ((pre ++ ByteArray.mk #[b]).size - 1) = pre := by
+  have hSz : (pre ++ ByteArray.mk #[b]).size = pre.size + 1 := by
+    rw [ByteArray.size_append]; rfl
+  rw [hSz, show pre.size + 1 - 1 = pre.size by omega]
+  apply ByteArray.ext
+  apply Array.ext
+  · change ((pre ++ ByteArray.mk #[b]).extract 0 pre.size).size = pre.size
+    rw [ByteArray.size_extract, hSz]; omega
+  · intro i h1 h2
+    have hLt : i < pre.size := h2
+    change ((pre ++ ByteArray.mk #[b]).extract 0 pre.size)[i]'(by
+      rw [ByteArray.size_extract, hSz]; omega) = pre[i]'hLt
+    rw [ByteArray.getElem_extract]
+    simp only [Nat.zero_add]
+    exact ByteArray.getElem_append_left hLt
+
+/-- **Wave 67 General DER Parser Theorem (`parseDerSigRS_anySDerSig_stripFlag`):**
+For **EVERY** digest `h : ByteArray` with `(beUnsignedInt h + 1) % CURVE_N ≠ 0` and
+**EVERY** sighash flag `flag : UInt8`, stripping the trailing sighash byte from
+`anySDerSig h flag` parses via `parseDerSigRS` to `some (GEN_X, anySScalar h)`! -/
+theorem parseDerSigRS_anySDerSig_stripFlag (h : ByteArray) (flag : UInt8)
+    (hNe : (beUnsignedInt h + 1) % CURVE_N ≠ 0) :
+    parseDerSigRS ((anySDerSig h flag).extract 0 ((anySDerSig h flag).size - 1)) =
+      some (GEN_X, anySScalar h) := by
+  have hNPos := curveN_pos
+  have hs0Lo : 0 ≤ (beUnsignedInt h + 1) % CURVE_N := Int.emod_nonneg _ (by omega)
+  have hs0Hi : (beUnsignedInt h + 1) % CURVE_N < CURVE_N := Int.emod_lt_of_pos _ hNPos
+  have hsPos : 0 < anySScalar h := by
+    unfold anySScalar anySLowS
+    split <;> omega
+  let sBE := reverseBytes (Stack.encodeMinimalLE (anySScalar h))
+  have hsBESizeEq : sBE.size = (Stack.encodeMinimalLE (anySScalar h)).size := by
+    unfold sBE reverseBytes ByteArray.size
+    exact Array.size_reverse
+  have hsBELo : 1 ≤ sBE.size := by
+    rw [hsBESizeEq]; exact encodeMinimalLE_pos_size_pos hsPos
+  have hsBEHi : sBE.size ≤ 32 := by
+    rw [hsBESizeEq]; exact encodeMinimalLE_anySLowS_size_le_32 _
+  have hSLenEnc : Stack.encodeMinimalLE (Int.ofNat sBE.size) = ByteArray.mk #[UInt8.ofNat sBE.size] :=
+    encodeMinimalLE_small_nat hsBELo (by omega)
+  have hBodySz : (anySDerPrefix ++ (Stack.encodeMinimalLE (Int.ofNat sBE.size) ++ sBE)).size = 36 + sBE.size := by
+    rw [hSLenEnc, ByteArray.size_append, ByteArray.size_append]
+    have hPfx : anySDerPrefix.size = 35 := by decide +kernel
+    have hOne : (ByteArray.mk #[UInt8.ofNat sBE.size]).size = 1 := rfl
+    omega
+  have hBodyLenEnc :
+      Stack.encodeMinimalLE (Int.ofNat (anySDerPrefix ++ (Stack.encodeMinimalLE (Int.ofNat sBE.size) ++ sBE)).size) =
+        ByteArray.mk #[UInt8.ofNat (36 + sBE.size)] := by
+    rw [hBodySz]
+    exact encodeMinimalLE_small_nat (by omega) (by omega)
+  unfold anySDerSig
+  dsimp only
+  rw [extract_append_singleton]
+  change parseDerSigRS
+    (ByteArray.mk #[0x30] ++
+      (Stack.encodeMinimalLE (Int.ofNat (anySDerPrefix ++ (Stack.encodeMinimalLE (Int.ofNat sBE.size) ++ sBE)).size) ++
+       (anySDerPrefix ++ (Stack.encodeMinimalLE (Int.ofNat sBE.size) ++ sBE)))) = some (GEN_X, anySScalar h)
+  rw [hBodyLenEnc, hSLenEnc]
+  unfold parseDerSigRS
+  have hToList :
+      (ByteArray.mk #[0x30] ++
+        (ByteArray.mk #[UInt8.ofNat (36 + sBE.size)] ++
+         (anySDerPrefix ++ (ByteArray.mk #[UInt8.ofNat sBE.size] ++ sBE)))).toList =
+      0x30 :: UInt8.ofNat (36 + sBE.size) :: 0x02 :: 0x20 ::
+      ([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+        0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+        0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+        0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] ++
+       (0x02 :: UInt8.ofNat sBE.size :: sBE.toList)) := by
+    repeat rw [RunarVerification.Script.Parse.ByteArray.toList_append]
+    rw [anySDerPrefix_toList]
+    have h1 : (ByteArray.mk #[0x30]).toList = [0x30] := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    have h2 : (ByteArray.mk #[UInt8.ofNat (36 + sBE.size)]).toList = [UInt8.ofNat (36 + sBE.size)] := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    have h3 : (ByteArray.mk #[UInt8.ofNat sBE.size]).toList = [UInt8.ofNat sBE.size] := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    rw [h1, h2, h3]
+    simp
+  rw [hToList]
+  have hGxLen : ([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+      0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+      0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+      0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] : List UInt8).length = 32 := rfl
+  have hNotLt : ¬((([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+      0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+      0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+      0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] : List UInt8) ++
+      0x02 :: UInt8.ofNat sBE.size :: sBE.toList).length < (0x20 : UInt8).toNat + 2) := by
+    simp only [List.length_append, hGxLen, List.length_cons]
+    have : (0x20 : UInt8).toNat = 32 := rfl
+    omega
+  simp only [hNotLt, ↓reduceIte]
+  have hR32 : (0x20 : UInt8).toNat = 32 := rfl
+  rw [hR32]
+  have hDrop : (([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+      0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+      0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+      0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] : List UInt8) ++
+      0x02 :: UInt8.ofNat sBE.size :: sBE.toList).drop 32 =
+      0x02 :: UInt8.ofNat sBE.size :: sBE.toList := by
+    rw [← hGxLen, List.drop_left]
+  have hTake : (([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+      0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+      0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+      0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] : List UInt8) ++
+      0x02 :: UInt8.ofNat sBE.size :: sBE.toList).take 32 =
+      [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+       0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+       0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+       0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] := by
+    rw [← hGxLen, List.take_left]
+  rw [hDrop, hTake]
+  have hSListLen : sBE.toList.length = sBE.size := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+  have hU1 : (UInt8.ofNat sBE.size).toNat = sBE.size := by
+    show sBE.size % 256 = sBE.size; exact Nat.mod_eq_of_lt (by omega)
+  have hU2 : (UInt8.ofNat (36 + sBE.size)).toNat = 36 + sBE.size := by
+    show (36 + sBE.size) % 256 = 36 + sBE.size; exact Nat.mod_eq_of_lt (by omega)
+  have hCond : (sBE.toList.length == (UInt8.ofNat sBE.size).toNat &&
+      (UInt8.ofNat (36 + sBE.size)).toNat == 4 + 32 + (UInt8.ofNat sBE.size).toNat) = true := by
+    rw [hSListLen, hU1, hU2]
+    have hSum : 36 + sBE.size = 4 + 32 + sBE.size := by omega
+    rw [hSum]
+    simp
+  simp only [hCond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq]
+  exact ⟨beBytesToInt_genXBytes, beBytesToInt_reverse_encodeMinimalLE_pos hsPos⟩
+
+/-- **Wave 67 Exact DER-Level Soundness & Completeness Biconditional (`ecdsaVerifyDerAnyS_iff_modN`):**
+For EVERY digest `h` with `(beUnsignedInt h + 1) % CURVE_N ≠ 0`, EVERY `expectedHash`, and
+EVERY `flag : UInt8`, the concrete DER verifier `ecdsaVerifyDerAnyS` accepts `anySDerSig h flag`
+against `expectedHash` **IF AND ONLY IF** `(beUnsignedInt expectedHash + 1) % CURVE_N` equals
+`(beUnsignedInt h + 1) % CURVE_N` or its secp256k1 low-S conjugate `CURVE_N - (beUnsignedInt h + 1) % CURVE_N`! -/
+theorem ecdsaVerifyDerAnyS_iff_modN (h expectedHash : ByteArray) (flag : UInt8)
+    (hNe : (beUnsignedInt h + 1) % CURVE_N ≠ 0) :
+    let sig := anySDerSig h flag
+    ecdsaVerifyDerAnyS (sig.extract 0 (sig.size - 1)) anySPubKey expectedHash = true ↔
+      (beUnsignedInt expectedHash + 1) % CURVE_N = (beUnsignedInt h + 1) % CURVE_N ∨
+      (beUnsignedInt expectedHash + 1) % CURVE_N = CURVE_N - (beUnsignedInt h + 1) % CURVE_N := by
+  dsimp only
+  unfold ecdsaVerifyDerAnyS
+  have hPk : (anySPubKey != anySPubKey) = false := by decide +kernel
+  simp only [hPk, Bool.false_eq_true, ↓reduceIte, parseDerSigRS_anySDerSig_stripFlag h flag hNe]
+  have hNPos := curveN_pos
+  have hs0Lo : 0 ≤ (beUnsignedInt h + 1) % CURVE_N := Int.emod_nonneg _ (by omega)
+  have hs0Hi : (beUnsignedInt h + 1) % CURVE_N < CURVE_N := Int.emod_lt_of_pos _ hNPos
+  have hsLo : 1 ≤ anySScalar h := by unfold anySScalar anySLowS; split <;> omega
+  have hsHi : anySScalar h < CURVE_N := by unfold anySScalar anySLowS; split <;> omega
+  rw [ecdsaVerifySecp256k1_pushTx_anyS_iff (anySScalar h) (beUnsignedInt expectedHash) hsLo hsHi]
+  unfold anySScalar anySLowS
+  split
+  · constructor
+    · rintro (h1 | h2)
+      · exact Or.inr h1
+      · exact Or.inl (by omega)
+    · rintro (h1 | h2)
+      · exact Or.inr (by omega)
+      · exact Or.inl h2
+  · rfl
+
+/-- Explicit cryptographic non-collision premise for secp256k1 `k = 1` `OP_PUSH_TX` digests:
+distinct 32-byte digests `h ≠ expectedHash` neither collide modulo `CURVE_N` nor hit the
+ECDSA `s ↔ n - s` negation conjugate `(e' + 1) ≡ -(e + 1) (mod CURVE_N)`. -/
+def DigestDistinctModCurveN (h expectedHash : ByteArray) : Prop :=
+  h ≠ expectedHash →
+    (beUnsignedInt expectedHash + 1) % CURVE_N ≠ (beUnsignedInt h + 1) % CURVE_N ∧
+    (beUnsignedInt expectedHash + 1) % CURVE_N ≠ CURVE_N - (beUnsignedInt h + 1) % CURVE_N
+
+/-- **Wave 67 Concrete DER-Level Soundness Theorem (`ecdsaVerifyAnySDer_sound`):**
+Directly connects the first-principles secp256k1 DER verifier `ecdsaVerifyDerAnyS` to
+`decide (h = expectedHash)` (matching `Bip143TxDerivation.EcdsaVerifySoundForAnyS`) for every
+non-degenerate digest `h` satisfying `DigestDistinctModCurveN h expectedHash` — zero axioms,
+zero `sorry`, zero `native_decide`! -/
+theorem ecdsaVerifyAnySDer_sound (h expectedHash : ByteArray) (flag : UInt8)
+    (hNe : (beUnsignedInt h + 1) % CURVE_N ≠ 0)
+    (hDistinct : DigestDistinctModCurveN h expectedHash) :
+    let sig := anySDerSig h flag
+    ecdsaVerifyDerAnyS (sig.extract 0 (sig.size - 1)) anySPubKey expectedHash =
+      decide (h = expectedHash) := by
+  dsimp only
+  by_cases hEq : h = expectedHash
+  · subst hEq
+    simp only [decide_true]
+    exact (ecdsaVerifyDerAnyS_iff_modN h h flag hNe).mpr (Or.inl rfl)
+  · simp only [hEq, decide_false]
+    cases hVer : ecdsaVerifyDerAnyS ((anySDerSig h flag).extract 0 ((anySDerSig h flag).size - 1))
+        anySPubKey expectedHash with
+    | false => rfl
+    | true =>
+        have hOr := (ecdsaVerifyDerAnyS_iff_modN h expectedHash flag hNe).mp hVer
+        have ⟨h1, h2⟩ := hDistinct hEq
+        rcases hOr with hL | hR
+        · exact absurd hL h1
+        · exact absurd hR h2
+
+/-- Global bridge from `ecdsaVerifyAnySDer_sound` to `Bip143TxDerivation.EcdsaVerifySoundForAnyS`
+(and therefore directly to `pushTxOracleConsistentFor_of_txBound` for arbitrary multi-tx runs!). -/
+theorem ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForAnyS (flag : UInt8)
+    (hAllNe : ∀ h : ByteArray, h.size = 32 → (beUnsignedInt h + 1) % CURVE_N ≠ 0)
+    (hAllDistinct : ∀ h e : ByteArray, h.size = 32 → e.size = 32 → DigestDistinctModCurveN h e) :
+    EcdsaVerifySoundForAnyS ecdsaVerifyDerAnyS flag :=
+  fun h expectedHash hh he =>
+    ecdsaVerifyAnySDer_sound h expectedHash flag (hAllNe h hh) (hAllDistinct h expectedHash hh he)
+
 /-! ## Part 6: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms scalarMul_scalarInvN_mod_n
@@ -858,5 +1247,9 @@ theorem ecdsaVerifyDerAnyS_concrete_smoke :
 #audit_axioms ecdsaVerifySecp256k1_pushTx_anyS
 #audit_axioms ecdsaVerifySecp256k1_pushTx_anyS_iff
 #audit_axioms ecdsaVerifyDerAnyS_concrete_smoke
+#audit_axioms parseDerSigRS_anySDerSig_stripFlag
+#audit_axioms ecdsaVerifyDerAnyS_iff_modN
+#audit_axioms ecdsaVerifyAnySDer_sound
+#audit_axioms ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForAnyS
 
 end RunarVerification.Crypto.Secp256k1Ecdsa

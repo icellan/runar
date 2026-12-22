@@ -69,16 +69,27 @@ theorem asIntArgs?_mapM_constValToValue :
   | .refAlias _ :: _, _, h => by simp [asIntArgs?] at h
   | .thisRef :: _, _, h => by simp [asIntArgs?] at h
 
+theorem callBuiltin?_indep_of_foldBuiltinAllowed
+    (txCtx : ByteArray) (func : String) (intArgs : List Int)
+    (hAllow : foldBuiltinAllowed func intArgs = true) :
+    callBuiltin? func (intArgs.map Value.vBigint) txCtx =
+    callBuiltin? func (intArgs.map Value.vBigint) ByteArray.empty := by
+  unfold foldBuiltinAllowed at hAllow
+  split at hAllow <;> try cases hAllow
+  all_goals rfl
+
 theorem callBuiltinStateful?_indep_of_foldBuiltinAllowed
     (codePart : ByteArray) (func : String) (intArgs : List Int)
+    (txCtx : ByteArray := ByteArray.empty)
     (hAllow : foldBuiltinAllowed func intArgs = true) :
-    callBuiltinStateful? codePart func (intArgs.map Value.vBigint) =
-    callBuiltinStateful? ByteArray.empty func (intArgs.map Value.vBigint) := by
+    callBuiltinStateful? codePart func (intArgs.map Value.vBigint) txCtx =
+    callBuiltinStateful? ByteArray.empty func (intArgs.map Value.vBigint) ByteArray.empty := by
   unfold foldBuiltinAllowed at hAllow
   split at hAllow <;> try cases hAllow
   all_goals
     unfold callBuiltinStateful?
     simp [String.startsWith]
+    try rfl
 
 theorem evalBinOp_foldBinOp (op : String) (l r out : ConstValue) (rt : Option String)
     (lv rv : Value)
@@ -116,8 +127,9 @@ theorem evalUnaryOp_foldUnaryOp (op : String) (x out : ConstValue) (rt : Option 
 theorem callBuiltin_foldBuiltinCall (func : String) (args : List ConstValue)
     (out : ConstValue) (argVs : List Value)
     (hArgs : args.mapM constValToValue = some argVs)
-    (hFold : foldBuiltinCall func args = some out) :
-    ∃ v, constValToValue out = some v ∧ callBuiltin? func argVs = .ok (some v) := by
+    (hFold : foldBuiltinCall func args = some out)
+    (txCtx : ByteArray := ByteArray.empty) :
+    ∃ v, constValToValue out = some v ∧ callBuiltin? func argVs txCtx = .ok (some v) := by
   unfold foldBuiltinCall at hFold
   cases hInts : asIntArgs? args with
   | none => simp [hInts] at hFold
@@ -130,6 +142,7 @@ theorem callBuiltin_foldBuiltinCall (func : String) (args : List ConstValue)
           have hMap := asIntArgs?_mapM_constValToValue hInts
           rw [hMap, Option.some.injEq] at hArgs
           subst hArgs
+          rw [callBuiltin?_indep_of_foldBuiltinAllowed txCtx func intArgs hAllow]
           cases hEv1 : callBuiltin? func (intArgs.map Value.vBigint) with
           | error _ => simp [hEv1] at hFold
           | ok ov1 =>
@@ -160,8 +173,9 @@ theorem callBuiltin_foldBuiltinCall (func : String) (args : List ConstValue)
 theorem callBuiltinStateful_foldBuiltinCall (codePart : ByteArray)
     (func : String) (args : List ConstValue) (out : ConstValue) (argVs : List Value)
     (hArgs : args.mapM constValToValue = some argVs)
-    (hFold : foldBuiltinCall func args = some out) :
-    ∃ v, constValToValue out = some v ∧ callBuiltinStateful? codePart func argVs = .ok (some v) := by
+    (hFold : foldBuiltinCall func args = some out)
+    (txCtx : ByteArray := ByteArray.empty) :
+    ∃ v, constValToValue out = some v ∧ callBuiltinStateful? codePart func argVs txCtx = .ok (some v) := by
   unfold foldBuiltinCall at hFold
   cases hInts : asIntArgs? args with
   | none => simp [hInts] at hFold
@@ -174,7 +188,7 @@ theorem callBuiltinStateful_foldBuiltinCall (codePart : ByteArray)
           have hMap := asIntArgs?_mapM_constValToValue hInts
           rw [hMap, Option.some.injEq] at hArgs
           subst hArgs
-          rw [callBuiltinStateful?_indep_of_foldBuiltinAllowed codePart func intArgs hAllow]
+          rw [callBuiltinStateful?_indep_of_foldBuiltinAllowed codePart func intArgs txCtx hAllow]
           cases hEv1 : callBuiltin? func (intArgs.map Value.vBigint) with
           | error _ => simp [hEv1] at hFold
           | ok ov1 =>
@@ -1008,7 +1022,7 @@ theorem evalValue_foldValue_eq :
           | some res =>
               simp only [hf]
               obtain ⟨vs, hMap, hRefs⟩ := h.lookupAllConsts_mapM ha
-              obtain ⟨v, hv, hCall⟩ := callBuiltin_foldBuiltinCall func cs res vs hMap hf
+              obtain ⟨v, hv, hCall⟩ := callBuiltin_foldBuiltinCall func cs res vs hMap hf s.txCtx
               refine ⟨?_, hPost⟩
               rw [(eval_loadConst_of_constValToValue s hv).1]
               simp [evalValue, hRefs, hCall, Bind.bind, Except.bind, Pure.pure, Except.pure]
@@ -1164,7 +1178,7 @@ theorem evalMethodCall_foldConstants_eq (p : ANFProgram) (s : State)
       | ok boundParams =>
           dsimp only
           rw [(evalBindings_foldBindings_eq m.body ConstEnv.empty _ (ConstEnvAgrees.empty _)).1]
-          cases evalBindings { params := boundParams, props := s.props } m.body with
+          cases evalBindings { params := boundParams, props := s.props, txCtx := s.txCtx } m.body with
           | error _ => rfl
           | ok calleeOut =>
               have hLast := foldBindings_lastBindingName_eq ConstEnv.empty m.body
@@ -1421,7 +1435,7 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
           | some res =>
               simp only [hf]
               obtain ⟨vs, hMap, hRefs⟩ := h.lookupAllConsts_mapM ha
-              obtain ⟨v, hv, hCall⟩ := callBuiltin_foldBuiltinCall func cs res vs hMap hf
+              obtain ⟨v, hv, hCall⟩ := callBuiltin_foldBuiltinCall func cs res vs hMap hf s.txCtx
               refine ⟨?_, hPost⟩
               rw [(eval_loadConst_of_constValToValue s hv).2.1]
               simp [evalValueP, hRefs, hCall, Bind.bind, Except.bind, Pure.pure, Except.pure]
@@ -1783,7 +1797,7 @@ theorem evalValuePSNoCall_foldValue_eq :
           | some res =>
               simp only [hf]
               obtain ⟨vs, hMap, hRefs⟩ := h.lookupAllConsts_mapM ha
-              obtain ⟨v, hv, hCall⟩ := callBuiltinStateful_foldBuiltinCall cp func cs res vs hMap hf
+              obtain ⟨v, hv, hCall⟩ := callBuiltinStateful_foldBuiltinCall cp func cs res vs hMap hf s.txCtx
               refine ⟨?_, hPost⟩
               rw [(eval_loadConst_of_constValToValue s hv).2.2.1]
               simp [evalValuePSNoCall, hRefs, hCall, Bind.bind, Except.bind, Pure.pure, Except.pure]
@@ -2148,7 +2162,7 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
           | some res =>
               simp only [hf]
               obtain ⟨vs, hMap, hRefs⟩ := h.lookupAllConsts_mapM ha
-              obtain ⟨v, hv, hCall⟩ := callBuiltinStateful_foldBuiltinCall cp func cs res vs hMap hf
+              obtain ⟨v, hv, hCall⟩ := callBuiltinStateful_foldBuiltinCall cp func cs res vs hMap hf s.txCtx
               refine ⟨?_, hPost⟩
               rw [(eval_loadConst_of_constValToValue s hv).2.2.2]
               simp [evalValuePS, hRefs, hCall, Bind.bind, Except.bind, Pure.pure, Except.pure]

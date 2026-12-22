@@ -251,10 +251,13 @@ interface (0 compiler/codegen axioms):
   re-compiles its ANF in the verified Lean pipeline, verifies byte-exact match
   against the real compiler's output hex, and checks the decidable zero-axiom
   `CompSim` verifier predicate in both Fold-OFF and Fold-ON).
-* **`OP_CHECKSIG` / `OP_CHECKSIGVERIFY` fixed-transaction oracle & BIP-146 `NULLFAIL`
-  boundary.** Base `Stack/Eval/Defs.lean` models `OP_CHECKSIG` and `OP_CHECKSIGVERIFY`
-  via the shared fixed-transaction 2-argument oracle `authBackend.checkSig sig pk`
-  (matching `ANF/Eval/Defs.lean`'s `checkSig`). In this base VM layer:
+* **`OP_CHECKSIG` / `OP_CHECKSIGVERIFY` tx-indexed oracle & BIP-146 `NULLFAIL`
+  boundary (updated Wave 67).** Base `Stack/Eval/Defs.lean` and `ANF/Eval/Defs.lean`
+  route `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` through the tx-indexed oracle
+  `authBackend.checkSig (encodeTxAuthKey txCtx sig) pk` (with lossless `encodeTxAuthKey` /
+  `decodeTxAuthKey?` and `txCtx : Option ByteArray` carried through `StackState` / `ANF.Eval.State`,
+  preserving the 2-axiom TCB while enabling sound multi-tx instantiations via `AuthBackendTxBound`
+  without forcing different transactions to collide on a single global sighash). In this base VM layer:
   1. `OP_CODESEPARATOR` is a stack no-op (script-suffix semantics are modeled at the
      BIP-143 `TxContext` and full-wrapper / active-pin `compileHexSafe` layers in
      `Stack/TxContext.lean`, `Stack/CompSim/DeployWrappers.lean`,

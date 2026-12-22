@@ -4130,6 +4130,29 @@ private theorem bringToTop_live_preserves_top0 {sm : StackMap} {tags : List Slot
                   · simp [runOps, stepNonIf, Stack.Eval.applyPickStruct, hNotGe, hBang]
                   · simpa [bringToTopTags] using stackInvLive_push hInv name .ref v (by simpa [tagMatches] using hv)
 
+@[local simp] private theorem callBuiltin?_len_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "len" args t = ANF.Eval.callBuiltin? "len" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_safediv_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "safediv" args t = ANF.Eval.callBuiltin? "safediv" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_safemod_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "safemod" args t = ANF.Eval.callBuiltin? "safemod" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_divmod_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "divmod" args t = ANF.Eval.callBuiltin? "divmod" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_percentOf_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "percentOf" args t = ANF.Eval.callBuiltin? "percentOf" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_mulDiv_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "mulDiv" args t = ANF.Eval.callBuiltin? "mulDiv" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_clamp_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "clamp" args t = ANF.Eval.callBuiltin? "clamp" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_sign_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "sign" args t = ANF.Eval.callBuiltin? "sign" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_split_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "split" args t = ANF.Eval.callBuiltin? "split" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_substr_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "substr" args t = ANF.Eval.callBuiltin? "substr" args ByteArray.empty := rfl
+@[local simp] private theorem callBuiltin?_reverseBytes_txCtx (args : List Value) (t : ByteArray) :
+    ANF.Eval.callBuiltin? "reverseBytes" args t = ANF.Eval.callBuiltin? "reverseBytes" args ByteArray.empty := rfl
+
 private theorem sim_pureBuiltinCF (progMethods : List ANFMethod) (props : List ANFProperty)
     (paramNames : List String) (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
@@ -5009,7 +5032,7 @@ private theorem sim_methodCallArgs (idx : Nat) (lastUses : List (String × Nat))
                   have hInvCur : StackInvLive (pushedSm ++ smOuter)
                       (List.replicate pushedSm.length .dead ++ tagsOuter) anf stk := by
                     refine ⟨by rw [hStk, List.length_append, List.length_append, hPLen, hInvOuter.lenEq],
-                            by simp [hInvOuter.tagsLenEq], ?_⟩
+                            by simp [hInvOuter.tagsLenEq], ?_, hInvOuter.txCtxEq⟩
                     intro i nm hi
                     by_cases hLt : i < pushedSm.length
                     · have hLtR : i < (List.replicate pushedSm.length SlotTag.dead).length := by simp; omega
@@ -5132,8 +5155,9 @@ private theorem callee_entry_invs (props : List ANFProperty) (anf : ANF.Eval.Sta
     (hMatch : StackMatchesTypes (boundParams.map Prod.snd) (ΓCallee.map Prod.snd))
     (hOuterLen : outerVals.length = smOuter.length)
     (hStk : stk.stack = (boundParams.map Prod.snd).reverse ++ outerVals)
-    (hProps : PropsMatch props anf) :
-    let calleeState : ANF.Eval.State := { params := boundParams, props := anf.props }
+    (hProps : PropsMatch props anf)
+    (hTxCtx : anf.txCtx = stk.preimage) :
+    let calleeState : ANF.Eval.State := { params := boundParams, props := anf.props, txCtx := anf.txCtx }
     let pushedSm : StackMap := (ΓCallee.map (fun q => some q.1)).reverse
     StackInvLive (pushedSm ++ smOuter) (List.replicate pushedSm.length .ref ++ List.replicate smOuter.length .dead) calleeState stk ∧
     TypedEnv ΓCallee calleeState ∧
@@ -5219,7 +5243,7 @@ private theorem callee_entry_invs (props : List ANFProperty) (anf : ANF.Eval.Sta
         exact ⟨boundParams[i].2, (hLookupBP i nm boundParams[i].2 hiBP hBPget).1, hMatchI⟩
   refine ⟨?_, ?_, hTP, hProps, ?_⟩
   · refine ⟨by rw [hStk, List.length_append, List.length_append, hOuterLen]; simp [pushedSm, hLenEq],
-            by simp, ?_⟩
+            by simp, ?_, hTxCtx⟩
     intro i nm hi
     by_cases hLt : i < pushedSm.length
     · have hLtR : i < (List.replicate pushedSm.length SlotTag.ref).length := by simp; omega
@@ -5836,7 +5860,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                         propsMatch_addBinding hProps bn vRes,
                                                         paramsBound_addBinding hParams bn vRes hNotParam,
                                                         hAlt1, hPr1, hOut1, hPre1⟩
-                                                      · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                      · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hInv1.txCtxEq, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                       · simp only [Lower.lowerArgsLive, List.append_nil]
                                                         rw [Stack.Eval.runOps_append]
                                                         have hR : runOps (Lower.loadRefOperand sm a0 [a0] idx lastUses outerProtected).1 stk = .ok stk1 := hRun1
@@ -5846,7 +5870,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                         simpa [Lower.loadRefOperand, c0, hStk1, StackState.push] using hPop
                                                     · right
                                                       refine ⟨e1, e2, ?_, ?_⟩
-                                                      · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                      · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hInv1.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                       · simp only [Lower.lowerArgsLive, List.append_nil]
                                                         rw [Stack.Eval.runOps_append]
                                                         have hR : runOps (Lower.loadRefOperand sm a0 [a0] idx lastUses outerProtected).1 stk = .ok stk1 := hRun1
@@ -5925,14 +5949,14 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                                         propsMatch_addBinding hProps bn vRes,
                                                                         paramsBound_addBinding hParams bn vRes hNotParam,
                                                                         hAlt2, hPr2, hOut2, hPre2⟩
-                                                                      · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hRes1, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                                      · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hRes1, hInv2.txCtxEq, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                                       · simp only [Lower.lowerArgsLive, List.append_nil]
                                                                         rw [Stack.Eval.runOps_append, hRun01]; exact hStkB
                                                                       · have hPop := stackInvLive_popN_push hInv2 2 bn vRes
                                                                         simpa [p0, t0, hStk2, StackState.push] using hPop
                                                                     · right
                                                                       refine ⟨e1, e2, ?_, ?_⟩
-                                                                      · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hRes1, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                                      · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hRes1, hInv2.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                                       · simp only [Lower.lowerArgsLive, List.append_nil]
                                                                         rw [Stack.Eval.runOps_append, hRun01]; exact hStkErr
                   · -- 3-arg builtin
@@ -6032,14 +6056,14 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                                                             propsMatch_addBinding hProps bn vRes,
                                                                                             paramsBound_addBinding hParams bn vRes hNotParam,
                                                                                             hAlt3, hPr3, hOut3, hPre3⟩
-                                                                                          · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hRes1, hRes2, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                                                          · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hRes1, hRes2, hInv3.txCtxEq, hAnfB, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                                                           · simp only [Lower.lowerArgsLive, List.append_nil]
                                                                                             rw [Stack.Eval.runOps_append, hRun012]; exact hStkB
                                                                                           · have hPop := stackInvLive_popN_push hInv3 3 bn vRes
                                                                                             simpa [p0, p1, t0, t1', hStk3, StackState.push] using hPop
                                                                                         · right
                                                                                           refine ⟨e1, e2, ?_, ?_⟩
-                                                                                          · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hRes1, hRes2, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
+                                                                                          · simp [List.mapM, List.mapM.loop, ANF.Eval.lookupRef, hRes0, hRes1, hRes2, hInv3.txCtxEq, hAnfErr, Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                                                           · simp only [Lower.lowerArgsLive, List.append_nil]
                                                                                             rw [Stack.Eval.runOps_append, hRun012]; exact hStkErr
       | loop count body iterVar start step =>
@@ -6254,10 +6278,10 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                               rw [← hParamFst]
                                               exact (loadAndBindArgsLive_sm_eq idx lastUses outerProtected args Γ args ΓCallee [] smPostObj tagsPostObj pushedSm smOuter tagsOuter hArgs).1
                                             let stkArgs : StackState := { stkPostObj with stack := (boundParams.map Prod.snd).reverse ++ outerValsOut }
-                                            let calleeState : ANF.Eval.State := { params := boundParams, props := anf.props }
+                                            let calleeState : ANF.Eval.State := { params := boundParams, props := anf.props, txCtx := anf.txCtx }
                                             have ⟨hInvCallee0, hTCallee0, hPCallee0, hPropsCallee0, hParamsCallee0⟩ :=
                                               callee_entry_invs props anf m.params ΓCallee boundParams smOuter outerValsOut stkArgs
-                                                hΓC hDist hBPFst hBPMatch hInvOuter.lenEq rfl hProps
+                                                hΓC hDist hBPFst hBPMatch hInvOuter.lenEq rfl hProps hInvOuter.txCtxEq
                                             have hPushEq' : pushedSm = (ΓCallee.map (fun q => some q.1)).reverse := by
                                               simpa using hPushEq
                                             rw [← hPushEq'] at hInvCallee0
@@ -6383,7 +6407,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                   have hMaskLen : (maskRef smOuter tagsOuter bn).length = smOuter.length :=
                                                     (stackInvLive_addBinding_only hInvOuter bn resVal).tagsLenEq
                                                   refine ⟨by rw [hStkAfterEq, List.length_append, hTopLen, hInvOuter.lenEq, hSmAfterLen],
-                                                          by simp [hSmAfterLen, hMaskLen], ?_⟩
+                                                          by simp [hSmAfterLen, hMaskLen], ?_, by rw [hPreC]; exact hInvOuter.txCtxEq⟩
                                                   intro i nm hi
                                                   by_cases hLt : i < h'
                                                   · have hLtR : i < (List.replicate h' SlotTag.dead).length := by simp; omega
@@ -6469,7 +6493,7 @@ theorem sim_valueCF (progMethods : List ANFMethod) (props : List ANFProperty)
                                                                 have hMaskLen : (maskRef smOuter tagsOuter bn).length = smOuter.length :=
                                                                   (stackInvLive_addBinding_only hInvOuter bn resVal).tagsLenEq
                                                                 refine ⟨by rw [hStkAfterEq, List.length_append, hTopLen, hInvOuter.lenEq, hSmAfterLen],
-                                                                        by simp [hSmAfterLen, hMaskLen]; omega, ?_⟩
+                                                                        by simp [hSmAfterLen, hMaskLen]; omega, ?_, by rw [hPreC]; exact hInvOuter.txCtxEq⟩
                                                                 intro i nm hi
                                                                 cases i with
                                                                 | zero =>

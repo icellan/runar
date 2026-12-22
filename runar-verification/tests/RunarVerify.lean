@@ -360,16 +360,21 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
       | some bs => checkMinimalDataBytesFast bs
       | none => false
     let pinAligned := CompSim.CompileHexSafeActivePins.checkCompileHexPinAlignedTR pEff
-    let fwKind? :=
+    let (fwKind?, matchedProg) :=
       match matchFullWrapperKind pTarget with
-      | some k => some k
-      | none => if isCanonCtor then matchFullWrapperKind pEff else none
+      | some k => (some k, pTarget)
+      | none =>
+          if isCanonCtor then
+            match matchFullWrapperKind pEff with
+            | some k => (some k, pEff)
+            | none => (none, pTarget)
+          else (none, pTarget)
     let fwThm? := fwKind?.map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
     let methodThms :=
       match fwKind? with
-      | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
+      | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k matchedProg
       | none => []
-    let cleanOk := fwThm?.isSome || checkProgramCleanStackIter pTarget
+    let cleanOk := fwThm?.isSome || checkProgramCleanStackIter matchedProg
     { cleanStack := cleanOk
       minimalData := minimalData
       fullWrapper := fwThm?.isSome
@@ -392,14 +397,19 @@ def certifyHardening (pEff : ANFProgram) (compiledHex : String) (cert? : Option 
         match ANF.parseHex? compiledHex with
         | some bs => CompSim.ConsensusHardening.checkMinimalDataBytes bs.toList
         | none => false
-    let fwKind? :=
+    let (fwKind?, matchedProg) :=
       match matchFullWrapperKind pTarget with
-      | some k => some k
-      | none => if isCanonCtor then matchFullWrapperKind pEff else none
+      | some k => (some k, pTarget)
+      | none =>
+          if isCanonCtor then
+            match matchFullWrapperKind pEff with
+            | some k => (some k, pEff)
+            | none => (none, pTarget)
+          else (none, pTarget)
     let fwThm? := fwKind?.map CompSim.VerifierSoundness.StrictVerifyKind.theoremName
     let methodThms :=
       match fwKind? with
-      | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k pTarget
+      | some k => CompSim.VerifierSoundness.classifyPublicMethodArms k matchedProg
       | none => []
     let cleanThm? : Option String :=
       match fwThm? with
@@ -538,7 +548,10 @@ def computeResourceProfile (p : ANFProgram) (compiledHex : String) : ResourcePro
   let mut curAlt := 0
   let mut maxStk := initArgs
   let mut prevSmallInt : Option Nat := none
-  let mut ifStackSave : Array (Nat × Nat) := #[]
+  -- Each IF frame tracks (entryStk, entryAlt, thenExitOpt : Option (Nat × Nat))
+  -- so OP_ELSE restores entry depth while recording then-arm exit, and OP_ENDIF
+  -- joins `max` across taken/untaken arms (Wave 66 fix!).
+  let mut ifStackSave : Array (Nat × Nat × Option (Nat × Nat)) := #[]
   while i < nBytes do
     let b := byteAt i
     i := i + 1
@@ -584,16 +597,25 @@ def computeResourceProfile (p : ANFProgram) (compiledHex : String) : ResourcePro
       ops := ops + 1
       if b == 0x63 || b == 0x64 then
         if curStk > 0 then curStk := curStk - 1
-        ifStackSave := ifStackSave.push (curStk, curAlt)
+        ifStackSave := ifStackSave.push (curStk, curAlt, none)
         ifDepth := ifDepth + 1
         if ifDepth > maxIf then maxIf := ifDepth
-      else if b == 0x67 then -- OP_ELSE: restore branch entry depth
-        if let some (s0, a0) := ifStackSave.back? then
+      else if b == 0x67 then -- OP_ELSE: record then-arm exit and restore branch entry depth
+        if let some (s0, a0, _) := ifStackSave.back? then
+          ifStackSave := ifStackSave.pop.push (s0, a0, some (curStk, curAlt))
           curStk := s0
           curAlt := a0
-      else if b == 0x68 then
+      else if b == 0x68 then -- OP_ENDIF: join max stack/alt depth across arms
         if ifDepth > 0 then ifDepth := ifDepth - 1
-        if !ifStackSave.isEmpty then ifStackSave := ifStackSave.pop
+        if let some (s0, a0, thenExit?) := ifStackSave.back? then
+          ifStackSave := ifStackSave.pop
+          match thenExit? with
+          | some (sT, aT) =>
+              curStk := max sT curStk
+              curAlt := max aT curAlt
+          | none =>
+              curStk := max curStk s0
+              curAlt := max curAlt a0
       else if b == 0xac || b == 0xad then
         sigOps := sigOps + 1
         let (pops, pushs) := opcodeStackDelta b
@@ -612,9 +634,16 @@ def computeResourceProfile (p : ANFProgram) (compiledHex : String) : ResourcePro
   -- Conservative deployment tx estimate: lockingScript + 200B typical tx overhead
   let estTxBytes := nBytes + 200
   let estFee := max 1 ((estTxBytes + 999) / 1000)
-  -- Conservative spending tx estimate: 200B tx overhead + estimated unlocking witness (~72B/param + 180B preimage if stateful)
-  -- + stateful continuation locking script output when stateful.
-  let witnessEst := initArgs * 72 + (if isStateful then 180 else 0)
+  -- Wave 66: realistic BIP-143 preimage size for stateful spends!
+  -- BIP-143 preimage = 156B fixed fields + varInt(scriptCodeLen) + scriptCodeLen (scriptCode ≈ nBytes + 64B state)
+  -- plus `_codePart` push (`nBytes + 5`) whenever any public method uses `_codePart`.
+  let varIntBytes (k : Nat) : Nat :=
+    if k < 0xfd then 1 else if k ≤ 0xffff then 3 else 5
+  let scriptCodeEst := nBytes + 64
+  let preimageEst := 156 + varIntBytes scriptCodeEst + scriptCodeEst + 5
+  let usesCodePart := pubs.any fun m => CompSim.methodUsesCodePart p.methods p.properties m
+  let codePartPushEst := if usesCodePart then nBytes + 5 else 0
+  let witnessEst := initArgs * 72 + (if isStateful then preimageEst + codePartPushEst else 0)
   let contOutputEst := if isStateful then nBytes + 64 else 34
   let estSpendTxBytes := 200 + witnessEst + contOutputEst
   let estSpendFee := max 1 ((estSpendTxBytes + 999) / 1000)
@@ -827,7 +856,10 @@ def runSelfTest : IO UInt32 := do
             else failures := failures.push s!"[fold-off] {e.fileName}: activePinAligned check failed"
         else
           failures := failures.push s!"[fold-off] {e.fileName}: {rOff.error.getD "unknown"}"
-        -- Fold-ON: certify all 102 in-scope fixtures + CLEANSTACK + MINIMALDATA + fullWrapper + activePinAligned.
+        -- Fold-ON: certify fold+prune safety (`checkFoldPruneSafeB`), CompSim gate, and hardening
+        -- across all 102 in-scope fixtures. (Checked-in `expected-script.hex` goldens are fold-OFF,
+        -- so fold-ON self-test certifies fold+prune parity & hardening rather than comparing against
+        -- fold-OFF goldens.)
         let rOn := verifyOne e.fileName true false irJson none
         if rOn.ok then
           onCertified := onCertified + 1

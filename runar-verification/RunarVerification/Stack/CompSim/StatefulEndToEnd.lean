@@ -534,7 +534,7 @@ theorem evalValuePS_checkPreimage (props : List ANFProperty) (uc : Bool) (cp : B
       let pv ← ANF.Eval.lookupRef s pre
       match pv.asBytes? with
       | some bytes =>
-          if !(ANF.Eval.Crypto.checkPreimage bytes) then
+          if !(ANF.Eval.Crypto.checkPreimageTx s.txCtx bytes) then
             .ok (.vBool false, s)
           else if uc then do
             ANF.Eval.authCodePartChecked props bytes cp
@@ -558,7 +558,7 @@ theorem sim_checkPreimage_assert
     (hDPre : st1.sm.depth? preRef = some dPre)
     (hTyPre : lookupType st1.γB preRef = some .tBytes)
     (hTagPre : st1.tags[dPre]? = some .bind)
-    (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor flag bv) decoded)
+    (hPushTx : PushTxBindingSoundFor stk1.preimage (Lower.checkPreimageBindingBytesFor flag bv) decoded)
     (hScriptLvl : (st1.sm.depth? "_codePart").isSome = usesCode)
     (hCodeMatch :
       let sm1 := (Lower.loadRefLive st1.sm preRef idxCP lu []).2
@@ -618,11 +618,11 @@ theorem sim_checkPreimage_assert
       rw [runOps_append, runOps_append, runOps_append, runOps_append, hS0Run]
       dsimp only
       rw [hS1Run]; dsimp only
-      rw [hPushTx.runSpec preBs rest1 stk2 rfl]
-      rw [ANF.Eval.evalBindingsPSFuel.eq_2, evalValuePS_checkPreimage]
+      rw [hPushTx.runSpec preBs rest1 stk2 rfl rfl]
+      rw [ANF.Eval.evalBindingsPSFuel.eq_2, evalValuePS_checkPreimage, hInv1.stkInv.txCtxEq]
       simp only [lookupRef_of_lookupBinding hLookPre, ANF.Eval.Value.asBytes?,
         Bind.bind, Except.bind]
-      cases hCP : ANF.Eval.Crypto.checkPreimage preBs with
+      cases hCP : ANF.Eval.Crypto.checkPreimageTx stk1.preimage preBs with
       | false =>
           simp only [Bool.not_false, ↓reduceIte, ANF.Eval.evalBindingsPSFuel.eq_2, evalValuePS_assert_s,
             lookupRef_of_lookupBinding (lookupBinding_addBinding_self_s anf1 bnCP (.vBool false)),
@@ -677,7 +677,7 @@ theorem sim_checkPreimage_assert
                   have hInv2 : StatefulInv cp sm1 t1 anf1 stk2 := by
                     simpa [sm1, t1, Lower.loadRefLive, cPre, stk2, rest1] using hLoad.2.2
                   refine ⟨by simp [StackMap.pushAnon, stk2, hInv2.lenEq],
-                    by simp [StackMap.pushAnon, hInv2.tagsLenEq], fun i nm hi => ?_⟩
+                    by simp [StackMap.pushAnon, hInv2.tagsLenEq], fun i nm hi => ?_, hInv2.txCtxEq⟩
                   cases i with
                   | zero => simp [StackMap.pushAnon] at hi
                   | succ j =>
@@ -861,7 +861,8 @@ private def ParamsAlphaRel (props : List ANFProperty) (pNames : List String)
   s'.bindings = s.bindings ∧
   s'.outputs = s.outputs ∧
   (∀ pn, pNames.contains pn = true → s'.lookupParam (Lower.shadowParamSlot props pn) = s.lookupParam pn) ∧
-  (∀ n, isShadowSlot props pNames n = false → s'.lookupParam n = s.lookupParam n)
+  (∀ n, isShadowSlot props pNames n = false → s'.lookupParam n = s.lookupParam n) ∧
+  s'.txCtx = s.txCtx
 
 private theorem paramsAlphaRel_lookupRef {props : List ANFProperty} {pNames : List String}
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
@@ -869,7 +870,7 @@ private theorem paramsAlphaRel_lookupRef {props : List ANFProperty} {pNames : Li
     ANF.Eval.lookupRef s' r = ANF.Eval.lookupRef s r := by
   simp only [ANF.Eval.lookupRef, ANF.Eval.State.resolveRef,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.lookupProp,
-    hRel.1, hRel.2.1, hRel.2.2.2.2 r hNo]
+    hRel.1, hRel.2.1, hRel.2.2.2.2.1 r hNo]
 
 private theorem paramsAlphaRel_lookupRefs {props : List ANFProperty} {pNames : List String}
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
@@ -884,7 +885,7 @@ private theorem paramsAlphaRel_lookupRefs {props : List ANFProperty} {pNames : L
 private theorem paramsAlphaRel_addBinding {props : List ANFProperty} {pNames : List String}
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s') (bn : String) (v : Value) :
     ParamsAlphaRel props pNames (s.addBinding bn v) (s'.addBinding bn v) := by
-  refine ⟨hRel.1, ?_, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2⟩
+  refine ⟨hRel.1, ?_, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2.1, hRel.2.2.2.2.2⟩
   simp [ANF.Eval.State.addBinding, hRel.2.1]
 
 private theorem paramsAlphaRel_pushIter {props : List ANFProperty} {pNames : List String}
@@ -894,7 +895,7 @@ private theorem paramsAlphaRel_pushIter {props : List ANFProperty} {pNames : Lis
     ParamsAlphaRel props pNames
       { s with params := (iterVar, v) :: s.params }
       { s' with params := (iterVar, v) :: s'.params } := by
-  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_⟩
+  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_, hRel.2.2.2.2.2⟩
   · intro pn hMem
     have hNe1 : (iterVar == pn) = false := by
       cases hEq : (iterVar == pn) with
@@ -921,7 +922,7 @@ private theorem paramsAlphaRel_pushIter {props : List ANFProperty} {pNames : Lis
     simp only [ANF.Eval.State.lookupParam, List.find?_cons]
     cases (iterVar == n) with
     | true => rfl
-    | false => exact hRel.2.2.2.2 n hNo
+    | false => exact hRel.2.2.2.2.1 n hNo
 
 private theorem find?_filter_ne_sd {α : Type} (p q : α → Bool) :
     ∀ (xs : List α), (∀ x ∈ xs, p x = true → q x = true) →
@@ -945,7 +946,7 @@ private theorem paramsAlphaRel_stripIter {props : List ANFProperty} {pNames : Li
     ParamsAlphaRel props pNames
       { s with params := s.params.filter (·.fst != iterVar) }
       { s' with params := s'.params.filter (·.fst != iterVar) } := by
-  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_⟩
+  refine ⟨hRel.1, hRel.2.1, hRel.2.2.1, ?_, ?_, hRel.2.2.2.2.2⟩
   · intro pn hMem
     have hNe1 : pn ≠ iterVar := by
       intro h; subst h; rw [hMem] at hNotP; cases hNotP
@@ -986,7 +987,7 @@ private theorem paramsAlphaRel_stripIter {props : List ANFProperty} {pNames : Li
             have := beq_iff_eq.mp hk; simp [this, hEq]),
           find?_filter_ne_sd (fun kv : String × Value => kv.fst == n) (fun kv => kv.fst != iterVar) s.params (fun kv _ hk => by
             have := beq_iff_eq.mp hk; simp [this, hEq])]
-      exact hRel.2.2.2.2 n hNo
+      exact hRel.2.2.2.2.1 n hNo
 
 private theorem evalValuePS_renameShadow_bindCallArgs {props : List ANFProperty} {pNames : List String}
     {s s' : ANF.Eval.State} (hRel : ParamsAlphaRel props pNames s s')
@@ -1048,7 +1049,7 @@ private theorem paramsAlphaRel_setProp_fold {props : List ANFProperty} {pNames :
   | [], _, _, hRel => hRel
   | (nm, val) :: rest, s, s', hRel =>
       paramsAlphaRel_setProp_fold rest (s.setProp nm val) (s'.setProp nm val)
-        ⟨by simp [ANF.Eval.State.setProp, hRel.1], hRel.2.1, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2⟩
+        ⟨by simp [ANF.Eval.State.setProp, hRel.1], hRel.2.1, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2.1, hRel.2.2.2.2.2⟩
 
 mutual
 
@@ -1071,7 +1072,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
           simp only [↓reduceIte, hRel.2.2.2.1 n hC]
           cases s.lookupParam n <;> simp [hRel]
       | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte, hRel.2.2.2.2 n hNo]
+          simp only [Bool.false_eq_true, ↓reduceIte, hRel.2.2.2.2.1 n hNo]
           cases s.lookupParam n <;> simp [hRel]
   | loadProp n =>
       unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall
@@ -1118,8 +1119,8 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
       cases args.mapM (ANF.Eval.lookupRef s) with
       | error _ => trivial
       | ok vals =>
-          simp only [Bind.bind, Except.bind]
-          cases ANF.Eval.callBuiltinStateful? cp fn vals with
+          simp only [Bind.bind, Except.bind, hRel.2.2.2.2.2]
+          cases ANF.Eval.callBuiltinStateful? cp fn vals s.txCtx with
           | error _ => trivial
           | ok opt => cases opt <;> simp [Pure.pure, Except.pure, hRel]
   | methodCall obj mName args =>
@@ -1136,8 +1137,8 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
               | error _ => trivial
               | ok argPairs =>
                   have hPre : s'.lookupParam "txPreimage" = s.lookupParam "txPreimage" :=
-                    hRel.2.2.2.2 "txPreimage" (isShadowSlot_txPreimage_false props pNames)
-                  simp only [Bind.bind, Except.bind, hRel.1, hRel.2.2.1, hPre]
+                    hRel.2.2.2.2.1 "txPreimage" (isShadowSlot_txPreimage_false props pNames)
+                  simp only [Bind.bind, Except.bind, hRel.1, hRel.2.2.1, hRel.2.2.2.2.2, hPre]
                   cases hEv : ANF.Eval.evalBindingsPSFuel props uc cp fuel' methods _ cm.body with
                   | error _ => trivial
                   | ok cOut =>
@@ -1150,7 +1151,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                           | some vRes =>
                               simp only [hLB]
                               dsimp only [Pure.pure, Except.pure]
-                              exact ⟨rfl, rfl, hRel.2.1, rfl, hRel.2.2.2.1, hRel.2.2.2.2⟩
+                              exact ⟨rfl, rfl, hRel.2.1, rfl, hRel.2.2.2.1, hRel.2.2.2.2.1, rfl⟩
   | ifVal cond thn els results =>
       simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
       obtain ⟨⟨hNoC, hNoT⟩, hNoE⟩ := hNo
@@ -1228,7 +1229,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
       | error _ => trivial
       | ok vr =>
           dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
-          exact ⟨rfl, by simp [ANF.Eval.State.setProp, hRel.1], hRel.2.1, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2⟩
+          exact ⟨rfl, by simp [ANF.Eval.State.setProp, hRel.1], hRel.2.1, hRel.2.2.1, hRel.2.2.2.1, hRel.2.2.2.2.1, hRel.2.2.2.2.2⟩
   | getStateScript =>
       unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall
       rw [serializeStatePropsChecked_eq_of_props_eq hRel.1]
@@ -1244,7 +1245,8 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
           cases vp.asBytes? with
           | none => trivial
           | some bs =>
-              cases hCP : ANF.Eval.Crypto.checkPreimage bs with
+              rw [hRel.2.2.2.2.2]
+              cases hCP : ANF.Eval.Crypto.checkPreimageTx s.txCtx bs with
               | false => simp [hCP, hRel]
               | true =>
                   simp only [hCP, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -1297,7 +1299,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                       | error _ => trivial
                       | ok outBytes =>
                           dsimp only [Bind.bind, Except.bind]
-                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2⟩
+                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2.1, hRel.2.2.2.2.2⟩
   | addRawOutput sat scr =>
       simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
       unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall
@@ -1321,7 +1323,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                       | error _ => trivial
                       | ok outBytes =>
                           dsimp only [Bind.bind, Except.bind]
-                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2⟩
+                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2.1, hRel.2.2.2.2.2⟩
   | addDataOutput sat scr =>
       simp only [noShadowSlotRefValue, Bool.and_eq_true, Bool.not_eq_true'] at hNo
       unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall
@@ -1345,7 +1347,7 @@ private theorem evalValuePS_renameShadow (props : List ANFProperty) (uc : Bool) 
                       | error _ => trivial
                       | ok outBytes =>
                           dsimp only [Bind.bind, Except.bind]
-                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2⟩
+                          exact ⟨rfl, hRel.1, hRel.2.1, by simp [hRel.2.2.1], hRel.2.2.2.1, hRel.2.2.2.2.1, hRel.2.2.2.2.2⟩
   | arrayLiteral es =>
       simp only [noShadowSlotRefValue] at hNo
       unfold Lower.renameShadowParamsValue ANF.Eval.evalValuePSFuel ANF.Eval.evalValuePSNoCall ANF.Eval.evalValueP
@@ -1852,7 +1854,7 @@ private theorem statefulMethod_body_acceptAgrees
     (hVer : checkStatefulMethodFullOps finalOps sp rawPreS sAuthS0 rawTailS0 initTypes = true)
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
+    (hPushTx : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     acceptAgrees
@@ -2133,8 +2135,9 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                             | cons vTop rest1 =>
                                                                                                                                 cases vTop with
                                                                                                                                 | vBytes preBs =>
-                                                                                                                                    rw [hPushTx.runSpec preBs rest1 s1' hStk1] at hR2
-                                                                                                                                    cases hCP : ANF.Eval.Crypto.checkPreimage preBs with
+                                                                                                                                    have hPre1 := runOps_preserves_preimage rawPreS' initialStack s1' hR1
+                                                                                                                                    rw [hPushTx.runSpec preBs rest1 s1' hPre1 hStk1] at hR2
+                                                                                                                                    cases hCP : ANF.Eval.Crypto.checkPreimageTx initialStack.preimage preBs with
                                                                                                                                     | false => simp [hCP] at hR2
                                                                                                                                     | true =>
                                                                                                                                         simp only [hCP, ↓reduceIte, Except.ok.injEq] at hR2
@@ -2184,8 +2187,9 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                                 | cons vTop rest1 =>
                                                                                                                                     cases vTop with
                                                                                                                                     | vBytes preBs =>
-                                                                                                                                        rw [hPushTx.runSpec preBs rest1 s1' hStk1]
-                                                                                                                                        cases hCP : ANF.Eval.Crypto.checkPreimage preBs with
+                                                                                                                                        have hPre1 := runOps_preserves_preimage rawPreS' initialStack s1' hR1
+                                                                                                                                        rw [hPushTx.runSpec preBs rest1 s1' hPre1 hStk1]
+                                                                                                                                        cases hCP : ANF.Eval.Crypto.checkPreimageTx initialStack.preimage preBs with
                                                                                                                                         | false => rfl
                                                                                                                                         | true =>
                                                                                                                                             exact hPeepPostEq s1' hMid.1 hA1
@@ -2237,10 +2241,12 @@ private theorem statefulMethod_body_acceptAgrees
                                                                                                                                   | some dCp =>
                                                                                                                                       simp only [codeOK, hUC, ↓reduceIte, hD, beq_iff_eq] at hCodeOK
                                                                                                                                       exact ⟨dCp, rfl, hCodeOK⟩
+                                                                                                                            have hPre1 : stk1.preimage = initialStack.preimage :=
+                                                                                                                              runOps_preserves_preimage preBsS initialStack stk1 hStk1
                                                                                                                             have hSimCP := sim_checkPreimage_assert (fuel := Lower.defaultInlineBudget) (progMethods := p.methods)
                                                                                                                               (bnCP := sp.bnCP) (bnAsCP := sp.bnAsCP)
                                                                                                                               (locCP := sp.locCP) (locAsCP := sp.locAsCP)
-                                                                                                                              hInv1 hDPre hTyPre hTagPre hPushTx hScriptLvl hCodeMatch hConsCP
+                                                                                                                              hInv1 hDPre hTyPre hTagPre (hPre1 ▸ hPushTx) hScriptLvl hCodeMatch hConsCP
                                                                                                                             rcases hSimCP with ⟨anf2, stk2, hAnf2, hStk2, hInv2⟩ | ⟨e1, e2, hErrA2, hErrS2⟩
                                                                                                                             · dsimp only [s0, s1, sAuthS, sm1]
                                                                                                                               rw [hAnf2, hStk2]; simp only []
@@ -2327,7 +2333,7 @@ theorem statefulMethod_core_acceptAgrees_fuel
     (hVer : checkStatefulMethodFullFuel p m = true)
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
+    (hPushTx : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
@@ -2496,7 +2502,7 @@ theorem statefulMethod_core_acceptAgrees_fuel
                                                   · exact ih hN.2 x hx' y hy' hEq
                                             exact absurd (hInj pNames hNdM' pn2 hMem2 pn hMem1 (hP2.2.trans hSl.symm)) hNe
                                   have hRel0 : ParamsAlphaRel p.properties pNames initialAnf anf' :=
-                                    ⟨rfl, rfl, rfl, hLookParamEq, hLookNon⟩
+                                    ⟨rfl, rfl, rfl, hLookParamEq, hLookNon, rfl⟩
                                   have hEntry' : StatefulEntryInv p m' (methodUsesCodePart p.methods p.properties m')
                                       codePart Γ0' anf' initialStack := by
                                     rw [hUcEq]
@@ -2507,7 +2513,7 @@ theorem statefulMethod_core_acceptAgrees_fuel
                                       have hTagsEq : statefulInitialTags m' (methodUsesCodePart p.methods p.properties m) =
                                           statefulInitialTags m (methodUsesCodePart p.methods p.properties m) := by
                                         unfold statefulInitialTags; rw [hm'Def]; cases methodUsesCodePart p.methods p.properties m <;> simp
-                                      refine ⟨hEntry.stkInv.lenEq.trans hMapLen.symm, by rw [hTagsEq, hMapLen]; exact hEntry.stkInv.tagsLenEq, ?_⟩
+                                      refine ⟨hEntry.stkInv.lenEq.trans hMapLen.symm, by rw [hTagsEq, hMapLen]; exact hEntry.stkInv.tagsLenEq, ?_, hEntry.stkInv.txCtxEq⟩
                                       intro i nm hi
                                       rw [hTagsEq]
                                       unfold statefulInitialMap at hi
@@ -2729,7 +2735,7 @@ theorem statefulMethod_core_acceptAgrees_fuel
                                   have hVer' : checkStatefulMethodFullOps finalOps sp2 a b c d = true := by
                                     unfold checkStatefulMethodFullOps at hVer ⊢
                                     rw [hFlagEq, hBvEq']; exact hVer
-                                  have hPushTx' : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp2.flag sp2.bv) decoded := by
+                                  have hPushTx' : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp2.flag sp2.bv) decoded := by
                                     rw [hFlagEq, hBvEq']; exact hPushTx
                                   have hBodyAcc := statefulMethod_body_acceptAgrees p m' Γ0' codePart sp2 decoded
                                     finalOps a b c d anf' initialStack hB hVer' hSp' hΓ0' hPushTx' hEntry'
@@ -2755,7 +2761,7 @@ theorem statefulMethod_core_acceptAgrees
     (hVer : checkStatefulMethodFull p m = true)
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
+    (hPushTx : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     let finalOps := Pipeline.peepholeMethodOps (Lower.lowerMethod p.methods p.properties m).ops
@@ -2786,7 +2792,7 @@ theorem compileSafe_compSim_stateful_nestedCall_acceptAgrees
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe p = .ok bytes)
-    (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
+    (hPushTx : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     acceptAgrees
@@ -2834,7 +2840,7 @@ theorem compileSafe_compSim_stateful_acceptAgrees
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
     (hComp : Pipeline.compileSafe p = .ok bytes)
-    (hPushTx : PushTxBindingSound (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
+    (hPushTx : PushTxBindingSoundFor initialStack.preimage (Lower.checkPreimageBindingBytesFor sp.flag sp.bv) decoded)
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m)
       codePart Γ0 initialAnf initialStack) :
     acceptAgrees

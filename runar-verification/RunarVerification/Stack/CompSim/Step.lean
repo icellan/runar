@@ -1125,10 +1125,10 @@ theorem step_call_simple_exec (func : String) (argTys : List ValType) (retTy : V
     (stk : StackState) (rest : List Value)
     (hStk : stk.stack = argVs.reverse ++ rest) :
     let ops : List StackOp := (Lower.builtinOpcode func).map (.opcode)
-    (∃ v, ANF.Eval.callBuiltin? func argVs = .ok (some v) ∧
+    (∃ v, ANF.Eval.callBuiltin? func argVs stk.preimage = .ok (some v) ∧
           runOps ops stk = .ok { stk with stack := v :: rest } ∧
           valMatchesType v retTy) ∨
-    (∃ e1 e2, ANF.Eval.callBuiltin? func argVs = .error e1 ∧
+    (∃ e1 e2, ANF.Eval.callBuiltin? func argVs stk.preimage = .error e1 ∧
               runOps ops stk = .error e2) := by
   intro ops
   cases stk with | mk st alt =>
@@ -1465,7 +1465,7 @@ theorem evalValueP_call (methods : List ANFMethod) (s : ANF.Eval.State)
     (func : String) (args : List String) :
     ANF.Eval.evalValueP methods s (.call func args) =
     (do let argVals ← args.mapM (ANF.Eval.lookupRef s)
-        match ← ANF.Eval.callBuiltin? func argVals with
+        match ← ANF.Eval.callBuiltin? func argVals s.txCtx with
         | some v => return (v, s)
         | none => .error (.unsupported s!"builtin {func} (axiomatized — see Crypto)")) := by
   unfold ANF.Eval.evalValueP; rfl
@@ -1899,7 +1899,7 @@ theorem sim_step (progMethods : List ANFMethod) (props : List ANFProperty)
                                   · dsimp only; rw [runOps_singleton_opcode]
                                     cases stk1 with | mk st alt => simp only at hStk1; subst hStk1; rfl
                                   · have hPop := stackInv_popN hInv1 1
-                                    refine ⟨by simpa [hStk1] using hPop.lenEq, ?_⟩
+                                    refine ⟨by simpa [hStk1] using hPop.lenEq, ?_, hInv1.txCtxEq⟩
                                     intro i nm hi
                                     have hNe : nm ≠ bn := by
                                       intro heq; subst heq
@@ -1982,13 +1982,13 @@ theorem sim_step (progMethods : List ANFMethod) (props : List ANFProperty)
                                       propsMatch_addBinding hProps bn v,
                                       paramsBound_addBinding hParams bn v hBnNotParam⟩
                                     · dsimp only [ANFBinding.name, ANFBinding.value]; rw [evalValueP_call]
-                                      simp [ANF.Eval.lookupRef, hRes0, hAnfC,
+                                      simp [ANF.Eval.lookupRef, hRes0, hInv1.txCtxEq, hAnfC,
                                         Bind.bind, Except.bind, Pure.pure, Except.pure]
                                     · exact stackInv_popN_push_fresh hInv1 1 bn v rest (by simp [hStk1]) hFr
                                   · right
                                     refine ⟨e1, e2, ?_, hStkE⟩
                                     dsimp only [ANFBinding.name, ANFBinding.value]; rw [evalValueP_call]
-                                    simp [ANF.Eval.lookupRef, hRes0, hAnfE,
+                                    simp [ANF.Eval.lookupRef, hRes0, hInv1.txCtxEq, hAnfE,
                                       Bind.bind, Except.bind, Pure.pure, Except.pure]
                             · simp only [hEq0, ↓reduceIte] at hArgs; cases hArgs
                   · -- Arity 2
@@ -2039,13 +2039,13 @@ theorem sim_step (progMethods : List ANFMethod) (props : List ANFProperty)
                                             propsMatch_addBinding hProps bn v,
                                             paramsBound_addBinding hParams bn v hBnNotParam⟩
                                           · dsimp only [ANFBinding.name, ANFBinding.value]; rw [evalValueP_call]
-                                            simp [ANF.Eval.lookupRef, hRes0, hRes1, hAnfC,
+                                            simp [ANF.Eval.lookupRef, hRes0, hRes1, hInv2.txCtxEq, hAnfC,
                                               Bind.bind, Except.bind, Pure.pure, Except.pure]
                                           · exact stackInv_popN_push_fresh hInv2 2 bn v rest (by simp [hStk2]) hFr
                                         · right
                                           refine ⟨e1, e2, ?_, hStkE⟩
                                           dsimp only [ANFBinding.name, ANFBinding.value]; rw [evalValueP_call]
-                                          simp [ANF.Eval.lookupRef, hRes0, hRes1, hAnfE,
+                                          simp [ANF.Eval.lookupRef, hRes0, hRes1, hInv2.txCtxEq, hAnfE,
                                             Bind.bind, Except.bind, Pure.pure, Except.pure]
                                       · simp only [hEq1, ↓reduceIte] at hArgs; cases hArgs
                             · simp only [hEq0, ↓reduceIte] at hArgs; cases hArgs
@@ -2111,13 +2111,13 @@ theorem sim_step (progMethods : List ANFMethod) (props : List ANFProperty)
                                                       propsMatch_addBinding hProps bn v,
                                                       paramsBound_addBinding hParams bn v hBnNotParam⟩
                                                     · dsimp only [ANFBinding.name, ANFBinding.value]; rw [evalValueP_call]
-                                                      simp [ANF.Eval.lookupRef, hRes0, hRes1, hRes2, hAnfC,
+                                                      simp [ANF.Eval.lookupRef, hRes0, hRes1, hRes2, hInv3.txCtxEq, hAnfC,
                                                         Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                     · exact stackInv_popN_push_fresh hInv3 3 bn v rest (by simp [hStk3]) hFr
                                                   · right
                                                     refine ⟨e1, e2, ?_, hStkE⟩
                                                     dsimp only [ANFBinding.name, ANFBinding.value]; rw [evalValueP_call]
-                                                    simp [ANF.Eval.lookupRef, hRes0, hRes1, hRes2, hAnfE,
+                                                    simp [ANF.Eval.lookupRef, hRes0, hRes1, hRes2, hInv3.txCtxEq, hAnfE,
                                                       Bind.bind, Except.bind, Pure.pure, Except.pure]
                                                 · simp only [hEq2, ↓reduceIte] at hArgs; cases hArgs
                                       · simp only [hEq1, ↓reduceIte] at hArgs; cases hArgs

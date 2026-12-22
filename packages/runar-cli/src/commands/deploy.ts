@@ -9,6 +9,7 @@ import {
   RunarContract,
   WhatsOnChainProvider,
   LocalSigner,
+  verifyContractInstance,
 } from 'runar-sdk';
 import type { RunarArtifact } from 'runar-sdk';
 import { abiValueEncoding } from 'runar-ir-schema';
@@ -23,6 +24,16 @@ interface DeployCommandOptions {
    * template's `constructorSlots` by the SDK.
    */
   args?: string[];
+  /**
+   * Wave 66: verify `artifact.leanCertificate` and the exact final deployed
+   * locking script before decoding keys or broadcasting.
+   */
+  requireLeanCert?: boolean;
+  /**
+   * With `requireLeanCert`, permit stateful `OP_RETURN <state>` suffix after
+   * the certified code prefix.
+   */
+  allowStatefulPrefix?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +255,25 @@ export async function deployCommand(
     console.error(`Invalid constructor arguments: ${(err as Error).message}`);
     process.exitCode = 1;
     return;
+  }
+
+  // Wave 66: optional fail-closed Lean 4 certificate + deployed-locking-script
+  // verification BEFORE touching keys/network or broadcasting.
+  if (options.requireLeanCert) {
+    const certCheck = verifyContractInstance(contract, {
+      requireExactLockingScript: true,
+      allowStatefulOpReturnSuffix: options.allowStatefulPrefix === true,
+    });
+    if (!certCheck.valid) {
+      console.error(
+        `Lean certificate verification failed (${certCheck.coverageLevel ?? 'unverified'}): ${certCheck.reasons.join('; ')}`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    console.log(
+      `  Lean certificate verified: ${certCheck.certificate?.theorem} (${certCheck.coverageLevel})`,
+    );
   }
 
   try {

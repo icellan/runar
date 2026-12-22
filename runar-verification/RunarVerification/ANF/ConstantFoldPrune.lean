@@ -43,19 +43,20 @@ open RunarVerification.ANF.Eval
 bindings named in `N`. -/
 def PRel (N : List String) (s1 s2 : State) : Prop :=
   s1.params = s2.params ∧ s1.props = s2.props ∧ s1.outputs = s2.outputs ∧
+  s1.txCtx = s2.txCtx ∧
   ∀ x ∈ N, s1.lookupBinding x = s2.lookupBinding x
 
 theorem PRel.refl (N : List String) (s : State) : PRel N s s :=
-  ⟨rfl, rfl, rfl, fun _ _ => rfl⟩
+  ⟨rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
 
 theorem PRel.mono {N M : List String} {s1 s2 : State} (h : PRel N s1 s2)
     (hsub : ∀ x ∈ M, x ∈ N) : PRel M s1 s2 :=
-  ⟨h.1, h.2.1, h.2.2.1, fun x hx => h.2.2.2 x (hsub x hx)⟩
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => h.2.2.2.2 x (hsub x hx)⟩
 
 theorem PRel.lookupRef_eq {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
     {x : String} (hx : x ∈ N) : lookupRef s1 x = lookupRef s2 x := by
   unfold lookupRef State.resolveRef State.lookupParam State.lookupProp
-  rw [h.2.2.2 x hx, h.1, h.2.1]
+  rw [h.2.2.2.2 x hx, h.1, h.2.1]
 
 theorem PRel.mapM_lookupRef_eq {N : List String} {s1 s2 : State} (h : PRel N s1 s2) :
     ∀ (xs : List String), (∀ x ∈ xs, x ∈ N) →
@@ -69,27 +70,27 @@ theorem PRel.mapM_lookupRef_eq {N : List String} {s1 s2 : State} (h : PRel N s1 
 theorem PRel.addBoth {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
     (nm : String) (v1 v2 : Value) (hv : nm ∈ N → v1 = v2) :
     PRel N (s1.addBinding nm v1) (s2.addBinding nm v2) := by
-  refine ⟨h.1, h.2.1, h.2.2.1, fun x hx => ?_⟩
+  refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => ?_⟩
   rw [lookupBinding_addBinding, lookupBinding_addBinding]
   by_cases hnx : nm = x
   · subst hnx; simp [hv hx]
   · have hb : (nm == x) = false := beq_false_of_ne hnx
     simp only [hb, Bool.false_eq_true, ↓reduceIte]
-    exact h.2.2.2 x hx
+    exact h.2.2.2.2 x hx
 
 theorem PRel.addLeft {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
     (nm : String) (v : Value) (hn : nm ∉ N) : PRel N (s1.addBinding nm v) s2 := by
-  refine ⟨h.1, h.2.1, h.2.2.1, fun x hx => ?_⟩
+  refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun x hx => ?_⟩
   rw [lookupBinding_addBinding]
   have hne : nm ≠ x := fun heq => hn (heq ▸ hx)
   have hb : (nm == x) = false := beq_false_of_ne hne
   simp only [hb, Bool.false_eq_true, ↓reduceIte]
-  exact h.2.2.2 x hx
+  exact h.2.2.2.2 x hx
 
 theorem PRel.withParams {N : List String} {s1 s2 : State} (h : PRel N s1 s2)
     (f : List (String × Value) → List (String × Value)) :
     PRel N { s1 with params := f s1.params } { s2 with params := f s2.params } := by
-  refine ⟨?_, h.2.1, h.2.2.1, h.2.2.2⟩
+  refine ⟨?_, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
   show f s1.params = f s2.params
   rw [h.1]
 

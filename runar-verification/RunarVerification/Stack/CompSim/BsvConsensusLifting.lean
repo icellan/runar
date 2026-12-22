@@ -84,17 +84,21 @@ def isNullDummyVal : Value → Bool
   | _ => false
 
 /-- Number of top-of-stack numeric operands consumed by an opcode under BSV `SCRIPT_VERIFY_MINIMALDATA`.
-(`OP_BIN2NUM` is explicitly 0 because it accepts arbitrary byte vectors and normalizes them!) -/
+(`OP_BIN2NUM` is explicitly 0 because it accepts arbitrary byte vectors and normalizes them!
+Wave 66: `OP_NUM2BIN` is 1, NOT 2 — per BSV C++ `interpreter.cpp:1741-1769`, only the top
+`size` operand must be a minimal `CScriptNum`, while the second `data` operand may be
+non-minimally padded and is normalized via `MinimallyEncode(data)` before sizing!) -/
 def numericOperandCount (op : String) : Nat :=
   match op with
   | "OP_0NOTEQUAL" | "OP_NOT" | "OP_1ADD" | "OP_1SUB" | "OP_NEGATE" | "OP_ABS"
   | "OP_2MUL" | "OP_2DIV"
-  | "OP_PICK" | "OP_ROLL" | "OP_SPLIT" | "OP_LSHIFT" | "OP_RSHIFT" => 1
+  | "OP_PICK" | "OP_ROLL" | "OP_SPLIT" | "OP_LSHIFT" | "OP_RSHIFT"
+  | "OP_NUM2BIN" => 1
   | "OP_ADD" | "OP_SUB" | "OP_MUL" | "OP_DIV" | "OP_MOD"
   | "OP_LSHIFTNUM" | "OP_RSHIFTNUM"
   | "OP_BOOLAND" | "OP_BOOLOR" | "OP_NUMEQUAL" | "OP_NUMEQUALVERIFY" | "OP_NUMNOTEQUAL"
   | "OP_LESSTHAN" | "OP_GREATERTHAN" | "OP_LESSTHANOREQUAL" | "OP_GREATERTHANOREQUAL"
-  | "OP_MIN" | "OP_MAX" | "OP_NUM2BIN" => 2
+  | "OP_MIN" | "OP_MAX" => 2
   | "OP_WITHIN" => 3
   | _ => 0
 
@@ -110,6 +114,7 @@ structure BsvConsensusEnv where
   ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool
   computeSighash : Nat → UInt8 → Option ByteArray
   codeSepOffset : Nat := 0
+  halted : Bool := false
 
 /-- Single-signature verification helper under `SIGHASH_FORKID` (`0x40`) + `computeSighash`. -/
 def txBoundVerifyOneSig (env : BsvConsensusEnv) (sig pk : ByteArray) : Bool :=
@@ -135,42 +140,49 @@ def txBoundMatchMultiSig (env : BsvConsensusEnv) : List ByteArray → List ByteA
         txBoundMatchMultiSig env (sig :: sigs) pks
 
 /-- Parse `OP_CHECKMULTISIG` frame returning `(sigs, pubkeys, dummy, restState)` so BIP-147
-`NULLDUMMY` can be inspected directly on `dummy`. -/
-def parseCheckMultiSigFrameWithDummy (s : StackState) :
+`NULLDUMMY` and strict `SCRIPT_VERIFY_MINIMALDATA` on `n`/`m` counts can be enforced directly. -/
+def parseCheckMultiSigFrameWithDummy (requireMinimal : Bool) (s : StackState) :
     EvalResult (List ByteArray × List ByteArray × Value × StackState) :=
   match s.pop? with
   | none => .error (.unsupported "OP_CHECKMULTISIG: empty stack")
   | some (nVal, s1) =>
-      match asNonNegativeNat? nVal with
-      | none => .error (.typeError "OP_CHECKMULTISIG expects pubkey count")
-      | some n =>
-          match popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with
-          | .error e => .error e
-          | .ok (pubkeysPop, s2) =>
-              match s2.pop? with
-              | none => .error (.unsupported "OP_CHECKMULTISIG: missing signature count")
-              | some (mVal, s3) =>
-                  match asNonNegativeNat? mVal with
-                  | none => .error (.typeError "OP_CHECKMULTISIG expects signature count")
-                  | some m =>
-                      if m > n then
-                        .error (.typeError "OP_CHECKMULTISIG signature count exceeds pubkey count")
-                      else
-                        match popBytesN "OP_CHECKMULTISIG signatures" m s3 with
-                        | .error e => .error e
-                        | .ok (sigsPop, s4) =>
-                            match s4.pop? with
-                            | none => .error (.unsupported "OP_CHECKMULTISIG: missing dummy")
-                            | some (dummy, s5) => .ok (sigsPop.reverse, pubkeysPop.reverse, dummy, s5)
+      if requireMinimal && !valueIsMinimalNum nVal then
+        .error (.typeError "MINIMALDATA: non-minimal script number")
+      else
+        match asNonNegativeNat? nVal with
+        | none => .error (.typeError "OP_CHECKMULTISIG expects pubkey count")
+        | some n =>
+            match popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with
+            | .error e => .error e
+            | .ok (pubkeysPop, s2) =>
+                match s2.pop? with
+                | none => .error (.unsupported "OP_CHECKMULTISIG: missing signature count")
+                | some (mVal, s3) =>
+                    if requireMinimal && !valueIsMinimalNum mVal then
+                      .error (.typeError "MINIMALDATA: non-minimal script number")
+                    else
+                      match asNonNegativeNat? mVal with
+                      | none => .error (.typeError "OP_CHECKMULTISIG expects signature count")
+                      | some m =>
+                          if m > n then
+                            .error (.typeError "OP_CHECKMULTISIG signature count exceeds pubkey count")
+                          else
+                            match popBytesN "OP_CHECKMULTISIG signatures" m s3 with
+                            | .error e => .error e
+                            | .ok (sigsPop, s4) =>
+                                match s4.pop? with
+                                | none => .error (.unsupported "OP_CHECKMULTISIG: missing dummy")
+                                | some (dummy, s5) => .ok (sigsPop.reverse, pubkeysPop.reverse, dummy, s5)
 
 /-- Transaction-bound `OP_CHECKMULTISIG` / `OP_CHECKMULTISIGVERIFY` step enforcing BIP-147
-`NULLDUMMY`, `SIGHASH_FORKID`, and BIP-146 `NULLFAIL`. -/
+`NULLDUMMY` (`env.flags.requireNullDummy`), strict `MINIMALDATA` on `n`/`m` counts
+(`env.flags.requireMinimalNum`), `SIGHASH_FORKID`, and BIP-146 `NULLFAIL` (`env.flags.requireNullFail`). -/
 def runBsvConsensusMultiSig (env : BsvConsensusEnv) (verifyOnly : Bool) (s : StackState) :
     EvalResult StackState :=
-  match parseCheckMultiSigFrameWithDummy s with
+  match parseCheckMultiSigFrameWithDummy env.flags.requireMinimalNum s with
   | .error e => .error e
   | .ok (sigs, pubkeys, dummy, s') =>
-      if env.flags.requireNullFail && !isNullDummyVal dummy then
+      if env.flags.requireNullDummy && !isNullDummyVal dummy then
         .error .assertFailed
       else
         let ok := txBoundMatchMultiSig env sigs pubkeys
@@ -223,15 +235,18 @@ def stepBsvConsensusNonIf (env : BsvConsensusEnv) (op : StackOp) (s : StackState
 
 /-- A `StackOp` annotated with its exact raw-byte span `[startOff, endOff)` in the locking script.
 Recording spans during parsing preserves exact raw byte offsets even across non-minimal pushdata
-headers and `OP_NOTIF` (`0x64`) branch swaps. -/
+headers and `OP_NOTIF` (`0x64`) branch swaps.
+Wave 66: `nonMinimalDepth` records when `OP_PICK`/`OP_ROLL` was folded from a non-minimal `.bytes`
+depth push (e.g. `02 01 00 79`) so `runBsvConsensusBytes` rejects it under `requireMinimalNum = true`
+(BSV C++ `interpreter.cpp:1006-1026`) while keeping `stripSpannedOp` identical to `Parse.parseScript`! -/
 inductive SpannedOp where
-  | leaf (op : StackOp) (startOff endOff : Nat)
+  | leaf (op : StackOp) (startOff endOff : Nat) (nonMinimalDepth : Bool := false)
   | ifOp (thn : List SpannedOp) (els : Option (List SpannedOp)) (startOff endOff : Nat)
 
 mutual
 /-- Strip raw-byte spans back to plain `StackOp`. -/
 def stripSpannedOp : SpannedOp → StackOp
-  | .leaf op _ _ => op
+  | .leaf op _ _ _ => op
   | .ifOp thn none _ _ => .ifOp (stripSpannedOps thn) none
   | .ifOp thn (some elsB) _ _ => .ifOp (stripSpannedOps thn) (some (stripSpannedOps elsB))
 
@@ -272,7 +287,7 @@ def parseStackOpSpannedFuel : Nat → Nat → List UInt8 →
                   let depth := Parse.decodeScriptNumberL payload.toList
                   if 0 ≤ depth then
                     let endOff := pos + (bytes.length - tail'.length)
-                    .ok (.leaf (.roll depth.toNat) pos endOff, endOff, tail')
+                    .ok (.leaf (.roll depth.toNat) pos endOff (!isMinimalScriptNum payload), endOff, tail')
                   else
                     let endOff := pos + (bytes.length - (0x7a :: tail').length)
                     .ok (.leaf (.push (.bytes payload)) pos endOff, endOff, 0x7a :: tail')
@@ -280,7 +295,7 @@ def parseStackOpSpannedFuel : Nat → Nat → List UInt8 →
                   let depth := Parse.decodeScriptNumberL payload.toList
                   if 0 ≤ depth then
                     let endOff := pos + (bytes.length - tail'.length)
-                    .ok (.leaf (.pick depth.toNat) pos endOff, endOff, tail')
+                    .ok (.leaf (.pick depth.toNat) pos endOff (!isMinimalScriptNum payload), endOff, tail')
                   else
                     let endOff := pos + (bytes.length - (0x79 :: tail').length)
                     .ok (.leaf (.push (.bytes payload)) pos endOff, endOff, 0x79 :: tail')
@@ -363,11 +378,11 @@ mutual
 /-- Predicate asserting every `OP_CODESEPARATOR` node in a `SpannedOp` has exact byte span
 `endOff = startOff + 1` and points at byte `0xab` in `allBytes`. -/
 def spannedOpCodeSepExact (allBytes : List UInt8) : SpannedOp → Prop
-  | .leaf (.opcode name) startOff endOff =>
+  | .leaf (.opcode name) startOff endOff _ =>
       if name = "OP_CODESEPARATOR" then
         endOff = startOff + 1 ∧ allBytes[startOff]? = some 0xab
       else True
-  | .leaf _ _ _ => True
+  | .leaf _ _ _ _ => True
   | .ifOp thn none _ _ =>
       spannedOpsCodeSepExact allBytes thn
   | .ifOp thn (some elsB) _ _ =>
@@ -746,38 +761,56 @@ theorem parseScriptWithOffsets_strip_and_codeSep_exact (bs : ByteArray) :
       | nil => exact ⟨rfl, hCS⟩
       | cons b _ => rfl
 
+/-- Helper recognizing `OP_RETURN` leaf ops without dependent match elaboration. -/
+def isOpReturnOp : StackOp → Bool
+  | .opcode "OP_RETURN" => true
+  | _ => false
+
 /-- Execute a `List SpannedOp` under full BSV consensus rules (`runBsvConsensusOpcode`), setting
 `env.codeSepOffset := endOff` (exact BIP-143 post-separator raw byte offset `pos + 1`) on
-`OP_CODESEPARATOR` and threading `env` through taken `OP_IF`/`OP_ELSE`/`OP_NOTIF` branches! -/
+`OP_CODESEPARATOR`, halting cleanly on post-Genesis `OP_RETURN` (including inside taken `OP_IF`),
+and threading `env` through taken `OP_IF`/`OP_ELSE`/`OP_NOTIF` branches! -/
 def runBsvConsensusSpannedOpsAux (env : BsvConsensusEnv) :
     List SpannedOp → StackState → EvalResult (StackState × BsvConsensusEnv)
   | [], s => .ok (s, env)
   | .ifOp thn els _ _ :: rest, s =>
-      match s.pop? with
-      | none => .error (.unsupported "OP_IF: empty stack")
-      | some (v, s') =>
-          match asBool? v with
-          | some true =>
-              match runBsvConsensusSpannedOpsAux env thn s' with
-              | .error e => .error e
-              | .ok (s'', env'') => runBsvConsensusSpannedOpsAux env'' rest s''
-          | some false =>
-              match els with
-              | none => runBsvConsensusSpannedOpsAux env rest s'
-              | some elsB =>
-                  match runBsvConsensusSpannedOpsAux env elsB s' with
-                  | .error e => .error e
-                  | .ok (s'', env'') => runBsvConsensusSpannedOpsAux env'' rest s''
-          | none => .error (.typeError "OP_IF: non-bool condition")
-  | .leaf op _ endOff :: rest, s =>
-      match stepBsvConsensusNonIf env op s with
-      | .error e => .error e
-      | .ok s' =>
-          let env' :=
-            match op with
-            | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
-            | _ => env
-          runBsvConsensusSpannedOpsAux env' rest s'
+      if env.halted then .ok (s, env)
+      else
+        match s.pop? with
+        | none => .error (.unsupported "OP_IF: empty stack")
+        | some (v, s') =>
+            match asBool? v with
+            | some true =>
+                match runBsvConsensusSpannedOpsAux env thn s' with
+                | .error e => .error e
+                | .ok (s'', env'') =>
+                    if env''.halted then .ok (s'', env'')
+                    else runBsvConsensusSpannedOpsAux env'' rest s''
+            | some false =>
+                match els with
+                | none => runBsvConsensusSpannedOpsAux env rest s'
+                | some elsB =>
+                    match runBsvConsensusSpannedOpsAux env elsB s' with
+                    | .error e => .error e
+                    | .ok (s'', env'') =>
+                        if env''.halted then .ok (s'', env'')
+                        else runBsvConsensusSpannedOpsAux env'' rest s''
+            | none => .error (.typeError "OP_IF: non-bool condition")
+  | .leaf op _ endOff nonMinDepth :: rest, s =>
+      if env.halted then .ok (s, env)
+      else if env.flags.postGenesis && isOpReturnOp op then
+        .ok (s, { env with halted := true })
+      else if env.flags.requireMinimalNum && nonMinDepth then
+        .error (.typeError "MINIMALDATA: non-minimal script number")
+      else
+        match stepBsvConsensusNonIf env op s with
+        | .error e => .error e
+        | .ok s' =>
+            let env' :=
+              match op with
+              | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff }
+              | _ => env
+            runBsvConsensusSpannedOpsAux env' rest s'
 termination_by sops _ => sizeOf sops
 decreasing_by
   all_goals
@@ -787,7 +820,7 @@ decreasing_by
 /-- State-only projection of `runBsvConsensusSpannedOpsAux`. -/
 def runBsvConsensusSpannedOps (env : BsvConsensusEnv) (sops : List SpannedOp) (s : StackState) :
     EvalResult StackState :=
-  (runBsvConsensusSpannedOpsAux env sops s).map Prod.fst
+  (runBsvConsensusSpannedOpsAux { env with halted := false } sops s).map Prod.fst
 
 /-- **Wave 61a Concrete BIP-143 `SpendingTx` → `BsvConsensusEnv` Constructor:**
 Computes the exact BIP-143 `scriptCode := fullLockingScript.extract byteOff fullLockingScript.size`
@@ -805,12 +838,13 @@ def bsvConsensusEnvOfSpendingTx
         (fun ctx => ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx))
     codeSepOffset := 0 }
 
-/-- **Unified BSV Consensus Byte Interpreter (Waves 58 & 61a):**
+/-- **Unified BSV Consensus Byte Interpreter (Waves 58, 61a & 66):**
 Applies post-Genesis `OP_RETURN` splitting (when `env.flags.postGenesis = true`), parses the
 resulting executable script prefix with `parseScriptWithOffsets` (preserving exact raw byte
 offsets for every `OP_CODESEPARATOR` even inside `OP_IF`/`OP_ELSE`/`OP_NOTIF`), and evaluates
 with `runBsvConsensusSpannedOps` (enforcing exact byte-offset `OP_CODESEPARATOR` slicing,
-strict numeric `MINIMALDATA`, `SIGHASH_FORKID`, BIP-146 `NULLFAIL`, and BIP-147 `NULLDUMMY`). -/
+nested post-Genesis `OP_RETURN` halt, strict numeric `MINIMALDATA`, `SIGHASH_FORKID`,
+BIP-146 `NULLFAIL`, and BIP-147 `NULLDUMMY`). -/
 def runBsvConsensusBytes (env : BsvConsensusEnv) (scriptBytes : ByteArray) (s : StackState) :
     EvalResult StackState :=
   let execBytes := if env.flags.postGenesis then (splitTopLevelOpReturn scriptBytes).1 else scriptBytes
@@ -824,7 +858,7 @@ def runBsvConsensusBytesWithEnv (env : BsvConsensusEnv) (scriptBytes : ByteArray
   let execBytes := if env.flags.postGenesis then (splitTopLevelOpReturn scriptBytes).1 else scriptBytes
   match parseScriptWithOffsets execBytes with
   | .error e => .error (.unsupported s!"parse error: {repr e}")
-  | .ok sops => runBsvConsensusSpannedOpsAux env sops s
+  | .ok sops => runBsvConsensusSpannedOpsAux { env with halted := false } sops s
 
 /-! ## Part 2: Kernel Regression Theorems (Waves 58 & 61a) -/
 
@@ -948,6 +982,46 @@ theorem codeSep_byteOffset_spendingTx_scriptCode_exact :
     scriptAcceptsClean (runBsvConsensusBytes env fullScript initStack) = true := by
   decide +kernel
 
+/-- **Wave 66 Regression 9 (`OP_NUM2BIN` Accepts Non-Minimal `data`, Rejects Non-Minimal `size`):**
+BSV C++ `interpreter.cpp:1741-1769` only requires `size` (top of stack) to be minimal; `data`
+(second on stack) may be non-minimally padded (`02 11 00 51 80` accepts under `nVersion1`!),
+while non-minimal `size` (`51 02 01 00 80`) is rejected! -/
+theorem opNum2Bin_nonMinimalData_accepted_bsvConsensus :
+    scriptAcceptsClean
+      (runBsvConsensusBytes sampleConsensusEnv (ByteArray.mk #[0x02, 0x11, 0x00, 0x51, 0x80])
+        { stack := [], altstack := [] }) = true := by
+  decide +kernel
+
+theorem opNum2Bin_nonMinimalSize_rejected_bsvConsensus :
+    (match runBsvConsensusBytes sampleConsensusEnv (ByteArray.mk #[0x51, 0x02, 0x01, 0x00, 0x80])
+       { stack := [], altstack := [] } with
+     | .error (.typeError "MINIMALDATA: non-minimal script number") => true
+     | _ => false) = true := by
+  decide +kernel
+
+/-- **Wave 66 Regression 10 (Non-Minimal Folded `OP_PICK` Depth Rejected under `nVersion1`):**
+`51 52 02 01 00 79 77 77` (`OP_1 OP_2 <0x0100> OP_PICK OP_NIP OP_NIP`) is REJECTED under
+`requireMinimalNum = true` (BSV C++ `interpreter.cpp:1006-1026`), matching strict BSV consensus,
+and ACCEPTED under `nVersion2` (`requireMinimalNum = false`)! -/
+theorem opPick_nonMinimalDepth_rejected_bsvConsensus :
+    (match runBsvConsensusBytes sampleConsensusEnv
+       (ByteArray.mk #[0x51, 0x52, 0x02, 0x01, 0x00, 0x79, 0x77, 0x77])
+       { stack := [], altstack := [] } with
+     | .error (.typeError "MINIMALDATA: non-minimal script number") => true
+     | _ => false) = true := by
+  decide +kernel
+
+/-- **Wave 66 Regression 11 (Shift Output `[0x00]` Rejected by Numeric Opcode under `nVersion1`):**
+`51 51 99 00 9c` (`OP_1 OP_1 OP_RSHIFT OP_0 OP_NUMEQUAL`) produces `[0x00]` (non-minimal zero)
+which is REJECTED by `OP_NUMEQUAL` under `requireMinimalNum = true`! -/
+theorem opRShift_zeroByte_numEqual_rejected_bsvConsensus :
+    (match runBsvConsensusBytes sampleConsensusEnv
+       (ByteArray.mk #[0x51, 0x51, 0x99, 0x00, 0x9c])
+       { stack := [], altstack := [] } with
+     | .error (.typeError "MINIMALDATA: non-minimal script number") => true
+     | _ => false) = true := by
+  decide +kernel
+
 /-! ## Part 3: Trace-Level Consensus Alignment & Direct Equivalence Proof -/
 
 /-- Exact single-opcode alignment condition between `runBsvConsensusOpcode env op s` and
@@ -962,11 +1036,11 @@ def OpcodeConsensusAligned (env : BsvConsensusEnv) (op : String) (s : StackState
     topNumericOperandsMinimal (numericOperandCount op) s.stack = true) ∧
   (op = "OP_CHECKSIG" →
     ∀ pk sig rest, s.stack = .vBytes pk :: .vBytes sig :: rest →
-      ANF.Eval.Crypto.checkSig sig pk = txBoundVerifyOneSig env sig pk ∧
+      ANF.Eval.Crypto.checkSigTx s.preimage sig pk = txBoundVerifyOneSig env sig pk ∧
       (env.flags.requireNullFail = true → sig.size = 0 ∨ txBoundVerifyOneSig env sig pk = true)) ∧
   (op = "OP_CHECKSIGVERIFY" →
     ∀ pk sig rest, s.stack = .vBytes pk :: .vBytes sig :: rest →
-      ANF.Eval.Crypto.checkSig sig pk = txBoundVerifyOneSig env sig pk) ∧
+      ANF.Eval.Crypto.checkSigTx s.preimage sig pk = txBoundVerifyOneSig env sig pk) ∧
   ((op = "OP_CHECKMULTISIG" ∨ op = "OP_CHECKMULTISIGVERIFY") →
     runBsvConsensusMultiSig env (op == "OP_CHECKMULTISIGVERIFY") s = runOpcode op s)
 
@@ -994,7 +1068,9 @@ def BsvConsensusSpannedTraceAligned (env : BsvConsensusEnv) : List SpannedOp →
                   | .error _ => True
           | none => True
       | none => True
-  | .leaf op _ endOff :: rest, s =>
+  | .leaf op _ endOff nonMinDepth :: rest, s =>
+      (env.flags.postGenesis = true → op ≠ .opcode "OP_RETURN") ∧
+      (env.flags.requireMinimalNum = true → nonMinDepth = false) ∧
       (match op with
        | .opcode code => OpcodeConsensusAligned env code s
        | .ifOp _ _ => False
@@ -1038,7 +1114,7 @@ theorem runBsvConsensusOpcode_eq_runOpcode (env : BsvConsensusEnv) (op : String)
                 | vBytes sig =>
                     obtain ⟨hEq, hNF⟩ := hCS rfl pk sig rest hS
                     have hBase : runOpcode "OP_CHECKSIG" s =
-                        .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSig sig pk))) := by
+                        .ok ({ s with stack := rest }.push (.vBool (ANF.Eval.Crypto.checkSigTx s.preimage sig pk))) := by
                       cases s; simp only at hS; subst hS; rfl
                     rw [hBase, hEq]
                     unfold txBoundCheckSig txBoundVerifyOneSig
@@ -1099,7 +1175,7 @@ theorem runBsvConsensusOpcode_eq_runOpcode (env : BsvConsensusEnv) (op : String)
                   | vBytes sig =>
                       have hEq := hCSV rfl pk sig rest hS
                       have hBase : runOpcode "OP_CHECKSIGVERIFY" s =
-                          if ANF.Eval.Crypto.checkSig sig pk then .ok { s with stack := rest }
+                          if ANF.Eval.Crypto.checkSigTx s.preimage sig pk then .ok { s with stack := rest }
                           else .error .assertFailed := by
                         cases s; simp only at hS; subst hS; rfl
                       rw [hBase, hEq]
@@ -1142,21 +1218,25 @@ theorem runBsvConsensusOpcode_eq_runOpcode (env : BsvConsensusEnv) (op : String)
           simp only [h4b, Bool.false_eq_true, ↓reduceIte]
 
 /-- **Waves 58 & 61a Core Equivalence (`runBsvConsensusSpannedOps_eq_runOps_of_aligned`):**
-On any trace satisfying `BsvConsensusSpannedTraceAligned env sops s`, the strict BSV consensus VM
-`runBsvConsensusSpannedOps` (with exact byte-offset `OP_CODESEPARATOR` tracking & branch propagation)
-produces the **EXACT SAME** `EvalResult StackState` as `runOps (stripSpannedOps sops) s`! -/
+On any trace satisfying `BsvConsensusSpannedTraceAligned { env with halted := false } sops s`,
+the strict BSV consensus VM `runBsvConsensusSpannedOps` (with exact byte-offset `OP_CODESEPARATOR`
+tracking, nested post-Genesis `OP_RETURN`, & branch propagation) produces the **EXACT SAME**
+`EvalResult StackState` as `runOps (stripSpannedOps sops) s`! -/
 theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (sops : List SpannedOp)
-    (s : StackState) (hAlign : BsvConsensusSpannedTraceAligned env sops s) :
+    (s : StackState) (hAlign : BsvConsensusSpannedTraceAligned { env with halted := false } sops s) :
     runBsvConsensusSpannedOps env sops s = runOps (stripSpannedOps sops) s := by
   suffices h : ∀ (n : Nat) (env : BsvConsensusEnv) (sops : List SpannedOp) (s : StackState),
-      sizeOf sops ≤ n → BsvConsensusSpannedTraceAligned env sops s →
-      (runBsvConsensusSpannedOpsAux env sops s).map Prod.fst = runOps (stripSpannedOps sops) s by
-    exact h (sizeOf sops) env sops s (Nat.le_refl _) hAlign
+      sizeOf sops ≤ n → env.halted = false → BsvConsensusSpannedTraceAligned env sops s →
+      (runBsvConsensusSpannedOpsAux env sops s).map Prod.fst = runOps (stripSpannedOps sops) s ∧
+      (∀ s' env', runBsvConsensusSpannedOpsAux env sops s = .ok (s', env') → env'.halted = false) by
+    exact (h (sizeOf sops) { env with halted := false } sops s (Nat.le_refl _) rfl hAlign).1
   intro n
   refine Nat.strongRecOn n fun n ih => ?_
-  intro env sops s hSz hAlign
+  intro env sops s hSz hHalted hAlign
   cases sops with
-  | nil => simp [runBsvConsensusSpannedOpsAux, stripSpannedOps, runOps, Except.map]
+  | nil =>
+      refine ⟨by simp [runBsvConsensusSpannedOpsAux, stripSpannedOps, runOps, Except.map], ?_⟩
+      intro s' env' hOk; simp [runBsvConsensusSpannedOpsAux] at hOk; rcases hOk with ⟨_, rfl⟩; exact hHalted
   | cons sop rest =>
       have hRestLt : sizeOf rest < n := by
         simp only [List.cons.sizeOf_spec] at hSz; omega
@@ -1165,17 +1245,19 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
           have hThnLt : sizeOf thn < n := by
             simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
           unfold runBsvConsensusSpannedOpsAux
+          simp only [hHalted, Bool.false_eq_true, ↓reduceIte]
           cases els with
           | none =>
               simp only [stripSpannedOps, stripSpannedOp, runOps]
               unfold BsvConsensusSpannedTraceAligned at hAlign
               cases hPop : s.pop? with
-              | none => rfl
+              | none =>
+                  refine ⟨rfl, fun _ _ hOk => by cases hOk⟩
               | some pair =>
                   rcases pair with ⟨v, s'⟩
                   rw [hPop] at hAlign; dsimp only at hAlign
                   cases hB : asBool? v with
-                  | none => simp [hB, Except.map]
+                  | none => refine ⟨by simp [hB, Except.map], fun _ _ hOk => by simp [hB] at hOk⟩
                   | some b =>
                       rw [hB] at hAlign
                       cases b with
@@ -1183,22 +1265,26 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
                           dsimp only at hAlign
                           obtain ⟨hThnA, hAfterA⟩ := hAlign
                           simp only [hB]
-                          have hThnEq := ih _ hThnLt env thn s' (Nat.le_refl _) hThnA
+                          have hThnIH := ih _ hThnLt env thn s' (Nat.le_refl _) hHalted hThnA
                           cases hThnR : runBsvConsensusSpannedOpsAux env thn s' with
                           | error e =>
+                              have hThnEq := hThnIH.1
                               rw [hThnR] at hThnEq
                               simp only [Except.map] at hThnEq
-                              rw [← hThnEq]; rfl
+                              refine ⟨by rw [← hThnEq]; rfl, fun _ _ hOk => by cases hOk⟩
                           | ok pair2 =>
                               rcases pair2 with ⟨s'', env''⟩
+                              have hH2 : env''.halted = false := hThnIH.2 s'' env'' hThnR
+                              have hThnEq := hThnIH.1
                               rw [hThnR] at hThnEq hAfterA
                               simp only [Except.map] at hThnEq
+                              simp only [hH2, Bool.false_eq_true, ↓reduceIte]
                               rw [← hThnEq]
-                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hAfterA
+                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hH2 hAfterA
                       | false =>
                           dsimp only at hAlign
                           simp only [hB]
-                          exact ih _ hRestLt env rest s' (Nat.le_refl _) hAlign
+                          exact ih _ hRestLt env rest s' (Nat.le_refl _) hHalted hAlign
           | some elsB =>
               have hElsLt : sizeOf elsB < n := by
                 simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz
@@ -1206,12 +1292,12 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
               simp only [stripSpannedOps, stripSpannedOp, runOps]
               unfold BsvConsensusSpannedTraceAligned at hAlign
               cases hPop : s.pop? with
-              | none => rfl
+              | none => refine ⟨rfl, fun _ _ hOk => by cases hOk⟩
               | some pair =>
                   rcases pair with ⟨v, s'⟩
                   rw [hPop] at hAlign; dsimp only at hAlign
                   cases hB : asBool? v with
-                  | none => simp [hB, Except.map]
+                  | none => refine ⟨by simp [hB, Except.map], fun _ _ hOk => by simp [hB] at hOk⟩
                   | some b =>
                       rw [hB] at hAlign
                       cases b with
@@ -1219,39 +1305,63 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
                           dsimp only at hAlign
                           obtain ⟨hThnA, hAfterA⟩ := hAlign
                           simp only [hB]
-                          have hThnEq := ih _ hThnLt env thn s' (Nat.le_refl _) hThnA
+                          have hThnIH := ih _ hThnLt env thn s' (Nat.le_refl _) hHalted hThnA
                           cases hThnR : runBsvConsensusSpannedOpsAux env thn s' with
                           | error e =>
+                              have hThnEq := hThnIH.1
                               rw [hThnR] at hThnEq
                               simp only [Except.map] at hThnEq
-                              rw [← hThnEq]; rfl
+                              refine ⟨by rw [← hThnEq]; rfl, fun _ _ hOk => by cases hOk⟩
                           | ok pair2 =>
                               rcases pair2 with ⟨s'', env''⟩
+                              have hH2 : env''.halted = false := hThnIH.2 s'' env'' hThnR
+                              have hThnEq := hThnIH.1
                               rw [hThnR] at hThnEq hAfterA
                               simp only [Except.map] at hThnEq
+                              simp only [hH2, Bool.false_eq_true, ↓reduceIte]
                               rw [← hThnEq]
-                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hAfterA
+                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hH2 hAfterA
                       | false =>
                           dsimp only at hAlign
                           obtain ⟨hElsA, hAfterA⟩ := hAlign
                           simp only [hB]
-                          have hElsEq := ih _ hElsLt env elsB s' (Nat.le_refl _) hElsA
+                          have hElsIH := ih _ hElsLt env elsB s' (Nat.le_refl _) hHalted hElsA
                           cases hElsR : runBsvConsensusSpannedOpsAux env elsB s' with
                           | error e =>
+                              have hElsEq := hElsIH.1
                               rw [hElsR] at hElsEq
                               simp only [Except.map] at hElsEq
-                              rw [← hElsEq]; rfl
+                              refine ⟨by rw [← hElsEq]; rfl, fun _ _ hOk => by cases hOk⟩
                           | ok pair2 =>
                               rcases pair2 with ⟨s'', env''⟩
+                              have hH2 : env''.halted = false := hElsIH.2 s'' env'' hElsR
+                              have hElsEq := hElsIH.1
                               rw [hElsR] at hElsEq hAfterA
                               simp only [Except.map] at hElsEq
+                              simp only [hH2, Bool.false_eq_true, ↓reduceIte]
                               rw [← hElsEq]
-                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hAfterA
-      | leaf op startOff endOff =>
+                              exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hH2 hAfterA
+      | leaf op startOff endOff nonMinDepth =>
           unfold runBsvConsensusSpannedOpsAux
           dsimp only [stripSpannedOps, stripSpannedOp]
           unfold BsvConsensusSpannedTraceAligned at hAlign
-          obtain ⟨hOp, hRest⟩ := hAlign
+          obtain ⟨hNotOpRet, hNonMin, hOp, hRest⟩ := hAlign
+          have hOpRetGuard : (env.flags.postGenesis && isOpReturnOp op) = false := by
+            cases hPG : env.flags.postGenesis with
+            | false => rfl
+            | true =>
+                have hNe := hNotOpRet hPG
+                cases hO : op with
+                | opcode c =>
+                    by_cases hc : c = "OP_RETURN"
+                    · subst hc; exact absurd hO hNe
+                    · simp [isOpReturnOp, hc]
+                | _ => rfl
+          have hMinGuard : (env.flags.requireMinimalNum && nonMinDepth) = false := by
+            cases hReq : env.flags.requireMinimalNum with
+            | false => rfl
+            | true => simp [hNonMin hReq]
+          simp only [hHalted, hOpRetGuard, hMinGuard, Bool.false_eq_true, ↓reduceIte]
           cases op with
           | opcode code =>
               have hStep : stepBsvConsensusNonIf env (.opcode code) s = stepNonIf (.opcode code) s := by
@@ -1260,10 +1370,20 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
               rw [hStep]
               unfold runOps
               cases hR : stepNonIf (.opcode code) s with
-              | error e => rfl
+              | error e => refine ⟨rfl, fun _ _ hOk => by cases hOk⟩
               | ok s' =>
+                  dsimp only
                   rw [hR] at hRest
-                  exact ih _ hRestLt _ rest s' (Nat.le_refl _) hRest
+                  by_cases hc : code = "OP_CODESEPARATOR"
+                  · subst hc
+                    simpa [hHalted] using ih _ hRestLt { env with codeSepOffset := endOff } rest s' (Nat.le_refl _) hHalted hRest
+                  · have hEnvEq : (match StackOp.opcode code with | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff } | _ => env) = env := by
+                      simp [hc]
+                    have hEnvEq' : (match StackOp.opcode code with | .opcode "OP_CODESEPARATOR" => { env with codeSepOffset := endOff, halted := false } | _ => env) = env := by
+                      simp [hc]
+                    rw [hEnvEq] at hRest
+                    rw [hEnvEq']
+                    exact ih _ hRestLt env rest s' (Nat.le_refl _) hHalted hRest
           | ifOp _ _ =>
               exact False.elim hOp
           | push _ | dup | swap | roll _ | pick _ | pickStruct _ | drop | nip | over | rot | tuck
@@ -1271,15 +1391,16 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
               dsimp only [stepBsvConsensusNonIf]
               unfold runOps
               cases hR : stepNonIf _ s with
-              | error e => rfl
+              | error e => refine ⟨rfl, fun _ _ hOk => by cases hOk⟩
               | ok s' =>
                   rw [hR] at hRest
-                  exact ih _ hRestLt env rest s' (Nat.le_refl _) hRest
+                  exact ih _ hRestLt env rest s' (Nat.le_refl _) hHalted hRest
 
 /-- Byte-level trace alignment: whenever `parseScriptWithOffsets codeBytes = .ok sops`,
-`BsvConsensusSpannedTraceAligned env sops s`. -/
+`BsvConsensusSpannedTraceAligned { env with halted := false } sops s`. -/
 def BsvConsensusBytesAligned (env : BsvConsensusEnv) (codeBytes : ByteArray) (s : StackState) : Prop :=
-  ∀ sops, parseScriptWithOffsets codeBytes = .ok sops → BsvConsensusSpannedTraceAligned env sops s
+  ∀ sops, parseScriptWithOffsets codeBytes = .ok sops →
+    BsvConsensusSpannedTraceAligned { env with halted := false } sops s
 
 /-- **Waves 58 & 61a Byte-Level Equivalence (including Post-Genesis `OP_RETURN <stateTail>`):**
 When `codeBytes` is clean for post-Genesis `OP_RETURN` and `BsvConsensusBytesAligned env codeBytes s`
@@ -1411,7 +1532,7 @@ theorem compileHexSafe_complete_stateful_bsvConsensus_acceptAgreesClean_lowS
     (hPub : p.methods.filter (·.isPublic) = [m])
     (hSplit : splitStatefulBody m.body = some sp)
     (hΓ0 : initialParamTypes? m.params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p m (methodUsesCodePart p.methods p.properties m) codePart Γ0 initialAnf initialStack)
     (hGates : ParamsSatisfyGates p m initialStack)
     (hCodeLen : codePart.size = compileHexPinLen p)
@@ -1457,7 +1578,7 @@ theorem compileHexSafe_complete_statefulDispatch_bsvConsensus_acceptAgreesClean_
     (hVer : checkCompileHexCompleteStatefulDispatch p = true)
     (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
     (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
       (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
       codePart Γ0 initialAnf initialStack)
@@ -1500,6 +1621,238 @@ theorem compileHexSafe_complete_statefulDispatch_bsvConsensus_acceptAgreesClean_
   unfold acceptAgreesClean at hAcc ⊢
   rw [hEq]; exact hAcc
 
+/-- `runBsvConsensusSpannedOpsAux` never mutates `StackState.preimage` (Wave 67). -/
+private theorem pop?_preimage_bcl {s s' : StackState} {v : Value}
+    (h : s.pop? = some (v, s')) : s'.preimage = s.preimage := by
+  cases s with | mk stk _ _ _ _ => cases stk with | nil => cases h | cons _ _ => cases h; rfl
+
+private theorem popBytesN_preimage_bcl (msg : String) : ∀ (n : Nat) (s s' : StackState) (bs : List ByteArray),
+    popBytesN msg n s = .ok (bs, s') → s'.preimage = s.preimage
+  | 0, _, _, _, h => by cases h; rfl
+  | n + 1, s, s', bs, h => by
+      unfold popBytesN at h
+      cases hP : s.pop? with | none => simp [hP] at h | some p =>
+      rcases p with ⟨v, s1⟩; simp only [hP] at h
+      cases hB : asBytes? v with | none => simp [hB] at h | some _ =>
+      simp only [hB] at h
+      cases hR : popBytesN msg n s1 with | error _ => simp [hR] at h | ok p2 =>
+      rcases p2 with ⟨bs2, s2⟩; simp only [hR, Except.ok.injEq, Prod.mk.injEq] at h
+      rcases h with ⟨_, rfl⟩
+      exact (popBytesN_preimage_bcl msg n s1 s2 bs2 hR).trans (pop?_preimage_bcl hP)
+
+private theorem parseCheckMultiSigFrameWithDummy_preimage {req : Bool} {s s' : StackState}
+    {sigs pks : List ByteArray} {dummy : Value}
+    (h : parseCheckMultiSigFrameWithDummy req s = .ok (sigs, pks, dummy, s')) :
+    s'.preimage = s.preimage := by
+  unfold parseCheckMultiSigFrameWithDummy at h
+  cases h1 : s.pop? with | none => simp [h1] at h | some p1 =>
+  rcases p1 with ⟨nVal, s1⟩; simp only [h1] at h
+  by_cases hM1 : (req && !valueIsMinimalNum nVal) = true
+  · simp [hM1] at h
+  · simp only [hM1, Bool.false_eq_true, ↓reduceIte] at h
+    cases h2 : asNonNegativeNat? nVal with | none => simp [h2] at h | some n =>
+    simp only [h2] at h
+    cases h3 : popBytesN "OP_CHECKMULTISIG pubkeys" n s1 with | error _ => simp [h3] at h | ok p2 =>
+    rcases p2 with ⟨pksPop, s2⟩; simp only [h3] at h
+    cases h4 : s2.pop? with | none => simp [h4] at h | some p3 =>
+    rcases p3 with ⟨mVal, s3⟩; simp only [h4] at h
+    by_cases hM2 : (req && !valueIsMinimalNum mVal) = true
+    · simp [hM2] at h
+    · simp only [hM2, Bool.false_eq_true, ↓reduceIte] at h
+      cases h5 : asNonNegativeNat? mVal with | none => simp [h5] at h | some m =>
+      simp only [h5] at h
+      by_cases hGt : m > n
+      · simp [hGt] at h
+      · simp only [hGt, ↓reduceIte] at h
+        cases h6 : popBytesN "OP_CHECKMULTISIG signatures" m s3 with | error _ => simp [h6] at h | ok p4 =>
+        rcases p4 with ⟨sigsPop, s4⟩; simp only [h6] at h
+        cases h7 : s4.pop? with | none => simp [h7] at h | some p5 =>
+        rcases p5 with ⟨d, s5⟩; simp only [h7, Except.ok.injEq, Prod.mk.injEq] at h
+        rcases h with ⟨_, _, _, rfl⟩
+        exact (pop?_preimage_bcl h7).trans <|
+          (popBytesN_preimage_bcl _ m s3 s4 sigsPop h6).trans <|
+          (pop?_preimage_bcl h4).trans <|
+          (popBytesN_preimage_bcl _ n s1 s2 pksPop h3).trans (pop?_preimage_bcl h1)
+
+private theorem txBoundCheckSig_preimage {ev : ByteArray → ByteArray → ByteArray → Bool}
+    {cs : Nat → UInt8 → Option ByteArray} {off : Nat} {fl : BsvExecFlags}
+    {sig pk : ByteArray} {rest : List Value} {s s' : StackState}
+    (h : txBoundCheckSig ev cs off fl sig pk rest s = .ok s') :
+    s'.preimage = s.preimage := by
+  unfold txBoundCheckSig at h
+  by_cases h0 : (sig.size == 0) = true
+  · simp only [h0, ↓reduceIte, Except.ok.injEq] at h; subst h; rfl
+  · simp only [h0, Bool.false_eq_true, ↓reduceIte] at h
+    by_cases hF : ((sig.get! (sig.size - 1) &&& 0x40) == 0) = true
+    · simp only [hF, ↓reduceIte, Bool.false_eq_true] at h
+      cases hNF : fl.requireNullFail <;> simp [hNF] at h
+      subst h; rfl
+    · simp only [hF, Bool.false_eq_true, ↓reduceIte] at h
+      cases hSH : cs off (sig.get! (sig.size - 1)) with
+      | none =>
+          simp only [hSH, Bool.false_eq_true, ↓reduceIte] at h
+          cases hNF : fl.requireNullFail <;> simp [hNF] at h
+          subst h; rfl
+      | some sh =>
+          simp only [hSH] at h
+          cases hEv : ev (sig.extract 0 (sig.size - 1)) pk sh with
+          | true => simp only [hEv, ↓reduceIte, Except.ok.injEq] at h; subst h; rfl
+          | false =>
+              simp only [hEv, Bool.false_eq_true, ↓reduceIte] at h
+              cases hNF : fl.requireNullFail <;> simp [hNF] at h
+              subst h; rfl
+
+theorem stepBsvConsensusNonIf_preserves_preimage (env : BsvConsensusEnv) (op : StackOp)
+    (s s' : StackState) (h : stepBsvConsensusNonIf env op s = .ok s') :
+    s'.preimage = s.preimage := by
+  cases op with
+  | opcode code =>
+      unfold stepBsvConsensusNonIf runBsvConsensusOpcode at h
+      by_cases hMin : (env.flags.requireMinimalNum && !topNumericOperandsMinimal (numericOperandCount code) s.stack) = true
+      · simp [hMin] at h
+      · simp only [hMin, Bool.false_eq_true, ↓reduceIte] at h
+        by_cases h1 : (code == "OP_CHECKSIG") = true
+        · simp only [h1, ↓reduceIte] at h
+          cases hS : s.stack with
+          | nil => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+          | cons v1 r1 =>
+              cases v1 with
+              | vBytes pk =>
+                  cases r1 with
+                  | nil => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+                  | cons v2 rest =>
+                      cases v2 with
+                      | vBytes sig => rw [hS] at h; exact txBoundCheckSig_preimage h
+                      | _ => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+              | _ => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+        · simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h2 : (code == "OP_CHECKSIGVERIFY") = true
+          · simp only [h2, ↓reduceIte] at h
+            cases hS : s.stack with
+            | nil => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+            | cons v1 r1 =>
+                cases v1 with
+                | vBytes pk =>
+                    cases r1 with
+                    | nil => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+                    | cons v2 rest =>
+                        cases v2 with
+                        | vBytes sig =>
+                            rw [hS] at h
+                            cases hCS : txBoundCheckSig env.ecdsaVerify env.computeSighash env.codeSepOffset env.flags sig pk rest s with
+                            | error _ => simp [hCS] at h
+                            | ok s1 =>
+                                simp only [hCS] at h
+                                cases hP : s1.pop? with
+                                | none => simp [hP] at h
+                                | some p =>
+                                    rcases p with ⟨vb, s2⟩; simp only [hP] at h
+                                    cases vb with
+                                    | vBool b =>
+                                        cases b with
+                                        | false => simp at h
+                                        | true =>
+                                            simp only [Except.ok.injEq] at h; subst h
+                                            exact (pop?_preimage_bcl hP).trans (txBoundCheckSig_preimage hCS)
+                                    | _ => simp at h
+                        | _ => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+                | _ => rw [hS] at h; exact runOpcode_preserves_preimage code s s' h
+          · simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
+            have hCMS : ∀ v, runBsvConsensusMultiSig env v s = .ok s' → s'.preimage = s.preimage := by
+              intro v hM; unfold runBsvConsensusMultiSig at hM
+              cases hFrm : parseCheckMultiSigFrameWithDummy env.flags.requireMinimalNum s with
+              | error _ => simp [hFrm] at hM
+              | ok tup =>
+                  rcases tup with ⟨sigs, pks, dummy, sMid⟩; simp only [hFrm] at hM
+                  split at hM
+                  · cases hM
+                  · split at hM
+                    · cases v <;> (simp only [Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hM; subst hM; show sMid.preimage = s.preimage; exact parseCheckMultiSigFrameWithDummy_preimage hFrm)
+                    · split at hM
+                      · cases hM
+                      · split at hM
+                        · cases hM
+                        · simp only [Except.ok.injEq] at hM; subst hM; show sMid.preimage = s.preimage; exact parseCheckMultiSigFrameWithDummy_preimage hFrm
+            by_cases h3 : (code == "OP_CHECKMULTISIG") = true
+            · simp only [h3, ↓reduceIte] at h; exact hCMS false h
+            · simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
+              by_cases h4 : (code == "OP_CHECKMULTISIGVERIFY") = true
+              · simp only [h4, ↓reduceIte] at h; exact hCMS true h
+              · simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
+                exact runOpcode_preserves_preimage code s s' h
+  | _ => unfold stepBsvConsensusNonIf at h; exact stepNonIf_preserves_preimage _ s s' h
+
+theorem runBsvConsensusSpannedOpsAux_preserves_preimage
+    (env : BsvConsensusEnv) (sops : List SpannedOp) (s s' : StackState) (env' : BsvConsensusEnv)
+    (h : runBsvConsensusSpannedOpsAux env sops s = .ok (s', env')) :
+    s'.preimage = s.preimage := by
+  suffices aux : ∀ (n : Nat) (env : BsvConsensusEnv) (sops : List SpannedOp)
+      (s s' : StackState) (env' : BsvConsensusEnv),
+      sizeOf sops ≤ n → runBsvConsensusSpannedOpsAux env sops s = .ok (s', env') →
+      s'.preimage = s.preimage by
+    exact aux (sizeOf sops) env sops s s' env' (Nat.le_refl _) h
+  intro n
+  refine Nat.strongRecOn n fun n ih => ?_
+  intro env sops s s' env' hSz hRun
+  cases sops with
+  | nil => simp [runBsvConsensusSpannedOpsAux] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
+  | cons sop rest =>
+      have hRestLt : sizeOf rest < n := by simp only [List.cons.sizeOf_spec] at hSz; omega
+      cases sop with
+      | ifOp thn els _ _ =>
+          have hThnLt : sizeOf thn < n := by simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec] at hSz; omega
+          unfold runBsvConsensusSpannedOpsAux at hRun
+          by_cases hH : env.halted = true
+          · simp [hH] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
+          · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hRun
+            cases hP : s.pop? with | none => simp [hP] at hRun | some p =>
+            rcases p with ⟨v, s1⟩; simp only [hP] at hRun
+            cases hB : asBool? v with | none => simp [hB] at hRun | some b =>
+            simp only [hB] at hRun
+            cases b with
+            | true =>
+                cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
+                | error _ => simp [hT] at hRun
+                | ok p2 =>
+                    rcases p2 with ⟨s2, env2⟩; simp only [hT] at hRun
+                    have hPre2 := (ih _ hThnLt env thn s1 s2 env2 (Nat.le_refl _) hT).trans (pop?_preimage_bcl hP)
+                    by_cases hH2 : env2.halted = true
+                    · simp [hH2] at hRun; rcases hRun with ⟨rfl, _⟩; exact hPre2
+                    · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                      exact (ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hRun).trans hPre2
+            | false =>
+                cases els with
+                | none => exact (ih _ hRestLt env rest s1 s' env' (Nat.le_refl _) hRun).trans (pop?_preimage_bcl hP)
+                | some elsB =>
+                    have hElsLt : sizeOf elsB < n := by
+                      simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+                    cases hE : runBsvConsensusSpannedOpsAux env elsB s1 with
+                    | error _ => simp [hE] at hRun
+                    | ok p2 =>
+                        rcases p2 with ⟨s2, env2⟩; simp only [hE] at hRun
+                        have hPre2 := (ih _ hElsLt env elsB s1 s2 env2 (Nat.le_refl _) hE).trans (pop?_preimage_bcl hP)
+                        by_cases hH2 : env2.halted = true
+                        · simp [hH2] at hRun; rcases hRun with ⟨rfl, _⟩; exact hPre2
+                        · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                          exact (ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hRun).trans hPre2
+      | leaf op _ endOff nonMinDepth =>
+          unfold runBsvConsensusSpannedOpsAux at hRun
+          by_cases hH : env.halted = true
+          · simp [hH] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
+          · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hRun
+            by_cases hOR : (env.flags.postGenesis && isOpReturnOp op) = true
+            · simp [hOR] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
+            · simp only [hOR, Bool.false_eq_true, ↓reduceIte] at hRun
+              by_cases hNM : (env.flags.requireMinimalNum && nonMinDepth) = true
+              · simp [hNM] at hRun
+              · simp only [hNM, Bool.false_eq_true, ↓reduceIte] at hRun
+                cases hStep : stepBsvConsensusNonIf env op s with
+                | error _ => simp [hStep] at hRun
+                | ok s1 =>
+                    simp only [hStep] at hRun
+                    exact (ih _ hRestLt _ rest s1 s' env' (Nat.le_refl _) hRun).trans
+                      (stepBsvConsensusNonIf_preserves_preimage env op s s1 hStep)
+
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms parseScriptWithOffsets_strip_and_codeSep_exact
@@ -1513,6 +1866,10 @@ theorem compileHexSafe_complete_statefulDispatch_bsvConsensus_acceptAgreesClean_
 #audit_axioms codeSep_byteOffset_ifBranch_propagates
 #audit_axioms codeSep_byteOffset_notif_exact
 #audit_axioms codeSep_byteOffset_spendingTx_scriptCode_exact
+#audit_axioms opNum2Bin_nonMinimalData_accepted_bsvConsensus
+#audit_axioms opNum2Bin_nonMinimalSize_rejected_bsvConsensus
+#audit_axioms opPick_nonMinimalDepth_rejected_bsvConsensus
+#audit_axioms opRShift_zeroByte_numEqual_rejected_bsvConsensus
 #audit_axioms runBsvConsensusSpannedOps_eq_runOps_of_aligned
 #audit_axioms runBsvConsensusBytes_eq_runParsedBytes_of_aligned
 #audit_axioms compileHexSafe_complete_cf_bsvConsensus_acceptAgreesClean
