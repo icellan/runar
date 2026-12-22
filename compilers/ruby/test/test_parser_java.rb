@@ -575,4 +575,44 @@ class TestParserJava < Minitest::Test
     result = parse(source, "C.runar.java")
     assert_equal ["unsupported annotation @Publlic"], result.errors.map(&:message)
   end
+
+  # ---------------------------------------------------------------------------
+  # F-0453: a token that cannot start an expression is refused
+  # ---------------------------------------------------------------------------
+  #
+  # The primary-expression parser used to consume any unexpected token and
+  # return the literal 0, so a malformed operand compiled into a weaker
+  # predicate. Proves: the Ruby Java parser reports a located error for these
+  # operands. Does not prove: the wording or verdict of other tiers.
+
+  def f0453_source(expr)
+    <<~JAVA
+      import runar.lang.SmartContract;
+      import runar.lang.annotations.Public;
+      import runar.lang.annotations.Readonly;
+
+      class JavaZero extends SmartContract {
+          @Readonly Bigint x;
+
+          JavaZero(Bigint x) {
+              super(x);
+              this.x = x;
+          }
+
+          @Public
+          void unlock(Bigint y) {
+              assertThat(#{expr});
+          }
+      }
+    JAVA
+  end
+
+  def test_f0453_unexpected_token_is_refused_not_zero
+    ["y == *", "y == )", "y == = x", "y >= ;", "y == ?", "y == ."].each do |expr|
+      result = parse(f0453_source(expr), "JavaZero.runar.java")
+      msgs = result.errors.map(&:format_message)
+      assert msgs.any? { |m| m.match?(/line 15, column \d+: unexpected token/) }, "#{expr}: #{msgs.inspect}"
+    end
+    assert_empty parse(f0453_source("y == x"), "JavaZero.runar.java").errors.map(&:format_message)
+  end
 end

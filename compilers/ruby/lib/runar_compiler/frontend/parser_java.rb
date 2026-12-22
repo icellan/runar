@@ -2084,9 +2084,9 @@ module RunarCompiler
           return Identifier.new(name: tok.value, source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end
 
-        # Fallback: consume to avoid infinite loop, surface as zero.
-        advance
-        BigIntLiteral.new(value: 0)
+        # F-0453: anything else cannot start an expression. It used to be
+        # consumed and read as 0, compiling a weaker predicate.
+        fatal("line #{tok.line}, column #{tok.col}: unexpected token #{tok.value.inspect} in #{@file_name}")
       end
 
       def parse_number(s)
