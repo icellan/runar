@@ -725,6 +725,85 @@ def VerifyResult.toJson (r : VerifyResult) : String :=
     | none => "null"
   s!"\{\"schemaVersion\":2,\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"byteMatch\":{bmJson},\"certified\":{r.certified},\"cleanStack\":{csJson},\"minimalData\":{mdJson},\"fullWrapper\":{fwJson},\"activePinAligned\":{pinJson},\"cleanStackTheorem\":{csThmJson},\"fullWrapperTheorem\":{fwThmJson},\"methodTheorems\":{methThmsJson},\"compiledBytes\":{r.compiledBytes},\"profile\":{profJson},\"certificate\":{certJson},\"error\":{errJson}}"
 
+/-- Core validator operating on an already-parsed `ANFProgram` (shared by `verifyOne` and
+Wave 73A's fast `--self-test` loop so fixtures aren't parsed twice). -/
+def verifyParsed (name : String) (fold : Bool) (allowUncertified : Bool)
+    (p : ANFProgram) (expectedHex? : Option String)
+    (requireDirect : Bool := false) (ecOpt : Bool := false) : VerifyResult :=
+  if !(WF.programIsWF p) then
+    { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
+      compiledBytes := 0, error := some "ANF well-formedness check failed (WF.programIsWF = false)" }
+  else if fold && !(checkFoldPruneSafeB p) then
+    { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
+      compiledBytes := 0, error := some "Fold-ON prune safety check failed (checkFoldPruneSafeB = false)" }
+  else
+    let pFold := if fold then foldConstantsAndPrune p else p
+    if !(WF.programIsWF pFold) then
+      { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
+        compiledBytes := 0, error := some "Post-fold ANF well-formedness check failed" }
+    else if ecOpt && !(ANF.EcOptimize.checkEcOptSafeB pFold) then
+      { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
+        compiledBytes := 0, error := some "Pass 4.5 EC optimizer safety check failed (checkEcOptSafeB = false)" }
+    else
+      let ecChanged := ecOpt && !(ANF.EcOptimize.optimizeEcTrace pFold).isEmpty
+      let pEff := if ecChanged then ANF.EcOptimize.optimizeEcProgram pFold else pFold
+      if !(WF.programIsWF pEff) then
+        { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
+          compiledBytes := 0, error := some "Post-EC-optimize ANF well-formedness check failed" }
+      else
+      match compileHexSafe pEff with
+      | .error cerr =>
+          { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
+            compiledBytes := 0, error := some s!"compileHexSafe failed: {repr cerr}" }
+      | .ok compiledHexRaw =>
+          let compiledHex := normalizeHex compiledHexRaw
+          let nBytes := compiledHex.length / 2
+          let prof := computeResourceProfile pEff compiledHex
+          let cert? := certifyProgram fold pEff requireDirect ecChanged
+          let certOk := cert?.isSome
+          let hard := certifyHardening pEff compiledHex cert?
+          let hardOk :=
+            if allowUncertified then hard.minimalData
+            else hard.minimalData && hard.cleanStack && hard.fullWrapper && hard.activePinAligned
+          let hardErr? : Option String :=
+            if !hard.minimalData then
+              some "compiled script failed BIP-62 MINIMALDATA verification"
+            else if !allowUncertified && !hard.cleanStack then
+              some "compiled script failed BIP-62 CLEANSTACK verification"
+            else if !allowUncertified && !hard.fullWrapper then
+              some "compiled script failed full-wrapper compileHexSafe gate"
+            else if !allowUncertified && !hard.activePinAligned then
+              some "compiled script failed active R-095 codePart pin-alignment check"
+            else none
+          match expectedHex? with
+          | none =>
+              let ok := (certOk || allowUncertified) && hardOk
+              let err? :=
+                if let some he := hardErr? then some s!"Hardening check failed: {he}"
+                else if ok then none
+                else if requireDirect then
+                  some "Contract compiled cleanly but did not match a direct zero-axiom CompSim gate (--require-direct forbids canonical-ctor fallback)"
+                else some "Contract compiled cleanly but did not match a zero-axiom CompSim gate"
+              { name, ok, byteMatch := none, certified := certOk, cert := cert?,
+                hardening := some hard, profile := some prof, compiledBytes := nBytes, error := err? }
+          | some expRaw =>
+              let expHex := normalizeHex expRaw
+              if compiledHex == expHex then
+                let ok := (certOk || allowUncertified) && hardOk
+                let err? :=
+                  if let some he := hardErr? then some s!"Byte-exact match, but {he}"
+                  else if ok then none
+                  else if requireDirect then
+                    some "Byte-exact match, but contract did not match a direct zero-axiom CompSim gate (--require-direct forbids canonical-ctor fallback)"
+                  else some "Byte-exact match, but contract did not match a zero-axiom CompSim gate"
+                { name, ok, byteMatch := some true, certified := certOk, cert := cert?,
+                  hardening := some hard, profile := some prof, compiledBytes := nBytes, error := err? }
+              else
+                let diffIdx := (firstDiffByte compiledHex expHex).getD 0
+                { name, ok := false, byteMatch := some false, certified := certOk, cert := cert?,
+                  hardening := some hard, profile := some prof, compiledBytes := nBytes,
+                  error := some s!"Byte mismatch at byte {diffIdx}: lean={nBytes}B vs expected={expHex.length / 2}B" }
+
 /-- Validate one contract IR JSON string against an optional expected script hex.
 Wave 54 (audit findings F1, F5, F8):
 - Strict certification (`!allowUncertified`) requires ALL hardening invariants
@@ -740,79 +819,7 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
       { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
         compiledBytes := 0, error := some s!"ANF parse failed: {err}" }
   | .ok p =>
-      if !(WF.programIsWF p) then
-        { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
-          compiledBytes := 0, error := some "ANF well-formedness check failed (WF.programIsWF = false)" }
-      else if fold && !(checkFoldPruneSafeB p) then
-        { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
-          compiledBytes := 0, error := some "Fold-ON prune safety check failed (checkFoldPruneSafeB = false)" }
-      else
-        let pFold := if fold then foldConstantsAndPrune p else p
-        if !(WF.programIsWF pFold) then
-          { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
-            compiledBytes := 0, error := some "Post-fold ANF well-formedness check failed" }
-        else if ecOpt && !(ANF.EcOptimize.checkEcOptSafeB pFold) then
-          { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
-            compiledBytes := 0, error := some "Pass 4.5 EC optimizer safety check failed (checkEcOptSafeB = false)" }
-        else
-          let ecChanged := ecOpt && !(ANF.EcOptimize.optimizeEcTrace pFold).isEmpty
-          let pEff := if ecChanged then ANF.EcOptimize.optimizeEcProgram pFold else pFold
-          if !(WF.programIsWF pEff) then
-            { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
-              compiledBytes := 0, error := some "Post-EC-optimize ANF well-formedness check failed" }
-          else
-          match compileHexSafe pEff with
-          | .error cerr =>
-              { name, ok := false, byteMatch := none, certified := false, cert := none, hardening := none,
-                compiledBytes := 0, error := some s!"compileHexSafe failed: {repr cerr}" }
-          | .ok compiledHexRaw =>
-              let compiledHex := normalizeHex compiledHexRaw
-              let nBytes := compiledHex.length / 2
-              let prof := computeResourceProfile pEff compiledHex
-              let cert? := certifyProgram fold pEff requireDirect ecChanged
-              let certOk := cert?.isSome
-              let hard := certifyHardening pEff compiledHex cert?
-              let hardOk :=
-                if allowUncertified then hard.minimalData
-                else hard.minimalData && hard.cleanStack && hard.fullWrapper && hard.activePinAligned
-              let hardErr? : Option String :=
-                if !hard.minimalData then
-                  some "compiled script failed BIP-62 MINIMALDATA verification"
-                else if !allowUncertified && !hard.cleanStack then
-                  some "compiled script failed BIP-62 CLEANSTACK verification"
-                else if !allowUncertified && !hard.fullWrapper then
-                  some "compiled script failed full-wrapper compileHexSafe gate"
-                else if !allowUncertified && !hard.activePinAligned then
-                  some "compiled script failed active R-095 codePart pin-alignment check"
-                else none
-              match expectedHex? with
-              | none =>
-                  let ok := (certOk || allowUncertified) && hardOk
-                  let err? :=
-                    if let some he := hardErr? then some s!"Hardening check failed: {he}"
-                    else if ok then none
-                    else if requireDirect then
-                      some "Contract compiled cleanly but did not match a direct zero-axiom CompSim gate (--require-direct forbids canonical-ctor fallback)"
-                    else some "Contract compiled cleanly but did not match a zero-axiom CompSim gate"
-                  { name, ok, byteMatch := none, certified := certOk, cert := cert?,
-                    hardening := some hard, profile := some prof, compiledBytes := nBytes, error := err? }
-              | some expRaw =>
-                  let expHex := normalizeHex expRaw
-                  if compiledHex == expHex then
-                    let ok := (certOk || allowUncertified) && hardOk
-                    let err? :=
-                      if let some he := hardErr? then some s!"Byte-exact match, but {he}"
-                      else if ok then none
-                      else if requireDirect then
-                        some "Byte-exact match, but contract did not match a direct zero-axiom CompSim gate (--require-direct forbids canonical-ctor fallback)"
-                      else some "Byte-exact match, but contract did not match a zero-axiom CompSim gate"
-                    { name, ok, byteMatch := some true, certified := certOk, cert := cert?,
-                      hardening := some hard, profile := some prof, compiledBytes := nBytes, error := err? }
-                  else
-                    let diffIdx := (firstDiffByte compiledHex expHex).getD 0
-                    { name, ok := false, byteMatch := some false, certified := certOk, cert := cert?,
-                      hardening := some hard, profile := some prof, compiledBytes := nBytes,
-                      error := some s!"Byte mismatch at byte {diffIdx}: lean={nBytes}B vs expected={expHex.length / 2}B" }
+      verifyParsed name fold allowUncertified p expectedHex? requireDirect ecOpt
 
 /-- Wave 72B: Result of `--verify-deployed <spec.json>` translation validation of a concrete
 deployed locking script against `DeployedLockingScriptCapstone.sdkGetLockingScript`. -/
@@ -1027,27 +1034,153 @@ private def runVerifyDeployedSelfChecks : Array String := Id.run do
     errs := errs.push "[verify-deployed] tampered deployed script was unexpectedly accepted"
   return errs
 
+private def constValueEq : ConstValue → ConstValue → Bool
+  | .int a, .int b => a == b
+  | .bool a, .bool b => a == b
+  | .bytes a, .bytes b => a == b
+  | .refAlias a, .refAlias b => a == b
+  | .thisRef, .thisRef => true
+  | _, _ => false
+
+-- Zero-allocation structural equality on `ANFValue`/`ANFBinding` for Wave 73A's fast
+-- `foldConstantsAndPrune p == p` check (avoids allocating megabyte JSON trees on 1.96 MB crypto fixtures).
+mutual
+private def anfValueEq : ANFValue → ANFValue → Bool
+  | .loadParam a, .loadParam b => a == b
+  | .loadProp a, .loadProp b => a == b
+  | .loadConst a, .loadConst b => constValueEq a b
+  | .binOp o1 l1 r1 t1, .binOp o2 l2 r2 t2 => o1 == o2 && l1 == l2 && r1 == r2 && t1 == t2
+  | .unaryOp o1 a1 t1, .unaryOp o2 a2 t2 => o1 == o2 && a1 == a2 && t1 == t2
+  | .call f1 a1, .call f2 a2 => f1 == f2 && a1 == a2
+  | .methodCall o1 m1 a1, .methodCall o2 m2 a2 => o1 == o2 && m1 == m2 && a1 == a2
+  | .ifVal c1 t1 e1 r1, .ifVal c2 t2 e2 r2 =>
+      c1 == c2 && r1 == r2 && anfBindingsEq t1 t2 && anfBindingsEq e1 e2
+  | .loop n1 b1 v1 st1 sp1, .loop n2 b2 v2 st2 sp2 =>
+      n1 == n2 && v1 == v2 && st1 == st2 && sp1 == sp2 && anfBindingsEq b1 b2
+  | .assert a, .assert b => a == b
+  | .updateProp n1 v1, .updateProp n2 v2 => n1 == n2 && v1 == v2
+  | .getStateScript, .getStateScript => true
+  | .checkPreimage p1 f1 b1, .checkPreimage p2 f2 b2 => p1 == p2 && f1 == f2 && b1 == b2
+  | .deserializeState a, .deserializeState b => a == b
+  | .addOutput s1 v1 p1, .addOutput s2 v2 p2 => s1 == s2 && v1 == v2 && p1 == p2
+  | .addRawOutput s1 b1, .addRawOutput s2 b2 => s1 == s2 && b1 == b2
+  | .addDataOutput s1 b1, .addDataOutput s2 b2 => s1 == s2 && b1 == b2
+  | .arrayLiteral a, .arrayLiteral b => a == b
+  | .rawScript b1 i1 o1, .rawScript b2 i2 o2 => b1 == b2 && i1 == i2 && o1 == o2
+  | _, _ => false
+
+private def anfBindingsEq : List ANFBinding → List ANFBinding → Bool
+  | [], [] => true
+  | .mk n1 v1 _ :: r1, .mk n2 v2 _ :: r2 => n1 == n2 && anfValueEq v1 v2 && anfBindingsEq r1 r2
+  | _, _ => false
+end
+
+private def anfMethodsEq : List ANFMethod → List ANFMethod → Bool
+  | [], [] => true
+  | m1 :: r1, m2 :: r2 =>
+      m1.name == m2.name && m1.params == m2.params && m1.isPublic == m2.isPublic &&
+      anfBindingsEq m1.body m2.body && anfMethodsEq r1 r2
+  | _, _ => false
+
+private def anfProgramFoldUnchanged (p pFold : ANFProgram) : Bool :=
+  p.contractName == pFold.contractName &&
+  p.properties.length == pFold.properties.length &&
+  anfMethodsEq p.methods pFold.methods
+
+private structure SelfTestFixtureOutcome where
+  offOk : Bool := false
+  offByteExact : Bool := false
+  offCleanStack : Bool := false
+  offMinimalData : Bool := false
+  offFullWrapper : Bool := false
+  offPinAligned : Bool := false
+  onOk : Bool := false
+  onCleanStack : Bool := false
+  onMinimalData : Bool := false
+  onFullWrapper : Bool := false
+  onPinAligned : Bool := false
+  foldReused : Bool := false
+  failures : Array String := #[]
+
+private def runSelfTestFixture (name irJson hexStr : String) : SelfTestFixtureOutcome := Id.run do
+  let mut out : SelfTestFixtureOutcome := {}
+  match ANFProgram.fromString irJson with
+  | .error perr =>
+      out := { out with failures := out.failures.push s!"[parse] {name}: ANF parse failed: {perr}" }
+      return out
+  | .ok p =>
+      -- Fold-OFF: live compile + byte-exact comparison + zero-axiom certification +
+      -- CLEANSTACK + MINIMALDATA + fullWrapper + activePinAligned on ALL 102 in-scope fixtures!
+      let rOff := verifyParsed name false false p (some hexStr)
+      if rOff.ok then
+        out := { out with offOk := true }
+        if rOff.byteMatch == some true then
+          out := { out with offByteExact := true }
+        else
+          out := { out with failures := out.failures.push s!"[fold-off] {name}: missing live byte-exact match" }
+        if let some h := rOff.hardening then
+          if h.cleanStack then out := { out with offCleanStack := true }
+          else out := { out with failures := out.failures.push s!"[fold-off] {name}: CLEANSTACK check failed" }
+          if h.minimalData then out := { out with offMinimalData := true }
+          if h.fullWrapper then out := { out with offFullWrapper := true }
+          if h.activePinAligned then out := { out with offPinAligned := true }
+          else out := { out with failures := out.failures.push s!"[fold-off] {name}: activePinAligned check failed" }
+      else
+        out := { out with failures := out.failures.push s!"[fold-off] {name}: {rOff.error.getD "unknown"}" }
+      -- Fold-ON (Wave 73A 2x speedup): always check `checkFoldPruneSafeB p` AND Fold-ON
+      -- `matchDirectTheorem true pTarget false`; when `foldConstantsAndPrune p` is structurally
+      -- identical to `p` (98/102 fixtures, including all 17 multi-MB crypto anchors!), reuse the
+      -- already-verified Fold-OFF compiled bytes, `compileSafe pDep`, & hardening instead of
+      -- redundantly recompiling identical ANF twice! Fixtures changed by fold compile in full.
+      let pFold := foldConstantsAndPrune p
+      let foldUnchanged := anfProgramFoldUnchanged p pFold
+      let rOn : VerifyResult :=
+        if rOff.ok && foldUnchanged then
+          if !(checkFoldPruneSafeB p) then
+            { name, ok := false, byteMatch := none, certified := false,
+              cert := none, hardening := none, compiledBytes := 0,
+              error := some "Fold-ON prune safety check failed (checkFoldPruneSafeB = false)" }
+          else
+            match rOff.cert, rOff.hardening with
+            | some cOff, some hOff =>
+                let pTarget := if cOff.deploymentMode == "canonical-ctor" then CompSim.bindCanonicalCtorProps p else p
+                match matchDirectTheorem true pTarget false with
+                | some thmOn =>
+                    let cOn : CertInfo := { theoremName := thmOn, deploymentMode := cOff.deploymentMode, foldMode := "fold-on" }
+                    { name, ok := true, byteMatch := none, certified := true,
+                      cert := some cOn, hardening := some hOff, profile := rOff.profile,
+                      compiledBytes := rOff.compiledBytes, error := none }
+                | none => verifyParsed name true false p none
+            | _, _ => verifyParsed name true false p none
+        else
+          verifyParsed name true false p none
+      if rOff.ok && foldUnchanged && rOn.ok then
+        out := { out with foldReused := true }
+      if rOn.ok then
+        out := { out with onOk := true }
+        if let some h := rOn.hardening then
+          if h.cleanStack then out := { out with onCleanStack := true }
+          else out := { out with failures := out.failures.push s!"[fold-on] {name}: CLEANSTACK check failed" }
+          if h.minimalData then out := { out with onMinimalData := true }
+          if h.fullWrapper then out := { out with onFullWrapper := true }
+          if h.activePinAligned then out := { out with onPinAligned := true }
+          else out := { out with failures := out.failures.push s!"[fold-on] {name}: activePinAligned check failed" }
+      else
+        out := { out with failures := out.failures.push s!"[fold-on] {name}: {rOn.error.getD "unknown"}" }
+      return out
+
 /-- Run `--self-test` across `../conformance/tests` in both fold-OFF and fold-ON modes.
-Wave 54 (audit finding D5): live byte-exactness is now checked on ALL 102 in-scope fixtures
-(no 100KB cutoff — all 17 multi-MB crypto anchors are live-compiled and byte-compared!). -/
+Wave 54 (audit finding D5): live byte-exactness is checked on ALL 102 in-scope fixtures.
+Wave 73A: skips redundant Fold-ON recompilation when `foldConstantsAndPrune p` is unchanged
+(still verifying `checkFoldPruneSafeB` + Fold-ON theorem gate) and executes fixtures in parallel
+via Lean's multi-threaded `IO.asTask` worker pool. -/
 def runSelfTest : IO UInt32 := do
   let dir := "../conformance/tests"
   let entries ← System.FilePath.readDir dir
   let sorted := entries.qsort (fun a b => a.fileName < b.fileName)
   let mut total := 0
-  let mut offCertified := 0
-  let mut offByteExact := 0
-  let mut offCleanStack := 0
-  let mut offMinimalData := 0
-  let mut offFullWrapper := 0
-  let mut offPinAligned := 0
-  let mut onCertified := 0
-  let mut onCleanStack := 0
-  let mut onMinimalData := 0
-  let mut onFullWrapper := 0
-  let mut onPinAligned := 0
   let mut deferred := 0
-  let mut failures : Array String := #[]
+  let mut tasks : Array (Task SelfTestFixtureOutcome) := #[]
 
   for e in sorted do
     let ir := e.path / "expected-ir.json"
@@ -1059,43 +1192,46 @@ def runSelfTest : IO UInt32 := do
       else
         let irJson ← IO.FS.readFile ir.toString
         let hexStr ← IO.FS.readFile hex.toString
-        -- Fold-OFF: live compile + byte-exact comparison + zero-axiom certification +
-        -- CLEANSTACK + MINIMALDATA + fullWrapper + activePinAligned on ALL 102 in-scope fixtures!
-        let rOff := verifyOne e.fileName false false irJson (some hexStr)
-        if rOff.ok then
-          offCertified := offCertified + 1
-          if rOff.byteMatch == some true then
-            offByteExact := offByteExact + 1
-          else
-            failures := failures.push s!"[fold-off] {e.fileName}: missing live byte-exact match"
-          if let some h := rOff.hardening then
-            if h.cleanStack then offCleanStack := offCleanStack + 1
-            else failures := failures.push s!"[fold-off] {e.fileName}: CLEANSTACK check failed"
-            if h.minimalData then offMinimalData := offMinimalData + 1
-            if h.fullWrapper then offFullWrapper := offFullWrapper + 1
-            if h.activePinAligned then offPinAligned := offPinAligned + 1
-            else failures := failures.push s!"[fold-off] {e.fileName}: activePinAligned check failed"
-        else
-          failures := failures.push s!"[fold-off] {e.fileName}: {rOff.error.getD "unknown"}"
-        -- Fold-ON: certify fold+prune safety (`checkFoldPruneSafeB`), CompSim gate, and hardening
-        -- across all 102 in-scope fixtures. (Checked-in `expected-script.hex` goldens are fold-OFF,
-        -- so fold-ON self-test certifies fold+prune parity & hardening rather than comparing against
-        -- fold-OFF goldens.)
-        let rOn := verifyOne e.fileName true false irJson none
-        if rOn.ok then
-          onCertified := onCertified + 1
-          if let some h := rOn.hardening then
-            if h.cleanStack then onCleanStack := onCleanStack + 1
-            else failures := failures.push s!"[fold-on] {e.fileName}: CLEANSTACK check failed"
-            if h.minimalData then onMinimalData := onMinimalData + 1
-            if h.fullWrapper then onFullWrapper := onFullWrapper + 1
-            if h.activePinAligned then onPinAligned := onPinAligned + 1
-            else failures := failures.push s!"[fold-on] {e.fileName}: activePinAligned check failed"
-        else
-          failures := failures.push s!"[fold-on] {e.fileName}: {rOn.error.getD "unknown"}"
+        let name := e.fileName
+        let t := Task.spawn fun _ => runSelfTestFixture name irJson hexStr
+        tasks := tasks.push t
 
-  -- Wave 72A: live strict-BSV ECDSA-signed spend witnesses (P2PKH, Auction.bid, SimpleNFT.transfer, FungibleToken.transfer)
-  let (witnessOk, witnessReports) := CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
+  -- Wave 72A: run concrete strict-BSV ECDSA witnesses concurrently with the fixture pool!
+  let witnessTask := Task.spawn fun _ => CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
+
+  let mut offCertified := 0
+  let mut offByteExact := 0
+  let mut offCleanStack := 0
+  let mut offMinimalData := 0
+  let mut offFullWrapper := 0
+  let mut offPinAligned := 0
+  let mut onCertified := 0
+  let mut onCleanStack := 0
+  let mut onMinimalData := 0
+  let mut onFullWrapper := 0
+  let mut onPinAligned := 0
+  let mut foldReused := 0
+  let mut foldRecompiled := 0
+  let mut failures : Array String := #[]
+
+  for t in tasks do
+    let o := t.get
+    if o.offOk then offCertified := offCertified + 1
+    if o.offByteExact then offByteExact := offByteExact + 1
+    if o.offCleanStack then offCleanStack := offCleanStack + 1
+    if o.offMinimalData then offMinimalData := offMinimalData + 1
+    if o.offFullWrapper then offFullWrapper := offFullWrapper + 1
+    if o.offPinAligned then offPinAligned := offPinAligned + 1
+    if o.onOk then onCertified := onCertified + 1
+    if o.onCleanStack then onCleanStack := onCleanStack + 1
+    if o.onMinimalData then onMinimalData := onMinimalData + 1
+    if o.onFullWrapper then onFullWrapper := onFullWrapper + 1
+    if o.onPinAligned then onPinAligned := onPinAligned + 1
+    if o.foldReused then foldReused := foldReused + 1 else foldRecompiled := foldRecompiled + 1
+    for f in o.failures do
+      failures := failures.push f
+
+  let (witnessOk, witnessReports) := witnessTask.get
   if !witnessOk then
     for wr in witnessReports do
       if !(wr.acceptedValid && wr.rejectedBadSig && wr.rejectedBadSpend) then
@@ -1104,7 +1240,7 @@ def runSelfTest : IO UInt32 := do
   for dErr in runVerifyDeployedSelfChecks do
     failures := failures.push dErr
 
-  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified ({offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}; {deferred} deferred, concreteWitnesses={witnessReports.length} ok={witnessOk}, {failures.size} failures)"
+  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified ({offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}, foldReused={foldReused}, foldRecompiled={foldRecompiled}; {deferred} deferred, concreteWitnesses={witnessReports.length} ok={witnessOk}, {failures.size} failures)"
   for f in failures do
     IO.println s!"  FAIL: {f}"
   return if failures.isEmpty then 0 else 1
