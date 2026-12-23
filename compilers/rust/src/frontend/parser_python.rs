@@ -1277,10 +1277,15 @@ impl<'a> PyParser<'a> {
             }
 
             // Decorators
+            // F-0425: any decorator but these is refused, not dropped: a
+            // misspelled `@public` made the method private, so the script lost
+            // that spending path. The last two have their own refusal (N-050).
             let mut decorators: Vec<String> = Vec::new();
+            let mut unknown: Vec<Diagnostic> = Vec::new();
             let mut sighash_specs: Vec<Option<String>> = Vec::new();
             while *self.peek() == Token::At {
                 self.advance(); // '@'
+                let dec_loc = self.loc();
                 let dec_name = match self.advance() {
                     Token::Ident(name) => name,
                     other => {
@@ -1295,6 +1300,9 @@ impl<'a> PyParser<'a> {
                     let specs = self.parse_public_decorator_args();
                     sighash_specs.extend(specs);
                 }
+                if !matches!(dec_name.as_str(), "public" | "staticmethod" | "classmethod") {
+                    unknown.push(Diagnostic::error(format!("unsupported decorator @{dec_name} (expected @public)"), Some(dec_loc)));
+                }
                 decorators.push(dec_name);
                 self.skip_newlines();
             }
@@ -1303,12 +1311,17 @@ impl<'a> PyParser<'a> {
             if *self.peek() == Token::Def {
                 let method = self.parse_method_def(&decorators, &sighash_specs);
                 if method.name == "constructor" {
-                    constructor = Some(method);
+                    constructor = Some(method); // N-303: decorators on __init__ are ignored.
                 } else {
+                    self.errors.append(&mut unknown);
                     methods.push(method);
                 }
                 self.skip_newlines();
                 continue;
+            }
+            if let Some(last) = decorators.last() {
+                let loc = self.loc();
+                self.errors.push(Diagnostic::error(format!("expected 'def' after @{last} decorator"), Some(loc)));
             }
 
             // Property: name: Type

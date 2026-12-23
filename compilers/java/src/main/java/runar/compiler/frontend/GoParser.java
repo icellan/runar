@@ -895,9 +895,13 @@ public final class GoParser {
         };
     }
 
-    /** N-093: the {@code runar} key of a struct tag. */
+    /**
+     * N-093: a contract field's struct tag, one {@code runar} key. F-0425: any
+     * other tag is refused. A misspelled key or option used to be dropped,
+     * which made the field mutable state.
+     */
     private static final java.util.regex.Pattern RUNAR_TAG =
-        java.util.regex.Pattern.compile("(?:^|\\s)runar:\"([^\"]*)\"");
+        java.util.regex.Pattern.compile("\\s*runar:\"([^\"]*)\"\\s*");
 
     /**
      * N-093: the segment rule of extractSighashDirective: the flag text
@@ -1326,15 +1330,22 @@ public final class GoParser {
                     // spelling of the `@embedAlways` directive — in any order.
                     boolean readonly = false;
                     boolean embedAlways = false;
-                    if (check(Tok.BACKTICK_STRING)) {
+                    if (check(Tok.BACKTICK_STRING) || check(Tok.STRING)) {
                         Token tagTok = advance();
                         java.util.regex.Matcher runarTag = RUNAR_TAG.matcher(tagTok.value);
-                        if (runarTag.find()) {
+                        boolean known = runarTag.matches();
+                        // `runar:""` spells a mutable field.
+                        if (known && !runarTag.group(1).isBlank()) {
                             for (String o : runarTag.group(1).split(",", -1)) {
                                 String option = o.trim();
                                 if (option.equals("readonly")) readonly = true;
-                                if (option.equals("embedAlways")) embedAlways = true;
+                                else if (option.equals("embedAlways")) embedAlways = true;
+                                else known = false;
                             }
+                        }
+                        if (!known) {
+                            addError(LexDiag.at(fileName, tagTok.line, tagTok.col, "unsupported struct tag `" + tagTok.value
+                                + "` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)"));
                         }
                     }
 

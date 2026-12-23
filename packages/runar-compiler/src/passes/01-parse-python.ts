@@ -660,6 +660,13 @@ function literalIntValue(expr: Expression): bigint | null {
   return null;
 }
 
+/**
+ * F-0425: decorators a method may carry. Any other one is refused, not dropped:
+ * a misspelled `@public` made the method private, so the script lost that
+ * spending path. The last two have their own refusal (N-050).
+ */
+const KNOWN_DECORATORS: ReadonlySet<string> = new Set(['public', 'staticmethod', 'classmethod']);
+
 class PyParser {
   private tokens: Token[];
   private pos = 0;
@@ -873,11 +880,16 @@ class PyParser {
 
       // Decorators
       const decorators: string[] = [];
+      const unknown: CompilerDiagnostic[] = [];
       const sighashSpecs: Array<string | null> = [];
       while (this.peek().type === '@') {
         this.advance(); // '@'
+        const decLoc = this.loc();
         const decName = this.advance().value;
         decorators.push(decName);
+        if (!KNOWN_DECORATORS.has(decName)) {
+          unknown.push(makeDiagnostic(`unsupported decorator @${decName} (expected @public)`, 'error', decLoc));
+        }
         // N-093: `@public(sighash="FLAGS")` is the native spelling of the
         // `@sighash` directive.
         if (decName === 'public' && this.peek().type === '(') {
@@ -890,12 +902,16 @@ class PyParser {
       if (this.peek().type === 'def') {
         const method = this.parseMethodDef(decorators, sighashSpecs);
         if (method.name === 'constructor') {
-          constructor = method;
+          constructor = method; // N-303: decorators on __init__ are ignored.
         } else {
+          this.errors.push(...unknown);
           methods.push(method);
         }
         this.skipNewlines();
         continue;
+      }
+      if (decorators.length > 0) {
+        this.errors.push(makeDiagnostic(`expected 'def' after @${decorators[decorators.length - 1]} decorator`, 'error', this.loc()));
       }
 
       // Property: name: Type

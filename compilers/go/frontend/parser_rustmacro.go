@@ -601,6 +601,9 @@ func (p *rustMacroParser) parse() *ContractNode {
 						case isRustCfgAttr(fieldAttr.content):
 							errLoc := p.loc()
 							p.errors = append(p.errors, Diagnostic{Message: rustUnsupportedCfgMsg, Severity: SeverityError, Loc: &errLoc})
+						default:
+							errLoc := p.loc()
+							p.errors = append(p.errors, Diagnostic{Message: fmt.Sprintf(rustUnsupportedFieldAttrFmt, fieldAttr.content), Severity: SeverityError, Loc: &errLoc})
 						}
 					}
 
@@ -982,6 +985,12 @@ const (
 	rustNestedImplMsg     = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file"
 	rustSecondContractMsg = "more than one contract struct in the file: a contract file holds exactly one contract struct"
 	rustNestedContractMsg = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file"
+	// F-0425: an attribute the parser does not know is refused, not dropped. A
+	// misspelled #[readonly] made the field mutable state, and with it the
+	// contract a stateful one; a misspelled #[sighash(...)] lost the sighash
+	// type.
+	rustUnsupportedFieldAttrFmt  = "unsupported attribute #[%s] on a contract field (expected readonly or embed_always)"
+	rustUnsupportedMethodAttrFmt = "unsupported attribute #[%s] on a contract method (expected sighash)"
 	rustUnsupportedCfgMsg = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract"
 	rustRawStringMsg      = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string"
 )
@@ -1051,6 +1060,7 @@ func (p *rustMacroParser) parseImplBlock() []MethodNode {
 		// N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
 		// #[embed_always] on a method annotates nothing and is refused.
 		var sighashSpecs []*string
+		var unknown []Diagnostic
 		testOnly := false
 		for p.current().kind == rustTokHashBracket {
 			methodAttr := p.parseDirectiveAttribute()
@@ -1069,12 +1079,16 @@ func (p *rustMacroParser) parseImplBlock() []MethodNode {
 			} else if isRustCfgAttr(methodAttr.content) {
 				errLoc := p.loc()
 				p.errors = append(p.errors, Diagnostic{Message: rustUnsupportedCfgMsg, Severity: SeverityError, Loc: &errLoc})
+			} else {
+				errLoc := p.loc()
+				unknown = append(unknown, Diagnostic{Message: fmt.Sprintf(rustUnsupportedMethodAttrFmt, methodAttr.content), Severity: SeverityError, Loc: &errLoc})
 			}
 		}
 		if testOnly {
 			p.skipTestOnlyItem()
 			continue
 		}
+		p.errors = append(p.errors, unknown...)
 
 		visibility := "private"
 		if p.current().kind == rustTokPub {

@@ -21,6 +21,16 @@ use super::parser::ParseResult;
 const NESTED_IMPL_MESSAGE: &str = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
 const SECOND_CONTRACT_MESSAGE: &str = "more than one contract struct in the file: a contract file holds exactly one contract struct";
 const NESTED_CONTRACT_MESSAGE: &str = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
+/// F-0425: an attribute the parser does not know is refused, not dropped. A
+/// misspelled `#[readonly]` made the field mutable state, and with it the
+/// contract a stateful one; a misspelled `#[sighash(...)]` lost the sighash
+/// type.
+fn unsupported_field_attribute_message(attr: &str) -> String {
+    format!("unsupported attribute #[{attr}] on a contract field (expected readonly or embed_always)")
+}
+fn unsupported_method_attribute_message(attr: &str) -> String {
+    format!("unsupported attribute #[{attr}] on a contract method (expected sighash)")
+}
 const UNSUPPORTED_CFG_MESSAGE: &str = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
 const RAW_STRING_MESSAGE: &str = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
 
@@ -458,6 +468,9 @@ impl RustDslParser {
                                     } else if is_cfg_attr(&field_attr) {
                                         let loc = self.loc();
                                         self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
+                                    } else {
+                                        let loc = self.loc();
+                                        self.errors.push(Diagnostic::error(unsupported_field_attribute_message(&field_attr), Some(loc)));
                                     }
                                 }
                             }
@@ -732,6 +745,7 @@ impl RustDslParser {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             let mut sighash_specs: Vec<Option<String>> = Vec::new();
+            let mut unknown: Vec<Diagnostic> = Vec::new();
             let mut test_only = false;
             while matches!(self.current().typ, TokenType::HashBracket) {
                 match self.parse_directive_attribute() {
@@ -750,6 +764,9 @@ impl RustDslParser {
                         } else if is_cfg_attr(&method_attr) {
                             let loc = self.loc();
                             self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
+                        } else {
+                            let loc = self.loc();
+                            unknown.push(Diagnostic::error(unsupported_method_attribute_message(&method_attr), Some(loc)));
                         }
                     }
                 }
@@ -758,6 +775,7 @@ impl RustDslParser {
                 self.skip_test_only_item();
                 continue;
             }
+            self.errors.append(&mut unknown);
 
             let mut visibility = Visibility::Private;
             if matches!(self.current().typ, TokenType::Pub) {

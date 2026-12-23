@@ -337,8 +337,33 @@ func (p *goContractParser) reportStrayGoDirectives() {
 	}
 }
 
-// goRunarTagRE extracts the `runar` key of a struct tag (N-093).
-var goRunarTagRE = regexp.MustCompile(`(?:^|\s)runar:"([^"]*)"`)
+// goRunarTagRE matches a contract field's struct tag: one `runar` key (N-093).
+var goRunarTagRE = regexp.MustCompile(`^\s*runar:"([^"]*)"\s*$`)
+
+// goRunarTagOptions returns the options of a contract field's struct tag, or
+// false when the tag is anything but one `runar:"..."` key with known options
+// (F-0425). A misspelled key or option used to be dropped, which made the
+// field mutable state.
+func goRunarTagOptions(tag string) (readonly, embedAlways, ok bool) {
+	m := goRunarTagRE.FindStringSubmatch(tag)
+	if m == nil {
+		return false, false, false
+	}
+	if strings.TrimSpace(m[1]) == "" {
+		return false, false, true // `runar:""` spells a mutable field
+	}
+	for _, o := range strings.Split(m[1], ",") {
+		switch strings.TrimSpace(o) {
+		case "readonly":
+			readonly = true
+		case "embedAlways":
+			embedAlways = true
+		default:
+			return false, false, false
+		}
+	}
+	return readonly, embedAlways, true
+}
 
 // F-010 diagnostics — emitted verbatim by every tier's .runar.go parser
 // (TS reference: goNoContractMessage / goMultipleContractsMessage /
@@ -610,7 +635,7 @@ func (p *goContractParser) extractContract() *ContractNode {
 					continue
 				}
 
-				for _, name := range field.Names {
+				for i, name := range field.Names {
 					propName := p.idents.declare(name.Name, goFieldToCamel(name.Name))
 					propType := p.resolveType(field.Type)
 
@@ -625,15 +650,14 @@ func (p *goContractParser) extractContract() *ContractNode {
 						if unq, err := strconv.Unquote(tagStr); err == nil {
 							tagStr = unq
 						}
-						if m := goRunarTagRE.FindStringSubmatch(tagStr); m != nil {
-							for _, o := range strings.Split(m[1], ",") {
-								switch strings.TrimSpace(o) {
-								case "readonly":
-									readonly = true
-								case "embedAlways":
-									embedAlways = true
-								}
-							}
+						var ok bool
+						readonly, embedAlways, ok = goRunarTagOptions(tagStr)
+						if !ok && i == 0 {
+							errLoc := p.locAt(p.fset.Position(field.Tag.Pos()))
+							p.errors = append(p.errors, Diagnostic{
+								Message:  "unsupported struct tag `" + tagStr + "` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)",
+								Severity: SeverityError, Loc: &errLoc,
+							})
 						}
 					}
 

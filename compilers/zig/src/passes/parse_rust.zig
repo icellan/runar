@@ -768,7 +768,7 @@ const Parser = struct {
                                     readonly = true;
                                 } else if (isCfgAttr(field_attr.content)) {
                                     self.addError(UNSUPPORTED_CFG_MESSAGE);
-                                },
+                                } else self.addErrorFmt(UNSUPPORTED_FIELD_ATTR_FMT, .{field_attr.content}),
                             }
                         }
 
@@ -1149,6 +1149,12 @@ const Parser = struct {
     const NESTED_IMPL_MESSAGE = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
     const SECOND_CONTRACT_MESSAGE = "more than one contract struct in the file: a contract file holds exactly one contract struct";
     const NESTED_CONTRACT_MESSAGE = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
+    /// F-0425: an attribute the parser does not know is refused, not dropped. A
+    /// misspelled #[readonly] made the field mutable state, and with it the
+    /// contract a stateful one; a misspelled #[sighash(...)] lost the sighash
+    /// type.
+    const UNSUPPORTED_FIELD_ATTR_FMT = "unsupported attribute #[{s}] on a contract field (expected readonly or embed_always)";
+    const UNSUPPORTED_METHOD_ATTR_FMT = "unsupported attribute #[{s}] on a contract method (expected sighash)";
     const UNSUPPORTED_CFG_MESSAGE = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
 
     /// Whether the attribute compiles its item conditionally.
@@ -1208,6 +1214,7 @@ const Parser = struct {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             var sighash_specs: std.ArrayListUnmanaged(?[]const u8) = .empty;
+            var unknown: std.ArrayListUnmanaged([]const u8) = .empty;
             var test_only = false;
             while (self.current.kind == .hash_bracket) {
                 const method_attr = self.parseDirectiveAttribute();
@@ -1220,13 +1227,14 @@ const Parser = struct {
                         test_only = true;
                     } else if (isCfgAttr(method_attr.content)) {
                         self.addError(UNSUPPORTED_CFG_MESSAGE);
-                    },
+                    } else unknown.append(self.allocator, method_attr.content) catch @panic("out of memory"),
                 }
             }
             if (test_only) {
                 self.skipTestOnlyItem();
                 continue;
             }
+            for (unknown.items) |attr| self.addErrorFmt(UNSUPPORTED_METHOD_ATTR_FMT, .{attr});
 
             var visibility_public = false;
             if (self.checkIdent("pub")) {

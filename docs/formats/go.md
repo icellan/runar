@@ -39,6 +39,7 @@ type P2PKH struct {
 - Properties are struct fields with `runar.Type` types.
 - The `runar:"readonly"` struct tag marks immutable properties.
 - Fields without the `readonly` tag are mutable (stateful).
+- `runar:"..."` with the options `readonly` and `embedAlways` is the only tag a contract field may carry; `runar:""` means the same as no tag. Any other key or option is refused, so a misspelled `readonly` cannot turn a field into state.
 
 ### Property Initializers
 

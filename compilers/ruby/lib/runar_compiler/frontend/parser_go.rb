@@ -1167,11 +1167,22 @@ module RunarCompiler
           readonly = false
           embed_always = false
           if check(TOK_BACKTICK)
+            # F-0425: any other tag is refused. A misspelled key or option used
+            # to be dropped, which made the field mutable state.
             tag_value = peek.value
-            runar_tag = tag_value.match(/(?:\A|\s)runar:"([^"]*)"/)
-            options = runar_tag ? runar_tag[1].split(",", -1).map(&:strip) : []
-            readonly = true if options.include?("readonly")
-            embed_always = true if options.include?("embedAlways")
+            runar_tag = tag_value.match(/\A\s*runar:"([^"]*)"\s*\z/)
+            # `runar:""` spells a mutable field: "".split(",", -1) is [] in Ruby.
+            options = runar_tag ? runar_tag[1].strip.split(",", -1).map(&:strip) : [""]
+            if (options - %w[readonly embedAlways]).empty?
+              readonly = options.include?("readonly")
+              embed_always = options.include?("embedAlways")
+            else
+              @errors << Diagnostic.new(
+                message: "unsupported struct tag `#{tag_value}` " \
+                         '(expected runar:"readonly", runar:"embedAlways" or both in one tag)',
+                severity: Severity::ERROR, loc: loc
+              )
+            end
             advance
           end
 

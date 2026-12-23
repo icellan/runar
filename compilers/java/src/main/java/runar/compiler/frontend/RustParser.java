@@ -937,6 +937,9 @@ public final class RustParser {
                                 readonly = true;
                             } else if (isCfgAttr(fieldAttr.content())) {
                                 s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
+                            } else {
+                                s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(),
+                                    unsupportedFieldAttribute(fieldAttr.content())));
                             }
                         }
 
@@ -1131,6 +1134,17 @@ public final class RustParser {
         "more than one contract struct in the file: a contract file holds exactly one contract struct";
     private static final String NESTED_CONTRACT_MESSAGE =
         "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
+    // F-0425: an attribute the parser does not know is refused, not dropped. A
+    // misspelled #[readonly] made the field mutable state, and with it the
+    // contract a stateful one; a misspelled #[sighash(...)] lost the sighash type.
+    private static String unsupportedFieldAttribute(String attr) {
+        return "unsupported attribute #[" + attr + "] on a contract field (expected readonly or embed_always)";
+    }
+
+    private static String unsupportedMethodAttribute(String attr) {
+        return "unsupported attribute #[" + attr + "] on a contract method (expected sighash)";
+    }
+
     private static final String UNSUPPORTED_CFG_MESSAGE =
         "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
     private static final String RAW_STRING_MESSAGE =
@@ -1191,6 +1205,7 @@ public final class RustParser {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             List<String> sighashSpecs = new ArrayList<>();
+            List<String> unknown = new ArrayList<>();
             boolean testOnly = false;
             while (s.check(TOK_HASH_BRACKET)) {
                 DirectiveAttr methodAttr = parseDirectiveAttribute(s);
@@ -1204,12 +1219,16 @@ public final class RustParser {
                     testOnly = true;
                 } else if (isCfgAttr(methodAttr.content())) {
                     s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
+                } else {
+                    unknown.add(LexDiag.at(s.filename, s.loc().line(), s.loc().column(),
+                        unsupportedMethodAttribute(methodAttr.content())));
                 }
             }
             if (testOnly) {
                 skipTestOnlyItem(s);
                 continue;
             }
+            unknown.forEach(s::addError);
 
             Visibility visibility = Visibility.PRIVATE;
             if (s.check(TOK_PUB)) {

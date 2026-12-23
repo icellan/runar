@@ -1117,18 +1117,25 @@ const Parser = struct {
             self.skipNewlines();
             if (self.current.kind == .dedent or self.current.kind == .eof) break;
 
-            // Decorators: @public (any others make a private method). N-050: a
-            // method may carry several (`@public @staticmethod`), so read them all.
+            // Decorators: @public. N-050: a method may carry several (`@public
+            // @staticmethod`), so read them all. F-0425: any other one is
+            // refused, not dropped: a misspelled `@public` made the method
+            // private, so the script lost that spending path.
             if (self.current.kind == .at_sign) {
                 var decorator: []const u8 = "";
                 var any_public = false;
                 var any_static = false;
+                var unknown: std.ArrayListUnmanaged(Token) = .empty;
                 var sighash_specs: std.ArrayListUnmanaged(?[]const u8) = .empty;
                 while (self.current.kind == .at_sign) {
                     _ = self.bump(); // consume '@'
+                    const dec_tok = self.current;
                     decorator = if (self.current.kind == .ident) self.bump().text else "";
-                    if (std.mem.eql(u8, decorator, "public")) any_public = true;
-                    if (std.mem.eql(u8, decorator, "staticmethod") or std.mem.eql(u8, decorator, "classmethod")) any_static = true;
+                    if (std.mem.eql(u8, decorator, "public")) {
+                        any_public = true;
+                    } else if (std.mem.eql(u8, decorator, "staticmethod") or std.mem.eql(u8, decorator, "classmethod")) {
+                        any_static = true;
+                    } else unknown.append(self.allocator, dec_tok) catch @panic("out of memory");
                     // N-093: `@public(sighash="FLAGS")` is the native
                     // spelling of the `@sighash` directive.
                     if (std.mem.eql(u8, decorator, "public") and self.current.kind == .lparen) {
@@ -1152,6 +1159,10 @@ const Parser = struct {
                         // N-093: the constructor is not a spending entry point.
                         if (sighash_specs.items.len > 0) self.addErrorAtLoc(def_loc, sighash_directive.LOST_SIGHASH_ERROR);
                         continue;
+                    }
+                    for (unknown.items) |t| {
+                        const msg = std.fmt.allocPrint(self.allocator, "unsupported decorator @{s} (expected @public)", .{t.text}) catch @panic("out of memory");
+                        self.addErrorAtLoc(self.tokenSourceLoc(t), msg);
                     }
                     var method = self.parsePyMethod(if (any_public) "public" else "private");
                     if (sighash_directive.resolveNativeSighash(self.allocator, method.name, method.is_public, sighash_specs.items)) |r| switch (r) {

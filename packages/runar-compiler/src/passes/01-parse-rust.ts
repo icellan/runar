@@ -104,6 +104,15 @@ const UNSUPPORTED_CFG_MESSAGE =
   'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract';
 const RAW_STRING_MESSAGE =
   'raw string literals (r"...", br"...", cr"...) are not supported: write an ordinary string';
+// F-0425: an attribute the parser does not know is refused, not dropped. A
+// misspelled #[readonly] made the field mutable state, and with it the contract
+// a stateful one; a misspelled #[sighash(...)] lost the sighash type.
+function unsupportedFieldAttributeMessage(attr: string): string {
+  return `unsupported attribute #[${attr}] on a contract field (expected readonly or embed_always)`;
+}
+function unsupportedMethodAttributeMessage(attr: string): string {
+  return `unsupported attribute #[${attr}] on a contract method (expected sighash)`;
+}
 function foreignImplMessage(type: string, contract: string): string {
   return `impl block for '${type}' is not allowed in a contract file: only the contract struct '${contract}' may have impl blocks; move it to another file`;
 }
@@ -756,6 +765,8 @@ class RustParser extends ParserCore<RustToken> {
           readonly = true;
         } else if (this.cfgKind(attrStart) !== null) {
           this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
+        } else {
+          this.errors.push(makeDiagnostic(unsupportedFieldAttributeMessage(attr.content), 'error', this.loc()));
         }
       }
 
@@ -860,6 +871,7 @@ class RustParser extends ParserCore<RustToken> {
       // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
       // #[embed_always] on a method annotates nothing and is refused.
       const sighashSpecs: Array<string | null> = [];
+      const unknown: CompilerDiagnostic[] = [];
       let testOnly = false;
       while (this.current().type === '#') {
         const attrStart = this.pos;
@@ -879,12 +891,15 @@ class RustParser extends ParserCore<RustToken> {
           testOnly = true;
         } else if (cfg === 'other') {
           this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
+        } else {
+          unknown.push(makeDiagnostic(unsupportedMethodAttributeMessage(attr.content), 'error', this.loc()));
         }
       }
       if (testOnly) {
         this.skipTestOnlyItem();
         continue;
       }
+      this.errors.push(...unknown);
 
       // Doc comments are already handled by the tokenizer (skipped)
 

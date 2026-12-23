@@ -77,6 +77,21 @@ const KEYWORDS = new Map<string, TokenType>([
 ]);
 
 /**
+ * F-0425: the options of a contract field's struct tag, or null when the tag is
+ * anything but one `runar:"..."` key with known options. A misspelled key or
+ * option used to be dropped, which made the field mutable state.
+ */
+function runarTagOptions(tag: string): string[] | null {
+  const value = /^\s*runar:"([^"]*)"\s*$/.exec(tag)?.[1]!.trim();
+  if (value === '') return []; // `runar:""` spells a mutable field
+  const options = value?.split(',').map((o) => o.trim());
+  return options?.every((o) => o === 'readonly' || o === 'embedAlways') ? options : null;
+}
+function unsupportedStructTagMessage(tag: string): string {
+  return `unsupported struct tag \`${tag}\` (expected runar:"readonly", runar:"embedAlways" or both in one tag)`;
+}
+
+/**
  * N-093: a Go DSL directive comment `//runar:<name> <args>` (Go's own
  * `//go:` convention: no space after `//`). `tokenIndex` is the index of the
  * first token after the comment, so a directive attaches to the declaration
@@ -1001,10 +1016,12 @@ class GoParser extends ParserCore<GoToken> {
       let embedAlways = false;
       if (this.current().type === 'backtick') {
         const tagValue = this.current().value;
-        const runarTag = /(?:^|\s)runar:"([^"]*)"/.exec(tagValue);
-        const options = runarTag ? runarTag[1]!.split(',').map((o) => o.trim()) : [];
-        if (options.includes('readonly')) readonly = true;
-        if (options.includes('embedAlways')) embedAlways = true;
+        const options = runarTagOptions(tagValue);
+        if (options === null) this.errors.push(makeDiagnostic(unsupportedStructTagMessage(tagValue), 'error', this.loc()));
+        else {
+          readonly = options.includes('readonly');
+          embedAlways = options.includes('embedAlways');
+        }
         this.advance();
       }
 

@@ -1045,16 +1045,22 @@ public final class PyParser {
                 skipNewlines();
                 if (check(TokKind.DEDENT) || check(TokKind.EOF)) break;
 
-                // Decorators: @public (any others make a private method). N-050:
-                // a method may carry several (`@public @staticmethod`), so read
-                // them all.
+                // Decorators: @public. N-050: a method may carry several
+                // (`@public @staticmethod`), so read them all. F-0425: any other
+                // one is refused, not dropped: a misspelled `@public` made the
+                // method private, so the script lost that spending path.
                 if (check(TokKind.AT)) {
                     List<String> decorators = new ArrayList<>();
+                    List<String> unknown = new ArrayList<>();
                     List<String> sighashSpecs = new ArrayList<>();
                     while (check(TokKind.AT)) {
                         advance();
-                        String decName = expect(TokKind.IDENT).value;
+                        Token decTok = expect(TokKind.IDENT);
+                        String decName = decTok.value;
                         decorators.add(decName);
+                        if (!decName.equals("public") && !decName.equals("staticmethod") && !decName.equals("classmethod")) {
+                            unknown.add("line " + decTok.line + ": unsupported decorator @" + decName + " (expected @public)");
+                        }
                         // N-093: `@public(sighash="FLAGS")` is the native
                         // spelling of the `@sighash` directive.
                         if (decName.equals("public") && check(TokKind.LPAREN)) {
@@ -1080,6 +1086,7 @@ public final class PyParser {
                             constructor = parseConstructor(properties);
                             continue;
                         }
+                        unknown.forEach(this::addError);
                         String visibility = decorators.contains("public") ? "public" : "private";
                         MethodNode method = parseMethod(visibility);
                         SighashDirective.Result sighash = SighashDirective.resolveNativeSighash(

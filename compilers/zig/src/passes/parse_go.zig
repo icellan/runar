@@ -226,20 +226,15 @@ fn collectGoDirectives(allocator: Allocator, source: []const u8) []GoDirective {
     return out.items;
 }
 
-/// N-093: the value of the `runar:"..."` key of a Go struct tag (the key must
-/// start the tag or follow whitespace), or null when the tag has no such key.
-/// Mirrors the TS reference's `/(?:^|\s)runar:"([^"]*)"/`.
+/// N-093: the value of a contract field's struct tag, or null when the tag is
+/// anything but one `runar:"..."` key.
+/// Mirrors the TS reference's `/^\s*runar:"([^"]*)"\s*$/`.
 fn goRunarTagValue(tag: []const u8) ?[]const u8 {
     const key = "runar:\"";
-    var from: usize = 0;
-    while (std.mem.indexOfPos(u8, tag, from, key)) |pos| {
-        from = pos + 1;
-        if (pos > 0 and !std.ascii.isWhitespace(tag[pos - 1])) continue;
-        const start = pos + key.len;
-        const end = std.mem.indexOfScalarPos(u8, tag, start, '"') orelse return null;
-        return tag[start..end];
-    }
-    return null;
+    const t = std.mem.trim(u8, tag, " \t\r\n");
+    if (t.len <= key.len or !std.mem.startsWith(u8, t, key) or t[t.len - 1] != '"') return null;
+    const value = t[key.len .. t.len - 1];
+    return if (std.mem.indexOfScalar(u8, value, '"') == null) value else null;
 }
 
 // ============================================================================
@@ -1543,16 +1538,29 @@ const Parser = struct {
             // spelling of the `@embedAlways` directive — in any order.
             var is_readonly = false;
             var embed_always = false;
-            if (self.current.kind == .backtick_string) {
-                const tag = self.bump().text;
+            // F-0425: any other tag is refused. A misspelled key or option
+            // used to be dropped, which made the field mutable state.
+            if (self.current.kind == .backtick_string or self.current.kind == .string_literal) {
+                const tag = self.current.text;
+                var known = false;
                 if (goRunarTagValue(tag)) |value| {
+                    known = true;
+                    // `runar:""` spells a mutable field.
+                    const no_options = std.mem.trim(u8, value, " \t\r\n").len == 0;
                     var opts = std.mem.splitScalar(u8, value, ',');
                     while (opts.next()) |raw_opt| {
                         const opt = std.mem.trim(u8, raw_opt, " \t\r\n");
-                        if (std.mem.eql(u8, opt, "readonly")) is_readonly = true;
-                        if (std.mem.eql(u8, opt, "embedAlways")) embed_always = true;
+                        if (std.mem.eql(u8, opt, "readonly")) {
+                            is_readonly = true;
+                        } else if (std.mem.eql(u8, opt, "embedAlways")) {
+                            embed_always = true;
+                        } else if (!no_options) {
+                            known = false;
+                        }
                     }
                 }
+                if (!known) self.addErrorFmt("unsupported struct tag `{s}` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)", .{tag});
+                _ = self.bump();
             }
 
             // For SmartContract (and UnsafeSmartContract), all properties are readonly

@@ -879,12 +879,21 @@ module RunarCompiler
           end
 
           # Decorators
+          # F-0425: any decorator but these is refused, not dropped: a
+          # misspelled `@public` made the method private, so the script lost
+          # that spending path. The last two have their own refusal (N-050).
           decorators = []
+          unknown = []
           sighash_specs = []
           while check(TOK_AT)
             advance # '@'
+            dec_loc = loc
             dec_name = advance.value
             decorators << dec_name
+            unless %w[public staticmethod classmethod].include?(dec_name)
+              unknown << Diagnostic.new(message: "unsupported decorator @#{dec_name} (expected @public)",
+                                        severity: Severity::ERROR, loc: dec_loc)
+            end
             # N-093: `@public(sighash="FLAGS")` is the native spelling of the
             # `@sighash` directive.
             sighash_specs.concat(parse_public_decorator_args) if dec_name == "public" && check(TOK_LPAREN)
@@ -895,13 +904,15 @@ module RunarCompiler
           if check_ident("def")
             method = parse_method_def(decorators, sighash_specs)
             if method.name == "constructor"
-              constructor = method
+              constructor = method # N-303: decorators on __init__ are ignored.
             else
+              @errors.concat(unknown)
               methods << method
             end
             skip_newlines
             next
           end
+          add_error("line #{peek.line}: expected 'def' after @#{decorators.last} decorator") unless decorators.empty?
 
           # Property: name: Type
           if check(TOK_IDENT)

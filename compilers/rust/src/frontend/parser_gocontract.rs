@@ -380,24 +380,17 @@ struct Token {
 // Tokenizer
 // ---------------------------------------------------------------------------
 
-/// N-093: the comma-separated options of a struct tag's `runar` key (the
-/// first match of `(?:^|\s)runar:"([^"]*)"`), trimmed; empty when there is no
-/// such key. Mirrors the TS reference (01-parse-go.ts).
-fn runar_tag_options(tag: &str) -> Vec<String> {
-    let key = "runar:\"";
-    let mut from = 0;
-    while let Some(rel) = tag[from..].find(key) {
-        let at = from + rel;
-        let boundary = at == 0 || tag[..at].chars().next_back().is_some_and(char::is_whitespace);
-        if boundary {
-            let rest = &tag[at + key.len()..];
-            if let Some(end) = rest.find('"') {
-                return rest[..end].split(',').map(|o| o.trim().to_string()).collect();
-            }
-        }
-        from = at + 1;
+/// F-0425: the options of a contract field's struct tag (N-093), or `None` when
+/// the tag is anything but one `runar:"..."` key with known options. A
+/// misspelled key or option used to be dropped, which made the field mutable
+/// state. Mirrors the TS reference (01-parse-go.ts).
+fn runar_tag_options(tag: &str) -> Option<Vec<&str>> {
+    let value = tag.trim().strip_prefix("runar:\"")?.strip_suffix('"')?;
+    if value.trim().is_empty() {
+        return Some(Vec::new()); // `runar:""` spells a mutable field
     }
-    Vec::new()
+    let options: Vec<&str> = value.split(',').map(str::trim).collect();
+    options.iter().all(|o| matches!(*o, "readonly" | "embedAlways")).then_some(options)
 }
 
 /// N-093: a Go DSL directive comment `//runar:<name> <args>` (Go's own `//go:`
@@ -1633,10 +1626,18 @@ impl<'a> GoParser<'a> {
             let mut readonly = false;
             let mut embed_always = false;
             if let TokenType::StringLit(tag) = self.current().typ.clone() {
+                let loc = SourceLocation { file: self.file.clone(), line: self.current().line, column: self.current().col };
                 self.advance();
-                let options = runar_tag_options(&tag);
-                readonly = options.iter().any(|o| o == "readonly");
-                embed_always = options.iter().any(|o| o == "embedAlways");
+                match runar_tag_options(&tag) {
+                    Some(options) => {
+                        readonly = options.contains(&"readonly");
+                        embed_always = options.contains(&"embedAlways");
+                    }
+                    None => self.errors.push(Diagnostic::error(
+                        format!("unsupported struct tag `{tag}` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)"),
+                        Some(loc),
+                    )),
+                }
             }
 
             let loc = SourceLocation { file: self.file.clone(), line, column: col_start };

@@ -77,6 +77,7 @@ Properties with initializers are excluded from the auto-generated constructor. O
 |--------------|-----------------|
 | `@public` decorator before `def` | `public` (spending entry point) |
 | No decorator (or `_` prefix convention) | `private` (inlined helper) |
+| Any other decorator, such as a misspelled `@pubic` | refused |
 
 ```python
 @public

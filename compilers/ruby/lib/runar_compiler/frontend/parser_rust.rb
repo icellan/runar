@@ -824,6 +824,12 @@ module RunarCompiler
       NESTED_IMPL_MESSAGE = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file"
       SECOND_CONTRACT_MESSAGE = 'more than one contract struct in the file: a contract file holds exactly one contract struct'
       NESTED_CONTRACT_MESSAGE = 'contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file'
+      # F-0425: an attribute the parser does not know is refused, not dropped. A
+      # misspelled #[readonly] made the field mutable state, and with it the
+      # contract a stateful one; a misspelled #[sighash(...)] lost the sighash
+      # type.
+      UNSUPPORTED_FIELD_ATTR = "unsupported attribute #[%s] on a contract field (expected readonly or embed_always)"
+      UNSUPPORTED_METHOD_ATTR = "unsupported attribute #[%s] on a contract method (expected sighash)"
       UNSUPPORTED_CFG_MESSAGE = 'conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract'
 
       # X-0052: classify the attribute just parsed, whose `#` token is at
@@ -956,9 +962,13 @@ module RunarCompiler
               @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
                                         severity: Severity::ERROR, loc: attr[:loc])
             else
-              is_readonly = true if attr[:content] == "readonly"
-              if cfg_kind(attr_start)
+              if attr[:content] == "readonly"
+                is_readonly = true
+              elsif cfg_kind(attr_start)
                 @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
+              else
+                @errors << Diagnostic.new(message: format(UNSUPPORTED_FIELD_ATTR, attr[:content]),
+                                          severity: Severity::ERROR, loc: loc)
               end
             end
           end
@@ -1059,6 +1069,7 @@ module RunarCompiler
           # N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
           # #[embed_always] on a method annotates nothing and is refused.
           sighash_specs = []
+          unknown = []
           test_only = false
           while check(TOK_HASH)
             attr_start = @pos
@@ -1077,6 +1088,9 @@ module RunarCompiler
                 test_only = true
               elsif cfg == :other
                 @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
+              else
+                unknown << Diagnostic.new(message: format(UNSUPPORTED_METHOD_ATTR, attr[:content]),
+                                          severity: Severity::ERROR, loc: loc)
               end
             end
           end
@@ -1084,6 +1098,7 @@ module RunarCompiler
             skip_test_only_item
             next
           end
+          @errors.concat(unknown)
 
           # `pub fn` = public spending entry point, `fn` = private helper
           is_public = false

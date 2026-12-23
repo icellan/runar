@@ -50,6 +50,11 @@ _SECOND_CONTRACT_MESSAGE = (
 _NESTED_CONTRACT_MESSAGE = (
     "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file"
 )
+# F-0425: an attribute the parser does not know is refused, not dropped. A
+# misspelled #[readonly] made the field mutable state, and with it the contract
+# a stateful one; a misspelled #[sighash(...)] lost the sighash type.
+_UNSUPPORTED_FIELD_ATTR = "unsupported attribute #[{}] on a contract field (expected readonly or embed_always)"
+_UNSUPPORTED_METHOD_ATTR = "unsupported attribute #[{}] on a contract method (expected sighash)"
 _UNSUPPORTED_CFG_MESSAGE = (
     "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item "
     "under it is not part of the contract"
@@ -799,6 +804,10 @@ class _RustParser:
                             elif field_attr.startswith(("cfg(", "cfg_attr(")):
                                 self.errors.append(Diagnostic(
                                     message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+                            else:
+                                self.errors.append(Diagnostic(
+                                    message=_UNSUPPORTED_FIELD_ATTR.format(field_attr),
+                                    severity=Severity.ERROR, loc=self.loc()))
 
                         # Skip optional `pub` visibility modifier
                         if self.check(TOK_PUB):
@@ -1014,6 +1023,7 @@ class _RustParser:
             # N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             # #[embed_always] on a method annotates nothing and is refused.
             sighash_specs: list[str | None] = []
+            unknown: list[Diagnostic] = []
             test_only = False
             while self.check(TOK_HASH_BRACKET):
                 kind, flags, method_attr, attr_loc = self._parse_directive_attribute()
@@ -1033,9 +1043,14 @@ class _RustParser:
                 elif method_attr.startswith(("cfg(", "cfg_attr(")):
                     self.errors.append(Diagnostic(
                         message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
+                else:
+                    unknown.append(Diagnostic(
+                        message=_UNSUPPORTED_METHOD_ATTR.format(method_attr),
+                        severity=Severity.ERROR, loc=self.loc()))
             if test_only:
                 self.skip_test_only_item()
                 continue
+            self.errors.extend(unknown)
 
             visibility = "private"
             if self.check(TOK_PUB):

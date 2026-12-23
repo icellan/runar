@@ -1213,14 +1213,22 @@ class _GoParser:
                 # spelling of the `@embedAlways` directive -- in any order.
                 readonly = False
                 embed_always = False
-                if self.check(TOK_BACKTICK_STRING):
-                    tag_tok = self.advance()
-                    runar_tag = re.search(r'(?:^|\s)runar:"([^"]*)"', tag_tok.value)
-                    options = [o.strip() for o in runar_tag.group(1).split(",")] if runar_tag else []
-                    if "readonly" in options:
-                        readonly = True
-                    if "embedAlways" in options:
-                        embed_always = True
+                # F-0425: any other tag is refused. A misspelled key or option
+                # used to be dropped, which made the field mutable state.
+                if self.check(TOK_BACKTICK_STRING) or self.check(TOK_STRING):
+                    tag_loc = self.loc()
+                    tag = self.advance().value
+                    runar_tag = re.fullmatch(r'\s*runar:"([^"]*)"\s*', tag)
+                    options = {o.strip() for o in runar_tag.group(1).split(",")} if runar_tag else {""}
+                    # `runar:""` spells a mutable field.
+                    if options <= {"readonly", "embedAlways"} or (runar_tag and options == {""} and "," not in tag):
+                        readonly = "readonly" in options
+                        embed_always = "embedAlways" in options
+                    else:
+                        self.errors.append(Diagnostic(
+                            message=f"unsupported struct tag `{tag}` "
+                                    '(expected runar:"readonly", runar:"embedAlways" or both in one tag)',
+                            severity=Severity.ERROR, loc=tag_loc))
 
                 for fname in field_names:
                     prop_name = self.declare(fname)
