@@ -1,6 +1,7 @@
 import RunarVerification.Crypto.Secp256k1Ecdsa
 import RunarVerification.Stack.CompSim.BsvConsensusLifting
 import RunarVerification.Stack.CompSim.ShippedContractInvariants
+import RunarVerification.Stack.CompSim.ShippedCovenantInvariants
 import RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone
 import RunarVerification.AxiomAuditCmd
 
@@ -45,13 +46,17 @@ open RunarVerification.Stack.Eval
 open RunarVerification.Script
 open RunarVerification.Frontend
 open RunarVerification.Crypto.Secp256k1
+open RunarVerification.Crypto.Secp256k1Primality
+open RunarVerification.Crypto.Secp256k1GroupLaw
 open RunarVerification.Crypto.Secp256k1Ecdsa
+open RunarVerification.ANF.EcOptimize (makePoint_pointX_pointY pointX_makePoint)
 open RunarVerification.Stack.CompSim
 open RunarVerification.Stack.CompSim.ConsensusHardening
 open RunarVerification.Stack.CompSim.Bip143TxDerivation
 open RunarVerification.Stack.CompSim.BsvConsensusSemantics
 open RunarVerification.Stack.CompSim.BsvConsensusLifting
 open RunarVerification.Stack.CompSim.ShippedContractInvariants
+open RunarVerification.Stack.CompSim.ShippedCovenantInvariants
 open RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone
 
 /-! ## Part 1: General secp256k1 Compressed-PubKey DER Verifier & Signer -/
@@ -162,6 +167,581 @@ theorem ecdsaVerifySecp256k1_sign_k1_sound (privKey : Int) (digest : ByteArray)
     have hVer := (ecdsa_k1_verify_eq privKey (beUnsignedInt digest) s0
       hs0Pos hs0Hi (Or.inl rfl)).2.2
     exact hVer hOn
+
+/-! ### Wave 75A: First-Principles Secp256k1 Point Decompression & End-to-End Sign-Verify Soundness -/
+
+private theorem fieldP_pos_cw : (0 : Int) < FIELD_P := by decide +kernel
+private theorem fieldP_toNat_eq_cw : (FIELD_P.toNat : Int) = FIELD_P := by decide +kernel
+private theorem fieldP_toNat_gt_one_cw : 1 < FIELD_P.toNat := by decide +kernel
+private theorem fieldP_mod_two_cw : FIELD_P % 2 = 1 := by decide +kernel
+private theorem fieldP_sqrt_exp_lt_cw : ((FIELD_P + 1) / 4).toNat < 2 ^ 256 := by decide +kernel
+private theorem fieldP_sqrt_exp_mul4_cw : 4 * ((FIELD_P + 1) / 4).toNat = (FIELD_P.toNat - 1) + 2 := by
+  decide +kernel
+
+private theorem fieldMod_eq_emod_cw (a : Int) : fieldMod a = a % FIELD_P := by
+  unfold fieldMod
+  have hp := fieldP_pos_cw
+  have h0 : 0 ≤ a % FIELD_P := Int.emod_nonneg a (by omega)
+  have h1 : a % FIELD_P < FIELD_P := Int.emod_lt_of_pos a hp
+  rw [Int.add_emod_right, Int.emod_eq_of_lt h0 h1]
+
+private theorem fieldMul_nat_cw (a b : Nat) :
+    fieldMul (Int.ofNat a) (Int.ofNat b) = Int.ofNat ((a * b) % FIELD_P.toNat) := by
+  unfold fieldMul
+  rw [fieldMod_eq_emod_cw, ← fieldP_toNat_eq_cw]
+  rfl
+
+private theorem fieldPowFast_eq_natPow_mod_cw (b : Int) (hb0 : 0 ≤ b) :
+    ∀ (fuel exp : Nat), exp < 2 ^ fuel →
+      fieldPowFast fuel b exp = Int.ofNat ((b.toNat ^ exp) % FIELD_P.toNat)
+  | 0, exp, hlt => by
+      have hexp : exp = 0 := by omega
+      subst hexp
+      unfold fieldPowFast
+      have hGt1 := fieldP_toNat_gt_one_cw
+      simp only [Nat.pow_zero, Nat.mod_eq_of_lt hGt1]
+      rfl
+  | fuel + 1, exp, hlt => by
+      unfold fieldPowFast
+      split
+      · rename_i h0
+        subst h0
+        have hGt1 := fieldP_toNat_gt_one_cw
+        simp only [Nat.pow_zero, Nat.mod_eq_of_lt hGt1]
+        rfl
+      · rename_i hne
+        have hHalfLt : exp / 2 < 2 ^ fuel := by
+          have hpow : 2 ^ (fuel + 1) = 2 * 2 ^ fuel := by rw [Nat.pow_succ, Nat.mul_comm]
+          omega
+        have ih := fieldPowFast_eq_natPow_mod_cw b hb0 fuel (exp / 2) hHalfLt
+        dsimp only
+        rw [ih, fieldMul_nat_cw]
+        have hSqMod :
+            ((b.toNat ^ (exp / 2) % FIELD_P.toNat) * (b.toNat ^ (exp / 2) % FIELD_P.toNat)) % FIELD_P.toNat =
+              (b.toNat ^ (exp / 2 + exp / 2)) % FIELD_P.toNat := by
+          rw [← Nat.mul_mod, ← Nat.pow_add]
+        rw [hSqMod]
+        split
+        · rename_i hodd
+          have hbNat : b = Int.ofNat b.toNat := (Int.toNat_of_nonneg hb0).symm
+          conv => lhs; arg 2; rw [hbNat]
+          rw [fieldMul_nat_cw]
+          have hMulMod :
+              ((b.toNat ^ (exp / 2 + exp / 2) % FIELD_P.toNat) * b.toNat) % FIELD_P.toNat =
+                (b.toNat ^ exp) % FIELD_P.toNat := by
+            rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod, ← Nat.pow_succ]
+            congr 2; omega
+          rw [hMulMod]
+        · rename_i heven
+          have hExpEq : exp / 2 + exp / 2 = exp := by omega
+          rw [hExpEq]
+
+private theorem clampBytes64_of_size64_cw (p : ByteArray) (hSz : p.size = 64) :
+    clampBytes64 p = p := by
+  unfold clampBytes64
+  apply ByteArray.ext
+  apply Array.ext
+  · change ((p ++ ByteArray.mk (Array.replicate 64 0)).extract 0 64).size = p.size
+    rw [ByteArray.size_extract, ByteArray.size_append]
+    have hRep : (ByteArray.mk (Array.replicate 64 0)).size = 64 := by simp [ByteArray.size]
+    omega
+  · intro i h1 h2
+    have hLt : i < p.size := h2
+    change ((p ++ ByteArray.mk (Array.replicate 64 0)).extract 0 64)[i]'(by
+      rw [ByteArray.size_extract, ByteArray.size_append]
+      have hRep : (ByteArray.mk (Array.replicate 64 0)).size = 64 := by simp [ByteArray.size]
+      omega) = p[i]'hLt
+    rw [ByteArray.getElem_extract]
+    simp only [Nat.zero_add]
+    exact ByteArray.getElem_append_left hLt
+
+private theorem be32At_nonneg_cw (b : ByteArray) (start : Nat) : 0 ≤ be32At b start := by
+  unfold be32At
+  have hByte : ∀ i : Nat,
+      (0 : Int) ≤ if start + i < b.size then ((b.get! (start + i)).toNat : Int) else 0 := by
+    intro i; split <;> omega
+  have hStep : ∀ (acc : Int) (i : Nat), 0 ≤ acc →
+      0 ≤ acc * 256 + (if start + i < b.size then ((b.get! (start + i)).toNat : Int) else 0) := by
+    intro acc i ha; have := hByte i; omega
+  dsimp only
+  repeat apply hStep
+  exact hByte 0
+
+private theorem beUnsignedInt_eq_beBytesToInt_cw (b : ByteArray) :
+    beUnsignedInt b = beBytesToInt b.toList := by
+  unfold beUnsignedInt decodeMinimalLE
+  have hZero : (ByteArray.mk #[0]).toList = [0] := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+  have hRev : (reverseBytes b).toList = b.toList.reverse := by
+    unfold reverseBytes
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+        RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    simp [Array.toList_reverse]
+  rw [RunarVerification.Script.Parse.ByteArray.toList_append, hRev, hZero]
+  dsimp only
+  rw [List.reverse_append]
+  simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append, List.reverse_reverse]
+  have hSign : decide ((0 : UInt8) &&& 128 ≠ 0) = false := by decide
+  have hMask : (0 : UInt8) &&& 127 = 0 := by decide
+  simp only [hSign, Bool.false_eq_true, ↓reduceIte, hMask]
+  rw [decodeMagnitudeLE_append_zero, ← Int.ofNat_eq_natCast,
+      ← beBytesToInt_reverse_eq_decodeMagnitudeLE, List.reverse_reverse]
+
+private theorem beBytesToInt_32_eq_be32At_cw
+    (b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15
+     b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 : UInt8) :
+    beBytesToInt
+      [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
+       b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31] =
+    be32At (ByteArray.mk
+      #[b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
+        b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31]) 0 := by
+  rfl
+
+private theorem be32At_append_left_cw (a b : ByteArray) (hA : a.size = 32) :
+    be32At (a ++ b) 0 = be32At a 0 := by
+  have hByte : ∀ i : Nat, i < 32 →
+      (if 0 + i < (a ++ b).size then (((a ++ b).get! (0 + i)).toNat : Int) else 0) =
+      (if 0 + i < a.size then ((a.get! (0 + i)).toNat : Int) else 0) := by
+    intro i hi
+    have hSz1 : i < (a ++ b).size := by rw [ByteArray.size_append, hA]; omega
+    have hSz2 : i < a.size := by omega
+    simp only [Nat.zero_add, hSz1, hSz2, ↓reduceIte]
+    have hG1 : (a ++ b).get! i = (a ++ b)[i]'hSz1 := by
+      change (a ++ b).data[i]! = (a ++ b).data[i]'hSz1
+      exact getElem!_pos (a ++ b).data i hSz1
+    have hG2 : a.get! i = a[i]'hSz2 := by
+      change a.data[i]! = a.data[i]'hSz2
+      exact getElem!_pos a.data i hSz2
+    rw [hG1, hG2, ByteArray.getElem_append_left hSz2]
+  unfold be32At
+  dsimp only
+  rw [hByte 0 (by decide), hByte 1 (by decide), hByte 2 (by decide), hByte 3 (by decide),
+      hByte 4 (by decide), hByte 5 (by decide), hByte 6 (by decide), hByte 7 (by decide),
+      hByte 8 (by decide), hByte 9 (by decide), hByte 10 (by decide), hByte 11 (by decide),
+      hByte 12 (by decide), hByte 13 (by decide), hByte 14 (by decide), hByte 15 (by decide),
+      hByte 16 (by decide), hByte 17 (by decide), hByte 18 (by decide), hByte 19 (by decide),
+      hByte 20 (by decide), hByte 21 (by decide), hByte 22 (by decide), hByte 23 (by decide),
+      hByte 24 (by decide), hByte 25 (by decide), hByte 26 (by decide), hByte 27 (by decide),
+      hByte 28 (by decide), hByte 29 (by decide), hByte 30 (by decide), hByte 31 (by decide)]
+
+private theorem beBytesToInt_intToBE32_eq_be32At_cw (x : Int) :
+    beBytesToInt (intToBE32 x).toList = be32At (intToBE32 x ++ intToBE32 0) 0 := by
+  rw [be32At_append_left_cw (intToBE32 x) (intToBE32 0) rfl]
+  unfold intToBE32
+  dsimp only
+  rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+  exact beBytesToInt_32_eq_be32At_cw _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+private theorem beUnsignedInt_intToBE32_cw (x : Int) (hx0 : 0 ≤ x) (hx1 : x < FIELD_P) :
+    beUnsignedInt (intToBE32 x) = x := by
+  rw [beUnsignedInt_eq_beBytesToInt_cw, beBytesToInt_intToBE32_eq_be32At_cw]
+  exact pointX_makePoint x 0 hx0 hx1
+
+private theorem byteArray_extract_cons_cw (b : UInt8) (xb : ByteArray) (hSz : xb.size = 32) :
+    (ByteArray.mk #[b] ++ xb).extract 1 33 = xb := by
+  apply ByteArray.ext
+  apply Array.ext
+  · change ((ByteArray.mk #[b] ++ xb).extract 1 33).size = xb.size
+    rw [ByteArray.size_extract, ByteArray.size_append, hSz]; rfl
+  · intro i hi1 hi2
+    change ((ByteArray.mk #[b] ++ xb).extract 1 33)[i]'hi1 = xb[i]'hi2
+    rw [ByteArray.getElem_extract]
+    have hGe : (ByteArray.mk #[b]).size ≤ 1 + i := by change 1 ≤ 1 + i; omega
+    rw [ByteArray.getElem_append_right hGe]
+    congr 1; change 1 + i - 1 = i; omega
+
+private theorem ecEncodeCompressed_extract_x_cw (pt : ByteArray) :
+    (ecEncodeCompressed pt).extract 1 33 = intToBE32 (pointX pt) := by
+  unfold ecEncodeCompressed
+  exact byteArray_extract_cons_cw _ (intToBE32 (pointX pt)) rfl
+
+private theorem sq_mod_prime_eq_or_neg (P a b : Nat)
+    (hPrime : ∀ u v : Nat, P ∣ u * v → P ∣ u ∨ P ∣ v)
+    (hPPos : 0 < P) (ha : a < P) (hb0 : 0 < b) (hb : b < P)
+    (hSq : (a * a) % P = (b * b) % P) :
+    a = b ∨ a + b = P := by
+  have hDvdSub : ∀ u v : Nat, v ≤ u → (u * u) % P = (v * v) % P → P ∣ (u - v) * (u + v) := by
+    intro u v hvu hMod
+    have hDiff : (u - v) * (u + v) = u * u - v * v := by
+      rw [Nat.mul_add, Nat.sub_mul, Nat.sub_mul]
+      have h1 : v * v ≤ u * v := Nat.mul_le_mul_right v hvu
+      have h2 : u * v ≤ u * u := Nat.mul_le_mul_left u hvu
+      have h3 : v * u = u * v := Nat.mul_comm v u
+      omega
+    rw [hDiff]
+    have hLeSq : v * v ≤ u * u := Nat.mul_le_mul hvu hvu
+    have hSubMod : (u * u - v * v) % P = 0 := by
+      have h1 : u * u = (u * u - v * v) + v * v := (Nat.sub_add_cancel hLeSq).symm
+      have h2 : ((u * u - v * v) % P + (v * v) % P) % P = (v * v) % P := by
+        rw [← Nat.add_mod, ← h1, hMod]
+      have hB1 : (u * u - v * v) % P < P := Nat.mod_lt _ hPPos
+      have hB2 : (v * v) % P < P := Nat.mod_lt _ hPPos
+      by_cases hLtS : (u * u - v * v) % P + (v * v) % P < P
+      · rw [Nat.mod_eq_of_lt hLtS] at h2; omega
+      · have hSubM : ((u * u - v * v) % P + (v * v) % P) % P =
+            (u * u - v * v) % P + (v * v) % P - P := by
+          rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
+        rw [hSubM] at h2; omega
+    exact Nat.dvd_of_mod_eq_zero hSubMod
+  have hDvdZero : ∀ d : Nat, d < P → P ∣ d → d = 0 := by
+    intro d hd hDvd
+    obtain ⟨k, hk⟩ := hDvd
+    cases k with
+    | zero => simp at hk; exact hk
+    | succ k' =>
+        have hGe : P * (k' + 1) ≥ P := Nat.le_mul_of_pos_right _ (Nat.succ_pos _)
+        omega
+  have hDvdSum : ∀ s : Nat, 0 < s → s < 2 * P → P ∣ s → s = P := by
+    intro s hs0 hsHi hDvd
+    obtain ⟨k, hk⟩ := hDvd
+    cases k with
+    | zero => simp at hk; omega
+    | succ k' =>
+        cases k' with
+        | zero => simp at hk; exact hk
+        | succ k'' =>
+            rw [show k'' + 1 + 1 = k'' + 2 from rfl, Nat.mul_add, Nat.mul_comm P 2] at hk
+            omega
+  by_cases hLe : b ≤ a
+  · rcases hPrime (a - b) (a + b) (hDvdSub a b hLe hSq) with hD1 | hD2
+    · left; have := hDvdZero (a - b) (by omega) hD1; omega
+    · right; exact hDvdSum (a + b) (by omega) (by omega) hD2
+  · have hLe' : a ≤ b := by omega
+    rcases hPrime (b - a) (b + a) (hDvdSub b a hLe' hSq.symm) with hD1 | hD2
+    · have := hDvdZero (b - a) (by omega) hD1; omega
+    · right; have := hDvdSum (b + a) (by omega) (by omega) hD2; omega
+
+private theorem ecDecompressPubKeyRaw_of_parts (pk : ByteArray) (pfx : UInt8) (x y0 y : Int)
+    (hSz : pk.size = 33)
+    (hPfx : pk.get! 0 = pfx)
+    (hPfxOk : (pfx != 0x02 && pfx != 0x03) = false)
+    (hX : beUnsignedInt (pk.extract 1 33) = x)
+    (hx0 : 0 ≤ x) (hxLt : x < FIELD_P)
+    (hY0 : fieldPowFast 256 (fieldAdd (fieldMul (fieldMul x x) x) 7) ((FIELD_P + 1) / 4).toNat = y0)
+    (hSq : fieldMul y0 y0 = fieldAdd (fieldMul (fieldMul x x) x) 7)
+    (hSel : (if ((y0 % 2 == 0) == (pfx == 0x02)) = true then y0 else fieldSub 0 y0) = y) :
+    ecDecompressPubKeyRaw pk = some (makePoint x y) := by
+  unfold ecDecompressPubKeyRaw
+  have hSzNe : (pk.size != 33) = false := by rw [hSz]; rfl
+  rw [if_neg (by rw [hSzNe]; decide)]
+  dsimp only
+  rw [hPfx, if_neg (by rw [hPfxOk]; decide)]
+  rw [hX]
+  have hXRange : (decide (x < 0) || decide (x ≥ FIELD_P)) = false := by
+    have h1 : decide (x < 0) = false := decide_eq_false (by omega)
+    have h2 : decide (x ≥ FIELD_P) = false := decide_eq_false (by omega)
+    rw [h1, h2]; rfl
+  rw [if_neg (by simpa using hXRange)]
+  rw [hY0]
+  have hSqNe : (fieldMul y0 y0 != fieldAdd (fieldMul (fieldMul x x) x) 7) = false := by
+    rw [hSq]; exact bne_self_eq_false _
+  rw [if_neg (by rw [hSqNe]; decide)]
+  rw [hSel]
+
+private theorem tonelli_shanks_sqrt_cw (P y q : Nat)
+    (hPrime : IsPrimeNat P)
+    (hyPos : 0 < y) (hyLt : y < P) (h4q : 4 * q = (P - 1) + 2) :
+    let y0 := (y ^ (2 * q)) % P
+    (y0 * y0) % P = (y * y) % P ∧ (y0 = y ∨ y0 + y = P) := by
+  dsimp only
+  have hPPos : 0 < P := Nat.lt_trans Nat.zero_lt_one hPrime.1
+  have hSq : ((y ^ (2 * q) % P) * (y ^ (2 * q) % P)) % P = (y * y) % P := by
+    have h24 : 2 * q + 2 * q = 4 * q := by omega
+    rw [← Nat.mul_mod, ← Nat.pow_add, h24, h4q, Nat.pow_add]
+    have hNdvd : ¬(P ∣ y) := by
+      intro ⟨k, hk⟩
+      cases k with
+      | zero => simp at hk; omega
+      | succ k' =>
+          have : P * (k' + 1) ≥ P := Nat.le_mul_of_pos_right _ (Nat.succ_pos _)
+          omega
+    have hFlt : y ^ (P - 1) % P = 1 := fermat_little_nat hPrime hNdvd
+    rw [Nat.mul_mod, hFlt, Nat.one_mul, Nat.mod_mod, Nat.pow_two]
+  refine ⟨hSq, sq_mod_prime_eq_or_neg P (y ^ (2 * q) % P) y (euclid_of_isPrimeNat hPrime)
+    hPPos (Nat.mod_lt _ hPPos) hyPos hyLt hSq⟩
+
+/-- **Wave 75A Theorem 1 (`ecDecompressPubKeyRaw_ecEncodeCompressed`):**
+Kernel-proved Tonelli–Shanks point decompression soundness for secp256k1 (`p ≡ 3 (mod 4)`):
+for **EVERY** valid 64-byte secp256k1 point `pt` (`ecOnCurve pt = true`), decompressing its
+33-byte SEC compressed encoding `ecEncodeCompressed pt` recovers `some pt` **exactly**!
+Proved from first principles via `isPrimeNat_fieldP`, `fermat_little_nat`, `prime_fieldP`,
+and `onCurve_y_ne_zero` (zero axioms, zero `sorry`, zero `native_decide`). -/
+theorem ecDecompressPubKeyRaw_ecEncodeCompressed (pt : ByteArray) (hOn : ecOnCurve pt = true) :
+    ecDecompressPubKeyRaw (ecEncodeCompressed pt) = some pt := by
+  unfold ecOnCurve at hOn
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hOn
+  rcases hOn with ⟨hSz, ⟨hXLtC, hYLtC⟩, hCurveC⟩
+  have hClamp : clampBytes64 pt = pt := clampBytes64_of_size64_cw pt hSz
+  rw [hClamp] at hXLtC hYLtC hCurveC
+  let x := pointX pt
+  let y := pointY pt
+  have hx0 : 0 ≤ x := be32At_nonneg_cw pt 0
+  have hy0 : 0 ≤ y := be32At_nonneg_cw pt 32
+  have hxLt : x < FIELD_P := hXLtC
+  have hyLt : y < FIELD_P := hYLtC
+  have hOnCurve : OnCurve x y := ⟨hx0, hxLt, hy0, hyLt, hCurveC⟩
+  have hyNe0 : y ≠ 0 := onCurve_y_ne_zero prime_fieldP hOnCurve
+  have hyPos : 0 < y := by omega
+  have hPPos := fieldP_pos_cw
+  have hPEq := fieldP_toNat_eq_cw
+  have hPGt1 := fieldP_toNat_gt_one_cw
+  have hEncSz : (ecEncodeCompressed pt).size = 33 := by
+    unfold ecEncodeCompressed
+    rw [ByteArray.size_append]; rfl
+  let pfx : UInt8 := if y % 2 = 0 then 0x02 else 0x03
+  have hGet0 : (ecEncodeCompressed pt).get! 0 = pfx := by
+    have h0Lt : 0 < (ecEncodeCompressed pt).size := by rw [hEncSz]; decide
+    have hEq : (ecEncodeCompressed pt).get! 0 = (ecEncodeCompressed pt)[0]'h0Lt := by
+      change (ecEncodeCompressed pt).data[0]! = (ecEncodeCompressed pt).data[0]'h0Lt
+      exact getElem!_pos (ecEncodeCompressed pt).data 0 h0Lt
+    rw [hEq]
+    change (ByteArray.mk #[pfx] ++ intToBE32 x)[0]'h0Lt = pfx
+    rw [ByteArray.getElem_append_left (show 0 < (ByteArray.mk #[pfx]).size from Nat.zero_lt_one)]
+    rfl
+  have hPfxOk : (pfx != 0x02 && pfx != 0x03) = false := by
+    dsimp only [pfx]; split <;> rfl
+  have hXExt : beUnsignedInt ((ecEncodeCompressed pt).extract 1 33) = x := by
+    rw [ecEncodeCompressed_extract_x_cw, beUnsignedInt_intToBE32_cw x hx0 hxLt]
+  -- Tonelli–Shanks via opaque parametric lemma `tonelli_shanks_sqrt_cw` (zero kernel `Nat.pow` unfolding!)
+  let rhs := fieldAdd (fieldMul (fieldMul x x) x) 7
+  have hRhsEq : rhs = fieldMul y y := hCurveC.symm
+  have hRhsNat : rhs = Int.ofNat ((y.toNat * y.toNat) % FIELD_P.toNat) := by
+    rw [hRhsEq]
+    have hyNat : y = Int.ofNat y.toNat := (Int.toNat_of_nonneg hy0).symm
+    conv => lhs; rw [hyNat]
+    exact fieldMul_nat_cw y.toNat y.toNat
+  have hRhs0 : 0 ≤ rhs := by rw [hRhsNat]; exact Int.natCast_nonneg _
+  have hyToNat : (y.toNat : Int) = y := Int.toNat_of_nonneg hy0
+  have hyPosN : 0 < y.toNat := Int.ofNat_lt.mp (by rw [hyToNat]; exact hyPos)
+  have hyLtN : y.toNat < FIELD_P.toNat := Int.ofNat_lt.mp (by rw [hyToNat, hPEq]; exact hyLt)
+  obtain ⟨hTS_sq, hTS_root⟩ :=
+    tonelli_shanks_sqrt_cw FIELD_P.toNat y.toNat ((FIELD_P + 1) / 4).toNat
+      isPrimeNat_fieldP hyPosN hyLtN fieldP_sqrt_exp_mul4_cw
+  generalize hY0NDef : (y.toNat ^ (2 * ((FIELD_P + 1) / 4).toNat)) % FIELD_P.toNat = y0N at hTS_sq hTS_root
+  let y0 : Int := Int.ofNat y0N
+  have hY0Eq : fieldPowFast 256 rhs ((FIELD_P + 1) / 4).toNat = y0 := by
+    have hPow := fieldPowFast_eq_natPow_mod_cw rhs hRhs0 256 ((FIELD_P + 1) / 4).toNat fieldP_sqrt_exp_lt_cw
+    have hRhsToNat : rhs.toNat = (y.toNat ^ 2) % FIELD_P.toNat := by
+      rw [hRhsNat, Nat.pow_two]; rfl
+    rw [hPow, hRhsToNat]
+    have hModPow : (((y.toNat ^ 2) % FIELD_P.toNat) ^ ((FIELD_P + 1) / 4).toNat) % FIELD_P.toNat = y0N := by
+      rw [← Nat.pow_mod, ← Nat.pow_mul, hY0NDef]
+    rw [hModPow]
+  have hy0Sq : fieldMul y0 y0 = rhs := by
+    rw [fieldMul_nat_cw, hTS_sq, ← hRhsNat]
+  have hRoot : y0 = y ∨ y0 = FIELD_P - y := by
+    rcases hTS_root with hEqN | hSumN
+    · left
+      change (y0N : Int) = y
+      rw [hEqN, hyToNat]
+    · right
+      have hC : ((y0N + y.toNat : Nat) : Int) = (FIELD_P.toNat : Int) := congrArg Int.ofNat hSumN
+      rw [Int.natCast_add, hyToNat, hPEq] at hC
+      change (y0N : Int) = FIELD_P - y
+      omega
+  have hWantEven : (pfx == 0x02) = decide (y % 2 = 0) := by
+    dsimp only [pfx]; split <;> simp [*]
+  have hSelY : (if ((y0 % 2 == 0) == (pfx == 0x02)) = true then y0 else fieldSub 0 y0) = y := by
+    rw [hWantEven]
+    rcases hRoot with hEqY | hNegY
+    · rw [hEqY]
+      have hMatch : ((y % 2 == 0) == decide (y % 2 = 0)) = true := by
+        by_cases hE : y % 2 = 0 <;> simp [hE]
+      rw [if_pos hMatch]
+    · rw [hNegY]
+      have hPOdd := fieldP_mod_two_cw
+      have hParityDiff : ((FIELD_P - y) % 2 == 0) ≠ decide (y % 2 = 0) := by
+        by_cases hE : y % 2 = 0
+        · have hOdd : (FIELD_P - y) % 2 = 1 := by omega
+          simp [hE, hOdd]
+        · have hY1 : y % 2 = 1 := by omega
+          have hEv : (FIELD_P - y) % 2 = 0 := by omega
+          simp [hE, hEv]
+      have hNoMatch : ¬(((FIELD_P - y) % 2 == 0) == decide (y % 2 = 0)) = true := by
+        intro h; exact hParityDiff (beq_iff_eq.mp h)
+      rw [if_neg hNoMatch]
+      unfold fieldSub
+      rw [fieldMod_eq_emod_cw]
+      have hSubEq : 0 - (FIELD_P - y) = y + (-1) * FIELD_P := by omega
+      rw [hSubEq, Int.add_mul_emod_self_right, Int.emod_eq_of_lt hy0 hyLt]
+  rw [ecDecompressPubKeyRaw_of_parts (ecEncodeCompressed pt) pfx x y0 y
+    hEncSz hGet0 hPfxOk hXExt hx0 hxLt hY0Eq hy0Sq hSelY]
+  exact congrArg some (makePoint_pointX_pointY pt hSz hxLt hyLt)
+
+private theorem byteArray_eq_of_beq_cw {a b : ByteArray} (h : (a == b) = true) : a = b := by
+  cases a with | mk da =>
+  cases b with | mk db =>
+  have hArr : (da == db) = true := h
+  exact congrArg ByteArray.mk (beq_iff_eq.mp hArr)
+
+/-- **Wave 75A Theorem 2 (`ecDecompressPubKey_ecEncodeCompressed`):**
+Lifts `ecDecompressPubKeyRaw_ecEncodeCompressed` cleanly through the `anySPubKey` fast path:
+for **EVERY** valid 64-byte secp256k1 point `pt` (`ecOnCurve pt = true`),
+`ecDecompressPubKey (ecEncodeCompressed pt) = some pt`! -/
+theorem ecDecompressPubKey_ecEncodeCompressed (pt : ByteArray) (hOn : ecOnCurve pt = true) :
+    ecDecompressPubKey (ecEncodeCompressed pt) = some pt := by
+  unfold ecDecompressPubKey
+  by_cases hAny : (ecEncodeCompressed pt == anySPubKey) = true
+  · rw [if_pos hAny]
+    have hEq : ecEncodeCompressed pt = anySPubKey := byteArray_eq_of_beq_cw hAny
+    have hRaw1 := ecDecompressPubKeyRaw_ecEncodeCompressed pt hOn
+    rw [hEq] at hRaw1
+    have hAnyOn : ecOnCurve (makePoint anySPubX anySPubY) = true := by decide +kernel
+    have hAnyEnc : ecEncodeCompressed (makePoint anySPubX anySPubY) = anySPubKey := by decide +kernel
+    have hRawAny := ecDecompressPubKeyRaw_ecEncodeCompressed (makePoint anySPubX anySPubY) hAnyOn
+    rw [hAnyEnc] at hRawAny
+    rw [hRawAny] at hRaw1
+    exact hRaw1
+  · rw [if_neg hAny]
+    exact ecDecompressPubKeyRaw_ecEncodeCompressed pt hOn
+
+/-- **Wave 75A Theorem 3 (`parseDerSigRS_signSecp256k1Der_stripFlag`):**
+For **EVERY** private key `privKey : Int`, **EVERY** digest `digest : ByteArray` with
+`(beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0`, and **EVERY** sighash `flag : UInt8`,
+stripping the trailing sighash flag byte from `signSecp256k1Der privKey digest flag` parses via
+`parseDerSigRS` to `some (GEN_X, signK1LowS privKey digest)`! -/
+theorem parseDerSigRS_signSecp256k1Der_stripFlag (privKey : Int) (digest : ByteArray) (flag : UInt8)
+    (hNe : (beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0) :
+    let sig := signSecp256k1Der privKey digest flag
+    parseDerSigRS (sig.extract 0 (sig.size - 1)) = some (GEN_X, signK1LowS privKey digest) := by
+  dsimp only
+  have hNPos : (0 : Int) < CURVE_N := curveN_pos
+  let s0 := (beUnsignedInt digest + GEN_X * privKey) % CURVE_N
+  have hs0Lo : 0 ≤ s0 := Int.emod_nonneg _ (by omega)
+  have hs0Hi : s0 < CURVE_N := Int.emod_lt_of_pos _ hNPos
+  have hsPos : 0 < signK1LowS privKey digest := by
+    unfold signK1LowS anySLowS
+    change 0 < if CURVE_N / 2 < s0 then CURVE_N - s0 else s0
+    split <;> omega
+  let s := signK1LowS privKey digest
+  let sBE := encodeDerPosInt s
+  have hSBeToList : sBE.toList = (Stack.encodeMinimalLE s).toList.reverse := by
+    unfold sBE encodeDerPosInt
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+  have hSBeEqRev : sBE = reverseBytes (Stack.encodeMinimalLE s) := by
+    apply ByteArray.ext
+    have hRevList : (reverseBytes (Stack.encodeMinimalLE s)).toList =
+        (Stack.encodeMinimalLE s).toList.reverse := by
+      unfold reverseBytes
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+          RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+      simp [Array.toList_reverse]
+    have hL : sBE.toList = (reverseBytes (Stack.encodeMinimalLE s)).toList := by
+      rw [hSBeToList, hRevList]
+    have hArr := congrArg List.toArray hL
+    simp only [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList,
+      Array.toArray_toList] at hArr
+    exact hArr
+  have hsBESizeEq : sBE.size = (Stack.encodeMinimalLE s).size := by
+    rw [hSBeEqRev]
+    unfold reverseBytes ByteArray.size
+    exact Array.size_reverse
+  have hsBELo : 1 ≤ sBE.size := by
+    rw [hsBESizeEq]; exact encodeMinimalLE_pos_size_pos hsPos
+  have hsBEHi : sBE.size ≤ 32 := by
+    rw [hsBESizeEq]
+    exact encodeMinimalLE_anySLowS_size_le_32 (beUnsignedInt digest + GEN_X * privKey)
+  unfold signSecp256k1Der
+  dsimp only
+  rw [extract_append_singleton]
+  unfold parseDerSigRS
+  have hToList :
+      (ByteArray.mk #[0x30, UInt8.ofNat (36 + sBE.size)] ++
+       anySDerPrefix ++
+       ByteArray.mk #[UInt8.ofNat sBE.size] ++
+       sBE).toList =
+      0x30 :: UInt8.ofNat (36 + sBE.size) :: 0x02 :: 0x20 ::
+      ([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+        0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+        0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+        0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] ++
+       (0x02 :: UInt8.ofNat sBE.size :: sBE.toList)) := by
+    repeat rw [RunarVerification.Script.Parse.ByteArray.toList_append]
+    rw [anySDerPrefix_toList]
+    have h1 : (ByteArray.mk #[0x30, UInt8.ofNat (36 + sBE.size)]).toList =
+        [0x30, UInt8.ofNat (36 + sBE.size)] := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    have h2 : (ByteArray.mk #[UInt8.ofNat sBE.size]).toList = [UInt8.ofNat sBE.size] := by
+      rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]
+    rw [h1, h2]
+    simp
+  rw [hToList]
+  have hGxLen : ([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+      0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+      0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+      0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] : List UInt8).length = 32 := rfl
+  have hNotLt : ¬((([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+      0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+      0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+      0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] : List UInt8) ++
+      0x02 :: UInt8.ofNat sBE.size :: sBE.toList).length < (0x20 : UInt8).toNat + 2) := by
+    simp only [List.length_append, hGxLen, List.length_cons]
+    have : (0x20 : UInt8).toNat = 32 := rfl
+    omega
+  simp only [hNotLt, ↓reduceIte]
+  have hR32 : (0x20 : UInt8).toNat = 32 := rfl
+  rw [hR32]
+  have hDrop : (([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+      0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+      0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+      0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] : List UInt8) ++
+      0x02 :: UInt8.ofNat sBE.size :: sBE.toList).drop 32 =
+      0x02 :: UInt8.ofNat sBE.size :: sBE.toList := by
+    rw [← hGxLen, List.drop_left]
+  have hTake : (([0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+      0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+      0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+      0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] : List UInt8) ++
+      0x02 :: UInt8.ofNat sBE.size :: sBE.toList).take 32 =
+      [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+       0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+       0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+       0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] := by
+    rw [← hGxLen, List.take_left]
+  rw [hDrop, hTake]
+  have hSListLen : sBE.toList.length = sBE.size := by
+    rw [RunarVerification.Script.Parse.ByteArray.toList_eq_data_toList]; rfl
+  have hU1 : (UInt8.ofNat sBE.size).toNat = sBE.size := by
+    show sBE.size % 256 = sBE.size; exact Nat.mod_eq_of_lt (by omega)
+  have hU2 : (UInt8.ofNat (36 + sBE.size)).toNat = 36 + sBE.size := by
+    show (36 + sBE.size) % 256 = 36 + sBE.size; exact Nat.mod_eq_of_lt (by omega)
+  have hCond : (sBE.toList.length == (UInt8.ofNat sBE.size).toNat &&
+      (UInt8.ofNat (36 + sBE.size)).toNat == 4 + 32 + (UInt8.ofNat sBE.size).toNat) = true := by
+    rw [hSListLen, hU1, hU2]
+    have hSum : 36 + sBE.size = 4 + 32 + sBE.size := by omega
+    rw [hSum]
+    simp
+  simp only [hCond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq]
+  refine ⟨beBytesToInt_genXBytes, ?_⟩
+  rw [hSBeEqRev]
+  exact beBytesToInt_reverse_encodeMinimalLE_pos hsPos
+
+private theorem ecdsaVerifyDerSecp256k1_of_some (derSig pk digest pt : ByteArray) (r s : Int)
+    (hDec : ecDecompressPubKey pk = some pt)
+    (hParse : parseDerSigRS derSig = some (r, s)) :
+    ecdsaVerifyDerSecp256k1 derSig pk digest = ecdsaVerifySecp256k1 r s pt (beUnsignedInt digest) := by
+  unfold ecdsaVerifyDerSecp256k1
+  rw [hDec, hParse]
+
+/-- **Wave 75A Headline Theorem (`ecdsaVerifyDerSecp256k1_sign_sound`):**
+End-to-end DER-level secp256k1 sign → compressed-pubkey decompress → DER parse → ECDSA verify
+soundness! For **EVERY** private key `privKey : Int` (`ecOnCurve (ecMulGen privKey) = true`),
+**EVERY** digest `digest : ByteArray` with `(beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0`,
+and **EVERY** sighash `flag : UInt8`, the DER signature produced by `signSecp256k1Der privKey digest flag`
+(stripped of its trailing sighash byte) is unconditionally accepted by `ecdsaVerifyDerSecp256k1`
+against the 33-byte SEC compressed public key `ecEncodeCompressed (ecMulGen privKey)`! -/
+theorem ecdsaVerifyDerSecp256k1_sign_sound (privKey : Int) (digest : ByteArray) (flag : UInt8)
+    (hOn : ecOnCurve (ecMulGen privKey) = true)
+    (hNe : (beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0) :
+    let sig := signSecp256k1Der privKey digest flag
+    ecdsaVerifyDerSecp256k1 (sig.extract 0 (sig.size - 1))
+      (ecEncodeCompressed (ecMulGen privKey)) digest = true := by
+  dsimp only
+  rw [ecdsaVerifyDerSecp256k1_of_some _ _ _ (ecMulGen privKey) GEN_X (signK1LowS privKey digest)
+    (ecDecompressPubKey_ecEncodeCompressed (ecMulGen privKey) hOn)
+    (parseDerSigRS_signSecp256k1Der_stripFlag privKey digest flag hNe)]
+  exact ecdsaVerifySecp256k1_sign_k1_sound privKey digest hOn hNe
 
 /-! ## Part 2: Concrete End-to-End Strict-BSV Spending-Transaction Witnesses -/
 
@@ -455,14 +1035,393 @@ def runFungibleTokenTransferConcreteWitness : ConcreteWitnessReport :=
                 detail := if okValid && rejBadSig && rejInflated then "OK (0x41 OP_PUSH_TX + owner ECDSA + 400+600=1000 split)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} inflated={rejInflated}" }
 
-/-- Run all 4 concrete end-to-end strict-BSV ECDSA-signed spend witnesses + decompression parity check. -/
+/-- **Concrete Spend Witness 5: Shipped `Auction.close` (`sel = 1`, `SIGHASH_ALL | FORKID = 0x41`,
+terminal auctioneer ECDSA + block-height locktime ≥ deadline + non-final sequence!):** -/
+def runAuctionCloseConcreteWitness : ConcreteWitnessReport :=
+  let auctioneerPriv : Int := 3
+  let auctioneerPub := ecEncodeCompressed (ecMulGen auctioneerPriv)
+  let oldBidderPub := ecEncodeCompressed (ecMulGen 4)
+  let prog := lowerStatefulContract (shippedAuctionContract auctioneerPub 500)
+  match Pipeline.compileHexSafe prog with
+  | .error _ =>
+      { contractName := "Auction.close", acceptedValid := false, rejectedBadSig := false,
+        rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+        detail := "compileHexSafe failed" }
+  | .ok hex =>
+      match CompileHexSafeCapstone.hexToBytes hex with
+      | none =>
+          { contractName := "Auction.close", acceptedValid := false, rejectedBadSig := false,
+            rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+            detail := "hexToBytes failed" }
+      | some codeBytes =>
+          let oldState := oldBidderPub ++ ANF.Eval.Crypto.numToBinFixed 1000 8
+          let deployedBytes := assembleDeployedLockingScript codeBytes (some oldState)
+          let tx : SpendingTx :=
+            { version := 1
+              inputs := [{ prevTxid := dummyTxid32 0x25, prevVout := 0, prevSatoshis := 2500, sequence := 0xfffffffe }]
+              outputs := [{ satoshis := 2400, lockingScript := ByteArray.mk #[0x51] }]
+              locktime := 500 }
+          let txEarly : SpendingTx := { tx with locktime := 499 }
+          let csOff := initialCodeSepOffset codeBytes
+          let scriptCode := deployedBytes.extract csOff deployedBytes.size
+          match serializeBip143Preimage tx 0 scriptCode 0x41,
+                serializeBip143Preimage txEarly 0 scriptCode 0x41 with
+          | some pre, some preEarly =>
+              let sig := signSecp256k1Der auctioneerPriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let sigEarly := signSecp256k1Der auctioneerPriv (ANF.Eval.Crypto.hash256 preEarly) 0x41
+              -- Params of `close`: [sig, txPreimage] (`usesCode = false`), `sel = 1`
+              let validStk : List Value := [.vBigint 1, .vBytes pre, .vBytes sig]
+              let badSigStk : List Value := [.vBigint 1, .vBytes pre, .vBytes (tamperDerSig sig)]
+              let earlyStk : List Value := [.vBigint 1, .vBytes preEarly, .vBytes sigEarly]
+              let okValid := runConcreteBsvCheck tx deployedBytes validStk
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
+              let rejEarly := !(runConcreteBsvCheck txEarly deployedBytes earlyStk)
+              { contractName := "Auction.close"
+                acceptedValid := okValid
+                rejectedBadSig := rejBadSig
+                rejectedBadSpend := rejEarly
+                compiledBytes := codeBytes.size
+                deployedBytes := deployedBytes.size
+                detail := if okValid && rejBadSig && rejEarly then "OK (0x41 OP_PUSH_TX + auctioneer ECDSA + locktime>=deadline)"
+                          else s!"FAIL valid={okValid} badSig={rejBadSig} early={rejEarly}" }
+          | _, _ =>
+              { contractName := "Auction.close", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
+                detail := "serializeBip143Preimage failed" }
+
+/-- **Concrete Spend Witness 6: Shipped `SimpleNFT.burn` (`sel = 1`, `SIGHASH_ALL | FORKID = 0x41`,
+terminal owner ECDSA + state-deserialized owner check!):** -/
+def runSimpleNftBurnConcreteWitness : ConcreteWitnessReport :=
+  let ownerPriv : Int := 7
+  let ownerPub := ecEncodeCompressed (ecMulGen ownerPriv)
+  let attackerPriv : Int := 9
+  let tokenId := ByteArray.mk #[0x4e, 0x46, 0x54, 0x01]
+  let metadata := ByteArray.mk #[0x69, 0x70, 0x66, 0x73]
+  let prog := lowerStatefulContract (shippedSimpleNftContract tokenId metadata)
+  match Pipeline.compileHexSafe prog with
+  | .error _ =>
+      { contractName := "SimpleNFT.burn", acceptedValid := false, rejectedBadSig := false,
+        rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+        detail := "compileHexSafe failed" }
+  | .ok hex =>
+      match CompileHexSafeCapstone.hexToBytes hex with
+      | none =>
+          { contractName := "SimpleNFT.burn", acceptedValid := false, rejectedBadSig := false,
+            rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+            detail := "hexToBytes failed" }
+      | some codeBytes =>
+          let deployedBytes := assembleDeployedLockingScript codeBytes (some ownerPub)
+          let tx : SpendingTx :=
+            { version := 1
+              inputs := [{ prevTxid := dummyTxid32 0x35, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }]
+              outputs := [{ satoshis := 900, lockingScript := ByteArray.mk #[0x51] }]
+              locktime := 0 }
+          let csOff := initialCodeSepOffset codeBytes
+          let scriptCode := deployedBytes.extract csOff deployedBytes.size
+          match serializeBip143Preimage tx 0 scriptCode 0x41 with
+          | none =>
+              { contractName := "SimpleNFT.burn", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
+                detail := "serializeBip143Preimage failed" }
+          | some pre =>
+              let digest := ANF.Eval.Crypto.hash256 pre
+              let sig := signSecp256k1Der ownerPriv digest 0x41
+              let attackerSig := signSecp256k1Der attackerPriv digest 0x41
+              -- Params of `burn`: [sig, txPreimage] (`usesCode = false`), `sel = 1`
+              let validStk : List Value := [.vBigint 1, .vBytes pre, .vBytes sig]
+              let badSigStk : List Value := [.vBigint 1, .vBytes pre, .vBytes (tamperDerSig sig)]
+              let wrongOwnerStk : List Value := [.vBigint 1, .vBytes pre, .vBytes attackerSig]
+              let okValid := runConcreteBsvCheck tx deployedBytes validStk
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
+              let rejWrongOwner := !(runConcreteBsvCheck tx deployedBytes wrongOwnerStk)
+              { contractName := "SimpleNFT.burn"
+                acceptedValid := okValid
+                rejectedBadSig := rejBadSig
+                rejectedBadSpend := rejWrongOwner
+                compiledBytes := codeBytes.size
+                deployedBytes := deployedBytes.size
+                detail := if okValid && rejBadSig && rejWrongOwner then "OK (0x41 OP_PUSH_TX + terminal owner ECDSA)"
+                          else s!"FAIL valid={okValid} badSig={rejBadSig} wrongOwner={rejWrongOwner}" }
+
+/-- **Concrete Spend Witness 7: Shipped `FungibleToken.send` (`sel = 1`, `SIGHASH_ALL | FORKID = 0x41`,
+3-method dispatcher + full-balance `700 + 300 = 1000` consolidation transfer!):** -/
+def runFungibleTokenSendConcreteWitness : ConcreteWitnessReport :=
+  let alicePriv : Int := 11
+  let alicePub := ecEncodeCompressed (ecMulGen alicePriv)
+  let bobPub := ecEncodeCompressed (ecMulGen 12)
+  let tokenId := ByteArray.mk #[0x46, 0x54, 0x01]
+  let prog := lowerStatefulContract (shippedFungibleTokenContract tokenId)
+  match Pipeline.compileHexSafe prog with
+  | .error _ =>
+      { contractName := "FungibleToken.send", acceptedValid := false, rejectedBadSig := false,
+        rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+        detail := "compileHexSafe failed" }
+  | .ok hex =>
+      match CompileHexSafeCapstone.hexToBytes hex with
+      | none =>
+          { contractName := "FungibleToken.send", acceptedValid := false, rejectedBadSig := false,
+            rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+            detail := "hexToBytes failed" }
+      | some codeBytes =>
+          let stateOf (pk : ByteArray) (bal mergeBal : Int) : ByteArray :=
+            pk ++ ANF.Eval.Crypto.numToBinFixed bal 8 ++ ANF.Eval.Crypto.numToBinFixed mergeBal 8
+          let deployedBytes := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 700 300))
+          let outBob := assembleDeployedLockingScript codeBytes (some (stateOf bobPub 1000 0))
+          let outShort := assembleDeployedLockingScript codeBytes (some (stateOf bobPub 999 0))
+          let tx : SpendingTx :=
+            { version := 1
+              inputs := [{ prevTxid := dummyTxid32 0x45, prevVout := 0, prevSatoshis := 1500, sequence := 0xffffffff }]
+              outputs := [{ satoshis := 1000, lockingScript := outBob }]
+              locktime := 0 }
+          let txShort : SpendingTx :=
+            { tx with outputs := [{ satoshis := 1000, lockingScript := outShort }] }
+          let csOff := initialCodeSepOffset codeBytes
+          let scriptCode := deployedBytes.extract csOff deployedBytes.size
+          match serializeBip143Preimage tx 0 scriptCode 0x41,
+                serializeBip143Preimage txShort 0 scriptCode 0x41 with
+          | some pre, some preShort =>
+              let sig := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let sigShort := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 preShort) 0x41
+              let zeroPkh := ByteArray.mk (Array.replicate 20 0)
+              -- Params of `send`: [sig, to, outputSatoshis, _changePKH, _changeAmount, txPreimage] + `_codePart`, `sel = 1`
+              let validStk : List Value :=
+                [.vBigint 1, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBytes bobPub, .vBytes sig, .vBytes codeBytes]
+              let badSigStk : List Value :=
+                [.vBigint 1, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBytes bobPub, .vBytes (tamperDerSig sig), .vBytes codeBytes]
+              let shortStk : List Value :=
+                [.vBigint 1, .vBytes preShort, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBytes bobPub, .vBytes sigShort, .vBytes codeBytes]
+              let okValid := runConcreteBsvCheck tx deployedBytes validStk
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
+              let rejShort := !(runConcreteBsvCheck txShort deployedBytes shortStk)
+              { contractName := "FungibleToken.send"
+                acceptedValid := okValid
+                rejectedBadSig := rejBadSig
+                rejectedBadSpend := rejShort
+                compiledBytes := codeBytes.size
+                deployedBytes := deployedBytes.size
+                detail := if okValid && rejBadSig && rejShort then "OK (0x41 OP_PUSH_TX + owner ECDSA + 700+300=1000 full send)"
+                          else s!"FAIL valid={okValid} badSig={rejBadSig} shortOut={rejShort}" }
+          | _, _ =>
+              { contractName := "FungibleToken.send", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
+                detail := "serializeBip143Preimage failed" }
+
+/-- **Concrete Spend Witness 8: Shipped `FungibleToken.merge` (`sel = 2`, `SIGHASH_ALL | FORKID = 0x41`,
+2-input spending tx + real wire-serialized companion parent tx parser + `1000 + (200+50) = 1250` conservation!):** -/
+def runFungibleTokenMergeConcreteWitness : ConcreteWitnessReport :=
+  let alicePriv : Int := 11
+  let alicePub := ecEncodeCompressed (ecMulGen alicePriv)
+  let tokenId := ByteArray.mk #[0x46, 0x54, 0x01]
+  let prog := lowerStatefulContract (shippedFungibleTokenContract tokenId)
+  match Pipeline.compileHexSafe prog with
+  | .error _ =>
+      { contractName := "FungibleToken.merge", acceptedValid := false, rejectedBadSig := false,
+        rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+        detail := "compileHexSafe failed" }
+  | .ok hex =>
+      match CompileHexSafeCapstone.hexToBytes hex with
+      | none =>
+          { contractName := "FungibleToken.merge", acceptedValid := false, rejectedBadSig := false,
+            rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+            detail := "hexToBytes failed" }
+      | some codeBytes =>
+          let stateOf (pk : ByteArray) (bal mergeBal : Int) : ByteArray :=
+            pk ++ ANF.Eval.Crypto.numToBinFixed bal 8 ++ ANF.Eval.Crypto.numToBinFixed mergeBal 8
+          let deployedBytes := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 1000 0))
+          let companionDeployed := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 200 50))
+          let otherParentTx : SpendingTx :=
+            { version := 1
+              inputs := [{ prevTxid := dummyTxid32 0x51, prevVout := 0, prevSatoshis := 2000, sequence := 0xffffffff }]
+              outputs := [{ satoshis := 1000, lockingScript := companionDeployed }]
+              locktime := 0 }
+          let otherParentTxBytes := serializeSpendingTx otherParentTx
+          let companionTxid := txidOf otherParentTx
+          let outMerged := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 1000 250))
+          let outInflated := assembleDeployedLockingScript codeBytes (some (stateOf alicePub 1000 251))
+          let tx : SpendingTx :=
+            { version := 1
+              inputs :=
+                [ { prevTxid := dummyTxid32 0x55, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }
+                , { prevTxid := companionTxid, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff } ]
+              outputs := [{ satoshis := 1000, lockingScript := outMerged }]
+              locktime := 0 }
+          let txInflated : SpendingTx :=
+            { tx with outputs := [{ satoshis := 1000, lockingScript := outInflated }] }
+          let allPrevouts := serializeAllPrevouts tx.inputs
+          let csOff := initialCodeSepOffset codeBytes
+          let scriptCode := deployedBytes.extract csOff deployedBytes.size
+          match serializeBip143Preimage tx 0 scriptCode 0x41,
+                serializeBip143Preimage txInflated 0 scriptCode 0x41 with
+          | some pre, some preInf =>
+              let sig := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let sigInf := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 preInf) 0x41
+              let zeroPkh := ByteArray.mk (Array.replicate 20 0)
+              -- Params of `merge`: [sig, otherBalance, allPrevouts, otherParentTx, outputSatoshis, _changePKH, _changeAmount, txPreimage] + `_codePart`, `sel = 2`
+              let validStk : List Value :=
+                [ .vBigint 2, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000,
+                  .vBytes otherParentTxBytes, .vBytes allPrevouts, .vBigint 250, .vBytes sig, .vBytes codeBytes ]
+              let badSigStk : List Value :=
+                [ .vBigint 2, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000,
+                  .vBytes otherParentTxBytes, .vBytes allPrevouts, .vBigint 250, .vBytes (tamperDerSig sig), .vBytes codeBytes ]
+              let infStk : List Value :=
+                [ .vBigint 2, .vBytes preInf, .vBigint 0, .vBytes zeroPkh, .vBigint 1000,
+                  .vBytes otherParentTxBytes, .vBytes allPrevouts, .vBigint 251, .vBytes sigInf, .vBytes codeBytes ]
+              let okValid := runConcreteBsvCheck tx deployedBytes validStk
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
+              let rejInf := !(runConcreteBsvCheck txInflated deployedBytes infStk)
+              { contractName := "FungibleToken.merge"
+                acceptedValid := okValid
+                rejectedBadSig := rejBadSig
+                rejectedBadSpend := rejInf
+                compiledBytes := codeBytes.size
+                deployedBytes := deployedBytes.size
+                detail := if okValid && rejBadSig && rejInf then "OK (0x41 OP_PUSH_TX + 2-input companion parent tx parser + 1000+(200+50)=1250)"
+                          else s!"FAIL valid={okValid} badSig={rejBadSig} inflated={rejInf}" }
+          | _, _ =>
+              { contractName := "FungibleToken.merge", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
+                detail := "serializeBip143Preimage failed" }
+
+/-- **Concrete Spend Witness 9: Shipped `Escrow.release` (`sel = 0`, `SIGHASH_ALL | FORKID = 0x41`,
+2-of-2 seller + arbiter ECDSA signatures!):** -/
+def runEscrowReleaseConcreteWitness : ConcreteWitnessReport :=
+  let buyerPriv : Int := 13
+  let sellerPriv : Int := 14
+  let arbiterPriv : Int := 15
+  let buyerPub := ecEncodeCompressed (ecMulGen buyerPriv)
+  let sellerPub := ecEncodeCompressed (ecMulGen sellerPriv)
+  let arbiterPub := ecEncodeCompressed (ecMulGen arbiterPriv)
+  let prog := shippedEscrowProg buyerPub sellerPub arbiterPub
+  match Pipeline.compileHexSafe prog with
+  | .error _ =>
+      { contractName := "Escrow.release", acceptedValid := false, rejectedBadSig := false,
+        rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+        detail := "compileHexSafe failed" }
+  | .ok hex =>
+      match CompileHexSafeCapstone.hexToBytes hex with
+      | none =>
+          { contractName := "Escrow.release", acceptedValid := false, rejectedBadSig := false,
+            rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+            detail := "hexToBytes failed" }
+      | some codeBytes =>
+          let tx : SpendingTx :=
+            { version := 1
+              inputs := [{ prevTxid := dummyTxid32 0x66, prevVout := 0, prevSatoshis := 5000, sequence := 0xffffffff }]
+              outputs := [{ satoshis := 4800, lockingScript := ByteArray.mk #[0x51] }]
+              locktime := 0 }
+          let csOff := initialCodeSepOffset codeBytes
+          let scriptCode := codeBytes.extract csOff codeBytes.size
+          match serializeBip143Preimage tx 0 scriptCode 0x41 with
+          | none =>
+              { contractName := "Escrow.release", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := codeBytes.size,
+                detail := "serializeBip143Preimage failed" }
+          | some pre =>
+              let digest := ANF.Eval.Crypto.hash256 pre
+              let sellerSig := signSecp256k1Der sellerPriv digest 0x41
+              let arbiterSig := signSecp256k1Der arbiterPriv digest 0x41
+              let buyerSig := signSecp256k1Der buyerPriv digest 0x41
+              -- Params of `release`: [sellerSig, arbiterSig], `sel = 0`
+              let validStk : List Value := [.vBigint 0, .vBytes arbiterSig, .vBytes sellerSig]
+              let badArbStk : List Value := [.vBigint 0, .vBytes (tamperDerSig arbiterSig), .vBytes sellerSig]
+              let wrongSellerStk : List Value := [.vBigint 0, .vBytes arbiterSig, .vBytes buyerSig]
+              let okValid := runConcreteBsvCheck tx codeBytes validStk
+              let rejBadSig := !(runConcreteBsvCheck tx codeBytes badArbStk)
+              let rejWrongSeller := !(runConcreteBsvCheck tx codeBytes wrongSellerStk)
+              { contractName := "Escrow.release"
+                acceptedValid := okValid
+                rejectedBadSig := rejBadSig
+                rejectedBadSpend := rejWrongSeller
+                compiledBytes := codeBytes.size
+                deployedBytes := codeBytes.size
+                detail := if okValid && rejBadSig && rejWrongSeller then "OK (2-party seller + arbiter ECDSA + strict BSV VM)"
+                          else s!"FAIL valid={okValid} badArb={rejBadSig} wrongSeller={rejWrongSeller}" }
+
+/-- Find the post-`OP_CODESEPARATOR` byte offset (`endOff`) of the first top-level
+`OP_CODESEPARATOR` opcode in `codeBytes` (0 if none). -/
+def firstCodeSepEndOffset (codeBytes : ByteArray) : Nat :=
+  match parseScriptWithOffsets codeBytes with
+  | .ok sops =>
+      match sops.find? (fun
+        | .leaf (.opcode "OP_CODESEPARATOR") _ _ _ => true
+        | _ => false) with
+      | some (.leaf _ _ endOff _) => endOff
+      | _ => 0
+  | .error _ => 0
+
+/-- **Concrete Spend Witness 10: Shipped `CovenantVault.spend` (`SIGHASH_ALL | FORKID = 0x41`,
+owner ECDSA before mid-script `OP_CODESEPARATOR` + `OP_PUSH_TX` after `OP_CODESEPARATOR` +
+P2PKH output commitment to `recipient` & `minAmount = 5000`!):** -/
+def runCovenantVaultSpendConcreteWitness : ConcreteWitnessReport :=
+  let ownerPriv : Int := 17
+  let ownerPub := ecEncodeCompressed (ecMulGen ownerPriv)
+  let recipientPub := ecEncodeCompressed (ecMulGen 18)
+  let recipientPkh := ANF.Eval.Crypto.hash160 recipientPub
+  let prog := shippedCovenantVaultProg ownerPub recipientPkh 5000
+  match Pipeline.compileHexSafe prog with
+  | .error _ =>
+      { contractName := "CovenantVault.spend", acceptedValid := false, rejectedBadSig := false,
+        rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+        detail := "compileHexSafe failed" }
+  | .ok hex =>
+      match CompileHexSafeCapstone.hexToBytes hex with
+      | none =>
+          { contractName := "CovenantVault.spend", acceptedValid := false, rejectedBadSig := false,
+            rejectedBadSpend := false, compiledBytes := 0, deployedBytes := 0,
+            detail := "hexToBytes failed" }
+      | some codeBytes =>
+          let p2pkhOut := ByteArray.mk #[0x76, 0xa9, 0x14] ++ recipientPkh ++ ByteArray.mk #[0x88, 0xac]
+          let tx : SpendingTx :=
+            { version := 1
+              inputs := [{ prevTxid := dummyTxid32 0x77, prevVout := 0, prevSatoshis := 6000, sequence := 0xffffffff }]
+              outputs := [{ satoshis := 5000, lockingScript := p2pkhOut }]
+              locktime := 0 }
+          let txUnderpay : SpendingTx :=
+            { tx with outputs := [{ satoshis := 4999, lockingScript := p2pkhOut }] }
+          let csOff := firstCodeSepEndOffset codeBytes
+          let scriptCodePostCs := codeBytes.extract csOff codeBytes.size
+          match serializeBip143Preimage tx 0 codeBytes 0x41,
+                serializeBip143Preimage tx 0 scriptCodePostCs 0x41,
+                serializeBip143Preimage txUnderpay 0 codeBytes 0x41,
+                serializeBip143Preimage txUnderpay 0 scriptCodePostCs 0x41 with
+          | some preSig, some prePushTx, some preSigUnder, some prePushTxUnder =>
+              let sig := signSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 preSig) 0x41
+              let sigUnder := signSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 preSigUnder) 0x41
+              -- Single public method `spend(sig, txPreimage)`: `checkSig` runs before mid-script `OP_CODESEPARATOR`,
+              -- then `checkPreimage` runs after `OP_CODESEPARATOR`!
+              let validStk : List Value := [.vBytes prePushTx, .vBytes sig]
+              let badSigStk : List Value := [.vBytes prePushTx, .vBytes (tamperDerSig sig)]
+              let underStk : List Value := [.vBytes prePushTxUnder, .vBytes sigUnder]
+              let okValid := runConcreteBsvCheck tx codeBytes validStk
+              let rejBadSig := !(runConcreteBsvCheck tx codeBytes badSigStk)
+              let rejUnder := !(runConcreteBsvCheck txUnderpay codeBytes underStk)
+              { contractName := "CovenantVault.spend"
+                acceptedValid := okValid
+                rejectedBadSig := rejBadSig
+                rejectedBadSpend := rejUnder
+                compiledBytes := codeBytes.size
+                deployedBytes := codeBytes.size
+                detail := if okValid && rejBadSig && rejUnder then "OK (mid-script OP_CODESEPARATOR + owner ECDSA + 0x41 OP_PUSH_TX P2PKH covenant)"
+                          else s!"FAIL valid={okValid} badSig={rejBadSig} underpay={rejUnder}" }
+          | _, _, _, _ =>
+              { contractName := "CovenantVault.spend", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := codeBytes.size,
+                detail := "serializeBip143Preimage failed" }
+
+/-- Run all 10 concrete end-to-end strict-BSV ECDSA-signed spend witnesses + decompression parity check. -/
 def runAllConcreteSpendWitnesses : Bool × List ConcreteWitnessReport :=
   let decompAnySOk := ecDecompressPubKeyRaw anySPubKey == some (makePoint anySPubX anySPubY)
   let reports :=
     [ runP2PKHConcreteWitness
     , runAuctionBidConcreteWitness
+    , runAuctionCloseConcreteWitness
     , runSimpleNftTransferConcreteWitness
-    , runFungibleTokenTransferConcreteWitness ]
+    , runSimpleNftBurnConcreteWitness
+    , runFungibleTokenTransferConcreteWitness
+    , runFungibleTokenSendConcreteWitness
+    , runFungibleTokenMergeConcreteWitness
+    , runEscrowReleaseConcreteWitness
+    , runCovenantVaultSpendConcreteWitness ]
   let allOk := decompAnySOk && reports.all fun r => r.acceptedValid && r.rejectedBadSig && r.rejectedBadSpend
   (allOk, reports)
 
@@ -471,6 +1430,10 @@ def runAllConcreteSpendWitnesses : Bool × List ConcreteWitnessReport :=
 #audit_axioms ecdsaVerifyDerSecp256k1_anySPubKey_eq
 #audit_axioms ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForAnyS
 #audit_axioms ecdsaVerifySecp256k1_sign_k1_sound
+#audit_axioms ecDecompressPubKeyRaw_ecEncodeCompressed
+#audit_axioms ecDecompressPubKey_ecEncodeCompressed
+#audit_axioms parseDerSigRS_signSecp256k1Der_stripFlag
+#audit_axioms ecdsaVerifyDerSecp256k1_sign_sound
 
 end ConcreteSpendWitnesses
 end CompSim

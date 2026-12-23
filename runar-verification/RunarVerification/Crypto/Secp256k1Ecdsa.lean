@@ -870,7 +870,7 @@ private theorem beBytesToInt_append_singleton (xs : List UInt8) (b : UInt8) :
       simp only [List.cons_append, beBytesToInt]
       exact beBytesToInt_go_append_singleton (Int.ofNat x.toNat) rest b
 
-private theorem beBytesToInt_reverse_eq_decodeMagnitudeLE (l : List UInt8) :
+theorem beBytesToInt_reverse_eq_decodeMagnitudeLE (l : List UInt8) :
     beBytesToInt l.reverse = Int.ofNat (Stack.decodeMagnitudeLE l) := by
   induction l with
   | nil => rfl
@@ -880,7 +880,7 @@ private theorem beBytesToInt_reverse_eq_decodeMagnitudeLE (l : List UInt8) :
       simp only [Int.ofNat_eq_natCast]
       omega
 
-private theorem decodeMagnitudeLE_append_zero (l : List UInt8) :
+theorem decodeMagnitudeLE_append_zero (l : List UInt8) :
     Stack.decodeMagnitudeLE (l ++ [0]) = Stack.decodeMagnitudeLE l := by
   induction l with
   | nil => rfl
@@ -915,7 +915,7 @@ private theorem absToBytesLE_ne_nil {n : Nat} (hn : n ≠ 0) :
   unfold Stack.absToBytesLE
   simp [hn]
 
-private theorem encodeMinimalLE_pos_size_pos {x : Int} (hx : 0 < x) :
+theorem encodeMinimalLE_pos_size_pos {x : Int} (hx : 0 < x) :
     0 < (Stack.encodeMinimalLE x).size := by
   unfold Stack.encodeMinimalLE
   dsimp only
@@ -939,7 +939,7 @@ private theorem encodeMinimalLE_pos_size_pos {x : Int} (hx : 0 < x) :
         have hPos : 0 < (Stack.absToBytesLE x.natAbs).length := List.length_pos_iff.mpr hBNe
         exact hPos
 
-private theorem beBytesToInt_reverse_encodeMinimalLE_pos {x : Int} (hx : 0 < x) :
+theorem beBytesToInt_reverse_encodeMinimalLE_pos {x : Int} (hx : 0 < x) :
     beBytesToInt (reverseBytes (Stack.encodeMinimalLE x)).toList = x := by
   have hRevList : (reverseBytes (Stack.encodeMinimalLE x)).toList = (Stack.encodeMinimalLE x).toList.reverse := by
     unfold reverseBytes
@@ -1012,7 +1012,7 @@ private theorem encodeMinimalLE_small_nat {n : Nat} (hLo : 1 ≤ n) (hHi : n < 1
     exact BitVec.eq_of_toNat_eq (by simpa using hAndNat)
   simp [hNoSign]
 
-private theorem anySDerPrefix_toList :
+theorem anySDerPrefix_toList :
     anySDerPrefix.toList =
       0x02 :: 0x20 ::
       [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
@@ -1021,7 +1021,7 @@ private theorem anySDerPrefix_toList :
        0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] ++ [0x02] := by
   decide +kernel
 
-private theorem beBytesToInt_genXBytes :
+theorem beBytesToInt_genXBytes :
     beBytesToInt
       [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
        0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
@@ -1029,7 +1029,7 @@ private theorem beBytesToInt_genXBytes :
        0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] = GEN_X := by
   decide +kernel
 
-private theorem extract_append_singleton (pre : ByteArray) (b : UInt8) :
+theorem extract_append_singleton (pre : ByteArray) (b : UInt8) :
     (pre ++ ByteArray.mk #[b]).extract 0 ((pre ++ ByteArray.mk #[b]).size - 1) = pre := by
   have hSz : (pre ++ ByteArray.mk #[b]).size = pre.size + 1 := by
     rw [ByteArray.size_append]; rfl
