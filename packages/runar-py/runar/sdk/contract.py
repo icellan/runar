@@ -1293,6 +1293,7 @@ class RunarContract:
             # single-output path's get_locking_script() does.
             code_script = self._get_code_part_hex()
             contract_outputs = []
+            tracked_state: dict | None = None
             for out_spec in opts.outputs:
                 if isinstance(out_spec, dict):
                     state_dict = out_spec['state']
@@ -1302,11 +1303,17 @@ class RunarContract:
                     sats = out_spec.satoshis
                 else:
                     raise ValueError(f"Invalid output spec: {out_spec}")
-                state_hex = serialize_state(self.artifact.state_fields, _with_outpoint_binding(state_dict))
+                state_dict = _with_outpoint_binding(state_dict)
+                if tracked_state is None:
+                    tracked_state = state_dict
+                state_hex = serialize_state(self.artifact.state_fields, state_dict)
                 contract_outputs.append({
                     'script': code_script + '6a' + state_hex,
                     'satoshis': sats,
                 })
+            # F-0448: outputs[0] is the tracked continuation, so its state is
+            # the next state.
+            self._state = {**self._state, **tracked_state}
         elif is_stateful and not is_terminal_method:
             # For single-output continuations, the on-chain script uses the input amount
             # (extracted from the preimage). The SDK output must match.
@@ -1388,6 +1395,17 @@ class RunarContract:
             # to.
             if len(state_entries) == 1:
                 new_satoshis = int(state_entries[0]['satoshis'])
+        elif is_stateful and not has_multi_output and len(anf_ordered_outputs) >= 2:
+            # F-0448: the single-continuation branch above can only build one of
+            # two or more add_output continuations, and the covenant commits to
+            # all of them.
+            raise ValueError(
+                f"RunarContract.call({method_name}): the method emits "
+                f"{len(anf_ordered_outputs)} state continuations, but without "
+                "CallOptions.outputs the SDK builds only one and the covenant would "
+                "reject the spend. Pass CallOptions.outputs with one entry per "
+                "add_output, in source order."
+            )
 
         # Fetch fee rate and funding UTXOs for all contract types.
         # For stateful contracts with change output support, the change output

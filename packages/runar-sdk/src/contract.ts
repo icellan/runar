@@ -1713,6 +1713,8 @@ export class RunarContract {
         const stateHex = serializeState(this.artifact.stateFields!, withOutpointBinding(out.state));
         return { script: codeScript + '6a' + stateHex, satoshis: out.satoshis ?? 1 };
       });
+      // F-0448: outputs[0] is the tracked continuation, so its state is the next state.
+      this._state = { ...this._state, ...withOutpointBinding(options!.outputs![0]!.state) };
     } else if (isStateful && !isTerminalMethod) {
       // Honor an explicit `this.addOutput(<sats>, ...)` state continuation: the
       // ANF interpreter records that amount in `anfOrderedOutputs` (one

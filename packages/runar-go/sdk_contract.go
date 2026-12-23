@@ -1531,6 +1531,11 @@ func (c *RunarContract) prepareCallInner(
 				Satoshis: out.Satoshis,
 			})
 		}
+		// F-0448: Outputs[0] is the tracked continuation, so its state is the
+		// next state.
+		for k, v := range withOutpointBinding(options.Outputs[0].State) {
+			c.state[k] = v
+		}
 	} else if isStateful && !isTerminalMethod {
 		newSatoshis = c.currentUtxo.Satoshis
 		// A method whose body is a single this.addOutput(...) (no raw outputs,
@@ -1579,6 +1584,16 @@ func (c *RunarContract) prepareCallInner(
 			hasRawOutput = true
 			break
 		}
+	}
+	if n := len(anfOrderedOutputs); isStateful && !hasRawOutput && !hasMultiOutput && n >= 2 {
+		// F-0448: the single-continuation branch above can only build one of
+		// two or more addOutput continuations, and the covenant commits to all
+		// of them.
+		return nil, fmt.Errorf(
+			"RunarContract.Call(%s): the method emits %d state continuations, but without "+
+				"CallOptions.Outputs the SDK builds only one and the covenant would reject the "+
+				"spend. Pass CallOptions.Outputs with one entry per addOutput, in source order",
+			methodName, n)
 	}
 	if isStateful && hasRawOutput {
 		stateCount := 0

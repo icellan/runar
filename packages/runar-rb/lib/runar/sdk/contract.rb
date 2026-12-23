@@ -676,10 +676,14 @@ module Runar
           # N-075: get_code_part_hex carries the inscription envelope, as the
           # single-output path's get_locking_script does.
           code_script = get_code_part_hex
-          contract_outputs = Array(opts.outputs).map do |out_spec|
+          contract_outputs = Array(opts.outputs).each_with_index.map do |out_spec, idx|
             state_dict = out_spec.is_a?(OutputSpec) ? out_spec.state : (out_spec['state'] || out_spec[:state])
             sats = out_spec.is_a?(OutputSpec) ? out_spec.satoshis : (out_spec['satoshis'] || out_spec[:satoshis] || 1)
-            state_hex = State.serialize_state(@artifact.state_fields, with_outpoint_binding.call(state_dict))
+            state_dict = with_outpoint_binding.call(state_dict)
+            state_hex = State.serialize_state(@artifact.state_fields, state_dict)
+            # F-0448: outputs[0] is the tracked continuation, so its state is
+            # the next state.
+            state_dict.each { |k, v| @state[k.to_s] = v } if idx.zero?
             { script: "#{code_script}6a#{state_hex}", satoshis: sats }
           end
         elsif !is_terminal_method
@@ -719,6 +723,14 @@ module Runar
           # the continuation output's sats — add_output(0, ...) makes it 0, not
           # the input value the single-continuation branch defaulted to.
           new_satoshis = state_entries.first[:satoshis] if state_entries.length == 1
+        elsif is_stateful && !has_multi_output && anf_ordered_outputs.length >= 2
+          # F-0448: the single-continuation branch above can only build one of
+          # two or more add_output continuations, and the covenant commits to all
+          # of them.
+          raise "RunarContract.call(#{method_name}): the method emits #{anf_ordered_outputs.length} " \
+                'state continuations, but without CallOptions.outputs the SDK builds only one and ' \
+                'the covenant would reject the spend. Pass CallOptions.outputs with one entry per ' \
+                'add_output, in source order.'
         end
 
         # DoS-bound: also reject pathological continuation scripts BEFORE broadcast.

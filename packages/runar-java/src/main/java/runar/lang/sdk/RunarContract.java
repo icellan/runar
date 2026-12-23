@@ -1640,6 +1640,9 @@ public final class RunarContract {
                     spec.satoshis().longValueExact(),
                     specCodePart + "6a" + StateSerializer.serialize(artifact.stateFields(), withOutpointBinding(spec.state()))));
             }
+            // F-0448: outputs[0] is the tracked continuation, so its state is
+            // the next state.
+            state.putAll(withOutpointBinding(outputSpecs.get(0).state()));
             newSats = currentUtxo.satoshis();
             newLockingScript = orderedContractOutputs.get(0).scriptHex();
             continuationIndex = 0;

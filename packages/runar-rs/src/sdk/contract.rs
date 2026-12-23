@@ -1462,6 +1462,10 @@ impl RunarContract {
                     }
                 }).collect()
             );
+            // F-0448: outputs[0] is the tracked continuation, so its state is
+            // the next state.
+            let tracked_state = with_outpoint_binding(&outputs[0].state);
+            self.state.extend(tracked_state);
         } else if is_stateful && !is_terminal_method {
             // For single-output continuations, the on-chain script uses the input amount
             // (extracted from the preimage). The SDK output must match.
