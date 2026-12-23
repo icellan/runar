@@ -145,6 +145,14 @@ pub const UNEXPECTED_CLASS_BODY_TOKEN_FMT = "Unexpected token in class body: '{s
 /// unexpectedTokenAfterClassMessage). The argument is the token's source text.
 pub const UNEXPECTED_TOKEN_AFTER_CLASS_FMT = "Unexpected token after class end: '{s}'";
 
+/// F-0424: source before or after the one contract of a .runar.zig, .runar.sol
+/// or .runar.move file, and a stray closing bracket at the top level of a
+/// .runar.rs file, used to be skipped, so a method written there was lost.
+pub const OUTSIDE_CONTRACT = "unexpected source outside the contract: a contract file holds exactly one contract";
+
+/// F-0424: a second struct in a .runar.move module added its fields to the constructor.
+pub const MOVE_SECOND_STRUCT = "more than one struct in the module: a contract module holds exactly one struct";
+
 /// 1-based line / 1-based column of an opening quote.
 /// N-023's (R49) refusal, on the .runar.java surface, of an assignment (=,
 /// op=, ++, --) to a bare property name that no local or parameter shadows

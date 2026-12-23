@@ -49,7 +49,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_STRUCT_INIT_DOT};
+use super::diagnostic::{char_index_positions, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
 use super::parser::ParseResult;
@@ -658,6 +658,8 @@ impl<'a> ZigParser<'a> {
         self.skip_runar_import();
 
         // Look for `pub const Name = struct { ... };`
+        // F-0424: the import, one contract struct, and nothing else.
+        let mut outside: Option<SourceLocation> = None;
         while *self.peek() != Token::Eof {
             if *self.peek() == Token::Pub
                 && *self.peek_at(1) == Token::Const
@@ -665,8 +667,17 @@ impl<'a> ZigParser<'a> {
                 && *self.peek_at(3) == Token::Eq
             {
                 if let Some(contract) = self.try_parse_contract_decl() {
+                    if outside.is_none() && *self.peek() != Token::Eof {
+                        outside = Some(self.loc());
+                    }
+                    if let Some(l) = outside {
+                        self.errors.push(format!("{}:{}:{}: {}", l.file, l.line, l.column, OUTSIDE_CONTRACT));
+                    }
                     return Some(contract);
                 }
+            }
+            if outside.is_none() {
+                outside = Some(self.loc());
             }
             self.advance();
         }
@@ -748,6 +759,7 @@ impl<'a> ZigParser<'a> {
         let mut properties: Vec<PropertyNode> = Vec::new();
         let mut methods: Vec<MethodNode> = Vec::new();
         let mut constructor: Option<MethodNode> = None;
+        let mut saw_marker = false;
 
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             // Contract marker: `pub const Contract = runar.SmartContract;`
@@ -756,6 +768,7 @@ impl<'a> ZigParser<'a> {
                 && matches!(self.peek_at(2), Token::Ident(ref n) if n == "Contract")
             {
                 parent_class = self.parse_contract_marker();
+                saw_marker = true;
                 continue;
             }
 
@@ -800,6 +813,10 @@ impl<'a> ZigParser<'a> {
 
         self.expect(&Token::RBrace); // }
         self.match_tok(&Token::Semicolon); // optional ;
+        if !saw_marker {
+            let l = self.ctor_loc.clone();
+            self.errors.push(format!("{}:{}:{}: {}", l.file, l.line, l.column, ZIG_MISSING_CONTRACT_MARKER));
+        }
 
         // Collect set of property names mutated in any method body so we can
         // mark them as non-readonly in stateful contracts (matches TS rule).

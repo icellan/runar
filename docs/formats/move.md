@@ -47,6 +47,8 @@ module ContractName {
 
 The `use` declarations import types and built-in functions. Use `runar::types::{...}` for type imports and `runar::crypto::{...}` for cryptographic builtins. The contract model (stateless vs stateful) is determined by the struct keyword: plain `struct` for stateless contracts (SmartContract), `resource struct` for stateful contracts (StatefulSmartContract).
 
+A file holds exactly one module, and a module holds at most one struct. A second struct, a second module, and any other source after the module's closing `}` are refused.
+
 ### Resource Struct
 
 ```move

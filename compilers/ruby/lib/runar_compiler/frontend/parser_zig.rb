@@ -551,14 +551,21 @@ module RunarCompiler
       def parse_contract
         skip_runar_import
 
+        # F-0424: the import, one contract struct, and nothing else.
+        outside = nil
         while !check(TOK_EOF)
           if check(TOK_PUB) &&
              peek_at(1).kind == TOK_CONST &&
              peek_at(3).kind == TOK_ASSIGN
             contract = try_parse_contract_decl
-            return contract if contract
+            if contract
+              outside ||= peek unless check(TOK_EOF)
+              @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, outside.line, outside.col) if outside
+              return contract
+            end
           end
-          advance
+          tok = advance
+          outside ||= tok
         end
 
         add_error("Expected Zig contract declaration `pub const Name = struct { ... };`")
@@ -625,6 +632,7 @@ module RunarCompiler
         @ctor_loc = loc
         expect(TOK_STRUCT)
         expect(TOK_LBRACE)
+        saw_marker = false
 
         while !check(TOK_RBRACE) && !check(TOK_EOF)
           # pub const Contract = runar.SmartContract;
@@ -633,6 +641,7 @@ module RunarCompiler
              peek_at(2).kind == TOK_IDENT &&
              peek_at(2).value == "Contract"
             parse_contract_marker
+            saw_marker = true
             next
           end
 
@@ -663,6 +672,7 @@ module RunarCompiler
 
         expect(TOK_RBRACE)
         match_tok(TOK_SEMICOLON)
+        @errors << Frontend.lex_error(ZIG_MISSING_CONTRACT_MARKER, @file_name, @ctor_loc.line, @ctor_loc.column) unless saw_marker
 
         # F-213 measure (B) before the recursive walks below (mutation
         # collection, bare-method-call rewriting) recurse on the AST.

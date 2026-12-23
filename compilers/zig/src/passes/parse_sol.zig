@@ -642,6 +642,7 @@ const Parser = struct {
             }
         }
         _ = self.expect(.rbrace);
+        if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
         // Auto-generate constructor if none was provided
         if (constructor == null) {

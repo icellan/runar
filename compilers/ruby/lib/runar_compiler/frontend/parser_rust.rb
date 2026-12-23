@@ -713,7 +713,12 @@ module RunarCompiler
 
           case peek.kind
           when TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE then depth += 1
-          when TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE then depth -= 1
+          when TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE
+            if depth.zero?
+              @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col)
+            else
+              depth -= 1
+            end
           end
           # Skip unknown top-level tokens
           advance

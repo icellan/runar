@@ -1003,7 +1003,10 @@ public final class RustParser {
                 methods.addAll(parseImplBlock(s));
             } else {
                 if (s.check(TOK_LPAREN) || s.check(TOK_LBRACKET) || s.check(TOK_LBRACE)) depth++;
-                else if (s.check(TOK_RPAREN) || s.check(TOK_RBRACKET) || s.check(TOK_RBRACE)) depth--;
+                else if (s.check(TOK_RPAREN) || s.check(TOK_RBRACKET) || s.check(TOK_RBRACE)) {
+                    if (depth == 0) s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), LexDiag.OUTSIDE_CONTRACT));
+                    else depth--;
+                }
                 s.advance();
             }
         }

@@ -19,7 +19,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, MOVE_SECOND_STRUCT, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { promoteTailReturns } from './tail-return.js';
 import { normalizeLoopCondition } from './loop-condition.js';
@@ -343,6 +343,8 @@ class MoveParser {
         if (!sawStruct) {
           sawStruct = true;
           ctorLoc = { file: this.file, line: kindToken.line, column: kindToken.column };
+        } else {
+          this.errors.push(makeDiagnostic(MOVE_SECOND_STRUCT, 'error', { file: this.file, line: kindToken.line, column: kindToken.column }));
         }
 
         // Struct name (skip, should match module name)
@@ -417,6 +419,7 @@ class MoveParser {
       }
     }
     this.expect('}');
+    if (this.current().type !== 'eof') this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
 
     // Determine parent class from property mutability. `unsafe module`
     // opts out of structural inference.

@@ -582,6 +582,8 @@ module RunarCompiler
             unless saw_struct
               saw_struct = true
               ctor_loc = kind_loc
+            else
+              @errors << Frontend.lex_error(MOVE_SECOND_STRUCT, @file_name, kind_loc.line, kind_loc.column)
             end
 
             # Struct name (skip, should match module name)
@@ -659,6 +661,7 @@ module RunarCompiler
           end
         end
         expect(TOK_RBRACE)
+        @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col) unless check(TOK_EOF)
 
         # Determine parent class from property mutability (skipped for the
         # explicit `unsafe module` spelling, which is authoritative).

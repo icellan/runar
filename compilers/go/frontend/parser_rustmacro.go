@@ -677,7 +677,11 @@ func (p *rustMacroParser) parse() *ContractNode {
 			case rustTokLParen, rustTokLBracket, rustTokLBrace:
 				depth++
 			case rustTokRParen, rustTokRBracket, rustTokRBrace:
-				depth--
+				if depth == 0 {
+					p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, p.current().line, p.current().col))
+				} else {
+					depth--
+				}
 			}
 			p.advance()
 		}

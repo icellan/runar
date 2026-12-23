@@ -25,6 +25,8 @@ from runar_compiler.frontend.parser_dispatch import ParseResult
 from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    MOVE_SECOND_STRUCT,
+    OUTSIDE_CONTRACT,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -603,6 +605,8 @@ class _MoveParser:
                 if not saw_struct:
                     saw_struct = True
                     ctor_loc = kind_loc
+                else:
+                    self.errors.append(Diagnostic(message=MOVE_SECOND_STRUCT, severity=Severity.ERROR, loc=kind_loc))
                 props = self._parse_move_struct()
                 if not is_unsafe and (
                     is_resource or any(not p.readonly for p in props)
@@ -623,6 +627,8 @@ class _MoveParser:
             self.advance()
 
         self.expect(TOK_RBRACE)
+        if not self.check(TOK_EOF):
+            self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
 
         # Build constructor from properties
         constructor = self._build_move_constructor(properties, ctor_loc)

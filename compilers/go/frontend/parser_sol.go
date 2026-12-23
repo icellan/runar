@@ -533,6 +533,9 @@ func (p *solParser) parseContract() (*ContractNode, error) {
 	}
 
 	p.expect(solTokRBrace)
+	if t := p.peek(); t.kind != solTokEOF {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, t.line, t.col))
+	}
 
 	if constructor == nil {
 		// Only non-initialized properties become constructor params

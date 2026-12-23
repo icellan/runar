@@ -605,6 +605,10 @@ public final class SolParser {
             }
 
             expect(TOK_RBRACE);
+            if (!check(TOK_EOF)) {
+                SourceLocation l = loc();
+                addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.OUTSIDE_CONTRACT));
+            }
 
             if (constructor == null) {
                 // R-114: synthesise one from the declared properties, with

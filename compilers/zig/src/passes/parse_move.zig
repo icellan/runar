@@ -960,6 +960,8 @@ const Parser = struct {
                 if (!saw_struct) {
                     saw_struct = true;
                     ctor_loc = kind_loc;
+                } else {
+                    self.addError(lex_diag.MOVE_SECOND_STRUCT);
                 }
                 const props = self.parseMoveStruct(parent_class);
                 for (props) |p| properties.append(self.allocator, p) catch {};
@@ -985,6 +987,7 @@ const Parser = struct {
         }
 
         _ = self.expect(.rbrace);
+        if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
         // Finalize property readonly flags based on parent class
         if (parent_class == .stateful_smart_contract) {

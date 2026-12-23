@@ -37,7 +37,7 @@ import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.j
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -514,7 +514,10 @@ class RustParser extends ParserCore<RustToken> {
 
       const kind = this.current().type;
       if (kind === '(' || kind === '[' || kind === '{') depth++;
-      else if (kind === ')' || kind === ']' || kind === '}') depth--;
+      else if (kind === ')' || kind === ']' || kind === '}') {
+        if (depth === 0) this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
+        else depth--;
+      }
       // Skip unknown top-level tokens
       this.advance();
     }

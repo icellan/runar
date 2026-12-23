@@ -38,6 +38,8 @@ from runar_compiler.frontend.sighash_directive import lost_directive_message, re
 from runar_compiler.frontend.input_limits import NestingCounter, assert_body_nesting, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    OUTSIDE_CONTRACT,
+    ZIG_MISSING_CONTRACT_MARKER,
     ZIG_LIST_COMMA,
     ZIG_STRUCT_INIT_DOT,
     JAVA_CHAR_LITERAL,
@@ -593,6 +595,8 @@ class _ZigParser:
         self._skip_runar_import()
 
         # Scan for `pub const Name = struct { ... };`
+        # F-0424: the import, one contract struct, and nothing else.
+        outside: SourceLocation | None = None
         while self._current().kind != TOK_EOF:
             if (self._current().kind == TOK_PUB
                     and self._peek_ahead(1).kind == TOK_CONST
@@ -600,9 +604,15 @@ class _ZigParser:
                     and self._peek_ahead(3).kind == TOK_ASSIGN):
                 contract = self._try_parse_contract_decl()
                 if contract is not None:
+                    if outside is None and self._current().kind != TOK_EOF:
+                        outside = self._loc()
+                    if outside is not None:
+                        self._errors.append(f"{self._file}:{outside.line}:{outside.column}: {OUTSIDE_CONTRACT}")
                     diagnostics = [Diagnostic(message=e, severity=Severity.ERROR)
                                    for e in self._errors]
                     return ParseResult(contract=contract, errors=diagnostics)
+            if outside is None:
+                outside = self._loc()
             self._advance()
 
         self._errors.append(
@@ -672,6 +682,7 @@ class _ZigParser:
         self._ctor_loc = self._loc()
         self._expect(TOK_STRUCT, "struct")
         self._expect(TOK_LBRACE, "{")
+        saw_marker = False
 
         while self._current().kind != TOK_RBRACE and self._current().kind != TOK_EOF:
             # Contract marker: pub const Contract = runar.SmartContract;
@@ -680,6 +691,7 @@ class _ZigParser:
                     and self._peek_ahead(2).kind == TOK_IDENT
                     and self._peek_ahead(2).value == "Contract"):
                 self._parse_contract_marker()
+                saw_marker = True
                 continue
 
             # Public method: pub fn name(...)
@@ -708,6 +720,8 @@ class _ZigParser:
 
         self._expect(TOK_RBRACE, "}")
         self._match(TOK_SEMICOLON)
+        if not saw_marker:
+            self._errors.append(f"{self._file}:{self._ctor_loc.line}:{self._ctor_loc.column}: {ZIG_MISSING_CONTRACT_MARKER}")
 
         # Collect property names mutated in any method body so we can
         # determine readonly flags in stateful contracts.

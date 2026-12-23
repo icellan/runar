@@ -659,6 +659,8 @@ const Parser = struct {
         }
 
         _ = self.expect(.rbrace); _ = self.expect(.semicolon);
+        // F-0424: the import, one contract struct, and nothing else.
+        if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
         if (parent_class == null) {
             self.addError("missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'");

@@ -267,6 +267,20 @@ export function missingInitializerMessage(name: string): string {
 export const PY_NONE_VALUE = 'None is not supported: Rúnar has no null value; initialise with an explicit value';
 
 /**
+ * F-0424: source before or after the one contract of a .runar.zig, .runar.sol
+ * or .runar.move file, and a stray closing bracket at the top level of a
+ * .runar.rs file, used to be skipped, so a method written there was lost.
+ */
+export const OUTSIDE_CONTRACT = 'unexpected source outside the contract: a contract file holds exactly one contract';
+
+/** F-0424: a second struct in a .runar.move module added its fields to the constructor. */
+export const MOVE_SECOND_STRUCT = 'more than one struct in the module: a contract module holds exactly one struct';
+
+/** F-0424: a .runar.zig struct without the marker is not a contract. */
+export const ZIG_MISSING_CONTRACT_MARKER =
+  "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'";
+
+/**
  * F-0427: `as` on a .runar.py import line is refused unless both names mean
  * the same built-in (see pyImportAliasRenames). Import lines are otherwise not
  * read, so `from runar import sha256 as hash160` compiled `hash160(x)` to

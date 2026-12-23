@@ -713,6 +713,8 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 			if !sawStruct {
 				sawStruct = true
 				ctorLoc = kindLoc
+			} else {
+				p.errors = append(p.errors, lexDiag(MoveSecondStructMsg, p.fileName, kindLoc.Line, kindLoc.Column))
 			}
 			props := p.parseMoveStruct()
 			properties = append(properties, props...)
@@ -734,6 +736,9 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 	}
 
 	p.expect(moveTokRBrace)
+	if t := p.peek(); t.kind != moveTokEOF {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, t.line, t.col))
+	}
 
 	// Build constructor from properties
 	constructor := p.buildMoveConstructor(properties, ctorLoc)

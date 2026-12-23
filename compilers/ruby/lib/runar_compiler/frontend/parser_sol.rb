@@ -520,6 +520,7 @@ module RunarCompiler
         end
 
         expect(TOK_RBRACE)
+        @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col) unless check(TOK_EOF)
 
         # Auto-generate constructor if not explicitly defined
         if constructor.nil?

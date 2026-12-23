@@ -653,6 +653,8 @@ public final class MoveParser {
                     if (!sawStruct) {
                         sawStruct = true;
                         ctorLoc = kindLoc;
+                    } else {
+                        errors.add(LexDiag.at(kindLoc.file(), kindLoc.line(), kindLoc.column(), LexDiag.MOVE_SECOND_STRUCT));
                     }
                     List<PropertyNode> props = parseStruct();
                     boolean anyMutable = false;
@@ -682,6 +684,10 @@ public final class MoveParser {
             }
 
             expect(Kind.RBRACE);
+            if (!check(Kind.EOF)) {
+                SourceLocation l = loc();
+                errors.add(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.OUTSIDE_CONTRACT));
+            }
 
             MethodNode constructor = buildConstructor(properties, ctorLoc);
 

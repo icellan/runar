@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -551,8 +551,17 @@ impl<'a> SolParser<'a> {
     // -----------------------------------------------------------------------
 
     fn parse_contract(&mut self) -> Option<ContractNode> {
-        // Skip any top-level pragmas, imports, or comments until we see 'contract'
+        // Skip top-level pragmas and imports until we see 'contract'. F-0424:
+        // nothing else may stand there.
+        let mut outside: Option<SourceLocation> = None;
         while *self.peek() != Token::Contract && *self.peek() != Token::Eof {
+            if matches!(self.peek(), Token::Ident(n) if n == "pragma" || n == "import") {
+                while *self.peek() != Token::Semicolon && *self.peek() != Token::Eof {
+                    self.advance();
+                }
+            } else if outside.is_none() {
+                outside = Some(self.loc());
+            }
             self.advance();
         }
 
@@ -560,6 +569,10 @@ impl<'a> SolParser<'a> {
             self.errors
                 .push(Diagnostic::error("No 'contract' declaration found", None));
             return None;
+        }
+
+        if outside.is_some() {
+            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, outside));
         }
 
         // N-490: a synthesized constructor is anchored at the `contract` keyword.
@@ -624,6 +637,10 @@ impl<'a> SolParser<'a> {
         }
 
         self.expect(&Token::RBrace);
+        if *self.peek() != Token::Eof {
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, Some(loc)));
+        }
 
         // R-114: a `.runar.sol` with no constructor is VALID — synthesise one
         // from the declared properties, with super() first (CLAUDE.md,

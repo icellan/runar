@@ -23,6 +23,7 @@ from runar_compiler.frontend.parser_dispatch import ParseResult
 from runar_compiler.frontend.input_limits import NestingCounter, assert_ast_nesting, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
+    OUTSIDE_CONTRACT,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
@@ -456,6 +457,8 @@ class _SolParser:
                     properties.append(prop)
 
         self.expect(TOK_RBRACE)
+        if not self.check(TOK_EOF):
+            self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
 
         if constructor is None:
             # R-114: synthesise one from the declared properties, with super()

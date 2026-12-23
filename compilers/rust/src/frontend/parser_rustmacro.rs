@@ -9,7 +9,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::identifier_collision::DeclaredIdents;
@@ -549,7 +549,14 @@ impl RustDslParser {
             } else {
                 match self.current().typ {
                     TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
-                    TokenType::RParen | TokenType::RBracket | TokenType::RBrace => depth -= 1,
+                    TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
+                        if depth == 0 {
+                            let loc = self.loc();
+                            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, Some(loc)));
+                        } else {
+                            depth -= 1;
+                        }
+                    }
                     _ => {}
                 }
                 self.advance_clone();

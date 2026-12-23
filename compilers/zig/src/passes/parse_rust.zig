@@ -852,7 +852,9 @@ const Parser = struct {
             } else {
                 switch (self.current.kind) {
                     .lparen, .lbracket, .lbrace => depth += 1,
-                    .rparen, .rbracket, .rbrace => depth -= 1,
+                    .rparen, .rbracket, .rbrace => {
+                        if (depth == 0) self.addError(lex_diag.OUTSIDE_CONTRACT) else depth -= 1;
+                    },
                     else => {},
                 }
                 _ = self.bump();
