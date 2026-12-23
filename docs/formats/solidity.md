@@ -320,7 +320,7 @@ contract CovenantVault is SmartContract {
 }
 ```
 
-This contract demonstrates the covenant pattern: the locking script constrains not just *who* can spend the funds, but *how* they may be spent. It constructs the expected P2PKH output on-chain and verifies its hash against the transaction's `hashOutputs` field, enforcing both the destination and the minimum amount at the consensus level.
+This contract demonstrates the covenant pattern: the locking script constrains not just *who* can spend the funds, but *how* they may be spent. It constructs the expected P2PKH output on-chain and verifies its hash against the transaction's `hashOutputs` field, enforcing both the destination and the exact amount (`minAmount` satoshis, no more and no less) at the consensus level.
 
 ### FungibleToken
 
