@@ -328,7 +328,8 @@ const OVER_REFUSED: { name: string; text: string; alsoRefuse?: string[] }[] = [
   { name: 'object type with a function-typed property', text: src(`assert(a as Foo<{ x: (p: A) => B }> > b);${TAIL}`) },
   { name: 'object type with a call signature', text: src(`assert(a as Foo<{ (x: A): B }> > b);${TAIL}`) },
   { name: 'import type argument', text: src(`assert(a as Foo<import('x').Y> > b);${TAIL}`) },
-  { name: 'empty type argument list', text: src(`assert(a as Foo<> > b);${TAIL}`), alsoRefuse: ['go'] },
+  // Rust refuses this since the swc 48 upgrade (85fae5e48, EmptyTypeArgumentList).
+  { name: 'empty type argument list', text: src(`assert(a as Foo<> > b);${TAIL}`), alsoRefuse: ['go', 'rust'] },
   { name: 'object type with `=` in it', text: src(`assert(a as Foo<{ x: c = a }> > b);${TAIL}`), alsoRefuse: ['go', 'rust'] },
 ];
 
