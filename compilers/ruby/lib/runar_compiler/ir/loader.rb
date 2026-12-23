@@ -114,18 +114,18 @@ module RunarCompiler
       program
     end
 
-    # F-0251: hold a program handed over as an object to the loader's rules.
-    # The rules read the shape the loader builds (string-keyed array chains,
-    # decoded constants), so they run on the program the loader would build
-    # from this one's --emit-ir serialization. Raises ArgumentError with the
-    # loader's words. Refuse-only: +program+ itself is never changed.
+    # F-0251: hold a program handed over as an object to the loader's rules, and
+    # return the program they were run on, for the caller to compile. That is
+    # the program the loader would build from this one's --emit-ir
+    # serialization: a separate copy, so nothing the caller does to its own
+    # program afterwards reaches the compiler. +program+ is never changed.
+    # Raises ArgumentError with the loader's words.
     #
-    # The size and nesting bounds are not run: they guard the JSON decoder.
-    # D9 (no SigHashPreimage property) and D25 (continuation binding) are not
-    # run either: test_deserialize_state_types.rb and
-    # test_f0755_partial_fixed_array_bake.rb compile such programs through
-    # this entry.
-    def self.validate_program!(program)
+    # Every field must be equal in the two. A field held twice (a constant or a
+    # value reference, raw and decoded) whose halves disagree would otherwise
+    # compile to a script the caller did not ask for. The size and nesting
+    # bounds are not run: they guard the JSON decoder.
+    def self.checked_program(program)
       require_relative "../cli"
       begin
         d = JSON.parse(JSON.generate(CLI._anf_to_camel_dict(program), max_nesting: false), max_nesting: false)
@@ -141,26 +141,65 @@ module RunarCompiler
       Frontend::ReservedNames.assert_no_reserved_ir_names!(d)
 
       loaded = _program_from_document(d)
-      program.methods.zip(loaded.methods) { |m, l| _assert_constants_decoded!(m.name, m.body, l.body) }
-      _assert_program_rules!(loaded, d9_and_d25: false)
+      _match_program!(program, loaded)
+      _assert_program_rules!(loaded)
+      loaded
     end
 
-    DECODED_CONST_FIELDS = %i[const_bool const_int const_big_int const_string].freeze
-
-    # Codegen reads the decoded constant, the rules read the serialized one:
-    # a program whose two disagree would be checked as one script and
-    # compiled as another.
-    def self._assert_constants_decoded!(method, got, want)
-      (got || []).zip(want || []) do |g, w|
-        gv = g.value
-        wv = w.value
-        if gv.kind == "load_const" && DECODED_CONST_FIELDS.any? { |f| !gv.send(f).eql?(wv.send(f)) }
-          raise ArgumentError, "IR validation: method #{method} binding #{g.name}: the decoded load_const " \
-                               "value does not match its serialized value #{gv.raw_value}; decode the " \
-                               "program with decode_constants (as the IR loader does) before compiling it"
-        end
-        %i[then else_ body].each { |f| _assert_constants_decoded!(method, gv.send(f), wv.send(f)) }
+    def self._match_program!(got, want)
+      _match_fields!("program", got, want, %i[contract_name])
+      _match_field!("program", :parent_class, got.parent_class || "", want.parent_class)
+      _match_lists!("program", :properties, got.properties, want.properties) do |g, w|
+        at = "property #{g.name}"
+        _match_fields!(at, g, w, %i[name type readonly initial_value])
+        # The frontend keys the chain by symbols, the loader by strings.
+        chain = g.synthetic_array_chain&.map { |e| e.is_a?(Hash) ? e.transform_keys(&:to_s) : e }
+        _match_field!(at, :synthetic_array_chain, chain, w.synthetic_array_chain)
       end
+      _match_lists!("program", :methods, got.methods, want.methods) do |g, w|
+        at = "method #{g.name}"
+        _match_fields!(at, g, w, %i[name is_public])
+        # The wire form leaves the default sighash mode out.
+        mode = g.sighash_type
+        mode = nil if mode == Frontend::SighashDirective::SIGHASH_DEFAULT
+        _match_field!(at, :sighash_type, mode, w.sighash_type)
+        _match_lists!(at, :params, g.params, w.params) { |gp, wp| _match_fields!(at, gp, wp, %i[name type]) }
+        _match_bindings!(at, :body, g.body, w.body)
+      end
+    end
+
+    NESTED_BINDING_FIELDS = %i[then else_ body].freeze
+    # raw_value is what the other fields were decoded from; preserve is copied.
+    MATCHED_VALUE_FIELDS = (ANFValue::FIELDS - NESTED_BINDING_FIELDS - %i[raw_value preserve]).freeze
+
+    def self._match_bindings!(at, field, got, want)
+      _match_lists!(at, field, got, want) do |g, w|
+        here = "#{at} binding #{g.name}"
+        _match_field!(here, :name, g.name, w.name)
+        _match_fields!(here, g.value, w.value, MATCHED_VALUE_FIELDS)
+        # The IR does not carry these two; the source map and the @embedAlways
+        # dead-code opt-out need them.
+        w.source_loc = g.source_loc.dup
+        w.value.preserve = g.value.preserve
+        NESTED_BINDING_FIELDS.each { |f| _match_bindings!(here, f, g.value.send(f), w.value.send(f)) }
+      end
+    end
+
+    def self._match_lists!(at, field, got, want)
+      _match_field!(at, field, got&.length, want&.length)
+      (got || []).zip(want || []) { |g, w| yield g, w }
+    end
+
+    def self._match_fields!(at, got, want, fields)
+      fields.each { |f| _match_field!(at, f, got.send(f), want.send(f)) }
+    end
+
+    def self._match_field!(at, field, got, want)
+      return if got.eql?(want)
+
+      raise ArgumentError, "IR validation: #{at}: #{field} does not match its serialized value " \
+                           "(#{got.inspect}, serialized #{want.inspect}); decode the program with " \
+                           "decode_constants (as the IR loader does) before compiling it"
     end
 
     # Build the typed program of a parsed IR document, constants decoded.
@@ -175,7 +214,7 @@ module RunarCompiler
     end
 
     # The rules that read the decoded program rather than the JSON document.
-    def self._assert_program_rules!(program, d9_and_d25: true)
+    def self._assert_program_rules!(program)
       # D15 / GK-BUG-015: a repeated method name, before anything looks a
       # method up by name.
       PreimageRules.assert_unique_method_names!(program)
@@ -204,7 +243,7 @@ module RunarCompiler
 
       # D15: D9 / GK-GAP-010 / D14 re-derived on the ANF (shared rule and
       # diagnostics, 7 tiers; see preimage_rules.rb).
-      PreimageRules.assert!(program, property_rule: d9_and_d25)
+      PreimageRules.assert!(program)
 
       # D26: IR input skips typecheck's locktime-domain rule (stateless and
       # stateful programs alike; see locktime_domain.rb).
@@ -218,7 +257,7 @@ module RunarCompiler
       # input (SINGLE, or the hidden spent-outpoint field); checked last among
       # the IR frontend rules so every earlier, more specific diagnostic keeps
       # precedence. See stateful_scaffold.rb.
-      if d9_and_d25 && _effective_parent_class(program) == "StatefulSmartContract"
+      if _effective_parent_class(program) == "StatefulSmartContract"
         d25_err = StatefulScaffold.continuation_binding_error(program)
         raise ArgumentError, d25_err if d25_err
       end

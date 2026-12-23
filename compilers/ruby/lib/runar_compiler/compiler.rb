@@ -743,15 +743,15 @@ module RunarCompiler
   #   before folding and the EC optimizer. The caller's program is not mutated.
   #
   # F-0251: the program is first held to the IR loader's rules
-  # (IR.validate_program!), so a caller-built program is refused as the same
-  # program read from an IR file is. The IR and source entry points call
+  # (IR.checked_program), so a caller-built program is refused as the same
+  # program read from an IR file is, and the program those rules were run on is
+  # the one compiled. The IR and source entry points call
   # _compile_from_program: the loader has run these rules already, and the
   # source path's ANF comes from this tier's own frontend.
   # @return [Artifact]
   def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil)
     require_relative "ir/loader"
-    IR.validate_program!(program)
-    _compile_from_program(program, disable_constant_folding: disable_constant_folding,
+    _compile_from_program(IR.checked_program(program), disable_constant_folding: disable_constant_folding,
                                    constructor_args: constructor_args, ir_input: true)
   end
 

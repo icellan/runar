@@ -132,9 +132,8 @@ module RunarCompiler
         end
       end
 
-      # +property_rule+ false leaves D9 out (see IR.validate_program!).
-      def self.errors(program, property_rule: true)
-        errors = (program.properties || []).select { |p| property_rule && p.type == SHP }
+      def self.errors(program)
+        errors = (program.properties || []).select { |p| p.type == SHP }
                                            .map { |p| Frontend.preimage_property_message(p.name) }
         # A method_call resolves exactly as stack lowering inlines it: to the
         # LAST non-public, non-constructor method of that name
@@ -240,8 +239,8 @@ module RunarCompiler
         end
       end
 
-      def self.assert!(program, property_rule: true)
-        errs = errors(program, property_rule: property_rule)
+      def self.assert!(program)
+        errs = errors(program)
         raise ArgumentError, "IR validation: #{errs.join('; ')}" unless errs.empty?
       end
     end

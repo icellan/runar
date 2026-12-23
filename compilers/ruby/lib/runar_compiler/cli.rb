@@ -532,7 +532,10 @@ module RunarCompiler
 
           if name_str == "raw_value"
             begin
-              d["value"] = v.is_a?(String) ? JSON.parse(v) : v
+              # JSON text from the frontend, the decoded value from the IR
+              # loader (F-0251): the hex constant "3030" is not a number.
+              decoded = !v.is_a?(String) || v == obj.const_string
+              d["value"] = decoded ? v : JSON.parse(v)
             rescue JSON::ParserError, TypeError
               d["value"] = v
             end

@@ -110,8 +110,8 @@ class TestDeserializeStateTypes < Minitest::Test
     val_result = RunarCompiler::Frontend.validate(parse_result.contract)
     if ts_type == "SigHashPreimage"
       # D9: no property may hold a SigHashPreimage, so validate refuses this
-      # source; the codegen below is still reachable from IR (`--ir`), and
-      # this test pins it there.
+      # source, and compile_from_program and the IR loader refuse its ANF
+      # (F-0251). The codegen bytes are pinned below the rules.
       assert(val_result.errors.map(&:format_message).any? { |m| m.include?("property 'value' cannot hold a SigHashPreimage") },
              "D9: validate must refuse a SigHashPreimage state field")
     else
@@ -122,6 +122,13 @@ class TestDeserializeStateTypes < Minitest::Test
     assert_empty tc_result.errors.map(&:format_message), "unexpected type check errors"
 
     program = RunarCompiler::Frontend.lower_to_anf(parse_result.contract)
+    if ts_type == "SigHashPreimage"
+      err = assert_raises(ArgumentError) do
+        RunarCompiler.compile_from_program(program, disable_constant_folding: true)
+      end
+      assert_includes err.message, "property 'value' cannot hold a SigHashPreimage"
+      return RunarCompiler.send(:_compile_from_program, program, disable_constant_folding: true, ir_input: true)
+    end
     RunarCompiler.compile_from_program(program, disable_constant_folding: true)
   end
 
