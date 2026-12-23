@@ -292,9 +292,10 @@ export const PY_IMPORT_ALIAS =
 /**
  * False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
  * spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+ * The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
  */
 export function pyImportAliasRenames(name: string, alias: string): boolean {
-  const fold = (s: string) => s.replaceAll('_', '').toLowerCase();
+  const fold = (s: string) => s.replaceAll('_', '').replace(/(?<=.).+/, (rest) => rest.toLowerCase());
   return fold(name) !== fold(alias) && !(name === 'bool_cast' && alias === 'bool');
 }
 

@@ -272,9 +272,13 @@ const PyImportAliasMsg = "import aliases that rename what they import are not su
 
 // pyImportAliasRenames is false for `require_output_p2pkh as requireOutputP2PKH`
 // (one name in two spellings) and for `bool_cast as bool`, the Python package's
-// name for `bool`.
+// name for `bool`. The first letters must agree in case: `Sha256` is a type and
+// `sha256` a hash.
 func pyImportAliasRenames(name, alias string) bool {
-	fold := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
+	fold := func(s string) string {
+		s = strings.ReplaceAll(s, "_", "")
+		return s[:min(1, len(s))] + strings.ToLower(s[min(1, len(s)):])
+	}
 	return fold(name) != fold(alias) && !(name == "bool_cast" && alias == "bool")
 }
 

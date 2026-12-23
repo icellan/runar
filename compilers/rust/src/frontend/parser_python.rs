@@ -1389,17 +1389,8 @@ impl<'a> PyParser<'a> {
         // or: import X
         if *self.peek() == Token::From {
             self.advance(); // 'from'
-            // consume module path
-            while *self.peek() != Token::Import
-                && *self.peek() != Token::Newline
-                && *self.peek() != Token::Eof
-            {
-                self.advance();
-            }
-            if self.match_tok(&Token::Import) {
-                // consume imported names
-                self.skip_imported_names();
-            }
+            // consume the module path and the imported names
+            self.skip_imported_names();
         } else if *self.peek() == Token::Import {
             self.advance();
             self.skip_imported_names();

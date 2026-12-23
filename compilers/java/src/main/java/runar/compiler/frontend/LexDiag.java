@@ -394,10 +394,13 @@ final class LexDiag {
     /**
      * False for {@code require_output_p2pkh as requireOutputP2PKH} (one name in
      * two spellings) and for {@code bool_cast as bool}, the Python package's
-     * name for {@code bool}.
+     * name for {@code bool}. The first letters must agree in case:
+     * {@code Sha256} is a type and {@code sha256} a hash.
      */
     static boolean pyImportAliasRenames(String name, String alias) {
-        return !name.replace("_", "").equalsIgnoreCase(alias.replace("_", ""))
+        String n = name.replace("_", "");
+        String a = alias.replace("_", "");
+        return (!n.equalsIgnoreCase(a) || !n.regionMatches(0, a, 0, 1))
             && !(name.equals("bool_cast") && alias.equals("bool"));
     }
 

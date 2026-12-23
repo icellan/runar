@@ -814,10 +814,7 @@ module RunarCompiler
       def parse_import_line
         if check_ident("from")
           advance # 'from'
-          until check_ident("import") || check(TOK_NEWLINE) || check(TOK_EOF)
-            advance
-          end
-          skip_imported_names if match_ident("import")
+          skip_imported_names
         elsif check_ident("import")
           advance
           skip_imported_names

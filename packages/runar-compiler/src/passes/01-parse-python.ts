@@ -802,18 +802,12 @@ class PyParser {
     // or: import X
     if (this.peek().type === 'from') {
       this.advance(); // 'from'
-      // consume module path
-      while (this.peek().type !== 'import' && this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') {
-        this.advance();
-      }
-      if (this.match('import')) {
-        // consume imported names
-        while (this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') {
-          if (this.checkIdent('as') && pyImportAliasRenames(this.tokens[this.pos - 1]!.value, this.tokens[this.pos + 1]!.value)) {
-            this.errors.push(makeDiagnostic(PY_IMPORT_ALIAS, 'error', this.loc()));
-          }
-          this.advance();
+      // consume the module path and the imported names
+      while (this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') {
+        if (this.checkIdent('as') && pyImportAliasRenames(this.tokens[this.pos - 1]!.value, this.tokens[this.pos + 1]!.value)) {
+          this.errors.push(makeDiagnostic(PY_IMPORT_ALIAS, 'error', this.loc()));
         }
+        this.advance();
       }
     } else if (this.peek().type === 'import') {
       this.advance();

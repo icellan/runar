@@ -171,8 +171,10 @@ module RunarCompiler
 
     # False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
     # spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+    # The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
     def self.py_import_alias_renames?(name, name_alias)
-      name.delete("_").downcase != name_alias.delete("_").downcase && [name, name_alias] != %w[bool_cast bool]
+      fold = ->(s) { s.delete("_").sub(/(?<=.).+/, &:downcase) }
+      fold.call(name) != fold.call(name_alias) && [name, name_alias] != %w[bool_cast bool]
     end
 
     # When the name is a parameter and the statement sits in an if branch or a

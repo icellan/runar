@@ -509,14 +509,18 @@ pub const py_import_alias = "import aliases that rename what they import are not
 
 /// False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
 /// spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+/// The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
 pub fn pyImportAliasRenames(name: []const u8, alias: []const u8) bool {
     if (std.mem.eql(u8, name, "bool_cast") and std.mem.eql(u8, alias, "bool")) return false;
     var i: usize = 0;
     var j: usize = 0;
+    var first = true;
     while (true) {
         while (i < name.len and name[i] == '_') i += 1;
         while (j < alias.len and alias[j] == '_') j += 1;
         if (i == name.len or j == alias.len) return i != name.len or j != alias.len;
+        if (first and name[i] != alias[j]) return true;
+        first = false;
         if (std.ascii.toLower(name[i]) != std.ascii.toLower(alias[j])) return true;
         i += 1;
         j += 1;

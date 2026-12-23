@@ -212,9 +212,11 @@ PY_IMPORT_ALIAS = "import aliases that rename what they import are not supported
 def py_import_alias_renames(name: str, alias: str) -> bool:
     """False for ``require_output_p2pkh as requireOutputP2PKH`` (one name in two
     spellings) and for ``bool_cast as bool``, the Python package's name for
-    ``bool``."""
+    ``bool``. The first letters must agree in case: ``Sha256`` is a type and
+    ``sha256`` a hash."""
     def fold(s: str) -> str:
-        return s.replace("_", "").lower()
+        s = s.replace("_", "")
+        return s[:1] + s[1:].lower()
 
     return fold(name) != fold(alias) and (name, alias) != ("bool_cast", "bool")
 

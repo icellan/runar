@@ -106,8 +106,12 @@ pub const PY_IMPORT_ALIAS: &str = "import aliases that rename what they import a
 
 /// False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
 /// spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+/// The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
 pub fn py_import_alias_renames(name: &str, alias: &str) -> bool {
-    let fold = |s: &str| s.replace('_', "").to_lowercase();
+    let fold = |s: &str| {
+        let s = s.replace('_', "");
+        s.chars().next().map(|c| (c, s.to_lowercase()))
+    };
     fold(name) != fold(alias) && !(name == "bool_cast" && alias == "bool")
 }
 
