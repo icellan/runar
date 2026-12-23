@@ -1845,14 +1845,11 @@ export class RunarInterpreter {
         for (let i = 0; i < depth; i++) {
           const sibling = proof.subarray(i * 32, (i + 1) * 32);
           const bit = (index >> BigInt(i)) & 1n;
-          const preimage = new Uint8Array(64);
-          if (bit === 1n) {
-            preimage.set(sibling, 0);
-            preimage.set(current, 32);
-          } else {
-            preimage.set(current, 0);
-            preimage.set(sibling, 32);
-          }
+          // F-0389: OP_CAT, as the script does it. The leaf length is not gated
+          // on chain, so a fixed 64-byte buffer padded or cut an odd-sized one.
+          const preimage = bit === 1n
+            ? Buffer.concat([sibling, current])
+            : Buffer.concat([current, sibling]);
           const h1 = createHash('sha256').update(preimage).digest();
           current = useSha256
             ? new Uint8Array(h1)
