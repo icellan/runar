@@ -1388,36 +1388,86 @@ impl<'a> GoParser<'a> {
     }
 
     /// F-0256: consume one package-scope `const` / `var` / non-contract `type`
-    /// declaration, and nothing after it. It ends where Go's does: at a `;`,
-    /// or at a line break after a token Go would insert one behind, outside
-    /// every bracket. A closing bracket that opens nothing here ends it too,
-    /// for the caller to refuse.
+    /// declaration, up to a `;` or a line break where Go inserts one. A
+    /// declaration that starts inside it means that it is unfinished: that is
+    /// refused, or the declaration would vanish with it.
     fn skip_ignored_decl(&mut self) {
+        let first = self.advance(); // const / var / type
+        let mut prev = first.clone();
         let mut depth = 0usize;
-        let mut prev = self.advance(); // const / var / type
         loop {
-            let tok = self.current();
-            let new_line = tok.line > prev.line && matches!(prev.typ,
+            let tok = self.current().clone();
+            let complete = matches!(prev.typ,
                 TokenType::Ident(_) | TokenType::Number(_) | TokenType::StringLit(_) | TokenType::True | TokenType::False
                 | TokenType::RParen | TokenType::RBracket | TokenType::RBrace);
-            if depth == 0 && new_line {
+            if depth == 0 && complete && tok.line > prev.line {
+                return;
+            }
+            let closes = matches!(tok.typ, TokenType::RParen | TokenType::RBracket | TokenType::RBrace);
+            if matches!(tok.typ, TokenType::Eof) || (depth == 0 && (closes || matches!(tok.typ, TokenType::Semi))) {
+                if depth > 0 || !complete {
+                    self.refuse_unfinished_decl(&first);
+                }
+                return;
+            }
+            if self.starts_func_decl()
+                || (depth == 0
+                    && matches!(tok.typ, TokenType::Type | TokenType::Const | TokenType::Var | TokenType::Import | TokenType::Package))
+            {
+                self.refuse_unfinished_decl(&first);
                 return;
             }
             match tok.typ {
-                // An unclosed bracket ran over every later declaration.
-                TokenType::Eof if depth > 0 => return self.refuse_non_declaration(),
-                TokenType::Eof => return,
-                TokenType::Semi if depth == 0 => return,
                 TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
-                TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
-                    if depth == 0 {
-                        return;
-                    }
-                    depth -= 1;
-                }
+                _ if closes => depth -= 1,
                 _ => {}
             }
             prev = self.advance();
+        }
+    }
+
+    /// F-0256: at `func Name` or `func (...) Name(`, which only a declaration
+    /// has.
+    fn starts_func_decl(&self) -> bool {
+        if !matches!(self.current().typ, TokenType::Func) {
+            return false;
+        }
+        let typ = |i: usize| self.tokens.get(i).map(|t| &t.typ);
+        let mut i = self.pos + 1;
+        if !matches!(typ(i), Some(TokenType::LParen)) {
+            return matches!(typ(i), Some(TokenType::Ident(_)));
+        }
+        let mut depth = 0usize;
+        loop {
+            match typ(i) {
+                None | Some(TokenType::Eof) => return false,
+                Some(TokenType::LParen) => depth += 1,
+                Some(TokenType::RParen) => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+            if depth == 0 {
+                return matches!(typ(i), Some(TokenType::Ident(_))) && matches!(typ(i + 1), Some(TokenType::LParen));
+            }
+        }
+    }
+
+    fn refuse_unfinished_decl(&mut self, first: &Token) {
+        let msg = format!(
+            "unexpected {} in the {} declaration at line {}",
+            self.current_text(),
+            format!("{:?}", first.typ).to_lowercase(),
+            first.line
+        );
+        let loc = self.loc();
+        self.errors.push(Diagnostic::error(msg, Some(loc)));
+    }
+
+    /// The current token as diagnostics name it.
+    fn current_text(&self) -> String {
+        match &self.current().typ {
+            TokenType::Ident(name) => name.clone(),
+            other => format!("{:?}", other),
         }
     }
 
@@ -1426,10 +1476,7 @@ impl<'a> GoParser<'a> {
     /// to be skipped silently, so a stray `}` ended a method early and the
     /// statements after it, a signature check included, vanished.
     fn refuse_non_declaration(&mut self) {
-        let found = match &self.current().typ {
-            TokenType::Ident(name) => name.clone(),
-            other => format!("{:?}", other),
-        };
+        let found = self.current_text();
         self.errors.push(Diagnostic::error(
             format!("expected declaration, found {}", found),
             Some(self.loc()),

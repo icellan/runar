@@ -680,6 +680,7 @@ class GoParser extends ParserCore<GoToken> {
     if (this.current().type === 'package') {
       this.advance();
       if (this.current().type === 'ident') this.advance();
+      while (this.current().type === ';') this.advance();
     }
 
     // Skip `import runar "..."`
@@ -690,12 +691,17 @@ class GoParser extends ParserCore<GoToken> {
 
     // Parse top-level declarations
     while (this.current().type !== 'eof') {
-      if (this.current().type === 'type') {
+      const t = this.current();
+      if (t.type === ';') {
+        this.advance();
+      } else if (t.type === 'type' && this.tokens[this.pos + 2]?.type === 'struct') {
         structs.push(this.parseStructDecl());
-      } else if (this.current().type === 'func') {
+      } else if (t.type === 'func') {
         funcs.push(this.parseFuncDecl());
+      } else if (t.type === 'type' || t.type === 'var' || (t.type === 'ident' && t.value === 'const')) {
+        this.skipIgnoredDecl();
       } else {
-        this.advance(); // skip unknown top-level tokens
+        this.refuseNonDeclaration();
       }
     }
     this.reportStrayDirectives();
@@ -833,6 +839,75 @@ class GoParser extends ParserCore<GoToken> {
   // Import skipping
   // -----------------------------------------------------------------------
 
+  /**
+   * F-0256: consume one package-scope `const` / `var` / non-contract `type`
+   * declaration, up to a `;` or a line break where Go inserts one. A
+   * declaration that starts inside it means that it is unfinished: that is
+   * refused, or the declaration would vanish with it.
+   */
+  private skipIgnoredDecl(): void {
+    const first = this.advance();
+    let prev = first;
+    let depth = 0;
+    for (;;) {
+      const t = this.current();
+      const complete = prev !== first &&
+        ['ident', 'number', 'hexstring', 'string', 'backtick', 'true', 'false', ')', ']', '}'].includes(prev.type);
+      if (depth === 0 && complete && t.line > prev.line) return;
+      const closes = t.type === ')' || t.type === ']' || t.type === '}';
+      if (t.type === 'eof' || (depth === 0 && (closes || t.type === ';'))) {
+        if (depth > 0 || !complete) this.refuseUnfinishedDecl(first);
+        return;
+      }
+      if (this.startsFuncDecl() || (depth === 0 && (['type', 'var', 'import', 'package'].includes(t.type) ||
+          (t.type === 'ident' && t.value === 'const')))) {
+        this.refuseUnfinishedDecl(first);
+        return;
+      }
+      if (t.type === '(' || t.type === '[' || t.type === '{') depth++;
+      else if (closes) depth--;
+      prev = this.advance();
+    }
+  }
+
+  /** F-0256: at `func Name` or `func (...) Name(`, which only a declaration has. */
+  private startsFuncDecl(): boolean {
+    if (this.current().type !== 'func') return false;
+    let i = this.pos + 1;
+    if (this.tokens[i]?.type === '(') {
+      let depth = 0;
+      do {
+        const type = this.tokens[i]?.type;
+        if (type === undefined || type === 'eof') return false;
+        if (type === '(') depth++;
+        else if (type === ')') depth--;
+        i++;
+      } while (depth > 0);
+      return this.tokens[i]?.type === 'ident' && this.tokens[i + 1]?.type === '(';
+    }
+    return this.tokens[i]?.type === 'ident';
+  }
+
+  private refuseUnfinishedDecl(first: GoToken): void {
+    const t = this.current();
+    this.errors.push(makeDiagnostic(
+      `unexpected ${t.value || 'end of file'} in the ${first.value} declaration at line ${first.line}`, 'error', this.loc()));
+  }
+
+  /**
+   * F-0256: the current token begins no top-level declaration. Report it, as
+   * go/parser does, and resume at the next one. It used to be skipped, so a
+   * stray `}` ended a method early and the statements after it, a signature
+   * check included, vanished.
+   */
+  private refuseNonDeclaration(): void {
+    this.errors.push(makeDiagnostic(`expected declaration, found ${this.current().value}`, 'error', this.loc()));
+    do {
+      this.advance();
+    } while (!['func', 'type', 'var', 'eof'].includes(this.current().type) &&
+      !(this.current().type === 'ident' && this.current().value === 'const'));
+  }
+
   private skipImports(): void {
     while (this.current().type === 'import') {
       this.advance();
@@ -846,12 +921,10 @@ class GoParser extends ParserCore<GoToken> {
       } else {
         // import runar "..."
         // Could be: import ident "string"
-        while (this.current().type !== 'eof') {
-          const t = this.current().type;
-          if (t === 'type' || t === 'func' || t === 'import' || t === 'package' || t === 'var') break;
-          this.advance();
-        }
+        if (this.current().type === 'ident' || this.current().type === '.') this.advance();
+        if (this.current().type === 'string' || this.current().type === 'hexstring') this.advance();
       }
+      while (this.current().type === ';') this.advance();
     }
   }
 

@@ -1314,9 +1314,12 @@ const Parser = struct {
                 if (self.parseFuncDecl()) |f| {
                     funcs.append(self.allocator, f) catch {};
                 }
-            } else {
-                // Skip unknown top-level tokens
+            } else if (self.checkIdent("const") or self.checkIdent("var")) {
+                self.skipIgnoredDecl(self.bump());
+            } else if (self.current.kind == .semicolon) {
                 _ = self.bump();
+            } else {
+                self.refuseNonDeclaration();
             }
         }
         self.reportStrayDirectives();
@@ -1421,6 +1424,7 @@ const Parser = struct {
         _ = self.bump(); // consume 'package'
         // Consume package name
         if (self.current.kind == .ident) _ = self.bump();
+        while (self.current.kind == .semicolon) _ = self.bump();
     }
 
     fn skipImportDecl(self: *Parser) void {
@@ -1435,11 +1439,12 @@ const Parser = struct {
                     _ = self.bump();
                 }
                 if (self.current.kind == .rparen) _ = self.bump();
-            } else if (self.current.kind == .ident) {
+            } else if (self.current.kind == .ident or self.current.kind == .dot) {
                 // import alias "path"
                 _ = self.bump(); // alias
                 if (self.current.kind == .string_literal) _ = self.bump();
             }
+            while (self.current.kind == .semicolon) _ = self.bump();
         }
     }
 
@@ -1457,8 +1462,12 @@ const Parser = struct {
     fn parseTypeDecl(self: *Parser) TypeDeclResult {
         const empty = TypeDeclResult{ .found = false, .name = "", .parent_class = .smart_contract, .properties = &.{} };
 
-        _ = self.bump(); // consume 'type'
+        const type_tok = self.bump(); // consume 'type'
 
+        if (self.current.kind == .lparen) {
+            self.skipIgnoredDecl(type_tok);
+            return empty;
+        }
         if (self.current.kind != .ident) {
             self.addError("expected type name after 'type'");
             return empty;
@@ -1467,7 +1476,7 @@ const Parser = struct {
 
         if (!self.checkIdent("struct")) {
             // Not a struct declaration; skip to end
-            self.skipToEndOfDecl();
+            self.skipIgnoredDecl(type_tok);
             return empty;
         }
         const struct_loc = self.tokenSourceLoc(self.bump()); // consume 'struct'
@@ -1482,6 +1491,11 @@ const Parser = struct {
 
         // Parse struct fields
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
+            // F-0256: an unclosed struct must not take the next method with it.
+            if (self.startsFuncDecl()) {
+                self.refuseUnfinishedDecl(type_tok);
+                return empty;
+            }
             // Check for embedded parent class: runar.SmartContract or runar.StatefulSmartContract
             if (self.checkIdent("runar") and self.tokenizer.peek() == '.') {
                 const embed_tok = self.bump(); // consume 'runar'
@@ -1574,6 +1588,75 @@ const Parser = struct {
             .properties = properties.items,
             .struct_loc = struct_loc,
         };
+    }
+
+    /// F-0256: consume the rest of one package-scope `const` / `var` /
+    /// non-contract `type` declaration (`first` is its keyword), up to a `;`
+    /// or a line break where Go inserts one. A declaration that starts inside
+    /// it means that it is unfinished: that is refused, or the declaration
+    /// would vanish with it.
+    fn skipIgnoredDecl(self: *Parser, first: Token) void {
+        var prev: ?Token = null; // null at the keyword
+        var depth: usize = 0;
+        while (true) {
+            const t = self.current;
+            const complete = if (prev) |p| switch (p.kind) {
+                .ident, .number, .string_literal, .backtick_string, .rparen, .rbracket, .rbrace => true,
+                else => false,
+            } else false;
+            if (depth == 0 and complete and t.line > prev.?.line) return;
+            const closes = t.kind == .rparen or t.kind == .rbracket or t.kind == .rbrace;
+            if (t.kind == .eof or (depth == 0 and (closes or t.kind == .semicolon))) {
+                if (depth > 0 or !complete) self.refuseUnfinishedDecl(first);
+                return;
+            }
+            if (self.startsFuncDecl() or (depth == 0 and (self.checkIdent("type") or self.checkIdent("const") or
+                self.checkIdent("var") or self.checkIdent("import") or self.checkIdent("package"))))
+            {
+                self.refuseUnfinishedDecl(first);
+                return;
+            }
+            if (t.kind == .lparen or t.kind == .lbracket or t.kind == .lbrace) {
+                depth += 1;
+            } else if (closes) depth -= 1;
+            prev = self.bump();
+        }
+    }
+
+    /// F-0256: at `func Name` or `func (...) Name(`, which only a declaration
+    /// has. Looks ahead on a copy of the tokenizer.
+    fn startsFuncDecl(self: *const Parser) bool {
+        if (!self.checkIdent("func")) return false;
+        var ahead = self.tokenizer;
+        var t = ahead.next();
+        if (t.kind != .lparen) return t.kind == .ident;
+        var depth: usize = 1;
+        while (depth > 0) {
+            t = ahead.next();
+            switch (t.kind) {
+                .eof => return false,
+                .lparen => depth += 1,
+                .rparen => depth -= 1,
+                else => {},
+            }
+        }
+        return ahead.next().kind == .ident and ahead.next().kind == .lparen;
+    }
+
+    fn refuseUnfinishedDecl(self: *Parser, first: Token) void {
+        const found = if (self.current.kind == .eof) "end of file" else self.current.text;
+        self.addErrorFmt("unexpected {s} in the {s} declaration at line {d}", .{ found, first.text, first.line });
+    }
+
+    /// F-0256: the current token begins no top-level declaration. Report it,
+    /// as go/parser does, and resume at the next one. It used to be skipped,
+    /// so a stray `}` ended a method early and the statements after it, a
+    /// signature check included, vanished.
+    fn refuseNonDeclaration(self: *Parser) void {
+        self.addErrorFmt("expected declaration, found {s}", .{self.current.text});
+        _ = self.bump();
+        while (self.current.kind != .eof and !self.checkIdent("func") and !self.checkIdent("type") and
+            !self.checkIdent("const") and !self.checkIdent("var")) _ = self.bump();
     }
 
     fn skipToEndOfDecl(self: *Parser) void {

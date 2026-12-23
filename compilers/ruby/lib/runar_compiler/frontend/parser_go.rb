@@ -887,6 +887,7 @@ module RunarCompiler
         if check_ident("package")
           advance
           advance if check(TOK_IDENT)
+          advance while check(TOK_SEMICOLON)
         end
 
         # Skip imports
@@ -897,12 +898,16 @@ module RunarCompiler
 
         # Parse top-level declarations
         while !check(TOK_EOF)
-          if check_ident("type")
+          if check(TOK_SEMICOLON)
+            advance
+          elsif check_ident("type") && @tokens[@pos + 2]&.kind == TOK_IDENT && @tokens[@pos + 2].value == "struct"
             structs << parse_struct_decl
           elsif check_ident("func")
             funcs << parse_func_decl
+          elsif check_ident("type") || check_ident("const") || check_ident("var")
+            skip_ignored_decl
           else
-            advance # skip unknown top-level tokens
+            refuse_non_declaration
           end
         end
         report_stray_directives
@@ -1023,13 +1028,82 @@ module RunarCompiler
             advance if check(TOK_RPAREN)
           else
             # import ident "string"
-            while !check(TOK_EOF)
-              t = peek.kind
-              break if peek.kind == TOK_IDENT && %w[type func import package var].include?(peek.value)
-              advance
-            end
+            advance if check(TOK_IDENT) || check(TOK_DOT)
+            advance if check(TOK_STRING) || check(TOK_HEXSTRING)
           end
+          advance while check(TOK_SEMICOLON)
         end
+      end
+
+      # F-0256: consume one package-scope `const` / `var` / non-contract `type`
+      # declaration, up to a `;` or a line break where Go inserts one. A
+      # declaration that starts inside it means that it is unfinished: that is
+      # refused, or the declaration would vanish with it.
+      def skip_ignored_decl
+        first = advance
+        prev = first
+        depth = 0
+        loop do
+          tok = peek
+          complete = !prev.equal?(first) &&
+                     [TOK_IDENT, TOK_NUMBER, TOK_HEXSTRING, TOK_STRING, TOK_BACKTICK, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(prev.kind)
+          return if depth.zero? && complete && tok.line > prev.line
+
+          closes = [TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(tok.kind)
+          if tok.kind == TOK_EOF || (depth.zero? && (closes || tok.kind == TOK_SEMICOLON))
+            refuse_unfinished_decl(first) if depth.positive? || !complete
+            return
+          end
+          if starts_func_decl? ||
+             (depth.zero? && tok.kind == TOK_IDENT && %w[type const var import package].include?(tok.value))
+            refuse_unfinished_decl(first)
+            return
+          end
+          if [TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE].include?(tok.kind)
+            depth += 1
+          elsif closes
+            depth -= 1
+          end
+          prev = advance
+        end
+      end
+
+      # F-0256: at `func Name` or `func (...) Name(`, which only a declaration has.
+      def starts_func_decl?
+        return false unless check_ident("func")
+
+        i = @pos + 1
+        return @tokens[i]&.kind == TOK_IDENT unless @tokens[i]&.kind == TOK_LPAREN
+
+        depth = 0
+        loop do
+          kind = @tokens[i]&.kind
+          return false if kind.nil? || kind == TOK_EOF
+
+          depth += 1 if kind == TOK_LPAREN
+          depth -= 1 if kind == TOK_RPAREN
+          i += 1
+          break if depth.zero?
+        end
+        @tokens[i]&.kind == TOK_IDENT && @tokens[i + 1]&.kind == TOK_LPAREN
+      end
+
+      def refuse_unfinished_decl(first)
+        found = check(TOK_EOF) ? "end of file" : peek.value
+        @errors << Diagnostic.new(
+          message: "unexpected #{found} in the #{first.value} declaration at line #{first.line}",
+          severity: Severity::ERROR, loc: loc
+        )
+      end
+
+      # F-0256: the current token begins no top-level declaration. Report it, as
+      # go/parser does, and resume at the next one. It used to be skipped, so a
+      # stray `}` ended a method early and the statements after it, a signature
+      # check included, vanished.
+      def refuse_non_declaration
+        @errors << Diagnostic.new(message: "expected declaration, found #{peek.value}", severity: Severity::ERROR, loc: loc)
+        advance
+        advance until check(TOK_EOF) || (check(TOK_IDENT) && %w[func type const var].include?(peek.value))
       end
 
       # -- Struct declaration -----------------------------------------------

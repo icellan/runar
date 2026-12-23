@@ -36,6 +36,12 @@ func (c *SB) Unlock(sig runar.Sig, x runar.Bigint) {
 }
 ";
 
+const OTHER: &str = "
+func (c *SB) Other(y runar.Bigint) {
+\trunar.Assert(y > 0)
+}
+";
+
 fn compile(source: &str, file: &str) -> Result<String, String> {
     compile_from_source_str_with_options(source, Some(file), &CompileOptions::default()).map(|a| a.script)
 }
@@ -69,9 +75,29 @@ fn f0256_other_text_between_declarations_is_refused() {
         "SB.runar.go:11:0: expected declaration, found runar",
     );
     // An unclosed bracket in an ignored declaration must not swallow the rest.
-    assert_refused(&format!("{HEAD}{UNLOCK}\nvar x = (1\nfunc (c *SB) Other(y runar.Bigint) {{\n\trunar.Assert(y > 0)\n}}\n"), "expected declaration, found Eof");
+    assert_refused(&format!("{HEAD}{UNLOCK}\nvar x = (1\n{OTHER}"), "unexpected Func in the var declaration at line 15");
     // go/parser refuses an import after another declaration too.
     assert_refused(&format!("{HEAD}\nimport \"fmt\"\n{UNLOCK}"), "SB.runar.go:10:0: expected declaration, found Import");
+}
+
+/// The first fix skipped from an unfinished declaration to the end of the
+/// method after it, so `const A = 1 +` before `Unlock` compiled to `00a0`, the
+/// script of `Other` alone.
+#[test]
+fn f0256_an_unfinished_declaration_does_not_take_the_next_method_with_it() {
+    for extra in ["const A = 1 +\n", "var a, b = 1,\n", "var a =\n", "const A = 1 ", "const A = 1 ++\n", "const A = \"s\" .\n", "type X = int +\n"] {
+        for source in [
+            format!("{HEAD}\n{extra}{}{OTHER}", UNLOCK.trim_start()),
+            format!("{HEAD}\n{extra}{}{UNLOCK}", OTHER.trim_start()),
+            format!("{HEAD}{OTHER}\n{extra}{}", UNLOCK.trim_start()),
+        ] {
+            assert_refused(&source, "unexpected Func in the ");
+        }
+    }
+    // The contract struct, and the end of the file.
+    let (imports, contract) = HEAD.split_at(HEAD.find("type SB").unwrap());
+    assert_refused(&format!("{imports}const A = 1 +\n{contract}{UNLOCK}"), "unexpected Type in the const declaration at line 5");
+    assert_refused(&format!("{HEAD}{UNLOCK}const A = 1 +\n"), "unexpected Eof in the const declaration at line 14");
 }
 
 #[test]

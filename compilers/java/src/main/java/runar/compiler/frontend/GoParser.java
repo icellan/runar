@@ -1135,8 +1135,10 @@ public final class GoParser {
                 } else if (checkIdent("func")) {
                     FuncDecl f = parseFuncDecl();
                     if (f != null) funcs.add(f);
+                } else if (checkIdent("const") || checkIdent("var")) {
+                    skipIgnoredDecl(advance());
                 } else {
-                    advance();
+                    refuseNonDeclaration();
                 }
             }
             reportStrayDirectives();
@@ -1238,7 +1240,7 @@ public final class GoParser {
                     advance();
                 }
             } else {
-                if (check(Tok.IDENT)) advance();
+                if (check(Tok.IDENT) || check(Tok.DOT)) advance();
                 if (check(Tok.STRING)) advance();
             }
         }
@@ -1261,13 +1263,17 @@ public final class GoParser {
         }
 
         TypeDeclResult parseTypeDecl() {
-            expectIdent("type");
+            Token typeTok = advance();
+            if (check(Tok.LPAREN)) {
+                skipIgnoredDecl(typeTok);
+                return null;
+            }
             Token nameTok = expect(Tok.IDENT);
             String typeName = nameTok.value;
 
             SourceLocation structLoc = loc();
             if (!matchIdent("struct")) {
-                skipToSemicolonOrBrace();
+                skipIgnoredDecl(typeTok);
                 return null;
             }
 
@@ -1734,9 +1740,71 @@ public final class GoParser {
             skipSemicolons();
         }
 
-        void skipToSemicolonOrBrace() {
-            while (!check(Tok.SEMICOLON) && !check(Tok.LBRACE) && !check(Tok.EOF)) advance();
-            skipSemicolons();
+        /**
+         * F-0256: consume the rest of one package-scope {@code const} /
+         * {@code var} / non-contract {@code type} declaration ({@code first}
+         * is its keyword), up to a {@code ;} or a line break where Go inserts
+         * one. A declaration that starts inside it means that it is
+         * unfinished: that is refused, or the declaration would vanish with it.
+         */
+        void skipIgnoredDecl(Token first) {
+            Token prev = first;
+            int depth = 0;
+            while (true) {
+                Token t = peek();
+                boolean complete = prev != first && endsStatement(prev);
+                if (depth == 0 && complete && t.line > prev.line) return;
+                boolean closes = t.kind == Tok.RPAREN || t.kind == Tok.RBRACKET || t.kind == Tok.RBRACE;
+                if (t.kind == Tok.EOF || (depth == 0 && (closes || t.kind == Tok.SEMICOLON))) {
+                    if (depth > 0 || !complete) refuseUnfinishedDecl(first);
+                    return;
+                }
+                if (startsFuncDecl() || (depth == 0 && t.kind == Tok.IDENT
+                    && List.of("type", "const", "var", "import", "package").contains(t.value))) {
+                    refuseUnfinishedDecl(first);
+                    return;
+                }
+                if (t.kind == Tok.LPAREN || t.kind == Tok.LBRACKET || t.kind == Tok.LBRACE) depth++;
+                else if (closes) depth--;
+                prev = advance();
+            }
+        }
+
+        /** F-0256: at {@code func Name} or {@code func (...) Name(}, which only a declaration has. */
+        private boolean startsFuncDecl() {
+            if (!checkIdent("func")) return false;
+            int i = pos + 1;
+            if (i < tokens.size() && tokens.get(i).kind == Tok.LPAREN) {
+                int depth = 0;
+                do {
+                    if (i >= tokens.size() || tokens.get(i).kind == Tok.EOF) return false;
+                    if (tokens.get(i).kind == Tok.LPAREN) depth++;
+                    else if (tokens.get(i).kind == Tok.RPAREN) depth--;
+                    i++;
+                } while (depth > 0);
+                return isNameAt(i) && i + 1 < tokens.size() && tokens.get(i + 1).kind == Tok.LPAREN;
+            }
+            return isNameAt(i);
+        }
+
+        private void refuseUnfinishedDecl(Token first) {
+            Token t = peek();
+            addError(LexDiag.at(fileName, t.line, t.col, "unexpected " + (t.kind == Tok.EOF ? "end of file" : t.value)
+                + " in the " + first.value + " declaration at line " + first.line));
+        }
+
+        /**
+         * F-0256: the current token begins no top-level declaration. Report
+         * it, as go/parser does, and resume at the next one. It used to be
+         * skipped, so a stray {@code }} ended a method early and the
+         * statements after it, a signature check included, vanished.
+         */
+        void refuseNonDeclaration() {
+            Token t = peek();
+            addError(LexDiag.at(fileName, t.line, t.col, "expected declaration, found " + t.value));
+            do {
+                advance();
+            } while (!check(Tok.EOF) && !checkIdent("func") && !checkIdent("type") && !checkIdent("const") && !checkIdent("var"));
         }
 
         // -- Block / statements ------------------------------------------
