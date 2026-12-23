@@ -383,5 +383,6 @@ test {
     _ = @import("builtins_n173_panic_text_test.zig");
     _ = @import("builtins_d12_ec_mod_reduce_test.zig");
     _ = @import("sdk_f0262_preimage_params_test.zig");
+    _ = @import("sdk_f0463_merge_null_args_test.zig");
     _ = @import("leak_detector_probe_test.zig");
 }

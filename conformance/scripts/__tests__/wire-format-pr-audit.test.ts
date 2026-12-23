@@ -954,6 +954,63 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     expect(withPreimage([...PIN_PATH_SCOPE[PREIMAGE]!], null, real).ok).toBe(true);
   });
 
+  // --- F-0463: the merge-null-args vector -----------------------------------
+  // Same rules as the two vectors above; its one transaction is at the top level.
+  const MERGE = 'conformance/sdk-call/merge-null-args.json';
+  const mergeVector = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({ notes: 'n', artifact: { asm: 'x' }, ...preimageCase, ...over });
+  const withMerge = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, MERGE], {
+      content: { sha256: () => null, pinContent: (p) => (p === MERGE ? { before, after } : null) },
+    });
+
+  it('merge-null-args vector: a moved transaction covers the seven SDK contract files', () => {
+    const files = [...PIN_PATH_SCOPE[MERGE]!];
+    expect(files).toEqual([...PIN_PATH_SCOPE[TERMINAL]!]);
+    for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+      expect(withMerge(files, mergeVector(), mergeVector({ [key]: 'dd' })).ok, key).toBe(true);
+    }
+    for (const f of files) expect(withMerge([f], null, mergeVector()).ok, `new vector: ${f}`).toBe(true);
+  });
+
+  it('merge-null-args vector: covers no other wire-format file, alone or next to a contract file', () => {
+    const scope = PIN_PATH_SCOPE[MERGE]!;
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    for (const p of others) {
+      expect(withMerge([p], null, mergeVector()).ok, p).toBe(false);
+      expect(withMerge([scope[0]!, p], null, mergeVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(MERGE)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('merge-null-args vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = ['packages/runar-sdk/src/contract.ts'];
+    const cases: Array<[string, string | null]> = [
+      ['notes', mergeVector({ notes: 'rewritten' })],
+      ['artifact', mergeVector({ artifact: { asm: 'y' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['an empty transaction', mergeVector({ broadcastTxHex: '' })],
+      ['a transaction removed', mergeVector({ preparedTxHex: undefined })],
+      ['the shape of the preimage-param-call vector', preimageVector()],
+    ];
+    for (const [name, after] of cases) expect(withMerge(file, mergeVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, MERGE]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('merge-null-args vector: its generator, source and test are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-merge-null-args.ts', 'merge-null-args.test.ts', 'TwoKeyMerge.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, MERGE), 'utf8');
+    expect(withMerge([...PIN_PATH_SCOPE[MERGE]!], null, real).ok).toBe(true);
+  });
+
   // --- F-0125 review round 2 -------------------------------------------------
   // A real-crypto witness only evidences what its KIND executes: `stateful`
   // drives deploy → call through the TS SDK on the real engine; `stateless-

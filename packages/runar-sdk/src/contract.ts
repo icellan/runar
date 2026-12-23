@@ -196,6 +196,29 @@ function invalidateTxCache(tx: BsvTransaction): void {
  */
 const AUTO_PREVOUTS_PARAM_NAME = 'allPrevouts';
 
+/** Finding G6: null is not auto-resolved for any other ByteString param. */
+function nullByteStringArgError(name: string, index: number): Error {
+  return new Error(
+    `RunarContract.prepareCall: null arg for ByteString param ` +
+      `'${name}' (index ${index}): null is only auto-resolved for ` +
+      `Sig (auto-signed), PubKey (taken from the signer), SigHashPreimage, ` +
+      `and the '${AUTO_PREVOUTS_PARAM_NAME}' outpoint slot. Pass an explicit ` +
+      `value (hex string, or '' for an empty ByteString).`,
+  );
+}
+
+/** Every input's outpoint (txid LE || vout LE), the value of `allPrevouts`. */
+function serializeOutpoints(tx: BsvTransaction): string {
+  let hex = '';
+  for (const inp of tx.inputs) {
+    const txidLE = inp.sourceTXID!.match(/.{2}/g)!.reverse().join('');
+    const voutLE = inp.sourceOutputIndex.toString(16).padStart(8, '0')
+      .match(/.{2}/g)!.reverse().join('');
+    hex += txidLE + voutLE;
+  }
+  return hex;
+}
+
 /**
  * Decode the value of every EQUALITY `verify_code_part_len` pin in a compiled
  * script.
@@ -1204,13 +1227,7 @@ export class RunarContract {
         // offending parameter. Matches Go `isAutoPrevoutsParam`/`errNilNonSigArg`
         // and the Rust/Python/Ruby/Zig/Java equivalents.
         if (userParams[i]!.name !== AUTO_PREVOUTS_PARAM_NAME) {
-          throw new Error(
-            `RunarContract.prepareCall: null arg for ByteString param ` +
-              `'${userParams[i]!.name}' (index ${i}): null is only auto-resolved for ` +
-              `Sig (auto-signed), PubKey (taken from the signer), SigHashPreimage, ` +
-              `and the '${AUTO_PREVOUTS_PARAM_NAME}' outpoint slot. Pass an explicit ` +
-              `value (hex string, or '' for an empty ByteString).`,
-          );
+          throw nullByteStringArgError(userParams[i]!.name, i);
         }
         prevoutsIndices.push(i);
         const estimatedInputs = 1 + (options?.additionalContractInputs?.length ?? 0) + 1;
@@ -1853,17 +1870,34 @@ export class RunarContract {
     // and therefore the contract-input byte size the funding fee must cover —
     // are known before we size the funding. Consumed again later when the real
     // merge unlocks are built.
+    // F-0463: a null per-input arg follows the primary's rules. The slots to
+    // sign / fill with the prevouts are the primary's (N-296) plus the ones
+    // this input left null.
+    const signerPubKey = options?.additionalContractInputArgs ? await signer.getPublicKey() : '';
+    const extraSigIndices: number[][] = [];
+    const extraPrevoutsIndices: number[][] = [];
     const resolvedPerInputArgs: unknown[][] | undefined = options?.additionalContractInputArgs
-      ? options.additionalContractInputArgs.map((inputArgs) => {
+      ? options.additionalContractInputArgs.map((inputArgs, inputNo) => {
           const resolved = [...inputArgs];
+          const sigSlots = new Set(sigIndices);
+          const prevoutsSlots = new Set(prevoutsIndices);
           for (let i = 0; i < userParams.length; i++) {
             if (userParams[i]!.type === 'Sig' && resolved[i] === null) {
+              sigSlots.add(i);
               resolved[i] = '00'.repeat(72);
             }
             if (userParams[i]!.type === 'PubKey' && resolved[i] === null) {
-              resolved[i] = resolvedArgs[userParams.findIndex((p) => p.type === 'PubKey')];
+              resolved[i] = signerPubKey;
+            }
+            // Only the slot that is rebuilt per input; elsewhere null is refused.
+            if (i === preimageIndex && resolved[i] === null) {
+              resolved[i] = '00'.repeat(181);
             }
             if (userParams[i]!.type === 'ByteString' && resolved[i] === null) {
+              if (userParams[i]!.name !== AUTO_PREVOUTS_PARAM_NAME) {
+                throw nullByteStringArgError(userParams[i]!.name, i);
+              }
+              prevoutsSlots.add(i);
               const estimatedInputs = 1 + (options?.additionalContractInputs?.length ?? 0) + 1;
               resolved[i] = '00'.repeat(36 * estimatedInputs);
             }
@@ -1876,6 +1910,8 @@ export class RunarContract {
               );
             }
           }
+          extraSigIndices[inputNo] = [...sigSlots];
+          extraPrevoutsIndices[inputNo] = [...prevoutsSlots];
           return resolved;
         })
       : undefined;
@@ -2049,19 +2085,16 @@ export class RunarContract {
           // Stateful: user checkSig is AFTER OP_CODESEPARATOR — use trimmed script.
           const trimmedSubscript = this.getSubscriptForSigning(subscript, methodIndex);
           const currentHex = currentTx.toHex();
-          for (const idx of sigIndices) {
+          for (const idx of extraSigIndices[inputIdx - 1] ?? sigIndices) {
             inputArgs[idx] = await signer.sign(currentHex, inputIdx, trimmedSubscript, sats);
           }
         }
-        if (prevoutsIndices.length > 0) {
-          let allPrevoutsHex = '';
-          for (const inp of currentTx.inputs) {
-            const txidLE = inp.sourceTXID!.match(/.{2}/g)!.reverse().join('');
-            const voutLE = inp.sourceOutputIndex.toString(16).padStart(8, '0')
-              .match(/.{2}/g)!.reverse().join('');
-            allPrevoutsHex += txidLE + voutLE;
-          }
-          for (const idx of prevoutsIndices) {
+        const prevoutsSlots = inputIdx > 0
+          ? extraPrevoutsIndices[inputIdx - 1] ?? prevoutsIndices
+          : prevoutsIndices;
+        if (prevoutsSlots.length > 0) {
+          const allPrevoutsHex = serializeOutpoints(currentTx);
+          for (const idx of prevoutsSlots) {
             inputArgs[idx] = allPrevoutsHex;
           }
         }
@@ -2230,8 +2263,11 @@ export class RunarContract {
           );
           const currentHex = currentTx.toHex();
           const sigSubscript = this.getSubscriptForSigning(mu.script, sigMethodIndex);
-          for (const idx of sigIndices) {
+          for (const idx of extraSigIndices[i] ?? sigIndices) {
             inputArgs[idx] = await signer.sign(currentHex, i + 1, sigSubscript, mu.satoshis);
+          }
+          for (const idx of extraPrevoutsIndices[i] ?? []) {
+            inputArgs[idx] = serializeOutpoints(currentTx);
           }
           inputArgs[preimageIndex] = extraPre;
           return this.buildStatefulPrefix('') + this.buildUnlockingScript(methodName, inputArgs, witnessHex);

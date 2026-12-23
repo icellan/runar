@@ -3628,7 +3628,7 @@ pub const RunarContract = struct {
                         // was signed for THIS input above and stays signed; an
                         // explicit caller value there is overwritten (TS reference).
                         if (std.mem.indexOfScalar(usize, ctx.sig_indices, oi) != null) continue;
-                        // `.int = 0` means "auto-resolve" for Sig/ByteString
+                        // `.int = 0` means "auto-resolve" for Sig/PubKey/ByteString
                         // (same convention as the primary args). For other
                         // types, a literal 0 user value is taken at face.
                         if (ov == .int and ov.int == 0) {
@@ -3637,6 +3637,14 @@ pub const RunarContract = struct {
                                 const real_sig = try ctx.sign.sign(self.allocator, signed_tx, inp_idx, sig_subscript, xu.satoshis, null);
                                 per_input_args[oi].deinit(self.allocator);
                                 per_input_args[oi] = .{ .bytes = real_sig };
+                                continue;
+                            }
+                            // F-0463: the signer's key, as in the sizing pass.
+                            // Without this an OP_0 reached the unlock.
+                            if (std.mem.eql(u8, ptype, "PubKey")) {
+                                const pk = try ctx.sign.getPublicKey(self.allocator);
+                                per_input_args[oi].deinit(self.allocator);
+                                per_input_args[oi] = .{ .bytes = pk };
                                 continue;
                             }
                             // Name-gated exactly like the primary resolution:

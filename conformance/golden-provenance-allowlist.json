@@ -4112,6 +4112,15 @@
       "reviewer": "fix-session: F-0262 preimage params; independent review: remediation/reviews/group-hardfund25.md (Fable)",
       "date": "2026-12-23",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/merge-null-args.json",
+      "sha256": "9863d71598cf182555495bdfec28ddc98901f57e8bd378cc140d66cd674e268e",
+      "verified-against": "second-implementation",
+      "reason": "F-0463: NEW cross-SDK call vector, no existing golden moved (new vector approved by the user). TwoKeyMerge.merge spends two contract UTXOs, with a null Sig and a null second PubKey in the primary args and in additionalContractInputArgs; stamped by the TS SDK's call() and prepareCall() + finalizeCall() via conformance/sdk-call/generate-merge-null-args.ts (--check reproduces it). Oracles actually run: MockProvider refused the transaction the pre-fix TS SDK built (input 1, OP_EQUALVERIFY: it pushed the first PubKey param as owner); conformance/sdk-call/merge-null-args.test.ts runs every input on the real @bsv/sdk Spend, and rejects the second contract input when its owner is the first PubKey param, when its signature is a zero placeholder and when it carries input 0's signature; the Go, Rust, Python, Ruby and Java SDKs reproduce the prepared sighash and the broadcast tx byte for byte without code changes. The Zig SDK's call() reproduces the broadcast tx after its own fix in the same commit, in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run, and Zig's prepareCall refuses per-input args (N-277).",
+      "reviewer": "fix-session: F-0463 null per-input args (author only; independent review pending)",
+      "date": "2026-12-23",
+      "review-status": "pending"
     }
   ]
 }
