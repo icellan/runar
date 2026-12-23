@@ -869,7 +869,8 @@ inductive FtPoolStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtx
       (hTxid : inp.prevTxid.size = 32)
       (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
       (hSpec : ShippedFtSendSpec (shippedFungibleTokenContract tokenId).properties
-        codePart (TxContext.buildPreimage ctx) sig to changePkh outputSatoshis changeAmount)
+        codePart (TxContext.buildPreimage ctx) sig to changePkh outputSatoshis changeAmount
+        (encodeTxAuthKey tx inputIdx scriptCode 0x41))
       (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
         (TxContext.buildPreimage ctx) =
         .ok [("owner", .vBytes u.owner), ("balance", .vBigint u.balance), ("mergeBalance", .vBigint u.mergeBalance)])
@@ -892,7 +893,8 @@ inductive FtPoolStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtx
       (hTxid : inp.prevTxid.size = 32)
       (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
       (hSpec : ShippedFtTransferSpec (shippedFungibleTokenContract tokenId).properties
-        codePart (TxContext.buildPreimage ctx) sig to changePkh amount outputSatoshis changeAmount)
+        codePart (TxContext.buildPreimage ctx) sig to changePkh amount outputSatoshis changeAmount
+        (encodeTxAuthKey tx inputIdx scriptCode 0x41))
       (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
         (TxContext.buildPreimage ctx) =
         .ok [("owner", .vBytes u.owner), ("balance", .vBigint u.balance), ("mergeBalance", .vBigint u.mergeBalance)])
@@ -916,7 +918,8 @@ inductive FtPoolStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtx
       (hTxid : inp.prevTxid.size = 32)
       (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
       (hSpec : ShippedFtTransferSpec (shippedFungibleTokenContract tokenId).properties
-        codePart (TxContext.buildPreimage ctx) sig to changePkh amount outputSatoshis changeAmount)
+        codePart (TxContext.buildPreimage ctx) sig to changePkh amount outputSatoshis changeAmount
+        (encodeTxAuthKey tx inputIdx scriptCode 0x41))
       (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
         (TxContext.buildPreimage ctx) =
         .ok [("owner", .vBytes u.owner), ("balance", .vBigint u.balance), ("mergeBalance", .vBigint u.mergeBalance)])
@@ -956,7 +959,8 @@ inductive FtPoolStep (tokenId codePart : ByteArray) : List FtUtxo → List FtUtx
       (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
       (hSpec : ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
         tokenId codePart (TxContext.buildPreimage ctx) sig allPrevouts otherParentTx changePkh
-        otherBalance outputSatoshis changeAmount)
+        otherBalance outputSatoshis changeAmount
+        (encodeTxAuthKey tx inputIdx scriptCode 0x41))
       (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
         (TxContext.buildPreimage ctx) =
         .ok [("owner", .vBytes u1.owner), ("balance", .vBigint u1.balance), ("mergeBalance", .vBigint u1.mergeBalance)])
@@ -1012,7 +1016,8 @@ theorem ftMergeSpec_derives_slots_and_otherBalance
     (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
     (hSpec : ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
       tokenId codePart (TxContext.buildPreimage ctx) sig allPrevouts otherParentTx changePkh
-      otherBalance outputSatoshis changeAmount)
+      otherBalance outputSatoshis changeAmount
+      (encodeTxAuthKey tx inputIdx scriptCode 0x41))
     (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
       (TxContext.buildPreimage ctx) =
       .ok [("owner", .vBytes u1.owner), ("balance", .vBigint u1.balance), ("mergeBalance", .vBigint u1.mergeBalance)])
@@ -1270,14 +1275,15 @@ theorem ftPoolTrace_supply_conserved
       exact ⟨(ftPoolStep_supply_conserved hStep).trans ih.1,
              fun hNN => ftPoolStep_preserves_nonNeg hStep (ih.2 hNN)⟩
 
-/-- **Compiled-Script Constructor Helper 1 (`FtPoolStep.send`):**
+/-- **Compiled-Script Constructor Helper 1 (`FtPoolStep.send`, Multi-Tx `AuthBackendTxBound`, Zero Legacy `PushTxOracleConsistent`):**
 Directly lifts an accepted compiled `FungibleToken.send` spend (`sel = 1`) + concrete `SpendingTx`
-into an outpoint-linked `FtPoolStep.send` transition! -/
+into an outpoint-linked, per-transaction `encodeTxAuthKey`-bound `FtPoolStep.send` transition! -/
 theorem ftPoolStep_send_of_compiled_accept
     (tokenId codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig to changePkh : ByteArray) (outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (inp : TxInput) (ctx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (pL pR : List FtUtxo) (u : FtUtxo)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hOutp : inp.outpoint = u.outpoint)
@@ -1291,7 +1297,8 @@ theorem ftPoolStep_send_of_compiled_accept
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtSendMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtSendMethod) true codePart
       [("sig", .tBytes), ("to", .tBytes), ("outputSatoshis", .tInt),
@@ -1299,7 +1306,7 @@ theorem ftPoolStep_send_of_compiled_accept
       { params := [("sig", .vBytes sig), ("to", .vBytes to), ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                    ("txPreimage", .vBytes (TxContext.buildPreimage ctx))],
-        props := initProps }
+        props := initProps, txCtx := encodeTxAuthKey tx inputIdx scriptCode 0x41 }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 1 :: initialStack.stack }) = true)
@@ -1315,12 +1322,19 @@ theorem ftPoolStep_send_of_compiled_accept
       (pL ++ [u] ++ pR)
       (pL ++ [{ outpoint := { txid := txidOf tx, vout := 0 }, owner := to,
                 balance := u.balance + u.mergeBalance, mergeBalance := 0, satoshis := outputSatoshis }] ++ pR) := by
+  have hRealPre : serializeBip143Preimage tx inputIdx scriptCode 0x41 = some (TxContext.buildPreimage ctx) := by
+    unfold serializeBip143Preimage; rw [hCtx]; rfl
+  have hOracle : PushTxOracleConsistentFor (encodeTxAuthKey tx inputIdx scriptCode 0x41) 65 :=
+    (pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx scriptCode 0x41
+      (TxContext.buildPreimage ctx) (by decide) hEcdsa hTxBound hRealPre).1
   have hSpec := shippedFt_send_compiled_accept_implies_spec tokenId codePart bytes sp
     sig to changePkh (TxContext.buildPreimage ctx) outputSatoshis changeAmount initProps initialStack
+    (encodeTxAuthKey tx inputIdx scriptCode 0x41)
     hWF hVer hComp hSplit hUses hFlag hOracle hEntry hAccept
   obtain ⟨oldOwner, oldBal, oldMerge, stOut, hDec, hOutDec, hOuts⟩ :=
     shippedFt_send_txOutputs_exact tokenId codePart sig to changePkh outputSatoshis changeAmount
-      tx inputIdx scriptCode inp ctx hInp hTxid hCtx hSpec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hCF
+      tx inputIdx scriptCode inp ctx (encodeTxAuthKey tx inputIdx scriptCode 0x41)
+      hInp hTxid hCtx hSpec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hCF
   rw [hMatchIn] at hDec
   simp only [Except.ok.injEq, List.cons.injEq, Prod.mk.injEq, Value.vBytes.injEq,
     Value.vBigint.injEq, and_true, true_and] at hDec
@@ -1335,14 +1349,15 @@ theorem ftPoolStep_send_of_compiled_accept
   exact FtPoolStep.send pL pR u tx inputIdx scriptCode inp ctx sig to changePkh stOut outputSatoshis changeAmount
     hInp hOutp hTxid hCtx hSpec hMatchIn hOut0 hOutDec
 
-/-- **Compiled-Script Constructor Helper 2 (`FtPoolStep.transferFull`):**
+/-- **Compiled-Script Constructor Helper 2 (`FtPoolStep.transferFull`, Multi-Tx `AuthBackendTxBound`):**
 Directly lifts an accepted compiled 1-output `FungibleToken.transfer` spend (`sel = 0`) + concrete `SpendingTx`
-into an outpoint-linked `FtPoolStep.transferFull` transition! -/
+into an outpoint-linked, per-transaction `encodeTxAuthKey`-bound `FtPoolStep.transferFull` transition! -/
 theorem ftPoolStep_transferFull_of_compiled_accept
     (tokenId codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig to changePkh : ByteArray) (amount outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (inp : TxInput) (ctx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (pL pR : List FtUtxo) (u : FtUtxo)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hOutp : inp.outpoint = u.outpoint)
@@ -1356,7 +1371,8 @@ theorem ftPoolStep_transferFull_of_compiled_accept
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) true codePart
       [("sig", .tBytes), ("to", .tBytes), ("amount", .tInt), ("outputSatoshis", .tInt),
@@ -1365,7 +1381,7 @@ theorem ftPoolStep_transferFull_of_compiled_accept
                    ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                    ("txPreimage", .vBytes (TxContext.buildPreimage ctx))],
-        props := initProps }
+        props := initProps, txCtx := encodeTxAuthKey tx inputIdx scriptCode 0x41 }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 0 :: initialStack.stack }) = true)
@@ -1382,12 +1398,19 @@ theorem ftPoolStep_transferFull_of_compiled_accept
       (pL ++ [u] ++ pR)
       (pL ++ [{ outpoint := { txid := txidOf tx, vout := 0 }, owner := to,
                 balance := amount, mergeBalance := 0, satoshis := outputSatoshis }] ++ pR) := by
+  have hRealPre : serializeBip143Preimage tx inputIdx scriptCode 0x41 = some (TxContext.buildPreimage ctx) := by
+    unfold serializeBip143Preimage; rw [hCtx]; rfl
+  have hOracle : PushTxOracleConsistentFor (encodeTxAuthKey tx inputIdx scriptCode 0x41) 65 :=
+    (pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx scriptCode 0x41
+      (TxContext.buildPreimage ctx) (by decide) hEcdsa hTxBound hRealPre).1
   have hSpec := shippedFt_transfer_compiled_accept_implies_spec tokenId codePart bytes sp
     sig to changePkh (TxContext.buildPreimage ctx) amount outputSatoshis changeAmount initProps initialStack
+    (encodeTxAuthKey tx inputIdx scriptCode 0x41)
     hWF hVer hComp hSplit hUses hFlag hOracle hEntry hAccept
   obtain ⟨oldOwner, oldBal, oldMerge, hDec, _, _, hBranch⟩ :=
     shippedFt_transfer_txOutputs_exact tokenId codePart sig to changePkh amount outputSatoshis changeAmount
-      tx inputIdx scriptCode inp ctx hInp hTxid hCtx hSpec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hCF
+      tx inputIdx scriptCode inp ctx (encodeTxAuthKey tx inputIdx scriptCode 0x41)
+      hInp hTxid hCtx hSpec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hCF
   rw [hMatchIn] at hDec
   simp only [Except.ok.injEq, List.cons.injEq, Prod.mk.injEq, Value.vBytes.injEq,
     Value.vBigint.injEq, and_true, true_and] at hDec
@@ -1404,14 +1427,15 @@ theorem ftPoolStep_transferFull_of_compiled_accept
       amount outputSatoshis changeAmount hInp hOutp hTxid hCtx hSpec hMatchIn hFull hOut0 hOutDec
   · omega
 
-/-- **Compiled-Script Constructor Helper 3 (`FtPoolStep.transferSplit`):**
+/-- **Compiled-Script Constructor Helper 3 (`FtPoolStep.transferSplit`, Multi-Tx `AuthBackendTxBound`):**
 Directly lifts an accepted compiled 2-output partial-split `FungibleToken.transfer` spend (`sel = 0`)
-+ concrete `SpendingTx` into an outpoint-linked `FtPoolStep.transferSplit` transition! -/
++ concrete `SpendingTx` into an outpoint-linked, per-transaction `encodeTxAuthKey`-bound `FtPoolStep.transferSplit` transition! -/
 theorem ftPoolStep_transferSplit_of_compiled_accept
     (tokenId codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig to changePkh : ByteArray) (amount outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (inp : TxInput) (ctx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (pL pR : List FtUtxo) (u : FtUtxo)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hOutp : inp.outpoint = u.outpoint)
@@ -1425,7 +1449,8 @@ theorem ftPoolStep_transferSplit_of_compiled_accept
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) true codePart
       [("sig", .tBytes), ("to", .tBytes), ("amount", .tInt), ("outputSatoshis", .tInt),
@@ -1434,7 +1459,7 @@ theorem ftPoolStep_transferSplit_of_compiled_accept
                    ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                    ("txPreimage", .vBytes (TxContext.buildPreimage ctx))],
-        props := initProps }
+        props := initProps, txCtx := encodeTxAuthKey tx inputIdx scriptCode 0x41 }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 0 :: initialStack.stack }) = true)
@@ -1455,12 +1480,19 @@ theorem ftPoolStep_transferSplit_of_compiled_accept
         , { outpoint := { txid := txidOf tx, vout := 1 }, owner := u.owner,
             balance := u.balance + u.mergeBalance - amount, mergeBalance := 0, satoshis := outputSatoshis } ] ++
         pR) := by
+  have hRealPre : serializeBip143Preimage tx inputIdx scriptCode 0x41 = some (TxContext.buildPreimage ctx) := by
+    unfold serializeBip143Preimage; rw [hCtx]; rfl
+  have hOracle : PushTxOracleConsistentFor (encodeTxAuthKey tx inputIdx scriptCode 0x41) 65 :=
+    (pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx scriptCode 0x41
+      (TxContext.buildPreimage ctx) (by decide) hEcdsa hTxBound hRealPre).1
   have hSpec := shippedFt_transfer_compiled_accept_implies_spec tokenId codePart bytes sp
     sig to changePkh (TxContext.buildPreimage ctx) amount outputSatoshis changeAmount initProps initialStack
+    (encodeTxAuthKey tx inputIdx scriptCode 0x41)
     hWF hVer hComp hSplitBody hUses hFlag hOracle hEntry hAccept
   obtain ⟨oldOwner, oldBal, oldMerge, hDec, _, _, hBranch⟩ :=
     shippedFt_transfer_txOutputs_exact tokenId codePart sig to changePkh amount outputSatoshis changeAmount
-      tx inputIdx scriptCode inp ctx hInp hTxid hCtx hSpec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hCF
+      tx inputIdx scriptCode inp ctx (encodeTxAuthKey tx inputIdx scriptCode 0x41)
+      hInp hTxid hCtx hSpec hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hCF
   rw [hMatchIn] at hDec
   simp only [Except.ok.injEq, List.cons.injEq, Prod.mk.injEq, Value.vBytes.injEq,
     Value.vBigint.injEq, and_true, true_and] at hDec
@@ -1483,16 +1515,17 @@ theorem ftPoolStep_transferSplit_of_compiled_accept
     exact FtPoolStep.transferSplit pL pR u tx inputIdx scriptCode inp ctx sig to changePkh stRecip stRem
       amount outputSatoshis changeAmount hInp hOutp hTxid hCtx hSpec hMatchIn hSplit hOut0 hOut1 hDec0 hDec1
 
-/-- **Compiled-Script Constructor Helper 4 (`FtPoolStep.merge` via `compileHexSafe` + `scriptAcceptsClean`):**
+/-- **Compiled-Script Constructor Helper 4 (`FtPoolStep.merge` via `compileHexSafe` + `scriptAcceptsClean`, Multi-Tx `AuthBackendTxBound`):**
 Directly lifts a clean-stack accepted `compileHexSafe` `FungibleToken.merge` spend (`sel = 2`) +
-2-input `SpendingTx` + companion `parentTx2` into an outpoint-linked `FtPoolStep.merge` transition,
-**deriving** `slot1`, `slot2`, `otherBalance = u2.total`, and `u2.outpoint.vout = 0`! -/
+2-input `SpendingTx` + companion `parentTx2` into an outpoint-linked, per-transaction `encodeTxAuthKey`-bound
+`FtPoolStep.merge` transition, **deriving** `slot1`, `slot2`, `otherBalance = u2.total`, and `u2.outpoint.vout = 0`! -/
 theorem ftPoolStep_merge_of_compileHexSafe_accept
     (tokenId codePart : ByteArray) (hex : String) (sp : StatefulBodySplit)
     (sig allPrevouts otherParentTx changePkh : ByteArray)
     (otherBalance outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (i0 i1 inp : TxInput) (ctx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (pL pM pR : List FtUtxo) (u1 u2 : FtUtxo)
     (parentTx2 : SpendingTx) (out2_0 : TxOutput) (rest2 : List TxOutput) (st2 : ByteArray)
     (hInputs : tx.inputs = [i0, i1])
@@ -1510,7 +1543,8 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) true codePart
       [("sig", .tBytes), ("otherBalance", .tInt), ("allPrevouts", .tBytes),
@@ -1521,7 +1555,7 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
                    ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                    ("txPreimage", .vBytes (TxContext.buildPreimage ctx))],
-        props := initProps }
+        props := initProps, txCtx := encodeTxAuthKey tx inputIdx scriptCode 0x41 }
       initialStack)
     (hGates : ParamsSatisfyGates (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) initialStack)
@@ -1543,7 +1577,7 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
             ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
             ("outputSatoshis", .vBigint outputSatoshis), ("_changePKH", .vBytes changePkh),
             ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes (TxContext.buildPreimage ctx))],
-          props := initProps } p.name).isSome = true)
+          props := initProps, txCtx := encodeTxAuthKey tx inputIdx scriptCode 0x41 } p.name).isSome = true)
     (hTokProp : (initProps.find? (·.1 == "tokenId")).map Prod.snd = some (.vBytes tokenId))
     (hMatchIn : deserializeStateChecked (shippedFungibleTokenContract tokenId).properties true codePart
       (TxContext.buildPreimage ctx) =
@@ -1581,15 +1615,21 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
                       balance := slot1, mergeBalance := slot2, satoshis := outputSatoshis }] ++ pM ++ pR)) := by
   have hInpTxid : inp.prevTxid.size = 32 := by
     rcases hLink with ⟨rfl, _, _⟩ | ⟨rfl, _, _⟩ <;> assumption
+  have hRealPre : serializeBip143Preimage tx inputIdx scriptCode 0x41 = some (TxContext.buildPreimage ctx) := by
+    unfold serializeBip143Preimage; rw [hCtx]; rfl
+  have hOracle : PushTxOracleConsistentFor (encodeTxAuthKey tx inputIdx scriptCode 0x41) 65 :=
+    (pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx scriptCode 0x41
+      (TxContext.buildPreimage ctx) (by decide) hEcdsa hTxBound hRealPre).1
   obtain ⟨bytes, hHex, _, hSpecImp⟩ :=
     shippedFt_merge_compileHexSafe_clean_implies_spec tokenId codePart hex sp
       sig allPrevouts otherParentTx changePkh (TxContext.buildPreimage ctx)
       otherBalance outputSatoshis changeAmount initProps initialStack
+      (encodeTxAuthKey tx inputIdx scriptCode 0x41)
       hWF hVer hCompileHex hSplit hUses hFlag hOracle hEntry hGates hCodeLen hPinTop hPropsBound hTokProp
   obtain ⟨bytes2, hHex2, _, hExactImp⟩ :=
     shippedFt_merge_compileHexSafe_txOutputs_exact tokenId codePart hex sp
       sig allPrevouts otherParentTx changePkh otherBalance outputSatoshis changeAmount initProps initialStack
-      tx inputIdx scriptCode inp ctx hInp hInpTxid hCtx
+      tx inputIdx scriptCode inp ctx (encodeTxAuthKey tx inputIdx scriptCode 0x41) hInp hInpTxid hCtx
       hWF hVer hCompileHex hSplit hUses hFlag hOracle hEntry hGates hCodeLen hPinTop hPropsBound hTokProp
       hOutLt hChgNonNeg hChgLt hPkh20 hCodeLt hTxOutLt hOutCF
   rw [hHex] at hHex2; injection hHex2 with hBEq; subst hBEq
@@ -1652,7 +1692,8 @@ inductive AuctionBidStep (auctioneer : ByteArray) (deadline : Int) (codePart : B
       (hPrevPot : inp.prevSatoshis.toNat = s.potSatoshis.toNat)
       (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x43 = some ctx)
       (hSpec : ShippedAuctionBidSpec (shippedAuctionContract auctioneer deadline).properties
-        codePart (TxContext.buildPreimage ctx) sig s'.highestBidder s'.highestBid s'.potSatoshis)
+        codePart (TxContext.buildPreimage ctx) sig s'.highestBidder s'.highestBid s'.potSatoshis
+        (encodeTxAuthKey tx inputIdx scriptCode 0x43))
       (hMatchState : deserializeStateChecked (shippedAuctionContract auctioneer deadline).properties true codePart
         (TxContext.buildPreimage ctx) =
         .ok [("highestBidder", .vBytes s.highestBidder), ("highestBid", .vBigint s.highestBid)])
@@ -1668,14 +1709,16 @@ inductive AuctionBidStep (auctioneer : ByteArray) (deadline : Int) (codePart : B
       AuctionBidStep auctioneer deadline codePart s s'
 
 /-- Every outpoint-linked verified `Auction.bid` step strictly increases `highestBid` (`≥ +1`) AND
-increases `potSatoshis` by at least `s'.highestBid` (N-027), authorized by the new bidder! -/
+increases `potSatoshis` by at least `s'.highestBid` (N-027), authorized by the new bidder under
+that exact transaction's `encodeTxAuthKey`! -/
 theorem auctionBidStep_monotone
     {auctioneer : ByteArray} {deadline : Int} {codePart : ByteArray} {s s' : AuctionState}
     (hStep : AuctionBidStep auctioneer deadline codePart s s') :
     s'.highestBid ≥ s.highestBid + 1 ∧
     s'.potSatoshis ≥ s.potSatoshis + s'.highestBid ∧
-    ∃ sig : ByteArray, Crypto.checkSig sig s'.highestBidder = true := by
-  rcases hStep with ⟨_, _, _, _, _, _, sig, _, _, _, _, _, _, hSpec, hMatchState, hMatchPot, _, _, _, _, _⟩
+    ∃ (tx : SpendingTx) (inputIdx : Nat) (scriptCode sig : ByteArray),
+      Crypto.checkSigTx (encodeTxAuthKey tx inputIdx scriptCode 0x43) sig s'.highestBidder = true := by
+  rcases hStep with ⟨tx, inputIdx, scriptCode, _, _, _, sig, _, _, _, _, _, _, hSpec, hMatchState, hMatchPot, _, _, _, _, _⟩
   obtain ⟨_, _, _, hSig, hPot, _, oldBidder, oldBid, _, _, hDec, hGt, _, _, _⟩ := hSpec
   rw [hMatchState] at hDec
   simp only [Except.ok.injEq, List.cons.injEq, Prod.mk.injEq, Value.vBytes.injEq,
@@ -1683,15 +1726,17 @@ theorem auctionBidStep_monotone
   obtain ⟨_, hBidEq⟩ := hDec
   subst hBidEq
   rw [hMatchPot] at hPot
-  exact ⟨by omega, hPot, sig, hSig⟩
+  exact ⟨by omega, hPot, tx, inputIdx, scriptCode, sig, hSig⟩
 
 /-- Construct an outpoint-linked `AuctionBidStep` directly from an accepted compiled `Auction`
-Bitcoin Script spend (`sel = 0`) + concrete `SpendingTx` (using Wave 68's `shippedAuction_bid_txOutput_exact`)! -/
+Bitcoin Script spend (`sel = 0`) + concrete `SpendingTx` under multi-tx `AuthBackendTxBound`
+(ZERO legacy single-tx `PushTxOracleConsistent`)! -/
 theorem auctionBidStep_of_compiled_accept
     (auctioneer : ByteArray) (deadline : Int) (codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig : ByteArray) (s s' : AuctionState)
     (initProps : List (String × Value)) (initialStack : StackState)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (inp : TxInput) (ctx : TxContext) (out : TxOutput)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hOutpIn : inp.outpoint = s.outpoint)
     (hTxid : inp.prevTxid.size = 32)
@@ -1707,14 +1752,15 @@ theorem auctionBidStep_of_compiled_accept
       (shippedAuctionContract auctioneer deadline).properties
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionBidMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 67)
-    (hOracle : PushTxOracleConsistent 67)
+    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x43)
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedAuctionContract auctioneer deadline))
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionBidMethod) true codePart
       [("sig", .tBytes), ("bidder", .tBytes), ("bidAmount", .tInt), ("_newAmount", .tInt), ("txPreimage", .tBytes)]
       { params := [("sig", .vBytes sig), ("bidder", .vBytes s'.highestBidder),
                    ("bidAmount", .vBigint s'.highestBid), ("_newAmount", .vBigint s'.potSatoshis),
                    ("txPreimage", .vBytes (TxContext.buildPreimage ctx))],
-        props := initProps }
+        props := initProps, txCtx := encodeTxAuthKey tx inputIdx scriptCode 0x43 }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 0 :: initialStack.stack }) = true)
@@ -1729,12 +1775,19 @@ theorem auctionBidStep_of_compiled_accept
     (hCodeLt : codePart.size + 42 < 2 ^ 63) (hOutScrLt : out.lockingScript.size < 2 ^ 64)
     (hCF : ∀ a, Hash256CollisionFreeAt a (serializeOutput out)) :
     AuctionBidStep auctioneer deadline codePart s s' := by
+  have hRealPre : serializeBip143Preimage tx inputIdx scriptCode 0x43 = some (TxContext.buildPreimage ctx) := by
+    unfold serializeBip143Preimage; rw [hCtx]; rfl
+  have hOracle : PushTxOracleConsistentFor (encodeTxAuthKey tx inputIdx scriptCode 0x43) 67 :=
+    (pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx scriptCode 0x43
+      (TxContext.buildPreimage ctx) (by decide) hEcdsa hTxBound hRealPre).1
   have hSpec := shippedAuction_bid_compiled_accept_implies_spec auctioneer deadline codePart bytes sp
     sig s'.highestBidder (TxContext.buildPreimage ctx) s'.highestBid s'.potSatoshis initProps initialStack
+    (encodeTxAuthKey tx inputIdx scriptCode 0x43)
     hWF hVer hComp hSplit hUses hFlag hOracle hEntry hAccept
   obtain ⟨hSatsEq, _, _, _, stNew, _, _, hOutScr, hOutDec⟩ :=
     shippedAuction_bid_txOutput_exact auctioneer codePart sig s'.highestBidder deadline s'.highestBid s'.potSatoshis
-      tx inputIdx scriptCode inp out ctx hInp hOut hTxid hCtx hSpec
+      tx inputIdx scriptCode inp out ctx (encodeTxAuthKey tx inputIdx scriptCode 0x43)
+      hInp hOut hTxid hCtx hSpec
       hAmtNonNeg hAmtLt hBidNonNeg hPrevLt hOutScrLt hCodeLt hCF
   exact AuctionBidStep.mk tx inputIdx scriptCode inp ctx out sig stNew
     hInp hOutpIn hTxid hPrevPot hCtx hSpec hMatchState hMatchPot hOutpOut hOut hSatsEq hOutScr hOutDec
@@ -1773,21 +1826,23 @@ theorem auctionBidTrace_strictly_increasing
       refine ⟨hNextBid, ?_⟩
       omega
 
-/-- **Wave 69 Headline Theorem 2b (`Auction` Full Outpoint-Linked `k`-Bid + Terminal `close` Lifecycle Invariant):**
+/-- **Wave 69/71 Headline Theorem 2b (`Auction` Full Outpoint-Linked `k`-Bid + Terminal `close` Lifecycle Invariant, Multi-Tx `AuthBackendTxBound`):**
 Composes ANY `k`-step outpoint-linked compiled `Auction.bid` chain (`s₀ →* sₖ`, including `k = 0`)
 with an accepted compiled terminal `Auction.close` transaction `closeTx` whose input
 `closeTx.inputs[closeInputIdx]` **literally spends `sK.outpoint`** with `closeInp.prevSatoshis.toNat = sK.potSatoshis.toNat`:
 1. The final winning bid is strictly at least `s₀.highestBid + k` and the pot grew by at least
    `k * (s₀.highestBid + 1)`,
-2. `closeTx.inputs[closeInputIdx]` spends `sK.outpoint` carrying `sK.potSatoshis`, AND
-3. Terminal `close` is authorized by `auctioneer` (`checkSig closeSig auctioneer = true`) with
-   block-height timelock enforced (`deadline ≤ locktime < 500000000 ∧ sequence ≠ 0xffffffff`)! -/
+2. `closeTx.inputs[closeInputIdx]` spends `sK.outpoint` carrying `sK.potSatoshis`,
+3. Terminal `close` is authorized by `auctioneer` directly under `txBoundVerifySigAt ecdsaVerify closeTx closeInputIdx closeScriptCode closeSig auctioneer = true`
+   (NO legacy global single-tx `PushTxOracleConsistent`!), AND
+4. Block-height timelock is enforced (`deadline ≤ locktime < 500000000 ∧ sequence ≠ 0xffffffff`)! -/
 theorem auctionLifecycle_close_after_k_bids
     {auctioneer : ByteArray} {deadline : Int} {codePart bytes : ByteArray}
     {k : Nat} {s0 sK : AuctionState}
     (hBids : AuctionBidTrace auctioneer deadline codePart k s0 sK)
     (closeTx : SpendingTx) (closeInputIdx : Nat) (closeScriptCode : ByteArray)
     (closeInp : TxInput) (closeCtx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (spClose : StatefulBodySplit) (closeSig : ByteArray)
     (initProps : List (String × Value)) (closeStack : StackState)
     (hCloseInp : closeTx.inputs[closeInputIdx]? = some closeInp)
@@ -1802,11 +1857,13 @@ theorem auctionLifecycle_close_after_k_bids
       (shippedAuctionContract auctioneer deadline).properties
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) = false)
     (hFlag : pushTxFlagByte spClose.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedAuctionContract auctioneer deadline))
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) false codePart
       [("sig", .tBytes), ("txPreimage", .tBytes)]
-      { params := [("sig", .vBytes closeSig), ("txPreimage", .vBytes (TxContext.buildPreimage closeCtx))], props := initProps }
+      { params := [("sig", .vBytes closeSig), ("txPreimage", .vBytes (TxContext.buildPreimage closeCtx))],
+        props := initProps, txCtx := encodeTxAuthKey closeTx closeInputIdx closeScriptCode 0x41 }
       closeStack)
     (hAuctProp : (initProps.find? (·.1 == "auctioneer")).map Prod.snd = some (.vBytes auctioneer))
     (hDeadProp : (initProps.find? (·.1 == "deadline")).map Prod.snd = some (.vBigint deadline))
@@ -1818,21 +1875,36 @@ theorem auctionLifecycle_close_after_k_bids
     txContextOfSpendingTx closeTx closeInputIdx closeScriptCode 0x41 = some closeCtx ∧
     closeInp.outpoint = sK.outpoint ∧
     closeInp.prevSatoshis.toNat = sK.potSatoshis.toNat ∧
-    ShippedAuctionCloseSpec auctioneer deadline (TxContext.buildPreimage closeCtx) closeSig :=
+    txBoundVerifySigAt ecdsaVerify closeTx closeInputIdx closeScriptCode closeSig auctioneer = true ∧
+    ShippedAuctionCloseSpec auctioneer deadline (TxContext.buildPreimage closeCtx) closeSig
+      (encodeTxAuthKey closeTx closeInputIdx closeScriptCode 0x41) := by
+  have hRealPre : serializeBip143Preimage closeTx closeInputIdx closeScriptCode 0x41 =
+      some (TxContext.buildPreimage closeCtx) := by
+    unfold serializeBip143Preimage; rw [hCloseCtx]; rfl
+  have hOracle : PushTxOracleConsistentFor (encodeTxAuthKey closeTx closeInputIdx closeScriptCode 0x41) 65 :=
+    (pushTxOracleConsistentFor_of_txBound ecdsaVerify closeTx closeInputIdx closeScriptCode 0x41
+      (TxContext.buildPreimage closeCtx) (by decide) hEcdsa hTxBound hRealPre).1
   let ⟨hBid, hPot⟩ := auctionBidTrace_strictly_increasing hBids
   let hClose := shippedAuction_close_compiled_accept_implies_spec auctioneer deadline codePart bytes
     spClose closeSig (TxContext.buildPreimage closeCtx) initProps closeStack
+    (encodeTxAuthKey closeTx closeInputIdx closeScriptCode 0x41)
     hWF hVer hComp hSplit hUses hFlag hOracle hEntry hAuctProp hDeadProp hCloseAccept
-  ⟨hBid, hPot, hCloseInp, hCloseCtx, hCloseOutp, hClosePot, hClose⟩
+  have hSigTx : txBoundVerifySigAt ecdsaVerify closeTx closeInputIdx closeScriptCode closeSig auctioneer = true := by
+    have hSig := hClose.2.2.2.1
+    rw [hTxBound.checkSigTx_eq, decodeTxAuthKey?_encodeTxAuthKey] at hSig
+    exact hSig
+  exact ⟨hBid, hPot, hCloseInp, hCloseCtx, hCloseOutp, hClosePot, hSigTx, hClose⟩
 
-/-- **Wave 69 Explicit `k = 0` Corollary (`auctionLifecycle_close_at_zero_bids`):**
+/-- **Wave 69/71 Explicit `k = 0` Corollary (`auctionLifecycle_close_at_zero_bids`, Multi-Tx `AuthBackendTxBound`):**
 An auction with zero bids (`k = 0`, closing the initial UTXO `s0.outpoint` directly after `deadline`)
-is authorized by `auctioneer` with block-height timelock enforced and spends `s0.outpoint` directly! -/
+is authorized by `auctioneer` directly under `txBoundVerifySigAt ecdsaVerify` with block-height timelock
+enforced and spends `s0.outpoint` directly! -/
 theorem auctionLifecycle_close_at_zero_bids
     {auctioneer : ByteArray} {deadline : Int} {codePart bytes : ByteArray}
     (s0 : AuctionState)
     (closeTx : SpendingTx) (closeInputIdx : Nat) (closeScriptCode : ByteArray)
     (closeInp : TxInput) (closeCtx : TxContext)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (spClose : StatefulBodySplit) (closeSig : ByteArray)
     (initProps : List (String × Value)) (closeStack : StackState)
     (hCloseInp : closeTx.inputs[closeInputIdx]? = some closeInp)
@@ -1847,11 +1919,13 @@ theorem auctionLifecycle_close_at_zero_bids
       (shippedAuctionContract auctioneer deadline).properties
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) = false)
     (hFlag : pushTxFlagByte spClose.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedAuctionContract auctioneer deadline))
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) false codePart
       [("sig", .tBytes), ("txPreimage", .tBytes)]
-      { params := [("sig", .vBytes closeSig), ("txPreimage", .vBytes (TxContext.buildPreimage closeCtx))], props := initProps }
+      { params := [("sig", .vBytes closeSig), ("txPreimage", .vBytes (TxContext.buildPreimage closeCtx))],
+        props := initProps, txCtx := encodeTxAuthKey closeTx closeInputIdx closeScriptCode 0x41 }
       closeStack)
     (hAuctProp : (initProps.find? (·.1 == "auctioneer")).map Prod.snd = some (.vBytes auctioneer))
     (hDeadProp : (initProps.find? (·.1 == "deadline")).map Prod.snd = some (.vBigint deadline))
@@ -1861,13 +1935,15 @@ theorem auctionLifecycle_close_at_zero_bids
     txContextOfSpendingTx closeTx closeInputIdx closeScriptCode 0x41 = some closeCtx ∧
     closeInp.outpoint = s0.outpoint ∧
     closeInp.prevSatoshis.toNat = s0.potSatoshis.toNat ∧
-    ShippedAuctionCloseSpec auctioneer deadline (TxContext.buildPreimage closeCtx) closeSig :=
-  let ⟨_, _, hIn, hCx, hOp, hPot, hClose⟩ :=
+    txBoundVerifySigAt ecdsaVerify closeTx closeInputIdx closeScriptCode closeSig auctioneer = true ∧
+    ShippedAuctionCloseSpec auctioneer deadline (TxContext.buildPreimage closeCtx) closeSig
+      (encodeTxAuthKey closeTx closeInputIdx closeScriptCode 0x41) :=
+  let ⟨_, _, hIn, hCx, hOp, hPot, hSigTx, hClose⟩ :=
     auctionLifecycle_close_after_k_bids (AuctionBidTrace.refl s0)
-      closeTx closeInputIdx closeScriptCode closeInp closeCtx spClose closeSig initProps closeStack
-      hCloseInp hCloseOutp hClosePot hCloseCtx hWF hVer hComp hSplit hUses hFlag hOracle
+      closeTx closeInputIdx closeScriptCode closeInp closeCtx ecdsaVerify spClose closeSig initProps closeStack
+      hCloseInp hCloseOutp hClosePot hCloseCtx hWF hVer hComp hSplit hUses hFlag hEcdsa hTxBound
       hEntry hAuctProp hDeadProp hCloseAccept
-  ⟨hIn, hCx, hOp, hPot, hClose⟩
+  ⟨hIn, hCx, hOp, hPot, hSigTx, hClose⟩
 
 /-! ## Part 3: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 

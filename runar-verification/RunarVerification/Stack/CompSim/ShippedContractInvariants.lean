@@ -362,11 +362,11 @@ private theorem step_change_epilogue_ok
 - Single continuation output carrying `(bidder, bidAmount)` committed to `extractOutputHash pre` -/
 def ShippedAuctionBidSpec
     (props : List ANFProperty) (codePart pre sig bidder : ByteArray)
-    (bidAmount newAmount : Int) : Prop :=
+    (bidAmount newAmount : Int) (txCtx : ByteArray := ByteArray.empty) : Prop :=
   pre.size ≥ 156 ∧
-  Crypto.checkPreimage pre = true ∧
+  Crypto.checkPreimageTx txCtx pre = true ∧
   unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧
-  Crypto.checkSig sig bidder = true ∧
+  Crypto.checkSigTx txCtx sig bidder = true ∧
   newAmount ≥ decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44)) + bidAmount ∧
   newAmount ≥ decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44)) ∧
   ∃ (oldBidder : ByteArray) (oldBid : Int) (stateBytes outBytes : ByteArray),
@@ -380,16 +380,17 @@ def ShippedAuctionBidSpec
 
 /-- Independent semantic specification of shipped `Auction.close` (NOT derived from `expandStatefulBodyWith`):
 - Valid preimage (`SIGHASH_ALL | FORKID = 65`)
-- Authorized by readonly `auctioneer` (`checkSig sig auctioneer = true`)
+- Authorized by readonly `auctioneer` (`checkSigTx txCtx sig auctioneer = true`)
 - Deadline reached (`extractLocktime pre ≥ deadline`), block-height locktime (`< 500000000`),
   and non-final sequence (`extractSequence pre ≠ 0xffffffff`)
 - Terminal spend (no continuation output required) -/
 def ShippedAuctionCloseSpec
-    (auctioneer : ByteArray) (deadline : Int) (pre sig : ByteArray) : Prop :=
+    (auctioneer : ByteArray) (deadline : Int) (pre sig : ByteArray)
+    (txCtx : ByteArray := ByteArray.empty) : Prop :=
   pre.size ≥ 156 ∧
-  Crypto.checkPreimage pre = true ∧
+  Crypto.checkPreimageTx txCtx pre = true ∧
   unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 65 ∧
-  Crypto.checkSig sig auctioneer = true ∧
+  Crypto.checkSigTx txCtx sig auctioneer = true ∧
   unsignedSliceInt (pre.extract (pre.size - 8) (pre.size - 4)) ≥ deadline ∧
   unsignedSliceInt (pre.extract (pre.size - 8) (pre.size - 4)) < 500000000 ∧
   unsignedSliceInt (pre.extract (pre.size - 44) (pre.size - 40)) ≠ 4294967295
@@ -471,6 +472,7 @@ theorem shippedAuction_bid_compiled_accept_implies_spec
     (auctioneer : ByteArray) (deadline : Int) (codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig bidder pre : ByteArray) (bidAmount newAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
+    (txCtx : ByteArray := ByteArray.empty)
     (hWF : checkSContractASTWF (shippedAuctionContract auctioneer deadline) = true)
     (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract (shippedAuctionContract auctioneer deadline)) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract (shippedAuctionContract auctioneer deadline)) = .ok bytes)
@@ -479,18 +481,18 @@ theorem shippedAuction_bid_compiled_accept_implies_spec
       (shippedAuctionContract auctioneer deadline).properties
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionBidMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 67)
-    (hOracle : PushTxOracleConsistent 67)
+    (hOracle : PushTxOracleConsistentFor txCtx 67)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedAuctionContract auctioneer deadline))
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionBidMethod) true codePart
       [("sig", .tBytes), ("bidder", .tBytes), ("bidAmount", .tInt), ("_newAmount", .tInt), ("txPreimage", .tBytes)]
       { params := [("sig", .vBytes sig), ("bidder", .vBytes bidder), ("bidAmount", .vBigint bidAmount),
                    ("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-        props := initProps }
+        props := initProps, txCtx := txCtx }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 0 :: initialStack.stack }) = true) :
     ShippedAuctionBidSpec (shippedAuctionContract auctioneer deadline).properties
-      codePart pre sig bidder bidAmount newAmount := by
+      codePart pre sig bidder bidAmount newAmount txCtx := by
   let c := shippedAuctionContract auctioneer deadline
   have hSel : 0 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedAuctionContract, shippedAuctionBidMethod, shippedAuctionCloseMethod]
   have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
@@ -501,7 +503,7 @@ theorem shippedAuction_bid_compiled_accept_implies_spec
     codePart sp
     { params := [("sig", .vBytes sig), ("bidder", .vBytes bidder), ("bidAmount", .vBigint bidAmount),
                  ("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-      props := initProps }
+      props := initProps, txCtx := txCtx }
     initialStack
     hWF hVer hComp hSplit rfl (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hUses']; exact hEntry)
   unfold acceptAgrees at hMain
@@ -509,13 +511,13 @@ theorem shippedAuction_bid_compiled_accept_implies_spec
   have hOk : (evalStatefulMethodAST c true codePart shippedAuctionBidMethod
       [("sig", .vBytes sig), ("bidder", .vBytes bidder), ("bidAmount", .vBigint bidAmount),
        ("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)]
-      initProps []).isOk = true := hMain.mpr hAccept
+      initProps [] txCtx).isOk = true := hMain.mpr hAccept
   let props := c.properties
   let sMethods := c.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("bidder", .vBytes bidder), ("bidAmount", .vBigint bidAmount),
                  ("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)]
-      props := initProps, locals := [], outputs := [] }
+      props := initProps, locals := [], outputs := [], txCtx := txCtx }
   have hExp : expandStatefulBodyWith sMethods shippedAuctionBidMethod =
       [ .assert (.checkPreimage (.var "txPreimage") (some 67))
       , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))
@@ -570,7 +572,7 @@ theorem shippedAuction_bid_compiled_accept_implies_spec
               | error _ => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
                   simp only [hSt4, Bind.bind, Except.bind] at hOk
-                  have hSigOk : Crypto.checkSig sig bidder = true ∧ p4.2 = s3 := by
+                  have hSigOk : Crypto.checkSigTx txCtx sig bidder = true ∧ p4.2 = s3 := by
                     have hCallSig := callBuiltin_checkSig codePart sig bidder
                     have hLkSig : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
                     have hLkBid : s3.lookupLocal "bidder" = none ∧ s3.lookupParam "bidder" = some (.vBytes bidder) := ⟨rfl, rfl⟩
@@ -759,6 +761,7 @@ specification `ShippedAuctionCloseSpec` (`auctioneer` sig + `locktime ≥ deadli
 theorem shippedAuction_close_compiled_accept_implies_spec
     (auctioneer : ByteArray) (deadline : Int) (codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig pre : ByteArray) (initProps : List (String × Value)) (initialStack : StackState)
+    (txCtx : ByteArray := ByteArray.empty)
     (hWF : checkSContractASTWF (shippedAuctionContract auctioneer deadline) = true)
     (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract (shippedAuctionContract auctioneer deadline)) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract (shippedAuctionContract auctioneer deadline)) = .ok bytes)
@@ -767,17 +770,17 @@ theorem shippedAuction_close_compiled_accept_implies_spec
       (shippedAuctionContract auctioneer deadline).properties
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) = false)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hOracle : PushTxOracleConsistentFor txCtx 65)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedAuctionContract auctioneer deadline))
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) false codePart
       [("sig", .tBytes), ("txPreimage", .tBytes)]
-      { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)], props := initProps }
+      { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)], props := initProps, txCtx := txCtx }
       initialStack)
     (hAuctProp : (initProps.find? (·.1 == "auctioneer")).map Prod.snd = some (.vBytes auctioneer))
     (hDeadProp : (initProps.find? (·.1 == "deadline")).map Prod.snd = some (.vBigint deadline))
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 1 :: initialStack.stack }) = true) :
-    ShippedAuctionCloseSpec auctioneer deadline pre sig := by
+    ShippedAuctionCloseSpec auctioneer deadline pre sig txCtx := by
   let c := shippedAuctionContract auctioneer deadline
   have hSel : 1 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedAuctionContract, shippedAuctionBidMethod, shippedAuctionCloseMethod]
   have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
@@ -786,18 +789,18 @@ theorem shippedAuction_close_compiled_accept_implies_spec
     c bytes 1 hSel
     [("sig", .tBytes), ("txPreimage", .tBytes)]
     codePart sp
-    { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)], props := initProps }
+    { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)], props := initProps, txCtx := txCtx }
     initialStack
     hWF hVer hComp hSplit rfl (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hUses']; exact hEntry)
   unfold acceptAgrees at hMain
   rw [hUses', toOption_isSome_eq_isOk_s] at hMain
   have hOk : (evalStatefulMethodAST c false codePart shippedAuctionCloseMethod
-      [("sig", .vBytes sig), ("txPreimage", .vBytes pre)] initProps []).isOk = true := hMain.mpr hAccept
+      [("sig", .vBytes sig), ("txPreimage", .vBytes pre)] initProps [] txCtx).isOk = true := hMain.mpr hAccept
   let props := c.properties
   let sMethods := c.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)]
-      props := initProps, locals := [], outputs := [] }
+      props := initProps, locals := [], outputs := [], txCtx := txCtx }
   have hExp : expandStatefulBodyWith sMethods shippedAuctionCloseMethod =
       [ .assert (.checkPreimage (.var "txPreimage") none)
       , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))
@@ -865,7 +868,7 @@ theorem shippedAuction_close_compiled_accept_implies_spec
               | error _ => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
                   simp only [hSt4, Bind.bind, Except.bind] at hOk
-                  have hSigOk : Crypto.checkSig sig auctioneer = true ∧ p4.2 = s3 := by
+                  have hSigOk : Crypto.checkSigTx txCtx sig auctioneer = true ∧ p4.2 = s3 := by
                     have hCallSig := callBuiltin_checkSig codePart sig auctioneer
                     have hLkSig : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
                     simp only [evalSStmt, evalSExpr, evalSExprs, hLkSig.1, hLkSig.2, hLkAuct,
@@ -941,14 +944,14 @@ theorem shippedAuction_close_compiled_accept_implies_spec
 - Explicit `addOutput(outputSatoshis, [newOwner])` + optional P2PKH change output committed to `extractOutputHash pre` -/
 def ShippedNftTransferSpec
     (props : List ANFProperty) (codePart pre sig newOwner changePkh : ByteArray)
-    (outputSatoshis changeAmount : Int) : Prop :=
+    (outputSatoshis changeAmount : Int) (txCtx : ByteArray := ByteArray.empty) : Prop :=
   pre.size ≥ 156 ∧
-  Crypto.checkPreimage pre = true ∧
+  Crypto.checkPreimageTx txCtx pre = true ∧
   unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 65 ∧
   outputSatoshis ≥ 1 ∧
   ∃ (oldOwner stateBytes outBytes chgBytes : ByteArray),
     deserializeStateChecked props true codePart pre = .ok [("owner", .vBytes oldOwner)] ∧
-    Crypto.checkSig sig oldOwner = true ∧
+    Crypto.checkSigTx txCtx sig oldOwner = true ∧
     serializeAddOutputValsChecked [.vBytes newOwner] (props.filter (fun p => !p.readonly)) ByteArray.empty = .ok stateBytes ∧
     computeStateOutputChecked codePart stateBytes outputSatoshis = .ok outBytes ∧
     ((changeAmount = 0 ∧ chgBytes = ByteArray.empty) ∨
@@ -956,14 +959,15 @@ def ShippedNftTransferSpec
     Crypto.hash256 (outBytes ++ chgBytes) = pre.extract (pre.size - 40) (pre.size - 8)
 
 /-- Independent semantic specification of shipped `SimpleNFT.burn` (`SIGHASH_ALL | FORKID = 65`, terminal):
-- Valid preimage (`65`), owner authorization (`checkSig sig oldOwner = true`), no continuation output -/
-def ShippedNftBurnSpec (props : List ANFProperty) (codePart pre sig : ByteArray) : Prop :=
+- Valid preimage (`65`), owner authorization (`checkSigTx txCtx sig oldOwner = true`), no continuation output -/
+def ShippedNftBurnSpec (props : List ANFProperty) (codePart pre sig : ByteArray)
+    (txCtx : ByteArray := ByteArray.empty) : Prop :=
   pre.size ≥ 156 ∧
-  Crypto.checkPreimage pre = true ∧
+  Crypto.checkPreimageTx txCtx pre = true ∧
   unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 65 ∧
   ∃ oldOwner : ByteArray,
     deserializeStateChecked props false codePart pre = .ok [("owner", .vBytes oldOwner)] ∧
-    Crypto.checkSig sig oldOwner = true
+    Crypto.checkSigTx txCtx sig oldOwner = true
 
 /-- Shipped `SimpleNFT.transfer` matching `examples/ts/token-nft/NFTExample.runar.ts`. -/
 def shippedNftTransferMethod : SMethodAST :=
@@ -1026,6 +1030,7 @@ theorem shippedSimpleNft_transfer_compiled_accept_implies_spec
     (tokenId metadata codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig newOwner changePkh pre : ByteArray) (outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
+    (txCtx : ByteArray := ByteArray.empty)
     (hWF : checkSContractASTWF (shippedSimpleNftContract tokenId metadata) = true)
     (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract (shippedSimpleNftContract tokenId metadata)) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract (shippedSimpleNftContract tokenId metadata)) = .ok bytes)
@@ -1034,19 +1039,19 @@ theorem shippedSimpleNft_transfer_compiled_accept_implies_spec
       (shippedSimpleNftContract tokenId metadata).properties
       (lowerStatefulMethodOf (shippedSimpleNftContract tokenId metadata) shippedNftTransferMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hOracle : PushTxOracleConsistentFor txCtx 65)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedSimpleNftContract tokenId metadata))
       (lowerStatefulMethodOf (shippedSimpleNftContract tokenId metadata) shippedNftTransferMethod) true codePart
       [("sig", .tBytes), ("newOwner", .tBytes), ("outputSatoshis", .tInt),
        ("_changePKH", .tBytes), ("_changeAmount", .tInt), ("txPreimage", .tBytes)]
       { params := [("sig", .vBytes sig), ("newOwner", .vBytes newOwner), ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)],
-        props := initProps }
+        props := initProps, txCtx := txCtx }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 0 :: initialStack.stack }) = true) :
     ShippedNftTransferSpec (shippedSimpleNftContract tokenId metadata).properties
-      codePart pre sig newOwner changePkh outputSatoshis changeAmount := by
+      codePart pre sig newOwner changePkh outputSatoshis changeAmount txCtx := by
   let c := shippedSimpleNftContract tokenId metadata
   have hSel : 0 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedSimpleNftContract, shippedNftTransferMethod, shippedNftBurnMethod]
   have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
@@ -1058,7 +1063,7 @@ theorem shippedSimpleNft_transfer_compiled_accept_implies_spec
     codePart sp
     { params := [("sig", .vBytes sig), ("newOwner", .vBytes newOwner), ("outputSatoshis", .vBigint outputSatoshis),
                  ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)],
-      props := initProps }
+      props := initProps, txCtx := txCtx }
     initialStack
     hWF hVer hComp hSplit rfl (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hUses']; exact hEntry)
   unfold acceptAgrees at hMain
@@ -1066,13 +1071,13 @@ theorem shippedSimpleNft_transfer_compiled_accept_implies_spec
   have hOk : (evalStatefulMethodAST c true codePart shippedNftTransferMethod
       [("sig", .vBytes sig), ("newOwner", .vBytes newOwner), ("outputSatoshis", .vBigint outputSatoshis),
        ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)]
-      initProps []).isOk = true := hMain.mpr hAccept
+      initProps [] txCtx).isOk = true := hMain.mpr hAccept
   let props := c.properties
   let sMethods := c.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("newOwner", .vBytes newOwner), ("outputSatoshis", .vBigint outputSatoshis),
                  ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)]
-      props := initProps, locals := [], outputs := [] }
+      props := initProps, locals := [], outputs := [], txCtx := txCtx }
   have hExp : expandStatefulBodyWith sMethods shippedNftTransferMethod =
       [ .assert (.checkPreimage (.var "txPreimage") none)
       , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))
@@ -1127,7 +1132,7 @@ theorem shippedSimpleNft_transfer_compiled_accept_implies_spec
               | error _ => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
                   simp only [hSt4, Bind.bind, Except.bind] at hOk
-                  have hSigOk : Crypto.checkSig sig oldOwner = true ∧ p4.2 = s3 := by
+                  have hSigOk : Crypto.checkSigTx txCtx sig oldOwner = true ∧ p4.2 = s3 := by
                     have hCallSig := callBuiltin_checkSig codePart sig oldOwner
                     have hLkSig : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
                     have hLkOwn : s3.lookupProp "owner" = some (.vBytes oldOwner) := by
@@ -1199,6 +1204,7 @@ of compiled multi-method `SimpleNFT` on selector `1` satisfies `ShippedNftBurnSp
 theorem shippedSimpleNft_burn_compiled_accept_implies_spec
     (tokenId metadata codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig pre : ByteArray) (initProps : List (String × Value)) (initialStack : StackState)
+    (txCtx : ByteArray := ByteArray.empty)
     (hWF : checkSContractASTWF (shippedSimpleNftContract tokenId metadata) = true)
     (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract (shippedSimpleNftContract tokenId metadata)) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract (shippedSimpleNftContract tokenId metadata)) = .ok bytes)
@@ -1207,15 +1213,15 @@ theorem shippedSimpleNft_burn_compiled_accept_implies_spec
       (shippedSimpleNftContract tokenId metadata).properties
       (lowerStatefulMethodOf (shippedSimpleNftContract tokenId metadata) shippedNftBurnMethod) = false)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hOracle : PushTxOracleConsistentFor txCtx 65)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedSimpleNftContract tokenId metadata))
       (lowerStatefulMethodOf (shippedSimpleNftContract tokenId metadata) shippedNftBurnMethod) false codePart
       [("sig", .tBytes), ("txPreimage", .tBytes)]
-      { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)], props := initProps }
+      { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)], props := initProps, txCtx := txCtx }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 1 :: initialStack.stack }) = true) :
-    ShippedNftBurnSpec (shippedSimpleNftContract tokenId metadata).properties codePart pre sig := by
+    ShippedNftBurnSpec (shippedSimpleNftContract tokenId metadata).properties codePart pre sig txCtx := by
   let c := shippedSimpleNftContract tokenId metadata
   have hSel : 1 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedSimpleNftContract, shippedNftTransferMethod, shippedNftBurnMethod]
   have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
@@ -1224,18 +1230,18 @@ theorem shippedSimpleNft_burn_compiled_accept_implies_spec
     c bytes 1 hSel
     [("sig", .tBytes), ("txPreimage", .tBytes)]
     codePart sp
-    { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)], props := initProps }
+    { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)], props := initProps, txCtx := txCtx }
     initialStack
     hWF hVer hComp hSplit rfl (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hUses']; exact hEntry)
   unfold acceptAgrees at hMain
   rw [hUses', toOption_isSome_eq_isOk_s] at hMain
   have hOk : (evalStatefulMethodAST c false codePart shippedNftBurnMethod
-      [("sig", .vBytes sig), ("txPreimage", .vBytes pre)] initProps []).isOk = true := hMain.mpr hAccept
+      [("sig", .vBytes sig), ("txPreimage", .vBytes pre)] initProps [] txCtx).isOk = true := hMain.mpr hAccept
   let props := c.properties
   let sMethods := c.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)]
-      props := initProps, locals := [], outputs := [] }
+      props := initProps, locals := [], outputs := [], txCtx := txCtx }
   have hExp : expandStatefulBodyWith sMethods shippedNftBurnMethod =
       [ .assert (.checkPreimage (.var "txPreimage") none)
       , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))
@@ -1299,15 +1305,15 @@ theorem shippedSimpleNft_burn_compiled_accept_implies_spec
 - Full-balance single output `(to, oldBalance + oldMergeBalance, 0)` + optional P2PKH change committed under `65` -/
 def ShippedFtSendSpec
     (props : List ANFProperty) (codePart pre sig to changePkh : ByteArray)
-    (outputSatoshis changeAmount : Int) : Prop :=
+    (outputSatoshis changeAmount : Int) (txCtx : ByteArray := ByteArray.empty) : Prop :=
   pre.size ≥ 156 ∧
-  Crypto.checkPreimage pre = true ∧
+  Crypto.checkPreimageTx txCtx pre = true ∧
   unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 65 ∧
   outputSatoshis ≥ 1 ∧
   ∃ (oldOwner : ByteArray) (oldBal oldMerge : Int) (stBytes outBytes chgBytes : ByteArray),
     deserializeStateChecked props true codePart pre =
       .ok [("owner", .vBytes oldOwner), ("balance", .vBigint oldBal), ("mergeBalance", .vBigint oldMerge)] ∧
-    Crypto.checkSig sig oldOwner = true ∧
+    Crypto.checkSigTx txCtx sig oldOwner = true ∧
     serializeAddOutputValsChecked [.vBytes to, .vBigint (oldBal + oldMerge), .vBigint 0]
       (props.filter (fun p => !p.readonly)) ByteArray.empty = .ok stBytes ∧
     computeStateOutputChecked codePart stBytes outputSatoshis = .ok outBytes ∧
@@ -1320,16 +1326,16 @@ Covers **BOTH** full-balance 1-output (`amount = oldBal + oldMerge`) AND partial
 (`amount < oldBal + oldMerge`) paths with exact supply conservation! -/
 def ShippedFtTransferSpec
     (props : List ANFProperty) (codePart pre sig to changePkh : ByteArray)
-    (amount outputSatoshis changeAmount : Int) : Prop :=
+    (amount outputSatoshis changeAmount : Int) (txCtx : ByteArray := ByteArray.empty) : Prop :=
   pre.size ≥ 156 ∧
-  Crypto.checkPreimage pre = true ∧
+  Crypto.checkPreimageTx txCtx pre = true ∧
   unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 65 ∧
   outputSatoshis ≥ 1 ∧
   amount > 0 ∧
   ∃ (oldOwner : ByteArray) (oldBal oldMerge : Int) (stRecip outRecip chgBytes : ByteArray),
     deserializeStateChecked props true codePart pre =
       .ok [("owner", .vBytes oldOwner), ("balance", .vBigint oldBal), ("mergeBalance", .vBigint oldMerge)] ∧
-    Crypto.checkSig sig oldOwner = true ∧
+    Crypto.checkSigTx txCtx sig oldOwner = true ∧
     amount ≤ oldBal + oldMerge ∧
     serializeAddOutputValsChecked [.vBytes to, .vBigint amount, .vBigint 0]
       (props.filter (fun p => !p.readonly)) ByteArray.empty = .ok stRecip ∧
@@ -1479,9 +1485,9 @@ def CompanionParentOutput0Spec (pre otherParentTx : ByteArray) (otherBalance : I
   and committing `outMerged ++ chgBytes` to `extractOutputHash pre` under `65`! -/
 def ShippedFtMergeSpec
     (props : List ANFProperty) (tokenId codePart pre sig allPrevouts otherParentTx changePkh : ByteArray)
-    (otherBalance outputSatoshis changeAmount : Int) : Prop :=
+    (otherBalance outputSatoshis changeAmount : Int) (txCtx : ByteArray := ByteArray.empty) : Prop :=
   pre.size ≥ 156 ∧
-  Crypto.checkPreimage pre = true ∧
+  Crypto.checkPreimageTx txCtx pre = true ∧
   unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 65 ∧
   outputSatoshis ≥ 1 ∧
   otherBalance ≥ 0 ∧
@@ -1492,7 +1498,7 @@ def ShippedFtMergeSpec
     (slot1 slot2 : Int) (stMerged outMerged chgBytes : ByteArray),
     deserializeStateChecked props true codePart pre =
       .ok [("owner", .vBytes oldOwner), ("balance", .vBigint oldBal), ("mergeBalance", .vBigint oldMerge)] ∧
-    Crypto.checkSig sig oldOwner = true ∧
+    Crypto.checkSigTx txCtx sig oldOwner = true ∧
     let myOutpoint := pre.extract 68 104
     let firstOutpoint := allPrevouts.extract 0 36
     let secondOutpoint := allPrevouts.extract 36 72
@@ -1678,6 +1684,7 @@ theorem shippedFt_send_compiled_accept_implies_spec
     (tokenId codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig to changePkh pre : ByteArray) (outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
+    (txCtx : ByteArray := ByteArray.empty)
     (hWF : checkSContractASTWF (shippedFungibleTokenContract tokenId) = true)
     (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = .ok bytes)
@@ -1686,19 +1693,19 @@ theorem shippedFt_send_compiled_accept_implies_spec
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtSendMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hOracle : PushTxOracleConsistentFor txCtx 65)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtSendMethod) true codePart
       [("sig", .tBytes), ("to", .tBytes), ("outputSatoshis", .tInt),
        ("_changePKH", .tBytes), ("_changeAmount", .tInt), ("txPreimage", .tBytes)]
       { params := [("sig", .vBytes sig), ("to", .vBytes to), ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)],
-        props := initProps }
+        props := initProps, txCtx := txCtx }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 1 :: initialStack.stack }) = true) :
     ShippedFtSendSpec (shippedFungibleTokenContract tokenId).properties
-      codePart pre sig to changePkh outputSatoshis changeAmount := by
+      codePart pre sig to changePkh outputSatoshis changeAmount txCtx := by
   let c := shippedFungibleTokenContract tokenId
   have hSel : 1 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod]
   have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
@@ -1710,7 +1717,7 @@ theorem shippedFt_send_compiled_accept_implies_spec
     codePart sp
     { params := [("sig", .vBytes sig), ("to", .vBytes to), ("outputSatoshis", .vBigint outputSatoshis),
                  ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)],
-      props := initProps }
+      props := initProps, txCtx := txCtx }
     initialStack
     hWF hVer hComp hSplit rfl (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hUses']; exact hEntry)
   unfold acceptAgrees at hMain
@@ -1718,13 +1725,13 @@ theorem shippedFt_send_compiled_accept_implies_spec
   have hOk : (evalStatefulMethodAST c true codePart shippedFtSendMethod
       [("sig", .vBytes sig), ("to", .vBytes to), ("outputSatoshis", .vBigint outputSatoshis),
        ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)]
-      initProps []).isOk = true := hMain.mpr hAccept
+      initProps [] txCtx).isOk = true := hMain.mpr hAccept
   let props := c.properties
   let sMethods := c.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("to", .vBytes to), ("outputSatoshis", .vBigint outputSatoshis),
                  ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)]
-      props := initProps, locals := [], outputs := [] }
+      props := initProps, locals := [], outputs := [], txCtx := txCtx }
   have hExp : expandStatefulBodyWith sMethods shippedFtSendMethod =
       [ .assert (.checkPreimage (.var "txPreimage") none)
       , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))
@@ -1783,7 +1790,7 @@ theorem shippedFt_send_compiled_accept_implies_spec
               | error _ => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
                   simp only [hSt4, Bind.bind, Except.bind] at hOk
-                  have hSigOk : Crypto.checkSig sig oldOwner = true ∧ p4.2 = s3 := by
+                  have hSigOk : Crypto.checkSigTx txCtx sig oldOwner = true ∧ p4.2 = s3 := by
                     have hCallSig := callBuiltin_checkSig codePart sig oldOwner
                     have hLkSig : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
                     simp only [evalSStmt, evalSExpr, evalSExprs, hLkSig.1, hLkSig.2, hLkOwn,
@@ -1859,6 +1866,7 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
     (tokenId codePart bytes : ByteArray) (sp : StatefulBodySplit)
     (sig to changePkh pre : ByteArray) (amount outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
+    (txCtx : ByteArray := ByteArray.empty)
     (hWF : checkSContractASTWF (shippedFungibleTokenContract tokenId) = true)
     (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = .ok bytes)
@@ -1867,7 +1875,7 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hOracle : PushTxOracleConsistentFor txCtx 65)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) true codePart
       [("sig", .tBytes), ("to", .tBytes), ("amount", .tInt), ("outputSatoshis", .tInt),
@@ -1875,12 +1883,12 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
       { params := [("sig", .vBytes sig), ("to", .vBytes to), ("amount", .vBigint amount),
                    ("outputSatoshis", .vBigint outputSatoshis), ("_changePKH", .vBytes changePkh),
                    ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)],
-        props := initProps }
+        props := initProps, txCtx := txCtx }
       initialStack)
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 0 :: initialStack.stack }) = true) :
     ShippedFtTransferSpec (shippedFungibleTokenContract tokenId).properties
-      codePart pre sig to changePkh amount outputSatoshis changeAmount := by
+      codePart pre sig to changePkh amount outputSatoshis changeAmount txCtx := by
   let c := shippedFungibleTokenContract tokenId
   have hSel : 0 < (c.methods.filter (·.isPublic)).length := by simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod]
   have hUses' : methodUsesCodePart (lowerStatefulContract c).methods c.properties
@@ -1893,7 +1901,7 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
     { params := [("sig", .vBytes sig), ("to", .vBytes to), ("amount", .vBigint amount),
                  ("outputSatoshis", .vBigint outputSatoshis), ("_changePKH", .vBytes changePkh),
                  ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)],
-      props := initProps }
+      props := initProps, txCtx := txCtx }
     initialStack
     hWF hVer hComp hSplit rfl (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hUses']; exact hEntry)
   unfold acceptAgrees at hMain
@@ -1902,14 +1910,14 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
       [("sig", .vBytes sig), ("to", .vBytes to), ("amount", .vBigint amount),
        ("outputSatoshis", .vBigint outputSatoshis), ("_changePKH", .vBytes changePkh),
        ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)]
-      initProps []).isOk = true := hMain.mpr hAccept
+      initProps [] txCtx).isOk = true := hMain.mpr hAccept
   let props := c.properties
   let sMethods := c.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("to", .vBytes to), ("amount", .vBigint amount),
                  ("outputSatoshis", .vBigint outputSatoshis), ("_changePKH", .vBytes changePkh),
                  ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)]
-      props := initProps, locals := [], outputs := [] }
+      props := initProps, locals := [], outputs := [], txCtx := txCtx }
   have hExp : expandStatefulBodyWith sMethods shippedFtTransferMethod =
       [ .assert (.checkPreimage (.var "txPreimage") none)
       , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 65))
@@ -1974,7 +1982,7 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
               | error _ => simp [hSt4, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
               | ok p4 =>
                   simp only [hSt4, Bind.bind, Except.bind] at hOk
-                  have hSigOk : Crypto.checkSig sig oldOwner = true ∧ p4.2 = s3 := by
+                  have hSigOk : Crypto.checkSigTx txCtx sig oldOwner = true ∧ p4.2 = s3 := by
                     have hCallSig := callBuiltin_checkSig codePart sig oldOwner
                     have hLkSig : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
                     simp only [evalSStmt, evalSExpr, evalSExprs, hLkSig.1, hLkSig.2, hLkOwn,
@@ -3503,17 +3511,17 @@ reused by BOTH `shippedFt_merge_compiled_accept_implies_spec` (`compileSafe`) an
 private theorem shippedFt_merge_ast_ok_implies_spec
     (tokenId codePart pre sig allPrevouts otherParentTx changePkh : ByteArray)
     (otherBalance outputSatoshis changeAmount : Int)
-    (initProps : List (String × Value))
+    (initProps : List (String × Value)) (txCtx : ByteArray := ByteArray.empty)
     (hTokProp : (initProps.find? (·.1 == "tokenId")).map Prod.snd = some (.vBytes tokenId))
     (hOk : (evalStatefulMethodAST (shippedFungibleTokenContract tokenId) true codePart shippedFtMergeMethod
       [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
        ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
        ("outputSatoshis", .vBigint outputSatoshis),
        ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
-       ("txPreimage", .vBytes pre)] initProps []).isOk = true) :
+       ("txPreimage", .vBytes pre)] initProps [] txCtx).isOk = true) :
     ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
       tokenId codePart pre sig allPrevouts otherParentTx changePkh
-      otherBalance outputSatoshis changeAmount := by
+      otherBalance outputSatoshis changeAmount txCtx := by
   let c := shippedFungibleTokenContract tokenId
   let props := c.properties
   let sMethods := c.methods
@@ -3523,7 +3531,7 @@ private theorem shippedFt_merge_ast_ok_implies_spec
      ("outputSatoshis", .vBigint outputSatoshis),
      ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
      ("txPreimage", .vBytes pre)]
-  let s0 : SASTState := { params := params0, props := initProps, locals := [], outputs := [] }
+  let s0 : SASTState := { params := params0, props := initProps, locals := [], outputs := [], txCtx := txCtx }
   -- Decompose expanded `merge` into (prologue + header checks 1..16) ++ (parent-tx walker) ++ (balance + output + epilogue)
   let tailStart : List SStmt :=
     [ .varDecl "myBalance" (.binOp "+" (.prop "balance") (.prop "mergeBalance"))
@@ -3620,7 +3628,7 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                   | error _ => rw [hSt4] at hPrefix; cases hPrefix
                   | ok p4 =>
                       rw [hSt4] at hPrefix; dsimp only [Bind.bind, Except.bind] at hPrefix
-                      have hSigOk : Crypto.checkSig sig oldOwner = true ∧ p4.2 = s3 := by
+                      have hSigOk : Crypto.checkSigTx txCtx sig oldOwner = true ∧ p4.2 = s3 := by
                         have hLkSig : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
                         have hCallSig := callBuiltin_checkSig codePart sig oldOwner
                         simp only [evalSStmt, evalSExpr, evalSExprs, hLkSig.1, hLkSig.2,
@@ -4171,6 +4179,7 @@ theorem shippedFt_merge_compiled_accept_implies_spec
     (sig allPrevouts otherParentTx changePkh pre : ByteArray)
     (otherBalance outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
+    (txCtx : ByteArray := ByteArray.empty)
     (hWF : checkSContractASTWF (shippedFungibleTokenContract tokenId) = true)
     (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = .ok bytes)
@@ -4179,7 +4188,7 @@ theorem shippedFt_merge_compiled_accept_implies_spec
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hOracle : PushTxOracleConsistentFor txCtx 65)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) true codePart
       [("sig", .tBytes), ("otherBalance", .tInt), ("allPrevouts", .tBytes),
@@ -4190,14 +4199,14 @@ theorem shippedFt_merge_compiled_accept_implies_spec
                    ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                    ("txPreimage", .vBytes pre)],
-        props := initProps }
+        props := initProps, txCtx := txCtx }
       initialStack)
     (hTokProp : (initProps.find? (·.1 == "tokenId")).map Prod.snd = some (.vBytes tokenId))
     (hAccept : scriptAccepts (Pipeline.Soundness.runParsedBytes bytes
       { initialStack with stack := .vBigint 2 :: initialStack.stack }) = true) :
     ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
       tokenId codePart pre sig allPrevouts otherParentTx changePkh
-      otherBalance outputSatoshis changeAmount := by
+      otherBalance outputSatoshis changeAmount txCtx := by
   let c := shippedFungibleTokenContract tokenId
   have hSel : 2 < (c.methods.filter (·.isPublic)).length := by
     simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod]
@@ -4214,13 +4223,13 @@ theorem shippedFt_merge_compiled_accept_implies_spec
                  ("outputSatoshis", .vBigint outputSatoshis),
                  ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                  ("txPreimage", .vBytes pre)],
-      props := initProps }
+      props := initProps, txCtx := txCtx }
     initialStack
     hWF hVer hComp hSplit rfl (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hUses']; exact hEntry)
   unfold acceptAgrees at hMain
   rw [hUses', toOption_isSome_eq_isOk_s] at hMain
   exact shippedFt_merge_ast_ok_implies_spec tokenId codePart pre sig allPrevouts otherParentTx
-    changePkh otherBalance outputSatoshis changeAmount initProps hTokProp (hMain.mpr hAccept)
+    changePkh otherBalance outputSatoshis changeAmount initProps txCtx hTokProp (hMain.mpr hAccept)
 
 /-- **Wave 59 `compileHexSafe` + `scriptAcceptsClean` Bridge for Shipped Contracts (Audit Finding R2):**
 Upgrades any `evalStatefulMethodAST` specification theorem directly onto `Pipeline.compileHexSafe`
@@ -4316,6 +4325,7 @@ theorem shippedFt_merge_compileHexSafe_clean_implies_spec
     (sig allPrevouts otherParentTx changePkh pre : ByteArray)
     (otherBalance outputSatoshis changeAmount : Int)
     (initProps : List (String × Value)) (initialStack : StackState)
+    (txCtx : ByteArray := ByteArray.empty)
     (hWF : checkSContractASTWF (shippedFungibleTokenContract tokenId) = true)
     (hVer : checkCompileHexCompleteStatefulDispatch (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = true)
     (hCompileHex : Pipeline.compileHexSafe (lowerStatefulContract (shippedFungibleTokenContract tokenId)) = .ok hex)
@@ -4324,7 +4334,7 @@ theorem shippedFt_merge_compileHexSafe_clean_implies_spec
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hOracle : PushTxOracleConsistentFor txCtx 65)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) true codePart
       [("sig", .tBytes), ("otherBalance", .tInt), ("allPrevouts", .tBytes),
@@ -4335,7 +4345,7 @@ theorem shippedFt_merge_compileHexSafe_clean_implies_spec
                    ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                    ("txPreimage", .vBytes pre)],
-        props := initProps }
+        props := initProps, txCtx := txCtx }
       initialStack)
     (hGates : ParamsSatisfyGates (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) initialStack)
@@ -4355,7 +4365,7 @@ theorem shippedFt_merge_compileHexSafe_clean_implies_spec
       (ANF.Eval.State.lookupProp { params := [("sig", .vBytes sig), ("otherBalance", .vBigint otherBalance),
         ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
         ("outputSatoshis", .vBigint outputSatoshis), ("_changePKH", .vBytes changePkh),
-        ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)], props := initProps } p.name).isSome = true)
+        ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes pre)], props := initProps, txCtx := txCtx } p.name).isSome = true)
     (hTokProp : (initProps.find? (·.1 == "tokenId")).map Prod.snd = some (.vBytes tokenId)) :
     ∃ bytes : ByteArray,
       hexToBytes hex = some bytes ∧
@@ -4364,7 +4374,7 @@ theorem shippedFt_merge_compileHexSafe_clean_implies_spec
         { initialStack with stack := .vBigint 2 :: initialStack.stack }) = true →
        ShippedFtMergeSpec (shippedFungibleTokenContract tokenId).properties
          tokenId codePart pre sig allPrevouts otherParentTx changePkh
-         otherBalance outputSatoshis changeAmount) := by
+         otherBalance outputSatoshis changeAmount txCtx) := by
   let c := shippedFungibleTokenContract tokenId
   have hSel : 2 < (c.methods.filter (·.isPublic)).length := by
     simp [c, shippedFungibleTokenContract, shippedFtTransferMethod, shippedFtSendMethod, shippedFtMergeMethod]
@@ -4379,7 +4389,7 @@ theorem shippedFt_merge_compileHexSafe_clean_implies_spec
                    ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                    ("txPreimage", .vBytes pre)],
-        props := initProps }
+        props := initProps, txCtx := txCtx }
       initialStack hWF hVer hCompileHex hSplit rfl (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle)
       (by rw [show methodUsesCodePart (lowerStatefulContract c).methods c.properties
         (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[2]'hSel)) = true from hUses]; exact hEntry)
@@ -4389,7 +4399,7 @@ theorem shippedFt_merge_compileHexSafe_clean_implies_spec
   rw [show methodUsesCodePart (lowerStatefulContract c).methods c.properties
     (lowerStatefulMethodOf c ((c.methods.filter (·.isPublic))[2]'hSel)) = true from hUses] at hOk
   exact shippedFt_merge_ast_ok_implies_spec tokenId codePart pre sig allPrevouts otherParentTx
-    changePkh otherBalance outputSatoshis changeAmount initProps hTokProp hOk
+    changePkh otherBalance outputSatoshis changeAmount initProps txCtx hTokProp hOk
 
 /-! ## Part 4: Concrete Anti-Vacuity Compilation, Gate, & BIP-143 Spendability `#guard` Suite -/
 

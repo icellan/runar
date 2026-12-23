@@ -497,7 +497,7 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_conserved
   obtain ⟨bytes, hHex, hMin, hSpecImp⟩ :=
     shippedFt_merge_compileHexSafe_clean_implies_spec tokenId codePart hex sp
       sig allPrevouts otherParentTx changePkh (TxContext.buildPreimage ctx)
-      otherBalance outputSatoshis changeAmount initProps initialStack
+      otherBalance outputSatoshis changeAmount initProps initialStack ByteArray.empty
       hWF hVer hCompileHex hSplit hUses hFlag hOracle hEntry hGates hCodeLen hPinTop hPropsBound hTokProp
   have hValid := validTxContext_of_spendingTx hHash32 tx inputIdx scriptCode 0x41 inp ctx hInp hTxid hCtx
   have hPrevHash := txContextOfSpendingTx_hashPrevouts_all tx inputIdx scriptCode inp ctx hInp hCtx
@@ -3039,12 +3039,13 @@ theorem shippedAuction_bid_txOutput_exact
     (auctioneer codePart sig bidder : ByteArray) (deadline bidAmount newAmount : Int)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
     (inp : TxInput) (out : TxOutput) (ctx : TxContext)
+    (txCtx : ByteArray := ByteArray.empty)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hOut : tx.outputs[inputIdx]? = some out)
     (hTxid : inp.prevTxid.size = 32)
     (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x43 = some ctx)
     (hSpec : ShippedAuctionBidSpec (shippedAuctionContract auctioneer deadline).properties
-      codePart (TxContext.buildPreimage ctx) sig bidder bidAmount newAmount)
+      codePart (TxContext.buildPreimage ctx) sig bidder bidAmount newAmount txCtx)
     (hAmtNonNeg : 0 ≤ newAmount) (hAmtLt : newAmount < (2 ^ 63 : Nat))
     (hBidNonNeg : 0 ≤ bidAmount) (hPrevLt : inp.prevSatoshis.toNat < 2 ^ 63)
     (hOutScrLt : out.lockingScript.size < 2 ^ 64)
@@ -3169,11 +3170,12 @@ theorem shippedSimpleNft_transfer_txOutputs_exact
     (outputSatoshis changeAmount : Int)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
     (inp : TxInput) (ctx : TxContext)
+    (txCtx : ByteArray := ByteArray.empty)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hTxid : inp.prevTxid.size = 32)
     (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
     (hSpec : ShippedNftTransferSpec (shippedSimpleNftContract tokenId metadata).properties
-      codePart (TxContext.buildPreimage ctx) sig newOwner changePkh outputSatoshis changeAmount)
+      codePart (TxContext.buildPreimage ctx) sig newOwner changePkh outputSatoshis changeAmount txCtx)
     (hOutLt : outputSatoshis < (2 ^ 63 : Nat))
     (hChgNonNeg : 0 ≤ changeAmount) (hChgLt : changeAmount < (2 ^ 63 : Nat)) (hPkh20 : changePkh.size = 20)
     (hCodeLt : codePart.size + 34 < 2 ^ 63)
@@ -3321,11 +3323,12 @@ theorem shippedFt_send_txOutputs_exact
     (tokenId codePart sig to changePkh : ByteArray) (outputSatoshis changeAmount : Int)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
     (inp : TxInput) (ctx : TxContext)
+    (txCtx : ByteArray := ByteArray.empty)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hTxid : inp.prevTxid.size = 32)
     (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
     (hSpec : ShippedFtSendSpec (shippedFungibleTokenContract tokenId).properties
-      codePart (TxContext.buildPreimage ctx) sig to changePkh outputSatoshis changeAmount)
+      codePart (TxContext.buildPreimage ctx) sig to changePkh outputSatoshis changeAmount txCtx)
     (hOutLt : outputSatoshis < (2 ^ 63 : Nat))
     (hChgNonNeg : 0 ≤ changeAmount) (hChgLt : changeAmount < (2 ^ 63 : Nat)) (hPkh20 : changePkh.size = 20)
     (hCodeLt : codePart.size + 50 < 2 ^ 63)
@@ -3394,11 +3397,12 @@ theorem shippedFt_transfer_txOutputs_exact
     (tokenId codePart sig to changePkh : ByteArray) (amount outputSatoshis changeAmount : Int)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
     (inp : TxInput) (ctx : TxContext)
+    (txCtx : ByteArray := ByteArray.empty)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hTxid : inp.prevTxid.size = 32)
     (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
     (hSpec : ShippedFtTransferSpec (shippedFungibleTokenContract tokenId).properties
-      codePart (TxContext.buildPreimage ctx) sig to changePkh amount outputSatoshis changeAmount)
+      codePart (TxContext.buildPreimage ctx) sig to changePkh amount outputSatoshis changeAmount txCtx)
     (hOutLt : outputSatoshis < (2 ^ 63 : Nat))
     (hChgNonNeg : 0 ≤ changeAmount) (hChgLt : changeAmount < (2 ^ 63 : Nat)) (hPkh20 : changePkh.size = 20)
     (hCodeLt : codePart.size + 50 < 2 ^ 63)
@@ -3536,6 +3540,7 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_exact
     (initProps : List (String × Value)) (initialStack : StackState)
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray)
     (inp : TxInput) (ctx : TxContext)
+    (txCtx : ByteArray := ByteArray.empty)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hTxid : inp.prevTxid.size = 32)
     (hCtx : txContextOfSpendingTx tx inputIdx scriptCode 0x41 = some ctx)
@@ -3547,7 +3552,7 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_exact
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hOracle : PushTxOracleConsistent 65)
+    (hOracle : PushTxOracleConsistentFor txCtx 65)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) true codePart
       [("sig", .tBytes), ("otherBalance", .tInt), ("allPrevouts", .tBytes),
@@ -3558,7 +3563,7 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_exact
                    ("outputSatoshis", .vBigint outputSatoshis),
                    ("_changePKH", .vBytes changePkh), ("_changeAmount", .vBigint changeAmount),
                    ("txPreimage", .vBytes (TxContext.buildPreimage ctx))],
-        props := initProps }
+        props := initProps, txCtx := txCtx }
       initialStack)
     (hGates : ParamsSatisfyGates (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) initialStack)
@@ -3580,7 +3585,7 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_exact
             ("allPrevouts", .vBytes allPrevouts), ("otherParentTx", .vBytes otherParentTx),
             ("outputSatoshis", .vBigint outputSatoshis), ("_changePKH", .vBytes changePkh),
             ("_changeAmount", .vBigint changeAmount), ("txPreimage", .vBytes (TxContext.buildPreimage ctx))],
-          props := initProps } p.name).isSome = true)
+          props := initProps, txCtx := txCtx } p.name).isSome = true)
     (hTokProp : (initProps.find? (·.1 == "tokenId")).map Prod.snd = some (.vBytes tokenId))
     (hOutLt : outputSatoshis < (2 ^ 63 : Nat))
     (hChgNonNeg : 0 ≤ changeAmount) (hChgLt : changeAmount < (2 ^ 63 : Nat)) (hPkh20 : changePkh.size = 20)
@@ -3613,7 +3618,7 @@ theorem shippedFt_merge_compileHexSafe_txOutputs_exact
   obtain ⟨bytes, hHex, hMin, hSpecImp⟩ :=
     shippedFt_merge_compileHexSafe_clean_implies_spec tokenId codePart hex sp
       sig allPrevouts otherParentTx changePkh (TxContext.buildPreimage ctx)
-      otherBalance outputSatoshis changeAmount initProps initialStack
+      otherBalance outputSatoshis changeAmount initProps initialStack txCtx
       hWF hVer hCompileHex hSplit hUses hFlag hOracle hEntry hGates hCodeLen hPinTop hPropsBound hTokProp
   have hValid := validTxContext_of_spendingTx hash256_size_32_unconditional tx inputIdx scriptCode 0x41 inp ctx hInp hTxid hCtx
   have hPrevHash := txContextOfSpendingTx_hashPrevouts_all tx inputIdx scriptCode inp ctx hInp hCtx
