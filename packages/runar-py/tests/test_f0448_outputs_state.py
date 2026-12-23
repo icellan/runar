@@ -21,13 +21,12 @@ from pathlib import Path
 
 import pytest
 
+import runar_compiler.compiler as compiler  # conftest puts compilers/python on sys.path
 from runar.sdk.contract import RunarContract
 from runar.sdk.deployment import build_p2pkh_script
 from runar.sdk.local_signer import LocalSigner
 from runar.sdk.provider import MockProvider
 from runar.sdk.types import CallOptions, DeployOptions, OutputSpec, RunarArtifact, Utxo
-
-compiler = pytest.importorskip("runar_compiler.compiler")
 
 SRC = '''class Splitter extends StatefulSmartContract {
   count: bigint;

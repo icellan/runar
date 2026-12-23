@@ -16,14 +16,13 @@ import re
 
 import pytest
 
+import runar_compiler.compiler as compiler  # conftest puts compilers/python on sys.path
 from runar.sdk.contract import RunarContract
 from runar.sdk.deployment import build_p2pkh_script
 from runar.sdk.local_signer import LocalSigner
 from runar.sdk.provider import MockProvider
 from runar.sdk.state import serialize_state
 from runar.sdk.types import CallOptions, DeployOptions, RunarArtifact, Utxo
-
-compiler = pytest.importorskip("runar_compiler.compiler")
 
 SRC = '''class Grid extends StatefulSmartContract {
   grid: FixedArray<FixedArray<bigint, 2>, 2> = [[1n, 2n], [3n, 4n]];
