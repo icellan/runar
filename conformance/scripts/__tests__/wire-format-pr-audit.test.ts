@@ -1978,11 +1978,11 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // `packages/runar-zig/src/sdk_contract.zig` and moves its own pins (the
     // terminal-call vector and six real-crypto witnesses), so both content pins no
     // longer match and the entries suppressed nothing.
-    // 2026-12-23 — three entries (F-0456): `contract.rs`, `RunarContract.java`
-    // and `sdk_contract.zig` refuse a call whose method emits two or more state
-    // continuations when CallOptions.outputs is absent. A refusal emits no
-    // bytes, and no call that still succeeds is built differently. Each is
-    // spent, and must be deleted, on the next edit to its file.
+    // 2026-12-23 — three entries (F-0456) for `contract.rs`,
+    // `RunarContract.java` and `sdk_contract.zig` are deleted. The first two
+    // files also held F-0448's state tracking at the pinned hash, so they were
+    // not refuse-only, and the outputs-then-call vector covers all three files
+    // without an exception.
     // 2026-12-23 — the `sdk_state.zig` entry is SPENT and deleted: F-0450 edits
     // the file (a FixedArray value of the wrong shape is refused) and moves its
     // own pin, the new sdk-output fixture state-nested-fixed-array.
@@ -1991,15 +1991,11 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
-    const anfsdkReviewer = 'fix-session: anfsdk26 (author only; independent review pending)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
-      'packages/runar-rs/src/sdk/contract.rs': { expires: '2027-06-21', reviewer: anfsdkReviewer },
-      'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': { expires: '2027-06-21', reviewer: anfsdkReviewer },
-      'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-21', reviewer: anfsdkReviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
