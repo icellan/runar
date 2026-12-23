@@ -412,6 +412,13 @@ const TEST_SPECS: TestSpec[] = [
     source: 'conformance/sdk-output/contracts/StateInitializerAbove2p53.runar.ts',
     constructorArgs: [],
   },
+  // F-0251: an `if` arm with three outputs, the shape whose joining
+  // temporaries the ANF lowering of all seven compilers used to name twice.
+  {
+    name: 'branch-three-outputs',
+    source: 'conformance/sdk-output/contracts/BranchThreeOutputs.runar.ts',
+    constructorArgs: [{ type: 'bigint', value: '7' }],
+  },
   // F-0182: a constructor-seeded state field must be seeded from the argument
   // at `stateFields[].ctorParamIndex`, never from `index` (a declaration
   // position that counts initialized properties) nor by name (the parameter

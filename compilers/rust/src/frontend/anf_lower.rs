@@ -2084,8 +2084,8 @@ fn lower_if_statement(
         ctx.sync_counter(&else_ctx);
     }
 
-    let then_bindings = then_ctx.bindings;
-    let else_bindings = else_ctx.bindings;
+    let then_bindings = std::mem::take(&mut then_ctx.bindings);
+    let else_bindings = std::mem::take(&mut else_ctx.bindings);
 
     // If both branches end by reassigning the same single local variable,
     // alias that variable to the if-expression result so that subsequent
@@ -2117,6 +2117,10 @@ fn lower_if_statement(
     });
 
     if branch_has_outputs {
+        // F-0251: the concats above were minted after the arms' counters were
+        // synced. Sync again so no later temporary reuses one of their names.
+        ctx.sync_counter(&then_ctx);
+        ctx.sync_counter(&else_ctx);
         // Register the if's value once with the parent's continuation
         // tracker. CRITICAL: pick the right tracker. If either branch
         // produces a STATE output (addOutput / addRawOutput), the

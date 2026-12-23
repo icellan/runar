@@ -1753,6 +1753,10 @@ public final class AnfLower {
                 declaresResults ? List.copyOf(resultNames) : null));
 
             if (branchHasOutputs) {
+                // F-0251: the concats above were minted after the arms' counters were
+                // synced. Sync again so no later temporary reuses one of their names.
+                syncCounter(thenCtx);
+                syncCounter(elseCtx);
                 // Register the if's value once with the parent's
                 // continuation tracker. CRITICAL: pick the right
                 // tracker. If either branch produces a STATE output,

@@ -1481,6 +1481,10 @@ class _LowerCtx:
         ))
 
         if branch_has_outputs:
+            # F-0251: the concats above were minted after the arms' counters were
+            # synced. Sync again so no later temporary reuses one of their names.
+            self.sync_counter(then_ctx)
+            self.sync_counter(else_ctx)
             # Register the if's value once with the parent's continuation
             # tracker. CRITICAL: pick the right tracker. If either
             # branch produces a STATE output, the parent must take the

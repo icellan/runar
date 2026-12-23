@@ -1845,6 +1845,10 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	ifName := ctx.emit(ifValue)
 
 	if branchHasOutputs {
+		// F-0251: the concats above were minted after the arms' counters were
+		// synced. Sync again so no later temporary reuses one of their names.
+		ctx.syncCounter(thenCtx)
+		ctx.syncCounter(elseCtx)
 		// Register the if's value once with the parent's continuation
 		// tracker. CRITICAL: pick the right tracker. If either branch
 		// produces a STATE output (addOutput / addRawOutput), the
