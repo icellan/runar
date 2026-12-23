@@ -4,10 +4,12 @@
 //! Vector: conformance/sdk-call/outputs-then-call.json, shared by all seven SDKs
 //! and stamped by the TS SDK, whose MockProvider ran the scripts.
 //!
-//! Proves: Zig broadcasts the vector's bytes for both calls, through call() and
-//! through prepareCall() + finalizeCall(). Does not prove acceptance by a node.
-//! The vector's `sighash` is not compared: Zig returns one digest per Sig param
-//! and these methods have none.
+//! Proves: Zig broadcasts the vector's bytes for `split` through call(), and for
+//! `inc` after it through call() and through prepareCall() + finalizeCall().
+//! prepareCall() does not carry `outputs`, so it refuses `split` and leaves the
+//! contract as it was. Does not prove acceptance by a node. The vector's
+//! `sighash` is not compared: Zig returns one digest per Sig param and these
+//! methods have none.
 
 const std = @import("std");
 const types = @import("sdk_types.zig");
@@ -89,7 +91,14 @@ test "F-0448: a call with outputs and the call after it match the shared vector"
             } else {
                 try prov.addUtxo(try signer.signer().getAddress(arena), utxoOf(v.get("fundingUtxo").?));
             }
-            if (via_prepare) {
+            if (via_prepare and i == 0) {
+                try std.testing.expectError(
+                    contract_mod.ContractError.PrepareCallExtraOutputsUnsupported,
+                    contract.prepareCall(method, &.{}, node, signer.signer(), options),
+                );
+                try std.testing.expectEqual(@as(usize, 0), prov.getBroadcastedTxs().len);
+            }
+            if (via_prepare and i == 1) {
                 var prepared = try contract.prepareCall(method, &.{}, node, signer.signer(), options);
                 defer prepared.deinit(gpa);
                 try std.testing.expectEqualStrings(want.get("preparedTxHex").?.string, prepared.tx_hex);
