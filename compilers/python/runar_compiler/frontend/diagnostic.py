@@ -191,6 +191,22 @@ def missing_initializer_message(name: str) -> str:
 # stays legal.
 PY_NONE_VALUE = "None is not supported: Rúnar has no null value; initialise with an explicit value"
 
+# F-0427: ``as`` on a .runar.py import line is refused unless both names mean
+# the same built-in (py_import_alias_renames). Import lines are otherwise not
+# read, so ``from runar import sha256 as hash160`` compiled ``hash160(x)`` to
+# OP_HASH160 while Python calls sha256.
+PY_IMPORT_ALIAS = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'"
+
+
+def py_import_alias_renames(name: str, alias: str) -> bool:
+    """False for ``require_output_p2pkh as requireOutputP2PKH`` (one name in two
+    spellings) and for ``bool_cast as bool``, the Python package's name for
+    ``bool``."""
+    def fold(s: str) -> str:
+        return s.replace("_", "").lower()
+
+    return fold(name) != fold(alias) and (name, alias) != ("bool_cast", "bool")
+
 
 def parameter_rebind_in_block_message(name: str) -> str:
     """F-0035's refusal (the TS reference's parameterRebindInBlockMessage).

@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
+    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -1357,6 +1357,20 @@ impl<'a> PyParser<'a> {
         })
     }
 
+    /// Skip the rest of an import line, refusing any alias on it (F-0427).
+    fn skip_imported_names(&mut self) {
+        let mut name = String::new();
+        while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
+            let text = py_token_text(self.peek());
+            if text == "as" && self.tokens.get(self.pos + 1).is_some_and(|t| py_import_alias_renames(&name, &py_token_text(t))) {
+                let loc = self.loc();
+                self.errors.push(Diagnostic::error(PY_IMPORT_ALIAS, Some(loc)));
+            }
+            name = text;
+            self.advance();
+        }
+    }
+
     fn parse_import_line(&mut self) {
         // from X import Y, Z, ...
         // or: import X
@@ -1371,15 +1385,11 @@ impl<'a> PyParser<'a> {
             }
             if self.match_tok(&Token::Import) {
                 // consume imported names
-                while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
-                    self.advance();
-                }
+                self.skip_imported_names();
             }
         } else if *self.peek() == Token::Import {
             self.advance();
-            while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
-                self.advance();
-            }
+            self.skip_imported_names();
         }
         self.skip_newlines();
     }

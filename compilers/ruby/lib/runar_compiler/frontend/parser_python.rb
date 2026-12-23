@@ -817,18 +817,22 @@ module RunarCompiler
           until check_ident("import") || check(TOK_NEWLINE) || check(TOK_EOF)
             advance
           end
-          if match_ident("import")
-            until check(TOK_NEWLINE) || check(TOK_EOF)
-              advance
-            end
-          end
+          skip_imported_names if match_ident("import")
         elsif check_ident("import")
           advance
-          until check(TOK_NEWLINE) || check(TOK_EOF)
-            advance
-          end
+          skip_imported_names
         end
         skip_newlines
+      end
+
+      # Skip the rest of an import line, refusing any alias on it (F-0427).
+      def skip_imported_names
+        until check(TOK_NEWLINE) || check(TOK_EOF)
+          if check_ident("as") && Frontend.py_import_alias_renames?(@tokens[@pos - 1].value.to_s, peek_next.value.to_s)
+            add_error("line #{peek.line}: #{Frontend::PY_IMPORT_ALIAS}")
+          end
+          advance
+        end
       end
 
       # -- Class parsing ----------------------------------------------------

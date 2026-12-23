@@ -201,6 +201,7 @@ test {
     _ = @import("tests/x0008_line_separator.zig");
     _ = @import("tests/f0260_uninitialised_local.zig");
     _ = @import("tests/x0014_py_none_value.zig");
+    _ = @import("tests/parser_refusal.zig");
     _ = @import("tests/n034_ec_fusing_rules.zig");
     _ = @import("tests/f086_ec_fresh_name_collision.zig");
     _ = @import("tests/f072_exit_phantom_slot.zig");

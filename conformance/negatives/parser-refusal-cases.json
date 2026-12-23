@@ -1,0 +1,84 @@
+{
+  "_comment": "Sources every tier's parser must refuse (refuse: a parse error containing want; a null want grades the refusal only) and their nearest accepted neighbours (accept: no parse error, and the hex every tier emits). Read by the parser_refusal unit test of each tier and by parser-refusal-parity.test.ts. item names the remediation item a row belongs to.",
+  "refuse": [
+    {
+      "item": "F-0427",
+      "name": "py sha256 as hash160",
+      "file": "Alias.runar.py",
+      "want": "import aliases that rename what they import are not supported",
+      "src": "from runar import sha256 as hash160, SmartContract, ByteString, public, assert_\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py alias on a second import line",
+      "file": "Alias.runar.py",
+      "want": "import aliases that rename what they import are not supported",
+      "src": "from runar import SmartContract, ByteString, public, assert_\nfrom runar import sha256 as hash160\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py alias in a parenthesised import",
+      "file": "Alias.runar.py",
+      "want": "import aliases that rename what they import are not supported",
+      "src": "from runar import (\n    SmartContract, ByteString, public, assert_,\n    sha256 as hash160,\n)\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py alias of a type",
+      "file": "Alias.runar.py",
+      "want": "import aliases that rename what they import are not supported",
+      "src": "from runar import SmartContract, PubKey as ByteString, hash160, public, assert_\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py module alias",
+      "file": "Alias.runar.py",
+      "want": null,
+      "src": "import runar as hash160\nfrom runar import SmartContract, ByteString, public, assert_\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py alias to bool of another name",
+      "file": "Alias.runar.py",
+      "want": "import aliases that rename what they import are not supported",
+      "src": "from runar import SmartContract, ByteString, hash160, public, assert_, sha256 as bool\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    }
+  ],
+  "accept": [
+    {
+      "item": "F-0427",
+      "name": "py plain import",
+      "file": "Alias.runar.py",
+      "hex": "a90087",
+      "src": "from runar import SmartContract, ByteString, hash160, public, assert_\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py parenthesised import with \"as\" in comments",
+      "file": "Alias.runar.py",
+      "hex": "a90087",
+      "src": "# sha256 as hash160\nfrom runar import (  # as is\n    SmartContract, ByteString, hash160,\n    public, assert_,\n)\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py alias that respells the same name",
+      "file": "Alias.runar.py",
+      "hex": "a90087",
+      "src": "from runar import SmartContract, ByteString, hash160 as hash_160, public, assert_ as assert_\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash_160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py bool_cast as bool",
+      "file": "Alias.runar.py",
+      "hex": "a90087",
+      "src": "from runar import SmartContract, ByteString, hash160, public, assert_\nfrom runar.builtins import bool_cast as bool\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0427",
+      "name": "py import from a submodule",
+      "file": "Alias.runar.py",
+      "hex": "a90087",
+      "src": "from runar.builtins import hash160\nfrom runar import SmartContract, ByteString, public, assert_\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    }
+  ]
+}

@@ -9,6 +9,7 @@ from __future__ import annotations
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
 from runar_compiler.frontend.diagnostic import PY_NONE_VALUE  # X-0014
+from runar_compiler.frontend.diagnostic import PY_IMPORT_ALIAS, py_import_alias_renames  # F-0427
 
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
@@ -820,6 +821,12 @@ class _PyParser:
         # Skip import statements
         while self.check_ident("from") or self.check_ident("import"):
             while not self.check(TOK_NEWLINE) and not self.check(TOK_EOF):
+                if (
+                    self.check_ident("as")
+                    and self.pos + 1 < len(self.tokens)
+                    and py_import_alias_renames(self.tokens[self.pos - 1].value, self.tokens[self.pos + 1].value)
+                ):
+                    self.add_error(f"line {self.peek().line}: {PY_IMPORT_ALIAS}")
                 self.advance()
             self.skip_newlines()
 

@@ -501,6 +501,28 @@ pub fn refuseLoopVarProperties(allocator: std.mem.Allocator, errors: *std.ArrayL
 /// legal.
 pub const py_none_value = "None is not supported: Rúnar has no null value; initialise with an explicit value";
 
+/// F-0427: `as` on a .runar.py import line is refused unless both names mean
+/// the same built-in (pyImportAliasRenames). Import lines are otherwise not
+/// read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+/// OP_HASH160 while Python calls sha256.
+pub const py_import_alias = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'";
+
+/// False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+/// spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+pub fn pyImportAliasRenames(name: []const u8, alias: []const u8) bool {
+    if (std.mem.eql(u8, name, "bool_cast") and std.mem.eql(u8, alias, "bool")) return false;
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < name.len and name[i] == '_') i += 1;
+        while (j < alias.len and alias[j] == '_') j += 1;
+        if (i == name.len or j == alias.len) return i != name.len or j != alias.len;
+        if (std.ascii.toLower(name[i]) != std.ascii.toLower(alias[j])) return true;
+        i += 1;
+        j += 1;
+    }
+}
+
 pub fn refusePyNoneValue(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation) void {
     // The AST column is 1-based; diagnostics print 0-based columns (N-078).
     const col: u32 = if (loc.column > 0) loc.column - 1 else 0;

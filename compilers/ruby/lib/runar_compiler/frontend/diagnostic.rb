@@ -152,6 +152,18 @@ module RunarCompiler
     # stays legal.
     PY_NONE_VALUE = "None is not supported: R\u00FAnar has no null value; initialise with an explicit value"
 
+    # F-0427: `as` on a .runar.py import line is refused unless both names mean
+    # the same built-in (py_import_alias_renames?). Import lines are otherwise not
+    # read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+    # OP_HASH160 while Python calls sha256.
+    PY_IMPORT_ALIAS = "import aliases that rename what they import are not supported: R\u00FAnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'"
+
+    # False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+    # spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+    def self.py_import_alias_renames?(name, name_alias)
+      name.delete("_").downcase != name_alias.delete("_").downcase && [name, name_alias] != %w[bool_cast bool]
+    end
+
     # When the name is a parameter and the statement sits in an if branch or a
     # loop body, that declaration is block-local and reads after the block see
     # the caller's argument. `name` is the parameter as written in the source.

@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -249,6 +250,20 @@ func MissingInitializerMsg(name string) string {
 // `fee = None; assert(paid >= fee)` into `paid >= 0`. The `-> None` return
 // annotation is not a value and stays legal.
 const PyNoneValueMsg = "None is not supported: Rúnar has no null value; initialise with an explicit value"
+
+// PyImportAliasMsg is F-0427's refusal of `as` on a .runar.py import line,
+// unless both names mean the same built-in (pyImportAliasRenames). Import lines
+// are otherwise not read, so `from runar import sha256 as hash160` compiled
+// `hash160(x)` to OP_HASH160 while Python calls sha256.
+const PyImportAliasMsg = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'"
+
+// pyImportAliasRenames is false for `require_output_p2pkh as requireOutputP2PKH`
+// (one name in two spellings) and for `bool_cast as bool`, the Python package's
+// name for `bool`.
+func pyImportAliasRenames(name, alias string) bool {
+	fold := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
+	return fold(name) != fold(alias) && !(name == "bool_cast" && alias == "bool")
+}
 
 // PublicAccessorMsg is F-0255's refusal of a `public` get/set accessor on
 // .runar.ts (the TS reference's publicAccessorMessage). An accessor is never a

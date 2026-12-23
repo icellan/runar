@@ -1061,8 +1061,12 @@ const Parser = struct {
     /// Skip `from ... import ...` and `import ...` statements.
     fn skipImports(self: *Parser) void {
         while (self.checkIdent("from") or self.checkIdent("import")) {
+            var name: []const u8 = "";
             while (self.current.kind != .newline and self.current.kind != .eof) {
-                _ = self.bump();
+                if (self.checkIdent("as") and types.pyImportAliasRenames(name, self.tokenizer.peek().text)) {
+                    self.addError(types.py_import_alias);
+                }
+                name = self.bump().text;
             }
             self.skipNewlines();
         }

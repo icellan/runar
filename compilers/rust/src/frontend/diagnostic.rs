@@ -87,6 +87,19 @@ pub fn missing_initializer_message(name: &str) -> String {
 /// legal.
 pub const PY_NONE_VALUE: &str = "None is not supported: Rúnar has no null value; initialise with an explicit value";
 
+/// F-0427: `as` on a .runar.py import line is refused unless both names mean
+/// the same built-in (`py_import_alias_renames`). Import lines are otherwise not
+/// read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+/// OP_HASH160 while Python calls sha256.
+pub const PY_IMPORT_ALIAS: &str = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'";
+
+/// False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+/// spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+pub fn py_import_alias_renames(name: &str, alias: &str) -> bool {
+    let fold = |s: &str| s.replace('_', "").to_lowercase();
+    fold(name) != fold(alias) && !(name == "bool_cast" && alias == "bool")
+}
+
 pub const UNTERMINATED_STRING_LITERAL: &str = "unterminated string literal";
 
 /// F-0016: a `/*` comment that reaches end of input without its `*/`, on the

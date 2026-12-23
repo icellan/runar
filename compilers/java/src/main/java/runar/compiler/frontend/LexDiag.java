@@ -365,6 +365,26 @@ final class LexDiag {
     static final String PY_NONE_VALUE =
         "None is not supported: R\u00fanar has no null value; initialise with an explicit value";
 
+    /**
+     * F-0427: {@code as} on a .runar.py import line is refused unless both names
+     * mean the same built-in (pyImportAliasRenames). Import lines are otherwise
+     * not read, so {@code from runar import sha256 as hash160} compiled
+     * {@code hash160(x)} to OP_HASH160 while Python calls sha256.
+     */
+    static final String PY_IMPORT_ALIAS =
+        "import aliases that rename what they import are not supported: R\u00fanar resolves built-ins by name, "
+            + "so the alias would not mean the imported name; import it without 'as'";
+
+    /**
+     * False for {@code require_output_p2pkh as requireOutputP2PKH} (one name in
+     * two spellings) and for {@code bool_cast as bool}, the Python package's
+     * name for {@code bool}.
+     */
+    static boolean pyImportAliasRenames(String name, String alias) {
+        return !name.replace("_", "").equalsIgnoreCase(alias.replace("_", ""))
+            && !(name.equals("bool_cast") && alias.equals("bool"));
+    }
+
     /** {@code file:line:col: message}. */
     static String at(String file, int line, int col, String message) {
         return file + ":" + line + ":" + col + ": " + message;

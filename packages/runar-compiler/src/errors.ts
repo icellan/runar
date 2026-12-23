@@ -267,6 +267,24 @@ export function missingInitializerMessage(name: string): string {
 export const PY_NONE_VALUE = 'None is not supported: Rúnar has no null value; initialise with an explicit value';
 
 /**
+ * F-0427: `as` on a .runar.py import line is refused unless both names mean
+ * the same built-in (see pyImportAliasRenames). Import lines are otherwise not
+ * read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+ * OP_HASH160 while Python calls sha256.
+ */
+export const PY_IMPORT_ALIAS =
+  "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'";
+
+/**
+ * False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+ * spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+ */
+export function pyImportAliasRenames(name: string, alias: string): boolean {
+  const fold = (s: string) => s.replaceAll('_', '').toLowerCase();
+  return fold(name) !== fold(alias) && !(name === 'bool_cast' && alias === 'bool');
+}
+
+/**
  * F-0428: a `.runar.py` / `.runar.rb` `for` loop whose variable already names
  * a parameter or a local of the method. Python and Ruby leave the last
  * iterated value bound after the loop; Rúnar scopes the loop variable to the

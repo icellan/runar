@@ -1061,6 +1061,9 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 	// Skip "from ... import ..." or "import ..." statements
 	for p.checkIdent("from") || p.checkIdent("import") {
 		for !p.check(pyTokNewline) && !p.check(pyTokEOF) {
+			if p.checkIdent("as") && p.pos+1 < len(p.tokens) && pyImportAliasRenames(p.tokens[p.pos-1].value, p.tokens[p.pos+1].value) {
+				p.addError(fmt.Sprintf("line %d: %s", p.peek().line, PyImportAliasMsg))
+			}
 			p.advance()
 		}
 		p.skipNewlines()

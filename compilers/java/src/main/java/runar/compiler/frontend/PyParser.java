@@ -1000,7 +1000,13 @@ public final class PyParser {
 
             // Skip module-level import / from statements.
             while (checkIdent("from") || checkIdent("import")) {
-                while (!check(TokKind.NEWLINE) && !check(TokKind.EOF)) advance();
+                while (!check(TokKind.NEWLINE) && !check(TokKind.EOF)) {
+                    if (checkIdent("as") && pos + 1 < tokens.size()
+                        && LexDiag.pyImportAliasRenames(tokens.get(pos - 1).value, tokens.get(pos + 1).value)) {
+                        addError("line " + peek().line + ": " + LexDiag.PY_IMPORT_ALIAS);
+                    }
+                    advance();
+                }
                 skipNewlines();
             }
 
