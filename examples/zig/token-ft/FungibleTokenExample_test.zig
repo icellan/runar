@@ -201,6 +201,14 @@ test "fungible token merge refuses a companion whose code body differs by one by
     try root.expectAssertFailure("token-ft-merge-companion-code-differs");
 }
 
+// F-0848: balance conservation, isolated. The accepted baseline is the pair merge
+// above; each probe is the same fixture with otherBalance off by one.
+test "fungible token merge refuses an otherBalance that is off by one" {
+    try expectPairMerge(30, 0, 50, 20, true, 30, 70);
+    try root.expectAssertFailure("token-ft-merge-other-balance-high");
+    try root.expectAssertFailure("token-ft-merge-other-balance-low");
+}
+
 // F-1156: owner authorization on every method. transfer's wrong-signature probe
 // already exists above; send and merge get theirs here. Each is paired with the
 // accepted in-process case that differs only in the signature (the send test
