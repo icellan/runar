@@ -1265,6 +1265,7 @@ def baselineMatches : List String := [
   "fixed-array-write",
   "function-patterns",
   "go-dsl-bytestring-literal",
+  "helper-loop-iterator-shadow",
   "hex-to-bytes-initializer",
   "if-else",
   "if-without-else",
