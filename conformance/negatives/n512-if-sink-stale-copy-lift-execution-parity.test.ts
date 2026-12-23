@@ -256,7 +256,8 @@ const OVER_REFUSALS: Pinned[] = [
  * earlier in the enclosing branch) goes to a new local. Both compile, and
  * every tier must emit `pre` and it must execute as the source. `pre` is the
  * Python tier's output before the fix, so these also show the rewrite was
- * never touched by the refusal.
+ * never touched by the refusal. Exception: the if/else shape's bytes moved
+ * later, with main's #315 (f816c56e0), which sinks its results one slot less.
  */
 const REWRITES: Pinned[] = [
   {
@@ -265,7 +266,7 @@ const REWRITES: Pinned[] = [
     src: contractF('IfElseRewritten', `let x0 = a; let y = b;
     let x = x0 + y; if (e) { x = x + 1n; } else { y = y + y; }`),
     ref: (a, b, e) => { let x = a, y = b; x += y; if (e) { x++; } else { y += y; } return [x, y]; },
-    pre: '53797600877c51879b6952797600877c51879b69557a557a7c7893557a6351787c937653797b75677876936e7b7568537a757b757b537a537a7c9d9c77',
+    pre: '53797600877c51879b6952797600877c51879b69557a557a7c7893557a6351787c937653797b75677876936e7b7568537a757b75537a7b7c9d7c9c77',
   },
   {
     name: 'the nested shape with the enclosing branch\'s value of y in a new local',
