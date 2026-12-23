@@ -1585,6 +1585,20 @@ impl RunarContract {
                     new_satoshis = Some(state_entry.satoshis);
                 }
             }
+        } else if is_stateful && !has_multi_output {
+            // F-0456: the single-continuation branch above can only build one of
+            // two or more `addOutput` continuations, and the covenant commits to
+            // all of them.
+            let state_count = anf_ordered_outputs.len();
+            if state_count >= 2 {
+                return Err(format!(
+                    "RunarContract.call('{}'): the method emits {} state continuations, but \
+                     without CallOptions.outputs the SDK builds only one and the covenant \
+                     would reject the spend. Pass CallOptions.outputs with one entry per \
+                     addOutput, in source order.",
+                    method_name, state_count,
+                ));
+            }
         }
 
         // Fetch fee rate and funding UTXOs for all contract types.

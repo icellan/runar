@@ -1165,6 +1165,19 @@ public final class RunarContract {
                     );
                 }
             }
+            // F-0456: without CallOptions.outputs the layout below carries one
+            // continuation, but the covenant commits to every addOutput. (A
+            // method that also emits raw outputs gets its own refusal there.)
+            if ((options == null || options.outputs == null || options.outputs.isEmpty())
+                    && orderedOutputs.size() >= 2
+                    && orderedOutputs.stream().allMatch(o -> "state".equals(o.kind()))) {
+                throw new IllegalStateException(
+                    "RunarContract." + api + "('" + methodName + "'): the method emits "
+                        + orderedOutputs.size() + " state continuations, but without "
+                        + "CallOptions.outputs the SDK builds only one and the covenant would "
+                        + "reject the spend. Pass CallOptions.outputs with one entry per "
+                        + "addOutput, in source order.");
+            }
             // Explicit state always applies, including when there is no ANF to
             // interpret or the interpreter could not run the body.
             if (stateUpdates != null) {

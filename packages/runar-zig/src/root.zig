@@ -332,6 +332,7 @@ test {
     _ = @import("sdk_f0162_typed_numeric_args_test.zig");
     _ = @import("sdk_n073_ctor_arg_width_test.zig");
     _ = @import("sdk_satcounter_continuation_test.zig");
+    _ = @import("sdk_f0456_two_continuations_refused_test.zig");
     _ = @import("sdk_f024_continuation_amount_test.zig");
     _ = @import("sdk_n189_scriptcode_intent_test.zig");
     _ = @import("sdk_d12_prepare_state_test.zig");

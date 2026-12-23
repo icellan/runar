@@ -40,6 +40,30 @@
       "expires": "2027-06-18",
       "sha256": "ea041cd136d8f0adda86f4daf7d20830980bf802609b6f69a2d72494126a1f28",
       "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/contract.rs",
+      "reason": "refuse-only (F-0456): when the ANF interpreter reports two or more state continuations and CallOptions.outputs is absent, call and prepare_call return an error that names it, before any signature or broadcast. No splicing, state-framing or transaction-building line changed, so every call that still succeeds builds the same bytes and no pinned byte can move. Before, such a call built one continuation, which the covenant refuses. Tested by packages/runar-rs/tests/f0456_two_continuations_refused.rs",
+      "date": "2026-12-23",
+      "expires": "2027-06-21",
+      "sha256": "f61cd049ee8772ad36bcded20d8f00df080e7e16d5d1d8cecba6cb2b770b934f",
+      "reviewer": "fix-session: anfsdk26 (author only; independent review pending)"
+    },
+    {
+      "path": "packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java",
+      "reason": "refuse-only (F-0456): when the ANF interpreter reports two or more state continuations and CallOptions.outputs is absent, call and prepareCall throw an error that names it, before any signature or broadcast. No splicing, state-framing or transaction-building line changed, so every call that still succeeds builds the same bytes and no pinned byte can move. Before, such a call built one continuation, which the covenant refuses. Tested by F0456TwoContinuationsRefusedTest.java",
+      "date": "2026-12-23",
+      "expires": "2027-06-21",
+      "sha256": "2d54e4dff38331987e4ab062edfa368b75ad7f0c355384d6e9dae7b3cb708ce0",
+      "reviewer": "fix-session: anfsdk26 (author only; independent review pending)"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_contract.zig",
+      "reason": "refuse-only (F-0456): when the ANF interpreter reports two or more state continuations and CallOptions.outputs is absent, call returns RawOutputLayoutUnsupported, and prepareCall returns PrepareCallExtraOutputsUnsupported when it derives the state itself, before any signature or broadcast. No splicing, state-framing or transaction-building line changed, so every call that still succeeds builds the same bytes and no pinned byte can move. Before, such a call built one continuation, which the covenant refuses. Checked by reading and zig ast-check only; the test sdk_f0456_two_continuations_refused_test.zig was not run (host Zig 0.17.1, pinned 0.16.0)",
+      "date": "2026-12-23",
+      "expires": "2027-06-21",
+      "sha256": "b2ed3b2f044447e904f5c1a8220304b6729281382ba903bbbd352989f6600b46",
+      "reviewer": "fix-session: anfsdk26 (author only; independent review pending)"
     }
   ]
 }

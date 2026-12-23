@@ -247,6 +247,8 @@ pub const ContractError = error{
     /// state continuations, or a missing continuation script (finding G1). The
     /// SDK fails closed rather than silently dropping outputs and stranding the
     /// funds (the built tx would mismatch the covenant's hashOutputs).
+    /// F-0456: also returned when a method emits two or more state
+    /// continuations and `options.outputs` does not describe them.
     RawOutputLayoutUnsupported,
     /// A call supplies BOTH `options.terminal_outputs` and
     /// `options.additional_contract_inputs` (N-271). The terminal builder
@@ -296,7 +298,8 @@ pub const ContractError = error{
     /// finalizeCallWithLateArgs: two entries name the same index.
     LateArgDuplicateIndex,
     /// A stateful `prepareCall` whose method, per the artifact's ANF, emits
-    /// data outputs or raw outputs. prepareCall cannot yet carry them into the
+    /// data outputs, raw outputs or two or more state continuations.
+    /// prepareCall cannot yet carry them into the
     /// prepared tx, and a tx without them fails the covenant's hashOutputs
     /// check, so it is refused rather than built. Use `call` for such methods.
     PrepareCallExtraOutputsUnsupported,
@@ -1558,6 +1561,11 @@ pub const RunarContract = struct {
                     }
                 }
                 has_raw_ordered = true;
+            } else if (state_count >= 2 and !has_multi_output) {
+                // F-0456: only one continuation would be built, but the covenant
+                // commits to every `addOutput`. Pass `options.outputs` with one
+                // entry per addOutput, in source order.
+                return ContractError.RawOutputLayoutUnsupported;
             }
         }
 
@@ -2896,7 +2904,8 @@ pub const RunarContract = struct {
             for (ordered.items) |out| {
                 if (out.kind == .raw) has_raw = true;
             }
-            if (data_outs.len > 0 or has_raw) return ContractError.PrepareCallExtraOutputsUnsupported;
+            // F-0456: nor can it carry a second state continuation.
+            if (data_outs.len > 0 or has_raw or ordered.items.len >= 2) return ContractError.PrepareCallExtraOutputsUnsupported;
         }
 
         // Continuation locking script — empty for terminal calls.
