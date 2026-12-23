@@ -95,7 +95,8 @@ describe('F-0251: source and --ir routes agree', () => {
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  it.runIf(isCiEnv(process.env))('CI has all seven tiers', () => {
+  it('CI has all seven tiers', () => {
+    if (!isCiEnv(process.env)) return;
     expect(SOURCE.map((t) => t.id).sort()).toEqual(['go', 'java', 'python', 'ruby', 'rust', 'ts', 'zig']);
     expect(IR.length).toBe(7);
   });

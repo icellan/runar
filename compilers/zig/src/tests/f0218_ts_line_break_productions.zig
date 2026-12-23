@@ -16,8 +16,8 @@ const compiler_api = @import("../compiler_api.zig");
 
 const tail = "\n    assert(this.uses <= 3n)";
 
-fn hex(a: std.mem.Allocator, body: []const u8, helper: []const u8) ![]const u8 {
-    const src = try std.mem.concat(a, u8, &.{
+fn source(a: std.mem.Allocator, body: []const u8, helper: []const u8) ![]const u8 {
+    return std.mem.concat(a, u8, &.{
         "import { StatefulSmartContract, assert } from 'runar-lang'\n",
         "class Uses extends StatefulSmartContract {\n",
         "  last: bigint\n  uses: bigint\n",
@@ -27,7 +27,10 @@ fn hex(a: std.mem.Allocator, body: []const u8, helper: []const u8) ![]const u8 {
         body,
         "\n  }\n}\n",
     });
-    return compiler_api.compileSourceToHex(a, src, "Uses.runar.ts");
+}
+
+fn hex(a: std.mem.Allocator, body: []const u8, helper: []const u8) ![]const u8 {
+    return compiler_api.compileSourceToHex(a, try source(a, body, helper), "Uses.runar.ts");
 }
 
 test "F-0218: a line break ends the statement before ++ and --" {
@@ -63,8 +66,19 @@ test "F-0218: return does not take a value from the next line" {
     const a = arena.allocator();
     const body = "    this.last = this.f(a)" ++ tail;
     _ = try hex(a, body, "  private f(a: bigint): bigint {\n    return a + 1n\n  }\n");
-    try std.testing.expectError(
-        error.ValidationFailed,
-        hex(a, body, "  private f(a: bigint): bigint {\n    return\n    a + 1n\n  }\n"),
-    );
+    // The bare `return` leaves `f` without a value. Every tier's type checker
+    // reports that (N-511), so the error is TypeCheckFailed.
+    var diagnostics: compiler_api.CompileDiagnostics = .{};
+    try std.testing.expectError(error.TypeCheckFailed, compiler_api.compileSourceWithDiagnostics(
+        a,
+        try source(a, body, "  private f(a: bigint): bigint {\n    return\n    a + 1n\n  }\n"),
+        "Uses.runar.ts",
+        false,
+        &diagnostics,
+    ));
+    var found = false;
+    for (diagnostics.errors) |line| {
+        if (std.mem.indexOf(u8, line, "Method 'f' declares return type 'bigint' but does not return a value on every path") != null) found = true;
+    }
+    try std.testing.expect(found);
 }

@@ -319,6 +319,18 @@ fn isTerminalMethod(artifact: *const types.RunarArtifact, method: *const types.A
     return artifact.state_fields.len > 0 and (method.is_terminal orelse false);
 }
 
+/// The part of `script_hex` after the OP_CODESEPARATOR at byte `code_sep_idx`
+/// (all of it when null or -1). The script comes from the tracked UTXO, which a
+/// caller or provider can set, so an offset outside it is refused with the error
+/// `call` gives when computeOpPushTx refuses the same offset; slicing panicked.
+fn scriptAfterCodeSep(script_hex: []const u8, code_sep_idx: ?i32) ContractError![]const u8 {
+    const idx = code_sep_idx orelse return script_hex;
+    if (idx < -1) return ContractError.CallFailed;
+    const hex_offset: usize = @intCast((@as(i64, idx) + 1) * 2);
+    if (hex_offset > script_hex.len) return ContractError.CallFailed;
+    return script_hex[hex_offset..];
+}
+
 /// F-0262: whether a call of `method` needs the BIP-143 preimage of the spend.
 /// A StatefulSmartContract checks one at every method entry, mutable state or
 /// not; a SmartContract does when the method declares a SigHashPreimage param.
@@ -2364,7 +2376,9 @@ pub const RunarContract = struct {
                 .txid = txid,
                 .output_index = 0,
                 .satoshis = new_satoshis,
-                .script = new_locking_script,
+                // F-0448: with `options.outputs`, `new_locking_script` is empty
+                // and output 0 is the first spec's script.
+                .script = if (has_multi_output) multi_outputs_hex.items[0].script else new_locking_script,
             });
         }
 
@@ -4207,10 +4221,7 @@ pub const RunarContract = struct {
             }
         }
         const code_sep_idx = try self.getCodeSepIndex(method_index_for_sep);
-        const script_code_body = if (code_sep_idx) |idx|
-            spent_script_hex[@as(usize, @intCast(idx + 1)) * 2 ..]
-        else
-            spent_script_hex;
+        const script_code_body = try scriptAfterCodeSep(spent_script_hex, code_sep_idx);
         const script_code_hex = try std.fmt.allocPrint(work, "{s}{s}", .{
             try writeVarIntHex(work, script_code_body.len / 2), script_code_body,
         });
@@ -4405,10 +4416,7 @@ pub const RunarContract = struct {
             }
         }
         const code_sep_idx = try self.getCodeSepIndex(method_index_for_sep);
-        const script_code_body = if (code_sep_idx) |idx|
-            spent_script_hex[@as(usize, @intCast(idx + 1)) * 2 ..]
-        else
-            spent_script_hex;
+        const script_code_body = try scriptAfterCodeSep(spent_script_hex, code_sep_idx);
         const script_code_hex = try std.fmt.allocPrint(work, "{s}{s}", .{
             try writeVarIntHex(work, script_code_body.len / 2), script_code_body,
         });

@@ -7,7 +7,9 @@
 //! Proves: Zig broadcasts the vector's bytes for `split` through call(), and for
 //! `inc` after it through call() and through prepareCall() + finalizeCall().
 //! prepareCall() does not carry `outputs`, so it refuses `split` and leaves the
-//! contract as it was. Does not prove acceptance by a node. The vector's
+//! contract as it was. The tracked UTXO carries output 0's script after each
+//! call, and a tracked script too short to hold the OP_CODESEPARATOR is refused.
+//! Does not prove acceptance by a node. The vector's
 //! `sighash` is not compared: Zig returns one digest per Sig param and these
 //! methods have none.
 
@@ -109,6 +111,24 @@ test "F-0448: a call with outputs and the call after it match the shared vector"
             const txs = prov.getBroadcastedTxs();
             try std.testing.expectEqual(i + 1, txs.len);
             try std.testing.expectEqualStrings(want.get("broadcastTxHex").?.string, txs[i]);
+            // The tracked UTXO carries the script of output 0.
+            const script = try contract.getLockingScript();
+            defer gpa.free(script);
+            try std.testing.expectEqualStrings(script, contract.getCurrentUtxo().?.script);
         }
+
+        // A tracked script that ends before the artifact's OP_CODESEPARATOR is
+        // refused by every call path that derives state from it. It panicked.
+        const before = try contract.getLockingScript();
+        defer gpa.free(before);
+        try contract.setCurrentUtxo(.{ .txid = "33" ** 32, .output_index = 0, .satoshis = 10_000, .script = "61" });
+        const failed = contract_mod.ContractError.CallFailed;
+        try std.testing.expectError(failed, contract.call("inc", &.{}, node, signer.signer(), null));
+        try std.testing.expectError(failed, contract.call("split", &.{}, node, signer.signer(), .{ .outputs = outputs.items }));
+        try std.testing.expectError(failed, contract.prepareCall("inc", &.{}, node, signer.signer(), null));
+        try std.testing.expectEqual(@as(usize, 2), prov.getBroadcastedTxs().len);
+        const after = try contract.getLockingScript();
+        defer gpa.free(after);
+        try std.testing.expectEqualStrings(before, after);
     }
 }
