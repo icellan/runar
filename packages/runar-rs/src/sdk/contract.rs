@@ -10,7 +10,7 @@ use super::state::{serialize_state, extract_state_from_script, encode_push_data,
 use super::oppushtx::compute_op_push_tx_preimage_with_code_sep_sighash;
 use super::deployment::{
     build_deploy_transaction, select_utxos,
-    build_p2pkh_script_from_address, encode_varint,
+    encode_varint,
     to_little_endian_32, to_little_endian_64, reverse_hex,
 };
 use super::calling::{build_call_transaction_ext, resolve_input_sequence, CallTxOptions, ContractOutput, AdditionalContractInput};
@@ -800,7 +800,7 @@ impl RunarContract {
         let utxos = select_utxos(&all_utxos, options.satoshis, locking_script.len() / 2, Some(fee_rate), 0, 0);
 
         // Build the deploy transaction
-        let change_script = build_p2pkh_script_from_address(change_address);
+        let change_script = super::script_utils::try_build_p2pkh_script(change_address)?;
         let (tx_hex, input_count) = build_deploy_transaction(
             &locking_script,
             &utxos,
@@ -1101,7 +1101,7 @@ impl RunarContract {
         // F-0162: numeric / boolean args take native values, and no Auto
         // survives auto-resolution.
         for (i, param) in user_params.iter().enumerate() {
-            if let Some(problem) = typed_arg_problem(&param.param_type, &resolved_args[i], true) {
+            if let Some(problem) = method_arg_problem(&param.param_type, &resolved_args[i], true) {
                 return Err(format!(
                     "RunarContract.prepareCall: method '{}' arg '{}' ({}) {}",
                     method_name, param.name, param.param_type, problem
@@ -1157,20 +1157,24 @@ impl RunarContract {
 
         // Compute change PKH for stateful methods that need it
         let change_pkh_hex = if is_stateful && method_needs_change {
-            let change_pub_key_hex = options
-                .and_then(|o| o.change_pub_key.as_deref())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| signer.get_public_key().unwrap_or_default());
-            let pub_key_bytes: Vec<u8> = (0..change_pub_key_hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&change_pub_key_hex[i..i + 2], 16).unwrap_or(0))
-                .collect();
-            let hash = compute_hash160(&pub_key_bytes);
+            let change_pub_key_hex = match options.and_then(|o| o.change_pub_key.as_deref()) {
+                Some(k) => k.to_string(),
+                None => signer.get_public_key()?,
+            };
+            // F-0613: the change is paid to this hash. A key that is not one
+            // hashes to an address nobody can spend from.
+            if !matches!(change_pub_key_hex.len(), 66 | 130) || !super::script_utils::is_hex_bytes(&change_pub_key_hex) {
+                return Err(format!(
+                    "RunarContract.prepareCall: the change public key must be 33 or 65 bytes of hex, got {:?}",
+                    change_pub_key_hex
+                ));
+            }
+            let hash = compute_hash160(&super::script_utils::hex_to_bytes(&change_pub_key_hex));
             let pkh_hex = hash.iter().map(|b| format!("{:02x}", b)).collect::<String>();
             // N-426: refuse before any signing/broadcast when the explicit change
             // address is not the key the covenant's _changePKH enforces.
             if let Some(explicit) = options.and_then(|o| o.change_address.as_deref()) {
-                if super::script_utils::build_p2pkh_script(explicit)
+                if super::script_utils::try_build_p2pkh_script(explicit)?
                     != super::script_utils::build_p2pkh_script(&pkh_hex)
                 {
                     return Err(format!(
@@ -1601,7 +1605,7 @@ impl RunarContract {
         // For stateful contracts with change output support, the change output
         // is verified by the on-chain script (hashOutputs check).
         let fee_rate = provider.get_fee_rate()?;
-        let change_script_str = build_p2pkh_script_from_address(change_address);
+        let change_script_str = super::script_utils::try_build_p2pkh_script(change_address)?;
         // D12 SDK-F3: a UTXO-lookup failure is an error, not "no funding" (which
         // built a zero-fee spend).
         let all_funding_utxos = provider.get_utxos(&address)?;
@@ -1643,7 +1647,7 @@ impl RunarContract {
                                 }
                             }
                             // F-0162: numeric / boolean args take native values.
-                            if let Some(problem) = resolved.get(i).and_then(|v| typed_arg_problem(&param.param_type, v, false)) {
+                            if let Some(problem) = resolved.get(i).and_then(|v| method_arg_problem(&param.param_type, v, false)) {
                                 return Err(format!(
                                     "RunarContract.prepareCall (additional contract input): method '{}' arg '{}' ({}) {}",
                                     method_name, param.name, param.param_type, problem
@@ -3842,6 +3846,22 @@ fn typed_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool) 
         (refuse_auto_all && matches!(v, SdkValue::Auto)).then_some("must not be SdkValue::Auto")
     }
     check(value, leaf, fixed_array, refuse_auto_all)
+}
+
+/// [`typed_arg_problem`] for a method arg, plus F-0613: `encode_arg` pushes
+/// every `SdkValue::Bytes` as hex, so text that is not hex would become a
+/// corrupt push. Constructor args have the same rule in
+/// `check_byte_string_ctor_args`.
+fn method_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool) -> Option<&'static str> {
+    fn hex_ok(v: &SdkValue) -> bool {
+        match v {
+            SdkValue::Bytes(h) => super::script_utils::is_hex_bytes(h),
+            SdkValue::Array(items) => items.iter().all(hex_ok),
+            _ => true,
+        }
+    }
+    typed_arg_problem(param_type, value, refuse_auto_all)
+        .or_else(|| (!hex_ok(value)).then_some("must be an even-length hex string"))
 }
 
 /// Encode an argument value as a Bitcoin Script push data element.

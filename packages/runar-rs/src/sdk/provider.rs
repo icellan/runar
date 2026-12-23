@@ -462,7 +462,7 @@ impl Provider for MockProvider {
         // listing would show it, so a later call can be funded from it.
         let addresses: Vec<String> = self.utxos.keys().cloned().collect();
         for address in addresses {
-            let Some(p2pkh) = super::script_utils::try_build_p2pkh_script(&address) else { continue };
+            let Ok(p2pkh) = super::script_utils::try_build_p2pkh_script(&address) else { continue };
             for (i, out) in tx.outputs.iter().enumerate() {
                 let script = out.locking_script.to_hex();
                 if script.eq_ignore_ascii_case(&p2pkh) {

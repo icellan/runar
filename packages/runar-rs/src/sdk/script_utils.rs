@@ -36,24 +36,14 @@ pub fn change_address_mismatch_message(change_address: &str) -> String {
 /// - 66-char hex: compressed public key (auto-hashed via hash160)
 /// - 130-char hex: uncompressed public key (auto-hashed via hash160)
 /// - Other: decoded as Base58Check BSV address
-/// `build_p2pkh_script` for a label that may not be a real address (a test
-/// label): `None` instead of a panic.
-pub(crate) fn try_build_p2pkh_script(address_or_pub_key: &str) -> Option<String> {
-    let pkh = if is_hex(address_or_pub_key, 40) {
-        address_or_pub_key.to_string()
-    } else if is_hex(address_or_pub_key, 66) || is_hex(address_or_pub_key, 130) {
-        bytes_to_hex(&compute_hash160(&hex_to_bytes(address_or_pub_key)))
-    } else {
-        let decoded = bs58::decode(address_or_pub_key).with_check(None).into_vec().ok()?;
-        if decoded.len() != 21 || (decoded[0] != 0x00 && decoded[0] != 0x6f) {
-            return None;
-        }
-        bytes_to_hex(&decoded[1..])
-    };
-    Some(format!("76a914{}88ac", pkh))
+///
+/// Panics on anything else.
+pub fn build_p2pkh_script(address_or_pub_key: &str) -> String {
+    try_build_p2pkh_script(address_or_pub_key).unwrap_or_else(|e| panic!("{}", e))
 }
 
-pub fn build_p2pkh_script(address_or_pub_key: &str) -> String {
+/// `build_p2pkh_script` with an `Err` instead of a panic, for caller input.
+pub(crate) fn try_build_p2pkh_script(address_or_pub_key: &str) -> Result<String, String> {
     let pub_key_hash = if is_hex(address_or_pub_key, 40) {
         // Already a raw 20-byte pubkey hash in hex
         address_or_pub_key.to_string()
@@ -67,26 +57,26 @@ pub fn build_p2pkh_script(address_or_pub_key: &str) -> String {
         let decoded = bs58::decode(address_or_pub_key)
             .with_check(None)
             .into_vec()
-            .unwrap_or_else(|e| panic!("build_p2pkh_script: invalid address {:?}: {}", address_or_pub_key, e));
+            .map_err(|e| format!("build_p2pkh_script: invalid address {:?}: {}", address_or_pub_key, e))?;
         if decoded.len() != 21 {
-            panic!(
+            return Err(format!(
                 "build_p2pkh_script: unexpected decoded length {} for {:?}",
                 decoded.len(), address_or_pub_key
-            );
+            ));
         }
         // Only P2PKH version bytes: 0x00 mainnet, 0x6f testnet/regtest. A P2SH
         // address (0x05 / 0xc4) carries a SCRIPT hash; wrapping it in a P2PKH
         // script would burn the output.
         if decoded[0] != 0x00 && decoded[0] != 0x6f {
-            panic!(
+            return Err(format!(
                 "build_p2pkh_script: unsupported address version byte 0x{:02x} for {:?} (expected 0x00 or 0x6f P2PKH)",
                 decoded[0], address_or_pub_key
-            );
+            ));
         }
         bytes_to_hex(&decoded[1..])
     };
 
-    format!("76a914{}88ac", pub_key_hash)
+    Ok(format!("76a914{}88ac", pub_key_hash))
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +301,10 @@ pub fn extract_constructor_args(
     artifact: &RunarArtifact,
     script_hex: &str,
 ) -> Result<HashMap<String, SdkValue>, String> {
+    // F-0613: the slot walk slices by byte offset; a non-ASCII script panicked.
+    if !is_hex_bytes(script_hex) {
+        return Err("extract_constructor_args: the script is not an even-length hex string".to_string());
+    }
     let slots = match artifact.constructor_slots.as_ref() {
         Some(s) if !s.is_empty() => s,
         _ => return Ok(HashMap::new()),
@@ -579,7 +573,7 @@ fn is_hex(s: &str, expected_len: usize) -> bool {
     s.len() == expected_len && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn hex_to_bytes(hex: &str) -> Vec<u8> {
+pub(crate) fn hex_to_bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0))
