@@ -10,6 +10,7 @@ import { compileCommand } from './commands/compile.js';
 import { testCommand } from './commands/test.js';
 import { deployCommand } from './commands/deploy.js';
 import { verifyCommand } from './commands/verify.js';
+import { verifyDeployedCommand } from './commands/verify-deployed.js';
 import { codegenCommand } from './commands/codegen.js';
 import { debugCommand } from './commands/debug.js';
 import { analyzeCommand } from './commands/analyze.js';
@@ -83,6 +84,22 @@ program
   .requiredOption('--artifact <path>', 'path to artifact')
   .requiredOption('--network <network>', 'network')
   .action(verifyCommand);
+
+program
+  .command('verify-deployed')
+  .description('Translation-validate a concrete deployed locking script against Lean 4 runarVerify --verify-deployed')
+  .argument('<artifact>', 'path to compiled artifact JSON')
+  .option('--args <values...>', 'constructor argument values in ABI order')
+  .option('--deployed-hex <hex>', 'external/on-chain deployed locking script hex to cross-check')
+  .option('--inscription-type <mime>', '1sat ordinals inscription contentType (e.g. text/plain)')
+  .option('--inscription-data <hex>', '1sat ordinals inscription payload hex')
+  .option('--fold', 'enable ANF constant folding when certifying embedded template IR')
+  .option('--ec-opt', 'enable EC algebraic optimizer when certifying embedded template IR')
+  .option('--require-direct', 'forbid canonical-ctor fallback when certifying embedded template IR')
+  .option('--json', 'emit machine-readable JSON output')
+  .action(async (artifact: string, opts) => {
+    await verifyDeployedCommand(artifact, opts);
+  });
 
 program
   .command('codegen')

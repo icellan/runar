@@ -1124,6 +1124,9 @@ jobs:
       - name: Run real TS Pass-3 AST -> Lean verified Pass 4-6 bridge (stateless + stateful)
         working-directory: runar-verification
         run: ./scripts/verify-frontend-ast.sh
+      - name: Run Go multi-language Pass 1-3 AST -> Lean verified Pass 4-6 bridge (all 9 surface languages)
+        working-directory: runar-verification
+        run: ./scripts/verify-go-frontend-ast.sh
       - name: Run TS-to-Lean complex control-flow & Bug A/B regression suite (Fold-OFF & Fold-ON)
         working-directory: runar-verification
         run: ./scripts/verify-control-flow-suite.sh

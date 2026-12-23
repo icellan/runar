@@ -14,6 +14,7 @@ import {
   verifyContractInstance,
   verifyDeployedLockingScript,
   verifyLeanCertificate,
+  buildLeanDeployedVerifySpec,
 } from '../lean-certificate.js';
 
 function makeCertifiedArtifact(overrides: Partial<LeanCertificate> = {}): Pick<RunarArtifact, 'script' | 'leanCertificate'> {
@@ -321,21 +322,10 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const stateHex = deployedHex.slice(codePartHex.length + 2);
 
       const specPath = join(tmpDir, 'deployed-full.json');
-      writeFileSync(
-        specPath,
-        JSON.stringify({
-          name: 'sdk-full-deployed',
-          templateHex: fullArtifact.script,
-          deployedHex,
-          constructorSlots: fullArtifact.constructorSlots,
-          codeSepIndexSlots: fullArtifact.codeSepIndexSlots,
-          codePartLenSlots: fullArtifact.codePartLenSlots,
-          encodedConstructorArgs: ['03aabbcc'],
-          inscription: { contentType: 'text/plain', dataHex: '68656c6c6f' },
-          stateHex,
-        }),
-        'utf8',
-      );
+      const spec = buildLeanDeployedVerifySpec(contract, ['aabbcc', 42n], { name: 'sdk-full-deployed' });
+      expect(spec.stateHex).toBe(stateHex);
+      expect(spec.encodedConstructorArgs[0]).toBe('03aabbcc');
+      writeFileSync(specPath, JSON.stringify(spec), 'utf8');
       const out = execFileSync(verifyBin, ['--verify-deployed', specPath, '--json'], { encoding: 'utf8' });
       const res = JSON.parse(out);
       expect(res.ok).toBe(true);
