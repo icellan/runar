@@ -661,7 +661,9 @@ pub const MAX_LOOP_COUNT: i64 = 10_000;
 /// false, since this tier's `bound` is an i64): the refusal the validator
 /// prints instead of the compile-time-constant sentence, naming the loop
 /// count or the endpoint's range.
-pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null, bound_oversize: ?[]const u8 = null };
+/// `var_declared_const` (F-0387): the header declares the iterator with
+/// `const`. Set by the .runar.ts parser only; const_reassign.zig reads it.
+pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null, bound_oversize: ?[]const u8 = null, var_declared_const: bool = false };
 pub const AssertStmt = struct { condition: Expression, message: ?[]const u8 = null, source_loc: ?SourceLocation = null };
 
 pub const Expression = union(enum) {

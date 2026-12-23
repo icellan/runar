@@ -217,6 +217,7 @@ test {
     _ = @import("tests/f0414_ir_unknown_unary_op.zig");
     _ = @import("tests/f0409_ir_helper_param_property_name.zig");
     _ = @import("tests/f0415_ir_loop_step.zig");
+    _ = @import("tests/f0387_for_const_body_write.zig");
     _ = @import("tests/f0252_non_receiver_member_read.zig");
     _ = @import("tests/f0257_loop_eq_condition.zig");
     _ = @import("tests/f0629_smartcontract_readonly_keyword.zig");
