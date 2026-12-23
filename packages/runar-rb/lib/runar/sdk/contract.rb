@@ -1689,7 +1689,7 @@ module Runar
           end
           if field.respond_to?(:fixed_array) && field.fixed_array
             if !field.initial_value.nil?
-              @state[field.name] = revive_state_value(field.initial_value, field)
+              seed_initial_value(field, restoring)
             elsif !restoring
               # A constructor parameter can never be a FixedArray, so no
               # constructor argument can seed one.
@@ -1706,7 +1706,7 @@ module Runar
 
             raise ArgumentError, "RunarContract: state field '#{field.name}' of #{@artifact.contract_name} #{problem}"
           elsif arg_idx.negative?
-            @state[field.name] = revive_state_value(field.initial_value, field)
+            seed_initial_value(field, restoring)
           else
             @state[field.name] = @constructor_args[arg_idx]
           end
@@ -1753,10 +1753,28 @@ module Runar
       end
 
       def revive_json_value(value, field_type)
-        return value unless value.is_a?(String)
         return value unless %w[bigint int].include?(field_type)
 
-        value.end_with?('n') ? value.chomp('n').to_i : value.to_i
+        # F-0447: String#to_i reads "12x3n" as 12, so only a whole decimal
+        # integer (or an integral Float within 2^53) is accepted.
+        case value
+        when Integer then return value
+        when String then return Integer(value.chomp('n'), 10) if value.match?(/\A-?[0-9]+n?\z/)
+        when Float then return value.to_i if value == value.truncate && value.abs < 2**53
+        end
+        raise ArgumentError, "not an integer: #{value.inspect}"
+      end
+
+      # F-0447: seed a field from its initial_value. A malformed one is refused
+      # on a fresh contract and left unseeded on a restore, which replaces the
+      # state from the chain.
+      def seed_initial_value(field, restoring)
+        @state[field.name] = revive_state_value(field.initial_value, field)
+      rescue ArgumentError => e
+        return if restoring
+
+        raise ArgumentError, "RunarContract: state field '#{field.name}' of #{@artifact.contract_name} " \
+                             "has an initialValue that is #{e.message}"
       end
 
       # ---------------------------------------------------------------------------
