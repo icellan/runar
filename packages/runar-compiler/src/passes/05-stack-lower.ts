@@ -7763,16 +7763,27 @@ function hiddenKeyUse(
     }
     return entry.names;
   };
+  /** May a slot some other method named `name`, or a hidden one (`__param_k`, `k#@1`), hold the key? */
+  const outerHolds = (name: string): boolean => {
+    const slot = name.split('#')[0]!.replace(/^__param_/, '');
+    return slot === key || anywhere.has(slot) || anywhere.has(name);
+  };
   /** Does a `load_param` / `load_prop` of `name` in `m` yield the key? */
   const readHolds = (v: ANFValue & { name: string }, m: ANFMethod, names: Set<string>): boolean => {
     const prop = v.kind === 'load_prop' ? properties.find((p) => p.name === v.name) : undefined;
     if (prop) return !prop.readonly && anywhere.has(v.name);
     if (m.params.some((p) => p.name === v.name)) return names.has(v.name) || (m === method && v.name === key);
-    // Undeclared: any slot of that name, a hidden one (`__param_k`, `k#@1`) included.
-    const slot = v.name.split('#')[0]!.replace(/^__param_/, '');
-    if (slot === key || anywhere.has(slot) || anywhere.has(v.name)) add(names, v.name);
+    if (outerHolds(v.name)) add(names, v.name);
     return names.has(v.name);
   };
+  /** Does the operand `ref` in `m` yield the key? */
+  const refHolds = (ref: string, m: ANFMethod, names: Set<string>): boolean =>
+    names.has(ref) || (outerHolds(ref) && (ref.includes('#') || !leavesSlot(ref, m, privateMethods, new Set())));
+  const refsHold = (v: ANFValue, m: ANFMethod, names: Set<string>): boolean =>
+    directRefs(v).some((r) => refHolds(r, m, names));
+  /** Does the last binding of `bs`, its value, hold the key? */
+  const tailHolds = (bs: ANFBinding[], m: ANFMethod, names: Set<string>): boolean =>
+    bs.length > 0 && refHolds(bs[bs.length - 1]!.name, m, names);
 
   /** One pass over a block; the name of the first binding that uses the key. */
   const walk = (bs: ANFBinding[], m: ANFMethod, names: Set<string>): string | null => {
@@ -7782,30 +7793,32 @@ function hiddenKeyUse(
       if (v.kind === 'load_param' || v.kind === 'load_prop') {
         holds = readHolds(v, m, names);
       } else if (v.kind === 'load_const' || v.kind === 'array_literal') {
-        holds = directRefs(v).some((r) => names.has(r));
+        holds = refsHold(v, m, names);
       } else if (v.kind === 'method_call' && !names.has(v.object) && privateMethods.has(v.method)) {
         const callee = privateMethods.get(v.method)!;
         const calleeNames = reach(callee);
         for (let i = 0; i < v.args.length && i < callee.params.length; i++) {
-          if (!names.has(v.args[i]!)) continue;
+          if (!refHolds(v.args[i]!, m, names)) continue;
           add(calleeNames, callee.params[i]!.name);
           add(anywhere, callee.params[i]!.name);
         }
         holds = returning.has(callee.name);
       } else if (v.kind === 'get_state_script') {
         if (properties.some((p) => !p.readonly && anywhere.has(p.name))) return b.name;
-      } else if (!(v.kind === 'call' && PUBKEY_VERIFY_FUNCS.has(v.func))
-          && directRefs(v).some((r) => names.has(r))) {
+      } else if (v.kind === 'raw_script') {
+        // Takes its operands by stack position, so any of them may be the key.
+        if (v.in_arity > 0) return b.name;
+      } else if (!(v.kind === 'call' && PUBKEY_VERIFY_FUNCS.has(v.func)) && refsHold(v, m, names)) {
         return b.name;
       }
       if (v.kind === 'if') {
         const use = walk(v.then, m, names) ?? walk(v.else, m, names);
         if (use !== null) return use;
-        holds = tailHolds(v.then, names) || tailHolds(v.else, names);
+        holds = tailHolds(v.then, m, names) || tailHolds(v.else, m, names);
       } else if (v.kind === 'loop') {
         const use = walk(v.body, m, names);
         if (use !== null) return use;
-        holds = tailHolds(v.body, names);
+        holds = tailHolds(v.body, m, names);
       }
       if (holds) {
         add(names, b.name);
@@ -7821,15 +7834,51 @@ function hiddenKeyUse(
       const { m, names } = reached[i]!;
       const use = walk(m.body, m, names);
       if (use !== null) return { method: m.name, binding: use };
-      if (tailHolds(m.body, names)) add(returning, m.name);
+      if (tailHolds(m.body, m, names)) add(returning, m.name);
     }
   }
   return null;
 }
 
-/** Does the last binding of `bs`, its value, hold the key? */
-function tailHolds(bs: ANFBinding[], names: ReadonlySet<string>): boolean {
-  return bs.length > 0 && names.has(bs[bs.length - 1]!.name);
+/**
+ * Does every binding of `name` in `m` leave a stack slot of that name? One that
+ * leaves none (an assert, an array literal, a call of a helper without a result)
+ * still satisfies the IR scope rule, and an operand naming it then finds an
+ * outer slot. A name no binding of `m` has is a parameter or a loop iterator,
+ * which has a slot. `seen` holds the names already being checked.
+ */
+function leavesSlot(
+  name: string,
+  m: ANFMethod,
+  privateMethods: ReadonlyMap<string, ANFMethod>,
+  seen: Set<string>,
+): boolean {
+  const id = `${m.name}\n${name}`;
+  if (seen.has(id)) return true;
+  seen.add(id);
+  const tail = (bs: ANFBinding[], of: ANFMethod): boolean =>
+    bs.length > 0 && leavesSlot(bs[bs.length - 1]!.name, of, privateMethods, seen);
+  return flattenBindings(m.body).every((b) => {
+    if (b.name !== name) return true;
+    const v = b.value;
+    switch (v.kind) {
+      case 'load_const': return directRefs(v).every((r) => leavesSlot(r, m, privateMethods, seen));
+      case 'call': return !['assert', 'exit', 'super'].includes(v.func);
+      case 'if': return (v.results ?? []).length === 0 && tail(v.then, m) && tail(v.else, m);
+      case 'method_call': {
+        const callee = privateMethods.get(v.method);
+        return callee !== undefined && tail(callee.body, callee);
+      }
+      case 'raw_script': return v.out_arity === 1;
+      case 'assert':
+      case 'update_prop':
+      case 'deserialize_state':
+      case 'array_literal':
+      case 'loop':
+        return false;
+      default: return true;
+    }
+  });
 }
 
 /**
@@ -7851,7 +7900,7 @@ export function assertIrPubKeyWidthGates(program: ANFProgram): void {
       if (use !== null) {
         throw new Error(
           `IR validation: method '${m.name}': PubKey parameter '${p.name}' is used by binding '${use.binding}' of method '${use.method}' ` +
-          'outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; ' +
+          'outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; ' +
           'its width gate (#180/#213) would be left out',
         );
       }

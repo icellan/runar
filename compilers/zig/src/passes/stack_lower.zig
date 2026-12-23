@@ -8171,16 +8171,95 @@ const KeyWalk = struct {
     }
 
     /// Does the last binding of `bs`, its value, hold the key?
-    fn tailHolds(self: *const KeyWalk, at: usize, bs: []const types.ANFBinding) bool {
-        return bs.len > 0 and self.holds(at, bs[bs.len - 1].name);
+    fn tailHolds(self: *const KeyWalk, at: usize, bs: []const types.ANFBinding) Allocator.Error!bool {
+        return bs.len > 0 and try self.refHolds(at, bs[bs.len - 1].name);
     }
 
-    fn refsHold(self: *const KeyWalk, at: usize, v: types.ANFValue) bool {
-        var it = self.reached.items[at].names.keyIterator();
-        while (it.next()) |name| {
-            if (directRefsContain(v, name.*)) return true;
+    /// Does an operand of `v` yield the key? Reads the operands `directRefsContain` does.
+    fn refsHold(self: *const KeyWalk, at: usize, v: types.ANFValue) Allocator.Error!bool {
+        return switch (v) {
+            .load_const => |lc| switch (lc.value) {
+                .string => |s| std.mem.startsWith(u8, s, "@ref:") and try self.refHolds(at, s[5..]),
+                else => false,
+            },
+            .bin_op => |bop| self.anyHolds(at, &.{ bop.left, bop.right }),
+            .unary_op => |uop| self.refHolds(at, uop.operand),
+            .call => |c| self.anyHolds(at, c.args),
+            .method_call => |mc| try self.refHolds(at, mc.object) or try self.anyHolds(at, mc.args),
+            .@"if" => |ie| self.refHolds(at, ie.cond),
+            .assert => |a| self.refHolds(at, a.value),
+            .update_prop => |up| self.refHolds(at, up.value),
+            .check_preimage => |cp| self.refHolds(at, cp.preimage),
+            .deserialize_state => |ds| self.refHolds(at, ds.preimage),
+            .add_output => |ao| try self.anyHolds(at, &.{ ao.satoshis, ao.preimage }) or
+                try self.anyHolds(at, ao.state_values) or try self.anyHolds(at, ao.state_refs),
+            .add_raw_output => |aro| self.anyHolds(at, &.{ aro.satoshis, aro.script_bytes }),
+            .add_data_output => |ado| self.anyHolds(at, &.{ ado.satoshis, ado.script_bytes }),
+            .array_literal => |al| self.anyHolds(at, al.elements),
+            .load_param, .load_prop, .get_state_script, .loop, .raw_script => false,
+        };
+    }
+
+    fn anyHolds(self: *const KeyWalk, at: usize, refs: []const []const u8) Allocator.Error!bool {
+        for (refs) |r| {
+            if (try self.refHolds(at, r)) return true;
         }
         return false;
+    }
+
+    /// Does the operand `ref` in method `at` yield the key?
+    fn refHolds(self: *const KeyWalk, at: usize, ref: []const u8) Allocator.Error!bool {
+        if (self.holds(at, ref)) return true;
+        if (!self.outerHolds(ref)) return false;
+        if (std.mem.indexOfScalar(u8, ref, '#') != null) return true;
+        var seen: Names = .empty;
+        return !try self.leavesSlot(ref, self.reached.items[at].m, &seen);
+    }
+
+    /// May a slot some other method named `name`, or a hidden one (`__param_k`,
+    /// `k#@1`), hold the key?
+    fn outerHolds(self: *const KeyWalk, name: []const u8) bool {
+        var slot = name[0 .. std.mem.indexOfScalar(u8, name, '#') orelse name.len];
+        if (std.mem.startsWith(u8, slot, "__param_")) slot = slot["__param_".len..];
+        return std.mem.eql(u8, slot, self.key) or self.anywhere.contains(slot) or self.anywhere.contains(name);
+    }
+
+    /// Does every binding of `name` in `m` leave a stack slot of that name? One
+    /// that leaves none (an assert, an array literal, a call of a helper without
+    /// a result) still satisfies the IR scope rule, and an operand naming it
+    /// then finds an outer slot. A name no binding of `m` has is a parameter or
+    /// a loop iterator, which has a slot. `seen` holds the names already being
+    /// checked.
+    fn leavesSlot(self: *const KeyWalk, name: []const u8, m: types.ANFMethod, seen: *Names) Allocator.Error!bool {
+        const id = try std.fmt.allocPrint(self.arena, "{s}\n{s}", .{ m.name, name });
+        if ((try seen.getOrPut(self.arena, id)).found_existing) return true;
+        var flat: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
+        try flattenBindings(self.arena, methodBindings(m), &flat);
+        for (flat.items) |b| {
+            if (!std.mem.eql(u8, b.name, name)) continue;
+            const leaves = switch (b.value) {
+                .load_const => |lc| switch (lc.value) {
+                    .string => |s| !std.mem.startsWith(u8, s, "@ref:") or try self.leavesSlot(s[5..], m, seen),
+                    else => true,
+                },
+                .call => |c| !sliceHasName(&.{ "assert", "exit", "super" }, c.func),
+                .@"if" => |ie| ie.results.len == 0 and try self.tailLeavesSlot(ie.then, m, seen) and
+                    try self.tailLeavesSlot(ie.@"else", m, seen),
+                .method_call => |mc| blk: {
+                    const callee = findPrivateMethod(self.methods, mc.method) orelse break :blk false;
+                    break :blk try self.tailLeavesSlot(methodBindings(callee), callee, seen);
+                },
+                .raw_script => |rs| rs.out_arity == 1,
+                .assert, .update_prop, .deserialize_state, .array_literal, .loop => false,
+                else => true,
+            };
+            if (!leaves) return false;
+        }
+        return true;
+    }
+
+    fn tailLeavesSlot(self: *const KeyWalk, bs: []const types.ANFBinding, m: types.ANFMethod, seen: *Names) Allocator.Error!bool {
+        return bs.len > 0 and try self.leavesSlot(bs[bs.len - 1].name, m, seen);
     }
 
     fn property(self: *const KeyWalk, name: []const u8) ?types.ANFProperty {
@@ -8199,10 +8278,7 @@ const KeyWalk = struct {
                 return self.holds(at, name) or (at == 0 and std.mem.eql(u8, name, self.key));
             }
         }
-        // Undeclared: any slot of that name, a hidden one (`__param_k`, `k#@1`) included.
-        var slot = name[0 .. std.mem.indexOfScalar(u8, name, '#') orelse name.len];
-        if (std.mem.startsWith(u8, slot, "__param_")) slot = slot["__param_".len..];
-        if (std.mem.eql(u8, slot, self.key) or self.anywhere.contains(slot) or self.anywhere.contains(name)) {
+        if (self.outerHolds(name)) {
             try self.add(&self.reached.items[at].names, name);
         }
         return self.holds(at, name);
@@ -8220,38 +8296,43 @@ const KeyWalk = struct {
                     }
                     break :blk false;
                 },
-                .load_const, .array_literal => self.refsHold(at, b.value),
+                .load_const, .array_literal => try self.refsHold(at, b.value),
                 .method_call => |mc| blk: {
                     const callee = findPrivateMethod(self.methods, mc.method);
                     if (callee == null or self.holds(at, mc.object)) {
-                        if (self.refsHold(at, b.value)) return b.name;
+                        if (try self.refsHold(at, b.value)) return b.name;
                         break :blk false;
                     }
                     const to = try self.reach(callee.?);
                     for (mc.args, 0..) |arg, i| {
                         if (i >= callee.?.params.len) break;
-                        if (!self.holds(at, arg)) continue;
+                        if (!try self.refHolds(at, arg)) continue;
                         try self.add(&self.reached.items[to].names, callee.?.params[i].name);
                         try self.add(&self.anywhere, callee.?.params[i].name);
                     }
                     break :blk self.returning.contains(callee.?.name);
                 },
                 .call => |c| blk: {
-                    if (!sliceHasName(&pubkey_verify_funcs, c.func) and self.refsHold(at, b.value)) return b.name;
+                    if (!sliceHasName(&pubkey_verify_funcs, c.func) and try self.refsHold(at, b.value)) return b.name;
                     break :blk false;
                 },
                 .@"if" => |ie| blk: {
-                    if (self.refsHold(at, b.value)) return b.name;
+                    if (try self.refsHold(at, b.value)) return b.name;
                     if (try self.block(at, ie.then)) |used| return used;
                     if (try self.block(at, ie.@"else")) |used| return used;
-                    break :blk self.tailHolds(at, ie.then) or self.tailHolds(at, ie.@"else");
+                    break :blk try self.tailHolds(at, ie.then) or try self.tailHolds(at, ie.@"else");
+                },
+                // Takes its operands by stack position, so any of them may be the key.
+                .raw_script => |rs| blk: {
+                    if (rs.in_arity > 0) return b.name;
+                    break :blk false;
                 },
                 .loop => |lp| blk: {
                     if (try self.block(at, lp.body)) |used| return used;
-                    break :blk self.tailHolds(at, lp.body);
+                    break :blk try self.tailHolds(at, lp.body);
                 },
                 else => blk: {
-                    if (self.refsHold(at, b.value)) return b.name;
+                    if (try self.refsHold(at, b.value)) return b.name;
                     break :blk false;
                 },
             };
@@ -8276,7 +8357,7 @@ const KeyWalk = struct {
             while (at < self.reached.items.len) : (at += 1) {
                 const m = self.reached.items[at].m;
                 if (try self.block(at, methodBindings(m))) |used| return .{ .method = m.name, .binding = used };
-                if (self.tailHolds(at, methodBindings(m))) try self.add(&self.returning, m.name);
+                if (try self.tailHolds(at, methodBindings(m))) try self.add(&self.returning, m.name);
             }
         }
         return null;
@@ -8303,7 +8384,7 @@ pub fn checkIrPubKeyWidthGates(
             const use = try walk.find(m) orelse continue;
             required_fields.setDiag(
                 "IR validation: method '{s}': PubKey parameter '{s}' is used by binding '{s}' of method '{s}' " ++
-                    "outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; " ++
+                    "outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; " ++
                     "its width gate (#180/#213) would be left out",
                 .{ m.name, p.name, use.binding, use.method },
             );

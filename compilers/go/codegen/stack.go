@@ -392,31 +392,87 @@ func (w *keyWalk) readHolds(v *ir.ANFValue, m *ir.ANFMethod, names map[string]bo
 			return names[v.Name] || (m == w.method && v.Name == w.key)
 		}
 	}
-	// Undeclared: any slot of that name, a hidden one (__param_k, k#@1) included.
-	slot, _, _ := strings.Cut(v.Name, "#")
-	slot = strings.TrimPrefix(slot, "__param_")
-	if slot == w.key || w.anywhere[slot] || w.anywhere[v.Name] {
+	if w.outerHolds(v.Name) {
 		w.add(names, v.Name)
 	}
 	return names[v.Name]
 }
 
+// outerHolds: may a slot some other method named name, or a hidden one
+// (__param_k, k#@1), hold the key?
+func (w *keyWalk) outerHolds(name string) bool {
+	slot, _, _ := strings.Cut(name, "#")
+	slot = strings.TrimPrefix(slot, "__param_")
+	return slot == w.key || w.anywhere[slot] || w.anywhere[name]
+}
+
+// refHolds: does the operand ref in m yield the key?
+func (w *keyWalk) refHolds(ref string, m *ir.ANFMethod, names map[string]bool) bool {
+	return names[ref] || (w.outerHolds(ref) &&
+		(strings.Contains(ref, "#") || !leavesSlot(ref, m, w.privateMethods, map[[2]string]bool{})))
+}
+
+func (w *keyWalk) refsHold(v *ir.ANFValue, m *ir.ANFMethod, names map[string]bool) bool {
+	for _, r := range directRefs(v) {
+		if w.refHolds(r, m, names) {
+			return true
+		}
+	}
+	return false
+}
+
 // tailHolds: does the last binding of bs, its value, hold the key?
-func tailHolds(bs []ir.ANFBinding, names map[string]bool) bool {
-	return len(bs) > 0 && names[bs[len(bs)-1].Name]
+func (w *keyWalk) tailHolds(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bool) bool {
+	return len(bs) > 0 && w.refHolds(bs[len(bs)-1].Name, m, names)
+}
+
+// leavesSlot: does every binding of name in m leave a stack slot of that name?
+// One that leaves none (an assert, an array literal, a call of a helper without
+// a result) still satisfies the IR scope rule, and an operand naming it then
+// finds an outer slot. A name no binding of m has is a parameter or a loop
+// iterator, which has a slot. seen holds the names already being checked.
+func leavesSlot(name string, m *ir.ANFMethod, privateMethods map[string]*ir.ANFMethod, seen map[[2]string]bool) bool {
+	id := [2]string{m.Name, name}
+	if seen[id] {
+		return true
+	}
+	seen[id] = true
+	tail := func(bs []ir.ANFBinding, of *ir.ANFMethod) bool {
+		return len(bs) > 0 && leavesSlot(bs[len(bs)-1].Name, of, privateMethods, seen)
+	}
+	for _, b := range flattenBindings(m.Body, nil) {
+		if b.Name != name {
+			continue
+		}
+		v := &b.Value
+		leaves := true
+		switch v.Kind {
+		case "load_const":
+			for _, r := range directRefs(v) {
+				leaves = leaves && leavesSlot(r, m, privateMethods, seen)
+			}
+		case "call":
+			leaves = v.Func != "assert" && v.Func != "exit" && v.Func != "super"
+		case "if":
+			leaves = len(v.Results) == 0 && tail(v.Then, m) && tail(v.Else, m)
+		case "method_call":
+			callee, ok := privateMethods[v.Method]
+			leaves = ok && tail(callee.Body, callee)
+		case "raw_script":
+			leaves = v.OutArity == 1
+		case "assert", "update_prop", "deserialize_state", "array_literal", "loop":
+			leaves = false
+		}
+		if !leaves {
+			return false
+		}
+	}
+	return true
 }
 
 // block makes one pass over bs and returns the name of the first binding that
 // uses the key.
 func (w *keyWalk) block(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bool) (string, bool) {
-	refsHold := func(v *ir.ANFValue) bool {
-		for _, r := range directRefs(v) {
-			if names[r] {
-				return true
-			}
-		}
-		return false
-	}
 	for i := range bs {
 		b := &bs[i]
 		v := &b.Value
@@ -426,11 +482,11 @@ func (w *keyWalk) block(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bo
 		case v.Kind == "load_param" || v.Kind == "load_prop":
 			holds = w.readHolds(v, m, names)
 		case v.Kind == "load_const" || v.Kind == "array_literal":
-			holds = refsHold(v)
+			holds = w.refsHold(v, m, names)
 		case v.Kind == "method_call" && !names[v.Object] && isPrivate:
 			calleeNames := w.reach(callee)
 			for j := 0; j < len(v.Args) && j < len(callee.Params); j++ {
-				if names[v.Args[j]] {
+				if w.refHolds(v.Args[j], m, names) {
 					w.add(calleeNames, callee.Params[j].Name)
 					w.add(w.anywhere, callee.Params[j].Name)
 				}
@@ -443,7 +499,12 @@ func (w *keyWalk) block(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bo
 				}
 			}
 		case v.Kind == "call" && pubKeyVerifyFuncs[v.Func]:
-		case refsHold(v):
+		case v.Kind == "raw_script":
+			// Takes its operands by stack position, so any of them may be the key.
+			if v.InArity > 0 {
+				return b.Name, true
+			}
+		case w.refsHold(v, m, names):
 			return b.Name, true
 		}
 		switch v.Kind {
@@ -453,12 +514,12 @@ func (w *keyWalk) block(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bo
 					return use, true
 				}
 			}
-			holds = tailHolds(v.Then, names) || tailHolds(v.Else, names)
+			holds = w.tailHolds(v.Then, m, names) || w.tailHolds(v.Else, m, names)
 		case "loop":
 			if use, found := w.block(v.Body, m, names); found {
 				return use, true
 			}
-			holds = tailHolds(v.Body, names)
+			holds = w.tailHolds(v.Body, m, names)
 		}
 		if holds {
 			w.add(names, b.Name)
@@ -505,7 +566,7 @@ func hiddenKeyUse(method *ir.ANFMethod, key string, privateMethods map[string]*i
 			if use, ok := w.block(r.m.Body, r.m, r.names); ok {
 				return r.m.Name, use, true
 			}
-			if tailHolds(r.m.Body, r.names) {
+			if w.tailHolds(r.m.Body, r.m, r.names) {
 				w.add(w.returning, r.m.Name)
 			}
 		}
@@ -537,7 +598,7 @@ func CheckIRPubKeyWidthGates(program *ir.ANFProgram) error {
 			}
 			if useMethod, binding, found := hiddenKeyUse(m, p.Name, privateMethods, program.Properties); found {
 				return fmt.Errorf("IR validation: method '%s': PubKey parameter '%s' is used by binding '%s' of method '%s' "+
-					"outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; "+
+					"outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; "+
 					"its width gate (#180/#213) would be left out", m.Name, p.Name, binding, useMethod)
 			}
 		}

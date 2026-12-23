@@ -26,6 +26,10 @@ import { buildIrTiers, compileHex, judge, type Tier } from './tier-harness.js';
  * by name is not refused by itself: the frontends' branch merge does it
  * (`__merge$0 = @ref:pk`).
  *
+ * A raw_script takes operands by stack position, so one that declares any input
+ * in a method the key reaches counts as a use of the key. Its declared arity is
+ * trusted: a body that reads below it is not detected.
+ *
  * WHAT THIS PROVES: with folding off and on, every `--ir` CLI refuses every
  * probe with one sentence; the controls, and the frontend's own ANF of sources
  * that rebind a key in arms, loops and helpers, still compile, to the source
@@ -86,6 +90,12 @@ function prog(params: unknown[], body: B[], helpers: unknown[] = []): unknown {
     methods: [CTOR, ...helpers, { name: 'unlock', isPublic: true, params, body }],
   };
 }
+/** `doc` with a readonly property `name`; inlining never hides a slot of that name. */
+const withProperty = (name: string, doc: unknown): unknown => ({
+  ...(doc as object),
+  properties: [{ name, type: 'PubKey', readonly: true }],
+});
+const unsafe = (doc: unknown): unknown => ({ ...(doc as object), parentClass: 'UnsafeSmartContract' });
 const helper = (name: string, params: unknown[], body: B[]) => ({ name, isPublic: false, params, body });
 const CAT_T0: B = { name: 't1', value: { kind: 'call', func: 'cat', args: ['t0', 't0'] } };
 
@@ -373,11 +383,94 @@ const PROBES: Array<{ name: string; method: string; binding: string; doc: unknow
       ])],
     ),
   })),
+  // Security scan of the first version: a binding that leaves no stack slot
+  // satisfies the "bound earlier" rule, and an operand naming it then finds an
+  // OUTER slot of that name.
+  ...(['pk#@1', 'k'] as const).map((outer) => ({
+    name: `a helper binds ${outer} to an assert and splices the caller's slot of that name`,
+    method: 'h', binding: 'h1',
+    doc: withProperty('k', prog(
+      PK,
+      [
+        ...(outer === 'k' ? [{ name: 'k', value: { kind: 'load_param', name: 'pk' } }] : []),
+        { name: 't1', value: { kind: 'method_call', object: 'this', method: 'h', args: [] } },
+        ...TAIL,
+      ],
+      [helper('h', [], [
+        { name: 'pk', value: { kind: 'load_const', value: 'aa' } },
+        { name: 'c0', value: { kind: 'load_const', value: true } },
+        { name: outer, value: { kind: 'assert', value: 'c0' } },
+        { name: 'h0', value: { kind: 'load_const', value: `@ref:${outer}` } },
+        { name: 'h1', value: { kind: 'call', func: 'cat', args: ['h0', 'h0'] } },
+      ])],
+    )),
+  })),
+  ...(['assert', 'array_literal'] as const).map((kind) => ({
+    name: `a helper leaves the key under z, and the caller's own z (${kind}) has no slot`,
+    method: 'unlock', binding: 't1',
+    doc: prog(
+      PK,
+      [
+        { name: 't0', value: { kind: 'load_param', name: 'pk' } },
+        { name: 'tx', value: { kind: 'method_call', object: 'this', method: 'h', args: ['t0'] } },
+        { name: 'c0', value: { kind: 'load_const', value: true } },
+        { name: 'z', value: kind === 'assert' ? { kind, value: 'c0' } : { kind, elements: ['c0'] } },
+        { name: 't1', value: { kind: 'call', func: 'cat', args: ['z', 'z'] } },
+        ...TAIL,
+      ],
+      [helper('h', [{ name: 'k', type: 'PubKey' }], [
+        { name: 'z', value: { kind: 'load_const', value: '@ref:k' } },
+        { name: 'h1', value: { kind: 'load_const', value: 'aa' } },
+      ])],
+    ),
+  })),
+  {
+    name: "a helper ends in an assert named like the caller's key slot, which becomes its result",
+    method: 'unlock', binding: 't1',
+    doc: withProperty('k', prog(
+      PK,
+      [
+        { name: 'k', value: { kind: 'load_param', name: 'pk' } },
+        { name: 't0', value: { kind: 'method_call', object: 'this', method: 'h', args: [] } },
+        CAT_T0,
+        ...TAIL,
+      ],
+      [helper('h', [], [
+        { name: 'c0', value: { kind: 'load_const', value: true } },
+        { name: 'k', value: { kind: 'assert', value: 'c0' } },
+      ])],
+    )),
+  },
+  // raw_script takes its operands by stack position.
+  {
+    name: 'a raw_script consumes the parameter itself',
+    method: 'unlock', binding: 't1',
+    doc: unsafe(prog(PK, [{ name: 't1', value: { kind: 'raw_script', bytes: '767e', in_arity: 1, out_arity: 1 } }, ...TAIL])),
+  },
+  {
+    name: 'a raw_script consumes loaded copies of the key',
+    method: 'unlock', binding: 't1',
+    doc: unsafe(prog(PK, [
+      { name: 't0', value: { kind: 'load_param', name: 'pk' } },
+      { name: 'u0', value: { kind: 'load_param', name: 'pk' } },
+      { name: 't1', value: { kind: 'raw_script', bytes: '7e', in_arity: 2, out_arity: 1 } },
+      ...TAIL,
+    ])),
+  },
+  {
+    name: "a raw_script in a helper consumes the caller's key",
+    method: 'h', binding: 'h1',
+    doc: unsafe(prog(
+      PK,
+      [{ name: 't1', value: { kind: 'method_call', object: 'this', method: 'h', args: [] } }, ...TAIL],
+      [helper('h', [], [{ name: 'h1', value: { kind: 'raw_script', bytes: '767e', in_arity: 1, out_arity: 1 } }])],
+    )),
+  },
 ];
 
 const SENTENCE = (method: string, binding: string): string =>
   `IR validation: method 'unlock': PubKey parameter 'pk' is used by binding '${binding}' of method '${method}' ` +
-  'outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; ' +
+  'outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; ' +
   'its width gate (#180/#213) would be left out';
 
 /** @bsv/sdk Spend under consensus rules; a thrown validation error is a failed spend. */
@@ -454,6 +547,53 @@ const CONTROLS: Array<{ name: string; doc: unknown }> = [
         { name: 'v0', value: { kind: 'load_param', name: 's' } },
         { name: 'v1', value: { kind: 'load_param', name: 'k' } },
         { name: 'v2', value: { kind: 'call', func: 'checkSig', args: ['v0', 'v1'] } },
+      ])],
+    ),
+  },
+  {
+    name: 'a raw_script that takes no input beside a verified key',
+    doc: unsafe(prog(
+      [...PK, { name: 'sig', type: 'Sig' }],
+      [
+        { name: 't0', value: { kind: 'load_param', name: 'sig' } },
+        { name: 't1', value: { kind: 'load_param', name: 'pk' } },
+        { name: 't2', value: { kind: 'call', func: 'checkSig', args: ['t0', 't1'] } },
+        { name: 't3', value: { kind: 'assert', value: 't2' } },
+        { name: 't4', value: { kind: 'raw_script', bytes: '51', in_arity: 0, out_arity: 1 } },
+      ],
+    )),
+  },
+  {
+    name: 'a helper splices its own temporaries, named like the caller\'s copies of the key',
+    doc: prog(
+      [...PK, { name: 'sig', type: 'Sig' }],
+      [
+        { name: 't0', value: { kind: 'load_param', name: 'pk' } },
+        { name: 't2', value: { kind: 'load_const', value: '@ref:t0' } },
+        { name: 't3', value: { kind: 'load_const', value: '@ref:t0' } },
+        { name: 't5', value: { kind: 'load_param', name: 'sig' } },
+        { name: 't6', value: { kind: 'method_call', object: 'this', method: 'h', args: [] } },
+        { name: 't7', value: { kind: 'load_const', value: '' } },
+        { name: 't8', value: { kind: 'bin_op', op: '!==', left: 't6', right: 't7', result_type: 'bytes' } },
+        { name: 't9', value: { kind: 'assert', value: 't8' } },
+        { name: 'ta', value: { kind: 'call', func: 'checkSig', args: ['t5', 't2'] } },
+        { name: 'tb', value: { kind: 'assert', value: 'ta' } },
+        { name: 'tc', value: { kind: 'call', func: 'hash160', args: ['t3'] } },
+        { name: 'td', value: { kind: 'bin_op', op: '!==', left: 'tc', right: 't7', result_type: 'bytes' } },
+        { name: 'te', value: { kind: 'assert', value: 'td' } },
+      ],
+      [helper('h', [], [
+        { name: 't1', value: { kind: 'load_const', value: true } },
+        {
+          name: 't2',
+          value: {
+            kind: 'if', cond: 't1',
+            then: [{ name: 'a0', value: { kind: 'load_const', value: 'aa' } }],
+            else: [{ name: 'a1', value: { kind: 'load_const', value: 'bb' } }],
+          },
+        },
+        { name: 't3', value: { kind: 'load_const', value: '@ref:t2' } },
+        { name: 't4', value: { kind: 'call', func: 'cat', args: ['t3', 't3'] } },
       ])],
     ),
   },

@@ -440,7 +440,7 @@ public final class StackLower {
                     Holder h = reached.get(i);
                     String use = block(h.m().body(), h.m(), h.names());
                     if (use != null) return new String[] {h.m().name(), use};
-                    if (tailHolds(h.m().body(), h.names())) changed |= returning.add(h.m().name());
+                    if (tailHolds(h.m().body(), h.m(), h.names())) changed |= returning.add(h.m().name());
                 }
             }
             return null;
@@ -457,15 +457,72 @@ public final class StackLower {
         }
 
         /** Does the last binding of {@code bs}, its value, hold the key? */
-        private static boolean tailHolds(List<AnfBinding> bs, Set<String> names) {
-            return bs != null && !bs.isEmpty() && names.contains(bs.get(bs.size() - 1).name());
+        private boolean tailHolds(List<AnfBinding> bs, AnfMethod m, Set<String> names) {
+            return bs != null && !bs.isEmpty() && refHolds(bs.get(bs.size() - 1).name(), m, names);
         }
 
-        private static boolean refsHold(AnfValue v, Set<String> names) {
+        private boolean refsHold(AnfValue v, AnfMethod m, Set<String> names) {
             for (String r : directRefs(v)) {
-                if (names.contains(r)) return true;
+                if (refHolds(r, m, names)) return true;
             }
             return false;
+        }
+
+        /** Does the operand {@code ref} in {@code m} yield the key? */
+        private boolean refHolds(String ref, AnfMethod m, Set<String> names) {
+            if (ref == null) return false;
+            return names.contains(ref)
+                || (outerHolds(ref) && (ref.indexOf('#') >= 0 || !leavesSlot(ref, m, new HashSet<>())));
+        }
+
+        /**
+         * May a slot some other method named {@code name}, or a hidden one
+         * ({@code __param_k}, {@code k#@1}), hold the key?
+         */
+        private boolean outerHolds(String name) {
+            int hash = name.indexOf('#');
+            String slot = hash < 0 ? name : name.substring(0, hash);
+            if (slot.startsWith("__param_")) slot = slot.substring("__param_".length());
+            return slot.equals(key) || anywhere.contains(slot) || anywhere.contains(name);
+        }
+
+        /**
+         * Does every binding of {@code name} in {@code m} leave a stack slot of
+         * that name? One that leaves none (an assert, an array literal, a call
+         * of a helper without a result) still satisfies the IR scope rule, and
+         * an operand naming it then finds an outer slot. A name no binding of
+         * {@code m} has is a parameter or a loop iterator, which has a slot.
+         * {@code seen} holds the names already being checked.
+         */
+        private boolean leavesSlot(String name, AnfMethod m, Set<List<String>> seen) {
+            if (!seen.add(List.of(m.name(), name))) return true;
+            for (AnfBinding b : flattenBindings(m.body(), new ArrayList<>())) {
+                if (!name.equals(b.name())) continue;
+                AnfValue v = b.value();
+                boolean leaves = true;
+                if (v instanceof LoadConst) {
+                    for (String r : directRefs(v)) leaves = leaves && leavesSlot(r, m, seen);
+                } else if (v instanceof Call c) {
+                    leaves = !Set.of("assert", "exit", "super").contains(c.func());
+                } else if (v instanceof If iff) {
+                    leaves = (iff.results() == null || iff.results().isEmpty())
+                        && tailLeavesSlot(iff.thenBranch(), m, seen) && tailLeavesSlot(iff.elseBranch(), m, seen);
+                } else if (v instanceof MethodCall mc) {
+                    AnfMethod callee = privateMethods.get(mc.method());
+                    leaves = callee != null && tailLeavesSlot(callee.body(), callee, seen);
+                } else if (v instanceof RawScript rs) {
+                    leaves = rs.outArity() == 1;
+                } else if (v instanceof Assert || v instanceof UpdateProp || v instanceof DeserializeState
+                    || v instanceof ArrayLiteral || v instanceof Loop) {
+                    leaves = false;
+                }
+                if (!leaves) return false;
+            }
+            return true;
+        }
+
+        private boolean tailLeavesSlot(List<AnfBinding> bs, AnfMethod m, Set<List<String>> seen) {
+            return bs != null && !bs.isEmpty() && leavesSlot(bs.get(bs.size() - 1).name(), m, seen);
         }
 
         /** Does a {@code load_param} / {@code load_prop} of {@code name} in {@code m} yield the key? */
@@ -478,11 +535,7 @@ public final class StackLower {
             if (m.params().stream().anyMatch(p -> name.equals(p.name()))) {
                 return names.contains(name) || (m == method && name.equals(key));
             }
-            // Undeclared: any slot of that name, a hidden one (__param_k, k#@1) included.
-            int hash = name.indexOf('#');
-            String slot = hash < 0 ? name : name.substring(0, hash);
-            if (slot.startsWith("__param_")) slot = slot.substring("__param_".length());
-            if (slot.equals(key) || anywhere.contains(slot) || anywhere.contains(name)) changed |= names.add(name);
+            if (outerHolds(name)) changed |= names.add(name);
             return names.contains(name);
         }
 
@@ -499,29 +552,32 @@ public final class StackLower {
                 } else if (v instanceof GetStateScript) {
                     if (properties.stream().anyMatch(p -> !p.readonly() && anywhere.contains(p.name()))) return b.name();
                 } else if (v instanceof LoadConst || v instanceof ArrayLiteral) {
-                    holds = refsHold(v, names);
+                    holds = refsHold(v, m, names);
                 } else if (v instanceof MethodCall mc && !names.contains(mc.object())
                     && privateMethods.containsKey(mc.method())) {
                     AnfMethod callee = privateMethods.get(mc.method());
                     Set<String> calleeNames = reach(callee);
                     for (int i = 0; i < mc.args().size() && i < callee.params().size(); i++) {
-                        if (!names.contains(mc.args().get(i))) continue;
+                        if (!refHolds(mc.args().get(i), m, names)) continue;
                         changed |= calleeNames.add(callee.params().get(i).name());
                         changed |= anywhere.add(callee.params().get(i).name());
                     }
                     holds = returning.contains(callee.name());
-                } else if (!(v instanceof Call c && PUBKEY_VERIFY_FUNCS.contains(c.func())) && refsHold(v, names)) {
+                } else if (v instanceof RawScript rs) {
+                    // Takes its operands by stack position, so any of them may be the key.
+                    if (rs.inArity() > 0) return b.name();
+                } else if (!(v instanceof Call c && PUBKEY_VERIFY_FUNCS.contains(c.func())) && refsHold(v, m, names)) {
                     return b.name();
                 }
                 if (v instanceof If iff) {
                     String use = block(iff.thenBranch(), m, names);
                     if (use == null) use = block(iff.elseBranch(), m, names);
                     if (use != null) return use;
-                    holds = tailHolds(iff.thenBranch(), names) || tailHolds(iff.elseBranch(), names);
+                    holds = tailHolds(iff.thenBranch(), m, names) || tailHolds(iff.elseBranch(), m, names);
                 } else if (v instanceof Loop lp) {
                     String use = block(lp.body(), m, names);
                     if (use != null) return use;
-                    holds = tailHolds(lp.body(), names);
+                    holds = tailHolds(lp.body(), m, names);
                 }
                 if (holds) {
                     changed |= names.add(b.name());
@@ -549,7 +605,7 @@ public final class StackLower {
                 if (use != null) {
                     throw new RuntimeException("IR validation: method '" + m.name() + "': PubKey parameter '" + p.name()
                         + "' is used by binding '" + use[1] + "' of method '" + use[0] + "' "
-                        + "outside checkSig / checkMultiSig / hash160, and is reached there by name, "
+                        + "outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, "
                         + "not through load_param of the parameter; "
                         + "its width gate (#180/#213) would be left out");
                 }

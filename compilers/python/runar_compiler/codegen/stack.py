@@ -289,9 +289,38 @@ def _param_needs_width_gate(
     return True
 
 
-def _tail_holds(bs: list[ANFBinding], names: set[str]) -> bool:
-    """Does the last binding of ``bs``, its value, hold the key?"""
-    return bool(bs) and bs[-1].name in names
+def _leaves_slot(
+    name: str, m: ANFMethod, private_methods: dict[str, ANFMethod], seen: set[tuple[str, str]]
+) -> bool:
+    """Does every binding of ``name`` in ``m`` leave a stack slot of that name?
+
+    One that leaves none (an assert, an array literal, a call of a helper
+    without a result) still satisfies the IR scope rule, and an operand naming
+    it then finds an outer slot. A name no binding of ``m`` has is a parameter
+    or a loop iterator, which has a slot. ``seen`` holds the names already being
+    checked."""
+    if (m.name, name) in seen:
+        return True
+    seen.add((m.name, name))
+
+    def tail(bs: list[ANFBinding], of: ANFMethod) -> bool:
+        return bool(bs) and _leaves_slot(bs[-1].name, of, private_methods, seen)
+
+    def leaves(v) -> bool:
+        if v.kind == "load_const":
+            return all(_leaves_slot(r, m, private_methods, seen) for r in _direct_refs(v))
+        if v.kind == "call":
+            return v.func not in ("assert", "exit", "super")
+        if v.kind == "if":
+            return not v.results and tail(v.then or [], m) and tail(v.else_ or [], m)
+        if v.kind == "method_call":
+            callee = private_methods.get(v.method)
+            return callee is not None and tail(callee.body, callee)
+        if v.kind == "raw_script":
+            return v.out_arity == 1
+        return v.kind not in ("assert", "update_prop", "deserialize_state", "array_literal", "loop")
+
+    return all(leaves(b.value) for b in _flatten_bindings(m.body) if b.name == name)
 
 
 class _KeyWalk:
@@ -340,14 +369,31 @@ class _KeyWalk:
             return not self.readonly[v.name] and v.name in self.anywhere
         if any(p.name == v.name for p in m.params):
             return v.name in names or (m is self.method and v.name == self.key)
-        # Undeclared: any slot of that name, a hidden one (``__param_k``,
-        # ``k#@1``) included.
-        slot = v.name.split("#")[0]
-        if slot.startswith("__param_"):
-            slot = slot[len("__param_"):]
-        if slot == self.key or slot in self.anywhere or v.name in self.anywhere:
+        if self._outer_holds(v.name):
             self._add(names, v.name)
         return v.name in names
+
+    def _outer_holds(self, name: str) -> bool:
+        """May a slot some other method named ``name``, or a hidden one
+        (``__param_k``, ``k#@1``), hold the key?"""
+        slot = name.split("#")[0]
+        if slot.startswith("__param_"):
+            slot = slot[len("__param_"):]
+        return slot == self.key or slot in self.anywhere or name in self.anywhere
+
+    def _ref_holds(self, ref: str, m: ANFMethod, names: set[str]) -> bool:
+        """Does the operand ``ref`` in ``m`` yield the key?"""
+        return ref in names or (
+            self._outer_holds(ref)
+            and ("#" in ref or not _leaves_slot(ref, m, self.private_methods, set()))
+        )
+
+    def _refs_hold(self, v, m: ANFMethod, names: set[str]) -> bool:
+        return any(self._ref_holds(r, m, names) for r in _direct_refs(v))
+
+    def _tail_holds(self, bs: list[ANFBinding], m: ANFMethod, names: set[str]) -> bool:
+        """Does the last binding of ``bs``, its value, hold the key?"""
+        return bool(bs) and self._ref_holds(bs[-1].name, m, names)
 
     def _block(self, bs: list[ANFBinding], m: ANFMethod, names: set[str]) -> str | None:
         """One pass over a block; the name of the first binding that uses the key."""
@@ -357,33 +403,35 @@ class _KeyWalk:
             if v.kind in ("load_param", "load_prop"):
                 holds = self._read_holds(v, m, names)
             elif v.kind in ("load_const", "array_literal"):
-                holds = any(r in names for r in _direct_refs(v))
+                holds = self._refs_hold(v, m, names)
             elif v.kind == "method_call" and v.object not in names and v.method in self.private_methods:
                 callee = self.private_methods[v.method]
                 callee_names = self._reach(callee)
                 for arg, param in zip(v.args or [], callee.params):
-                    if arg in names:
+                    if self._ref_holds(arg, m, names):
                         self._add(callee_names, param.name)
                         self._add(self.anywhere, param.name)
                 holds = callee.name in self.returning
             elif v.kind == "get_state_script":
                 if any(not ro and name in self.anywhere for name, ro in self.readonly.items()):
                     return b.name
-            elif not (v.kind == "call" and v.func in _PUBKEY_VERIFY_FUNCS) and any(
-                r in names for r in _direct_refs(v)
-            ):
+            elif v.kind == "raw_script":
+                # Takes its operands by stack position, so any of them may be the key.
+                if v.in_arity > 0:
+                    return b.name
+            elif not (v.kind == "call" and v.func in _PUBKEY_VERIFY_FUNCS) and self._refs_hold(v, m, names):
                 return b.name
             if v.kind == "if":
                 for arm in (v.then or [], v.else_ or []):
                     use = self._block(arm, m, names)
                     if use is not None:
                         return use
-                holds = _tail_holds(v.then or [], names) or _tail_holds(v.else_ or [], names)
+                holds = self._tail_holds(v.then or [], m, names) or self._tail_holds(v.else_ or [], m, names)
             elif v.kind == "loop":
                 use = self._block(v.body or [], m, names)
                 if use is not None:
                     return use
-                holds = _tail_holds(v.body or [], names)
+                holds = self._tail_holds(v.body or [], m, names)
             if holds:
                 self._add(names, b.name)
                 self._add(self.anywhere, b.name)
@@ -401,7 +449,7 @@ class _KeyWalk:
                 use = self._block(m.body, m, names)
                 if use is not None:
                     return m.name, use
-                if _tail_holds(m.body, names):
+                if self._tail_holds(m.body, m, names):
                     self._add(self.returning, m.name)
         return None
 
@@ -426,7 +474,7 @@ def assert_ir_pubkey_width_gates(program: ANFProgram) -> None:
                 raise ValueError(
                     f"IR validation: method '{m.name}': PubKey parameter '{p.name}' is used by "
                     f"binding '{use[1]}' of method '{use[0]}' "
-                    "outside checkSig / checkMultiSig / hash160, and is reached there by name, "
+                    "outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, "
                     "not through load_param of the parameter; "
                     "its width gate (#180/#213) would be left out"
                 )

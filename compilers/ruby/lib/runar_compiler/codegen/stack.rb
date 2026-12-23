@@ -1150,7 +1150,7 @@ module RunarCompiler::Codegen
           use = block(m.body, m, names)
           return [m.name, use] unless use.nil?
 
-          add(@returning, m.name) if tail_holds?(m.body, names)
+          add(@returning, m.name) if tail_holds?(m.body, m, names)
           i += 1
         end
       end
@@ -1174,12 +1174,12 @@ module RunarCompiler::Codegen
     end
 
     # Does the last binding of +bs+, its value, hold the key?
-    def tail_holds?(bs, names)
-      !bs.empty? && names.include?(bs.last.name)
+    def tail_holds?(bs, m, names)
+      !bs.empty? && ref_holds?(bs.last.name, m, names)
     end
 
-    def refs_hold?(v, names)
-      RunarCompiler::Codegen.direct_refs(v).any? { |r| names.include?(r) }
+    def refs_hold?(v, m, names)
+      RunarCompiler::Codegen.direct_refs(v).any? { |r| ref_holds?(r, m, names) }
     end
 
     # Does a `load_param` / `load_prop` in +m+ yield the key?
@@ -1189,11 +1189,48 @@ module RunarCompiler::Codegen
         return names.include?(v.name) || (m.equal?(@method) && v.name == @key)
       end
 
-      # Undeclared: any slot of that name, a hidden one (`__param_k`, `k#@1`)
-      # included.
-      slot = v.name.sub(/#.*\z/m, "").delete_prefix("__param_")
-      add(names, v.name) if slot == @key || @anywhere.include?(slot) || @anywhere.include?(v.name)
+      add(names, v.name) if outer_holds?(v.name)
       names.include?(v.name)
+    end
+
+    # May a slot some other method named +name+, or a hidden one (`__param_k`,
+    # `k#@1`), hold the key?
+    def outer_holds?(name)
+      slot = name.sub(/#.*\z/m, "").delete_prefix("__param_")
+      slot == @key || @anywhere.include?(slot) || @anywhere.include?(name)
+    end
+
+    # Does the operand +ref+ in +m+ yield the key?
+    def ref_holds?(ref, m, names)
+      names.include?(ref) ||
+        (outer_holds?(ref) && (ref.include?("#") || !leaves_slot?(ref, m, Set.new)))
+    end
+
+    # Does every binding of +name+ in +m+ leave a stack slot of that name? One
+    # that leaves none (an assert, an array literal, a call of a helper without
+    # a result) still satisfies the IR scope rule, and an operand naming it then
+    # finds an outer slot. A name no binding of +m+ has is a parameter or a loop
+    # iterator, which has a slot. +seen+ holds the names already being checked.
+    def leaves_slot?(name, m, seen)
+      return true unless seen.add?([m.name, name])
+
+      tail = ->(bs, of) { !bs.empty? && leaves_slot?(bs.last.name, of, seen) }
+      RunarCompiler::Codegen.flatten_bindings(m.body).all? do |b|
+        next true unless b.name == name
+
+        v = b.value
+        case v.kind
+        when "load_const" then RunarCompiler::Codegen.direct_refs(v).all? { |r| leaves_slot?(r, m, seen) }
+        when "call" then !%w[assert exit super].include?(v.func)
+        when "if" then (v.results || []).empty? && tail.call(v.then || [], m) && tail.call(v.else_ || [], m)
+        when "method_call"
+          callee = @private_methods[v.method]
+          !callee.nil? && tail.call(callee.body, callee)
+        when "raw_script" then v.out_arity == 1
+        when "assert", "update_prop", "deserialize_state", "array_literal", "loop" then false
+        else true
+        end
+      end
     end
 
     # One pass over a block; the name of the first binding that uses the key.
@@ -1204,12 +1241,12 @@ module RunarCompiler::Codegen
         if %w[load_param load_prop].include?(v.kind)
           holds = read_holds?(v, m, names)
         elsif %w[load_const array_literal].include?(v.kind)
-          holds = refs_hold?(v, names)
+          holds = refs_hold?(v, m, names)
         elsif v.kind == "method_call" && !names.include?(v.object) && @private_methods.key?(v.method)
           callee = @private_methods[v.method]
           callee_names = reach(callee)
           (v.args || []).zip(callee.params).each do |arg, param|
-            next if param.nil? || !names.include?(arg)
+            next if param.nil? || !ref_holds?(arg, m, names)
 
             add(callee_names, param.name)
             add(@anywhere, param.name)
@@ -1217,7 +1254,10 @@ module RunarCompiler::Codegen
           holds = @returning.include?(callee.name)
         elsif v.kind == "get_state_script"
           return b.name if @readonly.any? { |name, readonly| !readonly && @anywhere.include?(name) }
-        elsif !(v.kind == "call" && PUBKEY_VERIFY_FUNCS.include?(v.func)) && refs_hold?(v, names)
+        elsif v.kind == "raw_script"
+          # Takes its operands by stack position, so any of them may be the key.
+          return b.name if v.in_arity.to_i.positive?
+        elsif !(v.kind == "call" && PUBKEY_VERIFY_FUNCS.include?(v.func)) && refs_hold?(v, m, names)
           return b.name
         end
         blocks = case v.kind
@@ -1229,7 +1269,7 @@ module RunarCompiler::Codegen
           use = block(nested, m, names)
           return use unless use.nil?
         end
-        holds = true if blocks.any? { |nested| tail_holds?(nested, names) }
+        holds = true if blocks.any? { |nested| tail_holds?(nested, m, names) }
         next unless holds
 
         add(names, b.name)
@@ -1260,7 +1300,7 @@ module RunarCompiler::Codegen
         raise ArgumentError,
               "IR validation: method '#{m.name}': PubKey parameter '#{p.name}' is used by " \
               "binding '#{use[1]}' of method '#{use[0]}' " \
-              "outside checkSig / checkMultiSig / hash160, and is reached there by name, " \
+              "outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, " \
               "not through load_param of the parameter; " \
               "its width gate (#180/#213) would be left out"
       end

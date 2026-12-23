@@ -526,9 +526,46 @@ fn param_needs_width_gate(
     true
 }
 
-/// Does the last binding of `bs`, its value, hold the key?
-fn tail_holds(bs: &[ANFBinding], names: &HashSet<String>) -> bool {
-    bs.last().map_or(false, |b| names.contains(&b.name))
+/// Does every binding of `name` in `m` leave a stack slot of that name? One that
+/// leaves none (an assert, an array literal, a call of a helper without a
+/// result) still satisfies the IR scope rule, and an operand naming it then
+/// finds an outer slot. A name no binding of `m` has is a parameter or a loop
+/// iterator, which has a slot. `seen` holds the names already being checked.
+fn leaves_slot(
+    name: &str,
+    m: &ANFMethod,
+    private_methods: &HashMap<String, ANFMethod>,
+    seen: &mut HashSet<(String, String)>,
+) -> bool {
+    if !seen.insert((m.name.clone(), name.to_string())) {
+        return true;
+    }
+    let mut body = Vec::new();
+    flatten_bindings(&m.body, &mut body);
+    body.iter().filter(|b| b.name == name).all(|b| {
+        let mut tail = |bs: &[ANFBinding], of: &ANFMethod| {
+            bs.last().map_or(false, |last| leaves_slot(&last.name, of, private_methods, seen))
+        };
+        match &b.value {
+            ANFValue::LoadConst { .. } => {
+                direct_refs(&b.value).iter().all(|r| leaves_slot(r, m, private_methods, seen))
+            }
+            ANFValue::Call { func, .. } => !matches!(func.as_str(), "assert" | "exit" | "super"),
+            ANFValue::If { then, else_branch, results, .. } => {
+                results.is_empty() && tail(then, m) && tail(else_branch, m)
+            }
+            ANFValue::MethodCall { method, .. } => {
+                private_methods.get(method).map_or(false, |callee| tail(&callee.body, callee))
+            }
+            ANFValue::RawScript { out_arity, .. } => *out_arity == 1,
+            ANFValue::Assert { .. }
+            | ANFValue::UpdateProp { .. }
+            | ANFValue::DeserializeState { .. }
+            | ANFValue::ArrayLiteral { .. }
+            | ANFValue::Loop { .. } => false,
+            _ => true,
+        }
+    })
 }
 
 /// F-0408: the first use of a PubKey parameter that `param_needs_width_gate`
@@ -571,7 +608,28 @@ impl<'a> KeyWalk<'a> {
     }
 
     fn refs_hold(&self, at: usize, v: &ANFValue) -> bool {
-        direct_refs(v).iter().any(|r| self.reached[at].1.contains(*r))
+        direct_refs(v).iter().any(|r| self.ref_holds(at, r))
+    }
+
+    /// May a slot some other method named `name`, or a hidden one (`__param_k`,
+    /// `k#@1`), hold the key?
+    fn outer_holds(&self, name: &str) -> bool {
+        let slot = name.split('#').next().unwrap_or(name);
+        let slot = slot.strip_prefix("__param_").unwrap_or(slot);
+        slot == self.key || self.anywhere.contains(slot) || self.anywhere.contains(name)
+    }
+
+    /// Does the operand `r` in method `at` yield the key?
+    fn ref_holds(&self, at: usize, r: &str) -> bool {
+        let (m, names) = &self.reached[at];
+        names.contains(r)
+            || (self.outer_holds(r)
+                && (r.contains('#') || !leaves_slot(r, m, self.private_methods, &mut HashSet::new())))
+    }
+
+    /// Does the last binding of `bs`, its value, hold the key?
+    fn tail_holds(&self, at: usize, bs: &[ANFBinding]) -> bool {
+        bs.last().map_or(false, |b| self.ref_holds(at, &b.name))
     }
 
     /// Does a read of `name` in method `at` (0 is the key's own) yield the
@@ -584,11 +642,7 @@ impl<'a> KeyWalk<'a> {
         if m.params.iter().any(|p| p.name == name) {
             return names.contains(name) || (at == 0 && name == self.key);
         }
-        // Undeclared: any slot of that name, a hidden one (`__param_k`,
-        // `k#@1`) included.
-        let slot = name.split('#').next().unwrap_or(name);
-        let slot = slot.strip_prefix("__param_").unwrap_or(slot);
-        if slot == self.key || self.anywhere.contains(slot) || self.anywhere.contains(name) {
+        if self.outer_holds(name) {
             self.hold(at, name);
         }
         self.reached[at].1.contains(name)
@@ -619,7 +673,7 @@ impl<'a> KeyWalk<'a> {
                     let callee = &private_methods[method];
                     let to = self.reach(callee);
                     for (arg, param) in args.iter().zip(&callee.params) {
-                        if self.reached[at].1.contains(arg) {
+                        if self.ref_holds(at, arg) {
                             self.hold(to, &param.name);
                             self.changed |= self.anywhere.insert(param.name.clone());
                         }
@@ -627,6 +681,8 @@ impl<'a> KeyWalk<'a> {
                     self.returning.contains(&callee.name)
                 }
                 ANFValue::Call { func, .. } if PUBKEY_VERIFY_FUNCS.contains(&func.as_str()) => false,
+                // Takes its operands by stack position, so any of them may be the key.
+                ANFValue::RawScript { in_arity, .. } if *in_arity > 0 => return Some(&b.name),
                 _ if self.refs_hold(at, v) => return Some(&b.name),
                 ANFValue::If { then, else_branch, .. } => {
                     for arm in [then, else_branch] {
@@ -634,14 +690,13 @@ impl<'a> KeyWalk<'a> {
                             return Some(used);
                         }
                     }
-                    let names = &self.reached[at].1;
-                    tail_holds(then, names) || tail_holds(else_branch, names)
+                    self.tail_holds(at, then) || self.tail_holds(at, else_branch)
                 }
                 ANFValue::Loop { body, .. } => {
                     if let Some(used) = self.block(at, body) {
                         return Some(used);
                     }
-                    tail_holds(body, &self.reached[at].1)
+                    self.tail_holds(at, body)
                 }
                 _ => false,
             };
@@ -668,7 +723,7 @@ impl<'a> KeyWalk<'a> {
                 if let Some(used) = self.block(at, &m.body) {
                     return Some((&m.name, used));
                 }
-                if tail_holds(&m.body, &self.reached[at].1) {
+                if self.tail_holds(at, &m.body) {
                     self.changed |= self.returning.insert(m.name.clone());
                 }
                 at += 1;
@@ -707,7 +762,7 @@ pub fn assert_ir_pubkey_width_gates(program: &ANFProgram) -> Result<(), String> 
             if let Some((use_method, binding)) = walk.find(m) {
                 return Err(format!(
                     "IR validation: method '{}': PubKey parameter '{}' is used by binding '{binding}' of method '{use_method}' \
-                     outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; \
+                     outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; \
                      its width gate (#180/#213) would be left out",
                     m.name, p.name
                 ));
