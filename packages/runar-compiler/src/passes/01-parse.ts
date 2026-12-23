@@ -47,7 +47,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, unsupportedClassMemberMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, METHOD_NAMED_CONSTRUCTOR, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, unsupportedClassMemberMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -157,6 +157,14 @@ export function parse(source: string, fileName?: string): ParseResult {
   const result = parseDispatch(source, fileName);
   // N-115: `10n > i` is `i < 10n`; every later pass sees the canonical form.
   if (result.contract) normalizeLoopConditions(result.contract);
+  // F-0284: later passes drop a method named `constructor` by name.
+  if (result.contract && !result.errors.some((e) => e.severity === 'error')) {
+    for (const m of result.contract.methods) {
+      if (m.name === 'constructor') {
+        result.errors.push(makeDiagnostic(METHOD_NAMED_CONSTRUCTOR, 'error', m.sourceLocation));
+      }
+    }
+  }
   return result;
 }
 
@@ -397,6 +405,10 @@ function parseTsSurface(source: string, file: string, errors: CompilerDiagnostic
     };
   } else {
     constructorNode = parseConstructor(ctors[0]!, file, errors);
+    // F-0284: the others (`public 'constructor'()` is one too) were dropped.
+    for (const extra of ctors.slice(1)) {
+      errors.push(makeDiagnostic('duplicate constructor', 'error', locFromNode(extra, file)));
+    }
   }
 
   // Extract methods

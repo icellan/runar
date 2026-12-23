@@ -1146,6 +1146,11 @@ module RunarCompiler
 
         is_public = decorators.include?("public")
         method_name = declare(raw_name)
+        # F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor"
+          @errors << Diagnostic.new(message: Frontend::METHOD_NAMED_CONSTRUCTOR,
+                                    severity: Severity::ERROR, loc: location)
+        end
 
         sighash = SighashDirective.resolve_native_sighash(method_name, is_public, sighash_specs)
         if sighash && sighash[:error]

@@ -915,6 +915,10 @@ func (p *zigParser) parseMethod(isPublic bool, properties *[]PropertyNode) *Meth
 	if isPublic && receiverName == "" && name != "init" {
 		p.errors = append(p.errors, Diagnostic{Message: StaticMethodMsg(name), Severity: SeverityError, Loc: &loc})
 	}
+	// F-0284: the class loop finds the constructor by this name.
+	if name == "constructor" {
+		p.errors = append(p.errors, Diagnostic{Message: MethodNamedConstructorMsg, Severity: SeverityError, Loc: &loc})
+	}
 
 	// Return type. N-093: `runar.Sighash("FLAGS")` in its place is the
 	// native spelling of the `@sighash` directive (natively it is `void`).

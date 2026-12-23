@@ -218,6 +218,14 @@ const JavaExtraTopLevelDeclarationMsg = "only one class declaration is allowed i
 // assertion statement (docs/formats/java.md); assertions are assertThat(...).
 const JavaAssertStatementMsg = "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)"
 
+// MethodNamedConstructorMsg is the diagnostic of F-0284.
+// F-0284: a method whose AST name is `constructor` on any surface but
+// .runar.java (which has its own sentence, F-0358). `constructor` is the AST
+// name of the real constructor, so stack lowering and emit dropped the method
+// by name (an empty script when it was the only one), or the parser installed
+// it in place of the real constructor.
+const MethodNamedConstructorMsg = "a method named 'constructor' is not allowed: the name is reserved for the contract constructor"
+
 // JavaMethodNamedConstructorMsg is F-0358's refusal of an ordinary
 // .runar.java method named `constructor`. `constructor` is the AST name of the
 // real constructor, so such a method was installed as the constructor (Go,

@@ -42,7 +42,7 @@ use super::ast::{
 };
 use super::diagnostic::{
     invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
-    unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
+    unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -1632,6 +1632,10 @@ impl<'a> PyParser<'a> {
 
         let is_public = decorators.contains(&"public".to_string());
         let method_name = self.idents.declare(&raw_name, method_ast_name(&raw_name));
+        // F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor" {
+            self.errors.push(Diagnostic::error(METHOD_NAMED_CONSTRUCTOR, Some(def_loc.clone())));
+        }
 
         let sighash_type = match resolve_native_sighash(&method_name, is_public, sighash_specs) {
             Some(Ok(v)) => Some(v),

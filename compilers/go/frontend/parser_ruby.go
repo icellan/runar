@@ -1305,6 +1305,10 @@ func (p *rbParser) parseMethod(pendingVisibility string, pendingParamTypes map[s
 
 	isPublic := pendingVisibility == "public"
 	methodName := p.idents.declare(rawName, rbConvertName(rawName))
+	// F-0284: the class loop finds the constructor by this name.
+	if methodName == "constructor" {
+		p.errors = append(p.errors, Diagnostic{Message: MethodNamedConstructorMsg, Severity: SeverityError, Loc: &loc})
+	}
 
 	visibility := "private"
 	if isPublic {

@@ -62,6 +62,14 @@ func ParseSource(source []byte, fileName string) *ParseResult {
 	// N-115: `10 > i` is `i < 10`; every later pass sees the canonical form.
 	if result != nil {
 		normalizeLoopConditions(result.Contract)
+		// F-0284: later passes drop a method named `constructor` by name.
+		if result.Contract != nil && len(result.Errors) == 0 {
+			for i := range result.Contract.Methods {
+				if m := &result.Contract.Methods[i]; m.Name == "constructor" {
+					result.Errors = append(result.Errors, Diagnostic{Message: MethodNamedConstructorMsg, Severity: SeverityError, Loc: &m.SourceLocation})
+				}
+			}
+		}
 	}
 	return result
 }
@@ -850,9 +858,20 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 				continue
 			}
 			if name == "constructor" {
+				if constructor != nil {
+					// F-0284: the last one used to replace the others.
+					loc := p.loc(member)
+					p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+				}
 				ctor := p.parseConstructor(member)
 				constructor = &ctor
 			} else {
+				if name == "" {
+					// F-0284: a quoted or computed name (`public 'constructor'()`)
+					// used to become a spending path with an empty name.
+					loc := p.loc(member)
+					p.errors = append(p.errors, Diagnostic{Message: NonIdentifierMemberNameMsg, Severity: SeverityError, Loc: &loc})
+				}
 				methodSpans = append(methodSpans, memberCommentSpans(member)...)
 				method := p.parseMethod(member)
 				methods = append(methods, method)

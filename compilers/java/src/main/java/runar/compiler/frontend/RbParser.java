@@ -1320,6 +1320,10 @@ public final class RbParser {
                 return new MethodNode("constructor", params, body, Visibility.PUBLIC, methodLoc);
             }
             boolean isPublic = "public".equals(pendingVisibility);
+            // F-0284: the class loop finds the constructor by this name.
+            if (snakeToCamel(rawName).equals("constructor")) {
+                errors.add(file + ":" + nameTok.line + ":" + nameTok.col + ": " + LexDiag.METHOD_NAMED_CONSTRUCTOR);
+            }
             return new MethodNode(
                 idents.declare(rawName, snakeToCamel(rawName)),
                 params,

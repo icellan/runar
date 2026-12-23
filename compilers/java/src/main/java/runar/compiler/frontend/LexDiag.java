@@ -206,6 +206,16 @@ final class LexDiag {
     static final String JAVA_FROM_HEX_RECEIVER =
         "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
 
+    /**
+     * F-0284: a method whose AST name is {@code constructor} on any surface but
+     * .runar.java (which has its own sentence, F-0358). {@code constructor} is the AST
+     * name of the real constructor, so stack lowering and emit dropped the method
+     * by name (an empty script when it was the only one), or the parser installed
+     * it in place of the real constructor.
+     */
+    static final String METHOD_NAMED_CONSTRUCTOR =
+        "a method named 'constructor' is not allowed: the name is reserved for the contract constructor";
+
     static final String JAVA_METHOD_NAMED_CONSTRUCTOR =
         "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 

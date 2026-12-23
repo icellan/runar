@@ -24,7 +24,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OPTIONAL_CHAINING};
+use super::diagnostic::{lex_error, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, OPTIONAL_CHAINING};
 use super::int_literal::{invalid_integer_literal, parse_int_literal};
 use super::sighash_directive::lost_directive_message;
 
@@ -2823,6 +2823,12 @@ pub fn parse_source(source: &str, file_name: Option<&str>) -> ParseResult {
     // N-115: `10 > i` is `i < 10`; every later pass sees the canonical form.
     if let Some(contract) = result.contract.as_mut() {
         super::loop_condition::normalize_loop_conditions(contract);
+        // F-0284: later passes drop a method named `constructor` by name.
+        if result.errors.is_empty() {
+            for m in contract.methods.iter().filter(|m| m.name == "constructor") {
+                result.errors.push(Diagnostic::error(METHOD_NAMED_CONSTRUCTOR, Some(m.source_location.clone())));
+            }
+        }
     }
     result
 }

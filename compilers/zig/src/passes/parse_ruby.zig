@@ -1519,8 +1519,12 @@ const Parser = struct {
             };
         }
 
+        const method_name = self.declare(raw_name);
+        // F-0284: the class loop finds the constructor by this name.
+        if (std.mem.eql(u8, method_name, "constructor")) self.addErrorAtLoc(method_loc, lex_diag.METHOD_NAMED_CONSTRUCTOR);
+
         return .{
-            .name = self.declare(raw_name),
+            .name = method_name,
             .is_public = is_public,
             .params = params,
             .body = body,

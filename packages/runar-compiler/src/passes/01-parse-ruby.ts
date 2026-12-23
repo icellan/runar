@@ -36,6 +36,7 @@ import {
   makeDiagnostic,
   loopVariableRebindMessage,
   parameterRebindInBlockMessage,
+  METHOD_NAMED_CONSTRUCTOR,
   staticMethodMessage,
   unexpectedClassBodyTokenMessage,
   unexpectedTokenAfterClassMessage,
@@ -1322,6 +1323,10 @@ class RbParser {
 
     const isPublic = pendingVisibility === 'public';
     const methodName = this.declare(rawName);
+    // F-0284: the class loop finds the constructor by this name.
+    if (methodName === 'constructor') {
+      this.errors.push(makeDiagnostic(METHOD_NAMED_CONSTRUCTOR, 'error', loc));
+    }
 
     return {
       kind: 'method',

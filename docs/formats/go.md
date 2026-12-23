@@ -787,4 +787,4 @@ The constructor is auto-generated from the struct fields. The parser creates a c
 2. Calls `super(...)` with all parameters.
 3. Assigns each parameter to the corresponding property.
 
-Properties with defaults (set via the `init()` method) are excluded from the constructor parameters. There is no explicit constructor syntax in the Go format.
+Properties with defaults (set via the `init()` method) are excluded from the constructor parameters. There is no explicit constructor syntax in the Go format. A method named `Constructor` (or `constructor`) is refused: its Rúnar name is the reserved name of the constructor.

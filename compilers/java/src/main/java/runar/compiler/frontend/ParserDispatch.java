@@ -65,7 +65,17 @@ public final class ParserDispatch {
      */
     public static ContractNode parse(String source, String filename) throws ParseException {
         // N-115: `10 > i` is `i < 10`; every later pass sees the canonical form.
-        return LoopCondition.normalizeContract(parseDispatch(source, filename));
+        ContractNode contract = LoopCondition.normalizeContract(parseDispatch(source, filename));
+        // F-0284: later passes drop a method named `constructor` by name.
+        if (contract != null) {
+            for (runar.compiler.ir.ast.MethodNode m : contract.methods()) {
+                if (m.name().equals("constructor")) {
+                    runar.compiler.ir.ast.SourceLocation l = m.sourceLocation();
+                    throw new ParseException(l.file() + ":" + l.line() + ":" + l.column() + ": " + LexDiag.METHOD_NAMED_CONSTRUCTOR);
+                }
+            }
+        }
+        return contract;
     }
 
     private static ContractNode parseDispatch(String source, String filename) throws ParseException {

@@ -204,6 +204,16 @@ export const JAVA_EXTRA_TOP_LEVEL_DECLARATION =
 export const JAVA_ASSERT_STATEMENT =
   "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)";
 
+/**
+ * F-0284: a method whose AST name is `constructor` on any surface but
+ * .runar.java (which has its own sentence, F-0358). `constructor` is the AST
+ * name of the real constructor, so stack lowering and emit dropped the method
+ * by name (an empty script when it was the only one), or the parser installed
+ * it in place of the real constructor.
+ */
+export const METHOD_NAMED_CONSTRUCTOR =
+  "a method named 'constructor' is not allowed: the name is reserved for the contract constructor";
+
 export const JAVA_METHOD_NAMED_CONSTRUCTOR =
   "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 

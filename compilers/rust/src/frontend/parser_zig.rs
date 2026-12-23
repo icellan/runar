@@ -49,7 +49,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
+use super::diagnostic::{char_index_positions, lex_error_at_index, static_method_message, unexpected_struct_body_token_message, declared_return_type, unknown_return_type_message, METHOD_NAMED_CONSTRUCTOR, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_MISSING_CONTRACT_MARKER, ZIG_STRUCT_INIT_DOT};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
 use super::parser::ParseResult;
@@ -1077,6 +1077,10 @@ impl<'a> ZigParser<'a> {
         // stays a helper (the multi-method golden's computeThreshold), like R9.
         if is_public && receiver_name.is_none() && method_name != "init" {
             self.errors.push(static_method_message(&method_name));
+        }
+        // F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor" {
+            self.errors.push(format!("{}:{}:{}: {}", start_loc.file, start_loc.line, start_loc.column, METHOD_NAMED_CONSTRUCTOR));
         }
 
         // Return type. N-093: `runar.Sighash("FLAGS")` in its place is the

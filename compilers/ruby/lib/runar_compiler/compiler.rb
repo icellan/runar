@@ -167,6 +167,15 @@ module RunarCompiler
     unless result.contract.nil?
       require_relative "frontend/loop_condition"
       Frontend::LoopCondition.normalize_contract(result.contract)
+      # F-0284: later passes drop a method named +constructor+ by name.
+      if result.errors.empty?
+        result.contract.methods.each do |m|
+          next unless m.name == "constructor"
+
+          result.errors << Frontend::Diagnostic.new(message: Frontend::METHOD_NAMED_CONSTRUCTOR,
+                                                    severity: Frontend::Severity::ERROR, loc: m.source_location)
+        end
+      end
     end
     result
   end
