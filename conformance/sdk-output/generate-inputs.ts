@@ -405,6 +405,13 @@ const TEST_SPECS: TestSpec[] = [
     source: 'conformance/sdk-output/contracts/StatefulFlagInitializer.runar.ts',
     constructorArgs: [{ type: 'bigint', value: '7' }],
   },
+  // F-0447: bigint state INITIALIZERS above 2^53, scalar and in a FixedArray.
+  // An SDK that reads an initialValue through a double deploys a neighbour.
+  {
+    name: 'state-initializer-above-2p53',
+    source: 'conformance/sdk-output/contracts/StateInitializerAbove2p53.runar.ts',
+    constructorArgs: [],
+  },
   // F-0182: a constructor-seeded state field must be seeded from the argument
   // at `stateFields[].ctorParamIndex`, never from `index` (a declaration
   // position that counts initialized properties) nor by name (the parameter
