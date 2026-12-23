@@ -586,6 +586,16 @@ const Parser = struct {
         return probe.next().kind == .ident;
     }
 
+    /// Whether a line break separates `current` from the last consumed token.
+    /// F-0218: TypeScript allows none before a postfix `++` / `--` or between
+    /// `return` and its value; there it ends the statement.
+    fn onNewLine(self: *const Parser) bool {
+        const start = self.prev_token_end;
+        const end = self.current.start;
+        if (start >= end or end > self.tokenizer.source.len) return false;
+        return std.mem.indexOfAny(u8, self.tokenizer.source[start..end], "\n\r") != null;
+    }
+
     fn bump(self: *Parser) Token {
         const prev = self.current;
         self.prev_token_end = prev.end;
@@ -2113,7 +2123,7 @@ const Parser = struct {
             _ = self.bump();
             return .{ .return_stmt = .{ .value = null, .source_loc = loc } };
         }
-        if (self.current.kind == .rbrace or self.current.kind == .eof) {
+        if (self.current.kind == .rbrace or self.current.kind == .eof or self.onNewLine()) {
             return .{ .return_stmt = .{ .value = null, .source_loc = loc } };
         }
 
@@ -2593,13 +2603,13 @@ const Parser = struct {
                     },
                     else => break,
                 }
-            } else if (self.current.kind == .plus_plus) {
+            } else if (self.current.kind == .plus_plus and !self.onNewLine()) {
                 // Postfix ++
                 _ = self.bump();
                 const inc = self.allocator.create(IncrementExpr) catch return null;
                 inc.* = .{ .operand = expr, .prefix = false };
                 expr = .{ .increment = inc };
-            } else if (self.current.kind == .minus_minus) {
+            } else if (self.current.kind == .minus_minus and !self.onNewLine()) {
                 // Postfix --
                 _ = self.bump();
                 const dec = self.allocator.create(DecrementExpr) catch return null;

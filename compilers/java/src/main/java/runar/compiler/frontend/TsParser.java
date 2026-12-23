@@ -734,6 +734,15 @@ public final class TsParser {
             return tok;
         }
 
+        /**
+         * Whether a line break separates the next token from the last one read.
+         * F-0218: TypeScript allows none before a postfix {@code ++} / {@code --}
+         * or between {@code return} and its value; there it ends the statement.
+         */
+        boolean onNewLine() {
+            return pos > 0 && peek().line > tokens.get(pos - 1).line;
+        }
+
         boolean check(int kind) {
             return peek().kind == kind;
         }
@@ -1846,7 +1855,7 @@ public final class TsParser {
             expectIdent("return");
 
             Expression value = null;
-            if (!check(TOK_SEMICOLON) && !check(TOK_RBRACE) && !check(TOK_EOF)) {
+            if (!check(TOK_SEMICOLON) && !check(TOK_RBRACE) && !check(TOK_EOF) && !onNewLine()) {
                 value = parseExpression();
             }
             match(TOK_SEMICOLON); // F-064: one terminator; a second `;` is an EmptyStatement
@@ -2102,9 +2111,9 @@ public final class TsParser {
                 } else if (check(TOK_LPAREN) && isCallable(expr)) {
                     List<Expression> args = parseCallArgs();
                     expr = new CallExpr(expr, args);
-                } else if (match(TOK_PLUSPLUS)) {
+                } else if (!onNewLine() && match(TOK_PLUSPLUS)) {
                     expr = new IncrementExpr(expr, false);
-                } else if (match(TOK_MINUSMINUS)) {
+                } else if (!onNewLine() && match(TOK_MINUSMINUS)) {
                     expr = new DecrementExpr(expr, false);
                 } else if (checkIdent("as")) {
                     advance();

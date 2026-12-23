@@ -491,6 +491,13 @@ module RunarCompiler
         tok
       end
 
+      # Whether a line break separates the next token from the last one read.
+      # F-0218: TypeScript allows none before a postfix `++` / `--` or between
+      # `return` and its value; there it ends the statement.
+      def on_new_line?
+        @pos > 0 && peek.line > @tokens[@pos - 1].line
+      end
+
       def check(kind)
         peek.kind == kind
       end
@@ -1727,7 +1734,7 @@ module RunarCompiler
         expect_ident("return")
 
         value = nil
-        if !check(TOK_SEMICOLON) && !check(TOK_RBRACE) && !check(TOK_EOF)
+        if !check(TOK_SEMICOLON) && !check(TOK_RBRACE) && !check(TOK_EOF) && !on_new_line?
           value = parse_expression
         end
 
@@ -2023,11 +2030,11 @@ module RunarCompiler
             expr = CallExpr.new(callee: expr, args: args)
 
           # Postfix ++
-          elsif match(TOK_PLUSPLUS)
+          elsif !on_new_line? && match(TOK_PLUSPLUS)
             expr = IncrementExpr.new(operand: expr, prefix: false)
 
           # Postfix --
-          elsif match(TOK_MINUSMINUS)
+          elsif !on_new_line? && match(TOK_MINUSMINUS)
             expr = DecrementExpr.new(operand: expr, prefix: false)
 
           # TypeScript 'as' type assertion -- skip the type, return expression
