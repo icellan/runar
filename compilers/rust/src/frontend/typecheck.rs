@@ -111,6 +111,10 @@ pub fn builtin_allowed_arity(name: &str) -> Option<Vec<usize>> {
     match name {
         "assert" => return Some(vec![1, 2]),
         "extractPrevOutputScript" => return Some(vec![2, 3]),
+        // F-0410: calls the compiler itself emits. They are absent from the
+        // signature table because no source program may spell them.
+        "computeStateOutput" => return Some(vec![3]),
+        "computeStateOutputHash" | "__array_access" => return Some(vec![2]),
         _ => {}
     }
     builtin_functions().get(name).map(|sig| vec![sig.params.len()])

@@ -572,6 +572,14 @@ module RunarCompiler
       "extractPrevOutputScript" => [2, 3]
     }.freeze
 
+    # F-0410: calls the compiler itself emits and no source program may spell.
+    # `computeStateOutput` is in this tier's signature table as well (N-459).
+    INTRINSIC_ARITY = {
+      "__array_access" => [2],
+      "computeStateOutput" => [3],
+      "computeStateOutputHash" => [2]
+    }.freeze
+
     def self._check_builtin_arity(method_name, binding)
       func_name = binding.value.func.to_s
       got = (binding.value.args || []).length
@@ -590,7 +598,7 @@ module RunarCompiler
         return nil
       end
 
-      allowed = VARIABLE_ARITY[func_name]
+      allowed = VARIABLE_ARITY[func_name] || INTRINSIC_ARITY[func_name]
       if allowed.nil?
         sig = ::RunarCompiler::Frontend::BUILTIN_FUNCTIONS[func_name]
         return nil if sig.nil?

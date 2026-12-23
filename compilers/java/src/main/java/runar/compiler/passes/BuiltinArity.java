@@ -40,6 +40,17 @@ public final class BuiltinArity {
 
     private BuiltinArity() {}
 
+    /**
+     * F-0410: calls the compiler itself emits and no source program may spell.
+     * Kept out of {@link #ARITY}, whose keys decide which names count as
+     * builtins.
+     */
+    private static final Map<String, List<Integer>> INTRINSIC_ARITY = Map.of(
+        "__array_access", List.of(2),
+        "computeStateOutput", List.of(3),
+        "computeStateOutputHash", List.of(2)
+    );
+
     private static final Map<String, List<Integer>> ARITY = Map.ofEntries(
         Map.entry("abs", List.of(1)),
         Map.entry("assert", List.of(1, 2)),
@@ -248,7 +259,7 @@ public final class BuiltinArity {
     }
 
     /**
-     * Returns a diagnostic when {@code func} is a known builtin called with an
+     * Returns a diagnostic when {@code func} is a known builtin or intrinsic called with an
      * argument count it does not accept, or {@code null} when the call is fine
      * (or the name is not a builtin this table knows).
      */
@@ -267,7 +278,7 @@ public final class BuiltinArity {
             }
             return null;
         }
-        List<Integer> allowed = ARITY.get(func);
+        List<Integer> allowed = ARITY.getOrDefault(func, INTRINSIC_ARITY.get(func));
         if (allowed == null || allowed.contains(got)) {
             return null;
         }

@@ -151,6 +151,17 @@ const BUILTIN_ARITY: Readonly<Record<string, readonly number[]>> = {
 };
 
 /**
+ * F-0410: calls the compiler itself emits and no source program may spell (the
+ * state-output builders and the lowering of `bytes[i]`). Kept out of
+ * `BUILTIN_ARITY`, whose keys decide which names count as builtins.
+ */
+const INTRINSIC_ARITY: Readonly<Record<string, readonly number[]>> = {
+  __array_access: [2],
+  computeStateOutput: [3],
+  computeStateOutputHash: [2],
+};
+
+/**
  * `null` if `args` is a legal count for `func` (or `func` is not a builtin
  * with an arity rule), else the "it takes ..." text for the diagnostic.
  * `merkleRootPoseidon2KB` takes 8*depth + 10 arguments (Go `VariadicArityOK`).
@@ -161,8 +172,9 @@ export function builtinArityViolation(func: string, args: number): string | null
     if ((args - 10) % 8 !== 0) return '8*depth + 10 arguments';
     return null;
   }
-  if (!Object.prototype.hasOwnProperty.call(BUILTIN_ARITY, func)) return null;
-  const allowed = BUILTIN_ARITY[func]!;
+  const table = Object.hasOwn(INTRINSIC_ARITY, func) ? INTRINSIC_ARITY : BUILTIN_ARITY;
+  if (!Object.hasOwn(table, func)) return null;
+  const allowed = table[func]!;
   if (allowed.includes(args)) return null;
   // Go `formatAllowedArity`: "2", or "2 or 3".
   if (allowed.length === 0) return 'no arguments';
