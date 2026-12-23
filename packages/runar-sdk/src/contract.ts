@@ -12,7 +12,7 @@ import type { TransactionData, UTXO, DeployOptions, CallOptions, PreparedCall, C
 import type { Inscription } from './ordinals/types.js';
 import { buildDeployTransaction, selectUtxos } from './deployment.js';
 import { buildCallTransaction, resolveInputSequence } from './calling.js';
-import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue } from './state.js';
+import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue, checkFixedArrayShape } from './state.js';
 import { assertPlaceholderByte } from './slot-layout.js';
 import { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
 import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, extractConstructorArgs, isHexBytes } from './script-utils.js';
@@ -3517,6 +3517,7 @@ function flattenFixedArrayState(
     const value = state[field.name];
     if (!Array.isArray(value)) continue;
     const dims = parseFixedArrayDims(field.type);
+    checkFixedArrayShape(value, dims, field.name);
     const flat = flattenNested(value, dims);
     const syntheticNames = field.fixedArray.syntheticNames;
     for (let i = 0; i < syntheticNames.length; i++) {

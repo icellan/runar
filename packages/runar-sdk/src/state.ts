@@ -46,6 +46,7 @@ export function serializeState(
       // does not know how to serialise.
       const leafType = unwrapFixedArrayLeaf(field.type);
       const dims = parseFixedArrayDims(field.type);
+      if (arr !== undefined && arr !== null) checkFixedArrayShape(arr, dims, field.name);
       const flatFromArr = Array.isArray(arr) ? flattenNested(arr, dims) : null;
       for (let i = 0; i < names.length; i++) {
         let elem: unknown;
@@ -120,6 +121,26 @@ function unwrapFixedArrayLeaf(type: string): string {
     current = inner.slice(0, splitAt).trim();
   }
   return current;
+}
+
+/**
+ * Refuse a FixedArray value whose length differs from the declared one at any
+ * depth (F-0450). The leaves are written by position, so such a value would
+ * shift or drop elements without a sign.
+ */
+export function checkFixedArrayShape(value: unknown, dims: number[], label: string): void {
+  if (dims.length === 0) return;
+  if (!Array.isArray(value)) {
+    throw new Error(
+      `serializeState: state field '${label}' must be an array of ${dims[0]} elements, got ${typeof value}`,
+    );
+  }
+  if (value.length !== dims[0]) {
+    throw new Error(
+      `serializeState: state field '${label}' must have ${dims[0]} elements, got ${value.length}`,
+    );
+  }
+  value.forEach((elem, i) => checkFixedArrayShape(elem, dims.slice(1), `${label}[${i}]`));
 }
 
 /** Flatten a nested JS array of depth `dims.length` to a flat leaf list. */

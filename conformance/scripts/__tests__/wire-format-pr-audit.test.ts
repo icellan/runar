@@ -1983,6 +1983,9 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // continuations when CallOptions.outputs is absent. A refusal emits no
     // bytes, and no call that still succeeds is built differently. Each is
     // spent, and must be deleted, on the next edit to its file.
+    // 2026-12-23 — the `sdk_state.zig` entry is SPENT and deleted: F-0450 edits
+    // the file (a FixedArray value of the wrong shape is refused) and moves its
+    // own pin, the new sdk-output fixture state-nested-fixed-array.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
@@ -1991,7 +1994,6 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     const anfsdkReviewer = 'fix-session: anfsdk26 (author only; independent review pending)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
-      'packages/runar-zig/src/sdk_state.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },

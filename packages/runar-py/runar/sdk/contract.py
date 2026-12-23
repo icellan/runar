@@ -27,7 +27,7 @@ from runar.sdk.script_utils import is_hex_bytes, restore_constructor_args
 from runar.sdk.state import (
     serialize_state, extract_state_from_script, find_last_op_return,
     encode_push_data, check_fixed_width_value, encode_change_pkh,
-    _parse_fixed_array_dims, _flatten_nested, _regroup_nested,
+    _check_fixed_array_shape, _parse_fixed_array_dims, _flatten_nested, _regroup_nested,
 )
 from runar.sdk.oppushtx import compute_op_push_tx_preimage
 from runar.sdk.anf_interpreter import compute_new_state, compute_new_state_and_data_outputs, _IntentCtx
@@ -2891,6 +2891,7 @@ def _flatten_fixed_array_state(state: dict, state_fields: list) -> dict:
         if not isinstance(value, (list, tuple)):
             continue
         dims = _parse_fixed_array_dims(field.type)
+        _check_fixed_array_shape(value, dims, field.name)
         flat = _flatten_nested(value, dims)
         synthetic_names = fa['syntheticNames']
         for i, synth in enumerate(synthetic_names):

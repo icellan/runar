@@ -851,6 +851,9 @@ func (c *RunarContract) Deploy(
 	if changeAddress == "" {
 		changeAddress = address
 	}
+	if err := checkFixedArrayShapes(c.Artifact.StateFields, c.state); err != nil {
+		return "", nil, fmt.Errorf("RunarContract.Deploy: %w", err)
+	}
 	lockingScript := c.GetLockingScript()
 
 	// DoS-bound: reject pathological scripts BEFORE any signing / broadcast.
@@ -1061,6 +1064,20 @@ func (c *RunarContract) prepareCallInner(
 			"RunarContract.PrepareCall: method '%s' not found in %s",
 			methodName, c.Artifact.ContractName,
 		)
+	}
+
+	// F-0450: every state this call can serialize or hand to the interpreter.
+	states := []map[string]interface{}{c.state}
+	if options != nil {
+		states = append(states, options.NewState)
+		for _, out := range options.Outputs {
+			states = append(states, out.State)
+		}
+	}
+	for _, state := range states {
+		if err := checkFixedArrayShapes(c.Artifact.StateFields, state); err != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall(%s): %w", methodName, err)
+		}
 	}
 
 	isStateful := len(c.Artifact.StateFields) > 0
