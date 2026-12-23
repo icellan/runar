@@ -1,6 +1,7 @@
 package runar
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/icellan/runar/packages/runar-go/bn254witness"
@@ -378,23 +379,30 @@ type StateField struct {
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
 }
 
-// UnmarshalJSON keeps a scalar bigint / int initialValue written as a bare
-// JSON number (the Go compiler does) exact, as a json.Number: the default
-// float64 rounds anything above 2^53 (F-0447). Other fields decode as usual.
+// UnmarshalJSON keeps the numbers of a bigint / int initialValue exact, as
+// json.Number, whether the field is a scalar or a (nested) FixedArray. The Go
+// compiler writes them as bare JSON numbers, and the default float64 rounds
+// anything above 2^53 (F-0447). Other fields decode as usual.
 func (f *StateField) UnmarshalJSON(data []byte) error {
 	type plain StateField
 	var p plain
 	if err := json.Unmarshal(data, &p); err != nil {
 		return err
 	}
-	if _, isNumber := p.InitialValue.(float64); isNumber && (p.Type == "bigint" || p.Type == "int") {
+	if leaf := unwrapFixedArrayLeaf(p.Type); p.InitialValue != nil && (leaf == "bigint" || leaf == "int") {
 		var raw struct {
-			InitialValue json.Number `json:"initialValue"`
+			InitialValue json.RawMessage `json:"initialValue"`
 		}
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return err
 		}
-		p.InitialValue = raw.InitialValue
+		dec := json.NewDecoder(bytes.NewReader(raw.InitialValue))
+		dec.UseNumber()
+		var exact interface{}
+		if err := dec.Decode(&exact); err != nil {
+			return err
+		}
+		p.InitialValue = exact
 	}
 	*f = StateField(p)
 	return nil

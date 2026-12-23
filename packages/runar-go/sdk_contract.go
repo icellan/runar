@@ -3361,23 +3361,50 @@ func reviveJSONValue(value interface{}, fieldType string) interface{} {
 }
 
 // seedInitialValue (F-0447) stores a state field's compile-time initialValue.
-// A bigint / int field whose initialValue is not an integer is a malformed
+// A bigint / int field (scalar or FixedArray leaf) whose initialValue is not an
+// integer, or whose arrays do not match the declared dimensions, is a malformed
 // artifact: refused on a fresh contract, left unseeded on a restore (which
 // replaces the state from the chain).
 func (c *RunarContract) seedInitialValue(field StateField, restoring bool) {
-	v := reviveJSONValue(field.InitialValue, field.Type)
-	if field.Type == "bigint" || field.Type == "int" {
-		switch v.(type) {
-		case int64, *big.Int:
-		default:
+	v := field.InitialValue
+	if leaf := unwrapFixedArrayLeaf(field.Type); leaf == "bigint" || leaf == "int" {
+		revived, ok := reviveIntegerTree(v, parseFixedArrayDims(field.Type), leaf)
+		if !ok {
 			if !restoring {
 				panic(fmt.Sprintf("RunarContract: state field '%s' of %s has an initialValue that is not an integer: %v",
 					field.Name, c.Artifact.ContractName, field.InitialValue))
 			}
 			return
 		}
+		v = revived
 	}
 	c.state[field.Name] = v
+}
+
+// reviveIntegerTree applies reviveJSONValue to every leaf of an initialValue
+// with the given FixedArray dimensions (none for a scalar). It reports false
+// for a non-integer leaf or an array of the wrong shape.
+func reviveIntegerTree(value interface{}, dims []int, leafType string) (interface{}, bool) {
+	if len(dims) == 0 {
+		switch v := reviveJSONValue(value, leafType).(type) {
+		case int64, *big.Int:
+			return v, true
+		}
+		return nil, false
+	}
+	items := reflect.ValueOf(value)
+	if (items.Kind() != reflect.Slice && items.Kind() != reflect.Array) || items.Len() != dims[0] {
+		return nil, false
+	}
+	out := make([]interface{}, dims[0])
+	for i := range out {
+		v, ok := reviveIntegerTree(items.Index(i).Interface(), dims[1:], leafType)
+		if !ok {
+			return nil, false
+		}
+		out[i] = v
+	}
+	return out, true
 }
 
 // ---------------------------------------------------------------------------
