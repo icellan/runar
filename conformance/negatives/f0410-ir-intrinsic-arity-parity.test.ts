@@ -27,7 +27,9 @@ import { isCiEnv } from '../env.js';
  * for these names, in either direction and also inside an `if` arm, with the
  * same arity sentence it uses for a builtin; a surplus argument to a listed
  * builtin (ecPointX) is refused the same way; a `method_call` spelling is
- * refused by F-0173's rule; and the right counts still compile to one hex.
+ * refused by F-0173's rule; `buildStateOutput`, `getStateScript` and
+ * `deserializeState`, which only Zig used to lower as calls, are refused at any
+ * count; and the right counts still compile to one hex.
  * What it does NOT prove: anything about in-process entry points that skip the
  * loader, or that every tier supports `__array_access` (Ruby, Java and Zig
  * refuse it at any count, so it has no cross-tier positive control here).
@@ -143,6 +145,24 @@ describe('F-0410: a wrong argument count to a compiler intrinsic is refused on -
     it(`refused as a method_call: ${func}`, () => {
       const path = write(withCall({ kind: 'method_call', object: 'this', method: func, args: [...args] }));
       const want = new RegExp(`method_call '${func}' does not name a private method`);
+      expect(refusals(path, want)).toEqual(allRefused());
+    }, 900_000);
+  }
+
+  // Review finding Z1: Zig alone lowered these three as calls. No tier's
+  // frontend emits them that way, so each is an unknown name at any count.
+  // Zig's InvalidBuiltin carries no function name.
+  for (const [func, args] of [
+    ['buildStateOutput', [zPre, zState, zAmt]],
+    ['buildStateOutput', [zPre, zState, zAmt, zAmt]],
+    ['getStateScript', []],
+    ['getStateScript', [zPre, zAmt]],
+    ['deserializeState', [zPre]],
+    ['deserializeState', [zPre, zState, zAmt]],
+  ] as const) {
+    it(`refused as an unknown call name: ${func} with ${args.length} argument(s)`, () => {
+      const path = write(withCall(call(func, [...args])));
+      const want = new RegExp(`unknown (builtin function|builtin|function)\\W{1,3}${func}\\b|InvalidBuiltin`, 'i');
       expect(refusals(path, want)).toEqual(allRefused());
     }, 900_000);
   }

@@ -2755,7 +2755,6 @@ const LowerCtx = struct {
         log2,
         clamp,
         checkPreimage,
-        deserializeState,
         // R-069: `exit` and the `pack` / `toByteString` casts were absent from
         // `builtin_map`, so contracts the other six tiers compile were
         // rejected here with InvalidBuiltin.
@@ -2777,8 +2776,6 @@ const LowerCtx = struct {
         extractSequence,
         extractOutputs,
         buildChangeOutput,
-        getStateScript,
-        buildStateOutput,
         computeStateOutput,
         computeStateOutputHash,
         sign,
@@ -2867,6 +2864,10 @@ const LowerCtx = struct {
     // `slhDsaVerify` used to be listed too: no typechecker registers them, so
     // they were reachable only from `--ir` input, where the six other tiers
     // refuse them as unknown functions. An unlisted name is InvalidBuiltin.
+    // F-0410: the same held for `buildStateOutput`, `getStateScript` and
+    // `deserializeState`. The last two have ANF kinds of their own.
+    // Every name here except `super` (constructor only) needs an arity rule in
+    // ir/builtin_arity.zig, or `--ir` accepts it with any argument count.
     const builtin_map = std.StaticStringMap(BuiltinId).initComptime(.{
         .{ "sha256", .sha256 },
         .{ "hash160", .hash160 },
@@ -2901,7 +2902,6 @@ const LowerCtx = struct {
         .{ "log2", .log2 },
         .{ "clamp", .clamp },
         .{ "checkPreimage", .checkPreimage },
-        .{ "deserializeState", .deserializeState },
         .{ "exit", .exit_builtin },
         .{ "pack", .byte_string_cast },
         .{ "toByteString", .byte_string_cast },
@@ -2919,8 +2919,6 @@ const LowerCtx = struct {
         .{ "extractSequence", .extractSequence },
         .{ "extractOutputs", .extractOutputs },
         .{ "buildChangeOutput", .buildChangeOutput },
-        .{ "getStateScript", .getStateScript },
-        .{ "buildStateOutput", .buildStateOutput },
         .{ "computeStateOutput", .computeStateOutput },
         .{ "computeStateOutputHash", .computeStateOutputHash },
         .{ "sign", .sign },
@@ -3045,7 +3043,6 @@ const LowerCtx = struct {
             // checkPreimage() into a dedicated check_preimage node carrying the
             // sighash flag). Default flag (0 = ALL|FORKID) is correct here.
             .checkPreimage => try self.lowerCheckPreimage(bind_name, args, 0, false),
-            .deserializeState => try self.lowerDeserializeState(bind_name, args),
             .exit_builtin => try self.lowerExitBuiltin(bind_name, args),
             .byte_string_cast => try self.lowerByteStringCast(bind_name, args),
             .right => try self.lowerRight(bind_name, args),
@@ -3064,8 +3061,7 @@ const LowerCtx = struct {
             => try self.lowerExtractor(bind_name, id, args),
             .sign => try self.lowerSign(bind_name, args),
             .buildChangeOutput => try self.lowerBuildChangeOutput(bind_name, args),
-            .getStateScript => try self.lowerGetStateScript(bind_name),
-            .buildStateOutput, .computeStateOutput => try self.lowerComputeStateOutput(bind_name, args),
+            .computeStateOutput => try self.lowerComputeStateOutput(bind_name, args),
             .computeStateOutputHash => try self.lowerComputeStateOutputHash(bind_name, args),
             .verifyRabinSig => try self.lowerCryptoBuiltin(bind_name, args, .verify_rabin_sig),
             .verifyWOTS, .verifyWOTSPlus => {
