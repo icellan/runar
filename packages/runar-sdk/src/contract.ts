@@ -13,6 +13,7 @@ import type { Inscription } from './ordinals/types.js';
 import { buildDeployTransaction, selectUtxos } from './deployment.js';
 import { buildCallTransaction, resolveInputSequence } from './calling.js';
 import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue } from './state.js';
+import { assertPlaceholderByte } from './slot-layout.js';
 import { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
 import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, extractConstructorArgs, isHexBytes } from './script-utils.js';
 import { computeNewStateAndDataOutputs } from './anf-interpreter.js';
@@ -2791,6 +2792,26 @@ export class RunarContract {
             encoded: encodeScriptNumber(BigInt(rs.adjustedValue)),
           });
         }
+      }
+
+      // F-0462: check every descriptor against the untouched template before
+      // the first splice: each slot sits on its own OP_0 placeholder.
+      const seen = new Set<number>();
+      const check = (byteOffset: number, kind: string, label: string): void => {
+        assertPlaceholderByte(this.artifact, byteOffset, kind, label, 'RunarContract');
+        if (seen.has(byteOffset)) {
+          throw new Error(
+            `RunarContract: ${this.artifact.contractName} has two template slots at byteOffset ${byteOffset} ` +
+              '(corrupted or mismatched artifact JSON)',
+          );
+        }
+        seen.add(byteOffset);
+      };
+      for (const s of this.artifact.constructorSlots ?? []) {
+        check(s.byteOffset, 'constructor slot', `'${s.name ?? `param${s.paramIndex}`}'`);
+      }
+      for (const s of this.artifact.codeSepIndexSlots ?? []) {
+        check(s.byteOffset, 'codeSepIndex slot', `(index ${s.codeSepIndex})`);
       }
 
       // Sort descending by byte offset and apply
