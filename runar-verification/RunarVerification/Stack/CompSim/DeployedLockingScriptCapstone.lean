@@ -3383,6 +3383,215 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
 #audit_axioms sdkBuildCodeScript_of_tree_eq_directEmit
 #audit_axioms sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
 
+/-! ## Part 8 (Wave 76A): Active-Pin SDK Template Bridge & Full Static `badSel` Discharge -/
+
+/-- **Wave 76A Theorem 1 (`sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit`):**
+Extends `sdkBuildCodeScript_of_tree_eq_directEmit` to **arbitrary** (including non-empty!) active
+R-095 `artifact.codePartLenSlots`!
+For ANY nested `.ifOp` tree `ops : List StackOp` and ANY `SdkArtifact` whose template and
+splicing substitutions match `ops`:
+- When `constructorSlots` or `codeSepIndexSlots` is non-empty, `sdkBuildCodeScript` equals
+  `sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)`
+  directly on the compiler-emitted `directBytes := Emit.emitOps (substituteDeployOpsIndexed ...).1`;
+- When both slot lists are empty, `sdkBuildCodeScript = some directBytes`; AND
+- Whenever `sdkBuildCodeScript ... = some out`, `out.size = directBytes.size` (exact size
+  preservation across arbitrary active 4-byte R-095 pin patches)! -/
+theorem sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
+    (ops : List StackOp) (artifact : SdkArtifact)
+    (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int)
+    (inscription? : Option SdkInscription)
+    (hTemplate : artifact.templateBytes = templateBytesOfParts (opsToDeployTemplatePartsIndexed 0 ops).1)
+    (hSubsPerm : List.Perm
+      (artifact.constructorSlots.map (fun s => (s.byteOffset, Emit.encodePushVal (ctorArgs s.paramIndex))) ++
+       (sdkResolveCodeSepSlotValues artifact (fun i => Emit.encodePushVal (ctorArgs i))).map
+         (fun rs => (rs.1, Emit.encodePushBigInt (Int.ofNat rs.2))))
+      (templateSubsOfParts ctorArgs codeSepVals 0 (opsToDeployTemplatePartsIndexed 0 ops).1)) :
+    let encArgs := fun i => Emit.encodePushVal (ctorArgs i)
+    let directBytes := Emit.emitOps (substituteDeployOpsIndexed ctorArgs codeSepVals 0 ops).1
+    let subs :=
+      artifact.constructorSlots.map (fun s => (s.byteOffset, encArgs s.paramIndex)) ++
+      (sdkResolveCodeSepSlotValues artifact encArgs).map (fun rs => (rs.1, Emit.encodePushBigInt (Int.ofNat rs.2)))
+    let envelopeLen := match inscription? with
+      | none => 0
+      | some ins => (sdkBuildInscriptionEnvelope ins).size
+    sdkBuildCodeScript artifact encArgs inscription? =
+      (if artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty then
+        some directBytes
+       else
+        sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)) ∧
+    (∀ out, sdkBuildCodeScript artifact encArgs inscription? = some out → out.size = directBytes.size) := by
+  dsimp only
+  let encArgs := fun i => Emit.encodePushVal (ctorArgs i)
+  let parts := (opsToDeployTemplatePartsIndexed 0 ops).1
+  let directBytes := Emit.emitOps (substituteDeployOpsIndexed ctorArgs codeSepVals 0 ops).1
+  let subs :=
+    artifact.constructorSlots.map (fun s => (s.byteOffset, encArgs s.paramIndex)) ++
+    (sdkResolveCodeSepSlotValues artifact encArgs).map (fun rs => (rs.1, Emit.encodePushBigInt (Int.ofNat rs.2)))
+  let envelopeLen := match inscription? with
+    | none => 0
+    | some ins => (sdkBuildInscriptionEnvelope ins).size
+  have hSpliceDirect : ByteArray.mk (spliceDeployTemplate parts ctorArgs codeSepVals).toArray = directBytes := by
+    rw [(spliceDeployTemplate_tree_eq_directEmit_perSlot ctorArgs codeSepVals 0 ops).2]
+    exact byteArray_toList_toArray directBytes
+  have hSplicedEq : sdkApplySubstitutions artifact.templateBytes subs = directBytes := by
+    rw [hTemplate, sdkApplySubstitutions_perm_eq_spliceDeployTemplate parts ctorArgs codeSepVals subs hSubsPerm,
+      hSpliceDirect]
+  have hEq : sdkBuildCodeScript artifact encArgs inscription? =
+      (if artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty then
+        some directBytes
+       else
+        sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)) := by
+    unfold sdkBuildCodeScript
+    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty) = true
+    · rw [if_pos hEmpty, if_pos hEmpty]
+      have hCtorNil : artifact.constructorSlots = [] := by
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1
+      have hCsNil : artifact.codeSepIndexSlots = [] := by
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.2
+      have hResNil : sdkResolveCodeSepSlotValues artifact encArgs = [] := by
+        unfold sdkResolveCodeSepSlotValues; rw [hCsNil]; rfl
+      have hSubsNil : subs = [] := by simp [subs, hCtorNil, hResNil]
+      have hNoOp : sdkApplySubstitutions artifact.templateBytes [] = artifact.templateBytes := rfl
+      rw [← hNoOp, ← hSubsNil, hSplicedEq]
+    · rw [if_neg hEmpty, if_neg hEmpty]
+      change sdkPatchCodePartLenSlots artifact (sdkApplySubstitutions artifact.templateBytes subs) subs
+          ((sdkApplySubstitutions artifact.templateBytes subs).size + envelopeLen) =
+        sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)
+      rw [hSplicedEq]
+  refine ⟨hEq, ?_⟩
+  intro out hOut
+  rw [hEq] at hOut
+  by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty) = true
+  · rw [if_pos hEmpty] at hOut
+    exact congrArg ByteArray.size (Option.some.inj hOut).symm
+  · rw [if_neg hEmpty] at hOut
+    exact sdkPatchCodePartLenSlots_preserves_size artifact directBytes out subs (directBytes.size + envelopeLen) hOut
+
+/-- **Wave 76A Theorem 2 (`sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone`):**
+Strengthens `sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone` by discharging
+`BsvConsensusBytesAligned` statically for **BOTH** the valid selector `sel` **AND** EVERY
+invalid selector `badSel : Int` (`badSel < 0 ∨ badSel ≥ numMethods`)!
+Uses `initAbsStk := .minNum :: initArgsAbsStk`: since EVERY `.vBigint badSel` satisfies
+`AbsSlot.minNum` unconditionally, invalid-selector rejection requires **ZERO `BsvConsensusBytesAligned`
+premise** (only `AbsStackRel initArgsAbsStk st.stack`, `st.altstack = []`, and tx-bound preimage)! -/
+theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (targetOff : Nat) (realPre : ByteArray)
+    (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
+    (inscription? : Option SdkInscription) (stateTail? : Option ByteArray)
+    (deployedBytes : ByteArray)
+    (p : ANFProgram) (hex : String)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (initArgsAbsStk : List AbsSlot)
+    (hPG : flags.postGenesis = true)
+    (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag))
+    (hSdk : sdkGetLockingScript artifact encodedCtorArgs inscription? stateTail? = some deployedBytes)
+    (hInsBounds : ∀ ins, inscription? = some ins → ins.contentType.size < 2 ^ 32 ∧ ins.data.size < 2 ^ 32)
+    (hTailNonEmpty : ∀ tail, stateTail? = some tail → tail.size > 0)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hSdkMatchesCompiled : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      sdkBuildCodeScript artifact encodedCtorArgs inscription? = some codeBytes)
+    (hVer : checkCompileHexCompleteStatefulDispatch p = true)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p ((p.methods.filter (·.isPublic))[sel]'hSel) initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      (Emit.publicMethodsOf (compileHexStackOf p))[sel]? = some sm →
+      peelParamGates p ((p.methods.filter (·.isPublic))[sel]'hSel) sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hArgsAbsRel : AbsStackRel initArgsAbsStk initialStack.stack)
+    (hStaticCode : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      checkBsvStaticCodeBytesVerifyOnly targetOff (.minNum :: initArgsAbsStk) codeBytes = true) :
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+    ∃ codeBytes : ByteArray,
+      hexToBytes hex = some codeBytes ∧
+      checkMinimalDataBytes codeBytes.toList = true ∧
+      splitTopLevelOpReturn deployedBytes =
+        (match inscription? with | none => codeBytes | some ins => codeBytes ++ sdkBuildInscriptionEnvelope ins,
+         stateTail?) ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties
+          (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+          codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+        (runBsvConsensusBytes env deployedBytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+      (∀ sFinal,
+        runBsvConsensusBytes env deployedBytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
+      (∀ badSel : Int, badSel < 0 ∨ badSel ≥ Int.ofNat (p.methods.filter (·.isPublic)).length →
+        ∀ st : StackState,
+          AbsStackRel initArgsAbsStk st.stack →
+          st.altstack = [] →
+          st.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+            (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) →
+          scriptAcceptsClean
+            (runBsvConsensusBytes env deployedBytes { st with stack := .vBigint badSel :: st.stack }) = false) := by
+  have hMainAbsRel : AbsStackRel (.minNum :: initArgsAbsStk) (.vBigint (Int.ofNat sel) :: initialStack.stack) :=
+    ⟨rfl, hArgsAbsRel⟩
+  obtain ⟨codeBytes, hHex, hMin, hSplitEq, hAcc, hShape, hBadSelAl⟩ :=
+    sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
+      tx inputIdx ecdsaVerify flags targetOff realPre
+      artifact encodedCtorArgs inscription? stateTail? deployedBytes
+      p hex sel hSel Γ0 codePart sp initialAnf initialStack (.minNum :: initArgsAbsStk)
+      hPG hForkId hEcdsa hTxBound hRealPre hPre hSdk hInsBounds hTailNonEmpty
+      hCompileHex hSdkMatchesCompiled hVer hSplit hΓ0 hEntry hGates hCodeLen hPinTop
+      hMainAbsRel hStaticCode
+  refine ⟨codeBytes, hHex, hMin, hSplitEq, hAcc, hShape, ?_⟩
+  intro badSel hBad st hStRel hStAlt hStPre
+  have hS := hStaticCode codeBytes hHex
+  unfold checkBsvStaticCodeBytesVerifyOnly at hS
+  have hR := (Bool.and_eq_true _ _ |>.mp hS).2
+  have hBadAl : BsvConsensusBytesAligned
+      (bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags) codeBytes
+      { st with stack := .vBigint badSel :: st.stack } := by
+    refine bsvConsensusBytesAligned_of_static_txBound_verifyOnly
+      tx inputIdx deployedBytes ecdsaVerify flags (pushTxFlagByte sp.flag) targetOff codeBytes
+      (.minNum :: initArgsAbsStk) [] { st with stack := .vBigint badSel :: st.stack }
+      hTxBound hStPre ?_ ⟨⟨rfl, hStRel⟩, by rw [hStAlt]; trivial⟩
+    intro sops hP
+    rw [hP] at hR
+    simp only [Bool.and_eq_true] at hR
+    exact ⟨hR.1.1, hR.1.2, hR.2⟩
+  exact hBadSelAl badSel hBad st hBadAl
+
+-- Wave 76A concrete `#guard` anti-vacuity witness with active R-095 `codePartLenSlots`:
+private def sampleActivePinTree : List StackOp :=
+  [ .placeholder 0 "x"
+  , .opcode "OP_CODESEPARATOR"
+  , .pushCodesepIndex
+  , .rawBytes (ByteArray.mk #[0x04, 0x00, 0x00, 0x00, 0x00, 0x81, 0x9c, 0x69])
+  , .push (.bigint 1) ]
+
+#guard templateBytesOfParts (opsToDeployTemplatePartsIndexed 0 sampleActivePinTree).1 ==
+  sampleSdkArtifact.templateBytes
+#guard sdkBuildCodeScript sampleSdkArtifact sampleEncodedArg (some sampleIns) ==
+  let directBytes := Emit.emitOps (substituteDeployOpsIndexed (fun _ => .bytes (ByteArray.mk #[0xaa, 0xbb, 0xcc])) (fun _ => 4) 0 sampleActivePinTree).1
+  let subs := [(0, sampleEncodedArg 0), (2, Emit.encodePushBigInt 4)]
+  sdkPatchCodePartLenSlots sampleSdkArtifact directBytes subs (directBytes.size + (sdkBuildInscriptionEnvelope sampleIns).size)
+
+#audit_axioms sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
+#audit_axioms sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
+
 end DeployedLockingScriptCapstone
 end CompSim
 end RunarVerification.Stack

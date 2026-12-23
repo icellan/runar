@@ -399,9 +399,10 @@ def covenantVaultExpectedOutput? (recipient : ByteArray) (minAmount : Int) : Opt
 3. Exact serialized P2PKH output `expectedOutput` for `(minAmount, recipient)` whose double-SHA256
    matches `extractOutputHash pre` (`pre.extract (pre.size - 40) (pre.size - 8)`). -/
 def ShippedCovenantVaultSpec
-    (owner recipient : ByteArray) (minAmount : Int) (sig pre : ByteArray) : Prop :=
-  Crypto.checkSig sig owner = true ∧
-  Crypto.checkPreimage pre = true ∧
+    (owner recipient : ByteArray) (minAmount : Int) (sig pre : ByteArray)
+    (txCtx : ByteArray := ByteArray.empty) : Prop :=
+  Crypto.checkSigTx txCtx sig owner = true ∧
+  Crypto.checkPreimageTx txCtx pre = true ∧
   pre.size ≥ 40 ∧
   ∃ outBytes : ByteArray,
     covenantVaultExpectedOutput? recipient minAmount = some outBytes ∧
@@ -454,29 +455,29 @@ private theorem callBuiltin?_bin2num_eq (bs : ByteArray) :
       .ok (some (.vBigint (RunarVerification.Stack.decodeMinimalLE bs))) := rfl
 
 private theorem callBuiltinStateful?_checkSig_eq
-    (cp : ByteArray) (sig pk : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "checkSig" [.vBytes sig, .vBytes pk] =
-      .ok (some (.vBool (Crypto.checkSig sig pk))) := by
+    (cp : ByteArray) (sig pk txCtx : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "checkSig" [.vBytes sig, .vBytes pk] txCtx =
+      .ok (some (.vBool (Crypto.checkSigTx txCtx sig pk))) := by
   unfold ANF.Eval.callBuiltinStateful?
   rw [show ("checkSig".startsWith "extract") = false by decide +kernel]
   rfl
 
 private theorem callBuiltinStateful?_cat_eq
-    (cp : ByteArray) (a b : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "cat" [.vBytes a, .vBytes b] =
+    (cp : ByteArray) (a b txCtx : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "cat" [.vBytes a, .vBytes b] txCtx =
       .ok (some (.vBytes (a ++ b))) := rfl
 
 private theorem callBuiltinStateful?_hash256_eq
-    (cp : ByteArray) (a : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "hash256" [.vBytes a] =
+    (cp : ByteArray) (a txCtx : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "hash256" [.vBytes a] txCtx =
       .ok (some (.vBytes (Crypto.hash256 a))) := by
   unfold ANF.Eval.callBuiltinStateful?
   rw [show ("hash256".startsWith "extract") = false by decide +kernel]
   rfl
 
 private theorem callBuiltinStateful?_num2bin8_eq
-    (cp : ByteArray) (n : Int) :
-    ANF.Eval.callBuiltinStateful? cp "num2bin" [.vBigint n, .vBigint 8] =
+    (cp : ByteArray) (n : Int) (txCtx : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "num2bin" [.vBigint n, .vBigint 8] txCtx =
       match RunarVerification.Stack.num2binEncode? n 8 with
       | some out => .ok (some (.vBytes out))
       | none => .error (.typeError "num2bin value does not fit byte length") := by
@@ -485,8 +486,8 @@ private theorem callBuiltinStateful?_num2bin8_eq
   rfl
 
 private theorem callBuiltinStateful?_extractOutputHash_eq
-    (cp : ByteArray) (pre : ByteArray) :
-    ANF.Eval.callBuiltinStateful? cp "extractOutputHash" [.vBytes pre] =
+    (cp : ByteArray) (pre txCtx : ByteArray) :
+    ANF.Eval.callBuiltinStateful? cp "extractOutputHash" [.vBytes pre] txCtx =
       if pre.size < 40 then .error (.unsupported "OP_SPLIT out of bounds")
       else .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8)))) := by
   unfold ANF.Eval.callBuiltinStateful?
@@ -516,17 +517,19 @@ private theorem callBuiltin?_substr_eq (bs : ByteArray) (start len : Int) :
           simp only [h1, h2, ↓reduceIte]
           rfl
 
-/-- Exact ANF soundness of `CovenantVault.spend`. -/
+/-- Exact ANF soundness of `CovenantVault.spend` (parameterized by per-transaction `txCtx`). -/
 theorem shippedCovenantVault_anf_ok_implies_spec
     (owner recipient codePart sig pre : ByteArray) (minAmount : Int)
+    (txCtx : ByteArray := ByteArray.empty)
     (hOk : (ANF.Eval.evalBindingsPS
       (shippedCovenantVaultProg owner recipient minAmount).properties
       false codePart
       (shippedCovenantVaultProg owner recipient minAmount).methods
       { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)]
-        props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)] }
+        props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)]
+        txCtx := txCtx }
       shippedCovenantVaultSpendMethod.body).isOk = true) :
-    ShippedCovenantVaultSpec owner recipient minAmount sig pre := by
+    ShippedCovenantVaultSpec owner recipient minAmount sig pre txCtx := by
   simp only [shippedCovenantVaultProg, shippedCovenantVaultSpendMethod, ANF.Eval.evalBindingsPS,
     ANF.Eval.evalValuePS, ANF.Eval.State.lookupParam, ANF.Eval.State.lookupProp,
     ANF.Eval.State.lookupBinding, ANF.Eval.State.resolveRef, ANF.Eval.State.addBinding,
@@ -536,11 +539,11 @@ theorem shippedCovenantVault_anf_ok_implies_spec
     Option.map, HOrElse.hOrElse, OrElse.orElse, Option.orElse,
     Bind.bind, Except.bind, Pure.pure, Except.pure,
     String.reduceBEq, beq_self_eq_true] at hOk
-  cases hSig : Crypto.checkSig sig owner
+  cases hSig : Crypto.checkSigTx txCtx sig owner
   · rw [hSig] at hOk; simp [Except.isOk, Except.toBool] at hOk
   · rw [hSig] at hOk
     simp only [List.find?, String.reduceBEq, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte] at hOk
-    cases hPre : Crypto.checkPreimageTx ByteArray.empty pre
+    cases hPre : Crypto.checkPreimageTx txCtx pre
     · rw [hPre] at hOk; simp [Except.isOk, Except.toBool] at hOk
     · rw [hPre] at hOk
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOk
@@ -566,7 +569,8 @@ theorem shippedCovenantVault_anf_ok_implies_spec
               · refine ⟨hSig, hPre, hGe40, outBytes, ?_, (byteArray_toList_eq_iff_sc _ _).mp (of_decide_eq_true hEq)⟩
                 simp [covenantVaultExpectedOutput?, hN2b, outBytes]
 
-/-- **Wave 64a Theorem 2a (Shipped `CovenantVault.spend` on `compileHexSafe` + `runBsvConsensusBytes`):** -/
+/-- **Wave 64a / Wave 76B Theorem 2a (Shipped `CovenantVault.spend` on `compileHexSafe` + `runBsvConsensusBytes`,
+per-transaction `PushTxOracleConsistentFor`):** -/
 theorem shippedCovenantVault_compileHexSafe_bsvConsensus_implies_spec
     (env : BsvConsensusEnv)
     (owner recipient codePart stateTail sig pre : ByteArray) (minAmount : Int)
@@ -578,7 +582,7 @@ theorem shippedCovenantVault_compileHexSafe_bsvConsensus_implies_spec
     (hUses : methodUsesCodePart (shippedCovenantVaultProg owner recipient minAmount).methods
       (shippedCovenantVaultProg owner recipient minAmount).properties
       shippedCovenantVaultSpendMethod = false)
-    (hOracle : PushTxOracleConsistent (pushTxFlagByte sp.flag))
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag))
     (hEntry : StatefulEntryInv (shippedCovenantVaultProg owner recipient minAmount)
       shippedCovenantVaultSpendMethod
       (methodUsesCodePart (shippedCovenantVaultProg owner recipient minAmount).methods
@@ -586,7 +590,8 @@ theorem shippedCovenantVault_compileHexSafe_bsvConsensus_implies_spec
         shippedCovenantVaultSpendMethod)
       codePart [("sig", .tBytes), ("txPreimage", .tBytes)]
       { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)]
-        props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)] }
+        props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)]
+        txCtx := initialStack.preimage }
       initialStack)
     (hGates : ParamsSatisfyGates (shippedCovenantVaultProg owner recipient minAmount)
       shippedCovenantVaultSpendMethod initialStack)
@@ -608,35 +613,120 @@ theorem shippedCovenantVault_compileHexSafe_bsvConsensus_implies_spec
       hexToBytes hex = some bytes ∧
       checkMinimalDataBytes bytes.toList = true ∧
       (scriptAcceptsClean (runBsvConsensusBytes env (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) initialStack) = true →
-        ShippedCovenantVaultSpec owner recipient minAmount sig pre) := by
+        ShippedCovenantVaultSpec owner recipient minAmount sig pre initialStack.preimage) := by
   let p := shippedCovenantVaultProg owner recipient minAmount
   have hPub : p.methods.filter (·.isPublic) = [shippedCovenantVaultSpendMethod] := rfl
   obtain ⟨bytes, hHex, hMin, hAcc, _⟩ :=
     compileHexSafe_complete_stateful_bsvConsensus_acceptAgreesClean_lowS env p shippedCovenantVaultSpendMethod
       [("sig", .tBytes), ("txPreimage", .tBytes)] codePart stateTail hex sp
       { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)]
-        props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)] }
-      initialStack hPG hCompileHex hVer hPub hSplit rfl (by rw [← hEntry.stkInv.txCtxEq]; exact hOracle) hEntry hGates hCodeLen hPinTop hCleanPrefix hAligned
+        props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)]
+        txCtx := initialStack.preimage }
+      initialStack hPG hCompileHex hVer hPub hSplit rfl hOracle hEntry hGates hCodeLen hPinTop hCleanPrefix hAligned
   refine ⟨bytes, hHex, hMin, fun hAccept => ?_⟩
   unfold acceptAgreesClean at hAcc
   rw [toOption_isSome_eq_isOk_sc] at hAcc
   have hOk := hAcc.mpr hAccept
   rw [hUses] at hOk
-  exact shippedCovenantVault_anf_ok_implies_spec owner recipient codePart sig pre minAmount hOk
+  exact shippedCovenantVault_anf_ok_implies_spec owner recipient codePart sig pre minAmount initialStack.preimage hOk
 
-/-- **Wave 64a Theorem 2b (`CovenantVault` Live `SpendingTx` Output Commitment):**
-Whenever `ShippedCovenantVaultSpec` holds for a BIP-143 `SIGHASH_ALL | FORKID` (`0x41`) preimage
-derived from a concrete `SpendingTx`, the spending transaction's serialized outputs hash directly
-equals the double-SHA256 of the enforced `(minAmount, P2PKH(recipient))` output! -/
+/-- **Wave 76B Theorem 2a' (Zero-Oracle Tx-Bound `CovenantVault.spend` Capstone):**
+Eliminates `PushTxOracleConsistent` / `PushTxOracleConsistentFor` completely by deriving
+preimage binding directly from `AuthBackendTxBound ecdsaVerify` +
+`EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag)` + a concrete BIP-143 `SpendingTx`! -/
+theorem shippedCovenantVault_compileHexSafe_bsvConsensus_txBound_implies_spec
+    (tx : SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (prevScriptCode realPre : ByteArray)
+    (owner recipient codePart stateTail sig pre : ByteArray) (minAmount : Int)
+    (hex : String) (sp : StatefulBodySplit) (initialStack : StackState)
+    (hPG : flags.postGenesis = true)
+    (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
+    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hTxBound : AuthBackendTxBound ecdsaVerify)
+    (hRealPre : serializeBip143Preimage tx inputIdx prevScriptCode (pushTxFlagByte sp.flag) = some realPre)
+    (hPreCtx : initialStack.preimage = encodeTxAuthKey tx inputIdx prevScriptCode (pushTxFlagByte sp.flag))
+    (hCompileHex : Pipeline.compileHexSafe (shippedCovenantVaultProg owner recipient minAmount) = .ok hex)
+    (hVer : checkCompileHexCompleteStateful (shippedCovenantVaultProg owner recipient minAmount) = true)
+    (hSplit : splitStatefulBody shippedCovenantVaultSpendMethod.body = some sp)
+    (hUses : methodUsesCodePart (shippedCovenantVaultProg owner recipient minAmount).methods
+      (shippedCovenantVaultProg owner recipient minAmount).properties
+      shippedCovenantVaultSpendMethod = false)
+    (hEntry : StatefulEntryInv (shippedCovenantVaultProg owner recipient minAmount)
+      shippedCovenantVaultSpendMethod
+      (methodUsesCodePart (shippedCovenantVaultProg owner recipient minAmount).methods
+        (shippedCovenantVaultProg owner recipient minAmount).properties
+        shippedCovenantVaultSpendMethod)
+      codePart [("sig", .tBytes), ("txPreimage", .tBytes)]
+      { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)]
+        props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)]
+        txCtx := initialStack.preimage }
+      initialStack)
+    (hGates : ParamsSatisfyGates (shippedCovenantVaultProg owner recipient minAmount)
+      shippedCovenantVaultSpendMethod initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen (shippedCovenantVaultProg owner recipient minAmount))
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      Emit.publicMethodsOf (compileHexStackOf (shippedCovenantVaultProg owner recipient minAmount)) = [sm] →
+      peelParamGates (shippedCovenantVaultProg owner recipient minAmount)
+        shippedCovenantVaultSpendMethod sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hCleanPrefix : ∀ bytes, hexToBytes hex = some bytes → codePrefixCleanForOpReturn bytes.toList 0 = true)
+    (hAligned : ∀ bytes, hexToBytes hex = some bytes →
+      BsvConsensusBytesAligned
+        (bsvConsensusEnvOfSpendingTx tx inputIdx (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) ecdsaVerify flags)
+        bytes initialStack) :
+    ∃ bytes : ByteArray,
+      hexToBytes hex = some bytes ∧
+      checkMinimalDataBytes bytes.toList = true ∧
+      let env := bsvConsensusEnvOfSpendingTx tx inputIdx (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) ecdsaVerify flags
+      (scriptAcceptsClean (runBsvConsensusBytes env (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) initialStack) = true →
+        ShippedCovenantVaultSpec owner recipient minAmount sig pre initialStack.preimage) := by
+  have hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag) := by
+    rw [hPreCtx]
+    exact (pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx prevScriptCode
+      (pushTxFlagByte sp.flag) realPre hForkId hEcdsa hTxBound hRealPre).1
+  let p := shippedCovenantVaultProg owner recipient minAmount
+  have hPub : p.methods.filter (·.isPublic) = [shippedCovenantVaultSpendMethod] := rfl
+  obtain ⟨bytes, hHex, hMin, hAcc, _⟩ :=
+    compileHexSafe_complete_stateful_acceptAgreesClean_lowS p shippedCovenantVaultSpendMethod
+      [("sig", .tBytes), ("txPreimage", .tBytes)] codePart hex sp
+      { params := [("sig", .vBytes sig), ("txPreimage", .vBytes pre)]
+        props := [("owner", .vBytes owner), ("recipient", .vBytes recipient), ("minAmount", .vBigint minAmount)]
+        txCtx := initialStack.preimage }
+      initialStack hCompileHex hVer hPub hSplit rfl hOracle hEntry hGates hCodeLen hPinTop
+  refine ⟨bytes, hHex, hMin, fun hAccept => ?_⟩
+  let env := bsvConsensusEnvOfSpendingTx tx inputIdx (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) ecdsaVerify flags
+  have hRunEq : runBsvConsensusBytes env (bytes ++ ByteArray.mk #[0x6a] ++ stateTail) initialStack =
+      Pipeline.Soundness.runParsedBytes bytes initialStack := by
+    exact runBsvConsensusBytes_eq_runParsedBytes_of_aligned env bytes (some stateTail) initialStack
+      hPG (hCleanPrefix bytes hHex) (hAligned bytes hHex)
+  rw [hRunEq] at hAccept
+  unfold acceptAgreesClean at hAcc
+  rw [toOption_isSome_eq_isOk_sc] at hAcc
+  have hOk := hAcc.mpr hAccept
+  rw [hUses] at hOk
+  exact shippedCovenantVault_anf_ok_implies_spec owner recipient codePart sig pre minAmount initialStack.preimage hOk
+
+/-- **Wave 64a / Wave 76B Theorem 2b (`CovenantVault` Live `SpendingTx` Output Commitment):**
+Whenever `ShippedCovenantVaultSpec` holds (for any `txCtx`) on a BIP-143 `SIGHASH_ALL | FORKID`
+(`0x41`) preimage derived from a concrete `SpendingTx`, the spending transaction's serialized
+outputs hash directly equals the double-SHA256 of the enforced `(minAmount, P2PKH(recipient))` output! -/
 theorem shippedCovenantVault_spendingTx_output_commitment
     (hHash32 : ∀ b, (ANF.Eval.Crypto.hash256 b).size = 32)
     (owner recipient prevScriptCode sig : ByteArray) (minAmount : Int)
     (tx : SpendingTx) (inputIdx : Nat) (inp : TxInput) (ctx : TxContext)
+    (txCtx : ByteArray := ByteArray.empty)
     (hInp : tx.inputs[inputIdx]? = some inp)
     (hTxid : inp.prevTxid.size = 32)
     (hCtx : txContextOfSpendingTx tx inputIdx prevScriptCode 0x41 = some ctx)
-    (hSpec : ShippedCovenantVaultSpec owner recipient minAmount sig (TxContext.buildPreimage ctx)) :
-    Crypto.checkSig sig owner = true ∧
+    (hSpec : ShippedCovenantVaultSpec owner recipient minAmount sig (TxContext.buildPreimage ctx) txCtx) :
+    Crypto.checkSigTx txCtx sig owner = true ∧
     ∃ outBytes : ByteArray,
       covenantVaultExpectedOutput? recipient minAmount = some outBytes ∧
       Crypto.hash256 outBytes = Crypto.hash256 (serializeOutputs tx.outputs) := by
@@ -1191,6 +1281,7 @@ private def samplePayload : ByteArray := ByteArray.mk #[0x68, 0x65, 0x6c, 0x6c, 
 #audit_axioms shippedEscrow_refund_compileHexSafe_bsvConsensus_iff
 #audit_axioms shippedEscrow_arbiter_required
 #audit_axioms shippedCovenantVault_compileHexSafe_bsvConsensus_implies_spec
+#audit_axioms shippedCovenantVault_compileHexSafe_bsvConsensus_txBound_implies_spec
 #audit_axioms shippedCovenantVault_spendingTx_output_commitment
 #audit_axioms shippedCrossCovenantRef_verifyAndExtract_compileHexSafe_bsvConsensus_iff
 #audit_axioms shippedCrossCovenantRef_verifyAndExtractNumeric_compileHexSafe_bsvConsensus_iff
