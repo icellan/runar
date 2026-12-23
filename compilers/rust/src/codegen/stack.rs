@@ -1219,6 +1219,7 @@ impl<'a> BindingsTask<'a> {
                     None
                 }
             } else {
+                ctx.note_last_arg_literal(self.bindings, i);
                 ctx.lower_binding_task(binding, i, last_uses, arena)
             };
             if let Some(child) = child {
@@ -1425,6 +1426,7 @@ impl<'a> LoopTask<'a> {
                 if binding.source_loc.is_some() {
                     ctx.current_source_loc = binding.source_loc.clone();
                 }
+                ctx.note_last_arg_literal(self.body, j);
                 if let Some(child) = ctx.lower_binding_task(binding, j, &self.last_uses, arena) {
                     self.j = Some(j);
                     self.awaiting_child = true;
@@ -1538,8 +1540,9 @@ struct LoweringContext {
     in_inlined_helper: bool,
     /// Current source location from the ANF binding being lowered.
     current_source_loc: Option<crate::ir::SourceLocation>,
-    /// Tracks compile-time constant values by binding name (for Merkle depth extraction, etc.).
-    const_values: HashMap<String, ConstValue>,
+    /// The integer literal the last argument of the call being lowered holds
+    /// (a Merkle depth), set by [`Self::note_last_arg_literal`].
+    last_arg_literal: Option<num_bigint::BigInt>,
     /// Element counts for array_literal bindings (used by checkMultiSig).
     array_lengths: HashMap<String, usize>,
     /// Element refs for array_literal bindings (used by checkMultiSig).
@@ -1702,6 +1705,17 @@ fn helper_outer_reads(
     memo.get(&method.name).cloned().unwrap_or_default()
 }
 
+/// Whether an `if` arm or loop body inside `value`, at any depth, binds `name`,
+/// or a loop iterates it.
+fn binds_nested(value: &ANFValue, name: &str) -> bool {
+    let binds = |body: &[ANFBinding]| body.iter().any(|b| b.name == name || binds_nested(&b.value, name));
+    match value {
+        ANFValue::If { then, else_branch, .. } => binds(then) || binds(else_branch),
+        ANFValue::Loop { iter_var, body, .. } => iter_var == name || binds(body),
+        _ => false,
+    }
+}
+
 impl LoweringContext {
     fn new(params: &[String], properties: &[ANFProperty]) -> Self {
         let mut ctx = LoweringContext {
@@ -1718,7 +1732,7 @@ impl LoweringContext {
             declared_arm: None,
             in_inlined_helper: false,
             current_source_loc: None,
-            const_values: HashMap::new(),
+            last_arg_literal: None,
             array_lengths: HashMap::new(),
             array_elements: HashMap::new(),
             renamed_params: HashMap::new(),
@@ -3050,10 +3064,6 @@ impl LoweringContext {
                     binding_name, raw
                 );
             }
-        }
-        // Track constant values for compile-time extraction (e.g., Merkle depth)
-        if let Some(c) = cv {
-            self.const_values.insert(binding_name.to_string(), c);
         }
         self.sm.push(binding_name);
     }
@@ -7251,6 +7261,28 @@ impl LoweringContext {
     // Merkle proof verification -- delegates to merkle.rs
     // -----------------------------------------------------------------------
 
+    /// F-0404: publish the integer literal the last argument of the call at
+    /// `body[index]` holds, or `None`. The last binding of the name before that
+    /// index must be that literal, and nothing nested in between may bind the
+    /// name. A name bound only outside the body (a parameter, an enclosing
+    /// scope, the caller of an inlined helper) has no literal here.
+    fn note_last_arg_literal(&mut self, body: &[ANFBinding], index: usize) {
+        self.last_arg_literal = None;
+        let ANFValue::Call { args, .. } = &body[index].value else { return };
+        let Some(name) = args.last() else { return };
+        for b in body[..index].iter().rev() {
+            if &b.name == name {
+                if let Some(ConstValue::Int(n)) = b.value.const_value() {
+                    self.last_arg_literal = Some(n);
+                }
+                return;
+            }
+            if binds_nested(&b.value, name) {
+                return;
+            }
+        }
+    }
+
     fn lower_merkle_root(
         &mut self,
         binding_name: &str,
@@ -7269,9 +7301,8 @@ impl LoweringContext {
 
         // Extract depth constant from ANF binding
         let depth_arg = &args[3];
-        let depth_value = self.const_values.get(depth_arg).cloned();
-        let depth = match depth_value {
-            Some(ConstValue::Int(n)) => {
+        let depth = match self.last_arg_literal.take() {
+            Some(n) => {
                 use num_traits::ToPrimitive;
                 n.to_usize().unwrap_or_else(|| panic!(
                     "{}: depth (4th argument) must fit in usize, got {}", func_name, n
@@ -7290,7 +7321,8 @@ impl LoweringContext {
         );
 
         // Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if self.sm.has(depth_arg) {
+        // A depth binding that is read again stays.
+        if self.sm.has(depth_arg) && self.operand_consume(depth_arg, args, binding_index, last_uses) {
             self.bring_to_top(depth_arg, true);
             self.emit_op(StackOp::Drop);
             self.sm.pop();
@@ -7341,8 +7373,8 @@ impl LoweringContext {
 
         // depth is the LAST argument and must be a compile-time constant.
         let depth_arg = &args[n_args - 1];
-        let depth = match self.const_values.get(depth_arg).cloned() {
-            Some(ConstValue::Int(n)) => {
+        let depth = match self.last_arg_literal.take() {
+            Some(n) => {
                 use num_traits::ToPrimitive;
                 n.to_usize().unwrap_or_else(|| panic!(
                     "merkleRootPoseidon2KB: depth must be between 1 and {}, got {}",
@@ -7371,7 +7403,8 @@ impl LoweringContext {
         );
 
         // Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if self.sm.has(depth_arg) {
+        // A depth binding that is read again stays.
+        if self.sm.has(depth_arg) && self.operand_consume(depth_arg, args, binding_index, last_uses) {
             self.bring_to_top(depth_arg, true);
             self.emit_op(StackOp::Drop);
             self.sm.pop();

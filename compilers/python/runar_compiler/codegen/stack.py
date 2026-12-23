@@ -1054,6 +1054,18 @@ def _run_lower_tasks(root: _LowerTask) -> None:
         stack.append(child)
 
 
+def _binds_nested(value: ANFValue, name: str) -> bool:
+    """Whether an if arm or loop body inside ``value``, at any depth, binds
+    ``name``, or a loop iterates it."""
+    if value.kind == "loop" and value.iter_var == name:
+        return True
+    return any(
+        b.name == name or _binds_nested(b.value, name)
+        for body in (value.then, value.else_, value.body)
+        for b in body or []
+    )
+
+
 class _LoweringContext:
     """Mutable state for the stack-lowering pass."""
 
@@ -1090,7 +1102,8 @@ class _LoweringContext:
         # CALLER that is live across the call.
         self.in_inlined_helper: bool = False
         self.current_source_loc: Optional[SourceLocation] = None
-        self.const_values: dict[str, int | str | bool] = {}
+        # The binding list being lowered; _lower_binding_task's index points into it.
+        self.current_body: list[ANFBinding] = []
         # Element counts for array_literal bindings (used by checkMultiSig).
         self.array_lengths: dict[str, int] = {}
         # Element refs for array_literal bindings (used by checkMultiSig).
@@ -1978,6 +1991,7 @@ class _LoweringContext:
                     i, last_uses, True,
                 )
             else:
+                self.current_body = bindings
                 yield self._lower_binding_task(binding, i, last_uses)
             self.current_source_loc = None
 
@@ -1991,6 +2005,7 @@ class _LoweringContext:
 
         for i, binding in enumerate(bindings):
             self.current_source_loc = binding.source_loc
+            self.current_body = bindings
             self._lower_binding(binding, i, last_uses)
             self.current_source_loc = None
 
@@ -2223,13 +2238,10 @@ class _LoweringContext:
 
         if value.const_bool is not None:
             self.emit_op(StackOp(op="push", value=PushValue(kind="bool", bool_val=value.const_bool)))
-            self.const_values[binding_name] = value.const_bool
         elif value.const_int is not None:
             self.emit_op(StackOp(op="push", value=big_int_push(value.const_int)))
-            self.const_values[binding_name] = value.const_int
         elif value.const_string is not None:
             self.emit_op(StackOp(op="push", value=PushValue(kind="bytes", bytes_val=_hex_to_bytes(value.const_string))))
-            self.const_values[binding_name] = value.const_string
         else:
             # Fallback: push 0
             self.emit_op(StackOp(op="push", value=big_int_push(0)))
@@ -3676,6 +3688,7 @@ class _LoweringContext:
             for j, binding in enumerate(body):
                 if binding.source_loc is not None:
                     self.current_source_loc = binding.source_loc
+                self.current_body = body
                 yield self._lower_binding_task(binding, j, last_uses)
                 self._drop_rebind_predecessors(binding.name)  # F-0130
                 self.current_source_loc = loop_loc
@@ -6256,15 +6269,14 @@ class _LoweringContext:
                 f"merkleRootPoseidon2KB requires at least 10 arguments, got {n_args}"
             )
 
-        # Extract depth constant from tracked constant values (last arg)
+        # Extract depth constant from ANF binding (last arg)
         depth_arg = args[n_args - 1]
-        depth_value = self.const_values.get(depth_arg)
-        if depth_value is None or not isinstance(depth_value, int):
+        depth = self._literal_int_at(depth_arg, binding_index)
+        if depth is None:
             raise RuntimeError(
                 f"merkleRootPoseidon2KB: depth (last argument) must be a compile-time "
                 f"constant integer literal. Got a runtime value for '{depth_arg}'."
             )
-        depth = int(depth_value)
         # The bound is 32, not 64 (F-260, mirrors Go R-172): emit_poseidon2_merkle_root
         # refuses anything above 32, so a gate at 64 let 33..64 through to die in
         # the emitter under its internal name.
@@ -6281,8 +6293,9 @@ class _LoweringContext:
                 f"(8 leaf + {depth}*8 proof + index + depth), got {n_args}"
             )
 
-        # Remove depth from the real stack FIRST (compile-time constant, not runtime)
-        if self.sm.has(depth_arg):
+        # Remove depth from the real stack FIRST (compile-time constant, not runtime).
+        # A depth binding that is read again stays.
+        if self.sm.has(depth_arg) and self._operand_consume(depth_arg, args, binding_index, last_uses):
             self.bring_to_top(depth_arg, True)
             self.emit_op(StackOp(op="drop"))
             self.sm.pop()
@@ -6322,6 +6335,22 @@ class _LoweringContext:
     # Merkle proof verification builtins
     # -----------------------------------------------------------------
 
+    def _literal_int_at(self, ref: str, binding_index: int) -> int | None:
+        """The integer literal ``ref`` holds at ``binding_index`` of the body
+        being lowered, or None (F-0404).
+
+        The last binding of the name before that index must be that literal, and
+        nothing nested in between may bind the name. A name bound only outside
+        the body (a parameter, an enclosing scope, the caller of an inlined
+        helper) has no literal here.
+        """
+        for b in reversed(self.current_body[:binding_index]):
+            if b.name == ref:
+                return b.value.const_int if b.value.kind == "load_const" else None
+            if _binds_nested(b.value, ref):
+                return None
+        return None
+
     def _lower_merkle_root(self, binding_name: str, func_name: str,
                            args: list[str], binding_index: int,
                            last_uses: dict[str, int]) -> None:
@@ -6334,20 +6363,20 @@ class _LoweringContext:
 
         # Extract depth constant from ANF binding
         depth_arg = args[3]
-        depth_value = self.const_values.get(depth_arg)
-        if depth_value is None or not isinstance(depth_value, int):
+        depth = self._literal_int_at(depth_arg, binding_index)
+        if depth is None:
             raise RuntimeError(
                 f"{func_name}: depth (4th argument) must be a compile-time constant "
                 f"integer literal. Got a runtime value for '{depth_arg}'."
             )
-        depth = int(depth_value)
         if depth < 1 or depth > 64:
             raise RuntimeError(
                 f"{func_name}: depth must be between 1 and 64, got {depth}"
             )
 
         # Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if self.sm.has(depth_arg):
+        # A depth binding that is read again stays.
+        if self.sm.has(depth_arg) and self._operand_consume(depth_arg, args, binding_index, last_uses):
             self.bring_to_top(depth_arg, True)
             self.emit_op(StackOp(op="drop"))
             self.sm.pop()

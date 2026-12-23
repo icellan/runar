@@ -466,6 +466,7 @@ const BindingsTask = struct {
             const binding = t.bindings[idx];
             self.current_idx = idx;
             self.current_binding = &t.bindings[idx]; // F-0048
+            self.scope_bindings = t.bindings; // F-0404: a loop body lowered before this binding set its own
             self.current_source_loc = binding.source_loc;
             const child: ?LowerTask = if (terminal_assert_idx != null and idx == terminal_assert_idx.?)
                 switch (binding.value) {
@@ -712,6 +713,7 @@ const LoopTask = struct {
                 const binding = fl.body_bindings[idx];
                 self.current_idx = idx;
                 self.current_binding = null; // F-0048: a loop body never consumes state
+                self.scope_bindings = fl.body_bindings; // F-0404
                 if (binding.source_loc) |loc| self.current_source_loc = loc;
                 const child = self.lowerBindingTask(binding) catch |err| {
                     self.current_source_loc = t.loop_loc;
@@ -830,6 +832,23 @@ const ArmOut = struct {
     chunks: ChunkList,
     converged: bool,
 };
+
+/// Whether an `if` arm or loop body inside `value`, at any depth, binds `name`,
+/// or a loop iterates it.
+fn bindsNested(value: types.ANFValue, name: []const u8) bool {
+    switch (value) {
+        .@"if" => |ie| return bindsName(ie.then, name) or bindsName(ie.@"else", name),
+        .loop => |lp| return std.mem.eql(u8, lp.iter_var, name) or bindsName(lp.body, name),
+        else => return false,
+    }
+}
+
+fn bindsName(bindings: []const types.ANFBinding, name: []const u8) bool {
+    for (bindings) |b| {
+        if (std.mem.eql(u8, b.name, name) or bindsNested(b.value, name)) return true;
+    }
+    return false;
+}
 
 const LowerCtx = struct {
     allocator: Allocator,
@@ -3509,7 +3528,7 @@ const LowerCtx = struct {
         if (n_args < 10) return LowerError.InvalidBuiltin;
 
         const depth_arg = args[n_args - 1];
-        const depth_value = self.findConstantInt(depth_arg) orelse {
+        const depth_value = self.literalIntAt(depth_arg) orelse {
             std.log.warn(
                 "merkleRootPoseidon2KB: depth (last argument) must be a compile-time constant integer literal",
                 .{},
@@ -3531,8 +3550,9 @@ const LowerCtx = struct {
         if (n_args != expected_args) return LowerError.InvalidBuiltin;
 
         // Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if (self.stack.findDepth(depth_arg) != null) {
-            try self.bringToTopAuto(depth_arg);
+        // A depth binding that is read again stays.
+        if (self.stack.findDepth(depth_arg) != null and self.operandConsume(depth_arg, args)) {
+            try self.bringToTop(depth_arg, true);
             try self.emitOp(.op_drop);
             _ = self.stack.pop();
         }
@@ -3596,7 +3616,7 @@ const LowerCtx = struct {
 
         // Extract depth constant from ANF binding
         const depth_arg = args[3];
-        const depth_value = self.findConstantInt(depth_arg) orelse {
+        const depth_value = self.literalIntAt(depth_arg) orelse {
             // R-238: not "unknown builtin" either — the builtin is fine, its
             // depth is not a compile-time constant.
             std.log.warn(
@@ -3617,8 +3637,9 @@ const LowerCtx = struct {
         }
 
         // Remove depth from the real stack FIRST (compile-time constant, not runtime).
-        if (self.stack.findDepth(depth_arg) != null) {
-            try self.bringToTopAuto(depth_arg);
+        // A depth binding that is read again stays.
+        if (self.stack.findDepth(depth_arg) != null and self.operandConsume(depth_arg, args)) {
+            try self.bringToTop(depth_arg, true);
             try self.emitOp(.op_drop);
             _ = self.stack.pop();
         }
@@ -3646,18 +3667,26 @@ const LowerCtx = struct {
         self.trackDepth();
     }
 
-    /// Look up a binding name in scope_bindings to find a compile-time constant integer.
-    fn findConstantInt(self: *const LowerCtx, name: []const u8) ?i64 {
-        for (self.scope_bindings) |binding| {
+    /// F-0404: the integer literal `name` holds at `current_idx` of the body
+    /// being lowered, or null. The last binding of the name before that index
+    /// must be that literal, and nothing nested in between may bind the name. A
+    /// name bound only outside the body (a parameter, an enclosing scope, the
+    /// caller of an inlined helper) has no literal here.
+    fn literalIntAt(self: *const LowerCtx, name: []const u8) ?i64 {
+        var i = self.current_idx;
+        while (i > 0) {
+            i -= 1;
+            const binding = self.scope_bindings[i];
             if (std.mem.eql(u8, binding.name, name)) {
-                switch (binding.value) {
+                return switch (binding.value) {
                     .load_const => |lc| switch (lc.value) {
-                        .integer => |n| return std.math.cast(i64, n),
-                        else => return null,
+                        .integer => |n| std.math.cast(i64, n),
+                        else => null,
                     },
-                    else => return null,
-                }
+                    else => null,
+                };
             }
+            if (bindsNested(binding.value, name)) return null;
         }
         return null;
     }

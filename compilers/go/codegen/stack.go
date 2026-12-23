@@ -922,7 +922,7 @@ type loweringContext struct {
 	gssAfter    map[string]bool
 	gssBindings []ir.ANFBinding
 	currentSourceLoc         *ir.SourceLocation  // Debug: source location to attach to next emitted StackOps
-	constValues              map[string]*big.Int // compile-time constant values tracked for extraction (e.g., Merkle depth)
+	currentBody              []ir.ANFBinding // the binding list being lowered; lowerBinding's index points into it
 	arrayLengths             map[string]int      // element counts for array_literal bindings (used by checkMultiSig)
 	arrayElements            map[string][]string // element refs for array_literal bindings (used by checkMultiSig)
 
@@ -1067,7 +1067,6 @@ func newLoweringContext(params []string, properties []ir.ANFProperty) *loweringC
 		properties:     properties,
 		privateMethods: make(map[string]*ir.ANFMethod),
 		localBindings:  make(map[string]bool),
-		constValues:    make(map[string]*big.Int),
 		arrayLengths:   make(map[string]int),
 		arrayElements:  make(map[string][]string),
 		renamedParams:  make(map[string]string),
@@ -2056,6 +2055,7 @@ func (ctx *loweringContext) lowerBindingsWithArrays(bindings []ir.ANFBinding, te
 			// Terminal if: propagate terminalAssert into both branches
 			ctx.lowerIf(binding.Name, binding.Value.Cond, binding.Value.Then, binding.Value.Else, binding.Value.Results, i, lastUses, true)
 		} else {
+			ctx.currentBody = bindings
 			ctx.lowerBinding(&binding, i, lastUses)
 		}
 		ctx.currentSourceLoc = nil
@@ -2292,8 +2292,6 @@ func (ctx *loweringContext) lowerLoadConst(bindingName string, value *ir.ANFValu
 		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bool", Bool: *value.ConstBool}})
 	} else if value.ConstBigInt != nil {
 		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bigint", BigInt: new(big.Int).Set(value.ConstBigInt)}})
-		// Track compile-time constant values for extraction (e.g., Merkle depth)
-		ctx.constValues[bindingName] = new(big.Int).Set(value.ConstBigInt)
 	} else if value.ConstString != nil {
 		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: hexToBytes(*value.ConstString)}})
 	} else {
@@ -2394,8 +2392,8 @@ func (ctx *loweringContext) lowerCall(bindingName, funcName string, args []strin
 			panic(fmt.Sprintf("groth16PublicInput requires exactly 1 argument, got %d", len(args)))
 		}
 		idxArg := args[0]
-		idxVal, ok := ctx.constValues[idxArg]
-		if !ok || idxVal == nil {
+		idxVal := ctx.literalIntAt(idxArg, bindingIndex)
+		if idxVal == nil {
 			panic(fmt.Sprintf(
 				"groth16PublicInput: index must be a compile-time constant integer literal in [0, 4]. Got a runtime value for '%s'.",
 				idxArg,
@@ -4030,6 +4028,7 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 			if binding.SourceLoc != nil {
 				ctx.currentSourceLoc = binding.SourceLoc
 			}
+			ctx.currentBody = body
 			ctx.lowerBinding(&binding, j, lastUses)
 			ctx.dropRebindPredecessors(binding.Name) // F-0130
 			ctx.currentSourceLoc = loopLoc
@@ -7867,6 +7866,43 @@ func (ctx *loweringContext) lowerBN254Builtin(bindingName, funcName string, args
 // Merkle proof verification builtin helpers
 // ---------------------------------------------------------------------------
 
+// literalIntAt returns the integer literal ref holds at bindingIndex of the
+// body being lowered, or nil (F-0404). The last binding of the name before that
+// index must be that literal, and nothing nested in between may bind the name.
+// A name bound only outside the body (a parameter, an enclosing scope, the
+// caller of an inlined helper) has no literal here.
+func (ctx *loweringContext) literalIntAt(ref string, bindingIndex int) *big.Int {
+	for i := bindingIndex - 1; i >= 0; i-- {
+		b := &ctx.currentBody[i]
+		if b.Name == ref {
+			if b.Value.Kind == "load_const" {
+				return b.Value.ConstBigInt
+			}
+			return nil
+		}
+		if bindsNested(&b.Value, ref) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// bindsNested reports whether an if arm or loop body inside value, at any
+// depth, binds name, or a loop iterates it.
+func bindsNested(value *ir.ANFValue, name string) bool {
+	if value.Kind == "loop" && value.IterVar == name {
+		return true
+	}
+	for _, body := range [][]ir.ANFBinding{value.Then, value.Else, value.Body} {
+		for i := range body {
+			if body[i].Name == name || bindsNested(&body[i].Value, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (ctx *loweringContext) lowerMerkleRoot(bindingName, funcName string, args []string, bindingIndex int, lastUses map[string]int) {
 	// args: [leaf, proof, index, depth]
 	// depth must be a compile-time constant
@@ -7874,10 +7910,10 @@ func (ctx *loweringContext) lowerMerkleRoot(bindingName, funcName string, args [
 		panic(fmt.Sprintf("%s requires exactly 4 arguments (leaf, proof, index, depth)", funcName))
 	}
 
-	// Extract depth constant from tracked constant values
+	// Extract depth constant from ANF binding
 	depthArg := args[3]
-	depthVal, ok := ctx.constValues[depthArg]
-	if !ok || depthVal == nil {
+	depthVal := ctx.literalIntAt(depthArg, bindingIndex)
+	if depthVal == nil {
 		panic(fmt.Sprintf(
 			"%s: depth (4th argument) must be a compile-time constant integer literal. Got a runtime value for '%s'.",
 			funcName, depthArg,
@@ -7892,7 +7928,8 @@ func (ctx *loweringContext) lowerMerkleRoot(bindingName, funcName string, args [
 	}
 
 	// Remove depth from the real stack FIRST (compile-time constant, not runtime).
-	if ctx.sm.has(depthArg) {
+	// A depth binding that is read again stays.
+	if ctx.sm.has(depthArg) && ctx.operandConsume(depthArg, args, bindingIndex, lastUses) {
 		ctx.bringToTop(depthArg, true)
 		ctx.emitOp(StackOp{Op: "drop"})
 		ctx.sm.pop()
@@ -7929,10 +7966,10 @@ func (ctx *loweringContext) lowerMerkleRootPoseidon2KB(bindingName string, args 
 		panic(fmt.Sprintf("merkleRootPoseidon2KB requires at least 10 arguments, got %d", nArgs))
 	}
 
-	// Extract depth constant from tracked constant values (last arg)
+	// Extract depth constant from ANF binding (last arg)
 	depthArg := args[nArgs-1]
-	depthVal, ok := ctx.constValues[depthArg]
-	if !ok || depthVal == nil {
+	depthVal := ctx.literalIntAt(depthArg, bindingIndex)
+	if depthVal == nil {
 		panic(fmt.Sprintf(
 			"merkleRootPoseidon2KB: depth (last argument) must be a compile-time constant integer literal. Got a runtime value for '%s'.",
 			depthArg,
@@ -7958,8 +7995,9 @@ func (ctx *loweringContext) lowerMerkleRootPoseidon2KB(bindingName string, args 
 			expectedArgs, depth, nArgs))
 	}
 
-	// Remove depth from the real stack FIRST (compile-time constant, not runtime)
-	if ctx.sm.has(depthArg) {
+	// Remove depth from the real stack FIRST (compile-time constant, not runtime).
+	// A depth binding that is read again stays.
+	if ctx.sm.has(depthArg) && ctx.operandConsume(depthArg, args, bindingIndex, lastUses) {
 		ctx.bringToTop(depthArg, true)
 		ctx.emitOp(StackOp{Op: "drop"})
 		ctx.sm.pop()

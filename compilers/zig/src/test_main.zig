@@ -233,6 +233,7 @@ test {
     _ = @import("tests/f0553_rb_inclusive_range_i64_max.zig");
     _ = @import("tests/f0554_py_leading_double_underscore.zig");
     _ = @import("tests/f0218_ts_line_break_productions.zig");
+    _ = @import("tests/f0404_merkle_depth_binding.zig");
     _ = @import("compiler_api.zig");
     _ = @import("passes/helpers/koalabear_emitters.zig");
     _ = @import("passes/helpers/poseidon2_koalabear.zig");

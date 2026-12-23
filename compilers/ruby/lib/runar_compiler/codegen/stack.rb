@@ -1301,7 +1301,8 @@ module RunarCompiler::Codegen
       @local_bindings = {}
       @array_lengths = {}
       @array_elements = {}
-      @const_values = {}
+      # The binding list being lowered; lower_binding_task's index points into it.
+      @current_body = []
       @outer_protected_refs = nil
       # Memo for helper_outer_reads, per private method name.
       @helper_reads_memo = {}
@@ -2291,6 +2292,7 @@ module RunarCompiler::Codegen
                 i, last_uses, true
               )
             else
+              @current_body = bindings
               lower_binding_task(binding, i, last_uses)
             end
           break if child
@@ -2317,6 +2319,7 @@ module RunarCompiler::Codegen
 
       bindings.each_with_index do |binding, i|
         @current_source_loc = binding.source_loc
+        @current_body = bindings
         lower_binding(binding, i, last_uses)
         @current_source_loc = nil
       end
@@ -2578,13 +2581,10 @@ module RunarCompiler::Codegen
 
       if !value.const_bool.nil?
         emit_push_bool(value.const_bool)
-        @const_values[binding_name] = value.const_bool
       elsif !value.const_int.nil?
         emit_push_int(value.const_int)
-        @const_values[binding_name] = value.const_int
       elsif !value.const_string.nil?
         emit_push_bytes(RunarCompiler::Codegen.hex_to_bytes(value.const_string))
-        @const_values[binding_name] = value.const_string
       else
         # Fallback: push 0
         emit_push_int(0)
@@ -2592,12 +2592,32 @@ module RunarCompiler::Codegen
       @sm.push(binding_name)
     end
 
-    # Look up a compile-time constant value by binding name.
+    # The integer literal +ref+ holds at +binding_index+ of the body being
+    # lowered, or nil (F-0404). The last binding of the name before that index
+    # must be that literal, and nothing nested in between may bind the name. A
+    # name bound only outside the body (a parameter, an enclosing scope, the
+    # caller of an inlined helper) has no literal here.
     #
-    # @param binding_name [String]
-    # @return [Object, nil] the constant value, or nil if not a constant
-    def get_constant_value(binding_name)
-      @const_values[binding_name]
+    # @param ref [String]
+    # @param binding_index [Integer]
+    # @return [Integer, nil]
+    def literal_int_at(ref, binding_index)
+      (binding_index - 1).downto(0) do |i|
+        b = @current_body[i]
+        return b.value.kind == "load_const" ? b.value.const_int : nil if b.name == ref
+        return nil if binds_nested?(b.value, ref)
+      end
+      nil
+    end
+
+    # Whether an if arm or loop body inside +value+, at any depth, binds +name+,
+    # or a loop iterates it.
+    def binds_nested?(value, name)
+      return true if value.kind == "loop" && value.iter_var == name
+
+      [value.then, value.else_, value.body].any? do |body|
+        (body || []).any? { |b| b.name == name || binds_nested?(b.value, name) }
+      end
     end
 
     # -----------------------------------------------------------------
@@ -4092,6 +4112,7 @@ module RunarCompiler::Codegen
           while j < body.length
             b = body[j]
             @current_source_loc = b.source_loc unless b.source_loc.nil?
+            @current_body = body
             child = lower_binding_task(b, j, lu)
             break if child
 
@@ -4585,12 +4606,11 @@ module RunarCompiler::Codegen
 
       # Extract depth constant from ANF binding (last arg)
       depth_arg = args[n_args - 1]
-      depth_value = get_constant_value(depth_arg)
-      if depth_value.nil? || !depth_value.is_a?(Integer)
+      depth = literal_int_at(depth_arg, binding_index)
+      if depth.nil?
         raise "merkleRootPoseidon2KB: depth (last argument) must be a compile-time constant " \
               "integer literal. Got a runtime value for '#{depth_arg}'."
       end
-      depth = depth_value
       # The bound is 32, not 64 (Go R-172 / Rust N-237 / Python F-260): the
       # emitter (Poseidon2Merkle.emit_poseidon2_merkle_root) refuses anything
       # above 32 itself -- its roll counts grow quadratically in depth -- so a
@@ -4609,8 +4629,9 @@ module RunarCompiler::Codegen
               "(8 leaf + #{depth}*8 proof + index + depth), got #{n_args}"
       end
 
-      # Remove depth from the real stack FIRST (compile-time constant, not runtime)
-      if @sm.has?(depth_arg)
+      # Remove depth from the real stack FIRST (compile-time constant, not runtime).
+      # A depth binding that is read again stays.
+      if @sm.has?(depth_arg) && _operand_consume(depth_arg, args, binding_index, last_uses)
         bring_to_top(depth_arg, true)
         emit_op({ op: "drop" })
         @sm.pop
@@ -4652,18 +4673,18 @@ module RunarCompiler::Codegen
 
       # Extract depth constant from ANF binding
       depth_arg = args[3]
-      depth_value = get_constant_value(depth_arg)
-      if depth_value.nil? || !depth_value.is_a?(Integer)
+      depth = literal_int_at(depth_arg, binding_index)
+      if depth.nil?
         raise "#{func_name}: depth (4th argument) must be a compile-time constant integer literal. " \
               "Got a runtime value for '#{depth_arg}'."
       end
-      depth = depth_value
       if depth < 1 || depth > 64
         raise "#{func_name}: depth must be between 1 and 64, got #{depth}"
       end
 
       # Remove depth from the real stack FIRST (compile-time constant, not runtime).
-      if @sm.has?(depth_arg)
+      # A depth binding that is read again stays.
+      if @sm.has?(depth_arg) && _operand_consume(depth_arg, args, binding_index, last_uses)
         bring_to_top(depth_arg, true)
         emit_op({ op: "drop" })
         @sm.pop

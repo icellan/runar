@@ -900,7 +900,8 @@ class LoweringContext {
   /** Tracks the element refs of array literal bindings for checkMultiSig. */
   private arrayElements: Map<string, string[]> = new Map();
   /** Tracks constant values by binding name (for compile-time constant extraction). */
-  private constValues: Map<string, bigint | string | boolean> = new Map();
+  /** The binding list being lowered; `lowerBindingTask`'s index points into it. */
+  private currentBody: ANFBinding[] = [];
 
   /**
    * Method params whose names collide with a mutable property. Maps the param
@@ -1899,6 +1900,7 @@ class LoweringContext {
         // Terminal if: propagate terminalAssert into both branches
         yield this.lowerIfTask(binding.name, binding.value.cond, binding.value.then, binding.value.else, binding.value.results ?? [], i, lastUses, true);
       } else {
+        this.currentBody = bindings;
         yield this.lowerBindingTask(binding, i, lastUses);
       }
       this.currentSourceLoc = undefined;
@@ -2232,13 +2234,22 @@ class LoweringContext {
     }
     this.pushValue(value);
     this.stackMap.push(bindingName);
-    // Track constant values for compile-time extraction (e.g., Merkle depth)
-    this.constValues.set(bindingName, value);
   }
 
-  /** Look up a compile-time constant value by binding name. Returns null if not a constant. */
-  private getConstantValue(bindingName: string): bigint | string | boolean | null {
-    return this.constValues.get(bindingName) ?? null;
+  /**
+   * F-0404: the integer literal `ref` holds at `bindingIndex` of the body being
+   * lowered, or null. The last binding of the name before that index must be
+   * that literal, and nothing nested in between may bind the name. A name bound
+   * only outside the body (a parameter, an enclosing scope, the caller of an
+   * inlined helper) has no literal here.
+   */
+  private literalIntAt(ref: string, bindingIndex: number): bigint | null {
+    for (let i = bindingIndex - 1; i >= 0; i--) {
+      const { name, value } = this.currentBody[i]!;
+      if (name === ref) return value.kind === 'load_const' && typeof value.value === 'bigint' ? value.value : null;
+      if (bindsNested(value, ref)) return null;
+    }
+    return null;
   }
 
   private pushValue(value: string | bigint | boolean): void {
@@ -4092,6 +4103,7 @@ class LoweringContext {
       const loopLoc = this.currentSourceLoc;
       for (let j = 0; j < body.length; j++) {
         this.currentSourceLoc = body[j]!.sourceLoc ?? loopLoc;
+        this.currentBody = body;
         yield this.lowerBindingTask(body[j]!, j, lastUses);
         this.dropRebindPredecessors(body[j]!.name); // F-0130
         this.currentSourceLoc = loopLoc;
@@ -6996,8 +7008,8 @@ class LoweringContext {
 
     // Extract depth constant from ANF binding
     const depthArg = args[3]!;
-    const depthValue = this.getConstantValue(depthArg);
-    if (depthValue === null || typeof depthValue !== 'bigint') {
+    const depthValue = this.literalIntAt(depthArg, bindingIndex);
+    if (depthValue === null) {
       throw new Error(
         `${func}: depth (4th argument) must be a compile-time constant integer literal. ` +
         `Got a runtime value for '${depthArg}'.`,
@@ -7010,8 +7022,8 @@ class LoweringContext {
 
     // Remove depth value from the real stack FIRST (it's consumed at compile time).
     // Must happen before bringing the 3 runtime args to top, otherwise the stackMap
-    // and real stack get out of sync.
-    if (this.stackMap.has(depthArg)) {
+    // and real stack get out of sync. A depth binding that is read again stays.
+    if (this.stackMap.has(depthArg) && this.operandConsume(depthArg, args, bindingIndex, lastUses)) {
       this.bringToTop(depthArg, true);
       this.emitOp({ op: 'drop' });
       this.stackMap.pop();
@@ -7831,6 +7843,14 @@ function containsOutputIntrinsic(bindings: ANFBinding[]): boolean {
     if (v.kind === 'loop') return containsOutputIntrinsic(v.body);
     return false;
   });
+}
+
+/** True if an `if` arm or loop body inside `value`, at any depth, binds `name`, or a loop iterates it. */
+function bindsNested(value: ANFValue, name: string): boolean {
+  const binds = (body: ANFBinding[]): boolean => body.some((b) => b.name === name || bindsNested(b.value, name));
+  if (value.kind === 'if') return binds(value.then) || binds(value.else);
+  if (value.kind === 'loop') return value.iterVar === name || binds(value.body);
+  return false;
 }
 
 function methodUsesCodePart(bindings: ANFBinding[]): boolean {
