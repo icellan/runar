@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from runar._ripemd160 import ripemd160_digest
 
@@ -849,7 +849,8 @@ def _eval_bindings(
     # non-minimal) length of a prior op's result instead of re-minimising its
     # numeric value. ``env`` stays pure (decoded ints) so state serialization
     # is unaffected. Threaded through nested if/loop branches (shared map);
-    # private-method bodies get a fresh map (see ``_eval_method_call``).
+    # private-method bodies get their own map, seeded with their arguments'
+    # bytes (see ``_eval_method_call``).
     script_bytes: Optional[Dict[str, bytes]] = None,
     # Source-ordered state-class outputs (state continuation + raw), finding G1.
     # Threaded through every recursive walk site alongside ``raw_outputs``.
@@ -988,6 +989,11 @@ def _eval_value(
             if pname in env:
                 return env[pname]
             raise WitnessBytesMissingError(pname)
+        # F-0202: a private helper's parameter slot holds the caller's stack
+        # item, so its raw bytes (seeded under the param name by
+        # ``_eval_method_call``) follow the load. A public method's params have
+        # no entry: this clears.
+        _alias_script_bytes(script_bytes, pname, binding_name)
         return env.get(pname)
 
     if kind == 'load_prop':
@@ -1137,6 +1143,8 @@ def _eval_value(
             intent=intent, state_outputs=state_outputs,
             continuation_taint=continuation_taint,
             ordered_outputs=ordered_outputs,
+            arg_names=value.get('args', []), binding_name=binding_name,
+            caller_script_bytes=script_bytes,
         )
 
     if kind == 'if':
@@ -1833,11 +1841,16 @@ def _eval_method_call(
     state_outputs: Optional[List[dict]] = None,
     continuation_taint: Optional[set] = None,
     ordered_outputs: Optional[List[dict]] = None,
+    arg_names: Sequence[str] = (),
+    binding_name: str = '',
+    caller_script_bytes: Optional[Dict[str, bytes]] = None,
 ) -> Any:
     if data_outputs is None:
         data_outputs = []
     if raw_outputs is None:
         raw_outputs = []
+    if caller_script_bytes is None:
+        caller_script_bytes = {}
     # Look up private method in ANF IR
     if anf and method:
         for m in anf.get('methods', []):
@@ -1856,19 +1869,33 @@ def _eval_method_call(
                     # (ports #172).
                     if 'txPreimage' in caller_env:
                         new_env['txPreimage'] = caller_env['txPreimage']
-                # Map method params to passed args
+                # Map method params to passed args. F-0202: the helper has its
+                # own binding-name scope, so it gets its own side map, never
+                # the caller's; the raw stack bytes of each argument cross the
+                # boundary under the parameter's name.
+                method_script_bytes: Dict[str, bytes] = {}
                 params = m.get('params', [])
                 for i, param in enumerate(params):
                     if i < len(args):
                         new_env[param['name']] = args[i]
+                    if i < len(arg_names) and arg_names[i] in caller_script_bytes:
+                        method_script_bytes[param['name']] = caller_script_bytes[arg_names[i]]
                 # Evaluate method body (strict mode propagates into the callee)
                 body = m.get('body', [])
                 child_delta: Dict[str, Any] = {}
                 _eval_bindings(
                     body, new_env, child_delta, data_outputs, raw_outputs,
                     anf, strict, intent, state_outputs, continuation_taint,
+                    script_bytes=method_script_bytes,
                     ordered_outputs=ordered_outputs,
                 )
+                # The call's value IS the helper's last binding: carry its raw
+                # bytes out, or clear a stale entry under this binding's name.
+                returned = method_script_bytes.get(body[-1]['name']) if body else None
+                if returned is not None:
+                    caller_script_bytes[binding_name] = returned
+                else:
+                    caller_script_bytes.pop(binding_name, None)
                 # Propagate state delta back
                 if state_delta is not None:
                     state_delta.update(child_delta)

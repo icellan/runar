@@ -4139,6 +4139,24 @@
       "reviewer": "fix-session: F-0251 branch output temporaries; independent review: remediation/reviews/group-emit26.md (Fable)",
       "date": "2026-12-23",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/helper-bytes-probe.json",
+      "sha256": "b698db3f9a40798249c66b9d7236bdde65d000af9fe25ed4bec31a50c95edf27",
+      "verified-against": "second-implementation",
+      "reason": "F-0202: NEW cross-SDK ANF-interpreter vector, no existing golden moved (new vectors approved by the user). programs/HelperBytesProbe.runar.ts writes orFive(n << 8n) to intoHelper and shiftByte(n) | 5n to outOfHelper, with n = 2, so a shifted number that is not minimally encoded (the byte 00) crosses a private helper once as an argument and once as a return value before a bitwise OR reads its bytes. The golden (5 and 5) was written by hand from the script's byte rules (00 | 05 = 05), not from an interpreter, and is checked against an independent authority: cross-interpreter.test.ts's script oracle compiles the contract, spends it on the real @bsv/sdk Spend and the state decoded from the continuation equals this golden. The TS reference and the Go, Python, Ruby, Rust and Java drivers (Rust and Java rebuilt from this tree) print the same state in lenient and strict mode; before the fix the Go, Python and Ruby drivers refused the call with 'OP_OR: operands must be same length'. The pre-fix Rust and Java interpreters were not run on this vector (their unit tests refused the same pattern before the fix). The Zig driver was not rebuilt (host Zig 0.17.1); the Zig arm was checked by reading and zig ast-check only.",
+      "reviewer": "fix-session: F-0202 helper raw bytes (author only; independent review pending)",
+      "date": "2026-12-23",
+      "review-status": "pending"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/helper-bytes-probe.json",
+      "sha256": "b698db3f9a40798249c66b9d7236bdde65d000af9fe25ed4bec31a50c95edf27",
+      "verified-against": "second-implementation",
+      "reason": "F-0202: NEW cross-SDK ANF-interpreter vector, no existing golden moved (new vectors approved by the user). programs/HelperBytesProbe.runar.ts writes orFive(n << 8n) to intoHelper and shiftByte(n) | 5n to outOfHelper, with n = 2, so a shifted number that is not minimally encoded (the byte 00) crosses a private helper once as an argument and once as a return value before a bitwise OR reads its bytes. The golden (5 and 5) was written by hand from the script's byte rules (00 | 05 = 05), not from an interpreter, and is checked against an independent authority: cross-interpreter.test.ts's script oracle compiles the contract, spends it on the real @bsv/sdk Spend and the state decoded from the continuation equals this golden. The TS reference and the Go, Python, Ruby, Rust and Java drivers (Rust and Java rebuilt from this tree) print the same state in lenient and strict mode; before the fix the Go, Python and Ruby drivers refused the call with 'OP_OR: operands must be same length'. The pre-fix Rust and Java interpreters were not run on this vector (their unit tests refused the same pattern before the fix). The Zig driver was not rebuilt (host Zig 0.17.1); the Zig arm was checked by reading and zig ast-check only.",
+      "reviewer": "fix-session: F-0202 helper raw bytes (author only; independent review pending)",
+      "date": "2026-12-23",
+      "review-status": "pending"
     }
   ]
 }

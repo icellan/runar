@@ -797,6 +797,11 @@ func anfEvalValue(
 	switch kind {
 	case "load_param":
 		name, _ := value["name"].(string)
+		// F-0202: a private helper's parameter slot holds the caller's stack
+		// item, so its raw bytes (seeded under the param name by the
+		// "method_call" arm) follow the load. A public method's params have no
+		// entry: this clears.
+		anfAliasScriptBytes(scriptBytes, name, bindingName)
 		return env[name]
 
 	case "load_prop":
@@ -959,17 +964,29 @@ func anfEvalValue(
 					if v, ok := env["txPreimage"]; ok {
 						callEnv["txPreimage"] = v
 					}
-					// Map params to arg values
+					// Map params to arg values. F-0202: the helper has its own
+					// binding-name scope, so it gets its own side map, never the
+					// caller's; the raw stack bytes of each argument cross the
+					// boundary under the parameter's name.
+					callScriptBytes := make(map[string][]byte)
 					for j, param := range m.Params {
 						if j < len(argVals) {
 							callEnv[param.Name] = argVals[j]
+							if b, ok := scriptBytes[argNames[j]]; ok {
+								callScriptBytes[param.Name] = b
+							}
 						}
 					}
-					// Evaluate method body. A private method is a fresh stack
-					// frame, so it starts with an empty side map (matching the
-					// TS reference, which passes no scriptBytes across the
-					// method-call boundary).
-					anfEvalBindings(anf, m.Body, callEnv, stateDelta, dataOutputs, rawOutputs, orderedOutputs, strict, fixture, make(map[string][]byte))
+					// Evaluate method body.
+					anfEvalBindings(anf, m.Body, callEnv, stateDelta, dataOutputs, rawOutputs, orderedOutputs, strict, fixture, callScriptBytes)
+					// The call's value IS the helper's last binding: carry its raw
+					// bytes out, or clear a stale entry under this binding's name.
+					delete(scriptBytes, bindingName)
+					if len(m.Body) > 0 {
+						if b, ok := callScriptBytes[m.Body[len(m.Body)-1].Name]; ok {
+							scriptBytes[bindingName] = b
+						}
+					}
 					// Copy updated property values back to caller env
 					for _, prop := range anf.Properties {
 						if v, ok := callEnv[prop.Name]; ok {

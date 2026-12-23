@@ -1138,6 +1138,11 @@ fn eval_value(
     let result = match kind {
         "load_param" => {
             let name = str_field(value, "name");
+            // F-0202: a private helper's parameter slot holds the caller's
+            // stack item, so its raw bytes (seeded under the param name by the
+            // `method_call` arm) follow the load. A public method's params have
+            // no entry: this clears.
+            alias_script_bytes(script_bytes, &name, binding_name);
             env.get(&name).cloned().unwrap_or(Val::Undefined)
         }
 
@@ -1513,17 +1518,30 @@ fn eval_value(
                 if let Some(v) = env.get("txPreimage") {
                     child_env.insert("txPreimage".to_string(), v.clone());
                 }
-                // Map params to args
+                // Map params to args. F-0202: a private method has its own
+                // binding-name scope, so it gets its own side map, never the
+                // caller's; the raw stack bytes of each argument cross the
+                // boundary under the parameter's name.
+                let mut child_script_bytes: HashMap<String, Vec<u8>> = HashMap::new();
                 for (i, param) in method.params.iter().enumerate() {
                     if let Some(arg_val) = call_args.get(i) {
                         child_env.insert(param.name.clone(), arg_val.clone());
                     }
+                    if let Some(raw) = arg_names.get(i).and_then(|n| script_bytes.get(n)) {
+                        child_script_bytes.insert(param.name.clone(), raw.clone());
+                    }
                 }
-                // A private method has its own binding-name scope, so its
-                // byte-array-op results get a fresh side map (mirrors the TS
-                // reference, which calls evalBindings with a default `{}`).
-                let mut child_script_bytes: HashMap<String, Vec<u8>> = HashMap::new();
                 eval_bindings(&method.body, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, &mut child_script_bytes, script_code)?;
+                // The call's value IS the helper's last binding: carry its raw
+                // bytes out, or clear a stale entry under this binding's name.
+                match method.body.last().and_then(|b| child_script_bytes.remove(&b.name)) {
+                    Some(raw) => {
+                        script_bytes.insert(binding_name.to_string(), raw);
+                    }
+                    None => {
+                        script_bytes.remove(binding_name);
+                    }
+                }
                 // Copy property updates back to caller env
                 for prop in &anf.properties {
                     if let Some(v) = child_env.get(&prop.name) {
