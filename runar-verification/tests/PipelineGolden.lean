@@ -1192,7 +1192,7 @@ number. It is pinned from both sides:
 -- 2026-12-12 (Wave 5a-3): 5 secp256k1 fixtures (`convergence-proof`, `ec-demo`,
 -- `ec-primitives`, `ec-unit`, `schnorr-zkp`) live-matched byte-exact:
 -- 102 = baselineMatches (80) + (22 - 0). Every non-Go-only fixture is byte-exact!
-def expectedByteExact : Nat := 102
+def expectedByteExact : Nat := 103
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1622,7 +1622,7 @@ double-push bug in `lowerIf` was closed. Baseline 33 → 34.
 -/
 example : baselineMatches.length + goOnlyFixtures.length
         + cryptoAxiomPending.length + mathBuiltinsPending.length
-        + lowerDivergencePending.length = 103 := by rfl
+        + lowerDivergencePending.length = 104 := by rfl
 
 /-! ### Finding #24 — the hand-maintained counts are pinned to the buckets
 
