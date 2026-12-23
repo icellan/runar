@@ -2022,6 +2022,7 @@ public final class GoParser {
 
         Statement parseExprStatement(SourceLocation loc, boolean consumeSemis) {
             Token targetTok = peek();
+            int targetPos = pos;
             Expression expr = parseExpression();
             if (expr == null) {
                 advance();
@@ -2031,6 +2032,13 @@ public final class GoParser {
 
             // Short variable declaration: name := expr
             if (match(Tok.COLONEQ)) {
+                // F-0718: only a name may stand on the left. `c.Count := x`
+                // became a declaration with an empty name, dropping the state
+                // write.
+                if (pos - 1 != targetPos + 1 || targetTok.kind != Tok.IDENT) {
+                    addError(LexDiag.at(fileName, targetTok.line, targetTok.col,
+                        "the left side of := must be an identifier"));
+                }
                 Expression init = parseExpression();
                 String name = "";
                 if (expr instanceof Identifier id) {

@@ -2477,8 +2477,14 @@ const Parser = struct {
         // Short variable declaration: name := value
         // We detect this post-hoc: if expr is an identifier and next is :=
         if (self.current.kind == .colon_assign) {
+            // F-0718: only a name may stand on the left. `(y) := x` and
+            // `runar.Abs := x` parse to an identifier too, so check that the
+            // left side was exactly one token.
+            const one_token = if (self.prev) |p| p.line == target_tok.line and p.col == target_tok.col else false;
+            if (!one_token) self.addError("the left side of := must be an identifier");
             _ = self.bump(); // consume ':='
             const rhs = self.parseExpression() orelse return null;
+            if (!one_token) return null;
             // Extract the variable name from the LHS identifier
             switch (expr) {
                 .identifier => |id| {
@@ -3915,6 +3921,20 @@ test "F-0274: a binding spelled true or false is refused" {
     try f0272ExpectError(comptime f0274Src("", "\tfalse := b\n\trunar.Assert(false)"), comptime f0274Msg("false"));
     try f0272ExpectError(comptime f0274Src("", "\tvar true runar.Bool = b\n\trunar.Assert(true)"), comptime f0274Msg("true"));
     try f0272ExpectError(comptime f0274Src("", "\tfor true := 0; true < 2; true++ {\n\t\trunar.Assert(b)\n\t}"), comptime f0274Msg("true"));
+}
+
+// F-0718 (CL-BUG-159): only a name may stand left of `:=`. A parenthesised name
+// and a `runar.` member parse to an identifier, so this tier declared a local
+// named after them.
+// Proves: each left side is refused. Does NOT prove: the other tiers (see
+// conformance/negatives/f0718-go-define-non-name-parity.test.ts).
+test "F-0718: a non-name left side of := is refused" {
+    const want = "the left side of := must be an identifier";
+    try f0272ExpectError(comptime f0274Src("", "\tc.K := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\t(y) := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\trunar.Abs := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\trunar.Bigint(y) := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\ta + 1 := a"), want);
 }
 
 test "F-0274: a parameter named True is an ordinary name" {

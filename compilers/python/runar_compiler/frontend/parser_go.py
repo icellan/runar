@@ -1941,6 +1941,7 @@ class _GoParser:
     ) -> Statement | None:
         """Parse an expression statement, assignment, short var decl, or inc/dec."""
         target_tok = self.peek()
+        target_pos = self.pos
         expr = self._parse_expression()
         if expr is None:
             self.advance()
@@ -1950,6 +1951,15 @@ class _GoParser:
 
         # Short variable declaration: name := expr
         if self.match(TOK_COLONEQ):
+            # F-0718: only a name may stand on the left. `c.Count := x` became
+            # a declaration with an empty name, dropping the state write.
+            if self.pos - 1 != target_pos + 1 or target_tok.kind != TOK_IDENT:
+                self.errors.append(
+                    lex_error(
+                        "the left side of := must be an identifier",
+                        self.file_name, target_tok.line, target_tok.col,
+                    )
+                )
             init = self._parse_expression()
             name = ""
             if isinstance(expr, Identifier):

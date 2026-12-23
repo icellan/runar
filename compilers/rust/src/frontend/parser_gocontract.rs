@@ -2267,12 +2267,22 @@ impl<'a> GoParser<'a> {
 
     fn parse_ident_statement(&mut self, loc: SourceLocation) -> Option<Statement> {
         let lhs_tok = self.current().typ.clone();
+        let lhs_pos = self.pos;
         // Parse the left-hand side expression
         let lhs = self.parse_expr()?;
 
         match self.current().typ.clone() {
             TokenType::ColonEq => {
                 // name := expr
+                // F-0718: only a name may stand on the left. `c.Count := x`
+                // became a declaration with an empty name, dropping the state
+                // write.
+                if self.pos != lhs_pos + 1 {
+                    self.errors.push(Diagnostic::error(
+                        "the left side of := must be an identifier",
+                        Some(loc.clone()),
+                    ));
+                }
                 self.advance();
                 let rhs = self.parse_expr()?;
                 let name = if let Expression::Identifier { name, .. } = &lhs {
