@@ -1231,7 +1231,7 @@ the terminal assert).
 2026-12-07: 102 -> 103 for `post-quantum-wots-plus` (RFC 8391 verifyWOTSPlus;
 byte-exact via `Stack/WotsPlus.lean`, in `baselineMatches`).
 -/
-def expectedFixtureTotal : Nat := 103
+def expectedFixtureTotal : Nat := 104
 
 def baselineMatches : List String := [
   -- 2026-09 R-010 Lean port: 20 pre-R-010 matches plus 19 recovered
