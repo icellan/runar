@@ -19,12 +19,14 @@ and reports, with the diagnostics all seven tiers share
 (conformance/negatives/ir-stateful-scaffold-cases.json), the first of: (1) the
 auto-injected parameters, (2) the prologue or (3) the continuation differ, or
 (4) a scaffolding binding, or an output the continuation commits to, is bound
-more than once or shares a property or parameter name.
+more than once or shares a property or parameter name, or (5) a name the method
+or a private method it reaches uses can take or drop one of those values.
 """
 
 from __future__ import annotations
 
 import json
+import re
 
 from runar_compiler.ir.types import ANFBinding, ANFMethod, ANFProgram, ANFValue
 
@@ -171,8 +173,9 @@ def _uncommitted_arm(bindings: list[ANFBinding], in_scope: set[str]) -> tuple[st
     its outputs (state, then data; a nested output-carrying `if` counts once), or
     with empty bytes when it has none. Any other last binding leaves an output
     uncommitted. A name in that chain must be bound once in the arm and must not be
-    a property, a parameter or a binding that precedes the arm: a reader of that name
-    would otherwise take the output in its place.
+    a property, a parameter or any name made before the arm: a reader of that name
+    would otherwise take the output in its place. Names made inside an earlier `if`
+    or loop count, because lowering can leave their slots (`results`, loop bodies).
     Returns (arm, `if` name)."""
     taken = set(in_scope)
     for b in bindings:
@@ -186,7 +189,9 @@ def _uncommitted_arm(bindings: list[ANFBinding], in_scope: set[str]) -> tuple[st
             hit = _uncommitted_arm(n, taken)
             if hit is not None:
                 return hit
-        taken.add(b.name)
+        made: dict[str, int] = {}
+        _collect_names([b], made)
+        taken.update(made)
     return None
 
 
@@ -358,6 +363,115 @@ def _collect_names(bindings: list[ANFBinding], counts: dict[str, int]) -> None:
             _collect_names(n, counts)
 
 
+def _reached_methods(program: ANFProgram, method: ANFMethod) -> list[ANFMethod]:
+    """The private methods `method` reaches through method_calls, each once, in call order."""
+    privates = {
+        m.name: m for m in program.methods if not m.is_public and m.name != "constructor"
+    }
+    reached: dict[str, ANFMethod] = {}
+
+    def walk(bindings: list[ANFBinding]) -> None:
+        for b in bindings:
+            if b.value.kind == "method_call":
+                target = privates.get(b.value.method or "")
+                if target is not None and target.name not in reached:
+                    reached[target.name] = target
+                    walk(target.body)
+            for n in _nested(b.value):
+                walk(n)
+
+    walk(method.body)
+    return list(reached.values())
+
+
+def _collect_output_names(bindings: list[ANFBinding], in_arm: bool, names: dict[str, None]) -> None:
+    """Every output, and every binding that concatenates the outputs of an if arm."""
+    outputs = [b for b in bindings if _contains([b], _STATE_OUTPUT_KINDS | _DATA_OUTPUT_KINDS)]
+    names.update(dict.fromkeys(b.name for b in outputs))
+    if in_arm and len(outputs) > 1:
+        names.update(dict.fromkeys(b.name for b in bindings[1 - len(outputs):]))
+    for b in bindings:
+        for n in _nested(b.value):
+            _collect_output_names(n, b.value.kind == "if", names)
+
+
+def _slot_capture_problem(
+    method: ANFMethod, reached: list[ANFMethod], committed: dict[str, None],
+) -> str | None:
+    """F-0987: the first place, in the method or a private method it reaches, that
+    could make stack lowering take another value for a committed one, or drop it.
+    Lowering finds every value by name on one stack, and inlines private methods
+    onto it. So a committed name must be plain (a hidden caller slot is called
+    `<name>#...`, an implicit one starts with `_`), and no parameter, loop
+    variable, `if` result or load_param / load_prop may use it. A method_call
+    drops the slot its object names, so that object must be an `@this` binding.
+    A private method's own bindings may share a committed name, as the frontends'
+    `t<N>` do: lowering hides the caller's slot during the call (X-0004).
+    """
+    for n in committed:
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", n) is None:
+            return f"commits to '{n}', a name that is not a letter followed by letters, digits or underscores"
+
+    def uses(m: ANFMethod, what: str, name: str | None) -> str | None:
+        if (name or "").split("#")[0] not in committed:
+            return None
+        return (
+            f"uses '{name}' as {what} in '{m.name}', but an output or an injected binding has "
+            f"that name: values are found by name, so one could stand in for the other"
+        )
+
+    for m in [method, *reached]:
+        for p in m.params:
+            hit = uses(m, "a parameter", p.name)
+            if hit is not None:
+                return hit
+        values = {p.name for p in m.params}
+        this_refs: set[str] = set()
+
+        def classify(bindings: list[ANFBinding]) -> None:
+            for b in bindings:
+                v = b.value
+                is_this = v.kind == "load_const" and v.const_string == "@this"
+                (this_refs if is_this else values).add(b.name)
+                if v.kind == "loop" and v.iter_var:
+                    values.add(v.iter_var)
+                if v.kind == "if":
+                    values.update(v.results or [])
+                for n in _nested(v):
+                    classify(n)
+
+        classify(m.body)
+
+        def walk(bindings: list[ANFBinding]) -> str | None:
+            for b in bindings:
+                v = b.value
+                hit: str | None = None
+                if v.kind == "loop":
+                    hit = uses(m, "a loop variable", v.iter_var)
+                elif v.kind == "if":
+                    for r in v.results or []:
+                        hit = hit or uses(m, "an if result", r)
+                elif v.kind in ("load_param", "load_prop"):
+                    hit = uses(m, f"a {v.kind} name", v.name)
+                elif v.kind == "method_call" and (v.object not in this_refs or v.object in values):
+                    hit = (
+                        f"has a method_call in '{m.name}' on object '{v.object or ''}', which is not "
+                        f"bound to @this only: the call drops the value of that name"
+                    )
+                if hit is not None:
+                    return hit
+                for n in _nested(v):
+                    hit = walk(n)
+                    if hit is not None:
+                        return hit
+            return None
+
+        hit = walk(m.body)
+        if hit is not None:
+            return hit
+    return None
+
+
 def _scaffold(method: str, detail: str) -> str:
     return (
         f"stateful method '{method}' does not carry the scaffolding "
@@ -480,6 +594,13 @@ def stateful_scaffold_error(program: ANFProgram) -> str | None:
                     f"no property or parameter uses: the injected scaffolding binds it or the "
                     f"continuation commits to it"
                 )
+
+        # (5) nothing else the method lowers can take or drop those values.
+        committed = dict.fromkeys(b.name for b in checked)
+        _collect_output_names(m.body, False, committed)
+        problem = _slot_capture_problem(m, _reached_methods(program, m), committed)
+        if problem is not None:
+            return f"stateful method '{m.name}' {problem}"
     return None
 
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"regexp"
 	"strings"
 
 	"github.com/icellan/runar/compilers/go/frontend"
@@ -30,7 +31,9 @@ import (
 // (conformance/negatives/ir-stateful-scaffold-cases.json), when (1) the
 // auto-injected parameters, (2) the prologue or (3) the continuation differ,
 // or (4) a scaffolding binding, or an output the continuation commits to, is
-// bound more than once or shares a property or parameter name.
+// bound more than once or shares a property or parameter name, or (5) a name
+// the method or a private method it reaches uses can take or drop one of those
+// values.
 
 type scaffoldEmitter struct {
 	taken map[string]bool
@@ -195,8 +198,9 @@ func scaffoldLoopBodyOutput(bindings []ir.ANFBinding, inLoop bool) string {
 // its outputs (state, then data; a nested output-carrying `if` counts once), or
 // with empty bytes when it has none. Any other last binding leaves an output
 // uncommitted. A name in that chain must be bound once in the arm and must not be
-// a property, a parameter or a binding that precedes the arm: a reader of that name
-// would otherwise take the output in its place.
+// a property, a parameter or any name made before the arm: a reader of that name
+// would otherwise take the output in its place. Names made inside an earlier `if`
+// or loop count, because lowering can leave their slots (`results`, loop bodies).
 func scaffoldUncommittedArm(bindings []ir.ANFBinding, inScope map[string]bool) (arm, name string) {
 	taken := maps.Clone(inScope)
 	for i := range bindings {
@@ -214,7 +218,11 @@ func scaffoldUncommittedArm(bindings []ir.ANFBinding, inScope map[string]bool) (
 				return a, nm
 			}
 		}
-		taken[bindings[i].Name] = true
+		made := map[string]int{}
+		scaffoldCollectNames(bindings[i:i+1], made)
+		for n := range made {
+			taken[n] = true
+		}
 	}
 	return "", ""
 }
@@ -440,6 +448,152 @@ func scaffoldCollectNames(bindings []ir.ANFBinding, counts map[string]int) {
 	}
 }
 
+// scaffoldReachedMethods lists the private methods `method` reaches through method_calls, each once, in call order.
+func scaffoldReachedMethods(program *ir.ANFProgram, m *ir.ANFMethod) []*ir.ANFMethod {
+	privates := map[string]*ir.ANFMethod{}
+	for i := range program.Methods {
+		if !program.Methods[i].IsPublic && program.Methods[i].Name != "constructor" {
+			privates[program.Methods[i].Name] = &program.Methods[i]
+		}
+	}
+	var reached []*ir.ANFMethod
+	visited := map[string]bool{}
+	var walk func([]ir.ANFBinding)
+	walk = func(bindings []ir.ANFBinding) {
+		for i := range bindings {
+			v := &bindings[i].Value
+			if v.Kind == "method_call" {
+				if t, ok := privates[v.Method]; ok && !visited[t.Name] {
+					visited[t.Name] = true
+					reached = append(reached, t)
+					walk(t.Body)
+				}
+			}
+			for _, n := range scaffoldNested(v) {
+				walk(n)
+			}
+		}
+	}
+	walk(m.Body)
+	return reached
+}
+
+// scaffoldOutputNames appends every output, and every binding that
+// concatenates the outputs of an if arm.
+func scaffoldOutputNames(bindings []ir.ANFBinding, inArm bool, names []string) []string {
+	outputs := 0
+	for i := range bindings {
+		if scaffoldContains(bindings[i:i+1], scaffoldStateOutputKinds) || scaffoldContains(bindings[i:i+1], scaffoldDataOutputKinds) {
+			outputs++
+			names = append(names, bindings[i].Name)
+		}
+	}
+	if inArm && outputs > 1 {
+		for _, b := range bindings[len(bindings)-(outputs-1):] {
+			names = append(names, b.Name)
+		}
+	}
+	for i := range bindings {
+		for _, n := range scaffoldNested(&bindings[i].Value) {
+			names = scaffoldOutputNames(n, bindings[i].Value.Kind == "if", names)
+		}
+	}
+	return names
+}
+
+var scaffoldPlainName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+
+// F-0987: the first place, in the method or a private method it reaches, that
+// could make stack lowering take another value for a committed one, or drop it.
+// Lowering finds every value by name on one stack, and inlines private methods
+// onto it. So a committed name must be plain (a hidden caller slot is called
+// `<name>#...`, an implicit one starts with `_`), and no parameter, loop
+// variable, `if` result or load_param / load_prop may use it. A method_call
+// drops the slot its object names, so that object must be an `@this` binding.
+// A private method's own bindings may share a committed name, as the frontends'
+// `t<N>` do: lowering hides the caller's slot during the call (X-0004).
+func scaffoldSlotCaptureProblem(method *ir.ANFMethod, reached []*ir.ANFMethod, committed []string) string {
+	isCommitted := map[string]bool{}
+	for _, n := range committed {
+		if !scaffoldPlainName.MatchString(n) {
+			return fmt.Sprintf("commits to '%s', a name that is not a letter followed by letters, digits or underscores", n)
+		}
+		isCommitted[n] = true
+	}
+	for _, m := range append([]*ir.ANFMethod{method}, reached...) {
+		uses := func(what, name string) string {
+			if base, _, _ := strings.Cut(name, "#"); !isCommitted[base] {
+				return ""
+			}
+			return fmt.Sprintf("uses '%s' as %s in '%s', but an output or an injected binding has that name: values are found by name, so one could stand in for the other", name, what, m.Name)
+		}
+		values, thisRefs := map[string]bool{}, map[string]bool{}
+		for _, p := range m.Params {
+			if hit := uses("a parameter", p.Name); hit != "" {
+				return hit
+			}
+			values[p.Name] = true
+		}
+		var classify func([]ir.ANFBinding)
+		classify = func(bindings []ir.ANFBinding) {
+			for i := range bindings {
+				v := &bindings[i].Value
+				if v.Kind == "load_const" && v.ConstString != nil && *v.ConstString == "@this" {
+					thisRefs[bindings[i].Name] = true
+				} else {
+					values[bindings[i].Name] = true
+				}
+				if v.Kind == "loop" {
+					values[v.IterVar] = true
+				}
+				for _, r := range v.Results {
+					values[r] = true
+				}
+				for _, n := range scaffoldNested(v) {
+					classify(n)
+				}
+			}
+		}
+		classify(m.Body)
+		var walk func([]ir.ANFBinding) string
+		walk = func(bindings []ir.ANFBinding) string {
+			for i := range bindings {
+				v := &bindings[i].Value
+				hit := ""
+				switch v.Kind {
+				case "loop":
+					hit = uses("a loop variable", v.IterVar)
+				case "if":
+					for _, r := range v.Results {
+						if hit == "" {
+							hit = uses("an if result", r)
+						}
+					}
+				case "load_param", "load_prop":
+					hit = uses("a "+v.Kind+" name", v.Name)
+				case "method_call":
+					if !thisRefs[v.Object] || values[v.Object] {
+						hit = fmt.Sprintf("has a method_call in '%s' on object '%s', which is not bound to @this only: the call drops the value of that name", m.Name, v.Object)
+					}
+				}
+				if hit != "" {
+					return hit
+				}
+				for _, n := range scaffoldNested(v) {
+					if hit := walk(n); hit != "" {
+						return hit
+					}
+				}
+			}
+			return ""
+		}
+		if hit := walk(m.Body); hit != "" {
+			return hit
+		}
+	}
+	return ""
+}
+
 func scaffoldError(method, detail string) error {
 	return fmt.Errorf("IR validation: stateful method '%s' does not carry the scaffolding StatefulSmartContract lowering injects: %s", method, detail)
 }
@@ -603,6 +757,16 @@ func checkIRStatefulScaffolding(program *ir.ANFProgram) error {
 			if counts[b.Name]-inner[b.Name] != 1 || props[b.Name] || params[b.Name] {
 				return fmt.Errorf("IR validation: stateful method '%s' must bind '%s' exactly once, under a name no property or parameter uses: the injected scaffolding binds it or the continuation commits to it", m.Name, b.Name)
 			}
+		}
+
+		// (5) nothing else the method lowers can take or drop those values.
+		var committed []string
+		for _, b := range checked {
+			committed = append(committed, b.Name)
+		}
+		committed = scaffoldOutputNames(m.Body, false, committed)
+		if problem := scaffoldSlotCaptureProblem(m, scaffoldReachedMethods(program, m), committed); problem != "" {
+			return fmt.Errorf("IR validation: stateful method '%s' %s", m.Name, problem)
 		}
 	}
 	return nil

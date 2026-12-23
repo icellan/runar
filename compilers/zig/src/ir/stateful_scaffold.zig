@@ -21,7 +21,8 @@
 //! required_fields.lastDiagnostic()), when (1) the auto-injected parameters,
 //! (2) the prologue or (3) the continuation differ, or (4) a scaffolding
 //! binding, or an output the continuation commits to, is bound more than once
-//! or shares a property or parameter name.
+//! or shares a property or parameter name, or (5) a name the method or a private
+//! method it reaches uses can take or drop one of those values.
 
 const std = @import("std");
 const types = @import("types.zig");
@@ -220,8 +221,9 @@ fn loopBodyOutput(bindings: []const types.ANFBinding, in_loop: bool) ?[]const u8
 /// its outputs (state, then data; a nested output-carrying `if` counts once), or
 /// with empty bytes when it has none. Any other last binding leaves an output
 /// uncommitted. A name in that chain must be bound once in the arm and must not be
-/// a property, a parameter or a binding that precedes the arm: a reader of that name
-/// would otherwise take the output in its place.
+/// a property, a parameter or any name made before the arm: a reader of that name
+/// would otherwise take the output in its place. Names made inside an earlier `if`
+/// or loop count, because lowering can leave their slots (`results`, loop bodies).
 const UncommittedArm = struct { arm: []const u8, name: []const u8 };
 
 /// `taken` holds the names in scope; this call's additions are popped on return.
@@ -242,9 +244,29 @@ fn uncommittedArm(alloc: std.mem.Allocator, bindings: []const types.ANFBinding, 
             .loop => |v| if (try uncommittedArm(alloc, v.body, taken)) |hit| return hit,
             else => {},
         }
-        try taken.append(alloc, b.name);
+        try appendMadeNames(alloc, taken, bindings[i .. i + 1]);
     }
     return null;
+}
+
+/// Every name the bindings make: their own, `if` results, loop variables and
+/// what nested bodies make.
+fn appendMadeNames(alloc: std.mem.Allocator, names: *std.ArrayListUnmanaged([]const u8), bindings: []const types.ANFBinding) Error!void {
+    for (bindings) |b| {
+        try names.append(alloc, b.name);
+        switch (b.value) {
+            .@"if" => |v| {
+                for (v.results) |r| try names.append(alloc, r);
+                try appendMadeNames(alloc, names, v.then);
+                try appendMadeNames(alloc, names, v.@"else");
+            },
+            .loop => |v| {
+                try names.append(alloc, v.iter_var);
+                try appendMadeNames(alloc, names, v.body);
+            },
+            else => {},
+        }
+    }
 }
 
 fn isTaken(taken: []const []const u8, name: []const u8) bool {
@@ -445,6 +467,160 @@ fn appendPreorder(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(*const 
     }
 }
 
+/// The private methods `method` reaches through method_calls, each once, in call order.
+fn appendReached(alloc: std.mem.Allocator, methods: []const types.ANFMethod, bindings: []const types.ANFBinding, reached: *std.ArrayListUnmanaged(*const types.ANFMethod)) Error!void {
+    for (bindings) |b| {
+        switch (b.value) {
+            .method_call => |mc| for (methods) |*t| {
+                if (t.is_public or std.mem.eql(u8, t.name, "constructor") or !std.mem.eql(u8, t.name, mc.method)) continue;
+                const seen = for (reached.items) |r| {
+                    if (std.mem.eql(u8, r.name, t.name)) break true;
+                } else false;
+                if (seen) break;
+                try reached.append(alloc, t);
+                try appendReached(alloc, methods, t.body, reached);
+                break;
+            },
+            .@"if" => |v| {
+                try appendReached(alloc, methods, v.then, reached);
+                try appendReached(alloc, methods, v.@"else", reached);
+            },
+            .loop => |v| try appendReached(alloc, methods, v.body, reached),
+            else => {},
+        }
+    }
+}
+
+/// Every output, and every binding that concatenates the outputs of an if arm.
+fn appendOutputNames(alloc: std.mem.Allocator, names: *std.ArrayListUnmanaged([]const u8), bindings: []const types.ANFBinding, in_arm: bool) Error!void {
+    var outputs: usize = 0;
+    for (bindings, 0..) |b, i| {
+        const self = bindings[i .. i + 1];
+        if (contains(self, isStateOutput) or contains(self, isDataOutput)) {
+            outputs += 1;
+            try names.append(alloc, b.name);
+        }
+    }
+    if (in_arm and outputs > 1) {
+        for (bindings[bindings.len - (outputs - 1) ..]) |b| try names.append(alloc, b.name);
+    }
+    for (bindings) |b| {
+        switch (b.value) {
+            .@"if" => |v| {
+                try appendOutputNames(alloc, names, v.then, true);
+                try appendOutputNames(alloc, names, v.@"else", true);
+            },
+            .loop => |v| try appendOutputNames(alloc, names, v.body, false),
+            else => {},
+        }
+    }
+}
+
+fn isPlainName(name: []const u8) bool {
+    if (name.len == 0 or !std.ascii.isAlphabetic(name[0])) return false;
+    for (name) |ch| {
+        if (!std.ascii.isAlphanumeric(ch) and ch != '_') return false;
+    }
+    return true;
+}
+
+/// Whether `name` is bound in `m`, and only ever to `@this`.
+fn isThisOnly(m: *const types.ANFMethod, name: []const u8) bool {
+    for (m.params) |p| {
+        if (std.mem.eql(u8, p.name, name)) return false;
+    }
+    const this_count = countThis(m.body, name);
+    return this_count > 0 and this_count == countName(m.body, name);
+}
+
+fn countThis(bindings: []const types.ANFBinding, name: []const u8) usize {
+    var n: usize = 0;
+    for (bindings) |b| {
+        switch (b.value) {
+            .load_const => |v| {
+                if (std.mem.eql(u8, b.name, name) and v.value == .string and std.mem.eql(u8, v.value.string, "@this")) n += 1;
+            },
+            .@"if" => |v| n += countThis(v.then, name) + countThis(v.@"else", name),
+            .loop => |v| n += countThis(v.body, name),
+            else => {},
+        }
+    }
+    return n;
+}
+
+fn captures(method: []const u8, m: *const types.ANFMethod, committed: []const []const u8, what: []const u8, name: []const u8) bool {
+    const end = std.mem.indexOfScalar(u8, name, '#') orelse name.len;
+    if (!isTaken(committed, name[0..end])) return false;
+    required_fields.setDiag(
+        "IR validation: stateful method '{s}' uses '{s}' as {s} in '{s}', but an output or an injected binding has that name: values are found by name, so one could stand in for the other",
+        .{ method, name, what, m.name },
+    );
+    return true;
+}
+
+/// F-0987: the first place, in the method or a private method it reaches, that
+/// could make stack lowering take another value for a committed one, or drop it.
+/// Lowering finds every value by name on one stack, and inlines private methods
+/// onto it. So a committed name must be plain (a hidden caller slot is called
+/// `<name>#...`, an implicit one starts with `_`), and no parameter, loop
+/// variable, `if` result or load_param / load_prop may use it. A method_call
+/// drops the slot its object names, so that object must be an `@this` binding.
+/// A private method's own bindings may share a committed name, as the frontends'
+/// `t<N>` do: lowering hides the caller's slot during the call (X-0004).
+/// Returns whether it found one; the diagnostic is set then.
+fn hasSlotCapture(method: *const types.ANFMethod, reached: []const *const types.ANFMethod, committed: []const []const u8) bool {
+    for (committed) |n| {
+        if (!isPlainName(n)) {
+            required_fields.setDiag(
+                "IR validation: stateful method '{s}' commits to '{s}', a name that is not a letter followed by letters, digits or underscores",
+                .{ method.name, n },
+            );
+            return true;
+        }
+    }
+    if (methodCaptures(method.name, method, committed)) return true;
+    for (reached) |m| {
+        if (methodCaptures(method.name, m, committed)) return true;
+    }
+    return false;
+}
+
+fn methodCaptures(method: []const u8, m: *const types.ANFMethod, committed: []const []const u8) bool {
+    for (m.params) |p| {
+        if (captures(method, m, committed, "a parameter", p.name)) return true;
+    }
+    return bodyCaptures(method, m, m.body, committed);
+}
+
+fn bodyCaptures(method: []const u8, m: *const types.ANFMethod, bindings: []const types.ANFBinding, committed: []const []const u8) bool {
+    for (bindings) |b| {
+        switch (b.value) {
+            .loop => |v| {
+                if (captures(method, m, committed, "a loop variable", v.iter_var)) return true;
+                if (bodyCaptures(method, m, v.body, committed)) return true;
+            },
+            .@"if" => |v| {
+                for (v.results) |r| {
+                    if (captures(method, m, committed, "an if result", r)) return true;
+                }
+                if (bodyCaptures(method, m, v.then, committed)) return true;
+                if (bodyCaptures(method, m, v.@"else", committed)) return true;
+            },
+            .load_param => |v| if (captures(method, m, committed, "a load_param name", v.name)) return true,
+            .load_prop => |v| if (captures(method, m, committed, "a load_prop name", v.name)) return true,
+            .method_call => |v| if (!isThisOnly(m, v.object)) {
+                required_fields.setDiag(
+                    "IR validation: stateful method '{s}' has a method_call in '{s}' on object '{s}', which is not bound to @this only: the call drops the value of that name",
+                    .{ method, m.name, v.object },
+                );
+                return true;
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
 fn mismatch(method: []const u8, section: []const u8, index: usize, e: Exp) Error {
     required_fields.setDiag(
         "IR validation: stateful method '{s}' does not carry the scaffolding StatefulSmartContract lowering injects: {s} binding {d} must be {s}",
@@ -614,6 +790,16 @@ pub fn check(alloc: std.mem.Allocator, properties: []const types.ANFProperty, me
                 return Error.StatefulScaffoldMismatch;
             }
         }
+
+        // (5) nothing else the method lowers can take or drop those values.
+        var committed: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer committed.deinit(alloc);
+        for (checked.items) |b| try committed.append(alloc, b.name);
+        try appendOutputNames(alloc, &committed, m.body, false);
+        var reached: std.ArrayListUnmanaged(*const types.ANFMethod) = .empty;
+        defer reached.deinit(alloc);
+        try appendReached(alloc, methods, m.body, &reached);
+        if (hasSlotCapture(&m, reached.items, committed.items)) return Error.StatefulScaffoldMismatch;
     }
 }
 
