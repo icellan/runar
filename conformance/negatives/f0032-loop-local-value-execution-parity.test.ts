@@ -91,6 +91,9 @@ const WRONG_BEFORE: Record<string, Shape> = {
   ArmIfLoopThenRead: s(lap(`if (step > 0n) { if (step > 1n) { ${AL} } w = w + acc; }`)),
   // Lost between laps, whether or not anything reads `acc` after the loop.
   LostBetweenLaps: s(lap('if (step > 0n) { acc = step + i; } acc = acc + 1n; w = w + acc;'), { acc: false }),
+  FirstLapLoopThenRead: s(lap(`if (i < 1n) { ${AL} } w = w + acc;`), { acc: false }),
+  FirstLapLoopThenRebind: s(lap(`if (i < 1n) { ${AL} } acc = acc + 1n; w = w + acc;`), { acc: false }),
+  ArmFirstLapLoopThenRead: s(lap(`if (step >= 0n) { if (i < 1n) { ${AL} } w = w + acc; }`), { acc: false }),
   ReadFirstThenIf: s(lap('acc += 1n; w += acc; if (i > 0n) { acc = step + i; }')),
   ReadFirstThenIfUnread: s(lap('acc += 1n; w += acc; if (i > 0n) { acc = step + i; }'), { acc: false }),
 };
