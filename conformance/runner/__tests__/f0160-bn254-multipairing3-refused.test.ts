@@ -124,11 +124,13 @@ function shapes(call: Record<string, unknown>, load: PreLoad, props: boolean): [
       { name: 'l', value: { kind: 'loop', count: 1, start: 0, step: 1, iterVar: 'i', body: [...loads, r] } },
       ...TRUE_ASSERT,
     ])])],
+    // With `pre` from properties the helper takes only the pairs: an --ir helper
+    // parameter named like a property is refused earlier, by the loader (F-0409).
     ['private-helper', program(props, [
-      { name: 'pair', isPublic: false, params: PARAMS, body: [...loads, r] },
+      { name: 'pair', isPublic: false, params: props ? PARAMS.slice(0, PAIRS.length) : PARAMS, body: [...loads, r] },
       check([
-        ...PAIR_LOADS, ...PRE.map((_, i) => fromParam(i)),
-        { name: 'x', value: { kind: 'method_call', object: 'this', method: 'pair', args: ARGS } },
+        ...PAIR_LOADS, ...(props ? [] : PRE.map((_, i) => fromParam(i))),
+        { name: 'x', value: { kind: 'method_call', object: 'this', method: 'pair', args: props ? ARGS.slice(0, PAIRS.length) : ARGS } },
         { name: 'a', value: { kind: 'assert', value: 'x' } },
       ]),
     ])],
@@ -204,6 +206,14 @@ const REVIEW_PROBES = [
   'd3_rawscript_slots_UnsafeSmartContract.json',
 ];
 
+// B1 reads the caller's k0..k11 from inside the helper. Since X-0004 (c23deb24d)
+// a helper cannot see its caller's stack names, so these four tiers refuse at
+// the first such read, before they reach the builtin. Go and Java refuse the
+// builtin itself.
+const B1 = 'b1_noslot_assert_in_helper_all12.json';
+const B1_LEAK_REFUSED_BY = ['ts', 'rust', 'python', 'ruby'];
+const B1_LEAK_REFUSAL = /value ['"]k0['"] not found on stack/i;
+
 const SPAWN_TIMEOUT = 240_000;
 const GO_REFUSAL = 'bn254MultiPairing3() is refused: its twelve pre arguments are an unconstrained Fp12';
 
@@ -220,11 +230,12 @@ function checkForge(label: string, tiers: Tier[], input: string): void {
     it(`${label}: ${tier.id} refuses a user-level bn254MultiPairing3 call`, () => {
       const { verdict, diag } = judge(tier, input);
       expect(verdict, `${tier.id} compiled bn254MultiPairing3 (${label})`).toBe('rejected');
-      // Every tier must refuse BECAUSE of bn254MultiPairing3, not some
-      // unrelated shape error (zig --ir prints only "error: InvalidBuiltin";
+      // Every tier must refuse BECAUSE of bn254MultiPairing3 (or, for B1, of
+      // the name leak it needs), not some unrelated shape error (zig --ir prints only "error: InvalidBuiltin";
       // the shadow control below shows the harness drives each tier).
       if (!(label.startsWith('--ir') && tier.id === 'zig')) {
-        expect(diag, `${tier.id} refused for another reason`).toMatch(/bn254MultiPairing3/);
+        const reason = label.endsWith(B1) && B1_LEAK_REFUSED_BY.includes(tier.id) ? B1_LEAK_REFUSAL : /bn254MultiPairing3/;
+        expect(diag, `${tier.id} refused for another reason`).toMatch(reason);
       }
       if (tier.id === 'go') expect(diag).toContain(GO_REFUSAL);
     }, SPAWN_TIMEOUT);

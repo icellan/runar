@@ -331,13 +331,6 @@ const UNCHANGED: Record<string, Shape> = {
     acc = acc * 10n + b;`,
     cases: [[true, 34n], [false, 37n]],
   },
-  ThreeLocalsMix: {
-    body: `    let b = 1n;
-    let d = 2n;
-    if (c) { d = 5n; for (let i = 0n; i < 2n; i++) { acc += 1n; b += d; } } else { b = 3n; }
-    acc = acc * 100n + b * 10n + d;`,
-    cases: [[true, 315n], [false, 32n]],
-  },
   ElseIfChainLoop: {
     body: `    let b = 0n;
     if (c) { ${L3} } else if (e > 100n) { b = 1n; } else { b = 2n; ${L3} }
@@ -367,12 +360,6 @@ const UNCHANGED: Record<string, Shape> = {
     if (c) { for (let i = 0n; i < 3n; i++) { acc += 1n; assert(acc > b); b = acc; } }
     acc = acc * 10n + b;`,
     cases: [[true, 33n], [false, 0n]],
-  },
-  ReadBackElseAssignsBoth: {
-    body: `    let b = 0n;
-    if (c) { ${RB(3)} } else { b = 4n; acc = 0n; }
-    acc = acc * 10n + b;`,
-    cases: [[true, 33n], [false, 4n]],
   },
   ReadBackUnderIfInLoop: {
     body: `    let b = 0n;
@@ -499,6 +486,24 @@ const MOVED_STILL_CORRECT: Record<string, Shape> = {
     if (c) { b = this.s(3n); } else { b = 4n; }
     acc = b * 10n + x;`,
     cases: [[true, 67n], [false, 47n]],
+  },
+  // Main's #315 (f816c56e0, merged here in ced9d18a4) stopped over-counting how
+  // far the results sink back when a shallower stale slot is dropped after a
+  // deeper one. These two came out 1 and 3 bytes shorter; the old and the new
+  // script both accept exactly the source's value on both paths. They were
+  // pinned in UNCHANGED before that.
+  ThreeLocalsMix: {
+    body: `    let b = 1n;
+    let d = 2n;
+    if (c) { d = 5n; for (let i = 0n; i < 2n; i++) { acc += 1n; b += d; } } else { b = 3n; }
+    acc = acc * 100n + b * 10n + d;`,
+    cases: [[true, 315n], [false, 32n]],
+  },
+  ReadBackElseAssignsBoth: {
+    body: `    let b = 0n;
+    if (c) { ${RB(3)} } else { b = 4n; acc = 0n; }
+    acc = acc * 10n + b;`,
+    cases: [[true, 33n], [false, 4n]],
   },
 };
 
@@ -628,7 +633,6 @@ const NESTED_UNCHANGED: Record<string, string> = {
   PD_InnerTitleShape: `if (c) { if (p > 0n) { ${F(3, 'a = a + 1n;')} } } else { d = 1n; }`,
   PL_OuterWithoutElseThenDirect: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n;')} } }\n    d = d + 1n;`,
   InnerRebindsOuterResultOnly: `if (c) { if (p > 0n) { ${F(2, 'd = i + 10n;')} } } else { d = 1n; }`,
-  InnerDirectAssignmentsNoLoop: `if (c) { if (p > 0n) { x = 9n; a = 8n; } } else { d = 1n; }`,
   DeclaredInOuterLoopInnerUndeclared: `${F(2, `if (c) { if (p > k) { ${F(2, 'x = x + i + 1n;')} } } else { d = d + 1n; }`, 'k')}`,
 };
 
@@ -641,6 +645,9 @@ const NESTED_MOVED_STILL_CORRECT: Record<string, string> = {
   PF_InnerOneLap: `if (c) { if (p > 0n) { ${F(1, 'x = i + 10n;')} } } else { d = 1n; }`,
   PG_TwoUndeclaredLevels: `if (c) { if (p > 0n) { if (p > 1n) { ${F(2, 'x = i + 10n;')} } } } else { d = 1n; }`,
   PH_InnerConditionFalse: `if (c) { if (p > 9n) { ${F(2, 'x = i + 10n;')} } } else { d = 1n; }`,
+  // Has no loop: 7 bytes shorter since main's #315 (f816c56e0), see
+  // ThreeLocalsMix above. It was pinned in NESTED_UNCHANGED before that.
+  InnerDirectAssignmentsNoLoop: `if (c) { if (p > 0n) { x = 9n; a = 8n; } } else { d = 1n; }`,
 };
 
 /**
@@ -666,8 +673,6 @@ const PRE_FIX_HEX: Record<string, string> = {
     '787600877c51879b690000537a63547677670051537a7c937751517b7c937752517b7c9377787b7c687c755a52797c957c937b9c77',
   LoopInBothArms:
     '787600877c51879b690051537a630051537a7c937751517b7c937752517b7c93776e9376537a7b7b7767570051547a7c937751517b7c937752517b7c937778537a537a7b77687c755a52797c957c937b9c77',
-  ThreeLocalsMix:
-    '787600877c51879b69005152547a63550051557a7c93547a5379937b755151537a7c937b5379937b75527978557a557a537a537a7b7567536e7b7568537a757b757b0164787c955a537a7c95937b937b9c77',
   ElseIfChainLoop:
     '787600877c51879b690000537a630051537a7c937751517b7c937752517b7c93777c6752790164a06351767767520051547a7c937751517b7c937752517b7c937778537a537a7b77687c75685a52797c957c937b9c77',
   ElseIfThirdArmLoop:
@@ -678,8 +683,6 @@ const PRE_FIX_HEX: Record<string, string> = {
     '787600877c51879b690000537a630051537a7c937751517b7c93777676537a7b7b7767547677687c755a52797c957c937b9c77',
   ReadBackNoElse:
     '787600877c51879b690000537a63005153797c9376537aa069767b75515153797c9376537aa069767b75525153797c9376537aa069767b75537a537a537a6778767668547a755a787c95547a93547a9c777777',
-  ReadBackElseAssignsBoth:
-    '787600877c51879b690000537a63005153797c93767b75515153797c93767b75525153797c93767b757652797b757b757b757b757b757b756754006e7b757b7568537a757b757b5a52797c95537a937c9c77',
   ReadBackUnderIfInLoop:
     '787600877c51879b690000537a630000a0635152797c93766e7b757b75676e687b757b755100a0635152797c93766e7b757b75676e687b757b757667547677687c755a52797c957c937b9c77',
   ShadowDirectlyInArm:
@@ -712,8 +715,6 @@ const PRE_FIX_HEX: Record<string, string> = {
     '52797600877c51879b695254547a637b00a0635a5b67787668537a757b7c677b7578687b75550330d82e0164537a7c95937c937b9c77',
   InnerRebindsOuterResultOnly:
     '52797600877c51879b6954537a637c00a0635a5b677676687b757677675176537a7577687c7503f8d82e7c937c9c',
-  InnerDirectAssignmentsNoLoop:
-    '52797600877c51879b69535254557a63537a00a06359586e7b757b756778537968547a75537a75537a537a76537a547a537a537a675176557a7577687c750340420f537a7c9503701101930164537a7c95937c937c9c',
   DeclaredInOuterLoopInnerUndeclared:
     '52797600877c51879b6952540055796353797ca063007b7c9352938b7c6876675152797c93767b7577687c7551557a63537a7ca063007b7c9352938b7c6876675152797c9376557a757b7577687c750330d82e0164537a7c95937c937c9c',
 };
