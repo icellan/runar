@@ -676,6 +676,8 @@ module Runar
           # N-075: get_code_part_hex carries the inscription envelope, as the
           # single-output path's get_locking_script does.
           code_script = get_code_part_hex
+          # The _newAmount argument, as in TS; it was pushed as 0 on this path.
+          new_satoshis = @current_utxo.satoshis
           contract_outputs = Array(opts.outputs).each_with_index.map do |out_spec, idx|
             state_dict = out_spec.is_a?(OutputSpec) ? out_spec.state : (out_spec['state'] || out_spec[:state])
             sats = out_spec.is_a?(OutputSpec) ? out_spec.satoshis : (out_spec['satoshis'] || out_spec[:satoshis] || 1)
@@ -683,7 +685,7 @@ module Runar
             state_hex = State.serialize_state(@artifact.state_fields, state_dict)
             # F-0448: outputs[0] is the tracked continuation, so its state is
             # the next state.
-            state_dict.each { |k, v| @state[k.to_s] = v } if idx.zero?
+            merge_state(state_dict.transform_keys(&:to_s)) if idx.zero?
             { script: "#{code_script}6a#{state_hex}", satoshis: sats }
           end
         elsif !is_terminal_method
@@ -1525,7 +1527,7 @@ module Runar
       #
       # @param new_state [Hash]
       def set_state(new_state)
-        @state.merge!(new_state)
+        merge_state(new_state)
       end
 
       private
@@ -2029,6 +2031,26 @@ module Runar
         out
       end
 
+      # Apply +update+ to the tracked state, FixedArray fields in grouped form
+      # only (F-0448). The interpreter boundary prefers the scalar names of a
+      # field (+grid__0+) to its grouped value, so a scalar kept from an earlier
+      # call would hide a grouped value written later. In +update+ the grouped
+      # value wins, as in +State.serialize_state+; scalars without it are folded
+      # into the tracked grouped value.
+      def merge_state(update)
+        merged = @state.merge(update)
+        Array(@artifact.state_fields).each do |field|
+          next unless field.respond_to?(:fixed_array) && field.fixed_array
+
+          names = field.fixed_array[:synthetic_names]
+          if !update.key?(field.name) && names.any? { |n| merged.key?(n) }
+            merged[field.name] = regroup_fixed_array_state(merged, [field])[field.name]
+          end
+          names.each { |n| merged.delete(n) }
+        end
+        @state = merged
+      end
+
       # Rebuild each grouped FixedArray entry of a state record from the
       # synthetic scalar leaves the ANF interpreter writes, so +get_state+ and
       # +State.serialize_state+ — which reads a FixedArray field from its GROUPED
@@ -2234,7 +2256,7 @@ module Runar
           else
             @current_utxo.satoshis
           end
-        opts.new_state&.each { |k, v| @state[k] = v }
+        merge_state(opts.new_state) if opts.new_state
         [get_locking_script, new_satoshis]
       end
 

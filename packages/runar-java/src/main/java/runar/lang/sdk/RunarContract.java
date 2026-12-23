@@ -861,6 +861,30 @@ public final class RunarContract {
         }
     }
 
+    /**
+     * Applies {@code update} to the tracked state, FixedArray fields in grouped
+     * form only (F-0448). The scalar names of a field ({@code grid__0}) win over
+     * its grouped value in StateSerializer.serialize and at the interpreter
+     * boundary, so a scalar kept from an earlier call would hide a grouped value
+     * written later. Scalars in {@code update} still win: they are folded into
+     * the grouped value.
+     */
+    private void mergeState(Map<String, Object> update) {
+        Map<String, Object> merged = new HashMap<>(state);
+        merged.putAll(update);
+        for (StateField f : artifact.stateFields()) {
+            if (f.fixedArray() == null) continue;
+            List<String> names = f.fixedArray().syntheticNames();
+            if (names.stream().noneMatch(merged::containsKey)) continue;
+            List<StateField> one = List.of(f);
+            // flattenFixedArrayState refuses a grouped value of the wrong shape.
+            Map<String, Object> flat = StateSerializer.flattenFixedArrayState(one, merged);
+            merged.put(f.name(), StateSerializer.regroupFixedArrayState(one, flat).get(f.name()));
+            names.forEach(merged::remove);
+        }
+        restoreState(merged);
+    }
+
     private void restoreState(Map<String, Object> snapshot) {
         state.clear();
         state.putAll(snapshot);
@@ -1135,7 +1159,7 @@ public final class RunarContract {
                     // and only StateSerializer's synthetic-key preference keeps
                     // the continuation bytes honest.
                     if (stateUpdates == null) {
-                        state.putAll(StateSerializer.regroupFixedArrayState(
+                        mergeState(StateSerializer.regroupFixedArrayState(
                             artifact.stateFields(), execResult.newState));
                     }
                     for (AnfInterpreter.DataOutput d : execResult.dataOutputs) {
@@ -1181,7 +1205,7 @@ public final class RunarContract {
             // Explicit state always applies, including when there is no ANF to
             // interpret or the interpreter could not run the body.
             if (stateUpdates != null) {
-                state.putAll(withOutpointBinding(stateUpdates));
+                mergeState(withOutpointBinding(stateUpdates));
             }
         }
 
@@ -1655,7 +1679,7 @@ public final class RunarContract {
             }
             // F-0448: outputs[0] is the tracked continuation, so its state is
             // the next state.
-            state.putAll(withOutpointBinding(outputSpecs.get(0).state()));
+            mergeState(withOutpointBinding(outputSpecs.get(0).state()));
             newSats = currentUtxo.satoshis();
             newLockingScript = orderedContractOutputs.get(0).scriptHex();
             continuationIndex = 0;
@@ -2946,7 +2970,7 @@ public final class RunarContract {
         // Snapshot state + apply pending updates so the prepared tx
         // reflects the continuation the caller expects.
         if (artifact.isStateful() && stateUpdates != null) {
-            state.putAll(stateUpdates);
+            mergeState(stateUpdates);
         }
 
         // Pre-resolve intent-intrinsic witness hex (throws

@@ -1072,6 +1072,61 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     expect(withOutputs([...PIN_PATH_SCOPE[OUTPUTS]!], null, real).ok).toBe(true);
   });
 
+  // --- F-0448: the same with a FixedArray state field -----------------------
+  const ARRAY_OUTPUTS = 'conformance/sdk-call/array-outputs-then-call.json';
+  const arrayVector = (moved: Record<string, object> = {}, over: object = {}) =>
+    JSON.stringify({
+      notes: 'n', artifact: { asm: 'x' },
+      ...Object.fromEntries(['first', 'withOutputs', 'after'].map((k) => [k, { ...preimageCase, ...moved[k] }])),
+      ...over,
+    });
+  const withArray = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, ARRAY_OUTPUTS], {
+      content: { sha256: () => null, pinContent: (p) => (p === ARRAY_OUTPUTS ? { before, after } : null) },
+    });
+
+  it('array-outputs-then-call vector: any moved transaction covers the seven SDK contract files and nothing else', () => {
+    const files = [...PIN_PATH_SCOPE[ARRAY_OUTPUTS]!];
+    expect(files).toEqual([...PIN_PATH_SCOPE[TERMINAL]!]);
+    for (const step of ['first', 'withOutputs', 'after']) {
+      for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+        expect(withArray(files, arrayVector(), arrayVector({ [step]: { [key]: 'dd' } })).ok, `${step} ${key}`).toBe(true);
+      }
+    }
+    for (const f of files) expect(withArray([f], null, arrayVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !files.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    for (const p of others) {
+      expect(withArray([p], null, arrayVector()).ok, p).toBe(false);
+      expect(withArray([files[0]!, p], null, arrayVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(ARRAY_OUTPUTS)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('array-outputs-then-call vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = ['packages/runar-sdk/src/contract.ts'];
+    const cases: Array<[string, string | null]> = [
+      ['notes', arrayVector({}, { notes: 'rewritten' })],
+      ['artifact', arrayVector({}, { artifact: { asm: 'y' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['an empty transaction', arrayVector({ after: { broadcastTxHex: '' } })],
+      ['a call removed', arrayVector({}, { after: undefined })],
+      ['the shape of the outputs-then-call vector', outputsVector()],
+    ];
+    for (const [name, after] of cases) expect(withArray(file, arrayVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, ARRAY_OUTPUTS]).ok, 'content unavailable').toBe(false);
+    for (const f of ['generate-array-outputs-then-call.ts', 'array-outputs-then-call.test.ts', 'GridBump.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, ARRAY_OUTPUTS), 'utf8');
+    expect(withArray([...PIN_PATH_SCOPE[ARRAY_OUTPUTS]!], null, real).ok).toBe(true);
+  });
+
   // --- F-0125 review round 2 -------------------------------------------------
   // A real-crypto witness only evidences what its KIND executes: `stateful`
   // drives deploy → call through the TS SDK on the real engine; `stateless-

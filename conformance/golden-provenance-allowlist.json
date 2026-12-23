@@ -4175,6 +4175,15 @@
       "reviewer": "fix-session: F-0450 FixedArray shapes (author only; independent review pending)",
       "date": "2026-12-23",
       "review-status": "pending"
+    },
+    {
+      "path": "conformance/sdk-call/array-outputs-then-call.json",
+      "sha256": "62012fc9e5ccd8a24084865bf70151fdd21ee20ccb5736fab92fe439236897e7",
+      "verified-against": "second-implementation",
+      "reason": "F-0448: NEW cross-SDK call vector, no existing golden moved (new vectors approved by the user). GridBump.bump adds 1 to the first element of a FixedArray<bigint, 2>, from [1, 2]. It is called three times on one contract object: without options, with CallOptions.outputs naming [3, 2], and without options again, which must write [4, 2], the successor of the given grid. Stamped by the TS SDK's call() and prepareCall() + finalizeCall() via conformance/sdk-call/generate-array-outputs-then-call.ts (--check reproduces it). Oracles actually run: MockProvider (Spend) refused the third transaction the pre-fix TS SDK built, which wrote the successor of the grid from before the second call; conformance/sdk-call/array-outputs-then-call.test.ts runs every input of the three transactions on the real @bsv/sdk Spend; the Go, Rust, Python, Ruby and Java SDKs reproduce the prepared and broadcast bytes of all three calls after the fix in the same commit. Go, Rust, Python and Ruby failed the vector before it and also reproduce the sighash. Java already reproduced it through outputs and failed the same bytes through newState; its prepareCall returns digests for Sig params only, and this method has none. The Zig SDK needed no change by reading; its replay test uses call() only and was only put through zig ast-check, not compiled or run (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0448 outputs state tracking (author only; independent review pending)",
+      "date": "2026-12-23",
+      "review-status": "pending"
     }
   ]
 }

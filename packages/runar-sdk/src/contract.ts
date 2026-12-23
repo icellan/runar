@@ -1714,7 +1714,7 @@ export class RunarContract {
         return { script: codeScript + '6a' + stateHex, satoshis: out.satoshis ?? 1 };
       });
       // F-0448: outputs[0] is the tracked continuation, so its state is the next state.
-      this._state = { ...this._state, ...withOutpointBinding(options!.outputs![0]!.state) };
+      this._state = this.mergedState(this._state, withOutpointBinding(options!.outputs![0]!.state));
     } else if (isStateful && !isTerminalMethod) {
       // Honor an explicit `this.addOutput(<sats>, ...)` state continuation: the
       // ANF interpreter records that amount in `anfOrderedOutputs` (one
@@ -1734,11 +1734,11 @@ export class RunarContract {
       newSatoshis = options?.satoshis ?? singleExplicitStateSats ?? this.currentUtxo.satoshis;
       if (options?.newState) {
         // Explicit newState takes priority (backward compat)
-        this._state = { ...this._state, ...withOutpointBinding(options.newState) };
+        this._state = this.mergedState(this._state, withOutpointBinding(options.newState));
       } else if (methodHasContinuation && autoComputedState && autoFlatState) {
         const merged = { ...autoFlatState, ...autoComputedState };
         const regrouped = regroupFixedArrayState(merged, this.artifact.stateFields);
-        this._state = { ...this._state, ...regrouped };
+        this._state = this.mergedState(this._state, regrouped);
       }
       newLockingScript = this.getLockingScript();
       // DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
@@ -1804,10 +1804,10 @@ export class RunarContract {
               `continuation ${idx}; refusing to build ${ordStateEntries.length} continuations from guessed state (#197).`,
           );
         }
-        const entryState = {
-          ...base,
-          ...regroupFixedArrayState({ ...autoFlatState, ...o.state }, this.artifact.stateFields),
-        };
+        const entryState = this.mergedState(
+          base,
+          regroupFixedArrayState({ ...autoFlatState, ...o.state }, this.artifact.stateFields),
+        );
         scriptsByIndex.set(idx, { script: this.lockingScriptForState(entryState), state: entryState });
       });
       contractOutputs = anfOrderedOutputs.map((o, idx) =>
@@ -2670,7 +2670,30 @@ export class RunarContract {
   }
 
   setState(newState: Record<string, unknown>): void {
-    this._state = { ...this._state, ...newState };
+    this._state = this.mergedState(this._state, newState);
+  }
+
+  /**
+   * `state` with `update` applied, FixedArray fields in grouped form only
+   * (F-0448). The scalar names of a field (`grid__0`) win over its grouped value
+   * in `serializeState` and at the interpreter boundary, so a scalar kept from
+   * an earlier call would hide a grouped value written later. Scalars in
+   * `update` still win: they are folded into the grouped value.
+   */
+  private mergedState(
+    state: Record<string, unknown>, update: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const merged = { ...state, ...update };
+    for (const field of this.artifact.stateFields ?? []) {
+      if (!field.fixedArray) continue;
+      const names = field.fixedArray.syntheticNames;
+      if (!names.some((n) => n in merged)) continue;
+      // flattenFixedArrayState refuses a grouped value of the wrong shape.
+      const flat = flattenFixedArrayState(merged, [field]);
+      merged[field.name] = regroupFixedArrayState(flat, [field])[field.name];
+      for (const n of names) delete merged[n];
+    }
+    return merged;
   }
 
   // -------------------------------------------------------------------------

@@ -1313,7 +1313,9 @@ class RunarContract:
                 })
             # F-0448: outputs[0] is the tracked continuation, so its state is
             # the next state.
-            self._state = {**self._state, **tracked_state}
+            self._merge_state(tracked_state)
+            # The _newAmount argument, as in TS; it was pushed as 0 on this path.
+            new_satoshis = self._current_utxo.satoshis
         elif is_stateful and not is_terminal_method:
             # For single-output continuations, the on-chain script uses the input amount
             # (extracted from the preimage). The SDK output must match.
@@ -1346,10 +1348,9 @@ class RunarContract:
             else:
                 new_satoshis = self._current_utxo.satoshis
             if opts.new_state:
-                for k, v in _with_outpoint_binding(opts.new_state).items():
-                    self._state[k] = v
+                self._merge_state(_with_outpoint_binding(opts.new_state))
             elif method_has_continuation and anf_computed_state is not None:
-                self._state = {**self._state, **anf_computed_state}
+                self._merge_state(anf_computed_state)
             new_locking_script = self.get_locking_script()
             # DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
             assert_script_hex_under_limit(
@@ -2261,7 +2262,28 @@ class RunarContract:
 
     def set_state(self, new_state: dict) -> None:
         """Update state values directly."""
-        self._state.update(new_state)
+        self._merge_state(new_state)
+
+    def _merge_state(self, update: dict) -> None:
+        """Apply ``update`` to the tracked state, FixedArray fields in grouped
+        form only (F-0448).
+
+        The scalar names of a field (``grid__0``) win over its grouped value in
+        ``serialize_state`` and at the interpreter boundary, so a scalar kept
+        from an earlier call would hide a grouped value written later. Scalars in
+        ``update`` still win: they are folded into the grouped value.
+        """
+        merged = {**self._state, **update}
+        for field in self.artifact.state_fields or []:
+            fa = getattr(field, 'fixed_array', None)
+            if not fa or not any(n in merged for n in fa['syntheticNames']):
+                continue
+            # _flatten_fixed_array_state refuses a grouped value of the wrong shape.
+            flat = _flatten_fixed_array_state(merged, [field])
+            merged[field.name] = _regroup_fixed_array_state(flat, [field])[field.name]
+            for name in fa['syntheticNames']:
+                merged.pop(name, None)
+        self._state = merged
 
     # -- Ordinals --
 

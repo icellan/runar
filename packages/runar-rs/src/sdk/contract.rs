@@ -1465,7 +1465,7 @@ impl RunarContract {
             // F-0448: outputs[0] is the tracked continuation, so its state is
             // the next state.
             let tracked_state = with_outpoint_binding(&outputs[0].state);
-            self.state.extend(tracked_state);
+            self.merge_state(tracked_state);
         } else if is_stateful && !is_terminal_method {
             // For single-output continuations, the on-chain script uses the input amount
             // (extracted from the preimage). The SDK output must match.
@@ -1505,14 +1505,10 @@ impl RunarContract {
             // Explicit newState takes priority (backward compat); otherwise
             // auto-compute from ANF IR if available.
             if let Some(new_state) = options.and_then(|o| o.new_state.as_ref()) {
-                for (k, v) in with_outpoint_binding(new_state) {
-                    self.state.insert(k, v);
-                }
+                self.merge_state(with_outpoint_binding(new_state));
             } else if method_has_continuation {
                 if let Some(computed) = auto_computed_state.take() {
-                    for (k, v) in computed {
-                        self.state.insert(k, v);
-                    }
+                    self.merge_state(computed);
                 }
             }
             new_locking_script = Some(self.get_locking_script());
@@ -2847,9 +2843,40 @@ impl RunarContract {
 
     /// Update state values directly (for stateful contracts).
     pub fn set_state(&mut self, new_state: HashMap<String, SdkValue>) {
-        for (k, v) in new_state {
-            self.state.insert(k, v);
+        self.merge_state(new_state);
+    }
+
+    /// Apply `update` to the tracked state, FixedArray fields in grouped form
+    /// only (F-0448). The interpreter boundary prefers the scalar names of a
+    /// field (`grid__0`) to its grouped value, so a scalar kept from an earlier
+    /// call would hide a grouped value written later. In `update` the grouped
+    /// value wins, as in `serialize_state`; scalars without it are folded into
+    /// the tracked grouped value.
+    fn merge_state(&mut self, update: HashMap<String, SdkValue>) {
+        let mut merged = self.state.clone();
+        merged.extend(update.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for field in self.artifact.state_fields.as_deref().unwrap_or(&[]) {
+            let Some(fa) = &field.fixed_array else { continue };
+            if !update.contains_key(&field.name) {
+                let given = fa.synthetic_names.iter().filter(|n| merged.contains_key(*n)).count();
+                let has_grouped = matches!(merged.get(&field.name), Some(SdkValue::Array(_)));
+                // An incomplete array with nothing to complete it from stays as
+                // it is: regrouping would fill the missing elements with zeros.
+                if given == 0 || (given < fa.synthetic_names.len() && !has_grouped) {
+                    continue;
+                }
+                let one = std::slice::from_ref(field);
+                // flatten_fixed_array_state refuses a wrong shape.
+                let flat = flatten_fixed_array_state(&merged, one);
+                if let Some(value) = regroup_fixed_array_state(&flat, one).remove(&field.name) {
+                    merged.insert(field.name.clone(), value);
+                }
+            }
+            for name in &fa.synthetic_names {
+                merged.remove(name);
+            }
         }
+        self.state = merged;
     }
 
     // -----------------------------------------------------------------------

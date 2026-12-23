@@ -1550,9 +1550,9 @@ func (c *RunarContract) prepareCallInner(
 		}
 		// F-0448: Outputs[0] is the tracked continuation, so its state is the
 		// next state.
-		for k, v := range withOutpointBinding(options.Outputs[0].State) {
-			c.state[k] = v
-		}
+		c.mergeState(withOutpointBinding(options.Outputs[0].State))
+		// The _newAmount argument, as in TS; it was pushed as 0 on this path.
+		newSatoshis = c.currentUtxo.Satoshis
 	} else if isStateful && !isTerminalMethod {
 		newSatoshis = c.currentUtxo.Satoshis
 		// A method whose body is a single this.addOutput(...) (no raw outputs,
@@ -1568,13 +1568,9 @@ func (c *RunarContract) prepareCallInner(
 		}
 		if options != nil && options.NewState != nil {
 			// Explicit newState takes priority (backward compat)
-			for k, v := range withOutpointBinding(options.NewState) {
-				c.state[k] = v
-			}
+			c.mergeState(withOutpointBinding(options.NewState))
 		} else if methodHasContinuation && autoComputedState != nil {
-			for k, v := range autoComputedState {
-				c.state[k] = v
-			}
+			c.mergeState(autoComputedState)
 		}
 		newLockingScript = c.GetLockingScript()
 		// DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
@@ -2940,8 +2936,30 @@ func (c *RunarContract) GetCurrentUtxo() *UTXO {
 
 // SetState updates state values directly (for stateful contracts).
 func (c *RunarContract) SetState(newState map[string]interface{}) {
-	for k, v := range newState {
+	c.mergeState(newState)
+}
+
+// mergeState applies update to the tracked state and keeps FixedArray fields in
+// grouped form only (F-0448). The scalar names of a field (`grid__0`) win over
+// its grouped value in SerializeState and at the interpreter boundary, so a
+// scalar kept from an earlier call would hide a grouped value written later.
+// Scalars in update still win: they are folded into the grouped value. A grouped
+// value of the wrong shape is left as it is, for the serializer to refuse.
+func (c *RunarContract) mergeState(update map[string]interface{}) {
+	for k, v := range update {
 		c.state[k] = v
+	}
+	for _, field := range c.Artifact.StateFields {
+		one := []StateField{field}
+		if field.FixedArray == nil || checkFixedArrayShapes(one, c.state) != nil {
+			continue
+		}
+		if grouped, ok := regroupFixedArrayState(c.state, one)[field.Name]; ok {
+			c.state[field.Name] = grouped
+		}
+		for _, name := range field.FixedArray.SyntheticNames {
+			delete(c.state, name)
+		}
 	}
 }
 
