@@ -641,6 +641,13 @@
       "src": "from runar.builtins import hash160\nfrom runar import SmartContract, ByteString, public, assert_\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
     },
     {
+      "item": "F-0427",
+      "name": "py alias of underscores only",
+      "file": "Alias.runar.py",
+      "hex": "a90087",
+      "src": "from runar import _ as __, hash160, SmartContract, ByteString, public, assert_\n\nclass Alias(SmartContract):\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
       "item": "F-0425",
       "name": "rs known attributes",
       "file": "Attr.runar.rs",

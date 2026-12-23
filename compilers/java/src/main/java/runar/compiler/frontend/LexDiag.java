@@ -414,7 +414,7 @@ final class LexDiag {
     static boolean pyImportAliasRenames(String name, String alias) {
         String n = name.replace("_", "");
         String a = alias.replace("_", "");
-        return (!n.equalsIgnoreCase(a) || !n.regionMatches(0, a, 0, 1))
+        return (!n.equalsIgnoreCase(a) || !n.regionMatches(0, a, 0, Math.min(1, n.length())))
             && !(name.equals("bool_cast") && alias.equals("bool"));
     }
 
