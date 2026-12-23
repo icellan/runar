@@ -724,6 +724,9 @@ def _compile_from_program(
     if ir_input:
         from runar_compiler.ir.ref_scope import assert_ir_unique_property_names
         assert_ir_unique_property_names(program)
+        # F-0408: no PubKey parameter is copied while its width gate is left out.
+        from runar_compiler.codegen.stack import assert_ir_pubkey_width_gates
+        assert_ir_pubkey_width_gates(program)
 
     # Peephole optimization -- runs on Stack IR before emission.
     for sm in stack_methods:

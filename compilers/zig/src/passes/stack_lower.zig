@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const types = @import("../ir/types.zig");
+const required_fields = @import("../ir/required_fields.zig");
 const opcodes = @import("../codegen/opcodes.zig");
 const stateful_templates = @import("helpers/stateful_templates.zig");
 const crypto_builtins = @import("helpers/crypto_builtins.zig");
@@ -8119,6 +8120,196 @@ fn paramNeedsWidthGate(
     if (LowerCtx.fixedWidthStateBytes(t) == 0) return false;
     if (t == .pub_key) return !try onlyVerifiedParam(allocator, param.name, method, methods);
     return true;
+}
+
+/// F-0408: the first use of a PubKey parameter that `paramNeedsWidthGate` does
+/// not see.
+///
+/// The gate follows `load_param` bindings, which is how every frontend reads a
+/// parameter. `--ir` input can also name the parameter's slot directly, or read
+/// it through a name some method on the way gave it (an inlined helper's
+/// undeclared `load_param` finds whatever slot carries that name). This walk
+/// follows the key by name through every method it reaches and ignores order and
+/// rebinding, so it can see too many uses, never too few. Every allocation is
+/// the caller's arena's.
+///
+/// A key named like a mutable property waits under `__param_<name>` (issue
+/// #130), so there the name itself means the state slot, not the key.
+const KeyWalk = struct {
+    const Names = std.StringHashMapUnmanaged(void);
+    const Holder = struct { m: types.ANFMethod, names: Names };
+    const Use = struct { method: []const u8, binding: []const u8 };
+
+    arena: Allocator,
+    methods: []const types.ANFMethod,
+    properties: []const types.ANFProperty,
+    key: []const u8,
+    /// The methods the key may be live in, each with the names that may hold it.
+    reached: std.ArrayListUnmanaged(Holder) = .empty,
+    /// Those names over all methods: what an undeclared read may find.
+    anywhere: Names = .empty,
+    returning: Names = .empty,
+    changed: bool = true,
+
+    fn add(self: *KeyWalk, names: *Names, name: []const u8) Allocator.Error!void {
+        const entry = try names.getOrPut(self.arena, name);
+        if (!entry.found_existing) self.changed = true;
+    }
+
+    fn holds(self: *const KeyWalk, at: usize, name: []const u8) bool {
+        return self.reached.items[at].names.contains(name);
+    }
+
+    /// The index in `reached` of `m` (method names are unique, D15).
+    fn reach(self: *KeyWalk, m: types.ANFMethod) Allocator.Error!usize {
+        for (self.reached.items, 0..) |h, i| {
+            if (std.mem.eql(u8, h.m.name, m.name)) return i;
+        }
+        try self.reached.append(self.arena, .{ .m = m, .names = .empty });
+        self.changed = true;
+        return self.reached.items.len - 1;
+    }
+
+    /// Does the last binding of `bs`, its value, hold the key?
+    fn tailHolds(self: *const KeyWalk, at: usize, bs: []const types.ANFBinding) bool {
+        return bs.len > 0 and self.holds(at, bs[bs.len - 1].name);
+    }
+
+    fn refsHold(self: *const KeyWalk, at: usize, v: types.ANFValue) bool {
+        var it = self.reached.items[at].names.keyIterator();
+        while (it.next()) |name| {
+            if (directRefsContain(v, name.*)) return true;
+        }
+        return false;
+    }
+
+    fn property(self: *const KeyWalk, name: []const u8) ?types.ANFProperty {
+        for (self.properties) |p| {
+            if (std.mem.eql(u8, p.name, name)) return p;
+        }
+        return null;
+    }
+
+    /// Does a read of `name` in method `at` (0 is the key's own) yield the key?
+    /// `prop` is the property a `load_prop` names, if it is declared.
+    fn readHolds(self: *KeyWalk, at: usize, name: []const u8, prop: ?types.ANFProperty) Allocator.Error!bool {
+        if (prop) |p| return !p.readonly and self.anywhere.contains(name);
+        for (self.reached.items[at].m.params) |p| {
+            if (std.mem.eql(u8, p.name, name)) {
+                return self.holds(at, name) or (at == 0 and std.mem.eql(u8, name, self.key));
+            }
+        }
+        // Undeclared: any slot of that name, a hidden one (`__param_k`, `k#@1`) included.
+        var slot = name[0 .. std.mem.indexOfScalar(u8, name, '#') orelse name.len];
+        if (std.mem.startsWith(u8, slot, "__param_")) slot = slot["__param_".len..];
+        if (std.mem.eql(u8, slot, self.key) or self.anywhere.contains(slot) or self.anywhere.contains(name)) {
+            try self.add(&self.reached.items[at].names, name);
+        }
+        return self.holds(at, name);
+    }
+
+    /// One pass over a block of method `at`; the first binding that uses the key.
+    fn block(self: *KeyWalk, at: usize, bs: []const types.ANFBinding) Allocator.Error!?[]const u8 {
+        for (bs) |b| {
+            const held = switch (b.value) {
+                .load_param => |lp| try self.readHolds(at, lp.name, null),
+                .load_prop => |lp| try self.readHolds(at, lp.name, self.property(lp.name)),
+                .get_state_script => blk: {
+                    for (self.properties) |p| {
+                        if (!p.readonly and self.anywhere.contains(p.name)) return b.name;
+                    }
+                    break :blk false;
+                },
+                .load_const, .array_literal => self.refsHold(at, b.value),
+                .method_call => |mc| blk: {
+                    const callee = findPrivateMethod(self.methods, mc.method);
+                    if (callee == null or self.holds(at, mc.object)) {
+                        if (self.refsHold(at, b.value)) return b.name;
+                        break :blk false;
+                    }
+                    const to = try self.reach(callee.?);
+                    for (mc.args, 0..) |arg, i| {
+                        if (i >= callee.?.params.len) break;
+                        if (!self.holds(at, arg)) continue;
+                        try self.add(&self.reached.items[to].names, callee.?.params[i].name);
+                        try self.add(&self.anywhere, callee.?.params[i].name);
+                    }
+                    break :blk self.returning.contains(callee.?.name);
+                },
+                .call => |c| blk: {
+                    if (!sliceHasName(&pubkey_verify_funcs, c.func) and self.refsHold(at, b.value)) return b.name;
+                    break :blk false;
+                },
+                .@"if" => |ie| blk: {
+                    if (self.refsHold(at, b.value)) return b.name;
+                    if (try self.block(at, ie.then)) |used| return used;
+                    if (try self.block(at, ie.@"else")) |used| return used;
+                    break :blk self.tailHolds(at, ie.then) or self.tailHolds(at, ie.@"else");
+                },
+                .loop => |lp| blk: {
+                    if (try self.block(at, lp.body)) |used| return used;
+                    break :blk self.tailHolds(at, lp.body);
+                },
+                else => blk: {
+                    if (self.refsHold(at, b.value)) return b.name;
+                    break :blk false;
+                },
+            };
+            if (held) {
+                try self.add(&self.reached.items[at].names, b.name);
+                try self.add(&self.anywhere, b.name);
+            }
+        }
+        return null;
+    }
+
+    fn find(self: *KeyWalk, method: types.ANFMethod) Allocator.Error!?Use {
+        const at_key = try self.reach(method);
+        const renamed = if (self.property(self.key)) |p| !p.readonly else false;
+        if (!renamed) {
+            try self.add(&self.reached.items[at_key].names, self.key);
+            try self.add(&self.anywhere, self.key);
+        }
+        while (self.changed) {
+            self.changed = false;
+            var at: usize = 0;
+            while (at < self.reached.items.len) : (at += 1) {
+                const m = self.reached.items[at].m;
+                if (try self.block(at, methodBindings(m))) |used| return .{ .method = m.name, .binding = used };
+                if (self.tailHolds(at, methodBindings(m))) try self.add(&self.returning, m.name);
+            }
+        }
+        return null;
+    }
+};
+
+/// F-0408: refuse an `--ir` program whose script leaves out the width gate of a
+/// PubKey parameter and still copies the parameter somewhere. Run on the ANF
+/// that was lowered, where the gate was decided. The source path does not run
+/// it: the frontends read a parameter's value through `load_param`. Shared
+/// diagnostic, 7 tiers, left on the required_fields channel main.zig prints.
+pub fn checkIrPubKeyWidthGates(
+    allocator: Allocator,
+    program: types.ANFProgram,
+) error{ PubKeyWidthGateHidden, OutOfMemory }!void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    for (program.methods) |m| {
+        if (!m.is_public or std.mem.eql(u8, m.name, "constructor")) continue;
+        for (m.params) |p| {
+            if (paramRunarType(p) != .pub_key) continue;
+            if (try paramNeedsWidthGate(arena.allocator(), p, m, program.methods)) continue;
+            var walk = KeyWalk{ .arena = arena.allocator(), .methods = program.methods, .properties = program.properties, .key = p.name };
+            const use = try walk.find(m) orelse continue;
+            required_fields.setDiag(
+                "IR validation: method '{s}': PubKey parameter '{s}' is used by binding '{s}' of method '{s}' " ++
+                    "outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; " ++
+                    "its width gate (#180/#213) would be left out",
+                .{ m.name, p.name, use.binding, use.method },
+            );
+            return error.PubKeyWidthGateHidden;
+        }
+    }
 }
 
 pub fn methodBindings(method: types.ANFMethod) []const types.ANFBinding {

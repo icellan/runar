@@ -762,6 +762,8 @@ module RunarCompiler
     # refusal lowering raises (an unknown builtin such as bn254MultiPairing3)
     # keeps its own message. S2 runs in the IR loader.
     IR::RefScope.assert_unique_property_names!(program) if ir_input
+    # F-0408: no PubKey parameter is copied while its width gate is left out.
+    Codegen.assert_ir_pubkey_width_gates!(program) if ir_input
 
     # Peephole optimization -- runs on Stack IR before emission.
     stack_methods.each do |sm|

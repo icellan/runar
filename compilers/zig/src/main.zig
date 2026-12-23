@@ -302,7 +302,7 @@ fn printIrError(err: anyerror) void {
         std.debug.print("error: {s}\n", .{stack_lower.stackDepthDiag()});
         return;
     }
-    if (err == error.IRRequiredFieldMissing or err == error.IRFieldWrongType or err == error.IRIdentifierInvalid or err == error.PublicMethodMissingTerminalAssert or err == error.ReservedName or err == error.ParentClassRuleViolation or err == error.IllegalPropertyWrite or err == error.StatefulScaffoldMismatch or err == error.SyntheticArrayChainMalformed or err == error.RabinKeyProvenance or err == error.BuiltinArityMismatch or err == error.PreimageRuleViolation or err == error.DroppedContinuation or err == error.LocktimeDomain or err == error.SighashUsageViolation or err == error.ContinuationUnbound or err == error.RefScopeViolation or err == error.IRRecursionDetected or err == error.IRCallDepthExceeded) {
+    if (err == error.IRRequiredFieldMissing or err == error.IRFieldWrongType or err == error.IRIdentifierInvalid or err == error.PublicMethodMissingTerminalAssert or err == error.ReservedName or err == error.ParentClassRuleViolation or err == error.IllegalPropertyWrite or err == error.StatefulScaffoldMismatch or err == error.SyntheticArrayChainMalformed or err == error.RabinKeyProvenance or err == error.BuiltinArityMismatch or err == error.PreimageRuleViolation or err == error.DroppedContinuation or err == error.LocktimeDomain or err == error.SighashUsageViolation or err == error.ContinuationUnbound or err == error.RefScopeViolation or err == error.PubKeyWidthGateHidden or err == error.IRRecursionDetected or err == error.IRCallDepthExceeded) {
         if (json_parser.required_fields.lastDiagnostic()) |msg| {
             std.debug.print("error: {s}\n", .{msg});
             return;
@@ -398,6 +398,8 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
     const optimized_program = try ec_optimizer.optimize(work_allocator, program);
 
     const stack_program = try stack_lower.lower(work_allocator, optimized_program);
+    // F-0408: no PubKey parameter is copied while its width gate is left out.
+    try stack_lower.checkIrPubKeyWidthGates(work_allocator, optimized_program);
     const optimized_methods = try peephole.optimize(work_allocator, stack_program.methods);
     const optimized_stack_program = types.StackProgram{
         .methods = optimized_methods,

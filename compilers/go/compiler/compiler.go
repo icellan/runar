@@ -214,7 +214,7 @@ func CompileFromIR(irPath string, opts ...CompileOptions) (*Artifact, error) {
 		return nil, fmt.Errorf("loading IR: %w", err)
 	}
 
-	return compileFromProgram(program, disableFoldForIRInput(opts)...)
+	return compileFromProgram(program, true, disableFoldForIRInput(opts)...)
 }
 
 // CompileFromIRBytes compiles from raw ANF IR JSON bytes.
@@ -224,7 +224,7 @@ func CompileFromIRBytes(data []byte, opts ...CompileOptions) (*Artifact, error) 
 		return nil, fmt.Errorf("loading IR: %w", err)
 	}
 
-	return compileFromProgram(program, disableFoldForIRInput(opts)...)
+	return compileFromProgram(program, true, disableFoldForIRInput(opts)...)
 }
 
 // disableFoldForIRInput forces the ANF constant-folding pass off when the
@@ -308,7 +308,7 @@ func CompileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifa
 	if err := ir.ValidateProgram(program); err != nil {
 		return nil, err
 	}
-	return compileFromProgram(program, opts...)
+	return compileFromProgram(program, true, opts...)
 }
 
 // checkProgramRules is the ANF-level refusal gate every entry point that
@@ -388,7 +388,9 @@ func checkIRNoBn254Pairing(program *ir.ANFProgram) error {
 	return nil
 }
 
-func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifact, error) {
+// compileFromProgram runs passes 4.25 to 6. irInput: the program did not come
+// from this tier's frontend, so the --ir rule that needs the lowered ANF applies.
+func compileFromProgram(program *ir.ANFProgram, irInput bool, opts ...CompileOptions) (*Artifact, error) {
 	o := mergeOptions(opts)
 
 	// F-223: applyConstructorArgs below mutates Properties slice elements in
@@ -434,6 +436,12 @@ func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifa
 	stackMethods, err := codegen.LowerToStack(program, lowerOpts)
 	if err != nil {
 		return nil, fmt.Errorf("stack lowering: %w", err)
+	}
+	// F-0408: no PubKey parameter is copied while its width gate is left out.
+	if irInput {
+		if err := codegen.CheckIRPubKeyWidthGates(program); err != nil {
+			return nil, err
+		}
 	}
 
 	// Peephole optimization — runs on Stack IR before emission.
@@ -687,7 +695,7 @@ func CompileFromSourceCollectingWarnings(sourcePath string, opts ...CompileOptio
 	// purpose is collecting warnings emitted none of these.
 	warnings = append(warnings, frontend.CollectEmbedAlwaysDCEWarnings(expandedContract, program)...)
 
-	artifact, err := compileFromProgram(program, o)
+	artifact, err := compileFromProgram(program, false, o)
 	if err != nil {
 		return nil, nil, err
 	}

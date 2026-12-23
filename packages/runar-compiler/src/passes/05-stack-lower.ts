@@ -7722,6 +7722,144 @@ function paramNeedsWidthGate(
 }
 
 /**
+ * F-0408: the first use of a PubKey parameter that `paramNeedsWidthGate` does
+ * not see, or null.
+ *
+ * The gate follows `load_param` bindings, which is how every frontend reads a
+ * parameter. `--ir` input can also name the parameter's slot directly, or read
+ * it through a name some method on the way gave it (an inlined helper's
+ * undeclared `load_param` finds whatever slot carries that name). This walk
+ * follows the key by name through every method it reaches and ignores order
+ * and rebinding, so it can see too many uses, never too few.
+ *
+ * A key named like a mutable property waits under `__param_<name>` (issue
+ * #130), so there the name itself means the state slot, not the key.
+ */
+function hiddenKeyUse(
+  method: ANFMethod,
+  key: string,
+  privateMethods: ReadonlyMap<string, ANFMethod>,
+  properties: ANFProperty[],
+): { method: string; binding: string } | null {
+  /** The methods the key may be live in, each with the names that may hold it. */
+  const own = properties.some((p) => p.name === key && !p.readonly) ? [] : [key];
+  const reached: Array<{ m: ANFMethod; names: Set<string> }> = [{ m: method, names: new Set(own) }];
+  /** Those names over all methods: what an undeclared read may find. */
+  const anywhere = new Set(own);
+  const returning = new Set<string>();
+  let changed = true;
+  const add = (set: Set<string>, name: string): void => {
+    if (!set.has(name)) {
+      set.add(name);
+      changed = true;
+    }
+  };
+  const reach = (m: ANFMethod): Set<string> => {
+    let entry = reached.find((r) => r.m === m);
+    if (!entry) {
+      entry = { m, names: new Set() };
+      reached.push(entry);
+      changed = true;
+    }
+    return entry.names;
+  };
+  /** Does a `load_param` / `load_prop` of `name` in `m` yield the key? */
+  const readHolds = (v: ANFValue & { name: string }, m: ANFMethod, names: Set<string>): boolean => {
+    const prop = v.kind === 'load_prop' ? properties.find((p) => p.name === v.name) : undefined;
+    if (prop) return !prop.readonly && anywhere.has(v.name);
+    if (m.params.some((p) => p.name === v.name)) return names.has(v.name) || (m === method && v.name === key);
+    // Undeclared: any slot of that name, a hidden one (`__param_k`, `k#@1`) included.
+    const slot = v.name.split('#')[0]!.replace(/^__param_/, '');
+    if (slot === key || anywhere.has(slot) || anywhere.has(v.name)) add(names, v.name);
+    return names.has(v.name);
+  };
+
+  /** One pass over a block; the name of the first binding that uses the key. */
+  const walk = (bs: ANFBinding[], m: ANFMethod, names: Set<string>): string | null => {
+    for (const b of bs) {
+      const v = b.value;
+      let holds = false;
+      if (v.kind === 'load_param' || v.kind === 'load_prop') {
+        holds = readHolds(v, m, names);
+      } else if (v.kind === 'load_const' || v.kind === 'array_literal') {
+        holds = directRefs(v).some((r) => names.has(r));
+      } else if (v.kind === 'method_call' && !names.has(v.object) && privateMethods.has(v.method)) {
+        const callee = privateMethods.get(v.method)!;
+        const calleeNames = reach(callee);
+        for (let i = 0; i < v.args.length && i < callee.params.length; i++) {
+          if (!names.has(v.args[i]!)) continue;
+          add(calleeNames, callee.params[i]!.name);
+          add(anywhere, callee.params[i]!.name);
+        }
+        holds = returning.has(callee.name);
+      } else if (v.kind === 'get_state_script') {
+        if (properties.some((p) => !p.readonly && anywhere.has(p.name))) return b.name;
+      } else if (!(v.kind === 'call' && PUBKEY_VERIFY_FUNCS.has(v.func))
+          && directRefs(v).some((r) => names.has(r))) {
+        return b.name;
+      }
+      if (v.kind === 'if') {
+        const use = walk(v.then, m, names) ?? walk(v.else, m, names);
+        if (use !== null) return use;
+        holds = tailHolds(v.then, names) || tailHolds(v.else, names);
+      } else if (v.kind === 'loop') {
+        const use = walk(v.body, m, names);
+        if (use !== null) return use;
+        holds = tailHolds(v.body, names);
+      }
+      if (holds) {
+        add(names, b.name);
+        add(anywhere, b.name);
+      }
+    }
+    return null;
+  };
+
+  while (changed) {
+    changed = false;
+    for (let i = 0; i < reached.length; i++) {
+      const { m, names } = reached[i]!;
+      const use = walk(m.body, m, names);
+      if (use !== null) return { method: m.name, binding: use };
+      if (tailHolds(m.body, names)) add(returning, m.name);
+    }
+  }
+  return null;
+}
+
+/** Does the last binding of `bs`, its value, hold the key? */
+function tailHolds(bs: ANFBinding[], names: ReadonlySet<string>): boolean {
+  return bs.length > 0 && names.has(bs[bs.length - 1]!.name);
+}
+
+/**
+ * F-0408: refuse an `--ir` program whose script leaves out the width gate of a
+ * PubKey parameter and still copies the parameter somewhere. Run on the ANF
+ * that was lowered, where the gate was decided. The source path does not run
+ * it: the frontends read a parameter's value through `load_param`.
+ * Shared diagnostic, 7 tiers.
+ */
+export function assertIrPubKeyWidthGates(program: ANFProgram): void {
+  const privateMethods = new Map(
+    program.methods.filter((m) => !m.isPublic && m.name !== 'constructor').map((m) => [m.name, m]),
+  );
+  for (const m of program.methods) {
+    if (!m.isPublic || m.name === 'constructor') continue;
+    for (const p of m.params) {
+      if (p.type !== 'PubKey' || paramNeedsWidthGate(p.name, p.type, m, privateMethods)) continue;
+      const use = hiddenKeyUse(m, p.name, privateMethods, program.properties);
+      if (use !== null) {
+        throw new Error(
+          `IR validation: method '${m.name}': PubKey parameter '${p.name}' is used by binding '${use.binding}' of method '${use.method}' ` +
+          'outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; ' +
+          'its width gate (#180/#213) would be left out',
+        );
+      }
+    }
+  }
+}
+
+/**
  * Whether a method READS (via load_prop) any property in `varLenProps`.
  *
  * Issue #100: such a terminal method needs `_codePart` for the preimage-relative

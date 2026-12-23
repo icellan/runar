@@ -1111,6 +1111,162 @@ module RunarCompiler::Codegen
     true
   end
 
+  # F-0408: the first use of a PubKey parameter that
+  # `param_needs_width_gate?` does not see.
+  #
+  # The gate follows `load_param` bindings, which is how every frontend reads a
+  # parameter. `--ir` input can also name the parameter's slot directly, or
+  # read it through a name some method on the way gave it (an inlined helper's
+  # undeclared `load_param` finds whatever slot carries that name). This walk
+  # follows the key by name through every method it reaches and ignores order
+  # and rebinding, so it can see too many uses, never too few.
+  #
+  # A key named like a mutable property waits under `__param_<name>` (issue
+  # #130), so there the name itself means the state slot, not the key.
+  class KeyWalk
+    def initialize(private_methods, properties)
+      @private_methods = private_methods
+      @readonly = properties.to_h { |p| [p.name, p.readonly] }
+      # The methods the key may be live in, each with the names that may hold it.
+      @reached = []
+      # Those names over all methods: what an undeclared read may find.
+      @anywhere = Set.new
+      @returning = Set.new
+      @changed = true
+    end
+
+    # @return [Array(String, String), nil] method and binding of the first use
+    def find(method, key)
+      @method = method
+      @key = key
+      own = @readonly.fetch(key, true) ? [key] : []
+      @reached << [method, own.to_set]
+      @anywhere.merge(own)
+      while @changed
+        @changed = false
+        i = 0
+        while i < @reached.length # grows while it is walked
+          m, names = @reached[i]
+          use = block(m.body, m, names)
+          return [m.name, use] unless use.nil?
+
+          add(@returning, m.name) if tail_holds?(m.body, names)
+          i += 1
+        end
+      end
+      nil
+    end
+
+    private
+
+    def add(names, name)
+      @changed = true if names.add?(name)
+    end
+
+    def reach(method)
+      entry = @reached.find { |m, _| m.equal?(method) }
+      if entry.nil?
+        entry = [method, Set.new]
+        @reached << entry
+        @changed = true
+      end
+      entry[1]
+    end
+
+    # Does the last binding of +bs+, its value, hold the key?
+    def tail_holds?(bs, names)
+      !bs.empty? && names.include?(bs.last.name)
+    end
+
+    def refs_hold?(v, names)
+      RunarCompiler::Codegen.direct_refs(v).any? { |r| names.include?(r) }
+    end
+
+    # Does a `load_param` / `load_prop` in +m+ yield the key?
+    def read_holds?(v, m, names)
+      return !@readonly[v.name] && @anywhere.include?(v.name) if v.kind == "load_prop" && @readonly.key?(v.name)
+      if m.params.any? { |p| p.name == v.name }
+        return names.include?(v.name) || (m.equal?(@method) && v.name == @key)
+      end
+
+      # Undeclared: any slot of that name, a hidden one (`__param_k`, `k#@1`)
+      # included.
+      slot = v.name.sub(/#.*\z/m, "").delete_prefix("__param_")
+      add(names, v.name) if slot == @key || @anywhere.include?(slot) || @anywhere.include?(v.name)
+      names.include?(v.name)
+    end
+
+    # One pass over a block; the name of the first binding that uses the key.
+    def block(bs, m, names)
+      bs.each do |b|
+        v = b.value
+        holds = false
+        if %w[load_param load_prop].include?(v.kind)
+          holds = read_holds?(v, m, names)
+        elsif %w[load_const array_literal].include?(v.kind)
+          holds = refs_hold?(v, names)
+        elsif v.kind == "method_call" && !names.include?(v.object) && @private_methods.key?(v.method)
+          callee = @private_methods[v.method]
+          callee_names = reach(callee)
+          (v.args || []).zip(callee.params).each do |arg, param|
+            next if param.nil? || !names.include?(arg)
+
+            add(callee_names, param.name)
+            add(@anywhere, param.name)
+          end
+          holds = @returning.include?(callee.name)
+        elsif v.kind == "get_state_script"
+          return b.name if @readonly.any? { |name, readonly| !readonly && @anywhere.include?(name) }
+        elsif !(v.kind == "call" && PUBKEY_VERIFY_FUNCS.include?(v.func)) && refs_hold?(v, names)
+          return b.name
+        end
+        blocks = case v.kind
+                 when "if" then [v.then || [], v.else_ || []]
+                 when "loop" then [v.body || []]
+                 else []
+                 end
+        blocks.each do |nested|
+          use = block(nested, m, names)
+          return use unless use.nil?
+        end
+        holds = true if blocks.any? { |nested| tail_holds?(nested, names) }
+        next unless holds
+
+        add(names, b.name)
+        add(@anywhere, b.name)
+      end
+      nil
+    end
+  end
+
+  # F-0408: refuse an `--ir` program whose script leaves out the width gate of
+  # a PubKey parameter and still copies the parameter somewhere. Run on the ANF
+  # that was lowered, where the gate was decided. The source path does not run
+  # it: the frontends read a parameter's value through `load_param`. Shared
+  # diagnostic, 7 tiers.
+  def self.assert_ir_pubkey_width_gates!(program)
+    private_methods = program.methods
+                             .reject { |m| m.is_public || m.name == "constructor" }
+                             .to_h { |m| [m.name, m] }
+    program.methods.each do |m|
+      next if !m.is_public || m.name == "constructor"
+
+      m.params.each do |p|
+        next if p.type != "PubKey" || param_needs_width_gate?(p.name, p.type, m, private_methods)
+
+        use = KeyWalk.new(private_methods, program.properties).find(m, p.name)
+        next if use.nil?
+
+        raise ArgumentError,
+              "IR validation: method '#{m.name}': PubKey parameter '#{p.name}' is used by " \
+              "binding '#{use[1]}' of method '#{use[0]}' " \
+              "outside checkSig / checkMultiSig / hash160, and is reached there by name, " \
+              "not through load_param of the parameter; " \
+              "its width gate (#180/#213) would be left out"
+      end
+    end
+  end
+
   # -----------------------------------------------------------------------
   # LoweringContext -- mutable state for the stack-lowering pass
   # -----------------------------------------------------------------------

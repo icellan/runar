@@ -125,7 +125,7 @@ import { injectContinuationBinding } from './passes/continuation-binding.js';
 import { lowerToANF } from './passes/04-anf-lower.js';
 import { assertIrPreimageRules, assertIrUniqueMethodNames } from './passes/ir-preimage-rules.js';
 import { assertIrSighashUsage } from './passes/ir-sighash-usage.js';
-import { lowerToStack, bakedPropPushOrigin, methodCallTargetMessage } from './passes/05-stack-lower.js';
+import { lowerToStack, assertIrPubKeyWidthGates, bakedPropPushOrigin, methodCallTargetMessage } from './passes/05-stack-lower.js';
 import { emit } from './passes/06-emit.js';
 import { optimizeStackIR } from './optimizer/peephole.js';
 import { optimizeEC } from './optimizer/anf-ec.js';
@@ -774,6 +774,8 @@ export function compileFromANF(
   // F-0164 S1: unique property names, after lowering so a refusal lowering
   // raises (an unknown builtin such as bn254MultiPairing3) keeps its message.
   assertIrUniquePropertyNames(anf);
+  // F-0408: no PubKey parameter is copied while its width gate is left out.
+  assertIrPubKeyWidthGates(optimizedAnf);
   if (!opts.disablePeephole) {
     for (const method of stackProgram.methods) {
       method.ops = optimizeStackIR(method.ops);

@@ -288,6 +288,149 @@ def _param_needs_width_gate(
         return not _only_verified_param(name, method, private_methods)
     return True
 
+
+def _tail_holds(bs: list[ANFBinding], names: set[str]) -> bool:
+    """Does the last binding of ``bs``, its value, hold the key?"""
+    return bool(bs) and bs[-1].name in names
+
+
+class _KeyWalk:
+    """F-0408: the first use of a PubKey parameter that
+    ``_param_needs_width_gate`` does not see.
+
+    The gate follows ``load_param`` bindings, which is how every frontend reads
+    a parameter. ``--ir`` input can also name the parameter's slot directly, or
+    read it through a name some method on the way gave it (an inlined helper's
+    undeclared ``load_param`` finds whatever slot carries that name). This walk
+    follows the key by name through every method it reaches and ignores order
+    and rebinding, so it can see too many uses, never too few.
+
+    A key named like a mutable property waits under ``__param_<name>`` (issue
+    #130), so there the name itself means the state slot, not the key."""
+
+    def __init__(self, private_methods: dict[str, ANFMethod], properties: list) -> None:
+        self.private_methods = private_methods
+        self.readonly = {p.name: p.readonly for p in properties}
+        self.method: ANFMethod | None = None
+        self.key = ""
+        # The methods the key may be live in, each with the names that may hold it.
+        self.reached: list[tuple[ANFMethod, set[str]]] = []
+        # Those names over all methods: what an undeclared read may find.
+        self.anywhere: set[str] = set()
+        self.returning: set[str] = set()
+        self.changed = True
+
+    def _add(self, names: set[str], name: str) -> None:
+        if name not in names:
+            names.add(name)
+            self.changed = True
+
+    def _reach(self, m: ANFMethod) -> set[str]:
+        for known, names in self.reached:
+            if known is m:
+                return names
+        names = set()
+        self.reached.append((m, names))
+        self.changed = True
+        return names
+
+    def _read_holds(self, v, m: ANFMethod, names: set[str]) -> bool:
+        """Does a ``load_param`` / ``load_prop`` in ``m`` yield the key?"""
+        if v.kind == "load_prop" and v.name in self.readonly:
+            return not self.readonly[v.name] and v.name in self.anywhere
+        if any(p.name == v.name for p in m.params):
+            return v.name in names or (m is self.method and v.name == self.key)
+        # Undeclared: any slot of that name, a hidden one (``__param_k``,
+        # ``k#@1``) included.
+        slot = v.name.split("#")[0]
+        if slot.startswith("__param_"):
+            slot = slot[len("__param_"):]
+        if slot == self.key or slot in self.anywhere or v.name in self.anywhere:
+            self._add(names, v.name)
+        return v.name in names
+
+    def _block(self, bs: list[ANFBinding], m: ANFMethod, names: set[str]) -> str | None:
+        """One pass over a block; the name of the first binding that uses the key."""
+        for b in bs:
+            v = b.value
+            holds = False
+            if v.kind in ("load_param", "load_prop"):
+                holds = self._read_holds(v, m, names)
+            elif v.kind in ("load_const", "array_literal"):
+                holds = any(r in names for r in _direct_refs(v))
+            elif v.kind == "method_call" and v.object not in names and v.method in self.private_methods:
+                callee = self.private_methods[v.method]
+                callee_names = self._reach(callee)
+                for arg, param in zip(v.args or [], callee.params):
+                    if arg in names:
+                        self._add(callee_names, param.name)
+                        self._add(self.anywhere, param.name)
+                holds = callee.name in self.returning
+            elif v.kind == "get_state_script":
+                if any(not ro and name in self.anywhere for name, ro in self.readonly.items()):
+                    return b.name
+            elif not (v.kind == "call" and v.func in _PUBKEY_VERIFY_FUNCS) and any(
+                r in names for r in _direct_refs(v)
+            ):
+                return b.name
+            if v.kind == "if":
+                for arm in (v.then or [], v.else_ or []):
+                    use = self._block(arm, m, names)
+                    if use is not None:
+                        return use
+                holds = _tail_holds(v.then or [], names) or _tail_holds(v.else_ or [], names)
+            elif v.kind == "loop":
+                use = self._block(v.body or [], m, names)
+                if use is not None:
+                    return use
+                holds = _tail_holds(v.body or [], names)
+            if holds:
+                self._add(names, b.name)
+                self._add(self.anywhere, b.name)
+        return None
+
+    def find(self, method: ANFMethod, key: str) -> tuple[str, str] | None:
+        """``(method, binding)`` of the first use, or None."""
+        self.method, self.key = method, key
+        own = {key} if self.readonly.get(key, True) else set()
+        self.reached.append((method, own))
+        self.anywhere |= own
+        while self.changed:
+            self.changed = False
+            for m, names in self.reached:  # grows while it is walked
+                use = self._block(m.body, m, names)
+                if use is not None:
+                    return m.name, use
+                if _tail_holds(m.body, names):
+                    self._add(self.returning, m.name)
+        return None
+
+
+def assert_ir_pubkey_width_gates(program: ANFProgram) -> None:
+    """F-0408: refuse an ``--ir`` program whose script leaves out the width
+    gate of a PubKey parameter and still copies the parameter somewhere. Run on
+    the ANF that was lowered, where the gate was decided. The source path does
+    not run it: the frontends read a parameter's value through ``load_param``.
+    Shared diagnostic, 7 tiers."""
+    private_methods = {
+        m.name: m for m in program.methods if not m.is_public and m.name != "constructor"
+    }
+    for m in program.methods:
+        if not m.is_public or m.name == "constructor":
+            continue
+        for p in m.params:
+            if p.type != "PubKey" or _param_needs_width_gate(p.name, p.type, m, private_methods):
+                continue
+            use = _KeyWalk(private_methods, program.properties).find(m, p.name)
+            if use is not None:
+                raise ValueError(
+                    f"IR validation: method '{m.name}': PubKey parameter '{p.name}' is used by "
+                    f"binding '{use[1]}' of method '{use[0]}' "
+                    "outside checkSig / checkMultiSig / hash160, and is reached there by name, "
+                    "not through load_param of the parameter; "
+                    "its width gate (#180/#213) would be left out"
+                )
+
 # ---------------------------------------------------------------------------
 # Stack IR types
 # ---------------------------------------------------------------------------

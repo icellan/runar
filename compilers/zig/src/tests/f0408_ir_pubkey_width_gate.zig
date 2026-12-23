@@ -1,0 +1,86 @@
+//! F-0408: an `--ir` program may not copy a PubKey parameter while its script
+//! leaves out that parameter's width gate.
+//!
+//! Proves: checkIrPubKeyWidthGates refuses a key spliced by its own name, by a
+//! helper's parameter name whatever its declared type, and through a helper's
+//! undeclared load; it accepts the load_param form (gated), a key read by name
+//! that only checkSig consumes, and the frontends' branch merge.
+//! Does not prove: that main.zig calls it, or the other tiers
+//! (conformance/negatives/f0408-ir-hidden-pubkey-read-parity.test.ts).
+
+const std = @import("std");
+const stack_lower = @import("../passes/stack_lower.zig");
+const json_parser = @import("../ir/json.zig");
+const required_fields = @import("../ir/required_fields.zig");
+
+const tail =
+    \\,{"name":"e0","value":{"kind":"load_const","value":"aa"}},
+    \\{"name":"e1","value":{"kind":"bin_op","op":"!==","left":"t1","right":"e0","result_type":"bytes"}},
+    \\{"name":"e2","value":{"kind":"assert","value":"e1"}}
+;
+
+fn check(helpers: []const u8, body: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ir = try std.mem.concat(a, u8, &.{
+        \\{"contractName":"P","parentClass":"SmartContract","properties":[],"methods":[
+        ,
+        helpers,
+        \\{"name":"unlock","isPublic":true,"params":[{"name":"pk","type":"PubKey"},{"name":"sig","type":"Sig"}],"body":[
+        ,
+        body,
+        tail,
+        "]}]}",
+    });
+    try stack_lower.checkIrPubKeyWidthGates(a, try json_parser.parseANFProgram(a, ir));
+}
+
+fn expectRefused(helpers: []const u8, body: []const u8, site: []const u8) !void {
+    try std.testing.expectError(error.PubKeyWidthGateHidden, check(helpers, body));
+    const msg = required_fields.lastDiagnostic() orelse return error.NoDiagnostic;
+    try std.testing.expect(std.mem.indexOf(u8, msg, site) != null);
+}
+
+test "F-0408: a key spliced by its own name is refused" {
+    try expectRefused("",
+        \\{"name":"t1","value":{"kind":"call","func":"cat","args":["pk","pk"]}}
+    , "binding 't1' of method 'unlock'");
+}
+
+test "F-0408: a key spliced by a helper's parameter name is refused, whatever its type" {
+    try expectRefused(
+        \\{"name":"h","isPublic":false,"params":[{"name":"k","type":"ByteString"}],"body":[
+        \\{"name":"h1","value":{"kind":"call","func":"cat","args":["k","k"]}}]},
+    ,
+        \\{"name":"t0","value":{"kind":"load_param","name":"pk"}},
+        \\{"name":"t1","value":{"kind":"method_call","object":"this","method":"h","args":["t0"]}}
+    , "binding 'h1' of method 'h'");
+}
+
+test "F-0408: a key a helper loads without declaring it is refused" {
+    try expectRefused(
+        \\{"name":"h","isPublic":false,"params":[],"body":[
+        \\{"name":"h0","value":{"kind":"load_param","name":"a"}},
+        \\{"name":"h1","value":{"kind":"call","func":"cat","args":["h0","h0"]}}]},
+    ,
+        \\{"name":"a","value":{"kind":"load_param","name":"pk"}},
+        \\{"name":"t1","value":{"kind":"method_call","object":"this","method":"h","args":[]}}
+    , "binding 'h1' of method 'h'");
+}
+
+test "F-0408: a gated key, a verified key and a branch merge are accepted" {
+    try check("",
+        \\{"name":"t0","value":{"kind":"load_param","name":"pk"}},
+        \\{"name":"t1","value":{"kind":"call","func":"cat","args":["t0","t0"]}}
+    );
+    try check("",
+        \\{"name":"c0","value":{"kind":"load_const","value":true}},
+        \\{"name":"t9","value":{"kind":"if","cond":"c0","results":["pk"],
+        \\"then":[{"name":"__merge$0","value":{"kind":"load_const","value":"@ref:pk"}},{"name":"pk","value":{"kind":"load_const","value":"@ref:__merge$0"}}],
+        \\"else":[{"name":"__merge$0","value":{"kind":"load_const","value":"@ref:pk"}},{"name":"pk","value":{"kind":"load_const","value":"@ref:__merge$0"}}]}},
+        \\{"name":"t0","value":{"kind":"call","func":"checkSig","args":["sig","pk"]}},
+        \\{"name":"t2","value":{"kind":"assert","value":"t0"}},
+        \\{"name":"t1","value":{"kind":"load_const","value":"bb"}}
+    );
+}

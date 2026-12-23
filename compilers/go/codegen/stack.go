@@ -338,6 +338,213 @@ func paramNeedsWidthGate(name, t string, method *ir.ANFMethod, privateMethods ma
 	return true
 }
 
+// keyHolder is a method a PubKey parameter's value may be live in, with the
+// names that may hold it there.
+type keyHolder struct {
+	m     *ir.ANFMethod
+	names map[string]bool
+}
+
+// keyWalk is the state of hiddenKeyUse.
+type keyWalk struct {
+	privateMethods map[string]*ir.ANFMethod
+	properties     []ir.ANFProperty
+	method         *ir.ANFMethod
+	key            string
+	reached        []keyHolder
+	// anywhere: the holding names over all methods, i.e. what an undeclared
+	// read may find.
+	anywhere  map[string]bool
+	returning map[string]bool
+	changed   bool
+}
+
+func (w *keyWalk) add(set map[string]bool, name string) {
+	if !set[name] {
+		set[name] = true
+		w.changed = true
+	}
+}
+
+func (w *keyWalk) reach(m *ir.ANFMethod) map[string]bool {
+	for _, r := range w.reached {
+		if r.m == m {
+			return r.names
+		}
+	}
+	names := map[string]bool{}
+	w.reached = append(w.reached, keyHolder{m, names})
+	w.changed = true
+	return names
+}
+
+// readHolds: does a load_param / load_prop in m yield the key?
+func (w *keyWalk) readHolds(v *ir.ANFValue, m *ir.ANFMethod, names map[string]bool) bool {
+	if v.Kind == "load_prop" {
+		for _, p := range w.properties {
+			if p.Name == v.Name {
+				return !p.Readonly && w.anywhere[v.Name]
+			}
+		}
+	}
+	for _, p := range m.Params {
+		if p.Name == v.Name {
+			return names[v.Name] || (m == w.method && v.Name == w.key)
+		}
+	}
+	// Undeclared: any slot of that name, a hidden one (__param_k, k#@1) included.
+	slot, _, _ := strings.Cut(v.Name, "#")
+	slot = strings.TrimPrefix(slot, "__param_")
+	if slot == w.key || w.anywhere[slot] || w.anywhere[v.Name] {
+		w.add(names, v.Name)
+	}
+	return names[v.Name]
+}
+
+// tailHolds: does the last binding of bs, its value, hold the key?
+func tailHolds(bs []ir.ANFBinding, names map[string]bool) bool {
+	return len(bs) > 0 && names[bs[len(bs)-1].Name]
+}
+
+// block makes one pass over bs and returns the name of the first binding that
+// uses the key.
+func (w *keyWalk) block(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bool) (string, bool) {
+	refsHold := func(v *ir.ANFValue) bool {
+		for _, r := range directRefs(v) {
+			if names[r] {
+				return true
+			}
+		}
+		return false
+	}
+	for i := range bs {
+		b := &bs[i]
+		v := &b.Value
+		holds := false
+		callee, isPrivate := w.privateMethods[v.Method]
+		switch {
+		case v.Kind == "load_param" || v.Kind == "load_prop":
+			holds = w.readHolds(v, m, names)
+		case v.Kind == "load_const" || v.Kind == "array_literal":
+			holds = refsHold(v)
+		case v.Kind == "method_call" && !names[v.Object] && isPrivate:
+			calleeNames := w.reach(callee)
+			for j := 0; j < len(v.Args) && j < len(callee.Params); j++ {
+				if names[v.Args[j]] {
+					w.add(calleeNames, callee.Params[j].Name)
+					w.add(w.anywhere, callee.Params[j].Name)
+				}
+			}
+			holds = w.returning[callee.Name]
+		case v.Kind == "get_state_script":
+			for _, p := range w.properties {
+				if !p.Readonly && w.anywhere[p.Name] {
+					return b.Name, true
+				}
+			}
+		case v.Kind == "call" && pubKeyVerifyFuncs[v.Func]:
+		case refsHold(v):
+			return b.Name, true
+		}
+		switch v.Kind {
+		case "if":
+			for _, arm := range [][]ir.ANFBinding{v.Then, v.Else} {
+				if use, found := w.block(arm, m, names); found {
+					return use, true
+				}
+			}
+			holds = tailHolds(v.Then, names) || tailHolds(v.Else, names)
+		case "loop":
+			if use, found := w.block(v.Body, m, names); found {
+				return use, true
+			}
+			holds = tailHolds(v.Body, names)
+		}
+		if holds {
+			w.add(names, b.Name)
+			w.add(w.anywhere, b.Name)
+		}
+	}
+	return "", false
+}
+
+// hiddenKeyUse (F-0408) finds the first use of a PubKey parameter that
+// paramNeedsWidthGate does not see.
+//
+// The gate follows load_param bindings, which is how every frontend reads a
+// parameter. --ir input can also name the parameter's slot directly, or read
+// it through a name some method on the way gave it (an inlined helper's
+// undeclared load_param finds whatever slot carries that name). This walk
+// follows the key by name through every method it reaches and ignores order and
+// rebinding, so it can see too many uses, never too few.
+//
+// A key named like a mutable property waits under __param_<name> (issue #130),
+// so there the name itself means the state slot, not the key.
+func hiddenKeyUse(method *ir.ANFMethod, key string, privateMethods map[string]*ir.ANFMethod, properties []ir.ANFProperty) (useMethod, binding string, found bool) {
+	names, anywhere := map[string]bool{key: true}, map[string]bool{key: true}
+	for _, p := range properties {
+		if p.Name == key && !p.Readonly {
+			delete(names, key)
+			delete(anywhere, key)
+		}
+	}
+	w := &keyWalk{
+		privateMethods: privateMethods,
+		properties:     properties,
+		method:         method,
+		key:            key,
+		reached:        []keyHolder{{method, names}},
+		anywhere:       anywhere,
+		returning:      map[string]bool{},
+		changed:        true,
+	}
+	for w.changed {
+		w.changed = false
+		for i := 0; i < len(w.reached); i++ {
+			r := w.reached[i]
+			if use, ok := w.block(r.m.Body, r.m, r.names); ok {
+				return r.m.Name, use, true
+			}
+			if tailHolds(r.m.Body, r.names) {
+				w.add(w.returning, r.m.Name)
+			}
+		}
+	}
+	return "", "", false
+}
+
+// CheckIRPubKeyWidthGates (F-0408) refuses an --ir program whose script leaves
+// out the width gate of a PubKey parameter and still copies the parameter
+// somewhere. Run on the ANF that was lowered, where the gate was decided. The
+// source path does not run it: the frontends read a parameter's value through
+// load_param. Shared diagnostic, 7 tiers.
+func CheckIRPubKeyWidthGates(program *ir.ANFProgram) error {
+	privateMethods := map[string]*ir.ANFMethod{}
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if !m.IsPublic && m.Name != "constructor" {
+			privateMethods[m.Name] = m
+		}
+	}
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if !m.IsPublic || m.Name == "constructor" {
+			continue
+		}
+		for _, p := range m.Params {
+			if p.Type != "PubKey" || paramNeedsWidthGate(p.Name, p.Type, m, privateMethods) {
+				continue
+			}
+			if useMethod, binding, found := hiddenKeyUse(m, p.Name, privateMethods, program.Properties); found {
+				return fmt.Errorf("IR validation: method '%s': PubKey parameter '%s' is used by binding '%s' of method '%s' "+
+					"outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; "+
+					"its width gate (#180/#213) would be left out", m.Name, p.Name, binding, useMethod)
+			}
+		}
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // Builtin function -> opcode mapping
 // ---------------------------------------------------------------------------

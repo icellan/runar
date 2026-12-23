@@ -526,6 +526,197 @@ fn param_needs_width_gate(
     true
 }
 
+/// Does the last binding of `bs`, its value, hold the key?
+fn tail_holds(bs: &[ANFBinding], names: &HashSet<String>) -> bool {
+    bs.last().map_or(false, |b| names.contains(&b.name))
+}
+
+/// F-0408: the first use of a PubKey parameter that `param_needs_width_gate`
+/// does not see.
+///
+/// The gate follows `load_param` bindings, which is how every frontend reads a
+/// parameter. `--ir` input can also name the parameter's slot directly, or
+/// read it through a name some method on the way gave it (an inlined helper's
+/// undeclared `load_param` finds whatever slot carries that name). This walk
+/// follows the key by name through every method it reaches and ignores order
+/// and rebinding, so it can see too many uses, never too few.
+///
+/// A key named like a mutable property waits under `__param_<name>` (issue
+/// #130), so there the name itself means the state slot, not the key.
+struct KeyWalk<'a> {
+    private_methods: &'a HashMap<String, ANFMethod>,
+    properties: &'a [ANFProperty],
+    key: &'a str,
+    /// The methods the key may be live in, each with the names that may hold it.
+    reached: Vec<(&'a ANFMethod, HashSet<String>)>,
+    /// Those names over all methods: what an undeclared read may find.
+    anywhere: HashSet<String>,
+    returning: HashSet<String>,
+    changed: bool,
+}
+
+impl<'a> KeyWalk<'a> {
+    /// The index in `reached` of `m`.
+    fn reach(&mut self, m: &'a ANFMethod) -> usize {
+        if let Some(i) = self.reached.iter().position(|(known, _)| std::ptr::eq(*known, m)) {
+            return i;
+        }
+        self.reached.push((m, HashSet::new()));
+        self.changed = true;
+        self.reached.len() - 1
+    }
+
+    fn hold(&mut self, at: usize, name: &str) {
+        self.changed |= self.reached[at].1.insert(name.to_string());
+    }
+
+    fn refs_hold(&self, at: usize, v: &ANFValue) -> bool {
+        direct_refs(v).iter().any(|r| self.reached[at].1.contains(*r))
+    }
+
+    /// Does a read of `name` in method `at` (0 is the key's own) yield the
+    /// key? `prop` is the property a `load_prop` names, if it is declared.
+    fn read_holds(&mut self, at: usize, name: &str, prop: Option<&ANFProperty>) -> bool {
+        if let Some(p) = prop {
+            return !p.readonly && self.anywhere.contains(name);
+        }
+        let (m, names) = &self.reached[at];
+        if m.params.iter().any(|p| p.name == name) {
+            return names.contains(name) || (at == 0 && name == self.key);
+        }
+        // Undeclared: any slot of that name, a hidden one (`__param_k`,
+        // `k#@1`) included.
+        let slot = name.split('#').next().unwrap_or(name);
+        let slot = slot.strip_prefix("__param_").unwrap_or(slot);
+        if slot == self.key || self.anywhere.contains(slot) || self.anywhere.contains(name) {
+            self.hold(at, name);
+        }
+        self.reached[at].1.contains(name)
+    }
+
+    /// One pass over a block of method `at`; the name of the first binding that
+    /// uses the key.
+    fn block(&mut self, at: usize, bs: &'a [ANFBinding]) -> Option<&'a str> {
+        for b in bs {
+            let v = &b.value;
+            let holds = match v {
+                ANFValue::LoadParam { name, .. } => self.read_holds(at, name, None),
+                ANFValue::LoadProp { name, .. } => {
+                    let properties = self.properties;
+                    self.read_holds(at, name, properties.iter().find(|p| p.name == *name))
+                }
+                ANFValue::GetStateScript {} => {
+                    if self.properties.iter().any(|p| !p.readonly && self.anywhere.contains(&p.name)) {
+                        return Some(&b.name);
+                    }
+                    false
+                }
+                ANFValue::LoadConst { .. } | ANFValue::ArrayLiteral { .. } => self.refs_hold(at, v),
+                ANFValue::MethodCall { object, method, args }
+                    if !self.reached[at].1.contains(object) && self.private_methods.contains_key(method) =>
+                {
+                    let private_methods = self.private_methods;
+                    let callee = &private_methods[method];
+                    let to = self.reach(callee);
+                    for (arg, param) in args.iter().zip(&callee.params) {
+                        if self.reached[at].1.contains(arg) {
+                            self.hold(to, &param.name);
+                            self.changed |= self.anywhere.insert(param.name.clone());
+                        }
+                    }
+                    self.returning.contains(&callee.name)
+                }
+                ANFValue::Call { func, .. } if PUBKEY_VERIFY_FUNCS.contains(&func.as_str()) => false,
+                _ if self.refs_hold(at, v) => return Some(&b.name),
+                ANFValue::If { then, else_branch, .. } => {
+                    for arm in [then, else_branch] {
+                        if let Some(used) = self.block(at, arm) {
+                            return Some(used);
+                        }
+                    }
+                    let names = &self.reached[at].1;
+                    tail_holds(then, names) || tail_holds(else_branch, names)
+                }
+                ANFValue::Loop { body, .. } => {
+                    if let Some(used) = self.block(at, body) {
+                        return Some(used);
+                    }
+                    tail_holds(body, &self.reached[at].1)
+                }
+                _ => false,
+            };
+            if holds {
+                self.hold(at, &b.name);
+                self.changed |= self.anywhere.insert(b.name.clone());
+            }
+        }
+        None
+    }
+
+    /// The method and binding of the first use of `method`'s parameter `key`.
+    fn find(mut self, method: &'a ANFMethod) -> Option<(&'a str, &'a str)> {
+        if !self.properties.iter().any(|p| p.name == self.key && !p.readonly) {
+            self.anywhere.insert(self.key.to_string());
+        }
+        self.reached.push((method, self.anywhere.clone()));
+        self.changed = true;
+        while self.changed {
+            self.changed = false;
+            let mut at = 0;
+            while at < self.reached.len() {
+                let m = self.reached[at].0;
+                if let Some(used) = self.block(at, &m.body) {
+                    return Some((&m.name, used));
+                }
+                if tail_holds(&m.body, &self.reached[at].1) {
+                    self.changed |= self.returning.insert(m.name.clone());
+                }
+                at += 1;
+            }
+        }
+        None
+    }
+}
+
+/// F-0408: refuse an `--ir` program whose script leaves out the width gate of a
+/// PubKey parameter and still copies the parameter somewhere. Run on the ANF
+/// that was lowered, where the gate was decided. The source path does not run
+/// it: the frontends read a parameter's value through `load_param`. Shared
+/// diagnostic, 7 tiers.
+pub fn assert_ir_pubkey_width_gates(program: &ANFProgram) -> Result<(), String> {
+    let private_methods: HashMap<String, ANFMethod> = program
+        .methods
+        .iter()
+        .filter(|m| !m.is_public && m.name != "constructor")
+        .map(|m| (m.name.clone(), m.clone()))
+        .collect();
+    for m in program.methods.iter().filter(|m| m.is_public && m.name != "constructor") {
+        for p in &m.params {
+            if p.param_type != "PubKey" || param_needs_width_gate(&p.name, &p.param_type, m, &private_methods) {
+                continue;
+            }
+            let walk = KeyWalk {
+                private_methods: &private_methods,
+                properties: &program.properties,
+                key: &p.name,
+                reached: Vec::new(),
+                anywhere: HashSet::new(),
+                returning: HashSet::new(),
+                changed: false,
+            };
+            if let Some((use_method, binding)) = walk.find(m) {
+                return Err(format!(
+                    "IR validation: method '{}': PubKey parameter '{}' is used by binding '{binding}' of method '{use_method}' \
+                     outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; \
+                     its width gate (#180/#213) would be left out",
+                    m.name, p.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn builtin_opcodes(name: &str) -> Option<Vec<&'static str>> {
     match name {
         "sha256" => Some(vec!["OP_SHA256"]),

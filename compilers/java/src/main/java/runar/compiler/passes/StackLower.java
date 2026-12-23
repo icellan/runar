@@ -394,6 +394,170 @@ public final class StackLower {
     }
 
     /**
+     * F-0408: the first use of a PubKey parameter that
+     * {@link #paramNeedsWidthGate} does not see.
+     *
+     * <p>The gate follows {@code load_param} bindings, which is how every
+     * frontend reads a parameter. {@code --ir} input can also name the
+     * parameter's slot directly, or read it through a name some method on the
+     * way gave it (an inlined helper's undeclared {@code load_param} finds
+     * whatever slot carries that name). This walk follows the key by name
+     * through every method it reaches and ignores order and rebinding, so it
+     * can see too many uses, never too few.
+     *
+     * <p>A key named like a mutable property waits under
+     * {@code __param_<name>} (issue #130), so there the name itself means the
+     * state slot, not the key.
+     */
+    private static final class KeyWalk {
+        /** A method the key may be live in, with the names that may hold it. */
+        private record Holder(AnfMethod m, Set<String> names) {}
+
+        private final Map<String, AnfMethod> privateMethods;
+        private final List<AnfProperty> properties;
+        private AnfMethod method;
+        private String key;
+        private final List<Holder> reached = new ArrayList<>();
+        /** The holding names over all methods: what an undeclared read may find. */
+        private final Set<String> anywhere = new HashSet<>();
+        private final Set<String> returning = new HashSet<>();
+        private boolean changed = true;
+
+        KeyWalk(Map<String, AnfMethod> privateMethods, List<AnfProperty> properties) {
+            this.privateMethods = privateMethods;
+            this.properties = properties;
+        }
+
+        /** {method, binding} of the first use, or null. */
+        String[] find(AnfMethod method, String key) {
+            this.method = method;
+            this.key = key;
+            if (properties.stream().noneMatch(p -> key.equals(p.name()) && !p.readonly())) anywhere.add(key);
+            reached.add(new Holder(method, new HashSet<>(anywhere)));
+            while (changed) {
+                changed = false;
+                for (int i = 0; i < reached.size(); i++) {
+                    Holder h = reached.get(i);
+                    String use = block(h.m().body(), h.m(), h.names());
+                    if (use != null) return new String[] {h.m().name(), use};
+                    if (tailHolds(h.m().body(), h.names())) changed |= returning.add(h.m().name());
+                }
+            }
+            return null;
+        }
+
+        private Set<String> reach(AnfMethod m) {
+            for (Holder h : reached) {
+                if (h.m() == m) return h.names();
+            }
+            Holder h = new Holder(m, new HashSet<>());
+            reached.add(h);
+            changed = true;
+            return h.names();
+        }
+
+        /** Does the last binding of {@code bs}, its value, hold the key? */
+        private static boolean tailHolds(List<AnfBinding> bs, Set<String> names) {
+            return bs != null && !bs.isEmpty() && names.contains(bs.get(bs.size() - 1).name());
+        }
+
+        private static boolean refsHold(AnfValue v, Set<String> names) {
+            for (String r : directRefs(v)) {
+                if (names.contains(r)) return true;
+            }
+            return false;
+        }
+
+        /** Does a {@code load_param} / {@code load_prop} of {@code name} in {@code m} yield the key? */
+        private boolean readHolds(String name, boolean isProp, AnfMethod m, Set<String> names) {
+            if (isProp) {
+                for (AnfProperty p : properties) {
+                    if (name.equals(p.name())) return !p.readonly() && anywhere.contains(name);
+                }
+            }
+            if (m.params().stream().anyMatch(p -> name.equals(p.name()))) {
+                return names.contains(name) || (m == method && name.equals(key));
+            }
+            // Undeclared: any slot of that name, a hidden one (__param_k, k#@1) included.
+            int hash = name.indexOf('#');
+            String slot = hash < 0 ? name : name.substring(0, hash);
+            if (slot.startsWith("__param_")) slot = slot.substring("__param_".length());
+            if (slot.equals(key) || anywhere.contains(slot) || anywhere.contains(name)) changed |= names.add(name);
+            return names.contains(name);
+        }
+
+        /** One pass over a block; the name of the first binding that uses the key. */
+        private String block(List<AnfBinding> bs, AnfMethod m, Set<String> names) {
+            if (bs == null) return null;
+            for (AnfBinding b : bs) {
+                AnfValue v = b.value();
+                boolean holds = false;
+                if (v instanceof LoadParam lp) {
+                    holds = readHolds(lp.name(), false, m, names);
+                } else if (v instanceof LoadProp pr) {
+                    holds = readHolds(pr.name(), true, m, names);
+                } else if (v instanceof GetStateScript) {
+                    if (properties.stream().anyMatch(p -> !p.readonly() && anywhere.contains(p.name()))) return b.name();
+                } else if (v instanceof LoadConst || v instanceof ArrayLiteral) {
+                    holds = refsHold(v, names);
+                } else if (v instanceof MethodCall mc && !names.contains(mc.object())
+                    && privateMethods.containsKey(mc.method())) {
+                    AnfMethod callee = privateMethods.get(mc.method());
+                    Set<String> calleeNames = reach(callee);
+                    for (int i = 0; i < mc.args().size() && i < callee.params().size(); i++) {
+                        if (!names.contains(mc.args().get(i))) continue;
+                        changed |= calleeNames.add(callee.params().get(i).name());
+                        changed |= anywhere.add(callee.params().get(i).name());
+                    }
+                    holds = returning.contains(callee.name());
+                } else if (!(v instanceof Call c && PUBKEY_VERIFY_FUNCS.contains(c.func())) && refsHold(v, names)) {
+                    return b.name();
+                }
+                if (v instanceof If iff) {
+                    String use = block(iff.thenBranch(), m, names);
+                    if (use == null) use = block(iff.elseBranch(), m, names);
+                    if (use != null) return use;
+                    holds = tailHolds(iff.thenBranch(), names) || tailHolds(iff.elseBranch(), names);
+                } else if (v instanceof Loop lp) {
+                    String use = block(lp.body(), m, names);
+                    if (use != null) return use;
+                    holds = tailHolds(lp.body(), names);
+                }
+                if (holds) {
+                    changed |= names.add(b.name());
+                    changed |= anywhere.add(b.name());
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * F-0408: refuse an {@code --ir} program whose script leaves out the width
+     * gate of a PubKey parameter and still copies the parameter somewhere. Run
+     * on the ANF that was lowered, where the gate was decided. The source path
+     * does not run it: the frontends read a parameter's value through
+     * {@code load_param}. Shared diagnostic, 7 tiers.
+     */
+    public static void checkIrPubKeyWidthGates(AnfProgram program) {
+        Map<String, AnfMethod> privateMethods = privateMethodMap(program);
+        for (AnfMethod m : program.methods()) {
+            if (!m.isPublic() || "constructor".equals(m.name())) continue;
+            for (AnfParam p : m.params()) {
+                if (!"PubKey".equals(p.type()) || paramNeedsWidthGate(p.name(), p.type(), m, privateMethods)) continue;
+                String[] use = new KeyWalk(privateMethods, program.properties()).find(m, p.name());
+                if (use != null) {
+                    throw new RuntimeException("IR validation: method '" + m.name() + "': PubKey parameter '" + p.name()
+                        + "' is used by binding '" + use[1] + "' of method '" + use[0] + "' "
+                        + "outside checkSig / checkMultiSig / hash160, and is reached there by name, "
+                        + "not through load_param of the parameter; "
+                        + "its width gate (#180/#213) would be left out");
+                }
+            }
+        }
+    }
+
+    /**
      * Unrolled-loop bound for {@code reverseBytes}: 520 is the maximum BSV
      * stack-element size, so the loop always drains the input. The count is
      * part of the emitted bytes, so it must match every peer tier exactly.

@@ -849,10 +849,13 @@ public final class Cli {
         return anf;
     }
 
-    /** StackLower.run, then F-0164 S1 when the program came from {@code --ir}. */
+    /** StackLower.run, then F-0164 S1 and F-0408 when the program came from {@code --ir}. */
     private StackProgram lowerChecked(AnfProgram anf) {
         StackProgram stack = StackLower.run(anf);
-        if (irInput) IrRefScope.checkUniquePropertyNames(anf.properties());
+        if (irInput) {
+            IrRefScope.checkUniquePropertyNames(anf.properties());
+            StackLower.checkIrPubKeyWidthGates(anf);
+        }
         return stack;
     }
 
