@@ -134,6 +134,10 @@ Two exceptions:
   use (`cat`, a comparison, an output, a state write, another built-in) makes the
   parameter gated at exactly 33 bytes. An unused `PubKey` parameter is not gated.
 
+  `asm()` with `in_arity` above 0 takes its operands by stack position, so any of
+  them may be a key: when the method, or a private helper it calls, contains one,
+  every `PubKey` parameter of the method is gated.
+
   The analysis is deliberately conservative (fail closed), so it gates some keys
   that only ever reach a signature check:
   - a key that leaves a body as its VALUE -- the result of an `if`/ternary arm

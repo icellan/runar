@@ -7706,7 +7706,9 @@ function onlyVerifiedParam(
  * type is fixed-width (`fixedWidthStateBytes`), except a `PubKey` whose value
  * only ever reaches checkSig / checkMultiSig / hash160. That exemption keeps
  * a plain P2PKH on its standard template; OP_CHECKSIG and the 20-byte digest
- * consume such a key without copying its bytes anywhere. `Sig` is never
+ * consume such a key without copying its bytes anywhere. A raw_script (asm)
+ * takes its operands by stack position, so one with inputs that the method
+ * reaches ends the exemption for all its keys (F-0408). `Sig` is never
  * gated (variable-width DER). Mirrored by `paramWidthGate?` in
  * runar-verification/RunarVerification/Pipeline.lean.
  */
@@ -7717,7 +7719,10 @@ function paramNeedsWidthGate(
   privateMethods: Map<string, ANFMethod>,
 ): boolean {
   if (fixedWidthStateBytes(type) === undefined) return false;
-  if (type === 'PubKey') return !onlyVerifiedParam(name, method, privateMethods);
+  if (type === 'PubKey') {
+    return !onlyVerifiedParam(name, method, privateMethods)
+      || someReachableBinding(method.body, privateMethods, (b) => b.value.kind === 'raw_script' && b.value.in_arity > 0);
+  }
   return true;
 }
 
@@ -7805,9 +7810,6 @@ function hiddenKeyUse(
         holds = returning.has(callee.name);
       } else if (v.kind === 'get_state_script') {
         if (properties.some((p) => !p.readonly && anywhere.has(p.name))) return b.name;
-      } else if (v.kind === 'raw_script') {
-        // Takes its operands by stack position, so any of them may be the key.
-        if (v.in_arity > 0) return b.name;
       } else if (!(v.kind === 'call' && PUBKEY_VERIFY_FUNCS.has(v.func)) && refsHold(v, m, names)) {
         return b.name;
       }
@@ -7900,7 +7902,7 @@ export function assertIrPubKeyWidthGates(program: ANFProgram): void {
       if (use !== null) {
         throw new Error(
           `IR validation: method '${m.name}': PubKey parameter '${p.name}' is used by binding '${use.binding}' of method '${use.method}' ` +
-          'outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; ' +
+          'outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; ' +
           'its width gate (#180/#213) would be left out',
         );
       }

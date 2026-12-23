@@ -152,6 +152,11 @@ const GOLDEN_MATCHERS = [
   // silent re-stamp is the issue-#122 risk. The `.runar.ts` contracts, the
   // generator and the test beside it are inputs and code, not goldens.
   (p) => p === 'conformance/sdk-multi-contract/vectors.json',
+  // Compiler vector for the PubKey width gate in contracts with asm() (F-0408).
+  // The wire-format gate counts it as a strong pin for the seven stack
+  // lowerers, so a silent re-stamp is the issue-#122 risk. The other JSON files
+  // in negatives/ are inputs or case tables, not goldens.
+  (p) => p === 'conformance/negatives/f0408-asm-pubkey-width-gate.json',
   // Decompiler baseline (self-produced coverage/idiom baseline).
   (p) => p === 'packages/decompiler/coverage-baseline.json',
   // Script-size regression baseline. The size gate compares each fixture's

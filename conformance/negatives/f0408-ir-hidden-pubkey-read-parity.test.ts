@@ -26,12 +26,14 @@ import { buildIrTiers, compileHex, judge, type Tier } from './tier-harness.js';
  * by name is not refused by itself: the frontends' branch merge does it
  * (`__merge$0 = @ref:pk`).
  *
- * A raw_script takes operands by stack position, so one that declares any input
- * in a method the key reaches counts as a use of the key. Its declared arity is
- * trusted: a body that reads below it is not detected.
+ * A raw_script takes operands by stack position, so the width gate itself counts
+ * one that declares any input as a use of the key, and there is nothing left to
+ * refuse. Its declared arity is trusted: a body that reads below it is not
+ * detected.
  *
  * WHAT THIS PROVES: with folding off and on, every `--ir` CLI refuses every
- * probe with one sentence; the controls, and the frontend's own ANF of sources
+ * probe with one sentence; the raw_script programs compile with the gate and
+ * refuse a 34-byte key on Spend; the controls, and the frontend's own ANF of sources
  * that rebind a key in arms, loops and helpers, still compile, to the source
  * script.
  *
@@ -441,36 +443,11 @@ const PROBES: Array<{ name: string; method: string; binding: string; doc: unknow
       ])],
     )),
   },
-  // raw_script takes its operands by stack position.
-  {
-    name: 'a raw_script consumes the parameter itself',
-    method: 'unlock', binding: 't1',
-    doc: unsafe(prog(PK, [{ name: 't1', value: { kind: 'raw_script', bytes: '767e', in_arity: 1, out_arity: 1 } }, ...TAIL])),
-  },
-  {
-    name: 'a raw_script consumes loaded copies of the key',
-    method: 'unlock', binding: 't1',
-    doc: unsafe(prog(PK, [
-      { name: 't0', value: { kind: 'load_param', name: 'pk' } },
-      { name: 'u0', value: { kind: 'load_param', name: 'pk' } },
-      { name: 't1', value: { kind: 'raw_script', bytes: '7e', in_arity: 2, out_arity: 1 } },
-      ...TAIL,
-    ])),
-  },
-  {
-    name: "a raw_script in a helper consumes the caller's key",
-    method: 'h', binding: 'h1',
-    doc: unsafe(prog(
-      PK,
-      [{ name: 't1', value: { kind: 'method_call', object: 'this', method: 'h', args: [] } }, ...TAIL],
-      [helper('h', [], [{ name: 'h1', value: { kind: 'raw_script', bytes: '767e', in_arity: 1, out_arity: 1 } }])],
-    )),
-  },
 ];
 
 const SENTENCE = (method: string, binding: string): string =>
   `IR validation: method 'unlock': PubKey parameter 'pk' is used by binding '${binding}' of method '${method}' ` +
-  'outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; ' +
+  'outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; ' +
   'its width gate (#180/#213) would be left out';
 
 /** @bsv/sdk Spend under consensus rules; a thrown validation error is a failed spend. */
@@ -487,7 +464,37 @@ function accepts(lockingHex: string, unlockingHex: string): boolean {
     return false;
   }
 }
+const KEY33 = '21' + '02' + '11'.repeat(32);
 const KEY34 = '22' + '02' + '11'.repeat(33);
+
+/**
+ * A raw_script takes its operands by stack position, so one with inputs makes
+ * the key gated (f0408-asm-pubkey-width-gate-parity.test.ts has the source
+ * side).
+ */
+const RAW_SCRIPT_GATED: Array<{ name: string; doc: unknown }> = [
+  {
+    name: 'a raw_script consumes the parameter itself',
+    doc: unsafe(prog(PK, [{ name: 't1', value: { kind: 'raw_script', bytes: '767e', in_arity: 1, out_arity: 1 } }, ...TAIL])),
+  },
+  {
+    name: 'a raw_script consumes loaded copies of the key',
+    doc: unsafe(prog(PK, [
+      { name: 't0', value: { kind: 'load_param', name: 'pk' } },
+      { name: 'u0', value: { kind: 'load_param', name: 'pk' } },
+      { name: 't1', value: { kind: 'raw_script', bytes: '7e', in_arity: 2, out_arity: 1 } },
+      ...TAIL,
+    ])),
+  },
+  {
+    name: "a raw_script in a helper consumes the caller's key",
+    doc: unsafe(prog(
+      PK,
+      [{ name: 't1', value: { kind: 'method_call', object: 'this', method: 'h', args: [] } }, ...TAIL],
+      [helper('h', [], [{ name: 'h1', value: { kind: 'raw_script', bytes: '767e', in_arity: 1, out_arity: 1 } }])],
+    )),
+  },
+];
 
 /** Controls the rule must not refuse: load_param twins and frontend-shaped rebinding. */
 const CONTROLS: Array<{ name: string; doc: unknown }> = [
@@ -690,6 +697,17 @@ describe('F-0408: an --ir read of a PubKey the width gate cannot see is refused 
         }
       }
       expect(got).toEqual(expected);
+    }, 900_000);
+  }
+
+  for (const c of RAW_SCRIPT_GATED) {
+    it(`accepted with the width gate: ${c.name}`, () => {
+      const path = write(c.doc);
+      const got: Record<string, string> = {};
+      for (const tier of IR_TIERS) got[tier.id] = compileHex(tier, path);
+      expect(new Set(Object.values(got)).size, JSON.stringify(got)).toBe(1);
+      expect(got.ts!.startsWith('768201219d75'), got.ts).toBe(true);
+      expect([accepts(got.ts!, KEY33), accepts(got.ts!, KEY34)]).toEqual([true, false]);
     }, 900_000);
   }
 

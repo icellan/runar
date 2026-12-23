@@ -278,14 +278,19 @@ def _param_needs_width_gate(
     type is fixed-width (``fixed_width_state_bytes``), except a ``PubKey``
     whose value only ever reaches checkSig / checkMultiSig / hash160. That
     exemption keeps a plain P2PKH on its standard template; OP_CHECKSIG and the
-    20-byte digest consume such a key without copying its bytes anywhere.
+    20-byte digest consume such a key without copying its bytes anywhere. A
+    raw_script (asm) takes its operands by stack position, so one with inputs
+    that the method reaches ends the exemption for all its keys (F-0408).
     ``Sig`` is never gated (variable-width DER). Mirrored by
     ``paramWidthGate?`` in runar-verification/RunarVerification/Pipeline.lean
     and by the TS reference (``paramNeedsWidthGate`` in 05-stack-lower.ts)."""
     if not fixed_width_state_bytes(t):
         return False
     if t == "PubKey":
-        return not _only_verified_param(name, method, private_methods)
+        return not _only_verified_param(name, method, private_methods) or _some_reachable_binding(
+            method.body, private_methods, None,
+            lambda b: b.value.kind == "raw_script" and b.value.in_arity > 0,
+        )
     return True
 
 
@@ -415,10 +420,6 @@ class _KeyWalk:
             elif v.kind == "get_state_script":
                 if any(not ro and name in self.anywhere for name, ro in self.readonly.items()):
                     return b.name
-            elif v.kind == "raw_script":
-                # Takes its operands by stack position, so any of them may be the key.
-                if v.in_arity > 0:
-                    return b.name
             elif not (v.kind == "call" and v.func in _PUBKEY_VERIFY_FUNCS) and self._refs_hold(v, m, names):
                 return b.name
             if v.kind == "if":
@@ -474,7 +475,7 @@ def assert_ir_pubkey_width_gates(program: ANFProgram) -> None:
                 raise ValueError(
                     f"IR validation: method '{m.name}': PubKey parameter '{p.name}' is used by "
                     f"binding '{use[1]}' of method '{use[0]}' "
-                    "outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, "
+                    "outside checkSig / checkMultiSig / hash160, and is reached there by name, "
                     "not through load_param of the parameter; "
                     "its width gate (#180/#213) would be left out"
                 )

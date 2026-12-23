@@ -1100,15 +1100,20 @@ module RunarCompiler::Codegen
   # type is fixed-width (`fixed_width_state_bytes`), except a `PubKey` whose
   # value only ever reaches checkSig / checkMultiSig / hash160. That exemption
   # keeps a plain P2PKH on its standard template; OP_CHECKSIG and the 20-byte
-  # digest consume such a key without copying its bytes anywhere. `Sig` is
+  # digest consume such a key without copying its bytes anywhere. A raw_script
+  # (asm) takes its operands by stack position, so one with inputs that the
+  # method reaches ends the exemption for all its keys (F-0408). `Sig` is
   # never gated (variable-width DER). Mirrored by `paramWidthGate?` in
   # runar-verification/RunarVerification/Pipeline.lean and by the TS reference
   # (`paramNeedsWidthGate` in 05-stack-lower.ts).
   def self.param_needs_width_gate?(name, type, method, private_methods)
     return false if fixed_width_state_bytes(type).zero?
-    return !only_verified_param?(name, method, private_methods) if type == "PubKey"
+    return true unless type == "PubKey"
 
-    true
+    !only_verified_param?(name, method, private_methods) ||
+      some_reachable_binding?(method.body, private_methods, nil) do |b|
+        b.value.kind == "raw_script" && b.value.in_arity.to_i.positive?
+      end
   end
 
   # F-0408: the first use of a PubKey parameter that
@@ -1254,9 +1259,6 @@ module RunarCompiler::Codegen
           holds = @returning.include?(callee.name)
         elsif v.kind == "get_state_script"
           return b.name if @readonly.any? { |name, readonly| !readonly && @anywhere.include?(name) }
-        elsif v.kind == "raw_script"
-          # Takes its operands by stack position, so any of them may be the key.
-          return b.name if v.in_arity.to_i.positive?
         elsif !(v.kind == "call" && PUBKEY_VERIFY_FUNCS.include?(v.func)) && refs_hold?(v, m, names)
           return b.name
         end
@@ -1300,7 +1302,7 @@ module RunarCompiler::Codegen
         raise ArgumentError,
               "IR validation: method '#{m.name}': PubKey parameter '#{p.name}' is used by " \
               "binding '#{use[1]}' of method '#{use[0]}' " \
-              "outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, " \
+              "outside checkSig / checkMultiSig / hash160, and is reached there by name, " \
               "not through load_param of the parameter; " \
               "its width gate (#180/#213) would be left out"
       end

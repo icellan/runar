@@ -1127,6 +1127,54 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     expect(withArray([...PIN_PATH_SCOPE[ARRAY_OUTPUTS]!], null, real).ok).toBe(true);
   });
 
+  // --- F-0408: the asm key gate vector ---------------------------------------
+  // Compiled by all seven compilers, so it covers their stack lowerers only.
+  const ASM_GATE = 'conformance/negatives/f0408-asm-pubkey-width-gate.json';
+  const asmVector = (scripts: unknown[] = ['aa', 'bb'], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ description: 'd', cases: scripts.map((scriptHex, i) => ({ name: `c${i}`, source: 's', scriptHex })), ...over });
+  const withAsm = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, ASM_GATE], {
+      content: { sha256: () => null, pinContent: (p) => (p === ASM_GATE ? { before, after } : null) },
+    });
+
+  it('asm key gate vector: a moved script covers the seven stack lowerers and no other wire-format file', () => {
+    const scope = [...PIN_PATH_SCOPE[ASM_GATE]!];
+    expect(scope).toHaveLength(7);
+    expect(withAsm(scope, asmVector(), asmVector(['aa', 'cc'])).ok).toBe(true);
+    for (const f of scope) expect(withAsm([f], null, asmVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-compiler/src/passes/04-anf-lower.ts');
+    for (const p of others) {
+      expect(withAsm([p], null, asmVector()).ok, p).toBe(false);
+      expect(withAsm([scope[0]!, p], null, asmVector()).ok, `05-stack-lower.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(ASM_GATE)).map(([f]) => f))
+      .toEqual(['state-framing-stack-lower']);
+  });
+
+  it('asm key gate vector: prose, source-only, deleted, empty or broken content does not count', () => {
+    const file = ['compilers/go/codegen/stack.go'];
+    const cases: Array<[string, string | null]> = [
+      ['description', asmVector(undefined, { description: 'rewritten' })],
+      ['source', asmVector().replace('"source":"s"', '"source":"t"')],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['no cases', asmVector([])],
+      ['an empty script', asmVector(['aa', ''])],
+    ];
+    for (const [name, after] of cases) expect(withAsm(file, asmVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, ASM_GATE]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('asm key gate vector: the test beside it is no pin, and the checked-in file is readable as one', () => {
+    expect(pinKindOf('conformance/negatives/f0408-asm-pubkey-width-gate-parity.test.ts')).toBeNull();
+    const real = readFileSync(join(REPO_ROOT, ASM_GATE), 'utf8');
+    expect(withAsm([...PIN_PATH_SCOPE[ASM_GATE]!], null, real).ok).toBe(true);
+  });
+
   // --- F-0125 review round 2 -------------------------------------------------
   // A real-crypto witness only evidences what its KIND executes: `stateful`
   // drives deploy → call through the TS SDK on the real engine; `stateless-

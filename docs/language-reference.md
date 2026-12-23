@@ -81,6 +81,8 @@ class Anyone extends UnsafeSmartContract {
 - dead-code elimination must not remove it, so it is always emitted;
 - the stack model cannot verify `in_arity` / `out_arity` — it trusts them, and a
   wrong number silently corrupts the stack shape of everything after it;
+- with `in_arity` above 0 the body may consume any parameter, so every `PubKey`
+  parameter of the method is checked to be 33 bytes at entry;
 - no type information crosses it.
 
 This is the one place where the compiler's guarantees stop and the burden of

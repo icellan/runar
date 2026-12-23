@@ -324,7 +324,9 @@ func onlyVerifiedParam(pname string, m *ir.ANFMethod, privateMethods map[string]
 // entry iff its type is fixed-width (fixedWidthStateBytes), except a PubKey
 // whose value only ever reaches checkSig / checkMultiSig / hash160. That
 // exemption keeps a plain P2PKH on its standard template; OP_CHECKSIG and the
-// 20-byte digest consume such a key without copying its bytes anywhere. Sig
+// 20-byte digest consume such a key without copying its bytes anywhere. A
+// raw_script (asm) takes its operands by stack position, so one with inputs
+// that the method reaches ends the exemption for all its keys (F-0408). Sig
 // is never gated (variable-width DER). Mirrored by paramWidthGate? in
 // runar-verification/RunarVerification/Pipeline.lean and by the TS reference
 // (paramNeedsWidthGate in packages/runar-compiler/src/passes/05-stack-lower.ts).
@@ -333,9 +335,32 @@ func paramNeedsWidthGate(name, t string, method *ir.ANFMethod, privateMethods ma
 		return false
 	}
 	if t == "PubKey" {
-		return !onlyVerifiedParam(name, method, privateMethods)
+		return !onlyVerifiedParam(name, method, privateMethods) || reachesRawScriptInput(method, privateMethods)
 	}
 	return true
+}
+
+// reachesRawScriptInput reports whether m, or a private method it reaches
+// through calls, holds a raw_script that takes a stack operand.
+func reachesRawScriptInput(m *ir.ANFMethod, privateMethods map[string]*ir.ANFMethod) bool {
+	seen := map[string]bool{}
+	for work := []*ir.ANFMethod{m}; len(work) > 0; {
+		body := flattenBindings(work[len(work)-1].Body, nil)
+		work = work[:len(work)-1]
+		for _, b := range body {
+			if b.Value.Kind == "raw_script" && b.Value.InArity > 0 {
+				return true
+			}
+			if b.Value.Kind != "method_call" || seen[b.Value.Method] {
+				continue
+			}
+			if callee, ok := privateMethods[b.Value.Method]; ok {
+				seen[b.Value.Method] = true
+				work = append(work, callee)
+			}
+		}
+	}
+	return false
 }
 
 // keyHolder is a method a PubKey parameter's value may be live in, with the
@@ -499,11 +524,6 @@ func (w *keyWalk) block(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bo
 				}
 			}
 		case v.Kind == "call" && pubKeyVerifyFuncs[v.Func]:
-		case v.Kind == "raw_script":
-			// Takes its operands by stack position, so any of them may be the key.
-			if v.InArity > 0 {
-				return b.Name, true
-			}
 		case w.refsHold(v, m, names):
 			return b.Name, true
 		}
@@ -598,7 +618,7 @@ func CheckIRPubKeyWidthGates(program *ir.ANFProgram) error {
 			}
 			if useMethod, binding, found := hiddenKeyUse(m, p.Name, privateMethods, program.Properties); found {
 				return fmt.Errorf("IR validation: method '%s': PubKey parameter '%s' is used by binding '%s' of method '%s' "+
-					"outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; "+
+					"outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; "+
 					"its width gate (#180/#213) would be left out", m.Name, p.Name, binding, useMethod)
 			}
 		}

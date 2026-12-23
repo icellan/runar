@@ -8106,7 +8106,9 @@ fn paramRunarType(param: types.ANFParam) types.RunarType {
 /// type is fixed-width (`fixedWidthStateBytes`), except a `PubKey` whose value
 /// only ever reaches checkSig / checkMultiSig / hash160. That exemption keeps
 /// a plain P2PKH on its standard template; OP_CHECKSIG and the 20-byte digest
-/// consume such a key without copying its bytes anywhere. `Sig` is never
+/// consume such a key without copying its bytes anywhere. A raw_script (asm)
+/// takes its operands by stack position, so one with inputs that the method
+/// reaches ends the exemption for all its keys (F-0408). `Sig` is never
 /// gated (variable-width DER). Mirrored by `paramWidthGate?` in
 /// runar-verification/RunarVerification/Pipeline.lean and by the TS reference
 /// (`paramNeedsWidthGate` in 05-stack-lower.ts).
@@ -8118,8 +8120,39 @@ fn paramNeedsWidthGate(
 ) Allocator.Error!bool {
     const t = paramRunarType(param);
     if (LowerCtx.fixedWidthStateBytes(t) == 0) return false;
-    if (t == .pub_key) return !try onlyVerifiedParam(allocator, param.name, method, methods);
+    if (t == .pub_key) {
+        return !try onlyVerifiedParam(allocator, param.name, method, methods) or
+            try reachesRawScriptInput(allocator, method, methods);
+    }
     return true;
+}
+
+/// Does `m`, or a private method it reaches through calls, hold a raw_script
+/// that takes a stack operand?
+fn reachesRawScriptInput(
+    allocator: Allocator,
+    m: types.ANFMethod,
+    methods: []const types.ANFMethod,
+) Allocator.Error!bool {
+    // Grows while it is read: a reached helper's bindings join the end.
+    var reached = std.ArrayListUnmanaged(types.ANFBinding).empty;
+    defer reached.deinit(allocator);
+    try flattenBindings(allocator, methodBindings(m), &reached);
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(allocator);
+    var i: usize = 0;
+    while (i < reached.items.len) : (i += 1) {
+        switch (reached.items[i].value) {
+            .raw_script => |rs| if (rs.in_arity > 0) return true,
+            .method_call => |mc| {
+                const callee = findPrivateMethod(methods, mc.method) orelse continue;
+                if ((try seen.getOrPut(allocator, callee.name)).found_existing) continue;
+                try flattenBindings(allocator, methodBindings(callee), &reached);
+            },
+            else => {},
+        }
+    }
+    return false;
 }
 
 /// F-0408: the first use of a PubKey parameter that `paramNeedsWidthGate` does
@@ -8322,11 +8355,6 @@ const KeyWalk = struct {
                     if (try self.block(at, ie.@"else")) |used| return used;
                     break :blk try self.tailHolds(at, ie.then) or try self.tailHolds(at, ie.@"else");
                 },
-                // Takes its operands by stack position, so any of them may be the key.
-                .raw_script => |rs| blk: {
-                    if (rs.in_arity > 0) return b.name;
-                    break :blk false;
-                },
                 .loop => |lp| blk: {
                     if (try self.block(at, lp.body)) |used| return used;
                     break :blk try self.tailHolds(at, lp.body);
@@ -8384,7 +8412,7 @@ pub fn checkIrPubKeyWidthGates(
             const use = try walk.find(m) orelse continue;
             required_fields.setDiag(
                 "IR validation: method '{s}': PubKey parameter '{s}' is used by binding '{s}' of method '{s}' " ++
-                    "outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; " ++
+                    "outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; " ++
                     "its width gate (#180/#213) would be left out",
                 .{ m.name, p.name, use.binding, use.method },
             );

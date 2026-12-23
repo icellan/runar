@@ -379,7 +379,10 @@ public final class StackLower {
      * {@code PubKey} whose value only ever reaches checkSig / checkMultiSig /
      * hash160. That exemption keeps a plain P2PKH on its standard template;
      * OP_CHECKSIG and the 20-byte digest consume such a key without copying
-     * its bytes anywhere. {@code Sig} is never gated (variable-width DER).
+     * its bytes anywhere. A raw_script (asm) takes its operands by stack
+     * position, so one with inputs that the method reaches ends the exemption
+     * for all its keys (F-0408). {@code Sig} is never gated (variable-width
+     * DER).
      * Mirrored by {@code paramWidthGate?} in
      * runar-verification/RunarVerification/Pipeline.lean and by the TS
      * reference ({@code paramNeedsWidthGate} in
@@ -389,7 +392,11 @@ public final class StackLower {
         String name, String type, AnfMethod method, Map<String, AnfMethod> privateMethods
     ) {
         if (fixedWidthStateBytes(type) == 0) return false;
-        if ("PubKey".equals(type)) return !onlyVerifiedParam(name, method, privateMethods);
+        if ("PubKey".equals(type)) {
+            return !onlyVerifiedParam(name, method, privateMethods)
+                || someReachableBinding(method.body(), privateMethods, Set.of(),
+                    v -> v instanceof RawScript rs && rs.inArity() > 0);
+        }
         return true;
     }
 
@@ -563,9 +570,6 @@ public final class StackLower {
                         changed |= anywhere.add(callee.params().get(i).name());
                     }
                     holds = returning.contains(callee.name());
-                } else if (v instanceof RawScript rs) {
-                    // Takes its operands by stack position, so any of them may be the key.
-                    if (rs.inArity() > 0) return b.name();
                 } else if (!(v instanceof Call c && PUBKEY_VERIFY_FUNCS.contains(c.func())) && refsHold(v, m, names)) {
                     return b.name();
                 }
@@ -605,7 +609,7 @@ public final class StackLower {
                 if (use != null) {
                     throw new RuntimeException("IR validation: method '" + m.name() + "': PubKey parameter '" + p.name()
                         + "' is used by binding '" + use[1] + "' of method '" + use[0] + "' "
-                        + "outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, "
+                        + "outside checkSig / checkMultiSig / hash160, and is reached there by name, "
                         + "not through load_param of the parameter; "
                         + "its width gate (#180/#213) would be left out");
                 }

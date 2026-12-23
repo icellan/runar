@@ -507,7 +507,9 @@ fn only_verified_param(
 /// type is fixed-width (`fixed_width_state_bytes`), except a `PubKey` whose
 /// value only ever reaches checkSig / checkMultiSig / hash160. That exemption
 /// keeps a plain P2PKH on its standard template; OP_CHECKSIG and the 20-byte
-/// digest consume such a key without copying its bytes anywhere. `Sig` is
+/// digest consume such a key without copying its bytes anywhere. A raw_script
+/// (asm) takes its operands by stack position, so one with inputs that the
+/// method reaches ends the exemption for all its keys (F-0408). `Sig` is
 /// never gated (variable-width DER). Mirrored by `paramWidthGate?` in
 /// runar-verification/RunarVerification/Pipeline.lean and by the TS reference
 /// (`paramNeedsWidthGate` in packages/runar-compiler/src/passes/05-stack-lower.ts).
@@ -521,7 +523,10 @@ fn param_needs_width_gate(
         return false;
     }
     if t == "PubKey" {
-        return !only_verified_param(name, method, private_methods);
+        return !only_verified_param(name, method, private_methods)
+            || some_reachable_binding(&method.body, Some(private_methods), |v| {
+                matches!(v, ANFValue::RawScript { in_arity, .. } if *in_arity > 0)
+            });
     }
     true
 }
@@ -681,8 +686,6 @@ impl<'a> KeyWalk<'a> {
                     self.returning.contains(&callee.name)
                 }
                 ANFValue::Call { func, .. } if PUBKEY_VERIFY_FUNCS.contains(&func.as_str()) => false,
-                // Takes its operands by stack position, so any of them may be the key.
-                ANFValue::RawScript { in_arity, .. } if *in_arity > 0 => return Some(&b.name),
                 _ if self.refs_hold(at, v) => return Some(&b.name),
                 ANFValue::If { then, else_branch, .. } => {
                     for arm in [then, else_branch] {
@@ -762,7 +765,7 @@ pub fn assert_ir_pubkey_width_gates(program: &ANFProgram) -> Result<(), String> 
             if let Some((use_method, binding)) = walk.find(m) {
                 return Err(format!(
                     "IR validation: method '{}': PubKey parameter '{}' is used by binding '{binding}' of method '{use_method}' \
-                     outside checkSig / checkMultiSig / hash160, and is reached there by name or stack position, not through load_param of the parameter; \
+                     outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; \
                      its width gate (#180/#213) would be left out",
                     m.name, p.name
                 ));

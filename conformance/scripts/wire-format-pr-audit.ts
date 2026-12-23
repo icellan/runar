@@ -430,6 +430,11 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   'conformance/sdk-call/outputs-then-call.json',
   // The same for a FixedArray state field (F-0448). Same rules.
   'conformance/sdk-call/array-outputs-then-call.json',
+  // Compiler vector for the PubKey width gate in contracts with asm() (F-0408):
+  // the script all seven compilers emit, run on @bsv/sdk Spend by the test
+  // beside it. CONTENT SENSITIVE and limited to the seven stack lowerers, see
+  // PIN_PATH_SCOPE. Nothing else in negatives/ is registered.
+  'conformance/negatives/f0408-asm-pubkey-width-gate.json',
   // Real-crypto execution witnesses (accept/reject + expectedState). CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/witnesses/real-crypto/*.json',
@@ -449,6 +454,7 @@ export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/sdk-call/merge-null-args.json',
   'conformance/sdk-call/outputs-then-call.json',
   'conformance/sdk-call/array-outputs-then-call.json',
+  'conformance/negatives/f0408-asm-pubkey-width-gate.json',
 ];
 
 /** Evidence ABOUT bytes, in a repo-level file rather than a tier's test root. */
@@ -565,6 +571,7 @@ const PREIMAGE_PARAM_CALL_VECTOR = 'conformance/sdk-call/preimage-param-call.jso
 const MERGE_NULL_ARGS_VECTOR = 'conformance/sdk-call/merge-null-args.json';
 const OUTPUTS_THEN_CALL_VECTOR = 'conformance/sdk-call/outputs-then-call.json';
 const ARRAY_OUTPUTS_VECTOR = 'conformance/sdk-call/array-outputs-then-call.json';
+const ASM_KEY_GATE_VECTOR = 'conformance/negatives/f0408-asm-pubkey-width-gate.json';
 
 /** The files the sdk-call vectors evidence: RunarContract in each SDK. */
 const SDK_CONTRACT_FILES = [
@@ -577,6 +584,17 @@ const SDK_CONTRACT_FILES = [
   'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java',
 ] as const;
 
+/** The stack lowerer of each compiler, the only wire file that places the width gate. */
+const STACK_LOWER_FILES = [
+  'packages/runar-compiler/src/passes/05-stack-lower.ts',
+  'compilers/go/codegen/stack.go',
+  'compilers/rust/src/codegen/stack.rs',
+  'compilers/python/runar_compiler/codegen/stack.py',
+  'compilers/zig/src/passes/stack_lower.zig',
+  'compilers/ruby/lib/runar_compiler/codegen/stack.rb',
+  'compilers/java/src/main/java/runar/compiler/passes/StackLower.java',
+] as const;
+
 /**
  * Strong pins that evidence only SOME files of a family. Such a pin covers a
  * family only when every changed wire path of that family is listed here.
@@ -585,6 +603,9 @@ const SDK_CONTRACT_FILES = [
  * so they evidence those seven files. They do not evidence the rest of
  * `constructor-slot-splicing`: contract.ts never calls slot-layout.ts, and
  * ContractScript.java (the splicing itself) is pinned by the deploy-time hexes.
+ *
+ * The asm key gate vector is compiled by all seven compilers. Its contracts have
+ * no outputs, so it does not evidence the framing in anf-lower.
  */
 export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
   [TERMINAL_CALL_VECTOR]: SDK_CONTRACT_FILES,
@@ -592,6 +613,7 @@ export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
   [MERGE_NULL_ARGS_VECTOR]: SDK_CONTRACT_FILES,
   [OUTPUTS_THEN_CALL_VECTOR]: SDK_CONTRACT_FILES,
   [ARRAY_OUTPUTS_VECTOR]: SDK_CONTRACT_FILES,
+  [ASM_KEY_GATE_VECTOR]: STACK_LOWER_FILES,
 };
 
 export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> = {
@@ -669,12 +691,14 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   // they carry post-state values and output sequences, not script bytes, so no
   // lowering change can move them (their `programs/` also hold .runar.ts
   // sources that cross-interpreter.test.ts compiles, but the compiled script is
-  // not what the expectation files pin).
+  // not what the expectation files pin). The asm key gate vector counts for the
+  // seven stack lowerers of this family only (PIN_PATH_SCOPE).
   'state-framing-stack-lower': [
     ...COMPILER_GOLDEN_PINS,
     ...SDK_OUTPUT_PINS,
     ...SDK_VERTICAL_PINS,
     ...REAL_CRYPTO_WITNESS_PINS,
+    ASM_KEY_GATE_VECTOR,
   ],
   // The cross-tier ANF-interpreter expectations are replayed by all seven SDK
   // interpreters; a stateful witness's expectedState is the TS interpreter's
@@ -883,36 +907,39 @@ export function pinDiffIsMaterial(before: string | null, after: string | null): 
   return JSON.stringify(stripFreeText(beforeJson)) !== JSON.stringify(stripFreeText(afterJson));
 }
 
-/** The recorded cases of each sdk-call vector. */
-const CALL_VECTOR_CASES: Readonly<Record<string, (v: any) => any[]>> = {
-  [TERMINAL_CALL_VECTOR]: (v) => [v.funded, v.unfunded],
-  [PREIMAGE_PARAM_CALL_VECTOR]: (v) => [v.cases.covenantSpend, v.cases.claim, v.cases.claimWith],
-  [MERGE_NULL_ARGS_VECTOR]: (v) => [v],
-  [OUTPUTS_THEN_CALL_VECTOR]: (v) => [v.split, v.inc],
-  [ARRAY_OUTPUTS_VECTOR]: (v) => [v.first, v.withOutputs, v.after],
+const callTxs = (c: any): unknown[] => [c.preparedTxHex, c.sighash, c.broadcastTxHex];
+
+/** The recorded bytes of each vector that also carries sources or artifacts. */
+const VECTOR_BYTES: Readonly<Record<string, (v: any) => unknown[]>> = {
+  [TERMINAL_CALL_VECTOR]: (v) => [v.funded, v.unfunded].flatMap(callTxs),
+  [PREIMAGE_PARAM_CALL_VECTOR]: (v) => [v.cases.covenantSpend, v.cases.claim, v.cases.claimWith].flatMap(callTxs),
+  [MERGE_NULL_ARGS_VECTOR]: (v) => callTxs(v),
+  [OUTPUTS_THEN_CALL_VECTOR]: (v) => [v.split, v.inc].flatMap(callTxs),
+  [ARRAY_OUTPUTS_VECTOR]: (v) => [v.first, v.withOutputs, v.after].flatMap(callTxs),
+  [ASM_KEY_GATE_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
 };
 
-/** The recorded transactions of an sdk-call vector, or null if unreadable. */
-function callVectorTxs(cases: (v: any) => any[], content: string | null): string | null {
+/** The recorded bytes of a vector, or null if it has none or is unreadable. */
+function vectorBytes(bytesOf: (v: any) => unknown[], content: string | null): string | null {
   if (content === null) return null;
   try {
-    const txs = cases(JSON.parse(content)).flatMap((c) => [c.preparedTxHex, c.sighash, c.broadcastTxHex]);
-    return txs.every((t) => typeof t === 'string' && t.length > 0) ? txs.join() : null;
+    const bytes = bytesOf(JSON.parse(content));
+    return bytes.length > 0 && bytes.every((t) => typeof t === 'string' && t.length > 0) ? bytes.join() : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Did this diff move the evidence of a content-sensitive pin? An sdk-call
- * vector also carries compiled artifacts, so only its recorded transactions
- * count, and a deleted or unreadable vector is no evidence.
+ * Did this diff move the evidence of a content-sensitive pin? A vector in
+ * VECTOR_BYTES also carries sources or compiled artifacts, so only its recorded
+ * transactions or scripts count, and a deleted or unreadable one is no evidence.
  */
 function pinEvidenceMoved(path: string, c: PinContent): boolean {
-  const cases = ownEntry(CALL_VECTOR_CASES, path);
-  if (!cases) return pinDiffIsMaterial(c.before, c.after);
-  const after = callVectorTxs(cases, c.after);
-  return after !== null && after !== callVectorTxs(cases, c.before);
+  const bytesOf = ownEntry(VECTOR_BYTES, path);
+  if (!bytesOf) return pinDiffIsMaterial(c.before, c.after);
+  const after = vectorBytes(bytesOf, c.after);
+  return after !== null && after !== vectorBytes(bytesOf, c.before);
 }
 
 // --- Exceptions -------------------------------------------------------------
@@ -1383,6 +1410,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/sdk-call/merge-null-args.json        (null per-input merge args; SDK contract files only)');
     lines.push('        conformance/sdk-call/outputs-then-call.json      (a call after CallOptions.outputs; SDK contract files only)');
     lines.push('        conformance/sdk-call/array-outputs-then-call.json (the same with array state; SDK contract files only)');
+    lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
     lines.push('The wire-format path(s) that need it, by family:');
@@ -1437,6 +1465,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-call/merge-null-args.json            (null per-input merge args; SDK contract files only)');
   lines.push('        conformance/sdk-call/outputs-then-call.json          (a call after CallOptions.outputs; SDK contract files only)');
   lines.push('        conformance/sdk-call/array-outputs-then-call.json    (the same with array state; SDK contract files only)');
+  lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
   lines.push('        conformance/witnesses/real-crypto/*.json             (spends + expectedState)');
   lines.push('      An `input.json`, a runner, a generator or a note is NOT a pin, and a');
   lines.push('      tier-local unit test is only a WEAK pin — it never satisfies this gate');

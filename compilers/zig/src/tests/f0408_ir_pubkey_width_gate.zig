@@ -2,10 +2,11 @@
 //! leaves out that parameter's width gate.
 //!
 //! Proves: checkIrPubKeyWidthGates refuses a key spliced by its own name, by a
-//! helper's parameter name whatever its declared type, and through a helper's
-//! undeclared load, through an operand whose own binding has no stack slot, and
-//! by a raw_script with inputs; it accepts the load_param form (gated), a key read by name
-//! that only checkSig consumes, and the frontends' branch merge.
+//! helper's parameter name whatever its declared type, through a helper's
+//! undeclared load, and through an operand whose own binding has no stack slot;
+//! it accepts the load_param form (gated), a raw_script with inputs in the
+//! method or a helper (gated), a key read by name that only checkSig consumes,
+//! and the frontends' branch merge.
 //! Does not prove: that main.zig calls it, or the other tiers
 //! (conformance/negatives/f0408-ir-hidden-pubkey-read-parity.test.ts).
 
@@ -93,9 +94,23 @@ test "F-0408: an operand whose own binding has no stack slot reaches the caller'
     , "binding 't1' of method 'unlock'");
 }
 
-test "F-0408: a raw_script with inputs may take the key" {
-    try expectRefused("",
+test "F-0408: a raw_script with inputs makes the key gated, so nothing is refused" {
+    // The cat by name would be refused if the key had no gate.
+    try check("",
+        \\{"name":"t0","value":{"kind":"call","func":"cat","args":["pk","pk"]}},
         \\{"name":"t1","value":{"kind":"raw_script","bytes":"767e","in_arity":1,"out_arity":1}}
+    );
+    try check(
+        \\{"name":"h","isPublic":false,"params":[],"body":[
+        \\{"name":"h1","value":{"kind":"raw_script","bytes":"767e","in_arity":1,"out_arity":1}}]},
+    ,
+        \\{"name":"t0","value":{"kind":"call","func":"cat","args":["pk","pk"]}},
+        \\{"name":"t1","value":{"kind":"method_call","object":"this","method":"h","args":[]}}
+    );
+    // One without inputs leaves the exemption alone.
+    try expectRefused("",
+        \\{"name":"t0","value":{"kind":"raw_script","bytes":"51","in_arity":0,"out_arity":1}},
+        \\{"name":"t1","value":{"kind":"call","func":"cat","args":["pk","pk"]}}
     , "binding 't1' of method 'unlock'");
 }
 
