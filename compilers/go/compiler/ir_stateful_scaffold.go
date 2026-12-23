@@ -168,6 +168,26 @@ func scaffoldContains(bindings []ir.ANFBinding, kinds map[string]bool) bool {
 var scaffoldStateOutputKinds = map[string]bool{"add_output": true, "add_raw_output": true}
 var scaffoldDataOutputKinds = map[string]bool{"add_data_output": true}
 
+// scaffoldLoopBodyOutput (F-0987) returns the kind of the first output
+// intrinsic inside a loop body, at any depth, or "". The continuation commits
+// to top-level and if-arm outputs only, so this is the source validator's R-127
+// rule, re-derived for --ir. (An output reached through a method_call is
+// refused by stack lowering.)
+func scaffoldLoopBodyOutput(bindings []ir.ANFBinding, inLoop bool) string {
+	for i := range bindings {
+		v := &bindings[i].Value
+		if inLoop && (scaffoldStateOutputKinds[v.Kind] || scaffoldDataOutputKinds[v.Kind]) {
+			return v.Kind
+		}
+		for _, n := range scaffoldNested(v) {
+			if hit := scaffoldLoopBodyOutput(n, inLoop || v.Kind == "loop"); hit != "" {
+				return hit
+			}
+		}
+	}
+	return ""
+}
+
 // The frontend's side-effect summary, read off the IR (update_prop is a state
 // mutation, add_output / add_raw_output a state output, add_data_output a data
 // output) at any depth and through method_calls to private methods.
@@ -361,6 +381,10 @@ func checkIRStatefulScaffolding(program *ir.ANFProgram) error {
 		m := &program.Methods[mi]
 		if !m.IsPublic || m.Name == "constructor" {
 			continue
+		}
+		// (0) F-0987: no output the continuation cannot commit to.
+		if kind := scaffoldLoopBodyOutput(m.Body, false); kind != "" {
+			return fmt.Errorf("IR validation: stateful method '%s' declares %s inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output", m.Name, kind)
 		}
 		needsChange, includesChange, needsNewAmount := scaffoldShape(program, m)
 

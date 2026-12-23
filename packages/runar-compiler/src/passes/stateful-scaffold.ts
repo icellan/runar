@@ -298,6 +298,24 @@ export function irMethodShape(program: ANFProgram, method: ANFMethod): Continuat
   return continuationShape(effects, method.sigHashType);
 }
 
+/**
+ * F-0987: the first output intrinsic inside a loop body, at any depth. The
+ * continuation commits to top-level and if-arm outputs only, so this is the
+ * source validator's R-127 rule, re-derived for `--ir`. (An output reached
+ * through a `method_call` is refused by stack lowering.)
+ */
+function loopBodyOutputKind(bindings: ANFBinding[], inLoop = false): string | undefined {
+  for (const b of bindings) {
+    const k = b.value.kind;
+    if (inLoop && (OUTPUT_STATE_KINDS.has(k) || DATA_OUTPUT_KINDS.has(k))) return k;
+    for (const n of nested(b.value)) {
+      const hit = loopBodyOutputKind(n, inLoop || k === 'loop');
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+
 function describe(v: ANFValue): string {
   switch (v.kind) {
     case 'load_param': return `load_param ${v.name}`;
@@ -401,7 +419,8 @@ function scaffoldError(method: string, detail: string): Error {
 /**
  * N-101: refuse a StatefulSmartContract `--ir` program any of whose public
  * methods lacks, reorders or alters the scaffolding the frontend injects.
- * Checked per public method, in program order: (1) the auto-injected
+ * Checked per public method, in program order: (0) no output intrinsic sits in
+ * a loop body, which no continuation commits to (F-0987); (1) the auto-injected
  * parameters; (2) the prologue; (3) the continuation; (4) every scaffolding
  * binding, and every output the continuation commits to, is bound exactly once
  * and shares no property or parameter name.
@@ -413,6 +432,14 @@ export function assertIrStatefulScaffolding(program: ANFProgram): void {
 
   for (const method of program.methods) {
     if (!method.isPublic || method.name === 'constructor') continue;
+    // (0) no output the continuation cannot commit to.
+    const loopOutput = loopBodyOutputKind(method.body);
+    if (loopOutput !== undefined) {
+      throw new Error(
+        `IR validation: stateful method '${method.name}' declares ${loopOutput} inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output`,
+      );
+    }
+
     const shape = irMethodShape(program, method);
 
     // (1) the parameters, contiguous and once each.

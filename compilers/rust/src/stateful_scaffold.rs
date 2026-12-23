@@ -175,6 +175,30 @@ fn contains(bindings: &[ANFBinding], pred: fn(&ANFValue) -> bool) -> bool {
     bindings.iter().any(|b| pred(&b.value) || nested(&b.value).into_iter().any(|n| contains(n, pred)))
 }
 
+/// F-0987: the kind of the first output intrinsic inside a loop body, at any
+/// depth. The continuation commits to top-level and if-arm outputs only, so
+/// this is the source validator's R-127 rule, re-derived for `--ir`. (An output
+/// reached through a `method_call` is refused by stack lowering.)
+fn loop_body_output(bindings: &[ANFBinding], in_loop: bool) -> Option<&'static str> {
+    for b in bindings {
+        if in_loop {
+            match &b.value {
+                ANFValue::AddOutput { .. } => return Some("add_output"),
+                ANFValue::AddRawOutput { .. } => return Some("add_raw_output"),
+                ANFValue::AddDataOutput { .. } => return Some("add_data_output"),
+                _ => {}
+            }
+        }
+        let inside = in_loop || matches!(b.value, ANFValue::Loop { .. });
+        for n in nested(&b.value) {
+            if let Some(kind) = loop_body_output(n, inside) {
+                return Some(kind);
+            }
+        }
+    }
+    None
+}
+
 /// The frontend's side-effect summary, read off the IR (update_prop is a state
 /// mutation, add_output / add_raw_output a state output, add_data_output a
 /// data output) at any depth and through method_calls to private methods.
@@ -352,6 +376,13 @@ pub(crate) fn check_ir_stateful_scaffolding(program: &ANFProgram) -> Result<(), 
     for m in &program.methods {
         if !m.is_public || m.name == "constructor" {
             continue;
+        }
+        // (0) F-0987: no output the continuation cannot commit to.
+        if let Some(kind) = loop_body_output(&m.body, false) {
+            return Err(format!(
+                "IR validation: stateful method '{}' declares {} inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output",
+                m.name, kind
+            ));
         }
         let (needs_change, includes_change, needs_new_amount) = shape(program, m);
 

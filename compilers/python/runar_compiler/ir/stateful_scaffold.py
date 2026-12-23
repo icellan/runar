@@ -148,6 +148,22 @@ def _contains(bindings: list[ANFBinding], kinds: frozenset[str]) -> bool:
     )
 
 
+def _loop_body_output(bindings: list[ANFBinding], in_loop: bool = False) -> str | None:
+    """F-0987: the first output intrinsic inside a loop body, at any depth. The
+    continuation commits to top-level and if-arm outputs only, so this is the
+    source validator's R-127 rule, re-derived for ``--ir``. (An output reached
+    through a ``method_call`` is refused by stack lowering.)"""
+    for b in bindings:
+        k = b.value.kind
+        if in_loop and (k in _STATE_OUTPUT_KINDS or k in _DATA_OUTPUT_KINDS):
+            return k
+        for n in _nested(b.value):
+            hit = _loop_body_output(n, in_loop or k == "loop")
+            if hit is not None:
+                return hit
+    return None
+
+
 def _shape(program: ANFProgram, method: ANFMethod) -> tuple[bool, bool, bool]:
     """The frontend's side-effect summary, read off the IR (update_prop is a
     state mutation, add_output / add_raw_output a state output,
@@ -303,6 +319,14 @@ def stateful_scaffold_error(program: ANFProgram) -> str | None:
     for m in program.methods:
         if not m.is_public or m.name == "constructor":
             continue
+        # (0) F-0987: no output the continuation cannot commit to.
+        loop_output = _loop_body_output(m.body)
+        if loop_output is not None:
+            return (
+                f"stateful method '{m.name}' declares {loop_output} inside a loop body: "
+                f"a loop body lowers into its own scope, so the state continuation never "
+                f"commits to that output"
+            )
         needs_change, includes_change, needs_new_amount = _shape(program, m)
 
         # (1) the parameters, contiguous and once each.

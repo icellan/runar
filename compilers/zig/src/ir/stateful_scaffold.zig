@@ -193,6 +193,27 @@ fn contains(bindings: []const types.ANFBinding, comptime pred: fn (types.ANFValu
     return false;
 }
 
+/// F-0987: the kind of the first output intrinsic inside a loop body, at any
+/// depth. The continuation commits to top-level and if-arm outputs only, so
+/// this is the source validator's R-127 rule, re-derived for `--ir`. (An output
+/// reached through a method_call is refused by stack lowering.)
+fn loopBodyOutput(bindings: []const types.ANFBinding, in_loop: bool) ?[]const u8 {
+    for (bindings) |b| {
+        switch (b.value) {
+            .add_output => if (in_loop) return "add_output",
+            .add_raw_output => if (in_loop) return "add_raw_output",
+            .add_data_output => if (in_loop) return "add_data_output",
+            .@"if" => |v| {
+                if (loopBodyOutput(v.then, in_loop)) |k| return k;
+                if (loopBodyOutput(v.@"else", in_loop)) |k| return k;
+            },
+            .loop => |v| if (loopBodyOutput(v.body, true)) |k| return k,
+            else => {},
+        }
+    }
+    return null;
+}
+
 const Effects = struct { mutates: bool = false, state: bool = false, data: bool = false };
 
 /// The frontend's side-effect summary, read off the IR (update_prop is a state
@@ -367,6 +388,15 @@ pub fn check(alloc: std.mem.Allocator, properties: []const types.ANFProperty, me
     }
     for (methods) |m| {
         if (!m.is_public or std.mem.eql(u8, m.name, "constructor")) continue;
+
+        // (0) F-0987: no output the continuation cannot commit to.
+        if (loopBodyOutput(m.body, false)) |kind| {
+            required_fields.setDiag(
+                "IR validation: stateful method '{s}' declares {s} inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output",
+                .{ m.name, kind },
+            );
+            return Error.StatefulScaffoldMismatch;
+        }
 
         var fx: Effects = .{};
         var visited: std.ArrayListUnmanaged([]const u8) = .empty;

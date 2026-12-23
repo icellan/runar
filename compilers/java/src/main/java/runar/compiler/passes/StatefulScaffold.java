@@ -193,6 +193,25 @@ public final class StatefulScaffold {
     }
 
     /**
+     * F-0987: the kind of the first output intrinsic inside a loop body, at any
+     * depth, or null. The continuation commits to top-level and if-arm outputs
+     * only, so this is the source validator's R-127 rule, re-derived for
+     * {@code --ir}. (An output reached through a method_call is refused by
+     * stack lowering.)
+     */
+    private static String loopBodyOutput(List<AnfBinding> bindings, boolean inLoop) {
+        for (AnfBinding b : bindings) {
+            AnfValue v = b.value();
+            if (inLoop && (isStateOutput(v) || v instanceof AddDataOutput)) return v.kind();
+            for (List<AnfBinding> n : nested(v)) {
+                String hit = loopBodyOutput(n, inLoop || v instanceof Loop);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    /**
      * The frontend's side-effect summary, read off the IR (update_prop is a
      * state mutation, add_output / add_raw_output a state output,
      * add_data_output a data output) at any depth and through method_calls to
@@ -334,6 +353,13 @@ public final class StatefulScaffold {
 
         for (AnfMethod m : methods) {
             if (!m.isPublic() || "constructor".equals(m.name())) continue;
+            // (0) F-0987: no output the continuation cannot commit to.
+            String loopOutput = loopBodyOutput(m.body(), false);
+            if (loopOutput != null) {
+                throw new RuntimeException("IR validation: stateful method '" + m.name() + "' declares " + loopOutput
+                    + " inside a loop body: a loop body lowers into its own scope, so the state continuation never"
+                    + " commits to that output");
+            }
             boolean[] shape = shape(methods, m);
             boolean needsChange = shape[0];
             boolean needsNewAmount = shape[1];

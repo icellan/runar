@@ -159,6 +159,23 @@ module RunarCompiler
         bindings.any? { |b| kinds.include?(b.value.kind) || nested(b.value).any? { |n| contains?(n, kinds) } }
       end
 
+      # F-0987: the kind of the first output intrinsic inside a loop body, at any
+      # depth, or nil. The continuation commits to top-level and if-arm outputs
+      # only, so this is the source validator's R-127 rule, re-derived for --ir.
+      # (An output reached through a method_call is refused by stack lowering.)
+      def self.loop_body_output(bindings, in_loop = false)
+        bindings.each do |b|
+          k = b.value.kind
+          return k if in_loop && (STATE_OUTPUT_KINDS.include?(k) || DATA_OUTPUT_KINDS.include?(k))
+
+          nested(b.value).each do |n|
+            hit = loop_body_output(n, in_loop || k == "loop")
+            return hit unless hit.nil?
+          end
+        end
+        nil
+      end
+
       # The frontend's side-effect summary, read off the IR (update_prop is a
       # state mutation, add_output / add_raw_output a state output,
       # add_data_output a data output) at any depth and through method_calls to
@@ -293,6 +310,14 @@ module RunarCompiler
         binds_outpoint = props.include?(TWIN_BINDING_FIELD)
         program.methods.each do |m|
           next if !m.is_public || m.name == "constructor"
+
+          # (0) F-0987: no output the continuation cannot commit to.
+          loop_output = loop_body_output(m.body)
+          unless loop_output.nil?
+            return "stateful method '#{m.name}' declares #{loop_output} inside a loop body: " \
+                   "a loop body lowers into its own scope, so the state continuation never " \
+                   "commits to that output"
+          end
 
           needs_change, includes_change, needs_new_amount = shape(program, m)
 
