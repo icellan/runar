@@ -56,10 +56,26 @@ permanently unspendable.
 |---|---|---|
 | PALMER-1 Face A (unspendable) | Conformance fixtures of that shape + the source-vs-script differential oracle | `conformance/tests/merge-locals-shapes`, `merge-locals-prop-updates`, `branch-merged-locals`; `witnesses/differential.test.ts` |
 | PALMER-1 Face B (wrong state, still accepted) | Real-crypto witness with a hand-authored `expectedState`, machine-required for every stateful accept | `conformance/witnesses/real-crypto/branch-merged-locals.json`; enforced by `witnesses/coverage-claims.test.ts` + `real-crypto-execution.test.ts` |
-| PALMER-1 (as a *class*, not a fixture) | Construct ledger row + mutation mutants + Spend-oracle fuzz | `conformance/construct-ledger.json` (`merge-locals-*`), mutants `anflower-merge-locals-single-only` / `stacklower-merge-locals-property-only`, `conformance/fuzzer --spend-oracle` |
+| PALMER-1 (the `if`-merge shapes the ledger names, not only the reported fixture) | Construct ledger row + mutation mutants + Spend-oracle fuzz | `conformance/construct-ledger.json` (`merge-locals-*`), mutants `anflower-merge-locals-single-only` / `stacklower-merge-locals-property-only`, `conformance/fuzzer --spend-oracle` |
 | PALMER-2 (framing) | Compiler↔SDK vertical pin + a 1-byte OP_N-range state fixture + wire-primitive register | `conformance/sdk-output/tests/stateful-bytestring-op-n-state`, `conformance/sdk-vertical/**`, `conformance/wire-primitives.json` (`state-section-framing`) |
 | PALMER-2 (the *process* hole: zero goldens moved) | Must-move-a-golden gate | `conformance/scripts/wire-format-pr-audit.ts`, `wire-format-must-move-golden` CI job |
 | Both (as regressions) | Mutation corpus with `expectCaughtBy` gates | `conformance/mutation/mutants.json` (`sdkstate-encode-minimaldata-opn`, `sdkstate-decode-opn-as-length`, …) |
+
+These gates cover the shapes they name, not every way a local can be rebound.
+Two neighbours got past all of them, again with seven tiers emitting the same
+bytes:
+
+- **Two sequential `if`s that each rebind the same two locals.** The script
+  accepted only wrong values. Every tier now refuses the shape instead of
+  compiling it (ledger row `sequential-if-rebind-k2`).
+- **A local that a loop assigns without reading it first, read again after the
+  loop.** This is still open (ledger row `loop-rebind-without-read-first`,
+  marked `UNCOVERED`). For
+  `for (let i = 0n; i < 2n; i++) { acc = step + i; w = w + acc; }` the script
+  uses the value `acc` had before the loop, so it rejects the correct spend and
+  accepts a wrong one, with no diagnostic. Until it is fixed, keep the
+  per-iteration value in a `const` inside the loop and compute the value you
+  need afterwards separately.
 
 The rule that falls out of this, and which the rest of the guide applies:
 

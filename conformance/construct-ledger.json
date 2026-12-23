@@ -295,6 +295,27 @@
       ]
     },
     {
+      "id": "sequential-if-rebind-k2",
+      "category": "control-flow",
+      "description": "Two sequential `if`s that each rebind the same TWO locals, with one of them also reassigned before each `if`: `x = x + 1n; if (e) { y = y * 2n; x = x + y; } x = x + 1n; if (e) { y = y * 2n; x = x + y; }`. All seven tiers used to emit the same script, which accepted only wrong (x, y) pairs: for a=0, b=1, e=true the source computes (8, 4) and the script accepted (3, 4). The shape is REFUSED now (F-0031), not compiled: the evidence below proves that no tier emits the wrong script, not that the shape works. There is no witness with an expectedState because no script exists to spend. Compiling it correctly is still open.",
+      "severity": "fund-critical",
+      "coveredBy": [
+        {
+          "kind": "negative-compile",
+          "path": "conformance/negatives/n512-if-sink-stale-copy-lift-execution-parity.test.ts",
+          "note": "Every tier, fold ON and OFF, must refuse the trigger shapes with the shared diagnostic or emit bytes that accept exactly the (x, y) the source computes on @bsv/sdk Spend. Neighbouring shapes that compile are executed for both branch directions."
+        }
+      ]
+    },
+    {
+      "id": "loop-rebind-without-read-first",
+      "category": "control-flow",
+      "description": "A local that a loop body assigns WITHOUT reading it first, read again after the loop: `let acc = 0n; let w = 0n; for (i<2) { acc = step + i; w = w + acc; } assert(acc === ex); assert(w === ew);`. This is an OPEN MISCOMPILE, not only a missing test. All seven tiers emit the same script and it reads the value `acc` had BEFORE the loop: with step=1 the source requires (ex, ew) = (2, 3), and the script rejects that and accepts (0, 3). Distinct from loop-carried-locals-k2, whose carried locals are read before they are rebound.",
+      "severity": "fund-critical",
+      "status": "UNCOVERED",
+      "issue": "F-0032. Measured 2026-12-23 on @bsv/sdk Spend with the TypeScript tier in both fold modes; the Python tier emits the same bytes. CLOSE PLAN: refuse the shape, or lower it correctly, in all seven tiers; then cite the executing seven-tier test here and drop the open-defect notes in docs/testing-guide.md and CHANGELOG.md."
+    },
+    {
       "id": "merge-locals-with-prop-updates",
       "category": "control-flow",
       "description": "A method that BOTH merges >=2 locals across an `if` AND mutates contract properties (`this.x = ...`) in the same body. Property writes and merged locals both contend for the continuation's state slots, so they interact — and today they are only ever exercised apart.",
