@@ -1540,7 +1540,11 @@ const Parser = struct {
             var embed_always = false;
             // F-0425: any other tag is refused. A misspelled key or option
             // used to be dropped, which made the field mutable state.
-            if (self.current.kind == .backtick_string or self.current.kind == .string_literal) {
+            if (self.current.kind == .string_literal) {
+                // F-0425: a double-quoted tag is refused: the compilers read it differently.
+                self.addError("unsupported struct tag: a contract field's tag must be written in backquotes");
+                _ = self.bump();
+            } else if (self.current.kind == .backtick_string) {
                 const tag = self.current.text;
                 var known = false;
                 if (goRunarTagValue(tag)) |value| {

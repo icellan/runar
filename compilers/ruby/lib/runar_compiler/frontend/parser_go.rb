@@ -1184,6 +1184,11 @@ module RunarCompiler
               )
             end
             advance
+          elsif check(TOK_STRING)
+            # F-0425: a double-quoted tag is refused: the compilers read it differently.
+            @errors << Diagnostic.new(message: "unsupported struct tag: a contract field's tag must be written in backquotes",
+                                      severity: Severity::ERROR, loc: loc)
+            advance
           end
 
           field_names.each do |field_name|

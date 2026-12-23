@@ -328,11 +328,16 @@ struct RustDslParser {
     idents: DeclaredIdents,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
+    /// The text of the attribute parsed last, for the exact comparison with a
+    /// known attribute and for messages: names, `::` and parentheses, cut off
+    /// with ` ...` at anything else. The compact text skips the rest, so
+    /// `#[readonly = false]` read as `#[readonly]` (F-0425).
+    attr_text: String,
 }
 
 impl RustDslParser {
     fn new(tokens: Vec<Token>, file: String) -> Self {
-        Self { tokens, pos: 0, file, errors: Vec::new(), idents: DeclaredIdents::default(), nest: NestingCounter::new() }
+        Self { tokens, pos: 0, file, errors: Vec::new(), idents: DeclaredIdents::default(), nest: NestingCounter::new(), attr_text: String::new() }
     }
 
     /// F-213: the source is too deep. Latch the refusal and treat the rest
@@ -421,9 +426,9 @@ impl RustDslParser {
             if matches!(self.current().typ, TokenType::HashBracket) {
                 let attr = self.parse_attribute();
 
-                if attr == "runar::contract"
-                    || attr == "runar::stateful_contract"
-                    || attr == "runar::unsafe_contract"
+                if self.attr_text == "runar::contract"
+                    || self.attr_text == "runar::stateful_contract"
+                    || self.attr_text == "runar::unsafe_contract"
                 {
                     // X-0052: exactly one contract struct, at the top level.
                     let struct_loc = self.loc();
@@ -463,14 +468,14 @@ impl RustDslParser {
                                     Some(loc),
                                 )),
                                 DirectiveAttr::Other(field_attr) => {
-                                    if field_attr == "readonly" {
+                                    if self.attr_text == "readonly" {
                                         readonly = true;
                                     } else if is_cfg_attr(&field_attr) {
                                         let loc = self.loc();
                                         self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
                                     } else {
                                         let loc = self.loc();
-                                        self.errors.push(Diagnostic::error(unsupported_field_attribute_message(&field_attr), Some(loc)));
+                                        self.errors.push(Diagnostic::error(unsupported_field_attribute_message(&self.attr_text), Some(loc)));
                                     }
                                 }
                             }
@@ -761,7 +766,7 @@ impl RustDslParser {
                         self.errors.push(Diagnostic::error(lost_directive_message("@embedAlways"), Some(loc)));
                     }
                     DirectiveAttr::Other(method_attr) => {
-                        if method_attr == "public" {
+                        if self.attr_text == "public" {
                             self.errors.push(Diagnostic::error(
                                 "#[public] is no longer supported — use 'pub fn' for public methods",
                                 None,
@@ -773,7 +778,7 @@ impl RustDslParser {
                             self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
                         } else {
                             let loc = self.loc();
-                            unknown.push(Diagnostic::error(unsupported_method_attribute_message(&method_attr), Some(loc)));
+                            unknown.push(Diagnostic::error(unsupported_method_attribute_message(&self.attr_text), Some(loc)));
                         }
                     }
                 }
@@ -862,9 +867,30 @@ impl RustDslParser {
         DirectiveAttr::Other(content)
     }
 
+    fn set_attr_text(&mut self, start: usize) {
+        let mut text = String::new();
+        let mut after_name = false;
+        for t in &self.tokens[start..self.pos] {
+            let name = matches!(t.typ, TokenType::Ident(_));
+            match &t.typ {
+                TokenType::Ident(n) if !after_name => text.push_str(n),
+                TokenType::ColonColon => text.push_str("::"),
+                TokenType::LParen => text.push('('),
+                TokenType::RParen => text.push(')'),
+                _ => {
+                    text.push_str(if text.is_empty() { "..." } else { " ..." });
+                    break;
+                }
+            }
+            after_name = name;
+        }
+        self.attr_text = text;
+    }
+
     fn parse_attribute(&mut self) -> String {
         // Already consumed #[
         self.advance_clone(); // skip #[
+        let start = self.pos;
         let mut attr = String::new();
         let mut depth = 1;
         while depth > 0 && !matches!(self.current().typ, TokenType::Eof) {
@@ -872,7 +898,7 @@ impl RustDslParser {
                 TokenType::LBracket => { depth += 1; self.advance_clone(); }
                 TokenType::RBracket => {
                     depth -= 1;
-                    if depth == 0 { self.advance_clone(); break; }
+                    if depth == 0 { self.set_attr_text(start); self.advance_clone(); break; }
                     self.advance_clone();
                 }
                 TokenType::Ident(name) => { attr.push_str(name); self.advance_clone(); }

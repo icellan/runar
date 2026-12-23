@@ -374,6 +374,8 @@ struct Token {
     /// N-435: double-quoted `StringLit` only -- the Go string's bytes (literal
     /// text UTF-8 encoded, a `\xNN` escape the single byte NN).
     raw: Option<Vec<u8>>,
+    /// Whether a `StringLit` was written in double quotes, not backquotes.
+    quoted: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -594,7 +596,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
             // the CR-free text too.
             let val = val.replace('\r', "");
             let raw = Some(val.clone().into_bytes());
-            tokens.push(Token { typ: TokenType::StringLit(val), line: l, col: c, raw });
+            tokens.push(Token { typ: TokenType::StringLit(val), line: l, col: c, raw, quoted: false });
             continue;
         }
 
@@ -631,7 +633,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
             if let Some(msg) = esc_err {
                 errors.push(lex_error(&msg, file, l, c - 1));
             }
-            tokens.push(Token { typ: TokenType::StringLit(val), line: l, col: c, raw: Some(raw) });
+            tokens.push(Token { typ: TokenType::StringLit(val), line: l, col: c, raw: Some(raw), quoted: true });
             continue;
         }
 
@@ -644,7 +646,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                 _ => None,
             };
             if let Some(t) = tok {
-                tokens.push(Token { typ: t, line: l, col: c, raw: None });
+                tokens.push(Token { typ: t, line: l, col: c, raw: None, quoted: false });
                 pos += 3;
                 col += 3;
                 continue;
@@ -677,7 +679,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                 _ => None,
             };
             if let Some(t) = tok {
-                tokens.push(Token { typ: t, line: l, col: c, raw: None });
+                tokens.push(Token { typ: t, line: l, col: c, raw: None, quoted: false });
                 pos += 2;
                 col += 2;
                 continue;
@@ -712,7 +714,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
             _ => None,
         };
         if let Some(t) = single {
-            tokens.push(Token { typ: t, line: l, col: c, raw: None });
+            tokens.push(Token { typ: t, line: l, col: c, raw: None, quoted: false });
             pos += 1;
             col += 1;
             continue;
@@ -732,7 +734,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                     BigInt::from(0)
                 }
             };
-            tokens.push(Token { typ: TokenType::Number(n), line: l, col: c, raw: None });
+            tokens.push(Token { typ: TokenType::Number(n), line: l, col: c, raw: None, quoted: false });
             continue;
         }
 
@@ -762,7 +764,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                 "false" => TokenType::False,
                 _ => TokenType::Ident(val),
             };
-            tokens.push(Token { typ: tok, line: l, col: c, raw: None });
+            tokens.push(Token { typ: tok, line: l, col: c, raw: None, quoted: false });
             continue;
         }
 
@@ -773,7 +775,7 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
         col += 1;
     }
 
-    tokens.push(Token { typ: TokenType::Eof, line, col, raw: None });
+    tokens.push(Token { typ: TokenType::Eof, line, col, raw: None, quoted: false });
     tokens
 }
 
@@ -1627,8 +1629,14 @@ impl<'a> GoParser<'a> {
             let mut embed_always = false;
             if let TokenType::StringLit(tag) = self.current().typ.clone() {
                 let loc = SourceLocation { file: self.file.clone(), line: self.current().line, column: self.current().col };
+                let quoted = self.current().quoted;
                 self.advance();
                 match runar_tag_options(&tag) {
+                    // F-0425: a double-quoted tag is refused: the compilers read it differently.
+                    _ if quoted => self.errors.push(Diagnostic::error(
+                        "unsupported struct tag: a contract field's tag must be written in backquotes",
+                        Some(loc),
+                    )),
                     Some(options) => {
                         readonly = options.contains(&"readonly");
                         embed_always = options.contains(&"embedAlways");

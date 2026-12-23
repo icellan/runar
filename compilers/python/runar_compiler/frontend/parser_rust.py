@@ -554,6 +554,11 @@ class _RustParser:
         self.declared: list[tuple[str, str]] = []
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
+        # The text of the attribute parsed last, for the exact comparison with
+        # a known attribute and for messages: names, `::` and parentheses, cut
+        # off with ` ...` at anything else. The compact text skips the rest,
+        # so `#[readonly = false]` read as `#[readonly]` (F-0425).
+        self.attr_text = ""
 
     def declare(self, raw: str) -> str:
         """Convert a DECLARED identifier and record it for the F-017
@@ -634,9 +639,19 @@ class _RustParser:
             return ("sighash", "".join(t.value for t in inner) if ok else None, content, loc)
         return ("other", None, content, loc)
 
+    def _set_attr_text(self, toks: list[Token]) -> None:
+        self.attr_text = ""
+        for i, t in enumerate(toks):
+            known = t.kind in (TOK_IDENT, TOK_COLONCOLON, TOK_LPAREN, TOK_RPAREN)
+            if not known or (i > 0 and t.kind == TOK_IDENT and toks[i - 1].kind == TOK_IDENT):
+                self.attr_text += " ..." if self.attr_text else "..."
+                return
+            self.attr_text += t.value
+
     def parse_attribute(self) -> str:
         """Parse #[...] attribute content. The #[ token is already current."""
         self.advance()  # consume #[
+        start = self.pos
         attr = ""
         depth = 1
         while depth > 0 and not self.check(TOK_EOF):
@@ -647,6 +662,7 @@ class _RustParser:
             elif tok.kind == TOK_RBRACKET:
                 depth -= 1
                 if depth == 0:
+                    self._set_attr_text(self.tokens[start:self.pos])
                     self.advance()
                     break
                 self.advance()
@@ -755,7 +771,7 @@ class _RustParser:
             if self.check(TOK_HASH_BRACKET):
                 attr = self.parse_attribute()
 
-                if attr in (
+                if self.attr_text in (
                     "runar::contract",
                     "runar::stateful_contract",
                     "runar::unsafe_contract",
@@ -800,14 +816,14 @@ class _RustParser:
                                 self.errors.append(Diagnostic(
                                     message=lost_directive_message("@sighash"),
                                     severity=Severity.ERROR, loc=attr_loc))
-                            elif field_attr == "readonly":
+                            elif self.attr_text == "readonly":
                                 readonly = True
                             elif field_attr.startswith(("cfg(", "cfg_attr(")):
                                 self.errors.append(Diagnostic(
                                     message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
                             else:
                                 self.errors.append(Diagnostic(
-                                    message=_UNSUPPORTED_FIELD_ATTR.format(field_attr),
+                                    message=_UNSUPPORTED_FIELD_ATTR.format(self.attr_text),
                                     severity=Severity.ERROR, loc=self.loc()))
 
                         # Skip optional `pub` visibility modifier
@@ -1037,7 +1053,7 @@ class _RustParser:
                     self.errors.append(Diagnostic(
                         message=lost_directive_message("@embedAlways"),
                         severity=Severity.ERROR, loc=attr_loc))
-                elif method_attr == "public":
+                elif self.attr_text == "public":
                     self.add_error(
                         "#[public] is no longer supported — use 'pub fn' "
                         "for public methods"
@@ -1049,7 +1065,7 @@ class _RustParser:
                         message=_UNSUPPORTED_CFG_MESSAGE, severity=Severity.ERROR, loc=self.loc()))
                 else:
                     unknown.append(Diagnostic(
-                        message=_UNSUPPORTED_METHOD_ATTR.format(method_attr),
+                        message=_UNSUPPORTED_METHOD_ATTR.format(self.attr_text),
                         severity=Severity.ERROR, loc=self.loc()))
             if test_only:
                 self.skip_test_only_item()

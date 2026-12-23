@@ -582,6 +582,14 @@ const Parser = struct {
     errors: std.ArrayListUnmanaged([]const u8),
     nest: input_limits.NestingCounter = .{},
     nest_error: ?[]const u8 = null,
+    /// The text of the attribute parsed last, for the exact comparison with a
+    /// known attribute and for messages: names, `::` and parentheses, cut off
+    /// with ` ...` at anything else. The compact text skips the rest, so
+    /// `#[readonly = false]` read as `#[readonly]` (F-0425).
+    attr_text: std.ArrayListUnmanaged(u8) = .empty,
+    /// Whether `attr_text` is cut off, and whether it ends in a name.
+    attr_cut: bool = false,
+    attr_after_name: bool = false,
     /// F-026: the text of the one number token a unary minus has just
     /// licensed to be its negation-only minimum (`2147483648`, `128i8`).
     neg_allowed: ?[]const u8 = null,
@@ -727,7 +735,8 @@ const Parser = struct {
             if (self.current.kind == .hash_bracket) {
                 const attr = self.parseAttribute();
 
-                if (std.mem.eql(u8, attr, "runar::contract") or std.mem.eql(u8, attr, "runar::stateful_contract") or std.mem.eql(u8, attr, "runar::unsafe_contract")) {
+                const text = self.attr_text.items;
+                if (std.mem.eql(u8, text, "runar::contract") or std.mem.eql(u8, text, "runar::stateful_contract") or std.mem.eql(u8, text, "runar::unsafe_contract")) {
                     // X-0052: exactly one contract struct, at the top level.
                     if (contract_name.len != 0) self.addError(SECOND_CONTRACT_MESSAGE);
                     if (depth != 0) self.addError(NESTED_CONTRACT_MESSAGE);
@@ -764,11 +773,11 @@ const Parser = struct {
                             switch (field_attr.kind) {
                                 .embed_always => embed_always = true,
                                 .sighash => self.addErrorAtLoc(field_attr.loc, sighash_directive.LOST_SIGHASH_ERROR),
-                                .other => if (std.mem.eql(u8, field_attr.content, "readonly")) {
+                                .other => if (std.mem.eql(u8, self.attr_text.items, "readonly")) {
                                     readonly = true;
                                 } else if (isCfgAttr(field_attr.content)) {
                                     self.addError(UNSUPPORTED_CFG_MESSAGE);
-                                } else self.addErrorFmt(UNSUPPORTED_FIELD_ATTR_FMT, .{field_attr.content}),
+                                } else self.addErrorFmt(UNSUPPORTED_FIELD_ATTR_FMT, .{self.attr_text.items}),
                             }
                         }
 
@@ -997,6 +1006,7 @@ const Parser = struct {
     /// compact text `parseAttribute` produces.
     fn parseDirectiveAttribute(self: *Parser) DirectiveAttribute {
         const loc = self.currentSourceLoc();
+        self.beginAttrText();
         _ = self.bump(); // consume #[
         var toks: std.ArrayListUnmanaged(Token) = .empty;
         var buf: std.ArrayListUnmanaged(u8) = .empty;
@@ -1011,6 +1021,7 @@ const Parser = struct {
                     break;
                 }
             }
+            self.addAttrToken(t);
             toks.append(self.allocator, t) catch {};
             switch (t.kind) {
                 .ident => buf.appendSlice(self.allocator, t.text) catch {},
@@ -1041,6 +1052,30 @@ const Parser = struct {
         return .{ .kind = .other, .content = buf.items, .loc = loc };
     }
 
+    /// Start `attr_text` for the attribute whose `#[` is the current token.
+    fn beginAttrText(self: *Parser) void {
+        self.attr_text = .empty;
+        self.attr_cut = false;
+        self.attr_after_name = false;
+    }
+
+    /// Add one token between the brackets of the attribute to `attr_text`.
+    fn addAttrToken(self: *Parser, t: Token) void {
+        if (self.attr_cut) return;
+        const name = t.kind == .ident;
+        const text: []const u8 = switch (t.kind) {
+            .colon_colon => "::",
+            .lparen => "(",
+            .rparen => ")",
+            else => if (name and !self.attr_after_name) t.text else blk: {
+                self.attr_cut = true;
+                break :blk if (self.attr_text.items.len == 0) "..." else " ...";
+            },
+        };
+        self.attr_after_name = name;
+        self.attr_text.appendSlice(self.allocator, text) catch @panic("out of memory");
+    }
+
     fn addErrorAtLoc(self: *Parser, loc: types.SourceLocation, msg: []const u8) void {
         const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, loc.line, lex_diag.diagCol(loc.column), msg }) catch return;
         self.errors.append(self.allocator, f) catch {};
@@ -1048,10 +1083,12 @@ const Parser = struct {
 
     /// Consume an already-peeked #[ and collect the attribute text up to the matching ].
     fn parseAttribute(self: *Parser) []const u8 {
+        self.beginAttrText();
         _ = self.bump(); // consume #[
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         var depth: i32 = 1;
         while (depth > 0 and self.current.kind != .eof) {
+            if (self.current.kind != .rbracket or depth > 1) self.addAttrToken(self.current);
             switch (self.current.kind) {
                 .lbracket => {
                     depth += 1;
@@ -1223,13 +1260,13 @@ const Parser = struct {
                 switch (method_attr.kind) {
                     .sighash => sighash_specs.append(self.allocator, method_attr.flags) catch {},
                     .embed_always => self.addErrorAtLoc(method_attr.loc, sighash_directive.LOST_EMBED_ALWAYS_ERROR),
-                    .other => if (std.mem.eql(u8, method_attr.content, "public")) {
+                    .other => if (std.mem.eql(u8, self.attr_text.items, "public")) {
                         self.addError("#[public] is no longer supported — use 'pub fn' for public methods");
                     } else if (std.mem.eql(u8, method_attr.content, "cfg(test)")) {
                         test_only = true;
                     } else if (isCfgAttr(method_attr.content)) {
                         self.addError(UNSUPPORTED_CFG_MESSAGE);
-                    } else unknown.append(self.allocator, method_attr.content) catch @panic("out of memory"),
+                    } else unknown.append(self.allocator, self.attr_text.items) catch @panic("out of memory"),
                 }
             }
             if (test_only) {

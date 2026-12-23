@@ -446,9 +446,9 @@ class RustParser extends ParserCore<RustToken> {
         // Check for #[runar::contract] / #[runar::stateful_contract] /
         // #[runar::unsafe_contract] -> next should be struct
         if (
-          attr === 'runar::contract' ||
-          attr === 'runar::stateful_contract' ||
-          attr === 'runar::unsafe_contract'
+          this.attrText === 'runar::contract' ||
+          this.attrText === 'runar::stateful_contract' ||
+          this.attrText === 'runar::unsafe_contract'
         ) {
           // X-0052: exactly one contract struct, at the top level.
           if (this.contractName !== '') this.errors.push(makeDiagnostic(SECOND_CONTRACT_MESSAGE, 'error', this.loc()));
@@ -702,7 +702,27 @@ class RustParser extends ParserCore<RustToken> {
     return { kind: 'other', content };
   }
 
+  /**
+   * The text of the attribute parsed last, for the exact comparison with a
+   * known attribute and for messages: names, `::` and parentheses, cut off
+   * with ` ...` at anything else. The compact text skips the rest, so
+   * `#[readonly = false]` read as `#[readonly]` (F-0425).
+   */
+  private attrText = '';
+
+  private setAttrText(toks: RustToken[]): void {
+    this.attrText = '';
+    for (const [i, t] of toks.entries()) {
+      if (!['ident', '::', '(', ')'].includes(t.type) || (t.type === 'ident' && toks[i - 1]?.type === 'ident')) {
+        this.attrText += this.attrText === '' ? '...' : ' ...';
+        return;
+      }
+      this.attrText += t.value;
+    }
+  }
+
   private parseAttribute(): string {
+    const start = this.pos + 2; // after `#[`
     this.expect('#');
     this.expect('[');
     let content = '';
@@ -722,6 +742,7 @@ class RustParser extends ParserCore<RustToken> {
       content += this.current().value;
       this.advance();
     }
+    this.setAttrText(this.tokens.slice(start, this.pos));
     this.expect(']');
     return content;
   }
@@ -764,12 +785,12 @@ class RustParser extends ParserCore<RustToken> {
           embedAlways = true;
         } else if (attr.kind === 'sighash') {
           this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', attr.loc));
-        } else if (attr.content === 'readonly') {
+        } else if (this.attrText === 'readonly') {
           readonly = true;
         } else if (this.cfgKind(attrStart) !== null) {
           this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
         } else {
-          this.errors.push(makeDiagnostic(unsupportedFieldAttributeMessage(attr.content), 'error', this.loc()));
+          this.errors.push(makeDiagnostic(unsupportedFieldAttributeMessage(this.attrText), 'error', this.loc()));
         }
       }
 
@@ -884,7 +905,7 @@ class RustParser extends ParserCore<RustToken> {
           sighashSpecs.push(attr.flags);
         } else if (attr.kind === 'embed_always') {
           this.errors.push(makeDiagnostic(lostDirectiveMessage('@embedAlways'), 'error', attr.loc));
-        } else if (attr.content === 'public') {
+        } else if (this.attrText === 'public') {
           this.errors.push(makeDiagnostic(
             "#[public] is no longer supported — use 'pub fn' for public methods",
             'error',
@@ -895,7 +916,7 @@ class RustParser extends ParserCore<RustToken> {
         } else if (cfg === 'other') {
           this.errors.push(makeDiagnostic(UNSUPPORTED_CFG_MESSAGE, 'error', this.loc()));
         } else {
-          unknown.push(makeDiagnostic(unsupportedMethodAttributeMessage(attr.content), 'error', this.loc()));
+          unknown.push(makeDiagnostic(unsupportedMethodAttributeMessage(this.attrText), 'error', this.loc()));
         }
       }
       if (testOnly) {

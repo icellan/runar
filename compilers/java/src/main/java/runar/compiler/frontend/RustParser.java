@@ -651,6 +651,14 @@ public final class RustParser {
         final IdentifierCollision.Declared idents = new IdentifierCollision.Declared();
         /** F-213 measure (A): parse nesting. */
         final SourceNesting.Counter nest = new SourceNesting.Counter();
+        /**
+         * The text of the attribute parsed last, for the exact comparison
+         * with a known attribute and for messages: names, {@code ::} and
+         * parentheses, cut off with {@code ...} at anything else. The compact text
+         * skips the rest, so {@code #[readonly = false]} read as {@code #[readonly]}
+         * (F-0425).
+         */
+        String attrText = "";
 
         State(String filename) {
             this.filename = filename;
@@ -753,9 +761,23 @@ public final class RustParser {
         return new DirectiveAttr("other", null, content);
     }
 
+    private static String attributeText(List<Token> toks) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < toks.size(); i++) {
+            Token t = toks.get(i);
+            if (t.kind == TOK_IDENT && (i == 0 || toks.get(i - 1).kind != TOK_IDENT)) text.append(t.value);
+            else if (t.kind == TOK_COLONCOLON) text.append("::");
+            else if (t.kind == TOK_LPAREN) text.append('(');
+            else if (t.kind == TOK_RPAREN) text.append(')');
+            else return text.append(text.isEmpty() ? "..." : " ...").toString();
+        }
+        return text.toString();
+    }
+
     /** Parse {@code #[...]}. The {@code #[} token is the current peek. */
     private static String parseAttribute(State s) {
         s.advance(); // consume #[
+        int start = s.pos;
         StringBuilder attr = new StringBuilder();
         int depth = 1;
         while (depth > 0 && !s.check(TOK_EOF)) {
@@ -786,6 +808,7 @@ public final class RustParser {
                 s.advance();
             }
         }
+        s.attrText = attributeText(s.tokens.subList(start, Math.max(start, s.pos - 1)));
         return attr.toString();
     }
 
@@ -891,9 +914,9 @@ public final class RustParser {
             if (s.check(TOK_HASH_BRACKET)) {
                 String attr = parseAttribute(s);
 
-                if (attr.equals("runar::contract")
-                    || attr.equals("runar::stateful_contract")
-                    || attr.equals("runar::unsafe_contract")) {
+                if (s.attrText.equals("runar::contract")
+                    || s.attrText.equals("runar::stateful_contract")
+                    || s.attrText.equals("runar::unsafe_contract")) {
                     // X-0052: exactly one contract struct, at the top level.
                     if (!contractName.isEmpty()) {
                         s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), SECOND_CONTRACT_MESSAGE));
@@ -933,13 +956,13 @@ public final class RustParser {
                                 embedAlways = true;
                             } else if (fieldAttr.kind().equals("sighash")) {
                                 s.addError(SighashDirective.lostDirectiveMessage("@sighash"));
-                            } else if (fieldAttr.content().equals("readonly")) {
+                            } else if (s.attrText.equals("readonly")) {
                                 readonly = true;
                             } else if (isCfgAttr(fieldAttr.content())) {
                                 s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
                             } else {
                                 s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(),
-                                    unsupportedFieldAttribute(fieldAttr.content())));
+                                    unsupportedFieldAttribute(s.attrText)));
                             }
                         }
 
@@ -1216,7 +1239,7 @@ public final class RustParser {
                     sighashSpecs.add(methodAttr.flags());
                 } else if (methodAttr.kind().equals("embed_always")) {
                     s.addError(SighashDirective.lostDirectiveMessage("@embedAlways"));
-                } else if (methodAttr.content().equals("public")) {
+                } else if (s.attrText.equals("public")) {
                     s.addError("#[public] is no longer supported — use 'pub fn' for public methods");
                 } else if (methodAttr.content().equals("cfg(test)")) {
                     testOnly = true;
@@ -1224,7 +1247,7 @@ public final class RustParser {
                     s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
                 } else {
                     unknown.add(LexDiag.at(s.filename, s.loc().line(), s.loc().column(),
-                        unsupportedMethodAttribute(methodAttr.content())));
+                        unsupportedMethodAttribute(s.attrText)));
                 }
             }
             if (testOnly) {

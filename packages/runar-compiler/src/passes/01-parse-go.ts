@@ -87,6 +87,7 @@ function runarTagOptions(tag: string): string[] | null {
   const options = value?.split(',').map((o) => o.trim());
   return options?.every((o) => o === 'readonly' || o === 'embedAlways') ? options : null;
 }
+const QUOTED_STRUCT_TAG = "unsupported struct tag: a contract field's tag must be written in backquotes";
 function unsupportedStructTagMessage(tag: string): string {
   return `unsupported struct tag \`${tag}\` (expected runar:"readonly", runar:"embedAlways" or both in one tag)`;
 }
@@ -1022,6 +1023,10 @@ class GoParser extends ParserCore<GoToken> {
           readonly = options.includes('readonly');
           embedAlways = options.includes('embedAlways');
         }
+        this.advance();
+      } else if (this.current().type === 'string') {
+        // F-0425: a double-quoted tag is refused: the compilers read it differently.
+        this.errors.push(makeDiagnostic(QUOTED_STRUCT_TAG, 'error', this.loc()));
         this.advance();
       }
 

@@ -646,8 +646,8 @@ module RunarCompiler
           if check(TOK_HASH)
             attr_start = @pos
             attr = parse_attribute
-            if attr == "runar::contract" || attr == "runar::stateful_contract" ||
-               attr == "runar::unsafe_contract"
+            if @attr_text == "runar::contract" || @attr_text == "runar::stateful_contract" ||
+               @attr_text == "runar::unsafe_contract"
               # X-0052: exactly one contract struct, at the top level.
               if @contract_name && !@contract_name.empty?
                 @errors << Diagnostic.new(message: SECOND_CONTRACT_MESSAGE, severity: Severity::ERROR, loc: loc)
@@ -916,7 +916,24 @@ module RunarCompiler
         { kind: :other, content: content }
       end
 
+      # The text of the attribute parsed last, for the exact comparison with a
+      # known attribute and for messages: names, `::` and parentheses, cut off
+      # with ` ...` at anything else. The compact text skips the rest, so
+      # `#[readonly = false]` read as `#[readonly]` (F-0425).
+      def set_attr_text(toks)
+        @attr_text = +""
+        toks.each_with_index do |t, i|
+          known = [TOK_IDENT, TOK_COLONCOLON, TOK_LPAREN, TOK_RPAREN].include?(t.kind)
+          if !known || (i.positive? && t.kind == TOK_IDENT && toks[i - 1].kind == TOK_IDENT)
+            @attr_text << (@attr_text.empty? ? "..." : " ...")
+            return
+          end
+          @attr_text << t.value
+        end
+      end
+
       def parse_attribute
+        start = @pos + 2 # after `#[`
         expect(TOK_HASH)
         expect(TOK_LBRACKET)
         content = +""
@@ -932,6 +949,7 @@ module RunarCompiler
           content << peek.value
           advance
         end
+        set_attr_text(@tokens[start...@pos] || [])
         expect(TOK_RBRACKET)
         content
       end
@@ -967,12 +985,12 @@ module RunarCompiler
               @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
                                         severity: Severity::ERROR, loc: attr[:loc])
             else
-              if attr[:content] == "readonly"
+              if @attr_text == "readonly"
                 is_readonly = true
               elsif cfg_kind(attr_start)
                 @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
               else
-                @errors << Diagnostic.new(message: format(UNSUPPORTED_FIELD_ATTR, attr[:content]),
+                @errors << Diagnostic.new(message: format(UNSUPPORTED_FIELD_ATTR, @attr_text),
                                           severity: Severity::ERROR, loc: loc)
               end
             end
@@ -1087,14 +1105,14 @@ module RunarCompiler
               @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@embedAlways"),
                                         severity: Severity::ERROR, loc: attr[:loc])
             else
-              if attr[:content] == "public"
+              if @attr_text == "public"
                 add_error("#[public] is no longer supported -- use 'pub fn' for public methods")
               elsif cfg == :test
                 test_only = true
               elsif cfg == :other
                 @errors << Diagnostic.new(message: UNSUPPORTED_CFG_MESSAGE, severity: Severity::ERROR, loc: loc)
               else
-                unknown << Diagnostic.new(message: format(UNSUPPORTED_METHOD_ATTR, attr[:content]),
+                unknown << Diagnostic.new(message: format(UNSUPPORTED_METHOD_ATTR, @attr_text),
                                           severity: Severity::ERROR, loc: loc)
               end
             end

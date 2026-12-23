@@ -1215,7 +1215,13 @@ class _GoParser:
                 embed_always = False
                 # F-0425: any other tag is refused. A misspelled key or option
                 # used to be dropped, which made the field mutable state.
-                if self.check(TOK_BACKTICK_STRING) or self.check(TOK_STRING):
+                if self.check(TOK_STRING):
+                    # F-0425: a double-quoted tag is refused: the compilers read it differently.
+                    self.errors.append(Diagnostic(
+                        message="unsupported struct tag: a contract field's tag must be written in backquotes",
+                        severity=Severity.ERROR, loc=self.loc()))
+                    self.advance()
+                elif self.check(TOK_BACKTICK_STRING):
                     tag_loc = self.loc()
                     tag = self.advance().value
                     runar_tag = re.fullmatch(r'\s*runar:"([^"]*)"\s*', tag)

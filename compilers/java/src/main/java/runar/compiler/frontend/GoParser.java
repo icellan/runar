@@ -1330,7 +1330,12 @@ public final class GoParser {
                     // spelling of the `@embedAlways` directive — in any order.
                     boolean readonly = false;
                     boolean embedAlways = false;
-                    if (check(Tok.BACKTICK_STRING) || check(Tok.STRING)) {
+                    if (check(Tok.STRING)) {
+                        // F-0425: a double-quoted tag is refused: the compilers read it differently.
+                        Token tagTok = advance();
+                        addError(LexDiag.at(fileName, tagTok.line, tagTok.col,
+                            "unsupported struct tag: a contract field's tag must be written in backquotes"));
+                    } else if (check(Tok.BACKTICK_STRING)) {
                         Token tagTok = advance();
                         java.util.regex.Matcher runarTag = RUNAR_TAG.matcher(tagTok.value);
                         boolean known = runarTag.matches();

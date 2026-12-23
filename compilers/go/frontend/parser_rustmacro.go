@@ -480,6 +480,12 @@ type rustMacroParser struct {
 
 	// nest is F-213 measure (A): parse nesting.
 	nest nestingCounter
+
+	// attrText is the text of the attribute parsed last, for the exact comparison with a
+	// known attribute and for messages: names, `::` and parentheses, cut off
+	// with ` ...` at anything else. The compact text skips the rest, so
+	// `#[readonly = false]` read as `#[readonly]` (F-0425).
+	attrText string
 }
 
 func (p *rustMacroParser) current() rustToken {
@@ -557,7 +563,7 @@ func (p *rustMacroParser) parse() *ContractNode {
 			attr := p.parseAttribute()
 
 			switch {
-			case attr == "runar::contract" || attr == "runar::stateful_contract" || attr == "runar::unsafe_contract":
+			case p.attrText == "runar::contract" || p.attrText == "runar::stateful_contract" || p.attrText == "runar::unsafe_contract":
 				// X-0052: exactly one contract struct, at the top level.
 				structLoc := p.loc()
 				if contractName != "" {
@@ -596,14 +602,14 @@ func (p *rustMacroParser) parse() *ContractNode {
 						case fieldAttr.kind == "sighash":
 							errLoc := fieldAttr.loc
 							p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: &errLoc})
-						case fieldAttr.content == "readonly":
+						case p.attrText == "readonly":
 							readonly = true
 						case isRustCfgAttr(fieldAttr.content):
 							errLoc := p.loc()
 							p.errors = append(p.errors, Diagnostic{Message: rustUnsupportedCfgMsg, Severity: SeverityError, Loc: &errLoc})
 						default:
 							errLoc := p.loc()
-							p.errors = append(p.errors, Diagnostic{Message: fmt.Sprintf(rustUnsupportedFieldAttrFmt, fieldAttr.content), Severity: SeverityError, Loc: &errLoc})
+							p.errors = append(p.errors, Diagnostic{Message: fmt.Sprintf(rustUnsupportedFieldAttrFmt, p.attrText), Severity: SeverityError, Loc: &errLoc})
 						}
 					}
 
@@ -873,10 +879,31 @@ func (p *rustMacroParser) parseDirectiveAttribute() rustDirectiveAttr {
 	return rustDirectiveAttr{kind: "other", content: content}
 }
 
+func (p *rustMacroParser) setAttrText(toks []rustToken) {
+	p.attrText = ""
+	for i, t := range toks {
+		switch {
+		case t.kind == rustTokIdent && (i == 0 || toks[i-1].kind != rustTokIdent):
+			p.attrText += t.value
+		case t.kind == rustTokColonColon:
+			p.attrText += "::"
+		case t.kind == rustTokLParen:
+			p.attrText += "("
+		case t.kind == rustTokRParen:
+			p.attrText += ")"
+		default:
+			p.attrText = strings.TrimLeft(p.attrText+" ...", " ")
+			return
+		}
+	}
+}
+
 // parseAttribute consumes an already-peeked HashBracket (#[) and collects
 // the attribute text up to the matching ].
 func (p *rustMacroParser) parseAttribute() string {
 	p.advance() // consume #[
+	start := p.pos
+	defer func() { p.setAttrText(p.tokens[start:max(start, p.pos-1)]) }()
 	var attr strings.Builder
 	depth := 1
 	for depth > 0 && p.current().kind != rustTokEOF {
@@ -1073,7 +1100,7 @@ func (p *rustMacroParser) parseImplBlock() []MethodNode {
 			} else if methodAttr.kind == "embed_always" {
 				errLoc := methodAttr.loc
 				p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@embedAlways"), Severity: SeverityError, Loc: &errLoc})
-			} else if methodAttr.content == "public" {
+			} else if p.attrText == "public" {
 				p.errors = append(p.errors, Diagnostic{
 					Message:  "#[public] is no longer supported — use 'pub fn' for public methods",
 					Severity: SeverityError,
@@ -1085,7 +1112,7 @@ func (p *rustMacroParser) parseImplBlock() []MethodNode {
 				p.errors = append(p.errors, Diagnostic{Message: rustUnsupportedCfgMsg, Severity: SeverityError, Loc: &errLoc})
 			} else {
 				errLoc := p.loc()
-				unknown = append(unknown, Diagnostic{Message: fmt.Sprintf(rustUnsupportedMethodAttrFmt, methodAttr.content), Severity: SeverityError, Loc: &errLoc})
+				unknown = append(unknown, Diagnostic{Message: fmt.Sprintf(rustUnsupportedMethodAttrFmt, p.attrText), Severity: SeverityError, Loc: &errLoc})
 			}
 		}
 		if testOnly {

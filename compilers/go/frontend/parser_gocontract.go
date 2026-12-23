@@ -650,9 +650,17 @@ func (p *goContractParser) extractContract() *ContractNode {
 						if unq, err := strconv.Unquote(tagStr); err == nil {
 							tagStr = unq
 						}
+						quoted := strings.HasPrefix(field.Tag.Value, "\"")
 						var ok bool
 						readonly, embedAlways, ok = goRunarTagOptions(tagStr)
-						if !ok && i == 0 {
+						if quoted && i == 0 {
+							// F-0425: a double-quoted tag is refused: the compilers read it differently.
+							errLoc := p.locAt(p.fset.Position(field.Tag.Pos()))
+							p.errors = append(p.errors, Diagnostic{
+								Message:  "unsupported struct tag: a contract field's tag must be written in backquotes",
+								Severity: SeverityError, Loc: &errLoc,
+							})
+						} else if !ok && i == 0 {
 							errLoc := p.locAt(p.fset.Position(field.Tag.Pos()))
 							p.errors = append(p.errors, Diagnostic{
 								Message:  "unsupported struct tag `" + tagStr + "` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)",

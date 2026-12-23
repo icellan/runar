@@ -233,6 +233,111 @@
       "src": "from runar import SmartContract, ByteString, public, assert_, hash160\n\nclass Deco(SmartContract):\n    @public\n    h: ByteString\n\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def refund(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
     },
     {
+      "item": "F-0425",
+      "name": "rs field #[readonly = false]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[readonly ...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[readonly = false]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[readonly = true]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[readonly ...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[readonly = true]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[readonly \"x\"]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[readonly ...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[readonly \"x\"]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[readonly 1]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[readonly ...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[readonly 1]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[read, only]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[read ...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[read, only]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[read only]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[read ...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[read only]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[\"readonly\"]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[\"readonly\"]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[readonly()]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[readonly()] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[readonly()]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[readonly, embed_always]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[readonly ...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[readonly, embed_always]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs field #[doc = \"x\"]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[doc ...] on a contract field (expected readonly or embed_always)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[doc = \"x\"]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs method #[sighsah = \"SINGLE\"]",
+      "file": "Attr.runar.rs",
+      "want": "unsupported attribute #[sighsah ...] on a contract method (expected sighash)",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    #[sighsah = \"SINGLE\"]\n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs #[runar::contract = \"x\"] on the struct",
+      "file": "Attr.runar.rs",
+      "want": null,
+      "src": "use runar::prelude::*;\n\n#[runar::contract = \"x\"]\npub struct Attr {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "go double-quoted readonly tag",
+      "file": "Tag.runar.go",
+      "want": "unsupported struct tag: a contract field's tag must be written in backquotes",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype Tag struct {\n\trunar.StatefulSmartContract\n\tH runar.ByteString \"runar:\\\"readonly\\\"\"\n\tN runar.Bigint\n}\n\nfunc (c *Tag) Go(x runar.ByteString) {\n\trunar.Assert(runar.Hash160(x) == c.H)\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "go double-quoted misspelled tag",
+      "file": "Tag.runar.go",
+      "want": "unsupported struct tag: a contract field's tag must be written in backquotes",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype Tag struct {\n\trunar.StatefulSmartContract\n\tH runar.ByteString \"runar:\\\"readonyl\\\"\"\n\tN runar.Bigint\n}\n\nfunc (c *Tag) Go(x runar.ByteString) {\n\trunar.Assert(runar.Hash160(x) == c.H)\n}\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "go empty double-quoted tag",
+      "file": "Tag.runar.go",
+      "want": "unsupported struct tag: a contract field's tag must be written in backquotes",
+      "src": "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\ntype Tag struct {\n\trunar.StatefulSmartContract\n\tH runar.ByteString \"\"\n\tN runar.Bigint\n}\n\nfunc (c *Tag) Go(x runar.ByteString) {\n\trunar.Assert(runar.Hash160(x) == c.H)\n}\n"
+    },
+    {
       "item": "F-0424",
       "name": "a .runar.zig helper struct before the contract struct",
       "file": "Real.runar.zig",
@@ -471,6 +576,13 @@
       "file": "Deco.runar.py",
       "hex": "76009c6375a9008767519da9008768",
       "src": "from runar import SmartContract, ByteString, public, assert_, hash160\n\nclass Deco(SmartContract):\n    h: ByteString\n\n    @foo\n    def __init__(self, h: ByteString):\n        super().__init__(h)\n        self.h = h\n\n    @public\n    def refund(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n\n    @public\n    def go(self, x: ByteString):\n        assert_(hash160(x) == self.h)\n"
+    },
+    {
+      "item": "F-0425",
+      "name": "rs readonly with spaces around it",
+      "file": "Attr.runar.rs",
+      "hex": "a90087",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Attr {\n    #[ readonly ]\n    pub h: ByteString,\n}\n\nimpl Attr {\n    \n    pub fn go(&self, x: &ByteString) {\n        assert!(hash160(x) == self.h);\n    }\n}\n"
     },
     {
       "item": "F-0424",
