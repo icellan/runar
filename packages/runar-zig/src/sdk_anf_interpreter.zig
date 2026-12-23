@@ -1742,10 +1742,11 @@ fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, 
         return .{ .bytes = result };
     }
     if (std.mem.eql(u8, op, "==") or std.mem.eql(u8, op, "===")) {
-        return .{ .boolean = std.mem.eql(u8, l_str, r_str) };
+        // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+        return .{ .boolean = std.ascii.eqlIgnoreCase(l_str, r_str) };
     }
     if (std.mem.eql(u8, op, "!=") or std.mem.eql(u8, op, "!==")) {
-        return .{ .boolean = !std.mem.eql(u8, l_str, r_str) };
+        return .{ .boolean = !std.ascii.eqlIgnoreCase(l_str, r_str) };
     }
     // F-0161 (TS F-145): fail closed instead of inventing "". ByteString
     // `& | ^` are not modelled here (nor in TS); they are refused too.
@@ -5246,5 +5247,25 @@ test "N-102 binary / and % refuse a zero divisor and truncate toward zero" {
         } else {
             try std.testing.expectError(error.ScriptNumberError, got);
         }
+    }
+}
+
+// OP_EQUAL compares bytes. This compared hex text, so a caller's upper-case
+// argument took the wrong branch and strict mode accepted `assert(a !== b)` for
+// equal bytes. The same case runs through every SDK driver and the compiled
+// script as conformance/anf-interpreter/inputs/bytestring-eq-case.json.
+test "F-0626: ByteString equality ignores hex case" {
+    const a = std.testing.allocator;
+    const V = struct { l: []const u8, r: []const u8, eq: bool };
+    for ([_]V{
+        .{ .l = "aabb", .r = "AABB", .eq = true },
+        .{ .l = "aabb", .r = "AABC", .eq = false },
+        .{ .l = "aabb", .r = "AABB00", .eq = false },
+        .{ .l = "", .r = "", .eq = true },
+    }) |v| {
+        const l: ANFValue = .{ .bytes = v.l };
+        const r: ANFValue = .{ .bytes = v.r };
+        try std.testing.expectEqual(v.eq, (try evalBytesBinOp(a, "===", l, r)).boolean);
+        try std.testing.expectEqual(!v.eq, (try evalBytesBinOp(a, "!==", l, r)).boolean);
     }
 }

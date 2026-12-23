@@ -1,0 +1,9 @@
+{
+  "state": {
+    "want": "abcd",
+    "hits": "1n",
+    "misses": "1n"
+  },
+  "dataOutputs": [],
+  "rawOutputs": []
+}

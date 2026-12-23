@@ -4193,6 +4193,24 @@
       "reviewer": "fix-session: F-0408 asm key gate; independent review: remediation/reviews/group-tsparse26.md (Fable)",
       "date": "2026-12-23",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/bytestring-eq-case.json",
+      "sha256": "dae561abddd01f8640be7a621940e5de281f9ba1af7f7346c347fce7bc748379",
+      "verified-against": "differential-oracle",
+      "reason": "F-0626: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/ByteStringEqCase.runar.ts compares caller ByteStrings with a stored one: same = \"ABCD\" and other = \"ABCE\" against want = \"abcd\". The golden (hits 1, misses 1) was written by hand from OP_EQUAL's byte semantics, not from an interpreter; every SDK interpreter compared the hex text and failed it before the fix. The input carries a scriptOracle block, so cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and compares the decoded continuation state with the lenient golden, whose state is identical to the strict one. The TS, Go, Python, Rust, Ruby and Java drivers reproduce it. The Zig driver was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0626 ByteString equality",
+      "date": "2026-12-23",
+      "review-status": "pending"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/bytestring-eq-case.json",
+      "sha256": "dae561abddd01f8640be7a621940e5de281f9ba1af7f7346c347fce7bc748379",
+      "verified-against": "differential-oracle",
+      "reason": "F-0626: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/ByteStringEqCase.runar.ts compares caller ByteStrings with a stored one: same = \"ABCD\" and other = \"ABCE\" against want = \"abcd\". The golden (hits 1, misses 1, and the assert passes) was written by hand from OP_EQUAL's byte semantics, not from an interpreter; every SDK interpreter compared the hex text and failed it before the fix. The input carries a scriptOracle block, so cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and compares the decoded continuation state with the lenient golden, whose state is identical to the strict one. The TS, Go, Python, Rust, Ruby and Java drivers reproduce it. The Zig driver was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0626 ByteString equality",
+      "date": "2026-12-23",
+      "review-status": "pending"
     }
   ]
 }

@@ -1436,10 +1436,11 @@ def _truncate_mod(a: int, b: int) -> int:
 def _eval_bytes_bin_op(op: str, left: str, right: str) -> Any:
     if op == '+':  # cat
         return left + right
+    # F-0626: OP_EQUAL compares bytes, so hex case must not matter.
     if op in ('==', '==='):
-        return left == right
+        return left.lower() == right.lower()
     if op in ('!=', '!=='):
-        return left != right
+        return left.lower() != right.lower()
     # D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings -- bytewise, and the
     # script aborts when the operands differ in length. This used to return
     # '' (an invented value the covenant refuses).

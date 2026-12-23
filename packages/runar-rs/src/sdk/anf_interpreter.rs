@@ -2207,8 +2207,9 @@ fn eval_bin_op(op: &str, left: &Val, right: &Val, result_type: &str) -> Result<V
         let rh = right.as_hex();
         return Ok(match op {
             "+" => Val::Bytes(format!("{}{}", lh, rh)),
-            "==" | "===" => Val::Bool(lh == rh),
-            "!=" | "!==" => Val::Bool(lh != rh),
+            // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+            "==" | "===" => Val::Bool(lh.eq_ignore_ascii_case(&rh)),
+            "!=" | "!==" => Val::Bool(!lh.eq_ignore_ascii_case(&rh)),
             // D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings are byte-wise
             // over equal-length operands and abort on a length mismatch. This
             // used to return "", a value the script never produces.

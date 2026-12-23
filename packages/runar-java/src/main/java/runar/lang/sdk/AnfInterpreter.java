@@ -1299,8 +1299,9 @@ public final class AnfInterpreter {
     private static Object evalBytesBinOp(String op, String left, String right) {
         switch (op) {
             case "+":  return left + right;
-            case "==": case "===": return left.equals(right);
-            case "!=": case "!==": return !left.equals(right);
+            // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+            case "==": case "===": return left.equalsIgnoreCase(right);
+            case "!=": case "!==": return !left.equalsIgnoreCase(right);
             // D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings -- bytewise, and
             // the script aborts when the operands differ in length. This used
             // to return "" (an invented value the covenant refuses).

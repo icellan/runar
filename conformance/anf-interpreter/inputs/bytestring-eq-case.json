@@ -1,0 +1,30 @@
+{
+  "anfPath": "conformance/anf-interpreter/programs/bytestring-eq-case.anf.json",
+  "methodName": "probe",
+  "currentState": {
+    "want": "abcd",
+    "hits": "0n",
+    "misses": "0n"
+  },
+  "args": {
+    "same": "ABCD",
+    "other": "ABCE"
+  },
+  "constructorArgs": [
+    "abcd",
+    "0n",
+    "0n"
+  ],
+  "scriptOracle": {
+    "source": "conformance/anf-interpreter/programs/ByteStringEqCase.runar.ts",
+    "constructorArgs": [
+      "abcd",
+      "0n",
+      "0n"
+    ],
+    "methodArgs": [
+      "ABCD",
+      "ABCE"
+    ]
+  }
+}

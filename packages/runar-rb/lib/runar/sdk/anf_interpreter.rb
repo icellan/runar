@@ -941,8 +941,9 @@ module Runar
       def eval_bytes_bin_op(op, left, right)
         case op
         when '+'          then left + right   # concatenation
-        when '==', '===' then left == right
-        when '!=', '!==' then left != right
+        # F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+        when '==', '===' then left.downcase == right.downcase
+        when '!=', '!==' then left.downcase != right.downcase
         # D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings -- bytewise, and
         # the script aborts when the operands differ in length. This used to
         # return '' (an invented value the covenant refuses).

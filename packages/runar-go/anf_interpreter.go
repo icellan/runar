@@ -1281,10 +1281,11 @@ func anfEvalBytesBinOp(op, left, right string) interface{} {
 	switch op {
 	case "+": // cat
 		return left + right
+	// F-0626: OP_EQUAL compares bytes, so hex case must not matter.
 	case "==", "===":
-		return left == right
+		return strings.EqualFold(left, right)
 	case "!=", "!==":
-		return left != right
+		return !strings.EqualFold(left, right)
 	// D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings are byte-wise over
 	// equal-length operands and abort on a length mismatch. This used to
 	// return "", a value the script never produces.
