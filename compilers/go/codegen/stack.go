@@ -1069,6 +1069,133 @@ func flattenNestedLoopBodies(body []ir.ANFBinding) []ir.ANFBinding {
 	return flat
 }
 
+// nameFlow (F-0032) records which names a binding sequence reads and rebinds,
+// path by path.
+//
+// The two arms of an `if` are alternatives: a rebinding in one arm only is not
+// on every path, and a read in one arm does not see the other arm's rebinding.
+// A loop body counts as run once, which gives the same three sets as running
+// it any larger number of times; a loop with a zero count binds nothing (its
+// reads are still counted, as collectRefs counts them).
+type nameFlow struct {
+	// readFirst: read on some path before that path rebinds the name.
+	readFirst map[string]bool
+	// alwaysBound: rebound on every path.
+	alwaysBound map[string]bool
+	// readLast: read on some path and not rebound after that read.
+	readLast map[string]bool
+}
+
+// then appends the flow of the code that runs next.
+func (f *nameFlow) then(next nameFlow) {
+	for n := range next.readFirst {
+		if !f.alwaysBound[n] {
+			f.readFirst[n] = true
+		}
+	}
+	for n := range next.alwaysBound {
+		f.alwaysBound[n] = true
+		delete(f.readLast, n)
+	}
+	for n := range next.readLast {
+		f.readLast[n] = true
+	}
+}
+
+func nameFlowOf(bindings []ir.ANFBinding) nameFlow {
+	flow := nameFlow{map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	for i := range bindings {
+		v := &bindings[i].Value
+		switch v.Kind {
+		case "if":
+			cond := map[string]bool{v.Cond: true}
+			flow.then(nameFlow{readFirst: cond, readLast: cond})
+			t, e := nameFlowOf(v.Then), nameFlowOf(v.Else)
+			for n := range e.readFirst {
+				t.readFirst[n] = true
+			}
+			for n := range e.readLast {
+				t.readLast[n] = true
+			}
+			for n := range t.alwaysBound {
+				if !e.alwaysBound[n] {
+					delete(t.alwaysBound, n)
+				}
+			}
+			flow.then(t)
+		case "loop":
+			f := nameFlowOf(v.Body)
+			if v.Count <= 0 {
+				f.alwaysBound = nil
+			}
+			flow.then(f)
+		default:
+			refs := map[string]bool{}
+			for _, ref := range collectRefs(v) {
+				refs[ref] = true
+			}
+			flow.then(nameFlow{readFirst: refs, readLast: refs})
+		}
+		flow.then(nameFlow{alwaysBound: map[string]bool{bindings[i].Name: true}})
+	}
+	return flow
+}
+
+// lastRebinds gives, for each of names, the index of the last binding of
+// bindings that rebinds it on every path, or -1 (F-0032).
+func lastRebinds(names map[string]bool, bindings []ir.ANFBinding) map[string]int {
+	last := make(map[string]int, len(names))
+	if len(names) == 0 {
+		return last
+	}
+	for n := range names {
+		last[n] = -1
+	}
+	for i := range bindings {
+		for n := range nameFlowOf(bindings[i : i+1]).alwaysBound {
+			if names[n] {
+				last[n] = i
+			}
+		}
+	}
+	return last
+}
+
+// lastReadsReachingEnd (F-0032) returns the names whose LAST read in a loop
+// body can consume the value the lap ends with: the read is not followed by a
+// rebinding on some path.
+//
+// The last-use map knows nothing past the end of the body, so that read ROLLs
+// the slot away. When the next lap or the code after the loop still reads the
+// name, it finds the slot of an EARLIER value under the same name:
+// `for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)` checked `e`
+// against the value `acc` had before the loop, byte-identically in all seven
+// tiers. lowerLoop keeps such a slot when the value is live at the end of the
+// lap.
+//
+// `x + x` is left out: a name read by both operands is copied for each of them
+// (operandConsume), so its slot survives anyway.
+func lastReadsReachingEnd(body []ir.ANFBinding) map[string]bool {
+	reaching := map[string]bool{}
+	decided := map[string]bool{}
+	for i := len(body) - 1; i >= 0; i-- {
+		v := &body[i].Value
+		f := nameFlowOf(body[i : i+1])
+		for n := range f.readLast {
+			if !decided[n] && !(v.Kind == "bin_op" && v.Left == v.Right) {
+				reaching[n] = true
+			}
+		}
+		for n := range f.alwaysBound {
+			decided[n] = true
+		}
+		for _, n := range collectRefs(v) {
+			decided[n] = true
+		}
+	}
+	return reaching
+}
+
 // dropSlotAtDepth physically removes the stack slot `depth` places below the
 // top.
 func (ctx *loweringContext) dropSlotAtDepth(depth int) {
@@ -1197,6 +1324,14 @@ type loweringContext struct {
 	// helper's bindings are numbered from t0 again, so a name its loop body
 	// binds can also name a slot of the CALLER that is live across the call.
 	inInlinedHelper bool
+	// F-0032: enclosing-loop locals whose value at the end of the sequence
+	// being lowered is read again, by the next lap or after the loop. The
+	// last-use map does not say so for a name the sequence does not read last,
+	// so lowerIf checks this map before it lets a stale copy of such a name
+	// win. Emits nothing.
+	liveAtEnd map[string]int
+	// In an `if` arm: how often the parent held each name when the arm began.
+	parentCounts map[string]int
 	// R-010: true when Emit supplies the script-level OP_CODESEPARATOR, so
 	// lowerCheckPreimage must not emit its own.
 	scriptLevelCodeSeparator bool                // private methods available for inlining
@@ -2106,7 +2241,14 @@ func (ctx *loweringContext) dropRebindPredecessors(name string) {
 	if held == 0 {
 		return
 	}
-	if ctx.sm.depth() == 0 || ctx.sm.peekAtDepth(0) != name {
+	ctx.dropSupersededSlots(name, held)
+}
+
+// dropSupersededSlots: `name` has just been bound, on top of the stack. Drop
+// the slots under it that carry the same name, shallowest first, until `held`
+// are left. Emits nothing when `held` is 0 or `name` is not on top.
+func (ctx *loweringContext) dropSupersededSlots(name string, held int) {
+	if held == 0 || ctx.sm.depth() == 0 || ctx.sm.peekAtDepth(0) != name {
 		return
 	}
 	for {
@@ -3134,7 +3276,10 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	prevInInlinedHelper := ctx.inInlinedHelper
 	ctx.declaredArm = nil
 	ctx.inInlinedHelper = true
+	prevLiveAtEnd := ctx.liveAtEnd
+	ctx.liveAtEnd = nil // F-0032: caller names
 	ctx.lowerBindings(method.Body, false)
+	ctx.liveAtEnd = prevLiveAtEnd
 	ctx.inInlinedHelper = prevInInlinedHelper
 	ctx.declaredArm = prevDeclaredArm
 	ctx.gssAfter = prevGssAfter
@@ -3426,6 +3571,16 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		}
 	}
 
+	// F-0032: names an enclosing loop reads again although nothing after this
+	// `if` in its body does, unless the rest of the body rebinds them.
+	liveAfter := map[string]bool{}
+	for n, last := range ctx.liveAtEnd {
+		if last <= bindingIndex {
+			liveAfter[n] = true
+		}
+	}
+	readLater := func(n string) bool { return protectedRefs[n] || liveAfter[n] }
+
 	// Snapshot parent stackMap names before branches run
 	preIfNames := ctx.sm.namedSlots()
 
@@ -3479,11 +3634,14 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	if len(enclosingResults) == 0 && ctx.declaredArm != nil {
 		enclosingResults = ctx.declaredArm.results
 	}
+	parentCounts := countNamedSlots(ctx.sm)
 	if len(enclosingResults) > 0 && !ta && !ctx.inInlinedHelper {
-		declaredArm = &declaredArmInfo{parentCounts: countNamedSlots(ctx.sm), results: enclosingResults}
+		declaredArm = &declaredArmInfo{parentCounts: parentCounts, results: enclosingResults}
 	}
 	thenCtx.declaredArm = declaredArm
 	thenCtx.inInlinedHelper = ctx.inInlinedHelper
+	thenCtx.liveAtEnd = lastRebinds(liveAfter, thenBindings) // F-0032
+	thenCtx.parentCounts = parentCounts
 	thenCtx.lowerBindingsWithArrays(thenBindings, ta, ctx.arrayElements)
 
 	thenCtx.drainBranchPrivateResidue(preIfNames)
@@ -3522,6 +3680,8 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	elseCtx.insideBranch = true
 	elseCtx.declaredArm = declaredArm // F-0130, see thenCtx
 	elseCtx.inInlinedHelper = ctx.inInlinedHelper
+	elseCtx.liveAtEnd = lastRebinds(liveAfter, elseBindings) // F-0032
+	elseCtx.parentCounts = parentCounts
 	elseCtx.lowerBindingsWithArrays(elseBindings, ta, ctx.arrayElements)
 
 	elseCtx.drainBranchPrivateResidue(preIfNames)
@@ -3619,6 +3779,17 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		}
 		for j := 0; j < elseLost-thenLost; j++ {
 			elseConsumedNames = append(elseConsumedNames, name)
+		}
+	}
+
+	// F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+	// sibling, its live value. That is only right for a name nothing reads
+	// again. Checked rather than assumed. Emits no opcodes.
+	for _, names := range [][]string{consumedNames, elseConsumedNames} {
+		for _, name := range names {
+			if readLater(name) {
+				panic(fmt.Sprintf("internal codegen error: one arm of the conditional gives up a slot of '%s', which is read after it, so the other arm would lose the live value and keep an earlier copy. binding='%s'.", name, bindingName))
+			}
 		}
 	}
 
@@ -3734,7 +3905,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 						doomedIsResult = true
 					}
 				}
-				if doomed != "" && protectedRefs[doomed] && !doomedIsResult && armCtx.sm.count(doomed) > 1 {
+				if doomed != "" && readLater(doomed) && !doomedIsResult && armCtx.sm.count(doomed) > 1 {
 					panic(fmt.Sprintf("conditional reassigns local '%s' only inside a nested conditional of one arm, so '%s' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '%s' directly in that arm, after the nested conditional.", doomed, doomed, doomed))
 				}
 				armCtx.dropSlotAtDepth(nDeclared)
@@ -3936,7 +4107,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 				continue
 			}
 			top := armCtx.sm.peekAtDepth(0)
-			if top != "" && top != bindingName && protectedRefs[top] && ctx.sm.has(top) {
+			if top != "" && top != bindingName && readLater(top) && ctx.sm.has(top) {
 				panic(fmt.Sprintf("conditional reassigns local '%s' only inside a nested conditional of one arm, so '%s' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '%s' directly in that arm, after the nested conditional.", top, top, top))
 			}
 		}
@@ -4244,6 +4415,47 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 		}
 	}
 
+	// F-0032: the body's rebound locals whose value is still read once a lap
+	// ends, by the next lap (liveMid) or after the last one (liveFinal). What
+	// the enclosing scope reads is asked precisely: a read that comes after a
+	// rebinding there does not see this loop's value.
+	flow := nameFlowOf(body)
+	enclosing := ctx.currentBody
+	after := nameFlowOf(enclosing[loopBindingIndex+1:])
+	liveMid := map[string]bool{}
+	liveFinal := map[string]bool{}
+	for n := range deepBodyBindingNames {
+		if n == iterVar {
+			continue
+		}
+		readAfterLoop := after.readFirst[n]
+		if !readAfterLoop && !after.alwaysBound[n] {
+			last, ok := enclosingLastUses[n]
+			_, liveAtEnd := ctx.liveAtEnd[n]
+			readAfterLoop = liveAtEnd || (ok && last >= len(enclosing))
+		}
+		if readAfterLoop {
+			liveFinal[n] = true
+		}
+		if readAfterLoop || flow.readFirst[n] {
+			liveMid[n] = true
+		}
+	}
+	endOfMidLap := lastRebinds(liveMid, body)
+	endOfFinalLap := lastRebinds(liveFinal, body)
+	reaching := lastReadsReachingEnd(body)
+	// A name collectLoopCarriedRebinds already protects keeps the slot each
+	// rebinding shadows, as it always did. For the others the superseded slot
+	// is dropped at the rebinding, so that a later `if` cannot pick a stale
+	// copy. An arm goes on holding the name as often as its parent does: the
+	// reconcile in lowerIf counts same-named slots.
+	dropSuperseded := map[string]int{}
+	for n := range reaching {
+		if !outerRefs[n] && (liveFinal[n] || (count > 1 && liveMid[n])) {
+			dropSuperseded[n] = max(1, ctx.parentCounts[n])
+		}
+	}
+
 	// F-081: an outer array_literal binding is metadata only — its ELEMENTS
 	// are the stack slots. Protecting the array name protects nothing, so the
 	// first iteration consumed the elements and the second failed with
@@ -4307,6 +4519,17 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 				lastUses[refName] = len(body)
 			}
 		}
+		live, endOfLap := liveMid, endOfMidLap
+		if isFinalIteration {
+			live, endOfLap = liveFinal, endOfFinalLap
+		}
+		for n := range reaching {
+			if live[n] {
+				lastUses[n] = len(body)
+			}
+		}
+		prevLiveAtEnd := ctx.liveAtEnd
+		ctx.liveAtEnd = endOfLap
 
 		// F-259: each body binding's ops carry that binding's own location (a
 		// binding without one keeps the loop's). The iteration-variable push
@@ -4319,8 +4542,11 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 			ctx.currentBody = body
 			ctx.lowerBinding(&binding, j, lastUses)
 			ctx.dropRebindPredecessors(binding.Name) // F-0130
+			ctx.dropSupersededSlots(binding.Name, dropSuperseded[binding.Name]) // F-0032
 			ctx.currentSourceLoc = loopLoc
 		}
+
+		ctx.liveAtEnd = prevLiveAtEnd
 
 		// Clean up the iteration variable if it was not consumed by the body.
 		// The body may not reference iterVar at all, leaving it on the stack.

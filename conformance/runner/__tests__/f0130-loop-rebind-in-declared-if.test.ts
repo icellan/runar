@@ -66,11 +66,9 @@ import { isCiEnv } from '../../env.js';
 // report); the eight non-TS source formats (the change is in stack lowering,
 // after every parser); stateful execution (a TS-only spend of the stateful
 // variant is in packages/runar-testing/src/__tests__/
-// f0130-loop-rebind-in-declared-if-vm.test.ts). It does not fix the three
+// f0130-loop-rebind-in-declared-if-vm.test.ts). It does not fix the
 // neighbouring defects it pins or leaves alone: an `if` with code in both
-// arms and no declared results is still refused; a local a loop body assigns
-// and then reads again in the same iteration still loses its value after the
-// loop (in any loop, `if` or not; this is F-0032); a private helper's
+// arms and no declared results is still refused; a private helper's
 // parameter or local named like a caller's local can still shadow it; and the
 // defect itself is NOT fixed when the `if` sits inside a private helper.
 
@@ -292,6 +290,30 @@ const FIXED: Record<string, Shape> = {
     if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = this.s(acc); } } else { b = 4n; }
     acc = acc * 100n + b * 10n + x;`,
     cases: [[true, 247n], [false, 47n]],
+  },
+  // The body reads the assigned local once more in the same lap. The loop
+  // consumed the new slot there, so these were refused until F-0032.
+  AssignedThenReadInLoop: {
+    body: `    let b = 0n;
+    let d = 0n;
+    if (c) { for (let i = 0n; i < 2n; i++) { b = i + 5n; assert(b > 0n); } } else { d = 1n; }
+    acc = b * 10n + d;`,
+    cases: [[true, 60n], [false, 1n]],
+  },
+  CarriedAssignedThenReadInLoop: {
+    body: `    let b = 0n;
+    let d = 0n;
+    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; assert(b > 0n); } } else { d = 1n; }
+    acc = acc * 100n + b * 10n + d;`,
+    cases: [[true, 220n], [false, 1n]],
+  },
+  AssignedThenReadIntoThirdLocal: {
+    body: `    let b = 0n;
+    let x = 0n;
+    let d = 0n;
+    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; x += b; } } else { d = 1n; }
+    acc = acc * 1000n + b * 100n + x * 10n + d;`,
+    cases: [[true, 2230n], [false, 1n]],
   },
 };
 
@@ -526,14 +548,8 @@ const STATEFUL_UNCHANGED: Record<string, string> = {
 /**
  * Out of scope, held to "refused or correct, never compiled wrong":
  *
- *   - the same loop under an `if` that declares NO results but has code in
- *     both arms. Refused before and after (stack-imbalanced arms).
- *   - a local the loop body assigns and then reads once more in the same
- *     iteration. That read consumes the new slot, in any loop, with or without
- *     an `if`: a separate defect. Under a declared-results `if` it used to
- *     compile to a script that checked the stale value; the superseded slot is
- *     now gone as well, so the later read finds nothing and the compiler
- *     refuses.
+ * the same loop under an `if` that declares NO results but has code in both
+ * arms. Refused before and after (stack-imbalanced arms).
  */
 const REFUSED_OR_CORRECT: Record<string, Shape> = {
   NoResultsElseAsserts: {
@@ -547,28 +563,6 @@ const REFUSED_OR_CORRECT: Record<string, Shape> = {
     if (c) { ${RB(2)} } else { ${RB(1, 3)} }
     acc = acc * 10n + b;`,
     cases: [[true, 22n], [false, 33n]],
-  },
-  AssignedThenReadInLoop: {
-    body: `    let b = 0n;
-    let d = 0n;
-    if (c) { for (let i = 0n; i < 2n; i++) { b = i + 5n; assert(b > 0n); } } else { d = 1n; }
-    acc = b * 10n + d;`,
-    cases: [[true, 60n], [false, 1n]],
-  },
-  CarriedAssignedThenReadInLoop: {
-    body: `    let b = 0n;
-    let d = 0n;
-    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; assert(b > 0n); } } else { d = 1n; }
-    acc = acc * 100n + b * 10n + d;`,
-    cases: [[true, 220n], [false, 1n]],
-  },
-  AssignedThenReadIntoThirdLocal: {
-    body: `    let b = 0n;
-    let x = 0n;
-    let d = 0n;
-    if (c) { for (let i = 0n; i < 2n; i++) { acc += 1n; b = acc; x += b; } } else { d = 1n; }
-    acc = acc * 1000n + b * 100n + x * 10n + d;`,
-    cases: [[true, 2230n], [false, 1n]],
   },
 };
 /**
@@ -623,6 +617,9 @@ const NESTED_FIXED: Record<string, string> = {
   TwoInnerIfsInOneArm: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n;')} } if (p > 1n) { ${F(2, 'a = a + i;')} } } else { d = 1n; }`,
   UseAfterInnerIfInOuterArm: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n;')} } a = a + x; } else { d = 1n; }`,
   TwoMergedLocalsNoElseInnerLoop: `if (c) { b = 1n; d = 2n; if (p > 0n) { ${F(2, 'x = i + 10n;')} } }`,
+  // Read again in the same lap: refused until F-0032.
+  InnerAssignedThenRead: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n; a = a + x;')} } } else { d = 1n; }`,
+  InnerResultAssignedThenRead: `if (c) { if (p > 0n) { ${F(3, 'd = i + 10n; x = d + 1n; a = a + x;')} } } else { d = 1n; }`,
 };
 
 /** Correct before and after, same bytes: there is no enclosing declared `if`, or no stale slot. */
@@ -648,15 +645,6 @@ const NESTED_MOVED_STILL_CORRECT: Record<string, string> = {
   // Has no loop: 7 bytes shorter since main's #315 (f816c56e0), see
   // ThreeLocalsMix above. It was pinned in NESTED_UNCHANGED before that.
   InnerDirectAssignmentsNoLoop: `if (c) { if (p > 0n) { x = 9n; a = 8n; } } else { d = 1n; }`,
-};
-
-/**
- * The F-0032 form (a local assigned and then read again in the same lap, live
- * after the `if`) under the nested `if`: wrong before, refused now.
- */
-const NESTED_REFUSED_OR_CORRECT: Record<string, string> = {
-  InnerAssignedThenRead: `if (c) { if (p > 0n) { ${F(2, 'x = i + 10n; a = a + x;')} } } else { d = 1n; }`,
-  InnerResultAssignedThenRead: `if (c) { if (p > 0n) { ${F(3, 'd = i + 10n; x = d + 1n; a = a + x;')} } } else { d = 1n; }`,
 };
 
 /** Bytes every tier emitted before the fix (default folding). */
@@ -868,16 +856,6 @@ describe('F-0130: a local rebound in a loop inside an if arm survives the if (al
     for (const tier of available) {
       it(`${tier.id} keeps the pre-fix bytes of nested ${name}`, () => {
         expect(hexOf(tier, name, weighted(name, body))).toBe(PRE_FIX_HEX[name]);
-      }, SPAWN_TIMEOUT);
-    }
-  }
-
-  for (const [name, body] of Object.entries(NESTED_REFUSED_OR_CORRECT)) {
-    for (const tier of available) {
-      it(`${tier.id} refuses nested ${name} or compiles it correctly`, () => {
-        const file = write(name, weighted(name, body));
-        if (judge(tier, file).verdict === 'rejected') return;
-        expectCorrect(compileHex(tier, file), weightedShape(body));
       }, SPAWN_TIMEOUT);
     }
   }

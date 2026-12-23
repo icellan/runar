@@ -419,6 +419,100 @@ module RunarCompiler::Codegen
     last_use
   end
 
+  # F-0032: which names a binding sequence reads and rebinds, path by path.
+  #
+  # The two arms of an +if+ are alternatives: a rebinding in one arm only is not
+  # on every path, and a read in one arm does not see the other arm's rebinding.
+  # A loop body counts as run once, which gives the same three sets as running
+  # it any larger number of times; a loop with a zero count binds nothing (its
+  # reads are still counted, as collect_refs counts them).
+  #
+  # - +read_first+: read on some path before that path rebinds the name;
+  # - +always_bound+: rebound on every path;
+  # - +read_last+: read on some path and not rebound after that read.
+  NameFlow = Struct.new(:read_first, :always_bound, :read_last) do
+    # Append the flow of the code that runs next.
+    def then_run(following)
+      self.read_first |= following.read_first - always_bound
+      self.always_bound |= following.always_bound
+      self.read_last = (read_last - following.always_bound) | following.read_last
+    end
+  end
+
+  # @param bindings [Array<IR::ANFBinding>]
+  # @return [NameFlow]
+  def self.name_flow(bindings)
+    flow = NameFlow.new(Set.new, Set.new, Set.new)
+    (bindings || []).each do |b|
+      value = b.value
+      case value.kind
+      when "if"
+        flow.then_run(NameFlow.new(Set[value.cond], Set.new, Set[value.cond]))
+        t = name_flow(value.then)
+        e = name_flow(value.else_)
+        flow.then_run(NameFlow.new(
+                        t.read_first | e.read_first,
+                        t.always_bound & e.always_bound,
+                        t.read_last | e.read_last
+                      ))
+      when "loop"
+        f = name_flow(value.body)
+        f.always_bound = Set.new if (value.count || 0).zero?
+        flow.then_run(f)
+      else
+        refs = collect_refs(value).to_set
+        flow.then_run(NameFlow.new(refs, Set.new, refs))
+      end
+      flow.then_run(NameFlow.new(Set.new, Set[b.name], Set.new))
+    end
+    flow
+  end
+
+  # F-0032: for each of +names+, the index of the last of +bindings+ that rebinds
+  # it on every path, or -1.
+  #
+  # @param names [Set<String>]
+  # @param bindings [Array<IR::ANFBinding>]
+  # @return [Hash{String => Integer}]
+  def self.last_rebinds(names, bindings)
+    last = names.to_h { |n| [n, -1] }
+    return last if last.empty?
+
+    (bindings || []).each_with_index do |b, i|
+      name_flow([b]).always_bound.each { |n| last[n] = i if last.key?(n) }
+    end
+    last
+  end
+
+  # F-0032: the names whose LAST read in a loop body can consume the value the
+  # lap ends with: the read is not followed by a rebinding on some path.
+  #
+  # The last-use map knows nothing past the end of the body, so that read ROLLs
+  # the slot away. When the next lap or the code after the loop still reads the
+  # name, it finds the slot of an EARLIER value under the same name:
+  # <tt>for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)</tt> checked
+  # +e+ against the value +acc+ had before the loop, byte-identically in all
+  # seven tiers. _lower_loop_task keeps such a slot when the value is live at the
+  # end of the lap.
+  #
+  # <tt>x + x</tt> is left out: a name read by both operands is copied for each
+  # of them (_operand_consume), so its slot survives anyway.
+  #
+  # @param body [Array<IR::ANFBinding>]
+  # @return [Set<String>]
+  def self.last_reads_reaching_end(body)
+    reaching = Set.new
+    decided = Set.new
+    body.reverse_each do |b|
+      f = name_flow([b])
+      copied = b.value.kind == "bin_op" && b.value.left == b.value.right
+      reaching |= f.read_last - decided unless copied
+      decided |= f.always_bound
+      decided.merge(collect_refs(b.value))
+    end
+    reaching
+  end
+
   # Collect all variable references from an ANF value.
   #
   # @param value [IR::ANFValue]
@@ -1390,6 +1484,16 @@ module RunarCompiler::Codegen
                   # from t0 again, so a name its loop body binds can also name
                   # a slot of the CALLER that is live across the call.
                   :in_inlined_helper,
+                  # F-0032: enclosing-loop locals whose value at the end of the
+                  # sequence being lowered is read again, by the next lap or
+                  # after the loop. The last-use map does not say so for a name
+                  # the sequence does not read last, so _lower_if_task checks
+                  # this map before it lets a stale copy of such a name win.
+                  # Emits nothing.
+                  :live_at_end,
+                  # In an +if+ arm: how often the parent held each name when the
+                  # arm began.
+                  :parent_counts,
                   :current_source_loc,
                   # R-010: true when the emitter supplies the script-level
                   # OP_CODESEPARATOR, so _lower_check_preimage must not emit
@@ -1508,6 +1612,8 @@ module RunarCompiler::Codegen
       @inside_branch = false
       @declared_arm = nil
       @in_inlined_helper = false
+      @live_at_end = {}
+      @parent_counts = Hash.new(0)
       @current_source_loc = nil
 
       # #130 (stack layer): a method param whose name collides with a MUTABLE
@@ -2251,6 +2357,14 @@ module RunarCompiler::Codegen
 
       held = parent_counts[name]
       return if held.zero?
+
+      drop_superseded_slots(name, held)
+    end
+
+    # +name+ has just been bound, on top of the stack: drop the slots under it
+    # that carry the same name, shallowest first, until +held+ are left. Emits
+    # nothing when +name+ is not on top.
+    def drop_superseded_slots(name, held)
       return if @sm.depth.zero? || @sm.peek_at_depth(0) != name
 
       loop do
@@ -3246,6 +3360,7 @@ module RunarCompiler::Codegen
       prev_protected = @outer_protected_refs
       prev_declared_arm = @declared_arm # F-0130, restored after the body
       prev_in_inlined_helper = @in_inlined_helper
+      prev_live_at_end = @live_at_end # F-0032
       protected_refs = Set.new(prev_protected || [])
       _helper_reads(method).each do |n|
         protected_refs.add(n) if (last_uses[n] || -1) > binding_index && @sm.has?(n)
@@ -3259,9 +3374,11 @@ module RunarCompiler::Codegen
           # drop_rebind_predecessors.
           @declared_arm = nil
           @in_inlined_helper = true
+          @live_at_end = {}
           _lower_bindings_task(method.body, false)
         end,
         lambda do
+          @live_at_end = prev_live_at_end
           @in_inlined_helper = prev_in_inlined_helper
           @declared_arm = prev_declared_arm
           @outer_protected_refs = prev_protected
@@ -3486,6 +3603,12 @@ module RunarCompiler::Codegen
         protected_refs.add(name) if @sm.has?(name)
       end
 
+      # F-0032: names an enclosing loop reads again although nothing after this
+      # +if+ in its body does, unless the rest of the body rebinds them.
+      live_after = @live_at_end.select { |_, last| last <= binding_index }.keys.to_set
+      read_later = protected_refs | live_after
+      arm_parent_counts = @sm.name_counts
+
       # Snapshot parent stackMap names before branches run
       pre_if_names = @sm.named_slots
 
@@ -3504,10 +3627,12 @@ module RunarCompiler::Codegen
       enclosing_results = @declared_arm[1] if enclosing_results.empty? && !@declared_arm.nil?
       declared_arm =
         if !enclosing_results.empty? && !terminal_assert && !@in_inlined_helper
-          [@sm.name_counts, enclosing_results]
+          [arm_parent_counts, enclosing_results]
         end
       then_ctx.declared_arm = declared_arm
       then_ctx.in_inlined_helper = @in_inlined_helper
+      then_ctx.live_at_end = RunarCompiler::Codegen.last_rebinds(live_after, then_bindings)
+      then_ctx.parent_counts = arm_parent_counts
       then_ctx.private_methods = @private_methods
       then_ctx.helper_reads_memo = @helper_reads_memo
       then_ctx.gss_consumable = @gss_consumable # F-0048
@@ -3562,6 +3687,8 @@ module RunarCompiler::Codegen
         else_ctx.inside_branch = true
         else_ctx.declared_arm = declared_arm # F-0130, see then_ctx
         else_ctx.in_inlined_helper = @in_inlined_helper
+        else_ctx.live_at_end = RunarCompiler::Codegen.last_rebinds(live_after, else_bindings)
+        else_ctx.parent_counts = arm_parent_counts
         else_ctx.private_methods = @private_methods
         else_ctx.helper_reads_memo = @helper_reads_memo
         else_ctx.gss_consumable = @gss_consumable # F-0048
@@ -3639,6 +3766,17 @@ module RunarCompiler::Codegen
           else_lost = [0, held - else_counts[name]].max
           (then_lost - else_lost).times { consumed_names << name } if then_lost > else_lost
           (else_lost - then_lost).times { else_consumed_names << name } if else_lost > then_lost
+        end
+
+        # F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+        # sibling, its live value. That is only right for a name nothing reads
+        # again. Checked rather than assumed. Emits no opcodes.
+        (consumed_names + else_consumed_names).each do |name|
+          next unless read_later.include?(name)
+
+          raise "internal codegen error: one arm of the conditional gives up a slot of " \
+                "'#{name}', which is read after it, so the other arm would lose the live " \
+                "value and keep an earlier copy. binding='#{binding_name}'."
         end
 
         # Phase 2: perform ALL drops before any placeholder pushes.
@@ -3745,7 +3883,7 @@ module RunarCompiler::Codegen
               # deeper; dropping it leaves every later read on the earlier copy.
               # Refuse (emits no opcodes). Same rule as the TS reference.
               doomed = arm_ctx.sm.peek_at_depth(n_declared)
-              if doomed && !doomed.empty? && protected_refs.include?(doomed) &&
+              if doomed && !doomed.empty? && read_later.include?(doomed) &&
                  !results.include?(doomed) && arm_ctx.sm.count(doomed) > 1
                 raise "conditional reassigns local '#{doomed}' only inside a nested " \
                       "conditional of one arm, so '#{doomed}' is not among the values the " \
@@ -3937,7 +4075,7 @@ module RunarCompiler::Codegen
           [then_ctx, else_ctx].each do |arm_ctx|
             top = arm_ctx.sm.depth > 0 ? arm_ctx.sm.peek_at_depth(0) : nil
             next if top.nil? || top.empty? || top == binding_name
-            next unless protected_refs.include?(top) && @sm.has?(top)
+            next unless read_later.include?(top) && @sm.has?(top)
 
             raise "conditional reassigns local '#{top}' only inside a nested " \
                   "conditional of one arm, so '#{top}' is not among the values the " \
@@ -4237,6 +4375,41 @@ module RunarCompiler::Codegen
         outer_refs.add(ref) if ref != iter_var
       end
 
+      # F-0032: the body's rebound locals whose value is still read once a lap
+      # ends, by the next lap (+live_mid+) or after the last one (+live_final+).
+      # What the enclosing scope reads is asked precisely: a read that comes after
+      # a rebinding there does not see this loop's value.
+      flow = RunarCompiler::Codegen.name_flow(body)
+      enclosing = @current_body
+      after = RunarCompiler::Codegen.name_flow(enclosing[((loop_binding_index || -1) + 1)..])
+      live_mid = Set.new
+      live_final = Set.new
+      deep_body_binding_names.each do |n|
+        next if n == iter_var
+
+        read_after_loop =
+          after.read_first.include?(n) ||
+          (!after.always_bound.include?(n) &&
+            (@live_at_end.include?(n) || ((enclosing_last_uses || {})[n] || -1) >= enclosing.length))
+        live_final.add(n) if read_after_loop
+        live_mid.add(n) if read_after_loop || flow.read_first.include?(n)
+      end
+      end_of_mid_lap = RunarCompiler::Codegen.last_rebinds(live_mid, body)
+      end_of_final_lap = RunarCompiler::Codegen.last_rebinds(live_final, body)
+      reaching = RunarCompiler::Codegen.last_reads_reaching_end(body)
+      # A name collect_loop_carried_rebinds already protects keeps the slot each
+      # rebinding shadows, as it always did. For the others the superseded slot is
+      # dropped at the rebinding, so that a later +if+ cannot pick a stale copy.
+      # An arm goes on holding the name as often as its parent does: the reconcile
+      # in _lower_if_task counts same-named slots.
+      drop_superseded = {}
+      reaching.each do |n|
+        next if outer_refs.include?(n)
+        next unless live_final.include?(n) || (count > 1 && live_mid.include?(n))
+
+        drop_superseded[n] = [1, @parent_counts[n]].max
+      end
+
       # F-081: an outer array_literal binding is metadata only -- its ELEMENTS
       # are the stack slots. Protecting the array name protects nothing, so
       # the first iteration consumed the elements and the second failed with
@@ -4258,10 +4431,12 @@ module RunarCompiler::Codegen
       loop_loc = nil
       awaiting_child = false
       shadowed = 0 # F-0165: slots named like the iterator before this lap pushed it
+      prev_live_at_end = nil
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
           drop_rebind_predecessors(body[j].name) # F-0130
+          drop_superseded_slots(body[j].name, drop_superseded[body[j].name]) if drop_superseded.key?(body[j].name) # F-0032
           @current_source_loc = loop_loc
           j += 1
         end
@@ -4300,6 +4475,10 @@ module RunarCompiler::Codegen
                 (enclosing_last_uses[ref_name] || -1) > loop_binding_index
               lu[ref_name] = body.length if !is_final_iteration || used_after_loop
             end
+            live = is_final_iteration ? live_final : live_mid
+            (reaching & live).each { |n| lu[n] = body.length }
+            prev_live_at_end = @live_at_end
+            @live_at_end = is_final_iteration ? end_of_final_lap : end_of_mid_lap
 
             # F-259: each body binding's ops carry that binding's own location (a
             # binding without one keeps the loop's). The iteration-variable push
@@ -4315,10 +4494,13 @@ module RunarCompiler::Codegen
             break if child
 
             drop_rebind_predecessors(b.name) # F-0130
+            drop_superseded_slots(b.name, drop_superseded[b.name]) if drop_superseded.key?(b.name) # F-0032
             @current_source_loc = loop_loc
             j += 1
           end
           break if child
+
+          @live_at_end = prev_live_at_end
 
           # Clean up the iteration variable if it was not consumed
           #

@@ -5,12 +5,12 @@
  * The guide listed gates that catch the branch-merged-locals bug "as a class".
  * Two neighbours got past them: two sequential ifs that each rebind two locals
  * (refused since F-0031) and a local a loop rebinds without reading it first
- * (F-0032, open when this test was written).
+ * (F-0032, open when this test was written, fixed since).
  *
  * Proves: for one contract per shape, compiled by the TypeScript tier in both
  * fold modes and executed on @bsv/sdk's Spend, the ledger row and the two
- * documents say "open" exactly while the script is wrong. Fixing F-0032 turns
- * this red until the notes are removed; that is intended.
+ * documents say "open" exactly while the script is wrong. If the loop shape
+ * regresses, this goes red.
  * Does not prove: the other six tiers, or any shape other than these two.
  */
 import { describe, it, expect } from 'vitest';

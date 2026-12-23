@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (all seven tiers): a local assigned in a loop keeps its value (F-0032)
+
+- **TS, Go, Rust, Python, Zig, Ruby, Java:** a local (or property) assigned in a `for` body and read there
+  could resolve to an older value in the next lap or after the loop, so
+  `for (let i = 0n; i < 2n; i++) { acc = step + i; w = w + acc; } assert(acc === e);` compared `e` with the
+  value `acc` had before the loop. The script accepted a wrong value and rejected the right one; a stateful
+  contract could become unspendable. Recompile a contract that reads such a local after the loop, or in a later
+  lap, and check outputs already locked by one. Scripts of contracts that contain the shape change; so do some
+  that were correct only because of the values involved. No golden, fixture or example in the repository changes.
+
 ### SDK ANF interpreters (all seven tiers): `addOutput` no longer writes the property (#197)
 
 - **TS, Go, Rust, Python, Ruby, Zig, Java SDK ANF interpreters:** `this.addOutput(sats, ...values)` serialises
@@ -161,11 +171,9 @@ byte-identically wrong) and the state-section framing regression (all seven
 SDKs co-changed encoder and decoder, so every round-trip passed and **zero
 goldens moved**).
 
-The branch-merged-locals fix covers locals merged by an `if`. It does not cover
-a local that a loop assigns without reading it first and that is read again
-after the loop: all seven compilers still emit a script that uses the value from
-before the loop, with no diagnostic (F-0032; row
-`loop-rebind-without-read-first` in `conformance/construct-ledger.json`).
+The branch-merged-locals fix covers locals merged by an `if`. A local that a
+loop assigns without reading it first was a separate miscompile, also
+byte-identical in all seven compilers, and has its own fix (F-0032).
 
 The post-mortem produced six ranked testing-architecture requirements. They are
 **requirements, not preferences** — any change to the test suite must preserve

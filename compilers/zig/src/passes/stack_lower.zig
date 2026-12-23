@@ -289,6 +289,10 @@ const LowerError = error{
     /// results and the result trim would drop its new value while an earlier
     /// copy stays deeper: every later read would take that earlier copy.
     ConditionalReassignsLocalOnlyInNestedConditional,
+    /// F-0032: one arm of a conditional gives up a slot of a name that is read
+    /// after the conditional. Matching the sibling arm would drop its live
+    /// value and leave an earlier copy for that read.
+    ConditionalArmGivesUpLiveSlot,
     /// N-111: a `method_call` passing MORE arguments than the callee declares.
     /// Surplus args were skipped by the binding loop, which is not the same as
     /// ignoring them: an unbound ref is never consumed, so it stays live on the
@@ -526,6 +530,8 @@ const InlineTask = struct {
     /// F-0130: the caller's `declared_arm`, cleared while the body lowers.
     prev_declared_arm: ?DeclaredArm = null,
     prev_in_inlined_helper: bool = false,
+    /// F-0032: the caller's `live_at_end`, cleared while the body lowers.
+    prev_live_at_end: ?*const std.StringHashMapUnmanaged(usize) = null,
 
     fn step(t: *InlineTask) LowerError!?LowerTask {
         if (!t.body_lowered) {
@@ -538,8 +544,11 @@ const InlineTask = struct {
             t.prev_in_inlined_helper = t.ctx.in_inlined_helper;
             t.ctx.declared_arm = null;
             t.ctx.in_inlined_helper = true;
+            t.prev_live_at_end = t.ctx.live_at_end;
+            t.ctx.live_at_end = null;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
+        t.ctx.live_at_end = t.prev_live_at_end;
         t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
         t.ctx.declared_arm = t.prev_declared_arm;
         t.ctx.outer_protected_refs = t.prev_protected;
@@ -582,8 +591,14 @@ const IfTask = struct {
     ie: types.ANFIfExpr,
     terminal_assert: bool,
     base_stack: StackMap = .{},
-    /// F-0130: how often the parent holds each name, for `declared_arm`.
+    /// How often the parent holds each name when the arms begin (F-0130, F-0032).
     parent_counts: std.StringHashMapUnmanaged(usize) = .empty,
+    /// F-0032: names an enclosing loop reads again although nothing after this
+    /// `if` in its body does, unless the rest of the body rebinds them, and for
+    /// each arm its `live_at_end`.
+    live_after: std.StringHashMapUnmanaged(void) = .empty,
+    then_live_at_end: std.StringHashMapUnmanaged(usize) = .empty,
+    else_live_at_end: std.StringHashMapUnmanaged(usize) = .empty,
     pre_if_names: std.StringHashMapUnmanaged(void) = .empty,
     protected_refs: std.StringHashMapUnmanaged(void) = .empty,
     then_ctx: LowerCtx,
@@ -609,12 +624,21 @@ const IfTask = struct {
         }
     }
 
+    /// F-0032: whether `name` is read after this `if`: by the code that follows
+    /// it, or by a later lap of an enclosing loop.
+    fn readLater(t: *const IfTask, name: []const u8) bool {
+        return t.protected_refs.contains(name) or t.live_after.contains(name);
+    }
+
     fn destroy(t: *IfTask) void {
         const allocator = t.parent.allocator;
         t.else_ctx.deinit();
         t.then_ctx.deinit();
         t.protected_refs.deinit(allocator);
         t.pre_if_names.deinit(allocator);
+        t.else_live_at_end.deinit(allocator);
+        t.then_live_at_end.deinit(allocator);
+        t.live_after.deinit(allocator);
         t.parent_counts.deinit(allocator);
         t.base_stack.deinit(allocator);
         allocator.destroy(t);
@@ -643,6 +667,19 @@ const LoopTask = struct {
     awaiting_child: bool = false,
     /// F-0165: slots named like the iterator before this lap pushed it.
     shadowed: usize = 0,
+    /// F-0032: see the set-up in `startLoopTask`.
+    reaching: std.StringHashMapUnmanaged(void) = .empty,
+    live_mid: std.StringHashMapUnmanaged(void) = .empty,
+    live_final: std.StringHashMapUnmanaged(void) = .empty,
+    end_of_mid_lap: std.StringHashMapUnmanaged(usize) = .empty,
+    end_of_final_lap: std.StringHashMapUnmanaged(usize) = .empty,
+    drop_superseded: std.StringHashMapUnmanaged(usize) = .empty,
+    prev_live_at_end: ?*const std.StringHashMapUnmanaged(usize) = null,
+
+    /// F-0032: the body binding `name` has just been lowered.
+    fn dropSuperseded(t: *LoopTask, name: []const u8) !void {
+        if (t.drop_superseded.get(name)) |held| try t.ctx.dropSupersededSlots(name, held);
+    }
 
     fn step(t: *LoopTask) LowerError!?LowerTask {
         const self = t.ctx;
@@ -650,6 +687,7 @@ const LoopTask = struct {
         if (t.awaiting_child) {
             t.awaiting_child = false;
             try self.dropRebindPredecessors(fl.body_bindings[t.j.?].name); // F-0130
+            try t.dropSuperseded(fl.body_bindings[t.j.?].name);
             self.current_source_loc = t.loop_loc;
             t.j = t.j.? + 1;
         }
@@ -702,6 +740,13 @@ const LoopTask = struct {
                             try self.last_uses.put(self.allocator, ref, fl.body_bindings.len);
                         }
                     }
+                    const live = if (is_final_iteration) &t.live_final else &t.live_mid;
+                    var reaching_it = t.reaching.keyIterator();
+                    while (reaching_it.next()) |k| {
+                        if (live.contains(k.*)) try self.last_uses.put(self.allocator, k.*, fl.body_bindings.len);
+                    }
+                    t.prev_live_at_end = self.live_at_end;
+                    self.live_at_end = if (is_final_iteration) &t.end_of_final_lap else &t.end_of_mid_lap;
 
                     // F-259: each body binding's ops carry that binding's own location
                     // (a binding without one keeps the loop's). The iteration-variable
@@ -725,11 +770,13 @@ const LoopTask = struct {
                     return c;
                 }
                 try self.dropRebindPredecessors(binding.name); // F-0130
+                try t.dropSuperseded(binding.name);
                 self.current_source_loc = t.loop_loc;
                 t.j = idx + 1;
             }
             self.last_uses.deinit(self.allocator);
             self.last_uses = t.enclosing_last_uses;
+            self.live_at_end = t.prev_live_at_end;
 
                 // Remove iteration variable if still on stack.
                 //
@@ -775,6 +822,15 @@ const LoopTask = struct {
             self.force_copy_bindings.deinit(self.allocator);
             self.force_copy_bindings = saved.force_copy_bindings;
         }
+        if (self.live_at_end) |live| {
+            if (live == &t.end_of_mid_lap or live == &t.end_of_final_lap) self.live_at_end = t.prev_live_at_end;
+        }
+        t.drop_superseded.deinit(self.allocator);
+        t.end_of_final_lap.deinit(self.allocator);
+        t.end_of_mid_lap.deinit(self.allocator);
+        t.live_final.deinit(self.allocator);
+        t.live_mid.deinit(self.allocator);
+        t.reaching.deinit(self.allocator);
         t.outer_arrays.deinit(self.allocator);
         t.outer_refs.deinit(self.allocator);
         self.allocator.destroy(t);
@@ -899,6 +955,15 @@ const LowerCtx = struct {
     /// body binds can also name a slot of the CALLER that is live across the
     /// call.
     in_inlined_helper: bool = false,
+    /// F-0032: enclosing-loop locals whose value at the end of the sequence
+    /// being lowered is read again, by the next lap or after the loop. The
+    /// last-use map does not say so for a name the sequence does not read last,
+    /// so `lowerIfExpr` checks this map before it lets a stale copy of such a
+    /// name win. Owned by the `LoopTask` / `IfTask`. Emits nothing.
+    live_at_end: ?*const std.StringHashMapUnmanaged(usize) = null,
+    /// In an `if` arm: how often the parent held each name when the arm began.
+    /// Owned by the `IfTask`.
+    parent_counts: ?*const std.StringHashMapUnmanaged(usize) = null,
     /// Refs from the enclosing scope that must not be consumed inside branches
     /// (used by lowerIfExpr to protect outer values). Mirrors TS
     /// `outerProtectedRefs` — a pointer so it can be shared without copying.
@@ -1686,6 +1751,13 @@ const LowerCtx = struct {
         }
         const held = arm.parent_counts.get(name) orelse 0;
         if (held == 0) return;
+        try self.dropSupersededSlots(name, held);
+    }
+
+    /// `name` has just been bound, on top of the stack: drop the slots under it
+    /// that carry the same name, shallowest first, until `held` are left. Emits
+    /// nothing when `name` is not on top.
+    fn dropSupersededSlots(self: *LowerCtx, name: []const u8, held: usize) !void {
         if (self.stack.depth() == 0) return;
         const top = self.stack.peekAtDepth(0) orelse return;
         if (!std.mem.eql(u8, top, name)) return;
@@ -6340,6 +6412,17 @@ const LowerCtx = struct {
             }
         }
 
+        // F-0032: see `IfTask.live_after`.
+        if (self.live_at_end) |live| {
+            var live_it = live.iterator();
+            while (live_it.next()) |entry| {
+                if (entry.value_ptr.* <= self.current_idx + 1) try t.live_after.put(self.allocator, entry.key_ptr.*, {});
+            }
+            try lastRebinds(self.allocator, &t.live_after, ie.then_bindings, &t.then_live_at_end);
+            try lastRebinds(self.allocator, &t.live_after, ie.else_bindings orelse &.{}, &t.else_live_at_end);
+        }
+        t.parent_counts = try t.base_stack.nameCounts(self.allocator);
+
         const then_ctx = &t.then_ctx;
         then_ctx.stack = try t.base_stack.clone(self.allocator);
         then_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
@@ -6349,6 +6432,8 @@ const LowerCtx = struct {
         // results trims its arms down to them; every other `if` keeps its
         // existing paths. The else-arm takes the same value in `lowerIfMid`.
         then_ctx.in_inlined_helper = self.in_inlined_helper;
+        then_ctx.live_at_end = &t.then_live_at_end;
+        then_ctx.parent_counts = &t.parent_counts;
         // An `if` WITHOUT results nested in such an arm gets the rule too,
         // against its own parent's counts and with the enclosing results:
         // whatever its arms leave behind flows straight into the enclosing
@@ -6361,7 +6446,6 @@ const LowerCtx = struct {
             null;
         if (enclosing_results) |er| {
             if (!t.terminal_assert and !self.in_inlined_helper) {
-                t.parent_counts = try t.base_stack.nameCounts(self.allocator);
                 then_ctx.declared_arm = .{ .parent_counts = &t.parent_counts, .results = er };
             }
         }
@@ -6421,6 +6505,8 @@ const LowerCtx = struct {
         else_ctx.in_branch = true;
         else_ctx.declared_arm = then_ctx.declared_arm; // F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper;
+        else_ctx.live_at_end = &t.else_live_at_end;
+        else_ctx.parent_counts = &t.parent_counts;
         else_ctx.copy_ref_aliases = self.copy_ref_aliases;
         else_ctx.script_level_code_separator = self.script_level_code_separator;
         else_ctx.renamed_params = try self.renamed_params.clone(self.allocator); // N-007, see then_ctx
@@ -6533,6 +6619,15 @@ const LowerCtx = struct {
             }
         }
 
+        // F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+        // sibling, its live value. That is only right for a name nothing reads
+        // again. Checked rather than assumed. Emits no opcodes.
+        for ([_][]const []const u8{ consumed_names.items, else_consumed_names.items }) |names| {
+            for (names) |name| {
+                if (t.readLater(name)) return LowerError.ConditionalArmGivesUpLiveSlot;
+            }
+        }
+
         var consumed_depths = try else_ctx.stack.dropDepthsFor(self.allocator, consumed_names.items);
         defer consumed_depths.deinit(self.allocator);
         var else_consumed_depths = try then_ctx.stack.dropDepthsFor(self.allocator, else_consumed_names.items);
@@ -6615,7 +6710,7 @@ const LowerCtx = struct {
                     // opcodes). Same rule as the TS reference; the lowerer is
                     // an error-enum channel, so the name is the diagnostic.
                     if (arm_ctx.stack.peekAtDepth(n_declared)) |doomed| {
-                        if (t.protected_refs.contains(doomed) and arm_ctx.stack.count(doomed) > 1) {
+                        if (t.readLater(doomed) and arm_ctx.stack.count(doomed) > 1) {
                             var doomed_is_result = false;
                             for (ie.results) |r| {
                                 if (std.mem.eql(u8, r, doomed)) doomed_is_result = true;
@@ -6885,7 +6980,7 @@ const LowerCtx = struct {
         for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
             if (arm_ctx.stack.depth() == 0) continue;
             if (arm_ctx.stack.peekAtDepth(0)) |top| {
-                if (!std.mem.eql(u8, top, bind_name) and t.protected_refs.contains(top) and self.stack.findDepth(top) != null) {
+                if (!std.mem.eql(u8, top, bind_name) and t.readLater(top) and self.stack.findDepth(top) != null) {
                     stale_fallback_adopt = true;
                 }
             }
@@ -7236,6 +7331,161 @@ const LowerCtx = struct {
         }
     }
 
+    /// F-0032: which names a binding sequence reads and rebinds, path by path.
+    ///
+    /// The two arms of an `if` are alternatives: a rebinding in one arm only is
+    /// not on every path, and a read in one arm does not see the other arm's
+    /// rebinding. A loop body counts as run once, which gives the same three
+    /// sets as running it any larger number of times; a loop with a zero count
+    /// binds nothing (its reads are still counted, as `collectValueRefs` counts
+    /// them).
+    const NameFlow = struct {
+        /// Read on some path before that path rebinds the name.
+        read_first: std.StringHashMapUnmanaged(void) = .empty,
+        /// Rebound on every path.
+        always_bound: std.StringHashMapUnmanaged(void) = .empty,
+        /// Read on some path and not rebound after that read.
+        read_last: std.StringHashMapUnmanaged(void) = .empty,
+
+        fn deinit(f: *NameFlow, a: Allocator) void {
+            f.read_first.deinit(a);
+            f.always_bound.deinit(a);
+            f.read_last.deinit(a);
+        }
+
+        fn addReads(f: *NameFlow, a: Allocator, refs: *const std.StringHashMapUnmanaged(void)) !void {
+            var it = refs.keyIterator();
+            while (it.next()) |k| {
+                if (!f.always_bound.contains(k.*)) try f.read_first.put(a, k.*, {});
+                try f.read_last.put(a, k.*, {});
+            }
+        }
+
+        /// Append the flow of the code that runs next.
+        fn then(f: *NameFlow, a: Allocator, next: *const NameFlow) !void {
+            var first_it = next.read_first.keyIterator();
+            while (first_it.next()) |k| {
+                if (!f.always_bound.contains(k.*)) try f.read_first.put(a, k.*, {});
+            }
+            var bound_it = next.always_bound.keyIterator();
+            while (bound_it.next()) |k| {
+                try f.always_bound.put(a, k.*, {});
+                _ = f.read_last.remove(k.*);
+            }
+            var last_it = next.read_last.keyIterator();
+            while (last_it.next()) |k| try f.read_last.put(a, k.*, {});
+        }
+
+        fn of(a: Allocator, bindings: []const types.ANFBinding) error{OutOfMemory}!NameFlow {
+            var flow: NameFlow = .{};
+            errdefer flow.deinit(a);
+            for (bindings) |b| {
+                switch (b.value) {
+                    .@"if" => |ie| {
+                        var cond: std.StringHashMapUnmanaged(void) = .empty;
+                        defer cond.deinit(a);
+                        try cond.put(a, ie.cond, {});
+                        try flow.addReads(a, &cond);
+
+                        var t = try of(a, ie.then);
+                        defer t.deinit(a);
+                        var e = try of(a, ie.@"else");
+                        defer e.deinit(a);
+                        // The arms as one step: reads of either, rebindings of both.
+                        var arms: NameFlow = .{};
+                        defer arms.deinit(a);
+                        for ([_]*const NameFlow{ &t, &e }) |arm| {
+                            var first_it = arm.read_first.keyIterator();
+                            while (first_it.next()) |k| try arms.read_first.put(a, k.*, {});
+                            var last_it = arm.read_last.keyIterator();
+                            while (last_it.next()) |k| try arms.read_last.put(a, k.*, {});
+                        }
+                        var bound_it = t.always_bound.keyIterator();
+                        while (bound_it.next()) |k| {
+                            if (e.always_bound.contains(k.*)) try arms.always_bound.put(a, k.*, {});
+                        }
+                        try flow.then(a, &arms);
+                    },
+                    .loop => |lp| {
+                        var body = try of(a, lp.body);
+                        defer body.deinit(a);
+                        if (lp.count == 0) body.always_bound.clearRetainingCapacity();
+                        try flow.then(a, &body);
+                    },
+                    else => {
+                        var refs: std.StringHashMapUnmanaged(void) = .empty;
+                        defer refs.deinit(a);
+                        try collectValueRefs(a, b.value, &refs);
+                        try flow.addReads(a, &refs);
+                    },
+                }
+                try flow.always_bound.put(a, b.name, {});
+                _ = flow.read_last.remove(b.name);
+            }
+            return flow;
+        }
+    };
+
+    /// F-0032: for each of `names`, one more than the index of the last of
+    /// `bindings` that rebinds it on every path, or 0 when none does.
+    fn lastRebinds(
+        allocator: Allocator,
+        names: *const std.StringHashMapUnmanaged(void),
+        bindings: []const types.ANFBinding,
+        out: *std.StringHashMapUnmanaged(usize),
+    ) !void {
+        if (names.count() == 0) return;
+        var names_it = names.keyIterator();
+        while (names_it.next()) |k| try out.put(allocator, k.*, 0);
+        for (bindings, 0..) |_, i| {
+            var f = try NameFlow.of(allocator, bindings[i .. i + 1]);
+            defer f.deinit(allocator);
+            var bound_it = f.always_bound.keyIterator();
+            while (bound_it.next()) |k| {
+                if (out.getPtr(k.*)) |last| last.* = i + 1;
+            }
+        }
+    }
+
+    /// F-0032: the names whose LAST read in a loop body can consume the value
+    /// the lap ends with: the read is not followed by a rebinding on some path.
+    ///
+    /// The last-use map knows nothing past the end of the body, so that read
+    /// ROLLs the slot away. When the next lap or the code after the loop still
+    /// reads the name, it finds the slot of an EARLIER value under the same
+    /// name: `for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)`
+    /// checked `e` against the value `acc` had before the loop, byte-identically
+    /// in all seven tiers. `LoopTask` keeps such a slot when the value is live
+    /// at the end of the lap.
+    ///
+    /// `x + x` is left out: a name read by both operands is copied for each of
+    /// them, so its slot survives anyway.
+    fn lastReadsReachingEnd(
+        allocator: Allocator,
+        body: []const types.ANFBinding,
+        out: *std.StringHashMapUnmanaged(void),
+    ) !void {
+        var decided: std.StringHashMapUnmanaged(void) = .empty;
+        defer decided.deinit(allocator);
+        var i = body.len;
+        while (i > 0) {
+            i -= 1;
+            var f = try NameFlow.of(allocator, body[i .. i + 1]);
+            defer f.deinit(allocator);
+            const copied = switch (body[i].value) {
+                .bin_op => |bop| std.mem.eql(u8, bop.left, bop.right),
+                else => false,
+            };
+            var last_it = f.read_last.keyIterator();
+            while (last_it.next()) |k| {
+                if (!copied and !decided.contains(k.*)) try out.put(allocator, k.*, {});
+            }
+            var bound_it = f.always_bound.keyIterator();
+            while (bound_it.next()) |k| try decided.put(allocator, k.*, {});
+            try collectValueRefs(allocator, body[i].value, &decided);
+        }
+    }
+
     /// Collect the locals a loop body REBINDS and then READS AGAIN in the same
     /// iteration. Mirrors the TS reference compiler's
     /// `collectLoopCarriedRebinds` (05-stack-lower.ts).
@@ -7454,6 +7704,48 @@ const LowerCtx = struct {
             const ref = entry.key_ptr.*;
             if (!std.mem.eql(u8, ref, fl.var_name)) {
                 try outer_refs.put(self.allocator, ref, {});
+            }
+        }
+
+        // F-0032: the body's rebound locals whose value is still read once a lap
+        // ends, by the next lap (`live_mid`) or after the last one
+        // (`live_final`). What the enclosing scope reads is asked precisely: a
+        // read that comes after a rebinding there does not see this loop's value.
+        {
+            var flow = try NameFlow.of(self.allocator, fl.body_bindings);
+            defer flow.deinit(self.allocator);
+            const enclosing = self.scope_bindings;
+            var after = try NameFlow.of(self.allocator, enclosing[@min(self.current_idx + 1, enclosing.len)..]);
+            defer after.deinit(self.allocator);
+            var deep_it = deep_body_names.keyIterator();
+            while (deep_it.next()) |k| {
+                const name = k.*;
+                if (std.mem.eql(u8, name, fl.var_name)) continue;
+                const live_past_enclosing = (if (self.live_at_end) |live| live.contains(name) else false) or
+                    (if (self.last_uses.get(name)) |lu| lu >= enclosing.len else false);
+                const read_after_loop = after.read_first.contains(name) or
+                    (!after.always_bound.contains(name) and live_past_enclosing);
+                if (read_after_loop) try t.live_final.put(self.allocator, name, {});
+                if (read_after_loop or flow.read_first.contains(name)) {
+                    try t.live_mid.put(self.allocator, name, {});
+                }
+            }
+            try lastRebinds(self.allocator, &t.live_mid, fl.body_bindings, &t.end_of_mid_lap);
+            try lastRebinds(self.allocator, &t.live_final, fl.body_bindings, &t.end_of_final_lap);
+            try lastReadsReachingEnd(self.allocator, fl.body_bindings, &t.reaching);
+            // A name `collectLoopCarriedRebinds` already protects keeps the slot
+            // each rebinding shadows, as it always did. For the others the
+            // superseded slot is dropped at the rebinding, so that a later `if`
+            // cannot pick a stale copy. An arm goes on holding the name as often
+            // as its parent does: the reconcile in `lowerIfTail` counts
+            // same-named slots.
+            var reaching_it = t.reaching.keyIterator();
+            while (reaching_it.next()) |k| {
+                const name = k.*;
+                if (outer_refs.contains(name)) continue;
+                if (!t.live_final.contains(name) and !(fl.count > 1 and t.live_mid.contains(name))) continue;
+                const held = if (self.parent_counts) |pc| pc.get(name) orelse 0 else 0;
+                try t.drop_superseded.put(self.allocator, name, @max(1, held));
             }
         }
 

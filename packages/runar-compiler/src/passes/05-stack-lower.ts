@@ -560,6 +560,104 @@ function flattenNestedLoopBodies(body: ANFBinding[]): ANFBinding[] {
   return flat;
 }
 
+/**
+ * F-0032: which names a binding sequence reads and rebinds, path by path.
+ *
+ * The two arms of an `if` are alternatives: a rebinding in one arm only is not
+ * on every path, and a read in one arm does not see the other arm's
+ * rebinding. A loop body counts as run once, which gives the same three sets as
+ * running it any larger number of times; a loop with a zero count binds
+ * nothing (its reads are still counted, as `collectRefs` counts them).
+ */
+interface NameFlow {
+  /** Read on some path before that path rebinds the name. */
+  readFirst: Set<string>;
+  /** Rebound on every path. */
+  alwaysBound: Set<string>;
+  /** Read on some path and not rebound after that read. */
+  readLast: Set<string>;
+}
+
+function nameFlow(bindings: ANFBinding[]): NameFlow {
+  const readFirst = new Set<string>();
+  const alwaysBound = new Set<string>();
+  const readLast = new Set<string>();
+  const append = (f: NameFlow): void => {
+    for (const n of f.readFirst) if (!alwaysBound.has(n)) readFirst.add(n);
+    for (const n of f.alwaysBound) {
+      alwaysBound.add(n);
+      readLast.delete(n);
+    }
+    for (const n of f.readLast) readLast.add(n);
+  };
+  const none: Set<string> = new Set();
+  for (const { name, value } of bindings) {
+    if (value.kind === 'if') {
+      const cond = new Set([value.cond]);
+      append({ readFirst: cond, alwaysBound: none, readLast: cond });
+      const t = nameFlow(value.then);
+      const e = nameFlow(value.else);
+      append({
+        readFirst: new Set([...t.readFirst, ...e.readFirst]),
+        alwaysBound: new Set([...t.alwaysBound].filter((n) => e.alwaysBound.has(n))),
+        readLast: new Set([...t.readLast, ...e.readLast]),
+      });
+    } else if (value.kind === 'loop') {
+      const f = nameFlow(value.body);
+      append(value.count > 0 ? f : { ...f, alwaysBound: none });
+    } else {
+      const refs = new Set(collectRefs(value));
+      append({ readFirst: refs, alwaysBound: none, readLast: refs });
+    }
+    append({ readFirst: none, alwaysBound: new Set([name]), readLast: none });
+  }
+  return { readFirst, alwaysBound, readLast };
+}
+
+/**
+ * F-0032: for each of `names`, the index of the last binding of `bindings`
+ * that rebinds it on every path, or -1.
+ */
+function lastRebinds(names: ReadonlySet<string>, bindings: ANFBinding[]): Map<string, number> {
+  const last = new Map<string, number>();
+  if (names.size === 0) return last;
+  for (const n of names) last.set(n, -1);
+  bindings.forEach((b, i) => {
+    for (const n of nameFlow([b]).alwaysBound) if (names.has(n)) last.set(n, i);
+  });
+  return last;
+}
+
+/**
+ * F-0032: the names whose LAST read in a loop body can consume the value the
+ * lap ends with: the read is not followed by a rebinding on some path.
+ *
+ * `computeLastUses` knows nothing past the end of the body, so that read ROLLs
+ * the slot away. When the next lap or the code after the loop still reads the
+ * name, it finds the slot of an EARLIER value under the same name:
+ * `for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)` checked `e`
+ * against the value `acc` had before the loop, byte-identically in all seven
+ * tiers. `lowerLoop` keeps such a slot when the value is live at the end of
+ * the lap.
+ *
+ * `x + x` is left out: a name read by both operands is copied for each of them
+ * (`operandConsume`), so its slot survives anyway.
+ */
+function lastReadsReachingEnd(body: ANFBinding[]): Set<string> {
+  const reaching = new Set<string>();
+  const decided = new Set<string>();
+  for (let i = body.length - 1; i >= 0; i--) {
+    const v = body[i]!.value;
+    const f = nameFlow([body[i]!]);
+    for (const n of f.readLast) {
+      if (!decided.has(n) && !(v.kind === 'bin_op' && v.left === v.right)) reaching.add(n);
+    }
+    for (const n of f.alwaysBound) decided.add(n);
+    for (const n of collectRefs(v)) decided.add(n);
+  }
+  return reaching;
+}
+
 function collectRefs(value: ANFValue): string[] {
   const refs: string[] = [];
 
@@ -890,6 +988,17 @@ class LoweringContext {
    * binds can also name a slot of the CALLER that is live across the call.
    */
   private inInlinedHelper = false;
+  /**
+   * F-0032: enclosing-loop locals whose value at the end of the sequence being
+   * lowered is read again, by the next lap or after the loop. `lastUses` does
+   * not say so for a name the sequence does not read last, so `lowerIf` checks
+   * this map before it lets a stale copy of such a name win. The value is the
+   * index of the last binding that rebinds the name (`lastRebinds`). Emits
+   * nothing.
+   */
+  private liveAtEnd: ReadonlyMap<string, number> = new Map();
+  /** In an `if` arm: how often the parent held each name when the arm began. */
+  private parentCounts: ReadonlyMap<string, number> = new Map();
   /** True when executing inside an if-branch. update_prop skips old-value
    *  removal so that the same-property detection in lowerIf can handle it. */
   private _insideBranch = false;
@@ -1714,6 +1823,16 @@ class LoweringContext {
     if (arm === null || arm.results.includes(name)) return;
     const held = arm.parentCounts.get(name) ?? 0;
     if (held === 0) return;
+    this.dropSupersededSlots(name, held);
+  }
+
+  /**
+   * `name` has just been bound, on top of the stack: drop the slots under it
+   * that carry the same name, shallowest first, until `held` are left. Emits
+   * nothing when `held` is undefined or `name` is not on top.
+   */
+  private dropSupersededSlots(name: string, held: number | undefined): void {
+    if (held === undefined) return;
     if (this.stackMap.depth === 0 || this.stackMap.peekAtDepth(0) !== name) return;
     for (;;) {
       let count = 0;
@@ -2919,7 +3038,10 @@ class LoweringContext {
     const prevInInlinedHelper = this.inInlinedHelper;
     this.declaredArm = null;
     this.inInlinedHelper = true;
+    const prevLiveAtEnd = this.liveAtEnd;
+    this.liveAtEnd = new Map(); // F-0032: caller names
     yield this.lowerBindingsTask(method.body);
+    this.liveAtEnd = prevLiveAtEnd;
     this.inInlinedHelper = prevInInlinedHelper;
     this.declaredArm = prevDeclaredArm;
     this.outerProtectedRefs = prevProtected;
@@ -3164,6 +3286,12 @@ class LoweringContext {
       if (this.stackMap.has(name)) protectedRefs.add(name);
     }
 
+    // F-0032: names an enclosing loop reads again although nothing after this
+    // `if` in its body does, unless the rest of the body rebinds them.
+    const liveAfter = new Set<string>();
+    for (const [n, last] of this.liveAtEnd) if (last <= bindingIndex) liveAfter.add(n);
+    const readLater = (n: string): boolean => protectedRefs.has(n) || liveAfter.has(n);
+
     // Snapshot parent stackMap names before branches run
     const preIfNames = this.stackMap.namedSlots();
 
@@ -3197,16 +3325,18 @@ class LoweringContext {
     // existing paths.
     let declaredArm: { parentCounts: Map<string, number>; results: readonly string[] } | null = null;
     const enclosingResults = results.length > 0 ? results : this.declaredArm?.results;
+    const parentCounts = new Map<string, number>();
+    for (let d = 0; d < this.stackMap.depth; d++) {
+      const n = this.stackMap.peekAtDepth(d);
+      if (n !== null) parentCounts.set(n, (parentCounts.get(n) ?? 0) + 1);
+    }
     if (enclosingResults !== undefined && !terminalAssert && !this.inInlinedHelper) {
-      const parentCounts = new Map<string, number>();
-      for (let d = 0; d < this.stackMap.depth; d++) {
-        const n = this.stackMap.peekAtDepth(d);
-        if (n !== null) parentCounts.set(n, (parentCounts.get(n) ?? 0) + 1);
-      }
       declaredArm = { parentCounts, results: enclosingResults };
     }
     thenCtx.declaredArm = declaredArm;
     thenCtx.inInlinedHelper = this.inInlinedHelper;
+    thenCtx.liveAtEnd = lastRebinds(liveAfter, thenBindings); // F-0032
+    thenCtx.parentCounts = parentCounts;
     yield thenCtx.lowerBindingsTask(thenBindings, terminalAssert, this.arrayElements);
 
     thenCtx.drainBranchPrivateResidue(preIfNames);
@@ -3257,6 +3387,8 @@ class LoweringContext {
     elseCtx._insideBranch = true;
     elseCtx.declaredArm = declaredArm; // F-0130, see thenCtx
     elseCtx.inInlinedHelper = this.inInlinedHelper;
+    elseCtx.liveAtEnd = lastRebinds(liveAfter, elseBindings); // F-0032
+    elseCtx.parentCounts = parentCounts;
     yield elseCtx.lowerBindingsTask(elseBindings, terminalAssert, this.arrayElements);
 
     elseCtx.drainBranchPrivateResidue(preIfNames);
@@ -3341,6 +3473,19 @@ class LoweringContext {
       const elseLost = Math.max(0, held - (elseCounts.get(name) ?? 0));
       for (let i = 0; i < thenLost - elseLost; i++) consumedNames.push(name);
       for (let i = 0; i < elseLost - thenLost; i++) elseConsumedNames.push(name);
+    }
+
+    // F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+    // sibling, its live value. That is only right for a name nothing reads
+    // again. Checked rather than assumed. Emits no opcodes.
+    for (const name of [...consumedNames, ...elseConsumedNames]) {
+      if (readLater(name)) {
+        throw new Error(
+          `Internal codegen error: one arm of the conditional gives up a slot of ` +
+          `'${name}', which is read after it, so the other arm would lose the live ` +
+          `value and keep an earlier copy. binding='${bindingName}'.`,
+        );
+      }
     }
 
     // The depths to drop, shallowest occurrences first for a name listed more
@@ -3485,7 +3630,7 @@ class LoweringContext {
           const doomed = ctx.stackMap.peekAtDepth(nDeclared);
           if (
             doomed !== null &&
-            protectedRefs.has(doomed) &&
+            readLater(doomed) &&
             !results.includes(doomed) &&
             ctx.stackMap.count(doomed) > 1
           ) {
@@ -3711,7 +3856,7 @@ class LoweringContext {
     const refuseStaleFallbackAdopt = (): void => {
       for (const ctx of [thenCtx, elseCtx]) {
         const top = ctx.stackMap.depth > 0 ? ctx.stackMap.peekAtDepth(0) : null;
-        if (top !== null && top !== bindingName && protectedRefs.has(top) && this.stackMap.has(top)) {
+        if (top !== null && top !== bindingName && readLater(top) && this.stackMap.has(top)) {
           throw new Error(
             `conditional reassigns local '${top}' only inside a nested conditional ` +
             `of one arm, so '${top}' is not among the values the conditional merges ` +
@@ -4046,6 +4191,37 @@ class LoweringContext {
       if (name !== _iterVar) outerRefs.add(name);
     }
 
+    // F-0032: the body's rebound locals whose value is still read once a lap
+    // ends, by the next lap (`liveMid`) or after the last one (`liveFinal`).
+    // What the enclosing scope reads is asked precisely: a read that comes
+    // after a rebinding there does not see this loop's value.
+    const flow = nameFlow(body);
+    const enclosing = loopBindingIndex === undefined ? [] : this.currentBody;
+    const after = nameFlow(enclosing.slice((loopBindingIndex ?? 0) + 1));
+    const liveMid = new Set<string>();
+    const liveFinal = new Set<string>();
+    for (const n of deepBodyBindingNames) {
+      if (n === _iterVar) continue;
+      const readAfterLoop = after.readFirst.has(n) || (!after.alwaysBound.has(n) &&
+        (this.liveAtEnd.has(n) || (enclosingLastUses?.get(n) ?? -1) >= enclosing.length));
+      if (readAfterLoop) liveFinal.add(n);
+      if (readAfterLoop || flow.readFirst.has(n)) liveMid.add(n);
+    }
+    const endOfMidLap = lastRebinds(liveMid, body);
+    const endOfFinalLap = lastRebinds(liveFinal, body);
+    const reaching = lastReadsReachingEnd(body);
+    // A name `collectLoopCarriedRebinds` already protects keeps the slot each
+    // rebinding shadows, as it always did. For the others the superseded slot
+    // is dropped at the rebinding, so that a later `if` cannot pick a stale
+    // copy. An arm goes on holding the name as often as its parent does: the
+    // reconcile in `lowerIf` counts same-named slots.
+    const dropSuperseded = new Map<string, number>();
+    for (const n of reaching) {
+      if (!outerRefs.has(n) && (liveFinal.has(n) || (count > 1 && liveMid.has(n)))) {
+        dropSuperseded.set(n, Math.max(1, this.parentCounts.get(n) ?? 0));
+      }
+    }
+
     // F-081: an outer array_literal binding is metadata only — its ELEMENTS
     // are the stack slots. Protecting the array name protects nothing, so
     // the first iteration consumed the elements and the second failed with
@@ -4096,6 +4272,10 @@ class LoweringContext {
           lastUses.set(refName, body.length);
         }
       }
+      const live = isFinalIteration ? liveFinal : liveMid;
+      for (const n of reaching) if (live.has(n)) lastUses.set(n, body.length);
+      const prevLiveAtEnd = this.liveAtEnd;
+      this.liveAtEnd = isFinalIteration ? endOfFinalLap : endOfMidLap;
 
       // F-259: each body binding's ops carry that binding's own location (a
       // binding without one keeps the loop's). The iteration-variable push
@@ -4106,8 +4286,11 @@ class LoweringContext {
         this.currentBody = body;
         yield this.lowerBindingTask(body[j]!, j, lastUses);
         this.dropRebindPredecessors(body[j]!.name); // F-0130
+        this.dropSupersededSlots(body[j]!.name, dropSuperseded.get(body[j]!.name)); // F-0032
         this.currentSourceLoc = loopLoc;
       }
+
+      this.liveAtEnd = prevLiveAtEnd;
 
       // Clean up the iteration variable if it was not consumed by the body.
       // The body may not reference _iterVar at all, leaving it on the stack.

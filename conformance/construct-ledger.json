@@ -310,10 +310,30 @@
     {
       "id": "loop-rebind-without-read-first",
       "category": "control-flow",
-      "description": "A local that a loop body assigns WITHOUT reading it first, read again after the loop: `let acc = 0n; let w = 0n; for (i<2) { acc = step + i; w = w + acc; } assert(acc === ex); assert(w === ew);`. This is an OPEN MISCOMPILE, not only a missing test. All seven tiers emit the same script and it reads the value `acc` had BEFORE the loop: with step=1 the source requires (ex, ew) = (2, 3), and the script rejects that and accepts (0, 3). Distinct from loop-carried-locals-k2, whose carried locals are read before they are rebound.",
+      "description": "A local that a loop body assigns WITHOUT reading it first, read again after the loop or by the next lap: `let acc = 0n; let w = 0n; for (i<2) { acc = step + i; w = w + acc; } assert(acc === ex); assert(w === ew);`. All seven tiers used to emit the same script, which read the value `acc` had BEFORE the loop: with step=1 the source requires (ex, ew) = (2, 3), and the script rejected that and accepted (0, 3) (F-0032). Distinct from loop-carried-locals-k2, whose carried locals are read before they are rebound.",
       "severity": "fund-critical",
-      "status": "UNCOVERED",
-      "issue": "F-0032. Measured 2026-12-23 on @bsv/sdk Spend with the TypeScript tier in both fold modes; the Python tier emits the same bytes. CLOSE PLAN: refuse the shape, or lower it correctly, in all seven tiers; then cite the executing seven-tier test here and drop the open-defect notes in docs/testing-guide.md and CHANGELOG.md."
+      "coveredBy": [
+        {
+          "kind": "negative-compile",
+          "path": "conformance/negatives/f0032-loop-local-value-execution-parity.test.ts",
+          "note": "Every tier, fold ON and OFF, must compile the shapes that were wrong (single and nested loops, loops in and around conditionals, values lost between laps) to the TS reference's bytes, which accept exactly the (ex, ew) the source computes on @bsv/sdk Spend for three values of step. Shapes that were correct keep pinned bytes. One shape whose merge cannot carry the value must be refused."
+        },
+        {
+          "kind": "negative-compile",
+          "path": "conformance/negatives/f0032-loop-local-value-formats-parity.test.ts",
+          "note": "One contract with a single and a nested loop, in all nine source formats: every tier, fold ON and OFF, must emit the pinned script and ANF, and the same script from that ANF on --ir. Two right spends and four wrong ones run on the interpreter and on the BSV engine."
+        },
+        {
+          "kind": "vm-unit",
+          "path": "packages/runar-testing/src/__tests__/f0032-loop-differential-fuzz.test.ts",
+          "note": "TS tier only: 1500 generated loop programs per fold mode, script on @bsv/sdk Spend against the same body run as JavaScript, with a floor on how many must compile."
+        },
+        {
+          "kind": "vm-unit",
+          "path": "packages/runar-testing/src/__tests__/f0032-loop-local-value-stateful-vm.test.ts",
+          "note": "TS tier only: four stateful shapes, a property assigned in a loop among them, deployed and called behind broadcast validation, each with a hand-derived final state."
+        }
+      ]
     },
     {
       "id": "merge-locals-with-prop-updates",

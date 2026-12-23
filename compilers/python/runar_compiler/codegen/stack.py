@@ -1112,6 +1112,98 @@ def flatten_nested_loop_bodies(body: list[ANFBinding]) -> list[ANFBinding]:
     return flat
 
 
+class _NameFlow:
+    """F-0032: which names a binding sequence reads and rebinds, path by path.
+
+    The two arms of an ``if`` are alternatives: a rebinding in one arm only is
+    not on every path, and a read in one arm does not see the other arm's
+    rebinding. A loop body counts as run once, which gives the same three sets
+    as running it any larger number of times; a loop with a zero count binds
+    nothing (its reads are still counted, as ``collect_refs`` counts them).
+
+    - ``read_first``: read on some path before that path rebinds the name;
+    - ``always_bound``: rebound on every path;
+    - ``read_last``: read on some path and not rebound after that read.
+    """
+
+    __slots__ = ("read_first", "always_bound", "read_last")
+
+    def __init__(self, read_first: set[str], always_bound: set[str], read_last: set[str]) -> None:
+        self.read_first = read_first
+        self.always_bound = always_bound
+        self.read_last = read_last
+
+    def then(self, following: "_NameFlow") -> None:
+        """Append the flow of the code that runs next."""
+        self.read_first |= following.read_first - self.always_bound
+        self.always_bound |= following.always_bound
+        self.read_last -= following.always_bound
+        self.read_last |= following.read_last
+
+
+def _name_flow(bindings: list[ANFBinding]) -> _NameFlow:
+    flow = _NameFlow(set(), set(), set())
+    for b in bindings:
+        value = b.value
+        if value.kind == "if":
+            flow.then(_NameFlow({value.cond}, set(), {value.cond}))
+            t = _name_flow(value.then)
+            e = _name_flow(value.else_)
+            flow.then(_NameFlow(
+                t.read_first | e.read_first,
+                t.always_bound & e.always_bound,
+                t.read_last | e.read_last,
+            ))
+        elif value.kind == "loop":
+            f = _name_flow(value.body)
+            if not value.count:
+                f.always_bound = set()
+            flow.then(f)
+        else:
+            refs = set(collect_refs(value))
+            flow.then(_NameFlow(refs, set(), set(refs)))
+        flow.then(_NameFlow(set(), {b.name}, set()))
+    return flow
+
+
+def _last_rebinds(names: set[str], bindings: list[ANFBinding]) -> dict[str, int]:
+    """F-0032: for each of ``names``, the index of the last of ``bindings`` that
+    rebinds it on every path, or -1."""
+    last = dict.fromkeys(names, -1)
+    if names:
+        for i, b in enumerate(bindings):
+            for n in _name_flow([b]).always_bound & names:
+                last[n] = i
+    return last
+
+
+def _last_reads_reaching_end(body: list[ANFBinding]) -> set[str]:
+    """F-0032: the names whose LAST read in a loop body can consume the value the
+    lap ends with: the read is not followed by a rebinding on some path.
+
+    The last-use map knows nothing past the end of the body, so that read ROLLs
+    the slot away. When the next lap or the code after the loop still reads the
+    name, it finds the slot of an EARLIER value under the same name:
+    ``for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)`` checked
+    ``e`` against the value ``acc`` had before the loop, byte-identically in all
+    seven tiers. ``_lower_loop_task`` keeps such a slot when the value is live at
+    the end of the lap.
+
+    ``x + x`` is left out: a name read by both operands is copied for each of
+    them, so its slot survives anyway.
+    """
+    reaching: set[str] = set()
+    decided: set[str] = set()
+    for b in reversed(body):
+        f = _name_flow([b])
+        copied = b.value.kind == "bin_op" and b.value.left == b.value.right
+        if not copied:
+            reaching |= f.read_last - decided
+        decided |= f.always_bound
+        decided.update(collect_refs(b.value))
+    return reaching
+
+
 def collect_refs(value: ANFValue) -> list[str]:
     refs: list[str] = []
     kind = value.kind
@@ -1293,6 +1385,14 @@ class _LoweringContext:
         # again, so a name its loop body binds can also name a slot of the
         # CALLER that is live across the call.
         self.in_inlined_helper: bool = False
+        # F-0032: enclosing-loop locals whose value at the end of the sequence
+        # being lowered is read again, by the next lap or after the loop. The
+        # last-use map does not say so for a name the sequence does not read
+        # last, so ``_lower_if_task`` checks this map before it lets a stale copy
+        # of such a name win. Emits nothing.
+        self.live_at_end: dict[str, int] = {}
+        # In an ``if`` arm: how often the parent held each name when the arm began.
+        self.parent_counts: dict[str, int] = {}
         self.current_source_loc: Optional[SourceLocation] = None
         # The binding list being lowered; _lower_binding_task's index points into it.
         self.current_body: list[ANFBinding] = []
@@ -1969,6 +2069,12 @@ class _LoweringContext:
         held = parent_counts.get(name, 0)
         if held == 0:
             return
+        self._drop_superseded_slots(name, held)
+
+    def _drop_superseded_slots(self, name: str, held: int) -> None:
+        """``name`` has just been bound, on top of the stack: drop the slots under
+        it that carry the same name, shallowest first, until ``held`` are left.
+        Emits nothing when ``name`` is not on top."""
         if self.sm.depth() == 0 or self.sm.peek_at_depth(0) != name:
             return
         while True:
@@ -2836,7 +2942,10 @@ class _LoweringContext:
         prev_in_inlined_helper = self.in_inlined_helper
         self.declared_arm = None
         self.in_inlined_helper = True
+        prev_live_at_end = self.live_at_end  # F-0032
+        self.live_at_end = {}
         yield self._lower_bindings_task(method.body, False)
+        self.live_at_end = prev_live_at_end
         self.in_inlined_helper = prev_in_inlined_helper
         self.declared_arm = prev_declared_arm
         self.outer_protected_refs = prev_protected
@@ -3051,6 +3160,12 @@ class _LoweringContext:
             if self.sm.has(name):
                 protected_refs.add(name)
 
+        # F-0032: names an enclosing loop reads again although nothing after this
+        # ``if`` in its body does, unless the rest of the body rebinds them.
+        live_after = {n for n, last in self.live_at_end.items() if last <= binding_index}
+        read_later = protected_refs | live_after
+        arm_parent_counts = self.sm.name_counts()
+
         # Snapshot parent stackMap names before branches run
         pre_if_names = self.sm.named_slots()
 
@@ -3100,12 +3215,14 @@ class _LoweringContext:
         if not enclosing_results and self.declared_arm is not None:
             enclosing_results = self.declared_arm[1]
         declared_arm = (
-            (self.sm.name_counts(), enclosing_results)
+            (arm_parent_counts, enclosing_results)
             if enclosing_results and not terminal_assert and not self.in_inlined_helper
             else None
         )
         then_ctx.declared_arm = declared_arm
         then_ctx.in_inlined_helper = self.in_inlined_helper
+        then_ctx.live_at_end = _last_rebinds(live_after, then_bindings)
+        then_ctx.parent_counts = arm_parent_counts
         yield then_ctx._lower_bindings_task(then_bindings, terminal_assert, self.array_elements)
 
         then_ctx.drain_branch_private_residue(pre_if_names)
@@ -3140,6 +3257,8 @@ class _LoweringContext:
         else_ctx.inside_branch = True
         else_ctx.declared_arm = declared_arm  # F-0130, see then_ctx
         else_ctx.in_inlined_helper = self.in_inlined_helper
+        else_ctx.live_at_end = _last_rebinds(live_after, else_bindings)
+        else_ctx.parent_counts = arm_parent_counts
         yield else_ctx._lower_bindings_task(else_bindings, terminal_assert, self.array_elements)
 
         else_ctx.drain_branch_private_residue(pre_if_names)
@@ -3217,6 +3336,18 @@ class _LoweringContext:
             else_lost = max(0, held - else_counts.get(name, 0))
             consumed_names.extend([name] * max(0, then_lost - else_lost))
             else_consumed_names.extend([name] * max(0, else_lost - then_lost))
+
+        # F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+        # sibling, its live value. That is only right for a name nothing reads
+        # again. Checked rather than assumed. Emits no opcodes.
+        for name in consumed_names + else_consumed_names:
+            if name in read_later:
+                raise RuntimeError(
+                    f"internal codegen error: one arm of the conditional gives up a "
+                    f"slot of '{name}', which is read after it, so the other arm would "
+                    f"lose the live value and keep an earlier copy. "
+                    f"binding='{binding_name}'."
+                )
 
         # Phase 2: perform ALL drops before any placeholder pushes.
         # This prevents double-placeholder when bilateral drops balance each other.
@@ -3324,7 +3455,7 @@ class _LoweringContext:
                     doomed = arm_ctx.sm.peek_at_depth(n_declared)
                     if (
                         doomed
-                        and doomed in protected_refs
+                        and doomed in read_later
                         and doomed not in results
                         and arm_ctx.sm.count(doomed) > 1
                     ):
@@ -3530,7 +3661,7 @@ class _LoweringContext:
                 if (
                     top
                     and top != binding_name
-                    and top in protected_refs
+                    and top in read_later
                     and self.sm.has(top)
                 ):
                     raise RuntimeError(
@@ -3822,6 +3953,44 @@ class _LoweringContext:
             if ref != iter_var:
                 outer_refs.add(ref)
 
+        # F-0032: the body's rebound locals whose value is still read once a lap
+        # ends, by the next lap (``live_mid``) or after the last one
+        # (``live_final``). What the enclosing scope reads is asked precisely: a
+        # read that comes after a rebinding there does not see this loop's value.
+        flow = _name_flow(body)
+        enclosing = self.current_body
+        after = _name_flow(enclosing[(loop_binding_index if loop_binding_index is not None else -1) + 1:])
+        live_mid: set[str] = set()
+        live_final: set[str] = set()
+        for n in deep_body_binding_names:
+            if n == iter_var:
+                continue
+            read_after_loop = n in after.read_first or (
+                n not in after.always_bound
+                and (
+                    n in self.live_at_end
+                    or (enclosing_last_uses or {}).get(n, -1) >= len(enclosing)
+                )
+            )
+            if read_after_loop:
+                live_final.add(n)
+            if read_after_loop or n in flow.read_first:
+                live_mid.add(n)
+        end_of_mid_lap = _last_rebinds(live_mid, body)
+        end_of_final_lap = _last_rebinds(live_final, body)
+        reaching = _last_reads_reaching_end(body)
+        # A name ``collect_loop_carried_rebinds`` already protects keeps the slot
+        # each rebinding shadows, as it always did. For the others the superseded
+        # slot is dropped at the rebinding, so that a later ``if`` cannot pick a
+        # stale copy. An arm goes on holding the name as often as its parent
+        # does: the reconcile in ``_lower_if_task`` counts same-named slots.
+        drop_superseded = {
+            n: max(1, self.parent_counts.get(n, 0))
+            for n in reaching
+            if n not in outer_refs
+            and (n in live_final or (count > 1 and n in live_mid))
+        }
+
         # F-081: an outer array_literal binding is metadata only -- its
         # ELEMENTS are the stack slots. Protecting the array name protects
         # nothing, so the first iteration consumed the elements and the second
@@ -3872,6 +4041,11 @@ class _LoweringContext:
                 )
                 if (not is_final_iteration) or used_after_loop:
                     last_uses[ref_name] = len(body)
+            live = live_final if is_final_iteration else live_mid
+            for n in reaching & live:
+                last_uses[n] = len(body)
+            prev_live_at_end = self.live_at_end
+            self.live_at_end = end_of_final_lap if is_final_iteration else end_of_mid_lap
 
             # F-259: each body binding's ops carry that binding's own location
             # (a binding without one keeps the loop's). The iteration-variable
@@ -3883,7 +4057,10 @@ class _LoweringContext:
                 self.current_body = body
                 yield self._lower_binding_task(binding, j, last_uses)
                 self._drop_rebind_predecessors(binding.name)  # F-0130
+                if binding.name in drop_superseded:  # F-0032
+                    self._drop_superseded_slots(binding.name, drop_superseded[binding.name])
                 self.current_source_loc = loop_loc
+            self.live_at_end = prev_live_at_end
 
             # Clean up the iteration variable if it was not consumed
             #
