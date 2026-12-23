@@ -887,6 +887,73 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     expect(withTerminal([...PIN_PATH_SCOPE[TERMINAL]!], null, real).ok).toBe(true);
   });
 
+  // --- F-0262: the preimage-param-call vector -------------------------------
+  // Same rules as the terminal-call vector, over its own three cases.
+  const PREIMAGE = 'conformance/sdk-call/preimage-param-call.json';
+  const preimageCase = { preparedTxHex: 'aa', sighash: 'bb', signature: 'ss', broadcastTxHex: 'cc' };
+  const preimageVector = (cases: Record<string, unknown> = {}, over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      notes: 'n',
+      contracts: { twoClaims: { artifact: { asm: 'x' } } },
+      cases: { covenantSpend: preimageCase, claim: preimageCase, claimWith: preimageCase, ...cases },
+      ...over,
+    });
+  const withPreimage = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, PREIMAGE], {
+      content: { sha256: () => null, pinContent: (p) => (p === PREIMAGE ? { before, after } : null) },
+    });
+
+  it('preimage-param-call vector: a moved transaction of any case covers the seven SDK contract files', () => {
+    const files = [...PIN_PATH_SCOPE[PREIMAGE]!];
+    expect(files).toEqual([...PIN_PATH_SCOPE[TERMINAL]!]);
+    for (const name of ['covenantSpend', 'claim', 'claimWith']) {
+      for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+        const moved = preimageVector({ [name]: { ...preimageCase, [key]: 'dd' } });
+        expect(withPreimage(files, preimageVector(), moved).ok, `${name}.${key}`).toBe(true);
+      }
+    }
+    for (const f of files) expect(withPreimage([f], null, preimageVector()).ok, `new vector: ${f}`).toBe(true);
+  });
+
+  it('preimage-param-call vector: covers no other wire-format file, alone or next to a contract file', () => {
+    const scope = PIN_PATH_SCOPE[PREIMAGE]!;
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    for (const p of others) {
+      expect(withPreimage([p], null, preimageVector()).ok, p).toBe(false);
+      expect(withPreimage([scope[0]!, p], null, preimageVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(PREIMAGE)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('preimage-param-call vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = ['packages/runar-zig/src/sdk_contract.zig'];
+    const cases: Array<[string, string | null]> = [
+      ['notes', preimageVector({}, { notes: 'rewritten' })],
+      ['artifact', preimageVector({}, { contracts: { twoClaims: { artifact: { asm: 'y' } } } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['a case removed', preimageVector({ claimWith: undefined })],
+      ['an empty transaction', preimageVector({ claim: { ...preimageCase, broadcastTxHex: '' } })],
+      ['an extra case only', preimageVector({ other: { ...preimageCase, sighash: 'dd' } })],
+      ['the shape of the terminal-call vector', terminalVector()],
+    ];
+    for (const [name, after] of cases) expect(withPreimage(file, preimageVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, PREIMAGE]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('preimage-param-call vector: its generator, source and test are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-preimage-param-call.ts', 'preimage-param-call.test.ts', 'TwoClaims.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, PREIMAGE), 'utf8');
+    expect(withPreimage([...PIN_PATH_SCOPE[PREIMAGE]!], null, real).ok).toBe(true);
+  });
+
   // --- F-0125 review round 2 -------------------------------------------------
   // A real-crypto witness only evidences what its KIND executes: `stateful`
   // drives deploy → call through the TS SDK on the real engine; `stateless-

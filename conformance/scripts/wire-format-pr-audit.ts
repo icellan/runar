@@ -420,6 +420,9 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   // CONTENT SENSITIVE and limited to the SDK contract files, see PIN_PATH_SCOPE.
   // The other files in sdk-call/ are not registered.
   'conformance/sdk-call/terminal-call.json',
+  // Cross-SDK vector for a SigHashPreimage param of a contract without mutable
+  // state (F-0262). Same rules as the terminal-call vector.
+  'conformance/sdk-call/preimage-param-call.json',
   // Real-crypto execution witnesses (accept/reject + expectedState). CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/witnesses/real-crypto/*.json',
@@ -435,6 +438,7 @@ export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/witnesses/real-crypto/*.json',
   'conformance/sdk-wots-plus-wallet/fixture.json',
   'conformance/sdk-call/terminal-call.json',
+  'conformance/sdk-call/preimage-param-call.json',
 ];
 
 /** Evidence ABOUT bytes, in a repo-level file rather than a tier's test root. */
@@ -547,26 +551,31 @@ const BIP143_FIXTURE_PINS = ['conformance/sdk-bip143/fixtures.json'] as const;
 const REAL_CRYPTO_WITNESS_PINS = ['conformance/witnesses/real-crypto/*.json'] as const;
 const MULTI_CONTRACT_VECTOR_PINS = ['conformance/sdk-multi-contract/vectors.json'] as const;
 const TERMINAL_CALL_VECTOR = 'conformance/sdk-call/terminal-call.json';
+const PREIMAGE_PARAM_CALL_VECTOR = 'conformance/sdk-call/preimage-param-call.json';
+
+/** The files both sdk-call vectors evidence: RunarContract in each SDK. */
+const SDK_CONTRACT_FILES = [
+  'packages/runar-sdk/src/contract.ts',
+  'packages/runar-go/sdk_contract.go',
+  'packages/runar-rs/src/sdk/contract.rs',
+  'packages/runar-py/runar/sdk/contract.py',
+  'packages/runar-zig/src/sdk_contract.zig',
+  'packages/runar-rb/lib/runar/sdk/contract.rb',
+  'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java',
+] as const;
 
 /**
  * Strong pins that evidence only SOME files of a family. Such a pin covers a
  * family only when every changed wire path of that family is listed here.
  *
- * The terminal-call vector is replayed by the RunarContract of all seven SDKs,
- * so it evidences those seven files. It does not evidence the rest of
+ * The two sdk-call vectors are replayed by the RunarContract of all seven SDKs,
+ * so they evidence those seven files. They do not evidence the rest of
  * `constructor-slot-splicing`: contract.ts never calls slot-layout.ts, and
  * ContractScript.java (the splicing itself) is pinned by the deploy-time hexes.
  */
 export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
-  [TERMINAL_CALL_VECTOR]: [
-    'packages/runar-sdk/src/contract.ts',
-    'packages/runar-go/sdk_contract.go',
-    'packages/runar-rs/src/sdk/contract.rs',
-    'packages/runar-py/runar/sdk/contract.py',
-    'packages/runar-zig/src/sdk_contract.zig',
-    'packages/runar-rb/lib/runar/sdk/contract.rb',
-    'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java',
-  ],
+  [TERMINAL_CALL_VECTOR]: SDK_CONTRACT_FILES,
+  [PREIMAGE_PARAM_CALL_VECTOR]: SDK_CONTRACT_FILES,
 };
 
 export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> = {
@@ -594,13 +603,14 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   ],
   // Splicing happens at deploy time in the SDK: sdk-vertical is the C3 pin for
   // it, sdk-output is the spliced locking script, a stateful witness deploys
-  // through RunarContract. The terminal-call vector counts for the seven SDK
+  // through RunarContract. The two sdk-call vectors count for the seven SDK
   // contract files of this family only (PIN_PATH_SCOPE).
   'constructor-slot-splicing': [
     ...SDK_OUTPUT_PINS,
     ...SDK_VERTICAL_PINS,
     ...REAL_CRYPTO_WITNESS_PINS,
     TERMINAL_CALL_VECTOR,
+    PREIMAGE_PARAM_CALL_VECTOR,
   ],
   // Emit moves the compiler goldens; sdk-vertical is the C4 pin (codesep
   // indices vs the real opcode walk, plus the compiled artifacts); sdk-output
@@ -854,12 +864,17 @@ export function pinDiffIsMaterial(before: string | null, after: string | null): 
   return JSON.stringify(stripFreeText(beforeJson)) !== JSON.stringify(stripFreeText(afterJson));
 }
 
-/** The recorded transactions of the terminal-call vector, or null if unreadable. */
-function terminalCallTxs(content: string | null): string | null {
+/** The recorded cases of each sdk-call vector. */
+const CALL_VECTOR_CASES: Readonly<Record<string, (v: any) => any[]>> = {
+  [TERMINAL_CALL_VECTOR]: (v) => [v.funded, v.unfunded],
+  [PREIMAGE_PARAM_CALL_VECTOR]: (v) => [v.cases.covenantSpend, v.cases.claim, v.cases.claimWith],
+};
+
+/** The recorded transactions of an sdk-call vector, or null if unreadable. */
+function callVectorTxs(cases: (v: any) => any[], content: string | null): string | null {
   if (content === null) return null;
   try {
-    const v = JSON.parse(content);
-    const txs = [v.funded, v.unfunded].flatMap((c) => [c.preparedTxHex, c.sighash, c.broadcastTxHex]);
+    const txs = cases(JSON.parse(content)).flatMap((c) => [c.preparedTxHex, c.sighash, c.broadcastTxHex]);
     return txs.every((t) => typeof t === 'string' && t.length > 0) ? txs.join() : null;
   } catch {
     return null;
@@ -867,14 +882,15 @@ function terminalCallTxs(content: string | null): string | null {
 }
 
 /**
- * Did this diff move the evidence of a content-sensitive pin? The terminal-call
- * vector also carries a compiled artifact, so only its recorded transactions
+ * Did this diff move the evidence of a content-sensitive pin? An sdk-call
+ * vector also carries compiled artifacts, so only its recorded transactions
  * count, and a deleted or unreadable vector is no evidence.
  */
 function pinEvidenceMoved(path: string, c: PinContent): boolean {
-  if (path !== TERMINAL_CALL_VECTOR) return pinDiffIsMaterial(c.before, c.after);
-  const after = terminalCallTxs(c.after);
-  return after !== null && after !== terminalCallTxs(c.before);
+  const cases = ownEntry(CALL_VECTOR_CASES, path);
+  if (!cases) return pinDiffIsMaterial(c.before, c.after);
+  const after = callVectorTxs(cases, c.after);
+  return after !== null && after !== callVectorTxs(cases, c.before);
 }
 
 // --- Exceptions -------------------------------------------------------------
@@ -1341,6 +1357,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/sdk-multi-contract/vectors.json      (TS multi-contract call vector)');
     lines.push('        conformance/sdk-wots-plus-wallet/fixture.json    (cross-SDK WOTS+ wallet helper)');
     lines.push('        conformance/sdk-call/terminal-call.json          (terminal calls; SDK contract files only)');
+    lines.push('        conformance/sdk-call/preimage-param-call.json    (SigHashPreimage params; SDK contract files only)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
     lines.push('The wire-format path(s) that need it, by family:');
@@ -1391,6 +1408,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-multi-contract/vectors.json          (TS multi-contract call vector)');
   lines.push('        conformance/sdk-wots-plus-wallet/fixture.json        (cross-SDK WOTS+ wallet helper)');
   lines.push('        conformance/sdk-call/terminal-call.json              (terminal calls; SDK contract files only)');
+  lines.push('        conformance/sdk-call/preimage-param-call.json        (SigHashPreimage params; SDK contract files only)');
   lines.push('        conformance/witnesses/real-crypto/*.json             (spends + expectedState)');
   lines.push('      An `input.json`, a runner, a generator or a note is NOT a pin, and a');
   lines.push('      tier-local unit test is only a WEAK pin — it never satisfies this gate');
