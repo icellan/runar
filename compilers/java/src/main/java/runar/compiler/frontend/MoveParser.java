@@ -599,7 +599,10 @@ public final class MoveParser {
         // -- module ----------------------------------------------------------
 
         ContractNode parseModule() throws ParseException {
+            // F-0424: `use` lines go inside the module.
             while (checkIdent("use")) {
+                SourceLocation l = loc();
+                errors.add(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.OUTSIDE_CONTRACT));
                 skipUseDecl();
             }
 
@@ -628,6 +631,7 @@ public final class MoveParser {
             ParentClass parentClass = isUnsafe
                 ? ParentClass.UNSAFE_SMART_CONTRACT
                 : ParentClass.SMART_CONTRACT;
+            int unknownEnd = -1; // where the last run of unknown tokens ended
 
             while (!check(Kind.RBRACE) && !check(Kind.EOF)) {
                 // N-093: attributes before a function (`#[sighash(...)]`).
@@ -680,7 +684,13 @@ public final class MoveParser {
                     continue;
                 }
 
+                // F-0424: one error for a run of unknown tokens.
+                if (pos != unknownEnd) {
+                    SourceLocation l = loc();
+                    errors.add(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.MOVE_UNKNOWN_ITEM));
+                }
                 advance();
+                unknownEnd = pos;
             }
 
             expect(Kind.RBRACE);
@@ -966,13 +976,6 @@ public final class MoveParser {
 
             if (matchIdent("public")) {
                 visibility = Visibility.PUBLIC;
-                if (check(Kind.LPAREN)) {
-                    advance();
-                    while (!check(Kind.RPAREN) && !check(Kind.EOF)) {
-                        advance();
-                    }
-                    match(Kind.RPAREN);
-                }
             }
 
             expectIdent("fun");

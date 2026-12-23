@@ -260,6 +260,16 @@ const OutsideContractMsg = "unexpected source outside the contract: a contract f
 // its fields to the constructor.
 const MoveSecondStructMsg = "more than one struct in the module: a contract module holds exactly one struct"
 
+// MoveUnknownItemMsg:
+// F-0424: anything else in a .runar.move module, such as a misspelled `public`,
+// was skipped, so a method written there was lost.
+const MoveUnknownItemMsg = "unexpected source in the module: a contract module holds only use lines, one struct and functions"
+
+// RustOutsideFunctionMsg:
+// F-0424: a function outside the contract's `impl` block in a .runar.rs file was
+// skipped, so a method written there was lost.
+const RustOutsideFunctionMsg = "function outside the contract's impl block: a method written there would not be part of the contract"
+
 // ZigMissingContractMarkerMsg: F-0424, a .runar.zig struct without the marker
 // is not a contract.
 const ZigMissingContractMarkerMsg = "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'"

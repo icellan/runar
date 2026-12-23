@@ -24,6 +24,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, SourceNestingEr
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     OUTSIDE_CONTRACT,
+    RUST_OUTSIDE_FUNCTION,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -765,6 +766,7 @@ class _RustParser:
         # X-0052: the type each impl block names, checked once the contract is known.
         impl_types: list[tuple[str, SourceLocation]] = []
         depth = 0  # open brackets of the items being skipped
+        outside_function = False
 
         while not self.check(TOK_EOF):
             # Attribute: #[...]
@@ -893,6 +895,10 @@ class _RustParser:
                         self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
                     else:
                         depth -= 1
+                elif self.check(TOK_FN) or (self.check(TOK_SELF) and not outside_function):
+                    # F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+                    outside_function = True
+                    self.errors.append(Diagnostic(message=RUST_OUTSIDE_FUNCTION, severity=Severity.ERROR, loc=self.loc()))
                 self.advance()
 
         # Determine parent class from property mutability. The explicit

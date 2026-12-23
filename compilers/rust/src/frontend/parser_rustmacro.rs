@@ -9,7 +9,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::identifier_collision::DeclaredIdents;
@@ -420,6 +420,7 @@ impl RustDslParser {
         // X-0052: the type each impl block names, checked once the contract is known.
         let mut impl_types: Vec<(String, SourceLocation)> = Vec::new();
         let mut depth: i64 = 0; // open brackets of the items being skipped
+        let mut outside_function = false;
 
         while !matches!(self.current().typ, TokenType::Eof) {
             // Attribute: #[...]
@@ -561,6 +562,12 @@ impl RustDslParser {
                         } else {
                             depth -= 1;
                         }
+                    }
+                    // F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+                    TokenType::Fn | TokenType::Self_ if !outside_function || self.current().typ == TokenType::Fn => {
+                        outside_function = true;
+                        let loc = self.loc();
+                        self.errors.push(Diagnostic::error(RUST_OUTSIDE_FUNCTION, Some(loc)));
                     }
                     _ => {}
                 }

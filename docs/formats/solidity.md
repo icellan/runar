@@ -48,7 +48,7 @@ contract Name is StatefulSmartContract { ... }
 
 The `is` keyword replaces TypeScript's `extends`. The base class must be `SmartContract` or `StatefulSmartContract`.
 
-A file holds exactly one `contract`. Source after its closing `}` is refused, including a second contract and a function that a stray `}` left outside.
+A file holds exactly one `contract`. Only one `pragma` line may stand before it; an `import` is refused, because the compilers do not read the file it names. Source after its closing `}` is refused, including a second contract and a function that a stray `}` left outside.
 
 ### Properties
 

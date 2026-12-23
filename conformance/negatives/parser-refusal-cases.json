@@ -476,6 +476,132 @@
       "file": "Real.runar.java",
       "want": null,
       "src": "package runar.examples.a;\n\nimport runar.lang.SmartContract;\nimport runar.lang.annotations.Public;\nimport runar.lang.annotations.Readonly;\nimport runar.lang.types.ByteString;\nimport static runar.lang.Builtins.*;\n\nclass Real extends SmartContract {\n    @Readonly ByteString h;\n\n    Real(ByteString h) { super(h); this.h = h; }\n\n    @Public\n    void go(ByteString x) { assertThat(hash160(x).equals(h)); }\n}\n    @Public\n    void alt(ByteString x) { assertThat(sha256(x).equals(h)); }\n}\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "rs method after the impl block",
+      "file": "Real.runar.rs",
+      "want": "function outside the contract's impl block: a method written there would not be part of the contract",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Real {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Real {\n    pub fn go(&self, x: &ByteString) { assert!(hash160(x) == self.h); }\n}\n\nstruct Plain { a: i64 }\n\n#[cfg(test)]\nmod tests {\n    fn t() { let a = [1]; }\n}\n\npub fn alt(&self) { assert!(true); }\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "rs method between two impl blocks",
+      "file": "Real.runar.rs",
+      "want": "function outside the contract's impl block: a method written there would not be part of the contract",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Real {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Real {\n    pub fn go(&self, x: &ByteString) { assert!(hash160(x) == self.h); }\n}\n\nstruct Plain { a: i64 }\n\n#[cfg(test)]\nmod tests {\n    fn t() { let a = [1]; }\n}\n\npub fn alt(&self) { assert!(true); }\nimpl Real {\n    fn helper(&self, x: Bigint) -> Bigint { x }\n}\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "rs method in a module",
+      "file": "Real.runar.rs",
+      "want": "function outside the contract's impl block: a method written there would not be part of the contract",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Real {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Real {\n    pub fn go(&self, x: &ByteString) { assert!(hash160(x) == self.h); }\n}\n\nstruct Plain { a: i64 }\n\n#[cfg(test)]\nmod tests {\n    fn t() { let a = [1]; }\n}\n\nmod extra {\n    pub fn alt(&self) { assert!(true); }\n}\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "rs function before the contract struct",
+      "file": "Real.runar.rs",
+      "want": "function outside the contract's impl block: a method written there would not be part of the contract",
+      "src": "use runar::prelude::*;\n\nfn helper(x: i64) -> i64 { x }\n\n#[runar::contract]\npub struct Real {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Real {\n    pub fn go(&self, x: &ByteString) { assert!(hash160(x) == self.h); }\n}\n\nstruct Plain { a: i64 }\n\n#[cfg(test)]\nmod tests {\n    fn t() { let a = [1]; }\n}\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "rs method after the impl block, `fn` misspelled",
+      "file": "Real.runar.rs",
+      "want": "function outside the contract's impl block: a method written there would not be part of the contract",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Real {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Real {\n    pub fn go(&self, x: &ByteString) { assert!(hash160(x) == self.h); }\n}\n\nstruct Plain { a: i64 }\n\n#[cfg(test)]\nmod tests {\n    fn t() { let a = [1]; }\n}\n\npub fm alt(&self) { assert!(true); }\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move `use` before the module",
+      "file": "Real.runar.move",
+      "want": "unexpected source outside the contract: a contract file holds exactly one contract",
+      "src": "use runar::types::{Addr};\nmodule Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move struct and functions without a module",
+      "file": "Real.runar.move",
+      "want": null,
+      "src": "\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move function with `public` misspelled",
+      "file": "Real.runar.move",
+      "want": "unexpected source in the module: a contract module holds only use lines, one struct and functions",
+      "src": "module Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n\n    pubic fun alt(contract: &Real) { assert!(true, 0); }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move function with `fun` misspelled, no `public`",
+      "file": "Real.runar.move",
+      "want": "unexpected source in the module: a contract module holds only use lines, one struct and functions",
+      "src": "module Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n\n    fn alt(contract: &Real) { assert!(true, 0); }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move const in the module",
+      "file": "Real.runar.move",
+      "want": "unexpected source in the module: a contract module holds only use lines, one struct and functions",
+      "src": "module Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n\n    const LIMIT: u64 = 5;\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move friend declaration in the module",
+      "file": "Real.runar.move",
+      "want": "unexpected source in the module: a contract module holds only use lines, one struct and functions",
+      "src": "module Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n\n    friend runar::other;\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move public(friend) fun",
+      "file": "Real.runar.move",
+      "want": null,
+      "src": "module Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n\n    public(friend) fun alt(contract: &Real) { assert!(true, 0); }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "sol second pragma line",
+      "file": "Real.runar.sol",
+      "want": null,
+      "src": "pragma runar ^0.1.0;\npragma solidity ^0.8.0;\ncontract Real is SmartContract {\n    ByteString immutable h;\n\n    constructor(ByteString _h) { h = _h; }\n\n    function go(ByteString x) public { require(hash160(x) == h); }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "sol `stateful contract`",
+      "file": "Real.runar.sol",
+      "want": null,
+      "src": "pragma runar ^0.1.0;\nstateful contract Real is SmartContract {\n    ByteString immutable h;\n\n    constructor(ByteString _h) { h = _h; }\n\n    function go(ByteString x) public { require(hash160(x) == h); }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move public entry fun",
+      "file": "Real.runar.move",
+      "want": null,
+      "src": "module Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n\n    public entry fun alt(contract: &Real) { assert!(true, 0); }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move public friend fun",
+      "file": "Real.runar.move",
+      "want": null,
+      "src": "module Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n\n    public friend fun alt(contract: &Real) { assert!(true, 0); }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "sol import before the contract",
+      "file": "Real.runar.sol",
+      "want": null,
+      "src": "pragma runar ^0.1.0;\nimport \"./Other.sol\";\ncontract Real is SmartContract {\n    ByteString immutable h;\n\n    constructor(ByteString _h) { h = _h; }\n\n    function go(ByteString x) public { require(hash160(x) == h); }\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "sol import without quotes before the contract",
+      "file": "Real.runar.sol",
+      "want": "unexpected source outside the contract: a contract file holds exactly one contract",
+      "src": "pragma runar ^0.1.0;\nimport Other;\ncontract Real is SmartContract {\n    ByteString immutable h;\n\n    constructor(ByteString _h) { h = _h; }\n\n    function go(ByteString x) public { require(hash160(x) == h); }\n}\n\n// a comment after the contract\n"
     }
   ],
   "accept": [
@@ -618,6 +744,20 @@
       "file": "Real.runar.rs",
       "hex": "a90087",
       "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Real {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Real {\n    pub fn go(&self, x: &ByteString) { assert!(hash160(x) == self.h); }\n}\n\nstruct Plain { a: i64 }\n\n#[cfg(test)]\nmod tests {\n    fn t() { let a = [1]; }\n}\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "move `use` line after the struct",
+      "file": "Real.runar.move",
+      "hex": "a90087",
+      "src": "module Real {\n    use runar::types::{ByteString};\n    use runar::crypto::{hash160};\n\n    struct Real {\n        h: ByteString,\n    }\n\n    public fun go(contract: &Real, x: ByteString) {\n        assert!(hash160(x) == contract.h, 0);\n    }\n\n    use runar::types::{Int};\n}\n\n// a comment after the contract\n"
+    },
+    {
+      "item": "F-0424",
+      "name": "rs function in a #[cfg(test)] module",
+      "file": "Real.runar.rs",
+      "hex": "a90087",
+      "src": "use runar::prelude::*;\n\n#[runar::contract]\npub struct Real {\n    #[readonly]\n    pub h: ByteString,\n}\n\nimpl Real {\n    pub fn go(&self, x: &ByteString) { assert!(hash160(x) == self.h); }\n}\n\nstruct Plain { a: i64 }\n\n#[cfg(test)]\nmod tests {\n    fn t() { let a = [1]; }\n}\n\n#[cfg(test)]\nmod tests {\n    fn helper(&self) { }\n}\n"
     }
   ]
 }

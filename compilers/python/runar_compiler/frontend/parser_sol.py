@@ -408,8 +408,9 @@ class _SolParser:
                 self.advance()
             self.match(TOK_SEMICOLON)
 
-        # Skip import statements
+        # F-0424: an import is refused. The compilers do not read the file it names.
         while self.check_ident("import"):
+            self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
             while not self.check(TOK_SEMICOLON) and not self.check(TOK_EOF):
                 self.advance()
             self.match(TOK_SEMICOLON)

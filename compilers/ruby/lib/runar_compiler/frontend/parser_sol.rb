@@ -8,7 +8,7 @@
 # Solidity-like conventions used in Runar contracts:
 #   - +pragma runar ^0.1.0;+ (skipped)
 #   - +contract Name is SmartContract { ... }+
-#   - +stateful contract Name is StatefulSmartContract { ... }+
+#   - +contract Name is StatefulSmartContract { ... }+
 #   - +constructor(Type name, ...) { super(name, ...); }+
 #   - +function methodName(Type name, ...) public { ... }+
 #   - +immutable+ for readonly properties
@@ -464,17 +464,14 @@ module RunarCompiler
           match(TOK_SEMICOLON)
         end
 
-        # Skip import statements
+        # F-0424: an import is refused. The compilers do not read the file it names.
         while check_ident("import")
+          @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col)
           while !check(TOK_SEMICOLON) && !check(TOK_EOF)
             advance
           end
           match(TOK_SEMICOLON)
         end
-
-        # Optional 'stateful' keyword before 'contract'
-        # (not standard Solidity but supported in Runar .sol format)
-        is_stateful_keyword = match_ident("stateful")
 
         # contract Name is ParentClass {
         # N-490: a synthesized constructor is anchored at the `contract` keyword.
@@ -490,11 +487,6 @@ module RunarCompiler
         if match_ident("is")
           parent_tok = expect(TOK_IDENT)
           parent_class = parent_tok.value
-        end
-
-        # If 'stateful' keyword was used, override parent class
-        if is_stateful_keyword && parent_class == "SmartContract"
-          parent_class = "StatefulSmartContract"
         end
 
         unless %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(parent_class)

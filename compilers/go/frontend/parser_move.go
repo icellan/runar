@@ -650,8 +650,9 @@ func moveMapType(name string) TypeNode {
 // ---------------------------------------------------------------------------
 
 func (p *moveParser) parseModule() (*ContractNode, error) {
-	// Skip use declarations at the top level before module
+	// F-0424: `use` lines go inside the module.
 	for p.checkIdent("use") {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, p.peek().line, p.peek().col))
 		p.skipUseDecl()
 	}
 
@@ -682,6 +683,7 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 	if isUnsafe {
 		parentClass = "UnsafeSmartContract"
 	}
+	unknownEnd := -1 // where the last run of unknown tokens ended
 
 	for !p.check(moveTokRBrace) && !p.check(moveTokEOF) {
 		// N-093: attributes before a function (`#[sighash(...)]`). Anything
@@ -731,8 +733,12 @@ func (p *moveParser) parseModule() (*ContractNode, error) {
 			continue
 		}
 
-		// Skip unknown tokens
+		// F-0424: one error for a run of unknown tokens.
+		if p.pos != unknownEnd {
+			p.errors = append(p.errors, lexDiag(MoveUnknownItemMsg, p.fileName, p.peek().line, p.peek().col))
+		}
 		p.advance()
+		unknownEnd = p.pos
 	}
 
 	p.expect(moveTokRBrace)
@@ -1067,14 +1073,6 @@ func (p *moveParser) parseMoveFunction(attrs []moveAttribute) (MethodNode, bool)
 
 	if p.matchIdent("public") {
 		visibility = "public"
-		// Skip optional (friend) or (script) visibility
-		if p.check(moveTokLParen) {
-			p.advance()
-			for !p.check(moveTokRParen) && !p.check(moveTokEOF) {
-				p.advance()
-			}
-			p.match(moveTokRParen)
-		}
 	}
 
 	p.expectIdent("fun")

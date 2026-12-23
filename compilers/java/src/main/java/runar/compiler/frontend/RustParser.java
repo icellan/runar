@@ -909,6 +909,7 @@ public final class RustParser {
         // X-0052: the type each impl block names, checked once the contract is known.
         List<Token> implTypes = new ArrayList<>();
         int depth = 0; // open brackets of the items being skipped
+        boolean outsideFunction = false;
 
         while (!s.check(TOK_EOF)) {
             if (s.check(TOK_HASH_BRACKET)) {
@@ -1029,6 +1030,10 @@ public final class RustParser {
                 else if (s.check(TOK_RPAREN) || s.check(TOK_RBRACKET) || s.check(TOK_RBRACE)) {
                     if (depth == 0) s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), LexDiag.OUTSIDE_CONTRACT));
                     else depth--;
+                } else if (s.check(TOK_FN) || (s.check(TOK_SELF) && !outsideFunction)) {
+                    // F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+                    outsideFunction = true;
+                    s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), LexDiag.RUST_OUTSIDE_FUNCTION));
                 }
                 s.advance();
             }

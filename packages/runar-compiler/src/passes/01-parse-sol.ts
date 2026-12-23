@@ -264,6 +264,13 @@ class SolParser {
       if (this.current().type === ';') this.advance();
     }
 
+    // F-0424: an import is refused. The compilers do not read the file it names.
+    while (this.current().value === 'import') {
+      this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
+      while (this.current().type !== ';' && this.current().type !== 'eof') this.advance();
+      this.match(';');
+    }
+
     // Parse contract
     const contractToken = this.expect('contract');
     const nameToken = this.expect('ident');

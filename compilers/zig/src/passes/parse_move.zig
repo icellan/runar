@@ -895,8 +895,9 @@ const Parser = struct {
     // ---- Module parsing ----
 
     fn parseModule(self: *Parser) ?ContractNode {
-        // Skip top-level use declarations before module
+        // F-0424: `use` lines go inside the module.
         while (self.checkIdent("use")) {
+            self.addError(lex_diag.OUTSIDE_CONTRACT);
             self.skipUseDecl();
         }
 
@@ -930,8 +931,11 @@ const Parser = struct {
         var methods: std.ArrayListUnmanaged(MethodNode) = .empty;
         var parent_class: ParentClass = if (is_unsafe) .unsafe_smart_contract else .smart_contract;
         var has_init_fn = false;
+        var unknown = false; // F-0424: one error for a run of unknown tokens
 
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
+            const after_unknown = unknown;
+            unknown = false;
             // N-093: attributes before a function (`#[sighash(...)]`).
             // Anything else they precede reads neither directive, so each one
             // is refused.
@@ -982,7 +986,8 @@ const Parser = struct {
                 continue;
             }
 
-            // Skip unknown tokens
+            if (!after_unknown) self.addError(lex_diag.MOVE_UNKNOWN_ITEM);
+            unknown = true;
             _ = self.bump();
         }
 
@@ -1288,14 +1293,6 @@ const Parser = struct {
 
         if (self.matchIdent("public")) {
             is_public = true;
-            // Skip optional (friend) or (script) visibility
-            if (self.current.kind == .lparen) {
-                _ = self.bump();
-                while (self.current.kind != .rparen and self.current.kind != .eof) {
-                    _ = self.bump();
-                }
-                _ = self.match(.rparen);
-            }
         }
 
         if (!self.matchIdent("fun")) {

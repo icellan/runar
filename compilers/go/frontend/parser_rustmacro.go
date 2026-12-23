@@ -557,6 +557,7 @@ func (p *rustMacroParser) parse() *ContractNode {
 	}
 	var implTypes []implType
 	depth := 0 // open brackets of the items being skipped
+	outsideFunction := false
 
 	for p.current().kind != rustTokEOF {
 		if p.current().kind == rustTokHashBracket {
@@ -687,6 +688,12 @@ func (p *rustMacroParser) parse() *ContractNode {
 					p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, p.current().line, p.current().col))
 				} else {
 					depth--
+				}
+			case rustTokFn, rustTokSelf:
+				// F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+				if p.current().kind == rustTokFn || !outsideFunction {
+					outsideFunction = true
+					p.errors = append(p.errors, lexDiag(RustOutsideFunctionMsg, p.fileName, p.current().line, p.current().col))
 				}
 			}
 			p.advance()

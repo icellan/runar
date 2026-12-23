@@ -571,15 +571,16 @@ const Parser = struct {
         return .{ .contract = contract, .errors = self.errors.items };
     }
 
-    /// Skip `pragma runar ^0.1.0;` and any `import` statements.
+    /// Skip `pragma runar ^0.1.0;` and refuse any `import` statements.
     fn skipPragmaAndImports(self: *Parser) void {
         // Skip pragma
         if (self.checkIdent("pragma")) {
             while (self.current.kind != .semicolon and self.current.kind != .eof) _ = self.bump();
             _ = self.match(.semicolon);
         }
-        // Skip import statements
+        // F-0424: an import is refused. The compilers do not read the file it names.
         while (self.checkIdent("import")) {
+            self.addError(lex_diag.OUTSIDE_CONTRACT);
             while (self.current.kind != .semicolon and self.current.kind != .eof) _ = self.bump();
             _ = self.match(.semicolon);
         }

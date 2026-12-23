@@ -377,6 +377,20 @@ final class LexDiag {
     static final String MOVE_SECOND_STRUCT =
         "more than one struct in the module: a contract module holds exactly one struct";
 
+    /**
+     * F-0424: anything else in a .runar.move module, such as a misspelled public,
+     * was skipped, so a method written there was lost.
+     */
+    static final String MOVE_UNKNOWN_ITEM =
+        "unexpected source in the module: a contract module holds only use lines, one struct and functions";
+
+    /**
+     * F-0424: a function outside the contract's impl block in a .runar.rs file was
+     * skipped, so a method written there was lost.
+     */
+    static final String RUST_OUTSIDE_FUNCTION =
+        "function outside the contract's impl block: a method written there would not be part of the contract";
+
     /** F-0424: a .runar.zig struct without the marker is not a contract. */
     static final String ZIG_MISSING_CONTRACT_MARKER =
         "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'";

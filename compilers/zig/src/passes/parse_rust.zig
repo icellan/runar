@@ -730,6 +730,7 @@ const Parser = struct {
         // X-0052: the type each impl block names, checked once the contract is known.
         var impl_types: std.ArrayListUnmanaged(ImplType) = .empty;
         var depth: i64 = 0; // open brackets of the items being skipped
+        var outside_function = false;
 
         while (self.current.kind != .eof) {
             if (self.current.kind == .hash_bracket) {
@@ -864,7 +865,11 @@ const Parser = struct {
                     .rparen, .rbracket, .rbrace => {
                         if (depth == 0) self.addError(lex_diag.OUTSIDE_CONTRACT) else depth -= 1;
                     },
-                    else => {},
+                    else => if (self.checkIdent("fn") or (self.checkIdent("self") and !outside_function)) {
+                        // F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+                        outside_function = true;
+                        self.addError(lex_diag.RUST_OUTSIDE_FUNCTION);
+                    },
                 }
                 _ = self.bump();
             }

@@ -153,6 +153,14 @@ pub const OUTSIDE_CONTRACT = "unexpected source outside the contract: a contract
 /// F-0424: a second struct in a .runar.move module added its fields to the constructor.
 pub const MOVE_SECOND_STRUCT = "more than one struct in the module: a contract module holds exactly one struct";
 
+/// F-0424: anything else in a .runar.move module, such as a misspelled `public`,
+/// was skipped, so a method written there was lost.
+pub const MOVE_UNKNOWN_ITEM = "unexpected source in the module: a contract module holds only use lines, one struct and functions";
+
+/// F-0424: a function outside the contract's `impl` block in a .runar.rs file was
+/// skipped, so a method written there was lost.
+pub const RUST_OUTSIDE_FUNCTION = "function outside the contract's impl block: a method written there would not be part of the contract";
+
 /// 1-based line / 1-based column of an opening quote.
 /// N-023's (R49) refusal, on the .runar.java surface, of an assignment (=,
 /// op=, ++, --) to a bare property name that no local or parameter shadows

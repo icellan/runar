@@ -47,7 +47,7 @@ module ContractName {
 
 The `use` declarations import types and built-in functions. Use `runar::types::{...}` for type imports and `runar::crypto::{...}` for cryptographic builtins. The contract model (stateless vs stateful) is determined by the struct keyword: plain `struct` for stateless contracts (SmartContract), `resource struct` for stateful contracts (StatefulSmartContract).
 
-A file holds exactly one module, and a module holds at most one struct. A second struct, a second module, and any other source after the module's closing `}` are refused.
+A file holds exactly one module, and a module holds at most one struct. A second struct, a second module, and any other source before or after the module are refused, including a `use` line before `module`. Inside the module, anything that is not a `use` line, the struct or a function (for example a `const`, a `friend` line or a misspelled `public`) is refused. `public` stands alone before `fun`: `public(friend) fun`, `public friend fun` and `public entry fun` are refused.
 
 ### Resource Struct
 

@@ -26,6 +26,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_li
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     MOVE_SECOND_STRUCT,
+    MOVE_UNKNOWN_ITEM,
     OUTSIDE_CONTRACT,
     JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
@@ -553,8 +554,9 @@ class _MoveParser:
     # -- Module parsing ------------------------------------------------------
 
     def parse_module(self) -> ContractNode:
-        # Skip use declarations at the top level before module
+        # F-0424: `use` lines go inside the module.
         while self.check_ident("use"):
+            self.errors.append(Diagnostic(message=OUTSIDE_CONTRACT, severity=Severity.ERROR, loc=self.loc()))
             self._skip_use_decl()
 
         # `unsafe module Name { ... }` marks an UnsafeSmartContract -- the
@@ -581,6 +583,7 @@ class _MoveParser:
         parent_class = "SmartContract"  # default
         if is_unsafe:
             parent_class = "UnsafeSmartContract"
+        unknown_end = -1  # where the last run of unknown tokens ended
 
         while not self.check(TOK_RBRACE) and not self.check(TOK_EOF):
             # N-093: attributes before a function (`#[sighash(...)]`). Anything
@@ -623,8 +626,11 @@ class _MoveParser:
                 methods.append(method)
                 continue
 
-            # Skip unknown tokens
+            # F-0424: one error for a run of unknown tokens.
+            if self.pos != unknown_end:
+                self.errors.append(Diagnostic(message=MOVE_UNKNOWN_ITEM, severity=Severity.ERROR, loc=self.loc()))
             self.advance()
+            unknown_end = self.pos
 
         self.expect(TOK_RBRACE)
         if not self.check(TOK_EOF):
@@ -887,12 +893,6 @@ class _MoveParser:
 
         if self.match_ident("public"):
             visibility = "public"
-            # Skip optional (friend) or (script) visibility
-            if self.check(TOK_LPAREN):
-                self.advance()
-                while not self.check(TOK_RPAREN) and not self.check(TOK_EOF):
-                    self.advance()
-                self.match(TOK_RPAREN)
 
         self.expect_ident("fun")
 

@@ -551,11 +551,13 @@ impl<'a> SolParser<'a> {
     // -----------------------------------------------------------------------
 
     fn parse_contract(&mut self) -> Option<ContractNode> {
-        // Skip top-level pragmas and imports until we see 'contract'. F-0424:
-        // nothing else may stand there.
+        // Skip to 'contract'. F-0424: only one pragma may stand there. An
+        // import is refused, because the compilers do not read the file it names.
         let mut outside: Option<SourceLocation> = None;
+        let mut saw_pragma = false;
         while *self.peek() != Token::Contract && *self.peek() != Token::Eof {
-            if matches!(self.peek(), Token::Ident(n) if n == "pragma" || n == "import") {
+            if !saw_pragma && outside.is_none() && matches!(self.peek(), Token::Ident(n) if n == "pragma") {
+                saw_pragma = true;
                 while *self.peek() != Token::Semicolon && *self.peek() != Token::Eof {
                     self.advance();
                 }

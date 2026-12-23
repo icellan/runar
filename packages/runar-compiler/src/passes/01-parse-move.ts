@@ -19,7 +19,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, MOVE_SECOND_STRUCT, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { promoteTailReturns } from './tail-return.js';
 import { normalizeLoopCondition } from './loop-condition.js';
@@ -298,7 +298,18 @@ class MoveParser {
     return { file: this.file, line: t.line, column: t.column };
   }
 
+  private skipUseDecl(): void {
+    while (this.current().type !== ';' && this.current().type !== 'eof') this.advance();
+    this.match(';');
+  }
+
   parse(): ParseResult {
+    // F-0424: `use` lines go inside the module.
+    while (this.current().type === 'use') {
+      this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
+      this.skipUseDecl();
+    }
+
     // `unsafe module Name { ... }` marks an UnsafeSmartContract — the
     // asm-escape-hatch base class. Plain `module Name { ... }` infers
     // SmartContract / StatefulSmartContract structurally as before.
@@ -318,16 +329,11 @@ class MoveParser {
     const contractName = this.expect('ident').value;
     this.expect('{');
 
-    // Skip use declarations
-    while (this.current().type === 'use') {
-      while (this.current().type !== ';' && this.current().type !== 'eof') this.advance();
-      if (this.current().type === ';') this.advance();
-    }
-
     let parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' =
       isUnsafe ? 'UnsafeSmartContract' : 'SmartContract';
     const properties: PropertyNode[] = [];
     const methods: MethodNode[] = [];
+    let unknown = false; // F-0424: one error for a run of unknown tokens
 
     while (this.current().type !== '}' && this.current().type !== 'eof') {
       // N-093: attributes before a function (`#[sighash(...)]`). Anything
@@ -414,9 +420,15 @@ class MoveParser {
         const { method, hasMutReceiver: hasMut } = this.parseFunction(attrs);
         if (hasMut && !isUnsafe) parentClass = 'StatefulSmartContract';
         methods.push(method);
+      } else if (this.current().type === 'use') {
+        this.skipUseDecl();
       } else {
-        this.advance(); // skip unknown
+        if (!unknown) this.errors.push(makeDiagnostic(MOVE_UNKNOWN_ITEM, 'error', this.loc()));
+        unknown = true;
+        this.advance();
+        continue;
       }
+      unknown = false;
     }
     this.expect('}');
     if (this.current().type !== 'eof') this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
@@ -592,11 +604,6 @@ class MoveParser {
     if (this.current().type === 'public') {
       this.advance();
       visibility = 'public';
-    }
-
-    // Optional "entry" or "friend" keyword
-    if (this.current().type === 'ident' && (this.current().value === 'entry' || this.current().value === 'friend')) {
-      this.advance();
     }
 
     this.expect('fun');

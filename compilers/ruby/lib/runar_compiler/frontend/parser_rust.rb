@@ -640,6 +640,7 @@ module RunarCompiler
         # X-0052: the type each impl block names, checked once the contract is known.
         impl_types = []
         depth = 0 # open brackets of the items being skipped
+        outside_function = false
 
         until check(TOK_EOF)
           # Attributes at top level
@@ -718,6 +719,12 @@ module RunarCompiler
               @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col)
             else
               depth -= 1
+            end
+          when TOK_FN, TOK_SELF
+            # F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+            if check(TOK_FN) || !outside_function
+              outside_function = true
+              @errors << Frontend.lex_error(RUST_OUTSIDE_FUNCTION, @file_name, peek.line, peek.col)
             end
           end
           # Skip unknown top-level tokens

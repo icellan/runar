@@ -37,7 +37,7 @@ import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.j
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -436,6 +436,7 @@ class RustParser extends ParserCore<RustToken> {
     // X-0052: the type each impl block names, checked once the contract is known.
     const implTypes: Array<{ name: string; loc: SourceLocation }> = [];
     let depth = 0; // open brackets of the items being skipped
+    let outsideFunction = false;
 
     // Parse top-level declarations
     while (this.current().type !== 'eof') {
@@ -517,6 +518,10 @@ class RustParser extends ParserCore<RustToken> {
       else if (kind === ')' || kind === ']' || kind === '}') {
         if (depth === 0) this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
         else depth--;
+      } else if (kind === 'fn' || (kind === 'self' && !outsideFunction)) {
+        // F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+        outsideFunction = true;
+        this.errors.push(makeDiagnostic(RUST_OUTSIDE_FUNCTION, 'error', this.loc()));
       }
       // Skip unknown top-level tokens
       this.advance();

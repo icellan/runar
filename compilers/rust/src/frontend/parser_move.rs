@@ -33,7 +33,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_SECOND_STRUCT, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -714,21 +714,12 @@ impl<'a> MoveParser<'a> {
         // SmartContract / StatefulSmartContract structurally as before.
         let mut is_unsafe = false;
 
-        // Skip until 'module'. F-0424: only `use` lines and `unsafe` may stand there.
+        // Skip until 'module'. F-0424: only `unsafe` may stand there.
         let mut outside: Option<SourceLocation> = None;
         while *self.peek() != Token::Module && *self.peek() != Token::Eof {
-            // Also allow struct at top level without module wrapper
-            if *self.peek() == Token::Struct || *self.peek() == Token::Resource || *self.peek() == Token::Public {
-                let loc = self.loc();
-                return self.parse_top_level_without_module(is_unsafe, loc);
-            }
             // `unsafe` immediately before `module` marks an UnsafeSmartContract.
             if matches!(self.peek(), Token::Ident(n) if n == "unsafe") {
                 is_unsafe = true;
-            } else if *self.peek() == Token::Use {
-                while *self.peek() != Token::Semicolon && *self.peek() != Token::Eof {
-                    self.advance();
-                }
             } else if outside.is_none() {
                 outside = Some(self.loc());
             }
@@ -766,10 +757,6 @@ impl<'a> MoveParser<'a> {
         result
     }
 
-    fn parse_top_level_without_module(&mut self, is_unsafe: bool, loc: SourceLocation) -> Option<ContractNode> {
-        self.parse_module_body(is_unsafe, None, loc)
-    }
-
     /// `module_loc` is the `module` keyword; N-490 anchors the synthesized
     /// constructor there unless a struct is declared, in which case it is
     /// the first struct's `struct` keyword (`resource` when it stands alone).
@@ -785,6 +772,7 @@ impl<'a> MoveParser<'a> {
         let mut methods: Vec<MethodNode> = Vec::new();
         let mut is_resource = false;
         let mut saw_struct = false;
+        let mut unknown_end = usize::MAX; // where the last run of unknown tokens ended
 
         // Skip use declarations first
         while *self.peek() == Token::Use {
@@ -872,7 +860,12 @@ impl<'a> MoveParser<'a> {
                     methods.push(self.parse_fun(Visibility::Private, &attrs, item_loc));
                 }
                 _ => {
+                    // F-0424: one error for a run of unknown tokens.
+                    if self.pos != unknown_end {
+                        self.errors.push(Diagnostic::error(MOVE_UNKNOWN_ITEM, Some(item_loc)));
+                    }
                     self.advance();
+                    unknown_end = self.pos;
                 }
             }
         }
