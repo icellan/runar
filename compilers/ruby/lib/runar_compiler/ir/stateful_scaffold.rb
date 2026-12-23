@@ -176,6 +176,53 @@ module RunarCompiler
         nil
       end
 
+      # F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
+      # outputs. The continuation commits to an output-carrying `if` through the value
+      # of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+      # its outputs (state, then data; a nested output-carrying `if` counts once), or
+      # with empty bytes when it has none. Any other last binding leaves an output
+      # uncommitted. A name in that chain must be bound once in the arm.
+      # Returns [arm, +if+ name] or nil.
+      def self.uncommitted_arm(bindings)
+        bindings.each do |b|
+          v = b.value
+          if v.kind == "if" && (contains?([b], STATE_OUTPUT_KINDS) || contains?([b], DATA_OUTPUT_KINDS))
+            return ["then", b.name] unless arm_commits_its_outputs?(v.then || [])
+            return ["else", b.name] unless arm_commits_its_outputs?(v.else_ || [])
+          end
+          nested(v).each do |n|
+            hit = uncommitted_arm(n)
+            return hit unless hit.nil?
+          end
+        end
+        nil
+      end
+
+      def self.arm_commits_its_outputs?(arm)
+        state, rest = arm.partition { |b| contains?([b], STATE_OUTPUT_KINDS) }
+        outputs = state + rest.select { |b| contains?([b], DATA_OUTPUT_KINDS) }
+        last = arm.last
+        return !last.nil? && last.value.kind == "load_const" && last.value.const_string == "" if outputs.empty?
+
+        chain = arm.last(outputs.length - 1)
+        acc = outputs[0].name
+        chain.each_with_index do |c, i|
+          v = c.value
+          return false unless v.kind == "call" && v.func == "cat" && v.args == [acc, outputs[i + 1].name]
+
+          acc = c.name
+        end
+        return false unless last.name == acc
+
+        counts = Hash.new(0)
+        collect_names(arm, counts)
+        (outputs + chain).all? do |b|
+          inner = Hash.new(0)
+          nested(b.value).each { |n| collect_names(n, inner) }
+          counts[b.name] - inner[b.name] == 1
+        end
+      end
+
       # The frontend's side-effect summary, read off the IR (update_prop is a
       # state mutation, add_output / add_raw_output a state output,
       # add_data_output a data output) at any depth and through method_calls to
@@ -317,6 +364,14 @@ module RunarCompiler
             return "stateful method '#{m.name}' declares #{loop_output} inside a loop body: " \
                    "a loop body lowers into its own scope, so the state continuation never " \
                    "commits to that output"
+          end
+
+          arm, if_name = uncommitted_arm(m.body)
+          unless arm.nil?
+            return "stateful method '#{m.name}' declares outputs in an if arm whose value does " \
+                   "not commit to them: the #{arm} arm of '#{if_name}' must end with the " \
+                   "concatenation of its outputs (state outputs, then data outputs), or with " \
+                   "empty bytes when it declares none"
           end
 
           needs_change, includes_change, needs_new_amount = shape(program, m)

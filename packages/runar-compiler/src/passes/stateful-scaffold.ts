@@ -316,6 +316,58 @@ function loopBodyOutputKind(bindings: ANFBinding[], inLoop = false): string | un
   return undefined;
 }
 
+/**
+ * F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
+ * outputs. The continuation commits to an output-carrying `if` through the value
+ * of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+ * its outputs (state, then data; a nested output-carrying `if` counts once), or
+ * with empty bytes when it has none. Any other last binding leaves an output
+ * uncommitted. A name in that chain must be bound once in the arm.
+ */
+function uncommittedArm(bindings: ANFBinding[]): { arm: string; name: string } | undefined {
+  for (const b of bindings) {
+    const v = b.value;
+    if (v.kind === 'if' && nested(v).some((n) => containsKind(n, OUTPUT_STATE_KINDS) || containsKind(n, DATA_OUTPUT_KINDS))) {
+      if (!armCommitsItsOutputs(v.then ?? [])) return { arm: 'then', name: b.name };
+      if (!armCommitsItsOutputs(v.else ?? [])) return { arm: 'else', name: b.name };
+    }
+    for (const n of nested(v)) {
+      const hit = uncommittedArm(n);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+
+function armCommitsItsOutputs(arm: ANFBinding[]): boolean {
+  const state: ANFBinding[] = [];
+  const data: ANFBinding[] = [];
+  for (const b of arm) {
+    if (containsKind([b], OUTPUT_STATE_KINDS)) state.push(b);
+    else if (containsKind([b], DATA_OUTPUT_KINDS)) data.push(b);
+  }
+  const outputs = [...state, ...data];
+  const last = arm[arm.length - 1];
+  if (outputs.length === 0) return last !== undefined && last.value.kind === 'load_const' && last.value.value === '';
+
+  const chain = arm.slice(arm.length - (outputs.length - 1));
+  let acc = outputs[0]!.name;
+  for (let i = 1; i < outputs.length; i++) {
+    const c = chain[i - 1]!;
+    const v = c.value;
+    if (v.kind !== 'call' || v.func !== 'cat' || v.args.length !== 2 || v.args[0] !== acc || v.args[1] !== outputs[i]!.name) return false;
+    acc = c.name;
+  }
+  if (last!.name !== acc) return false;
+  const counts = new Map<string, number>();
+  collectNames(arm, counts);
+  return [...outputs, ...(outputs.length > 1 ? chain : [])].every((b) => {
+    const inner = new Map<string, number>();
+    for (const n of nested(b.value)) collectNames(n, inner);
+    return (counts.get(b.name) ?? 0) - (inner.get(b.name) ?? 0) === 1;
+  });
+}
+
 function describe(v: ANFValue): string {
   switch (v.kind) {
     case 'load_param': return `load_param ${v.name}`;
@@ -420,7 +472,8 @@ function scaffoldError(method: string, detail: string): Error {
  * N-101: refuse a StatefulSmartContract `--ir` program any of whose public
  * methods lacks, reorders or alters the scaffolding the frontend injects.
  * Checked per public method, in program order: (0) no output intrinsic sits in
- * a loop body, which no continuation commits to (F-0987); (1) the auto-injected
+ * a loop body, which no continuation commits to (F-0987), and every if arm
+ * with outputs ends in a value that commits to all of them; (1) the auto-injected
  * parameters; (2) the prologue; (3) the continuation; (4) every scaffolding
  * binding, and every output the continuation commits to, is bound exactly once
  * and shares no property or parameter name.
@@ -437,6 +490,13 @@ export function assertIrStatefulScaffolding(program: ANFProgram): void {
     if (loopOutput !== undefined) {
       throw new Error(
         `IR validation: stateful method '${method.name}' declares ${loopOutput} inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output`,
+      );
+    }
+
+    const arm = uncommittedArm(method.body);
+    if (arm !== undefined) {
+      throw new Error(
+        `IR validation: stateful method '${method.name}' declares outputs in an if arm whose value does not commit to them: the ${arm.arm} arm of '${arm.name}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none`,
       );
     }
 

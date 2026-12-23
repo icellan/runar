@@ -199,6 +199,71 @@ fn loop_body_output(bindings: &[ANFBinding], in_loop: bool) -> Option<&'static s
     None
 }
 
+/// F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
+/// outputs. The continuation commits to an output-carrying `if` through the value
+/// of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+/// its outputs (state, then data; a nested output-carrying `if` counts once), or
+/// with empty bytes when it has none. Any other last binding leaves an output
+/// uncommitted. A name in that chain must be bound once in the arm.
+/// Returns (arm, `if` name).
+fn uncommitted_arm(bindings: &[ANFBinding]) -> Option<(&'static str, &str)> {
+    for b in bindings {
+        if let ANFValue::If { then, else_branch, .. } = &b.value {
+            if holds(b, is_state_output) || holds(b, is_data_output) {
+                if !arm_commits_its_outputs(then) {
+                    return Some(("then", &b.name));
+                }
+                if !arm_commits_its_outputs(else_branch) {
+                    return Some(("else", &b.name));
+                }
+            }
+        }
+        for n in nested(&b.value) {
+            if let Some(hit) = uncommitted_arm(n) {
+                return Some(hit);
+            }
+        }
+    }
+    None
+}
+
+fn holds(b: &ANFBinding, pred: fn(&ANFValue) -> bool) -> bool {
+    contains(std::slice::from_ref(b), pred)
+}
+
+fn arm_commits_its_outputs(arm: &[ANFBinding]) -> bool {
+    let mut outputs: Vec<&ANFBinding> = arm.iter().filter(|b| holds(b, is_state_output)).collect();
+    outputs.extend(arm.iter().filter(|b| holds(b, is_data_output) && !holds(b, is_state_output)));
+    let last = match arm.last() {
+        Some(b) => b,
+        None => return false,
+    };
+    if outputs.is_empty() {
+        return matches!(&last.value, ANFValue::LoadConst { value } if value.as_str() == Some(""));
+    }
+    let chain = &arm[arm.len() - (outputs.len() - 1)..];
+    let mut acc = &outputs[0].name;
+    for (c, o) in chain.iter().zip(&outputs[1..]) {
+        match &c.value {
+            ANFValue::Call { func, args } if func == "cat" && args.len() == 2 && args[0] == *acc && args[1] == o.name => {}
+            _ => return false,
+        }
+        acc = &c.name;
+    }
+    if last.name != *acc {
+        return false;
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    collect_names(arm, &mut counts);
+    outputs.into_iter().chain(chain).all(|b| {
+        let mut inner: HashMap<String, usize> = HashMap::new();
+        for n in nested(&b.value) {
+            collect_names(n, &mut inner);
+        }
+        counts.get(&b.name).copied().unwrap_or(0) - inner.get(&b.name).copied().unwrap_or(0) == 1
+    })
+}
+
 /// The frontend's side-effect summary, read off the IR (update_prop is a state
 /// mutation, add_output / add_raw_output a state output, add_data_output a
 /// data output) at any depth and through method_calls to private methods.
@@ -382,6 +447,12 @@ pub(crate) fn check_ir_stateful_scaffolding(program: &ANFProgram) -> Result<(), 
             return Err(format!(
                 "IR validation: stateful method '{}' declares {} inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output",
                 m.name, kind
+            ));
+        }
+        if let Some((arm, name)) = uncommitted_arm(&m.body) {
+            return Err(format!(
+                "IR validation: stateful method '{}' declares outputs in an if arm whose value does not commit to them: the {} arm of '{}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none",
+                m.name, arm, name
             ));
         }
         let (needs_change, includes_change, needs_new_amount) = shape(program, m);

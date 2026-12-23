@@ -212,6 +212,64 @@ public final class StatefulScaffold {
     }
 
     /**
+     * F-0987 sibling: the first {@code if} arm, at any depth, whose value does not commit to its
+     * outputs. The continuation commits to an output-carrying {@code if} through the value
+     * of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+     * its outputs (state, then data; a nested output-carrying {@code if} counts once), or
+     * with empty bytes when it has none. Any other last binding leaves an output
+     * uncommitted. A name in that chain must be bound once in the arm.
+     * Returns {arm, name of the if}, or null.
+     */
+    private static String[] uncommittedArm(List<AnfBinding> bindings) {
+        for (AnfBinding b : bindings) {
+            if (b.value() instanceof If iff && (contains(List.of(b), true) || contains(List.of(b), false))) {
+                if (!armCommitsItsOutputs(iff.thenBranch())) return new String[] {"then", b.name()};
+                if (!armCommitsItsOutputs(iff.elseBranch())) return new String[] {"else", b.name()};
+            }
+            for (List<AnfBinding> n : nested(b.value())) {
+                String[] hit = uncommittedArm(n);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    private static boolean armCommitsItsOutputs(List<AnfBinding> arm) {
+        if (arm == null || arm.isEmpty()) return false;
+        List<AnfBinding> outputs = new ArrayList<>();
+        List<AnfBinding> data = new ArrayList<>();
+        for (AnfBinding b : arm) {
+            if (contains(List.of(b), true)) outputs.add(b);
+            else if (contains(List.of(b), false)) data.add(b);
+        }
+        outputs.addAll(data);
+        AnfBinding last = arm.get(arm.size() - 1);
+        if (outputs.isEmpty()) {
+            return last.value() instanceof LoadConst lc && lc.value() instanceof BytesConst bc && bc.hex().isEmpty();
+        }
+        List<AnfBinding> chain = arm.subList(arm.size() - (outputs.size() - 1), arm.size());
+        String acc = outputs.get(0).name();
+        for (int i = 0; i < chain.size(); i++) {
+            if (!(chain.get(i).value() instanceof Call c) || !"cat".equals(c.func())
+                    || !List.of(acc, outputs.get(i + 1).name()).equals(c.args())) {
+                return false;
+            }
+            acc = chain.get(i).name();
+        }
+        if (!last.name().equals(acc)) return false;
+        Map<String, Integer> counts = new HashMap<>();
+        collectNames(arm, counts);
+        List<AnfBinding> checked = new ArrayList<>(outputs);
+        checked.addAll(chain);
+        for (AnfBinding b : checked) {
+            Map<String, Integer> inner = new HashMap<>();
+            for (List<AnfBinding> n : nested(b.value())) collectNames(n, inner);
+            if (counts.getOrDefault(b.name(), 0) - inner.getOrDefault(b.name(), 0) != 1) return false;
+        }
+        return true;
+    }
+
+    /**
      * The frontend's side-effect summary, read off the IR (update_prop is a
      * state mutation, add_output / add_raw_output a state output,
      * add_data_output a data output) at any depth and through method_calls to
@@ -359,6 +417,13 @@ public final class StatefulScaffold {
                 throw new RuntimeException("IR validation: stateful method '" + m.name() + "' declares " + loopOutput
                     + " inside a loop body: a loop body lowers into its own scope, so the state continuation never"
                     + " commits to that output");
+            }
+            String[] arm = uncommittedArm(m.body());
+            if (arm != null) {
+                throw new RuntimeException("IR validation: stateful method '" + m.name() + "' declares outputs in an if"
+                    + " arm whose value does not commit to them: the " + arm[0] + " arm of '" + arm[1] + "' must end with"
+                    + " the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it"
+                    + " declares none");
             }
             boolean[] shape = shape(methods, m);
             boolean needsChange = shape[0];

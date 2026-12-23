@@ -214,6 +214,67 @@ fn loopBodyOutput(bindings: []const types.ANFBinding, in_loop: bool) ?[]const u8
     return null;
 }
 
+/// F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
+/// outputs. The continuation commits to an output-carrying `if` through the value
+/// of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+/// its outputs (state, then data; a nested output-carrying `if` counts once), or
+/// with empty bytes when it has none. Any other last binding leaves an output
+/// uncommitted. A name in that chain must be bound once in the arm.
+const UncommittedArm = struct { arm: []const u8, name: []const u8 };
+
+fn uncommittedArm(alloc: std.mem.Allocator, bindings: []const types.ANFBinding) Error!?UncommittedArm {
+    for (bindings, 0..) |b, i| {
+        switch (b.value) {
+            .@"if" => |v| {
+                const self = bindings[i .. i + 1];
+                if (contains(self, isStateOutput) or contains(self, isDataOutput)) {
+                    if (!try armCommitsItsOutputs(alloc, v.then)) return .{ .arm = "then", .name = b.name };
+                    if (!try armCommitsItsOutputs(alloc, v.@"else")) return .{ .arm = "else", .name = b.name };
+                }
+                if (try uncommittedArm(alloc, v.then)) |hit| return hit;
+                if (try uncommittedArm(alloc, v.@"else")) |hit| return hit;
+            },
+            .loop => |v| if (try uncommittedArm(alloc, v.body)) |hit| return hit,
+            else => {},
+        }
+    }
+    return null;
+}
+
+fn armCommitsItsOutputs(alloc: std.mem.Allocator, arm: []const types.ANFBinding) Error!bool {
+    if (arm.len == 0) return false;
+    var outputs: std.ArrayListUnmanaged(*const types.ANFBinding) = .empty;
+    defer outputs.deinit(alloc);
+    for (arm, 0..) |*b, i| {
+        if (contains(arm[i .. i + 1], isStateOutput)) try outputs.append(alloc, b);
+    }
+    for (arm, 0..) |*b, i| {
+        const self = arm[i .. i + 1];
+        if (contains(self, isDataOutput) and !contains(self, isStateOutput)) try outputs.append(alloc, b);
+    }
+    const last = arm[arm.len - 1];
+    if (outputs.items.len == 0) {
+        return last.value == .load_const and last.value.load_const.value == .string and last.value.load_const.value.string.len == 0;
+    }
+    const chain = arm[arm.len - (outputs.items.len - 1) ..];
+    var acc = outputs.items[0].name;
+    for (chain, outputs.items[1..]) |c, o| {
+        if (c.value != .call) return false;
+        const call = c.value.call;
+        if (!std.mem.eql(u8, call.func, "cat") or call.args.len != 2 or
+            !std.mem.eql(u8, call.args[0], acc) or !std.mem.eql(u8, call.args[1], o.name)) return false;
+        acc = c.name;
+    }
+    if (!std.mem.eql(u8, last.name, acc)) return false;
+    for (outputs.items) |o| {
+        if (countName(arm, o.name) - countInside(o, o.name) != 1) return false;
+    }
+    for (chain) |c| {
+        if (countName(arm, c.name) != 1) return false;
+    }
+    return true;
+}
+
 const Effects = struct { mutates: bool = false, state: bool = false, data: bool = false };
 
 /// The frontend's side-effect summary, read off the IR (update_prop is a state
@@ -394,6 +455,14 @@ pub fn check(alloc: std.mem.Allocator, properties: []const types.ANFProperty, me
             required_fields.setDiag(
                 "IR validation: stateful method '{s}' declares {s} inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output",
                 .{ m.name, kind },
+            );
+            return Error.StatefulScaffoldMismatch;
+        }
+
+        if (try uncommittedArm(alloc, m.body)) |hit| {
+            required_fields.setDiag(
+                "IR validation: stateful method '{s}' declares outputs in an if arm whose value does not commit to them: the {s} arm of '{s}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none",
+                .{ m.name, hit.arm, hit.name },
             );
             return Error.StatefulScaffoldMismatch;
         }

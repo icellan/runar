@@ -188,6 +188,77 @@ func scaffoldLoopBodyOutput(bindings []ir.ANFBinding, inLoop bool) string {
 	return ""
 }
 
+// scaffoldUncommittedArm (F-0987 sibling) returns the first `if` arm, at any depth, whose value does not commit to its
+// outputs. The continuation commits to an output-carrying `if` through the value
+// of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+// its outputs (state, then data; a nested output-carrying `if` counts once), or
+// with empty bytes when it has none. Any other last binding leaves an output
+// uncommitted. A name in that chain must be bound once in the arm.
+func scaffoldUncommittedArm(bindings []ir.ANFBinding) (arm, name string) {
+	for i := range bindings {
+		v := &bindings[i].Value
+		if v.Kind == "if" && (scaffoldContains(bindings[i:i+1], scaffoldStateOutputKinds) || scaffoldContains(bindings[i:i+1], scaffoldDataOutputKinds)) {
+			if !scaffoldArmCommitsItsOutputs(v.Then) {
+				return "then", bindings[i].Name
+			}
+			if !scaffoldArmCommitsItsOutputs(v.Else) {
+				return "else", bindings[i].Name
+			}
+		}
+		for _, n := range scaffoldNested(v) {
+			if a, nm := scaffoldUncommittedArm(n); a != "" {
+				return a, nm
+			}
+		}
+	}
+	return "", ""
+}
+
+func scaffoldArmCommitsItsOutputs(arm []ir.ANFBinding) bool {
+	var outputs, data []*ir.ANFBinding
+	for i := range arm {
+		if scaffoldContains(arm[i:i+1], scaffoldStateOutputKinds) {
+			outputs = append(outputs, &arm[i])
+		} else if scaffoldContains(arm[i:i+1], scaffoldDataOutputKinds) {
+			data = append(data, &arm[i])
+		}
+	}
+	outputs = append(outputs, data...)
+	if len(outputs) == 0 {
+		if len(arm) == 0 {
+			return false
+		}
+		last := &arm[len(arm)-1].Value
+		return last.Kind == "load_const" && last.ConstString != nil && *last.ConstString == ""
+	}
+	checked := outputs
+	chain := arm[len(arm)-(len(outputs)-1):]
+	acc := outputs[0].Name
+	for i := range chain {
+		v := &chain[i].Value
+		if v.Kind != "call" || v.Func != "cat" || len(v.Args) != 2 || v.Args[0] != acc || v.Args[1] != outputs[i+1].Name {
+			return false
+		}
+		acc = chain[i].Name
+		checked = append(checked, &chain[i])
+	}
+	if arm[len(arm)-1].Name != acc {
+		return false
+	}
+	counts := map[string]int{}
+	scaffoldCollectNames(arm, counts)
+	for _, b := range checked {
+		inner := map[string]int{}
+		for _, n := range scaffoldNested(&b.Value) {
+			scaffoldCollectNames(n, inner)
+		}
+		if counts[b.Name]-inner[b.Name] != 1 {
+			return false
+		}
+	}
+	return true
+}
+
 // The frontend's side-effect summary, read off the IR (update_prop is a state
 // mutation, add_output / add_raw_output a state output, add_data_output a data
 // output) at any depth and through method_calls to private methods.
@@ -385,6 +456,9 @@ func checkIRStatefulScaffolding(program *ir.ANFProgram) error {
 		// (0) F-0987: no output the continuation cannot commit to.
 		if kind := scaffoldLoopBodyOutput(m.Body, false); kind != "" {
 			return fmt.Errorf("IR validation: stateful method '%s' declares %s inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output", m.Name, kind)
+		}
+		if arm, name := scaffoldUncommittedArm(m.Body); arm != "" {
+			return fmt.Errorf("IR validation: stateful method '%s' declares outputs in an if arm whose value does not commit to them: the %s arm of '%s' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none", m.Name, arm, name)
 		}
 		needsChange, includesChange, needsNewAmount := scaffoldShape(program, m)
 
