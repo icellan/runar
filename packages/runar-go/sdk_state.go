@@ -971,6 +971,11 @@ func stateFieldInt64(value interface{}, label string, fieldType string, width in
 		if math.Abs(v) >= 9223372036854775808.0 {
 			reject(strconv.FormatFloat(v, 'f', -1, 64))
 		}
+		// F-0447: above 2^53-1 the float is no longer the integer the caller
+		// meant (same bound as nativeInteger).
+		if math.Abs(v) > 1<<53-1 {
+			notInteger("a float64 above 2^53-1; pass an int64 or *big.Int")
+		}
 	case string:
 		s := strings.TrimSuffix(v, "n")
 		if n, ok := new(big.Int).SetString(s, 10); ok && tooWide(n) {

@@ -3323,12 +3323,12 @@ func (c *RunarContract) getPublicMethods() []ABIMethod {
 
 // reviveJSONValue converts a value that may have been serialized as a BigInt
 // string with "n" suffix (e.g. "0n", "1000n", "-42n") when the field type is
-// "bigint" or "int". This handles the case where artifacts are loaded via
+// numeric (numericArgTypes). This handles the case where artifacts are loaded via
 // standard JSON parsing without a custom reviver. The result is an int64 when
 // the number fits and a *big.Int otherwise (F-0447: never truncated). A value
 // that is not an integer is returned unchanged; seedInitialValue refuses it.
 func reviveJSONValue(value interface{}, fieldType string) interface{} {
-	if fieldType != "bigint" && fieldType != "int" {
+	if !numericArgTypes[fieldType] {
 		return value
 	}
 	var n *big.Int
@@ -3361,13 +3361,13 @@ func reviveJSONValue(value interface{}, fieldType string) interface{} {
 }
 
 // seedInitialValue (F-0447) stores a state field's compile-time initialValue.
-// A bigint / int field (scalar or FixedArray leaf) whose initialValue is not an
+// A numeric field (scalar or FixedArray leaf) whose initialValue is not an
 // integer, or whose arrays do not match the declared dimensions, is a malformed
 // artifact: refused on a fresh contract, left unseeded on a restore (which
 // replaces the state from the chain).
 func (c *RunarContract) seedInitialValue(field StateField, restoring bool) {
 	v := field.InitialValue
-	if leaf := unwrapFixedArrayLeaf(field.Type); leaf == "bigint" || leaf == "int" {
+	if leaf := unwrapFixedArrayLeaf(field.Type); numericArgTypes[leaf] {
 		revived, ok := reviveIntegerTree(v, parseFixedArrayDims(field.Type), leaf)
 		if !ok {
 			if !restoring {

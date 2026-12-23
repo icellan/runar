@@ -42,4 +42,15 @@ RSpec.describe 'F-0447 bigint initialValue' do
     art = artifact(['9007199254740993n', -5], type: 'FixedArray<bigint, 2>', fixed: true)
     expect(Runar::SDK::RunarContract.new(art, []).get_state['n']).to eq([9_007_199_254_740_993, -5])
   end
+
+  %w[int RabinSig RabinPubKey].each do |type|
+    it "applies the bigint rule to #{type}" do
+      expect { Runar::SDK::RunarContract.new(artifact('12x3n', type: type), []) }
+        .to raise_error(ArgumentError, /is not an integer/)
+      art = artifact(%w[0n 12x3n], type: "FixedArray<#{type}, 2>", fixed: true)
+      expect { Runar::SDK::RunarContract.new(art, []) }.to raise_error(ArgumentError, /is not an integer/)
+      big = artifact('9007199254740993n', type: type)
+      expect(Runar::SDK::RunarContract.new(big, []).get_state['n']).to eq(9_007_199_254_740_993)
+    end
+  end
 end

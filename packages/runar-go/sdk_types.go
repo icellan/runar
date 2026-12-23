@@ -379,7 +379,7 @@ type StateField struct {
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
 }
 
-// UnmarshalJSON keeps the numbers of a bigint / int initialValue exact, as
+// UnmarshalJSON keeps the numbers of a numeric (numericArgTypes) initialValue exact, as
 // json.Number, whether the field is a scalar or a (nested) FixedArray. The Go
 // compiler writes them as bare JSON numbers, and the default float64 rounds
 // anything above 2^53 (F-0447). Other fields decode as usual.
@@ -389,7 +389,7 @@ func (f *StateField) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return err
 	}
-	if leaf := unwrapFixedArrayLeaf(p.Type); p.InitialValue != nil && (leaf == "bigint" || leaf == "int") {
+	if leaf := unwrapFixedArrayLeaf(p.Type); p.InitialValue != nil && numericArgTypes[leaf] {
 		var raw struct {
 			InitialValue json.RawMessage `json:"initialValue"`
 		}

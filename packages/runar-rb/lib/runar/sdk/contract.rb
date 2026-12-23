@@ -1753,7 +1753,7 @@ module Runar
       end
 
       def revive_json_value(value, field_type)
-        return value unless %w[bigint int].include?(field_type)
+        return value unless NUMERIC_ARG_TYPES.include?(field_type)
 
         # F-0447: String#to_i reads "12x3n" as 12, so only a whole decimal
         # integer (or an integral Float within 2^53) is accepted.
