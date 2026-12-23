@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"reflect"
@@ -31,6 +32,28 @@ type ANFProperty struct {
 	Type         string      `json:"type"`
 	Readonly     bool        `json:"readonly"`
 	InitialValue interface{} `json:"initialValue,omitempty"`
+}
+
+// UnmarshalJSON keeps a numeric property's initialValue exact, as
+// StateField.UnmarshalJSON does: the Go compiler writes a bare JSON number and
+// float64 rounds anything above 2^53 (F-0447).
+func (p *ANFProperty) UnmarshalJSON(data []byte) error {
+	type plain ANFProperty
+	var d plain
+	if err := json.Unmarshal(data, &d); err != nil {
+		return err
+	}
+	if _, isNumber := d.InitialValue.(float64); isNumber && numericArgTypes[d.Type] {
+		var raw struct {
+			InitialValue json.Number `json:"initialValue"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		d.InitialValue = raw.InitialValue
+	}
+	*p = ANFProperty(d)
+	return nil
 }
 
 // ANFMethod describes a contract method in ANF IR.
@@ -611,7 +634,7 @@ func runMethod(
 		if v, ok := currentState[prop.Name]; ok {
 			env[prop.Name] = v
 		} else if prop.InitialValue != nil {
-			env[prop.Name] = prop.InitialValue
+			env[prop.Name] = reviveJSONValue(prop.InitialValue, prop.Type)
 		} else if idx, ok := ctorIdx[prop.Name]; ok && idx < len(constructorArgs) {
 			env[prop.Name] = constructorArgs[idx]
 		}
