@@ -13,6 +13,8 @@ import RunarVerification.Stack.CompSim.CompileHexSafeFullWrappers
 import RunarVerification.Stack.CompSim.CompileHexSafeActivePins
 import RunarVerification.Stack.CompSim.CompileHexSafeComplete
 import RunarVerification.Stack.CompSim.VerifierSoundness
+import RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone
+import RunarVerification.Stack.CompSim.ConcreteSpendWitnesses
 
 open RunarVerification ANF ConstantFold Pipeline Stack Script
 
@@ -180,6 +182,12 @@ private theorem theoremExistenceChecks : True := by
   let _ := @RunarVerification.Stack.CompSim.ConsensusHardening.runOps_canonOpsExt_cleanStack_shape
   let _ := @RunarVerification.Stack.CompSim.ConsensusHardening.runParsedBytes_statefulCleanStack_shape
   let _ := @RunarVerification.Stack.CompSim.CleanStackParsed.runParsedBytes_cleanStackParsed_shape
+  let _ := @RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_splits_codePart_and_state
+  let _ := @RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_capstone
+  let _ := @RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
+  let _ := @RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkBuildCodeScript_of_tree_eq_directEmit
+  let _ := @RunarVerification.Stack.CompSim.ConcreteSpendWitnesses.ecdsaVerifyDerSecp256k1_anySPubKey_eq
+  let _ := @RunarVerification.Stack.CompSim.ConcreteSpendWitnesses.ecdsaVerifySecp256k1_sign_k1_sound
   trivial
 
 /-- Certify `pEff` either directly or (unless `requireDirect = true`) under canonical
@@ -806,6 +814,219 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
                       hardening := some hard, profile := some prof, compiledBytes := nBytes,
                       error := some s!"Byte mismatch at byte {diffIdx}: lean={nBytes}B vs expected={expHex.length / 2}B" }
 
+/-- Wave 72B: Result of `--verify-deployed <spec.json>` translation validation of a concrete
+deployed locking script against `DeployedLockingScriptCapstone.sdkGetLockingScript`. -/
+structure DeployedVerifyResult where
+  name : String
+  ok : Bool
+  deployedByteMatch : Bool
+  codePrefixClean : Bool
+  inscriptionClean : Bool
+  deployedMinimalData : Bool
+  stateSplitExact : Bool
+  templateVerified : Option Bool
+  codeBytes : Nat
+  codePartBytes : Nat
+  deployedBytes : Nat
+  theoremName : String
+  error : Option String
+  deriving Repr
+
+def DeployedVerifyResult.toJson (r : DeployedVerifyResult) : String :=
+  let tvJson := match r.templateVerified with
+    | some true => "true"
+    | some false => "false"
+    | none => "null"
+  s!"\{\"schemaVersion\":2,\"mode\":\"verify-deployed\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"deployedByteMatch\":{r.deployedByteMatch},\"codePrefixClean\":{r.codePrefixClean},\"inscriptionClean\":{r.inscriptionClean},\"deployedMinimalData\":{r.deployedMinimalData},\"stateSplitExact\":{r.stateSplitExact},\"templateVerified\":{tvJson},\"codeBytes\":{r.codeBytes},\"codePartBytes\":{r.codePartBytes},\"deployedBytes\":{r.deployedBytes},\"theorem\":\"{jsonEscape r.theoremName}\",\"error\":{optStrJson r.error}}"
+
+private def getOptJsonField (j : Lean.Json) (k : String) : Option Lean.Json :=
+  match j.getObjVal? k with
+  | .ok v => if v.isNull then none else some v
+  | .error _ => none
+
+private def parseNatField (j : Lean.Json) (k : String) : Except String Nat := do
+  let v ← j.getObjVal? k
+  v.getNat?
+
+private def parseCtorSlots (j : Lean.Json) :
+    Except String (List CompSim.DeployedLockingScriptCapstone.SdkConstructorSlot) := do
+  match getOptJsonField j "constructorSlots" with
+  | none => return []
+  | some arrJ =>
+      let arr ← arrJ.getArr?
+      let mut out : List CompSim.DeployedLockingScriptCapstone.SdkConstructorSlot := []
+      for item in arr do
+        let pi ← parseNatField item "paramIndex"
+        let bo ← parseNatField item "byteOffset"
+        out := out ++ [{ paramIndex := pi, byteOffset := bo }]
+      return out
+
+private def parseCodeSepSlots (j : Lean.Json) :
+    Except String (List CompSim.DeployedLockingScriptCapstone.SdkCodeSepIndexSlot) := do
+  match getOptJsonField j "codeSepIndexSlots" with
+  | none => return []
+  | some arrJ =>
+      let arr ← arrJ.getArr?
+      let mut out : List CompSim.DeployedLockingScriptCapstone.SdkCodeSepIndexSlot := []
+      for item in arr do
+        let bo ← parseNatField item "byteOffset"
+        let ci ← parseNatField item "codeSepIndex"
+        out := out ++ [{ byteOffset := bo, codeSepIndex := ci }]
+      return out
+
+private def parseCodePartLenSlots (j : Lean.Json) :
+    Except String (List CompSim.DeployedLockingScriptCapstone.SdkCodePartLenSlot) := do
+  match getOptJsonField j "codePartLenSlots" with
+  | none => return []
+  | some arrJ =>
+      let arr ← arrJ.getArr?
+      let mut out : List CompSim.DeployedLockingScriptCapstone.SdkCodePartLenSlot := []
+      for item in arr do
+        let bo ← parseNatField item "byteOffset"
+        out := out ++ [{ byteOffset := bo }]
+      return out
+
+private def parseEncodedCtorArgs (j : Lean.Json) : Except String (Array ByteArray) := do
+  match getOptJsonField j "encodedConstructorArgs" with
+  | none => return #[]
+  | some arrJ =>
+      let arr ← arrJ.getArr?
+      let mut out : Array ByteArray := #[]
+      for item in arr do
+        let s ← item.getStr?
+        match ANF.parseHex? (normalizeHex s) with
+        | some bs => out := out.push bs
+        | none => throw s!"invalid hex in encodedConstructorArgs: {s}"
+      return out
+
+private def parseInscriptionOpt (j : Lean.Json) :
+    Except String (Option CompSim.DeployedLockingScriptCapstone.SdkInscription) := do
+  match getOptJsonField j "inscription" with
+  | none => return none
+  | some insJ =>
+      let ct ← (← insJ.getObjVal? "contentType").getStr?
+      let dHex ←
+        match getOptJsonField insJ "dataHex" with
+        | some v => v.getStr?
+        | none => (← insJ.getObjVal? "data").getStr?
+      match ANF.parseHex? (normalizeHex dHex) with
+      | some dBytes => return some { contentType := ct.toUTF8, data := dBytes }
+      | none => throw s!"invalid hex in inscription.dataHex: {dHex}"
+
+/-- Translation-validate a concrete deployed locking script specification JSON against Lean's
+verified `DeployedLockingScriptCapstone.sdkGetLockingScript` model (+ optional template IR). -/
+def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Bool)
+    (requireDirect : Bool) (ecOpt : Bool) : DeployedVerifyResult :=
+  let thm := "RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone"
+  let fail (nm msg : String) : DeployedVerifyResult :=
+    { name := nm, ok := false, deployedByteMatch := false, codePrefixClean := false,
+      inscriptionClean := false, deployedMinimalData := false, stateSplitExact := false,
+      templateVerified := none, codeBytes := 0, codePartBytes := 0, deployedBytes := 0,
+      theoremName := thm, error := some msg }
+  match Lean.Json.parse specJson with
+  | .error e => fail "deployed" s!"JSON parse failed: {e}"
+  | .ok j =>
+      let nm := match getOptJsonField j "name" with
+        | some v => (v.getStr?.toOption).getD "deployed"
+        | none => "deployed"
+      match (do
+        let tplHex ← (← j.getObjVal? "templateHex").getStr?
+        let depHex ← (← j.getObjVal? "deployedHex").getStr?
+        let tplBytes ← match ANF.parseHex? (normalizeHex tplHex) with
+          | some bs => pure bs
+          | none => throw "invalid hex in templateHex"
+        let depBytes ← match ANF.parseHex? (normalizeHex depHex) with
+          | some bs => pure bs
+          | none => throw "invalid hex in deployedHex"
+        let ctorSlots ← parseCtorSlots j
+        let csSlots ← parseCodeSepSlots j
+        let lenSlots ← parseCodePartLenSlots j
+        let encArgs ← parseEncodedCtorArgs j
+        let ins? ← parseInscriptionOpt j
+        let state? ← match getOptJsonField j "stateHex" with
+          | none => pure none
+          | some sv =>
+              let sh ← sv.getStr?
+              let norm := normalizeHex sh
+              if norm.isEmpty then pure none
+              else match ANF.parseHex? norm with
+                | some sb => pure (some sb)
+                | none => throw "invalid hex in stateHex"
+        pure (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, state?)) with
+      | .error e => fail nm e
+      | .ok (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, state?) =>
+          let (tplVer?, tplErr?) : Option Bool × Option String :=
+            match getOptJsonField j "ir" with
+            | none => (none, none)
+            | some irJ =>
+                let vr := verifyOne nm fold allowUncertified (Lean.Json.compress irJ) (some tplHex) requireDirect ecOpt
+                (some vr.ok, if vr.ok then none else some s!"template IR verification failed: {vr.error.getD "unknown"}")
+          let artifact : CompSim.DeployedLockingScriptCapstone.SdkArtifact :=
+            { templateBytes := tplBytes
+              constructorSlots := ctorSlots
+              codeSepIndexSlots := csSlots
+              codePartLenSlots := lenSlots }
+          let encArgFn (idx : Nat) : ByteArray :=
+            encArgs.getD idx (ByteArray.mk #[0x00])
+          match CompSim.DeployedLockingScriptCapstone.sdkBuildCodeScript artifact encArgFn ins?,
+                CompSim.DeployedLockingScriptCapstone.sdkGetCodePart artifact encArgFn ins?,
+                CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript artifact encArgFn ins? state? with
+          | some codeBs, some codePartBs, some computedDep =>
+              let depMatch := computedDep == depBytes
+              let codeClean := CompSim.BsvConsensusSemantics.codePrefixCleanForOpReturn codeBs.toList 0
+              let insClean := match ins? with
+                | none => true
+                | some ins => decide (ins.contentType.size < 2 ^ 32) && decide (ins.data.size < 2 ^ 32)
+              let depMin := checkMinimalDataBytesFast codeBs
+              let splitExact := CompSim.BsvConsensusSemantics.splitTopLevelOpReturn computedDep == (codePartBs, state?)
+              let tplOk := tplVer?.getD true
+              let ok := depMatch && codeClean && insClean && depMin && splitExact && tplOk
+              let err? :=
+                if let some te := tplErr? then some te
+                else if !depMatch then
+                  let diff := firstDiffByte (normalizeHex (ANF.toHex computedDep)) (normalizeHex (ANF.toHex depBytes))
+                  some s!"deployed script mismatch at byte {diff.getD 0}: leanSdk={computedDep.size}B vs deployedHex={depBytes.size}B"
+                else if !codeClean then some "code prefix contains top-level OP_RETURN or unbalanced IF"
+                else if !insClean then some "inscription exceeds 2^32 byte limit"
+                else if !depMin then some "spliced code script failed BIP-62 MINIMALDATA check"
+                else if !splitExact then some "post-Genesis OP_RETURN state split did not match (codePart, stateTail?)"
+                else none
+              { name := nm, ok, deployedByteMatch := depMatch, codePrefixClean := codeClean,
+                inscriptionClean := insClean, deployedMinimalData := depMin, stateSplitExact := splitExact,
+                templateVerified := tplVer?, codeBytes := codeBs.size, codePartBytes := codePartBs.size,
+                deployedBytes := computedDep.size, theoremName := thm, error := err? }
+          | _, _, _ =>
+              fail nm "sdkGetLockingScript failed (invalid codePartLenSlots or slot bounds)"
+
+/-- Wave 72A: Run concrete end-to-end strict-BSV ECDSA-signed spend witnesses. -/
+def runConcreteWitnessesCmd (jsonOut : Bool) : IO UInt32 := do
+  let (allOk, reports) := CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
+  if jsonOut then
+    let items := reports.map fun r =>
+      s!"\{\"contract\":\"{jsonEscape r.contractName}\",\"acceptedValid\":{r.acceptedValid},\"rejectedBadSig\":{r.rejectedBadSig},\"rejectedBadSpend\":{r.rejectedBadSpend},\"compiledBytes\":{r.compiledBytes},\"deployedBytes\":{r.deployedBytes},\"detail\":\"{jsonEscape r.detail}\"}"
+    IO.println s!"\{\"schemaVersion\":2,\"mode\":\"concrete-witnesses\",\"ok\":{allOk},\"witnesses\":[{String.intercalate "," items}]}"
+  else
+    let passed := (reports.filter fun r => r.acceptedValid && r.rejectedBadSig && r.rejectedBadSpend).length
+    IO.println s!"runarVerify --verify-concrete-witnesses: {passed}/{reports.length} strict-BSV ECDSA spend witnesses passed (ok={allOk})"
+    for r in reports do
+      IO.println s!"  {r.contractName} ({r.compiledBytes}B code / {r.deployedBytes}B deployed): {r.detail}"
+  return if allOk then 0 else 1
+
+/-- Built-in self-test for `--verify-deployed` (Wave 72B): checks valid + tampered deployed scripts. -/
+private def runVerifyDeployedSelfChecks : Array String := Id.run do
+  let mut errs : Array String := #[]
+  let validSpec :=
+    "{\"name\":\"sample-deployed-full\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"03aabbccab540429000000819c69510063036f7264510a746578742f706c61696e000568656c6c6f686adead\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"codeSepIndexSlots\":[{\"byteOffset\":2,\"codeSepIndex\":1}],\"codePartLenSlots\":[{\"byteOffset\":4}],\"encodedConstructorArgs\":[\"03aabbcc\"],\"inscription\":{\"contentType\":\"text/plain\",\"dataHex\":\"68656c6c6f\"},\"stateHex\":\"dead\"}"
+  let rValid := verifyDeployedJson validSpec false false false false
+  if !rValid.ok then
+    errs := errs.push s!"[verify-deployed] valid sample rejected: {rValid.error.getD "unknown"}"
+  let tamperedSpec :=
+    "{\"name\":\"sample-deployed-tampered\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"03aabbccab540429000000819c69510063036f7264510a746578742f706c61696e000568656c6c6f686adeae\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"codeSepIndexSlots\":[{\"byteOffset\":2,\"codeSepIndex\":1}],\"codePartLenSlots\":[{\"byteOffset\":4}],\"encodedConstructorArgs\":[\"03aabbcc\"],\"inscription\":{\"contentType\":\"text/plain\",\"dataHex\":\"68656c6c6f\"},\"stateHex\":\"dead\"}"
+  let rTampered := verifyDeployedJson tamperedSpec false false false false
+  if rTampered.ok || rTampered.deployedByteMatch then
+    errs := errs.push "[verify-deployed] tampered deployed script was unexpectedly accepted"
+  return errs
+
 /-- Run `--self-test` across `../conformance/tests` in both fold-OFF and fold-ON modes.
 Wave 54 (audit finding D5): live byte-exactness is now checked on ALL 102 in-scope fixtures
 (no 100KB cutoff — all 17 multi-MB crypto anchors are live-compiled and byte-compared!). -/
@@ -873,7 +1094,17 @@ def runSelfTest : IO UInt32 := do
         else
           failures := failures.push s!"[fold-on] {e.fileName}: {rOn.error.getD "unknown"}"
 
-  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified ({offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}; {deferred} deferred, {failures.size} failures)"
+  -- Wave 72A: live strict-BSV ECDSA-signed spend witnesses (P2PKH, Auction.bid, SimpleNFT.transfer, FungibleToken.transfer)
+  let (witnessOk, witnessReports) := CompSim.ConcreteSpendWitnesses.runAllConcreteSpendWitnesses
+  if !witnessOk then
+    for wr in witnessReports do
+      if !(wr.acceptedValid && wr.rejectedBadSig && wr.rejectedBadSpend) then
+        failures := failures.push s!"[concrete-witness] {wr.contractName}: {wr.detail}"
+  -- Wave 72B: `--verify-deployed` valid + tampered checks
+  for dErr in runVerifyDeployedSelfChecks do
+    failures := failures.push dErr
+
+  IO.println s!"runarVerify --self-test: fold-OFF {offCertified}/{total} certified ({offByteExact}/{offCertified} live byte-exact, cleanStack={offCleanStack}/{offCertified}, minimalData={offMinimalData}/{offCertified}, fullWrapper={offFullWrapper}/{offCertified}, pinAligned={offPinAligned}/{offCertified}), fold-ON {onCertified}/{total} certified (cleanStack={onCleanStack}/{onCertified}, minimalData={onMinimalData}/{onCertified}, fullWrapper={onFullWrapper}/{onCertified}, pinAligned={onPinAligned}/{onCertified}; {deferred} deferred, concreteWitnesses={witnessReports.length} ok={witnessOk}, {failures.size} failures)"
   for f in failures do
     IO.println s!"  FAIL: {f}"
   return if failures.isEmpty then 0 else 1
@@ -921,6 +1152,8 @@ def printUsage : IO Unit := do
   IO.println "Usage:"
   IO.println "  runarVerify [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] [--hex <hex>] <ir.json> [script.hex]"
   IO.println "  runarVerify --batch [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] <manifest.tsv>"
+  IO.println "  runarVerify --verify-deployed [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] <deployed-spec.json>"
+  IO.println "  runarVerify --verify-concrete-witnesses [--json]"
   IO.println "  runarVerify --self-test"
 
 end RunarVerify
@@ -931,6 +1164,8 @@ def main (args : List String) : IO UInt32 := do
     return 0
   if args.contains "--self-test" then
     return ← RunarVerify.runSelfTest
+  if args.contains "--verify-concrete-witnesses" then
+    return ← RunarVerify.runConcreteWitnessesCmd (args.contains "--json")
 
   let mut fold := false
   let mut ecOpt := false
@@ -938,6 +1173,7 @@ def main (args : List String) : IO UInt32 := do
   let mut allowUncertified := false
   let mut requireDirect := false
   let mut batchPath? : Option String := none
+  let mut deployedPath? : Option String := none
   let mut inlineHex? : Option String := none
   let mut positional : List String := []
   let mut i := 0
@@ -951,6 +1187,9 @@ def main (args : List String) : IO UInt32 := do
     | some "--batch" =>
         batchPath? := args[i + 1]?
         i := i + 2
+    | some "--verify-deployed" =>
+        deployedPath? := args[i + 1]?
+        i := i + 2
     | some "--hex" =>
         inlineHex? := args[i + 1]?
         i := i + 2
@@ -958,6 +1197,18 @@ def main (args : List String) : IO UInt32 := do
         positional := positional ++ [a]
         i := i + 1
     | none => i := i + 1
+
+  if let some dp := deployedPath? then
+    let specJson ← IO.FS.readFile dp
+    let dr := RunarVerify.verifyDeployedJson specJson fold allowUncertified requireDirect ecOpt
+    if jsonOut then
+      IO.println dr.toJson
+    else
+      if dr.ok then
+        IO.println s!"DEPLOYED VERIFIED: {dr.name} ({dr.codeBytes}B code / {dr.codePartBytes}B codePart / {dr.deployedBytes}B deployed, clean={dr.codePrefixClean}, minimalData={dr.deployedMinimalData}, stateSplitExact={dr.stateSplitExact}) — {dr.theoremName}"
+      else
+        IO.println s!"DEPLOYED FAILED: {dr.name} — {dr.error.getD "unknown error"}"
+    return if dr.ok then 0 else 1
 
   if let some bp := batchPath? then
     return ← RunarVerify.runBatch bp fold ecOpt jsonOut allowUncertified requireDirect
