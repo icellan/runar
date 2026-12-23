@@ -90,6 +90,12 @@ runar deploy <artifact-path> [options]
 | `--key <wif>` | Yes | WIF-encoded private key for funding the deployment |
 | `--satoshis <n>` | No (default: `10000`) | Amount of satoshis to lock in the contract UTXO |
 | `--args <values...>` | When the constructor has parameters | Constructor values in ABI order: integers decimal, byte strings hex, booleans `true`/`false` |
+| `--require-lean-cert` | No | Refuse to broadcast unless the artifact carries an acceptable `leanCertificate` with `deployment: "direct"` and the final locking script equals the certified `artifact.script` byte for byte |
+| `--allow-stateful-prefix` | No | With `--require-lean-cert`, also accept a stateful contract's locking script of the form `artifact.script`, then `OP_RETURN` (`6a`), then state bytes. No effect on its own |
+
+**What `--require-lean-cert` does not guarantee.** `deploy` does not run Lean and the certificate is not signed. The CLI checks the fields written in the artifact JSON (theorem name prefix, `deployment`, `fold`, zero compiler axioms, no `native_decide`) and that `scriptSha256` matches `artifact.script`. Anyone who can edit the artifact can write a certificate that passes, so use it only with artifacts you compiled yourself or otherwise trust. To have Lean check the script, compile with `runar compile --verify-lean`.
+
+The exact-match rule refuses any contract whose final script differs from the template, including one with constructor arguments spliced into it (such as `P2PKH` with `--args`). With `--allow-stateful-prefix`, only the code before `OP_RETURN` is compared; the state bytes are not certified. The check says nothing about whether the contract's logic or the values passed to `--args` are what you intended.
 
 **Example:**
 
