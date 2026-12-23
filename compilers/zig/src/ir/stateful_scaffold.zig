@@ -219,29 +219,42 @@ fn loopBodyOutput(bindings: []const types.ANFBinding, in_loop: bool) ?[]const u8
 /// of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
 /// its outputs (state, then data; a nested output-carrying `if` counts once), or
 /// with empty bytes when it has none. Any other last binding leaves an output
-/// uncommitted. A name in that chain must be bound once in the arm.
+/// uncommitted. A name in that chain must be bound once in the arm and must not be
+/// a property, a parameter or a binding that precedes the arm: a reader of that name
+/// would otherwise take the output in its place.
 const UncommittedArm = struct { arm: []const u8, name: []const u8 };
 
-fn uncommittedArm(alloc: std.mem.Allocator, bindings: []const types.ANFBinding) Error!?UncommittedArm {
+/// `taken` holds the names in scope; this call's additions are popped on return.
+fn uncommittedArm(alloc: std.mem.Allocator, bindings: []const types.ANFBinding, taken: *std.ArrayListUnmanaged([]const u8)) Error!?UncommittedArm {
+    const mark = taken.items.len;
+    defer taken.shrinkRetainingCapacity(mark);
     for (bindings, 0..) |b, i| {
         switch (b.value) {
             .@"if" => |v| {
                 const self = bindings[i .. i + 1];
                 if (contains(self, isStateOutput) or contains(self, isDataOutput)) {
-                    if (!try armCommitsItsOutputs(alloc, v.then)) return .{ .arm = "then", .name = b.name };
-                    if (!try armCommitsItsOutputs(alloc, v.@"else")) return .{ .arm = "else", .name = b.name };
+                    if (!try armCommitsItsOutputs(alloc, v.then, taken.items)) return .{ .arm = "then", .name = b.name };
+                    if (!try armCommitsItsOutputs(alloc, v.@"else", taken.items)) return .{ .arm = "else", .name = b.name };
                 }
-                if (try uncommittedArm(alloc, v.then)) |hit| return hit;
-                if (try uncommittedArm(alloc, v.@"else")) |hit| return hit;
+                if (try uncommittedArm(alloc, v.then, taken)) |hit| return hit;
+                if (try uncommittedArm(alloc, v.@"else", taken)) |hit| return hit;
             },
-            .loop => |v| if (try uncommittedArm(alloc, v.body)) |hit| return hit,
+            .loop => |v| if (try uncommittedArm(alloc, v.body, taken)) |hit| return hit,
             else => {},
         }
+        try taken.append(alloc, b.name);
     }
     return null;
 }
 
-fn armCommitsItsOutputs(alloc: std.mem.Allocator, arm: []const types.ANFBinding) Error!bool {
+fn isTaken(taken: []const []const u8, name: []const u8) bool {
+    for (taken) |t| {
+        if (std.mem.eql(u8, t, name)) return true;
+    }
+    return false;
+}
+
+fn armCommitsItsOutputs(alloc: std.mem.Allocator, arm: []const types.ANFBinding, taken: []const []const u8) Error!bool {
     if (arm.len == 0) return false;
     var outputs: std.ArrayListUnmanaged(*const types.ANFBinding) = .empty;
     defer outputs.deinit(alloc);
@@ -267,10 +280,10 @@ fn armCommitsItsOutputs(alloc: std.mem.Allocator, arm: []const types.ANFBinding)
     }
     if (!std.mem.eql(u8, last.name, acc)) return false;
     for (outputs.items) |o| {
-        if (countName(arm, o.name) - countInside(o, o.name) != 1) return false;
+        if (countName(arm, o.name) - countInside(o, o.name) != 1 or isTaken(taken, o.name)) return false;
     }
     for (chain) |c| {
-        if (countName(arm, c.name) != 1) return false;
+        if (countName(arm, c.name) != 1 or isTaken(taken, c.name)) return false;
     }
     return true;
 }
@@ -459,9 +472,13 @@ pub fn check(alloc: std.mem.Allocator, properties: []const types.ANFProperty, me
             return Error.StatefulScaffoldMismatch;
         }
 
-        if (try uncommittedArm(alloc, m.body)) |hit| {
+        var in_scope: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer in_scope.deinit(alloc);
+        for (properties) |p| try in_scope.append(alloc, p.name);
+        for (m.params) |p| try in_scope.append(alloc, p.name);
+        if (try uncommittedArm(alloc, m.body, &in_scope)) |hit| {
             required_fields.setDiag(
-                "IR validation: stateful method '{s}' declares outputs in an if arm whose value does not commit to them: the {s} arm of '{s}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none",
+                "IR validation: stateful method '{s}' declares outputs in an if arm whose value does not commit to them: the {s} arm of '{s}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none; each name in that chain must be bound once, and be used by no property, parameter or earlier binding",
                 .{ m.name, hit.arm, hit.name },
             );
             return Error.StatefulScaffoldMismatch;

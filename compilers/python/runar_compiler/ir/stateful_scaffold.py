@@ -164,29 +164,33 @@ def _loop_body_output(bindings: list[ANFBinding], in_loop: bool = False) -> str 
     return None
 
 
-def _uncommitted_arm(bindings: list[ANFBinding]) -> tuple[str, str] | None:
+def _uncommitted_arm(bindings: list[ANFBinding], in_scope: set[str]) -> tuple[str, str] | None:
     """F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
     outputs. The continuation commits to an output-carrying `if` through the value
     of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
     its outputs (state, then data; a nested output-carrying `if` counts once), or
     with empty bytes when it has none. Any other last binding leaves an output
-    uncommitted. A name in that chain must be bound once in the arm.
+    uncommitted. A name in that chain must be bound once in the arm and must not be
+    a property, a parameter or a binding that precedes the arm: a reader of that name
+    would otherwise take the output in its place.
     Returns (arm, `if` name)."""
+    taken = set(in_scope)
     for b in bindings:
         v = b.value
         if v.kind == "if" and _contains([b], _STATE_OUTPUT_KINDS | _DATA_OUTPUT_KINDS):
-            if not _arm_commits_its_outputs(v.then or []):
+            if not _arm_commits_its_outputs(v.then or [], taken):
                 return "then", b.name
-            if not _arm_commits_its_outputs(v.else_ or []):
+            if not _arm_commits_its_outputs(v.else_ or [], taken):
                 return "else", b.name
         for n in _nested(v):
-            hit = _uncommitted_arm(n)
+            hit = _uncommitted_arm(n, taken)
             if hit is not None:
                 return hit
+        taken.add(b.name)
     return None
 
 
-def _arm_commits_its_outputs(arm: list[ANFBinding]) -> bool:
+def _arm_commits_its_outputs(arm: list[ANFBinding], taken: set[str]) -> bool:
     state = [b for b in arm if _contains([b], _STATE_OUTPUT_KINDS)]
     data = [
         b for b in arm
@@ -210,7 +214,7 @@ def _arm_commits_its_outputs(arm: list[ANFBinding]) -> bool:
         inner: dict[str, int] = {}
         for n in _nested(b.value):
             _collect_names(n, inner)
-        if counts[b.name] - inner.get(b.name, 0) != 1:
+        if counts[b.name] - inner.get(b.name, 0) != 1 or b.name in taken:
             return False
     return True
 
@@ -378,13 +382,14 @@ def stateful_scaffold_error(program: ANFProgram) -> str | None:
                 f"a loop body lowers into its own scope, so the state continuation never "
                 f"commits to that output"
             )
-        arm = _uncommitted_arm(m.body)
+        arm = _uncommitted_arm(m.body, props | {p.name for p in m.params})
         if arm is not None:
             return (
                 f"stateful method '{m.name}' declares outputs in an if arm whose value does "
                 f"not commit to them: the {arm[0]} arm of '{arm[1]}' must end with the "
                 f"concatenation of its outputs (state outputs, then data outputs), or with "
-                f"empty bytes when it declares none"
+                f"empty bytes when it declares none; each name in that chain must be bound once, "
+                f"and be used by no property, parameter or earlier binding"
             )
         needs_change, includes_change, needs_new_amount = _shape(program, m)
 

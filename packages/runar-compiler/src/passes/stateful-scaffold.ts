@@ -322,24 +322,28 @@ function loopBodyOutputKind(bindings: ANFBinding[], inLoop = false): string | un
  * of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
  * its outputs (state, then data; a nested output-carrying `if` counts once), or
  * with empty bytes when it has none. Any other last binding leaves an output
- * uncommitted. A name in that chain must be bound once in the arm.
+ * uncommitted. A name in that chain must be bound once in the arm and must not be
+ * a property, a parameter or a binding that precedes the arm: a reader of that name
+ * would otherwise take the output in its place.
  */
-function uncommittedArm(bindings: ANFBinding[]): { arm: string; name: string } | undefined {
+function uncommittedArm(bindings: ANFBinding[], inScope: Iterable<string>): { arm: string; name: string } | undefined {
+  const taken = new Set(inScope);
   for (const b of bindings) {
     const v = b.value;
     if (v.kind === 'if' && nested(v).some((n) => containsKind(n, OUTPUT_STATE_KINDS) || containsKind(n, DATA_OUTPUT_KINDS))) {
-      if (!armCommitsItsOutputs(v.then ?? [])) return { arm: 'then', name: b.name };
-      if (!armCommitsItsOutputs(v.else ?? [])) return { arm: 'else', name: b.name };
+      if (!armCommitsItsOutputs(v.then ?? [], taken)) return { arm: 'then', name: b.name };
+      if (!armCommitsItsOutputs(v.else ?? [], taken)) return { arm: 'else', name: b.name };
     }
     for (const n of nested(v)) {
-      const hit = uncommittedArm(n);
+      const hit = uncommittedArm(n, taken);
       if (hit !== undefined) return hit;
     }
+    taken.add(b.name);
   }
   return undefined;
 }
 
-function armCommitsItsOutputs(arm: ANFBinding[]): boolean {
+function armCommitsItsOutputs(arm: ANFBinding[], taken: Set<string>): boolean {
   const state: ANFBinding[] = [];
   const data: ANFBinding[] = [];
   for (const b of arm) {
@@ -364,7 +368,7 @@ function armCommitsItsOutputs(arm: ANFBinding[]): boolean {
   return [...outputs, ...(outputs.length > 1 ? chain : [])].every((b) => {
     const inner = new Map<string, number>();
     for (const n of nested(b.value)) collectNames(n, inner);
-    return (counts.get(b.name) ?? 0) - (inner.get(b.name) ?? 0) === 1;
+    return (counts.get(b.name) ?? 0) - (inner.get(b.name) ?? 0) === 1 && !taken.has(b.name);
   });
 }
 
@@ -493,10 +497,10 @@ export function assertIrStatefulScaffolding(program: ANFProgram): void {
       );
     }
 
-    const arm = uncommittedArm(method.body);
+    const arm = uncommittedArm(method.body, [...propNames, ...method.params.map((p) => p.name)]);
     if (arm !== undefined) {
       throw new Error(
-        `IR validation: stateful method '${method.name}' declares outputs in an if arm whose value does not commit to them: the ${arm.arm} arm of '${arm.name}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none`,
+        `IR validation: stateful method '${method.name}' declares outputs in an if arm whose value does not commit to them: the ${arm.arm} arm of '${arm.name}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none; each name in that chain must be bound once, and be used by no property, parameter or earlier binding`,
       );
     }
 

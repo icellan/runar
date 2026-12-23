@@ -3,6 +3,7 @@ package compiler
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"strings"
 
@@ -193,28 +194,32 @@ func scaffoldLoopBodyOutput(bindings []ir.ANFBinding, inLoop bool) string {
 // of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
 // its outputs (state, then data; a nested output-carrying `if` counts once), or
 // with empty bytes when it has none. Any other last binding leaves an output
-// uncommitted. A name in that chain must be bound once in the arm.
-func scaffoldUncommittedArm(bindings []ir.ANFBinding) (arm, name string) {
+// uncommitted. A name in that chain must be bound once in the arm and must not be
+// a property, a parameter or a binding that precedes the arm: a reader of that name
+// would otherwise take the output in its place.
+func scaffoldUncommittedArm(bindings []ir.ANFBinding, inScope map[string]bool) (arm, name string) {
+	taken := maps.Clone(inScope)
 	for i := range bindings {
 		v := &bindings[i].Value
 		if v.Kind == "if" && (scaffoldContains(bindings[i:i+1], scaffoldStateOutputKinds) || scaffoldContains(bindings[i:i+1], scaffoldDataOutputKinds)) {
-			if !scaffoldArmCommitsItsOutputs(v.Then) {
+			if !scaffoldArmCommitsItsOutputs(v.Then, taken) {
 				return "then", bindings[i].Name
 			}
-			if !scaffoldArmCommitsItsOutputs(v.Else) {
+			if !scaffoldArmCommitsItsOutputs(v.Else, taken) {
 				return "else", bindings[i].Name
 			}
 		}
 		for _, n := range scaffoldNested(v) {
-			if a, nm := scaffoldUncommittedArm(n); a != "" {
+			if a, nm := scaffoldUncommittedArm(n, taken); a != "" {
 				return a, nm
 			}
 		}
+		taken[bindings[i].Name] = true
 	}
 	return "", ""
 }
 
-func scaffoldArmCommitsItsOutputs(arm []ir.ANFBinding) bool {
+func scaffoldArmCommitsItsOutputs(arm []ir.ANFBinding, taken map[string]bool) bool {
 	var outputs, data []*ir.ANFBinding
 	for i := range arm {
 		if scaffoldContains(arm[i:i+1], scaffoldStateOutputKinds) {
@@ -252,7 +257,7 @@ func scaffoldArmCommitsItsOutputs(arm []ir.ANFBinding) bool {
 		for _, n := range scaffoldNested(&b.Value) {
 			scaffoldCollectNames(n, inner)
 		}
-		if counts[b.Name]-inner[b.Name] != 1 {
+		if counts[b.Name]-inner[b.Name] != 1 || taken[b.Name] {
 			return false
 		}
 	}
@@ -457,8 +462,12 @@ func checkIRStatefulScaffolding(program *ir.ANFProgram) error {
 		if kind := scaffoldLoopBodyOutput(m.Body, false); kind != "" {
 			return fmt.Errorf("IR validation: stateful method '%s' declares %s inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output", m.Name, kind)
 		}
-		if arm, name := scaffoldUncommittedArm(m.Body); arm != "" {
-			return fmt.Errorf("IR validation: stateful method '%s' declares outputs in an if arm whose value does not commit to them: the %s arm of '%s' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none", m.Name, arm, name)
+		inScope := maps.Clone(props)
+		for _, p := range m.Params {
+			inScope[p.Name] = true
+		}
+		if arm, name := scaffoldUncommittedArm(m.Body, inScope); arm != "" {
+			return fmt.Errorf("IR validation: stateful method '%s' declares outputs in an if arm whose value does not commit to them: the %s arm of '%s' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none; each name in that chain must be bound once, and be used by no property, parameter or earlier binding", m.Name, arm, name)
 		}
 		needsChange, includesChange, needsNewAmount := scaffoldShape(program, m)
 

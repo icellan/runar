@@ -217,24 +217,28 @@ public final class StatefulScaffold {
      * of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
      * its outputs (state, then data; a nested output-carrying {@code if} counts once), or
      * with empty bytes when it has none. Any other last binding leaves an output
-     * uncommitted. A name in that chain must be bound once in the arm.
+     * uncommitted. A name in that chain must be bound once in the arm and must not be
+     * a property, a parameter or a binding that precedes the arm: a reader of that name
+     * would otherwise take the output in its place.
      * Returns {arm, name of the if}, or null.
      */
-    private static String[] uncommittedArm(List<AnfBinding> bindings) {
+    private static String[] uncommittedArm(List<AnfBinding> bindings, Set<String> inScope) {
+        Set<String> taken = new HashSet<>(inScope);
         for (AnfBinding b : bindings) {
             if (b.value() instanceof If iff && (contains(List.of(b), true) || contains(List.of(b), false))) {
-                if (!armCommitsItsOutputs(iff.thenBranch())) return new String[] {"then", b.name()};
-                if (!armCommitsItsOutputs(iff.elseBranch())) return new String[] {"else", b.name()};
+                if (!armCommitsItsOutputs(iff.thenBranch(), taken)) return new String[] {"then", b.name()};
+                if (!armCommitsItsOutputs(iff.elseBranch(), taken)) return new String[] {"else", b.name()};
             }
             for (List<AnfBinding> n : nested(b.value())) {
-                String[] hit = uncommittedArm(n);
+                String[] hit = uncommittedArm(n, taken);
                 if (hit != null) return hit;
             }
+            taken.add(b.name());
         }
         return null;
     }
 
-    private static boolean armCommitsItsOutputs(List<AnfBinding> arm) {
+    private static boolean armCommitsItsOutputs(List<AnfBinding> arm, Set<String> taken) {
         if (arm == null || arm.isEmpty()) return false;
         List<AnfBinding> outputs = new ArrayList<>();
         List<AnfBinding> data = new ArrayList<>();
@@ -264,7 +268,7 @@ public final class StatefulScaffold {
         for (AnfBinding b : checked) {
             Map<String, Integer> inner = new HashMap<>();
             for (List<AnfBinding> n : nested(b.value())) collectNames(n, inner);
-            if (counts.getOrDefault(b.name(), 0) - inner.getOrDefault(b.name(), 0) != 1) return false;
+            if (counts.getOrDefault(b.name(), 0) - inner.getOrDefault(b.name(), 0) != 1 || taken.contains(b.name())) return false;
         }
         return true;
     }
@@ -418,12 +422,15 @@ public final class StatefulScaffold {
                     + " inside a loop body: a loop body lowers into its own scope, so the state continuation never"
                     + " commits to that output");
             }
-            String[] arm = uncommittedArm(m.body());
+            Set<String> inScope = new HashSet<>(propNames);
+            for (AnfParam p : m.params()) inScope.add(p.name());
+            String[] arm = uncommittedArm(m.body(), inScope);
             if (arm != null) {
                 throw new RuntimeException("IR validation: stateful method '" + m.name() + "' declares outputs in an if"
                     + " arm whose value does not commit to them: the " + arm[0] + " arm of '" + arm[1] + "' must end with"
                     + " the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it"
-                    + " declares none");
+                    + " declares none; each name in that chain must be bound once, and be used by no property, parameter"
+                    + " or earlier binding");
             }
             boolean[] shape = shape(methods, m);
             boolean needsChange = shape[0];

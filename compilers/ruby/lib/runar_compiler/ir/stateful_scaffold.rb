@@ -181,24 +181,28 @@ module RunarCompiler
       # of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
       # its outputs (state, then data; a nested output-carrying `if` counts once), or
       # with empty bytes when it has none. Any other last binding leaves an output
-      # uncommitted. A name in that chain must be bound once in the arm.
+      # uncommitted. A name in that chain must be bound once in the arm and must not be
+      # a property, a parameter or a binding that precedes the arm: a reader of that name
+      # would otherwise take the output in its place.
       # Returns [arm, +if+ name] or nil.
-      def self.uncommitted_arm(bindings)
+      def self.uncommitted_arm(bindings, in_scope)
+        taken = in_scope.dup
         bindings.each do |b|
           v = b.value
           if v.kind == "if" && (contains?([b], STATE_OUTPUT_KINDS) || contains?([b], DATA_OUTPUT_KINDS))
-            return ["then", b.name] unless arm_commits_its_outputs?(v.then || [])
-            return ["else", b.name] unless arm_commits_its_outputs?(v.else_ || [])
+            return ["then", b.name] unless arm_commits_its_outputs?(v.then || [], taken)
+            return ["else", b.name] unless arm_commits_its_outputs?(v.else_ || [], taken)
           end
           nested(v).each do |n|
-            hit = uncommitted_arm(n)
+            hit = uncommitted_arm(n, taken)
             return hit unless hit.nil?
           end
+          taken << b.name
         end
         nil
       end
 
-      def self.arm_commits_its_outputs?(arm)
+      def self.arm_commits_its_outputs?(arm, taken)
         state, rest = arm.partition { |b| contains?([b], STATE_OUTPUT_KINDS) }
         outputs = state + rest.select { |b| contains?([b], DATA_OUTPUT_KINDS) }
         last = arm.last
@@ -219,7 +223,7 @@ module RunarCompiler
         (outputs + chain).all? do |b|
           inner = Hash.new(0)
           nested(b.value).each { |n| collect_names(n, inner) }
-          counts[b.name] - inner[b.name] == 1
+          counts[b.name] - inner[b.name] == 1 && !taken.include?(b.name)
         end
       end
 
@@ -366,12 +370,13 @@ module RunarCompiler
                    "commits to that output"
           end
 
-          arm, if_name = uncommitted_arm(m.body)
+          arm, if_name = uncommitted_arm(m.body, props | m.params.map(&:name))
           unless arm.nil?
             return "stateful method '#{m.name}' declares outputs in an if arm whose value does " \
                    "not commit to them: the #{arm} arm of '#{if_name}' must end with the " \
                    "concatenation of its outputs (state outputs, then data outputs), or with " \
-                   "empty bytes when it declares none"
+                   "empty bytes when it declares none; each name in that chain must be bound once, " \
+                   "and be used by no property, parameter or earlier binding"
           end
 
           needs_change, includes_change, needs_new_amount = shape(program, m)

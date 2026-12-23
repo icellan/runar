@@ -204,25 +204,29 @@ fn loop_body_output(bindings: &[ANFBinding], in_loop: bool) -> Option<&'static s
 /// of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
 /// its outputs (state, then data; a nested output-carrying `if` counts once), or
 /// with empty bytes when it has none. Any other last binding leaves an output
-/// uncommitted. A name in that chain must be bound once in the arm.
+/// uncommitted. A name in that chain must be bound once in the arm and must not be
+/// a property, a parameter or a binding that precedes the arm: a reader of that name
+/// would otherwise take the output in its place.
 /// Returns (arm, `if` name).
-fn uncommitted_arm(bindings: &[ANFBinding]) -> Option<(&'static str, &str)> {
+fn uncommitted_arm<'a>(bindings: &'a [ANFBinding], in_scope: &HashSet<&'a str>) -> Option<(&'static str, &'a str)> {
+    let mut taken = in_scope.clone();
     for b in bindings {
         if let ANFValue::If { then, else_branch, .. } = &b.value {
             if holds(b, is_state_output) || holds(b, is_data_output) {
-                if !arm_commits_its_outputs(then) {
+                if !arm_commits_its_outputs(then, &taken) {
                     return Some(("then", &b.name));
                 }
-                if !arm_commits_its_outputs(else_branch) {
+                if !arm_commits_its_outputs(else_branch, &taken) {
                     return Some(("else", &b.name));
                 }
             }
         }
         for n in nested(&b.value) {
-            if let Some(hit) = uncommitted_arm(n) {
+            if let Some(hit) = uncommitted_arm(n, &taken) {
                 return Some(hit);
             }
         }
+        taken.insert(&b.name);
     }
     None
 }
@@ -231,7 +235,7 @@ fn holds(b: &ANFBinding, pred: fn(&ANFValue) -> bool) -> bool {
     contains(std::slice::from_ref(b), pred)
 }
 
-fn arm_commits_its_outputs(arm: &[ANFBinding]) -> bool {
+fn arm_commits_its_outputs(arm: &[ANFBinding], taken: &HashSet<&str>) -> bool {
     let mut outputs: Vec<&ANFBinding> = arm.iter().filter(|b| holds(b, is_state_output)).collect();
     outputs.extend(arm.iter().filter(|b| holds(b, is_data_output) && !holds(b, is_state_output)));
     let last = match arm.last() {
@@ -261,6 +265,7 @@ fn arm_commits_its_outputs(arm: &[ANFBinding]) -> bool {
             collect_names(n, &mut inner);
         }
         counts.get(&b.name).copied().unwrap_or(0) - inner.get(&b.name).copied().unwrap_or(0) == 1
+            && !taken.contains(b.name.as_str())
     })
 }
 
@@ -449,9 +454,11 @@ pub(crate) fn check_ir_stateful_scaffolding(program: &ANFProgram) -> Result<(), 
                 m.name, kind
             ));
         }
-        if let Some((arm, name)) = uncommitted_arm(&m.body) {
+        let mut in_scope = props.clone();
+        in_scope.extend(m.params.iter().map(|p| p.name.as_str()));
+        if let Some((arm, name)) = uncommitted_arm(&m.body, &in_scope) {
             return Err(format!(
-                "IR validation: stateful method '{}' declares outputs in an if arm whose value does not commit to them: the {} arm of '{}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none",
+                "IR validation: stateful method '{}' declares outputs in an if arm whose value does not commit to them: the {} arm of '{}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none; each name in that chain must be bound once, and be used by no property, parameter or earlier binding",
                 m.name, arm, name
             ));
         }
