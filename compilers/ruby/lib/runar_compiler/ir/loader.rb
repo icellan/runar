@@ -109,15 +109,73 @@ module RunarCompiler
       # N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
       Frontend::ReservedNames.assert_no_reserved_ir_names!(d)
 
-      program = anf_program_from_hash(d)
+      program = _program_from_document(d)
+      _assert_program_rules!(program)
+      program
+    end
 
-      # Decode typed constant values from raw JSON
+    # F-0251: hold a program handed over as an object to the loader's rules.
+    # The rules read the shape the loader builds (string-keyed array chains,
+    # decoded constants), so they run on the program the loader would build
+    # from this one's --emit-ir serialization. Raises ArgumentError with the
+    # loader's words. Refuse-only: +program+ itself is never changed.
+    #
+    # The size and nesting bounds are not run: they guard the JSON decoder.
+    # D9 (no SigHashPreimage property) and D25 (continuation binding) are not
+    # run either: test_deserialize_state_types.rb and
+    # test_f0755_partial_fixed_array_bake.rb compile such programs through
+    # this entry.
+    def self.validate_program!(program)
+      require_relative "../cli"
+      begin
+        d = JSON.parse(JSON.generate(CLI._anf_to_camel_dict(program), max_nesting: false), max_nesting: false)
+      rescue JSON::GeneratorError => e
+        raise ArgumentError, "IR validation: #{e.message}"
+      end
+      begin
+        InputLimits.assert_no_json_floats(d)
+      rescue InputLimits::IRFloatValueError => e
+        raise ArgumentError, e.message
+      end
+      RequiredFields.assert!(d)
+      Frontend::ReservedNames.assert_no_reserved_ir_names!(d)
+
+      loaded = _program_from_document(d)
+      program.methods.zip(loaded.methods) { |m, l| _assert_constants_decoded!(m.name, m.body, l.body) }
+      _assert_program_rules!(loaded, d9_and_d25: false)
+    end
+
+    DECODED_CONST_FIELDS = %i[const_bool const_int const_big_int const_string].freeze
+
+    # Codegen reads the decoded constant, the rules read the serialized one:
+    # a program whose two disagree would be checked as one script and
+    # compiled as another.
+    def self._assert_constants_decoded!(method, got, want)
+      (got || []).zip(want || []) do |g, w|
+        gv = g.value
+        wv = w.value
+        if gv.kind == "load_const" && DECODED_CONST_FIELDS.any? { |f| !gv.send(f).eql?(wv.send(f)) }
+          raise ArgumentError, "IR validation: method #{method} binding #{g.name}: the decoded load_const " \
+                               "value does not match its serialized value #{gv.raw_value}; decode the " \
+                               "program with decode_constants (as the IR loader does) before compiling it"
+        end
+        %i[then else_ body].each { |f| _assert_constants_decoded!(method, gv.send(f), wv.send(f)) }
+      end
+    end
+
+    # Build the typed program of a parsed IR document, constants decoded.
+    def self._program_from_document(d)
+      program = anf_program_from_hash(d)
       begin
         decode_constants(program)
       rescue ArgumentError => e
         raise ArgumentError, "decoding constants: #{e.message}"
       end
+      program
+    end
 
+    # The rules that read the decoded program rather than the JSON document.
+    def self._assert_program_rules!(program, d9_and_d25: true)
       # D15 / GK-BUG-015: a repeated method name, before anything looks a
       # method up by name.
       PreimageRules.assert_unique_method_names!(program)
@@ -146,7 +204,7 @@ module RunarCompiler
 
       # D15: D9 / GK-GAP-010 / D14 re-derived on the ANF (shared rule and
       # diagnostics, 7 tiers; see preimage_rules.rb).
-      PreimageRules.assert!(program)
+      PreimageRules.assert!(program, property_rule: d9_and_d25)
 
       # D26: IR input skips typecheck's locktime-domain rule (stateless and
       # stateful programs alike; see locktime_domain.rb).
@@ -160,7 +218,7 @@ module RunarCompiler
       # input (SINGLE, or the hidden spent-outpoint field); checked last among
       # the IR frontend rules so every earlier, more specific diagnostic keeps
       # precedence. See stateful_scaffold.rb.
-      if _effective_parent_class(program) == "StatefulSmartContract"
+      if d9_and_d25 && _effective_parent_class(program) == "StatefulSmartContract"
         d25_err = StatefulScaffold.continuation_binding_error(program)
         raise ArgumentError, d25_err if d25_err
       end
@@ -169,8 +227,6 @@ module RunarCompiler
       # (ref_scope.rb). Last, so every earlier IR rule keeps its own
       # diagnostic. S1 runs after stack lowering (compiler.rb).
       RefScope.assert!(program)
-
-      program
     end
 
     # Load an ANF IR program from a JSON file on disk.

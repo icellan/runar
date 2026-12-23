@@ -721,7 +721,7 @@ module RunarCompiler
   # compileFromIR never folds IR input. Force folding off here; peephole still folds.
   def self.compile_from_ir(ir_path, disable_constant_folding: false, constructor_args: nil)
     program = _load_ir(ir_path)
-    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
+    _compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
   end
 
   # Compile from raw ANF IR JSON bytes.
@@ -731,7 +731,7 @@ module RunarCompiler
   # @return [Artifact]
   def self.compile_from_ir_bytes(data, disable_constant_folding: false, constructor_args: nil)
     program = _load_ir_from_bytes(data)
-    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
+    _compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
   end
 
   # Compile a parsed ANF program to a Runar artifact.
@@ -741,13 +741,27 @@ module RunarCompiler
   # @param constructor_args [Hash, nil] property values to bake. N-095: validated
   #   and baked as the source pipeline does (and TS compileFromANF / Rust F-103),
   #   before folding and the EC optimizer. The caller's program is not mutated.
-  # @param ir_input [Boolean] true from the IR entry points: runs F-0164 S1
-  #   (unique property names) after stack lowering.
+  #
+  # F-0251: the program is first held to the IR loader's rules
+  # (IR.validate_program!), so a caller-built program is refused as the same
+  # program read from an IR file is. The IR and source entry points call
+  # _compile_from_program: the loader has run these rules already, and the
+  # source path's ANF comes from this tier's own frontend.
   # @return [Artifact]
-  def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil, ir_input: false)
+  def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil)
+    require_relative "ir/loader"
+    IR.validate_program!(program)
+    _compile_from_program(program, disable_constant_folding: disable_constant_folding,
+                                   constructor_args: constructor_args, ir_input: true)
+  end
+
+  # @param ir_input [Boolean] true for a program that did not come from this
+  #   tier's frontend: runs F-0164 S1 (unique property names) after stack
+  #   lowering.
+  # @return [Artifact]
+  def self._compile_from_program(program, disable_constant_folding: false, constructor_args: nil, ir_input: false)
     # F-0173: a method_call must name a private method (or getStateScript).
-    # Also run here, not only in the IR loader, so a caller-built program is
-    # held to it (see ir/method_call_targets.rb).
+    # Run on the source path too (see ir/method_call_targets.rb).
     IR::MethodCallTargets.assert!(program)
 
     _assert_constructor_args_record!(program, constructor_args)
@@ -796,6 +810,7 @@ module RunarCompiler
       stack_methods: stack_methods
     )
   end
+  private_class_method :_compile_from_program
 
   # Compile a source file through all passes to a Runar artifact.
   #
@@ -873,7 +888,7 @@ module RunarCompiler
     warnings += Frontend::EmbedAlwaysDCE.collect_warnings(expanded_contract, program)
 
     # Feed into existing compilation pipeline (passes 4.25-6)
-    artifact = compile_from_program(program, disable_constant_folding: disable_constant_folding)
+    artifact = _compile_from_program(program, disable_constant_folding: disable_constant_folding)
     [artifact, warnings]
   end
 

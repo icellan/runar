@@ -1051,7 +1051,7 @@ pub fn compile_from_program_with_options(program: &ir::ANFProgram, opts: &Compil
 /// every program that did not come through this tier's own frontend (which
 /// already enforced them on the AST). The source path passes false: its ANF
 /// can nest far deeper than any IR input (N-264), and the rules are proven
-/// there already.
+/// there already. It has run the EC optimizer too, so that is skipped as well.
 fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, preimage_rules_apply: bool) -> Result<RunarArtifact, String> {
     // N-285: see compile_from_source_str_with_options.
     refusal::init();
@@ -1155,8 +1155,15 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     // Pass 4.5: EC optimization (in case we receive unoptimized ANF from IR).
     // Delegates internally to frontend::dce for dead-binding cleanup after any
     // EC rewrite; with no rewrite, no DCE runs (F-219).
-    let optimized = guarded_pass("ec optimization", || frontend::anf_optimize::optimize_ec(program))
-        .map_err(|e| e.message)?;
+    // F-0251: the source path has already run it. A second pass can rewrite
+    // what the first one's cleanup exposed, and then this route's script
+    // differs from the CLI route's and from every other tier's.
+    let optimized = if preimage_rules_apply {
+        guarded_pass("ec optimization", || frontend::anf_optimize::optimize_ec(program))
+            .map_err(|e| e.message)?
+    } else {
+        program
+    };
 
     // Pass 5: Stack lowering
     let mut stack_methods = lower_to_stack(&optimized)?;
