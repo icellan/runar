@@ -493,8 +493,8 @@ fn collect_output_names<'a>(bindings: &'a [ANFBinding], in_arm: bool, names: &mu
 /// Lowering finds every value by name on one stack, and inlines private methods
 /// onto it. So a committed name must be plain (a hidden caller slot is called
 /// `<name>#...`, an implicit one starts with `_`), and no parameter, loop
-/// variable, `if` result or load_param / load_prop may use it. A method_call
-/// drops the slot its object names, so that object must be an `@this` binding.
+/// variable, `if` result or load_param / load_prop may use it. (A method_call
+/// drops the slot its object names; S4 in ir/ref_scope.rs covers that.)
 /// A private method's own bindings may share a committed name, as the frontends'
 /// `t<N>` do: lowering hides the caller's slot during the call (X-0004).
 fn slot_capture_problem(method: &ANFMethod, reached: &[&ANFMethod], committed: &[&str]) -> Option<String> {
@@ -517,30 +517,10 @@ fn slot_capture_problem(method: &ANFMethod, reached: &[&ANFMethod], committed: &
             )
         })
     };
-    fn classify<'a>(bindings: &'a [ANFBinding], values: &mut HashSet<&'a str>, this_refs: &mut HashSet<&'a str>) {
-        for b in bindings {
-            match &b.value {
-                ANFValue::LoadConst { value } if value.as_str() == Some("@this") => {
-                    this_refs.insert(&b.name);
-                    continue;
-                }
-                ANFValue::If { results, .. } => values.extend(results.iter().map(String::as_str)),
-                ANFValue::Loop { iter_var, .. } => {
-                    values.insert(iter_var);
-                }
-                _ => {}
-            }
-            values.insert(&b.name);
-            for n in nested(&b.value) {
-                classify(n, values, this_refs);
-            }
-        }
-    }
     fn walk(
         m: &ANFMethod,
         bindings: &[ANFBinding],
         uses: &dyn Fn(&ANFMethod, &str, &str) -> Option<String>,
-        is_this: &dyn Fn(&str) -> bool,
     ) -> Option<String> {
         for b in bindings {
             let hit = match &b.value {
@@ -548,17 +528,13 @@ fn slot_capture_problem(method: &ANFMethod, reached: &[&ANFMethod], committed: &
                 ANFValue::If { results, .. } => results.iter().find_map(|r| uses(m, "an if result", r)),
                 ANFValue::LoadParam { name, .. } => uses(m, "a load_param name", name),
                 ANFValue::LoadProp { name, .. } => uses(m, "a load_prop name", name),
-                ANFValue::MethodCall { object, .. } if !is_this(object) => Some(format!(
-                    "has a method_call in '{}' on object '{}', which is not bound to @this only: the call drops the value of that name",
-                    m.name, object
-                )),
                 _ => None,
             };
             if hit.is_some() {
                 return hit;
             }
             for n in nested(&b.value) {
-                let hit = walk(m, n, uses, is_this);
+                let hit = walk(m, n, uses);
                 if hit.is_some() {
                     return hit;
                 }
@@ -570,10 +546,7 @@ fn slot_capture_problem(method: &ANFMethod, reached: &[&ANFMethod], committed: &
         if let Some(hit) = m.params.iter().find_map(|p| uses(m, "a parameter", &p.name)) {
             return Some(hit);
         }
-        let mut values: HashSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
-        let mut this_refs: HashSet<&str> = HashSet::new();
-        classify(&m.body, &mut values, &mut this_refs);
-        let hit = walk(m, &m.body, &uses, &|o| this_refs.contains(o) && !values.contains(o));
+        let hit = walk(m, &m.body, &uses);
         if hit.is_some() {
             return hit;
         }

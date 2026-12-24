@@ -7,7 +7,7 @@
 # diagnostics, 7 tiers); read its header for the full spec. In short: S1 no
 # two properties share a name; S2 every operand ref (stack lowering's
 # collect_refs minus load_param.name and the method_call object, which
-# lowering drops only when a slot of that name exists; an empty add_output
+# S4 covers; an empty add_output
 # preimage is exempt) names a binding made EARLIER in the same block or an
 # enclosing one, an enclosing loop's iterVar, or a parameter (always in
 # scope; F-0164 R2 stays OPEN, see ir-ref-scope.ts). Arm and loop-body
@@ -121,7 +121,13 @@ module RunarCompiler
       # S3 for bindings (F-0987): no binding or loop variable of a method may have a
       # property's name. Its slot would answer `load_prop`, and the state continuation,
       # in place of the property. Every frontend spells such a local `<p>@local`.
-      def self.assert_local_names!(bindings, props, method)
+      # Runs after stack lowering, so a refusal lowering raises keeps its own message.
+      def self.assert_local_names!(program)
+        props = Set.new(program.properties.map(&:name))
+        program.methods.each { |m| check_local_names(m.body, props, m.name) unless m.name == "constructor" }
+      end
+
+      def self.check_local_names(bindings, props, method)
         (bindings || []).each do |b|
           raise ArgumentError, local_property_message(method, "binding", b.name) if props.include?(b.name)
 
@@ -130,19 +136,57 @@ module RunarCompiler
             raise ArgumentError, local_property_message(method, "loop variable", v.iter_var)
           end
 
-          [v.then, v.else_, v.body].each { |n| assert_local_names!(n, props, method) }
+          [v.then, v.else_, v.body].each { |n| check_local_names(n, props, method) }
         end
       end
 
-      # S3 then S2, methods in program order; the first refusal wins. Run after
+      def self.method_call_object_message(method, binding, object)
+        "IR validation: method '#{method}': method_call '#{binding}' has object '#{object}', which is not " \
+          "bound to @this only; stack lowering drops the value of that name before the call"
+      end
+
+      # S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
+      # else, in its method. The object has no runtime value, so lowering drops the slot
+      # of that name before it inlines the call. A value of that name was dropped, and a
+      # later read then found an older one. A private method that does not bind the name
+      # dropped its caller's value. An object that names nothing in the whole program
+      # matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
+      # with `_`, as unnamed and implicit slots do. The constructor is exempt.
+      # Adds the method's names to +taken+; returns its calls whose object is not `@this` only.
+      def self.method_call_offenders(method, taken)
+        values = Set.new((method.params || []).map(&:name))
+        this_refs = Set.new
+        calls = []
+        walk = lambda do |bindings|
+          (bindings || []).each do |b|
+            v = b.value
+            (v.kind == "load_const" && v.const_string == "@this" ? this_refs : values) << b.name
+            calls << [b.name, v.object] if v.kind == "method_call"
+            values.merge(v.results || []) if v.kind == "if"
+            values << v.iter_var if v.kind == "loop"
+            [v.then, v.else_, v.body].each { |n| walk.call(n) }
+          end
+        end
+        walk.call(method.body)
+        taken.merge(values).merge(this_refs)
+        calls.reject { |_, object| this_refs.include?(object) && !values.include?(object) }
+             .map { |name, object| [method.name, name, object.to_s] }
+      end
+
+      # S3, S2, then S4, methods in program order; the first refusal wins. Run after
       # every other IR rule, before stack lowering.
       def self.assert!(program)
         assert_helper_param_names!(program)
         props = Set.new(program.properties.map(&:name))
-        program.methods.each { |m| assert_local_names!(m.body, props, m.name) unless m.name == "constructor" }
         program.methods.each do |m|
           seed = Set.new((m.params || []).map(&:name))
           check_block(m.body, seed, m.name)
+        end
+        callers = program.methods.reject { |m| m.name == "constructor" }
+        callers.flat_map { |m| method_call_offenders(m, props) }.each do |method, name, object|
+          next unless props.include?(object) || object.empty? || object.start_with?("_")
+
+          raise ArgumentError, method_call_object_message(method, name, object)
         end
       end
     end

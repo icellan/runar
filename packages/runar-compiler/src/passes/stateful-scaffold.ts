@@ -409,8 +409,8 @@ function collectOutputNames(bindings: ANFBinding[], inArm: boolean, names: Set<s
  * Lowering finds every value by name on one stack, and inlines private methods
  * onto it. So a committed name must be plain (a hidden caller slot is called
  * `<name>#...`, an implicit one starts with `_`), and no parameter, loop
- * variable, `if` result or load_param / load_prop may use it. A method_call
- * drops the slot its object names, so that object must be an `@this` binding.
+ * variable, `if` result or load_param / load_prop may use it. (A method_call
+ * drops the slot its object names; S4 in ir/ir-ref-scope.ts covers that.)
  * A private method's own bindings may share a committed name, as the frontends'
  * `t<N>` do: lowering hides the caller's slot during the call (X-0004).
  */
@@ -429,18 +429,6 @@ function slotCaptureProblem(method: ANFMethod, reached: ANFMethod[], committed: 
       const hit = uses('a parameter', p.name);
       if (hit !== undefined) return hit;
     }
-    const values = new Set(m.params.map((p) => p.name));
-    const self = new Set<string>();
-    const classify = (bindings: ANFBinding[]): void => {
-      for (const b of bindings) {
-        const v = b.value;
-        (v.kind === 'load_const' && v.value === '@this' ? self : values).add(b.name);
-        if (v.kind === 'loop') values.add(v.iterVar);
-        if (v.kind === 'if') for (const r of v.results ?? []) values.add(r);
-        for (const n of nested(v)) classify(n);
-      }
-    };
-    classify(m.body);
     const walk = (bindings: ANFBinding[]): string | undefined => {
       for (const b of bindings) {
         const v = b.value;
@@ -449,9 +437,6 @@ function slotCaptureProblem(method: ANFMethod, reached: ANFMethod[], committed: 
         else if (v.kind === 'if') {
           for (const r of v.results ?? []) hit ??= uses('an if result', r);
         } else if (v.kind === 'load_param' || v.kind === 'load_prop') hit = uses(`a ${v.kind} name`, v.name);
-        else if (v.kind === 'method_call' && (!self.has(v.object) || values.has(v.object))) {
-          hit = `has a method_call in '${m.name}' on object '${v.object}', which is not bound to @this only: the call drops the value of that name`;
-        }
         if (hit !== undefined) return hit;
         for (const n of nested(v)) {
           hit = walk(n);

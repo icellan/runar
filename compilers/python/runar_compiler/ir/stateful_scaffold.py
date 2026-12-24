@@ -403,8 +403,8 @@ def _slot_capture_problem(
     Lowering finds every value by name on one stack, and inlines private methods
     onto it. So a committed name must be plain (a hidden caller slot is called
     `<name>#...`, an implicit one starts with `_`), and no parameter, loop
-    variable, `if` result or load_param / load_prop may use it. A method_call
-    drops the slot its object names, so that object must be an `@this` binding.
+    variable, `if` result or load_param / load_prop may use it. (A method_call
+    drops the slot its object names; S4 in ref_scope.py covers that.)
     A private method's own bindings may share a committed name, as the frontends'
     `t<N>` do: lowering hides the caller's slot during the call (X-0004).
     """
@@ -425,22 +425,6 @@ def _slot_capture_problem(
             hit = uses(m, "a parameter", p.name)
             if hit is not None:
                 return hit
-        values = {p.name for p in m.params}
-        this_refs: set[str] = set()
-
-        def classify(bindings: list[ANFBinding]) -> None:
-            for b in bindings:
-                v = b.value
-                is_this = v.kind == "load_const" and v.const_string == "@this"
-                (this_refs if is_this else values).add(b.name)
-                if v.kind == "loop" and v.iter_var:
-                    values.add(v.iter_var)
-                if v.kind == "if":
-                    values.update(v.results or [])
-                for n in _nested(v):
-                    classify(n)
-
-        classify(m.body)
 
         def walk(bindings: list[ANFBinding]) -> str | None:
             for b in bindings:
@@ -453,11 +437,6 @@ def _slot_capture_problem(
                         hit = hit or uses(m, "an if result", r)
                 elif v.kind in ("load_param", "load_prop"):
                     hit = uses(m, f"a {v.kind} name", v.name)
-                elif v.kind == "method_call" and (v.object not in this_refs or v.object in values):
-                    hit = (
-                        f"has a method_call in '{m.name}' on object '{v.object or ''}', which is not "
-                        f"bound to @this only: the call drops the value of that name"
-                    )
                 if hit is not None:
                     return hit
                 for n in _nested(v):

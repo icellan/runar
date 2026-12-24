@@ -386,8 +386,8 @@ module RunarCompiler
       # Lowering finds every value by name on one stack, and inlines private methods
       # onto it. So a committed name must be plain (a hidden caller slot is called
       # `<name>#...`, an implicit one starts with `_`), and no parameter, loop
-      # variable, `if` result or load_param / load_prop may use it. A method_call
-      # drops the slot its object names, so that object must be an `@this` binding.
+      # variable, `if` result or load_param / load_prop may use it. (A method_call
+      # drops the slot its object names; S4 in ref_scope.rb covers that.)
       # A private method's own bindings may share a committed name, as the frontends'
       # `t<N>` do: lowering hides the caller's slot during the call (X-0004).
       def self.slot_capture_problem(method, reached, committed)
@@ -407,18 +407,6 @@ module RunarCompiler
             hit = uses.call("a parameter", p.name)
             return hit if hit
           end
-          values = m.params.map(&:name).to_set
-          this_refs = Set.new
-          classify = lambda do |bindings|
-            bindings.each do |b|
-              v = b.value
-              (v.kind == "load_const" && v.const_string == "@this" ? this_refs : values) << b.name
-              values << v.iter_var if v.kind == "loop"
-              values.merge(v.results || []) if v.kind == "if"
-              nested(v).each { |n| classify.call(n) }
-            end
-          end
-          classify.call(m.body)
           walk = lambda do |bindings|
             bindings.each do |b|
               v = b.value
@@ -427,11 +415,6 @@ module RunarCompiler
                 when "loop" then uses.call("a loop variable", v.iter_var)
                 when "if" then (v.results || []).lazy.map { |r| uses.call("an if result", r) }.find(&:itself)
                 when "load_param", "load_prop" then uses.call("a #{v.kind} name", v.name)
-                when "method_call"
-                  unless this_refs.include?(v.object) && !values.include?(v.object)
-                    "has a method_call in '#{m.name}' on object '#{v.object}', which is not bound to @this " \
-                      "only: the call drops the value of that name"
-                  end
                 end
               return hit if hit
 

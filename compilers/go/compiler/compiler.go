@@ -442,6 +442,10 @@ func compileFromProgram(program *ir.ANFProgram, irInput bool, opts ...CompileOpt
 		if err := codegen.CheckIRPubKeyWidthGates(program); err != nil {
 			return nil, err
 		}
+		// F-0987: no local stands in for a property.
+		if err := ir.AssertIRLocalNames(program); err != nil {
+			return nil, err
+		}
 	}
 
 	// Peephole optimization — runs on Stack IR before emission.

@@ -1173,6 +1173,8 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
         ir::ref_scope::assert_ir_unique_property_names(&optimized)?;
         // F-0408: no PubKey parameter is copied while its width gate is left out.
         codegen::stack::assert_ir_pubkey_width_gates(&optimized)?;
+        // F-0987: no local stands in for a property.
+        ir::ref_scope::assert_ir_local_names(&optimized)?;
     }
 
     // Peephole optimization — runs on Stack IR before emission. Uses the

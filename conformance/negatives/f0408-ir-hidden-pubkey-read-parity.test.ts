@@ -101,8 +101,11 @@ const unsafe = (doc: unknown): unknown => ({ ...(doc as object), parentClass: 'U
 const helper = (name: string, params: unknown[], body: B[]) => ({ name, isPublic: false, params, body });
 const CAT_T0: B = { name: 't1', value: { kind: 'call', func: 'cat', args: ['t0', 't0'] } };
 
-/** Each probe: where the sentence says the key is used. */
-const PROBES: Array<{ name: string; method: string; binding: string; doc: unknown }> = [
+/** The name of the caller's hidden slot is reserved since F-0987, so these are refused for the name. */
+const HIDDEN_SLOT_ERROR = "'pk#@1' is reserved for compiler-generated names and cannot be used as an identifier";
+
+/** Each probe: where the sentence says the key is used, or the `error` that comes first. */
+const PROBES: Array<{ name: string; method: string; binding: string; doc: unknown; error?: string }> = [
   {
     name: 'cat(pk, pk) by name',
     method: 'unlock', binding: 't1',
@@ -374,7 +377,7 @@ const PROBES: Array<{ name: string; method: string; binding: string; doc: unknow
   },
   ...(['load_param', 'load_prop'] as const).map((kind) => ({
     name: `a helper hides the caller's pk behind its own and reads the hidden slot (${kind} pk#@1)`,
-    method: 'h', binding: 'h1',
+    method: 'h', binding: 'h1', error: HIDDEN_SLOT_ERROR,
     doc: prog(
       PK,
       [{ name: 't1', value: { kind: 'method_call', object: 'this', method: 'h', args: [] } }, ...TAIL],
@@ -390,7 +393,7 @@ const PROBES: Array<{ name: string; method: string; binding: string; doc: unknow
   // OUTER slot of that name.
   ...(['pk#@1', 'k'] as const).map((outer) => ({
     name: `a helper binds ${outer} to an assert and splices the caller's slot of that name`,
-    method: 'h', binding: 'h1',
+    method: 'h', binding: 'h1', ...(outer === 'pk#@1' ? { error: HIDDEN_SLOT_ERROR } : {}),
     doc: withProperty('k', prog(
       PK,
       [
@@ -679,7 +682,7 @@ describe('F-0408: an --ir read of a PubKey the width gate cannot see is refused 
   for (const c of PROBES) {
     it(`refused: ${c.name}`, () => {
       const path = write(c.doc);
-      const want = SENTENCE(c.method, c.binding);
+      const want = c.error ?? SENTENCE(c.method, c.binding);
       const got: Record<string, string> = {};
       const expected: Record<string, string> = {};
       for (const on of [false, true]) {

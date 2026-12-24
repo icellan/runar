@@ -62,7 +62,7 @@ fn checkLocals(iter: []const u8, bind: []const u8) !void {
         \\{{"contractName":"L","parentClass":"SmartContract","properties":[{{"name":"k","type":"bigint","readonly":true}}],"methods":[{{"name":"unlock","isPublic":true,"params":[{{"name":"d","type":"bigint"}}],"body":[{{"name":"l","value":{{"kind":"loop","count":1,"iterVar":"{s}","start":0,"step":1,"body":[{{"name":"{s}","value":{{"kind":"load_const","value":1}}}}]}}}},{{"name":"t0","value":{{"kind":"load_param","name":"d"}}}},{{"name":"t1","value":{{"kind":"assert","value":"t0"}}}}]}}]}}
     , .{ iter, bind });
     const program = try json_parser.parseANFProgram(a, src);
-    try ref_scope.check(a, program.properties, program.methods);
+    try ref_scope.checkLocals(a, program.properties, program.methods);
 }
 
 test "F-0987: a binding or loop variable named like a property is refused" {

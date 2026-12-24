@@ -508,8 +508,8 @@ var scaffoldPlainName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 // Lowering finds every value by name on one stack, and inlines private methods
 // onto it. So a committed name must be plain (a hidden caller slot is called
 // `<name>#...`, an implicit one starts with `_`), and no parameter, loop
-// variable, `if` result or load_param / load_prop may use it. A method_call
-// drops the slot its object names, so that object must be an `@this` binding.
+// variable, `if` result or load_param / load_prop may use it. (A method_call
+// drops the slot its object names; S4 in ir/ref_scope.go covers that.)
 // A private method's own bindings may share a committed name, as the frontends'
 // `t<N>` do: lowering hides the caller's slot during the call (X-0004).
 func scaffoldSlotCaptureProblem(method *ir.ANFMethod, reached []*ir.ANFMethod, committed []string) string {
@@ -527,34 +527,11 @@ func scaffoldSlotCaptureProblem(method *ir.ANFMethod, reached []*ir.ANFMethod, c
 			}
 			return fmt.Sprintf("uses '%s' as %s in '%s', but an output or an injected binding has that name: values are found by name, so one could stand in for the other", name, what, m.Name)
 		}
-		values, thisRefs := map[string]bool{}, map[string]bool{}
 		for _, p := range m.Params {
 			if hit := uses("a parameter", p.Name); hit != "" {
 				return hit
 			}
-			values[p.Name] = true
 		}
-		var classify func([]ir.ANFBinding)
-		classify = func(bindings []ir.ANFBinding) {
-			for i := range bindings {
-				v := &bindings[i].Value
-				if v.Kind == "load_const" && v.ConstString != nil && *v.ConstString == "@this" {
-					thisRefs[bindings[i].Name] = true
-				} else {
-					values[bindings[i].Name] = true
-				}
-				if v.Kind == "loop" {
-					values[v.IterVar] = true
-				}
-				for _, r := range v.Results {
-					values[r] = true
-				}
-				for _, n := range scaffoldNested(v) {
-					classify(n)
-				}
-			}
-		}
-		classify(m.Body)
 		var walk func([]ir.ANFBinding) string
 		walk = func(bindings []ir.ANFBinding) string {
 			for i := range bindings {
@@ -571,10 +548,6 @@ func scaffoldSlotCaptureProblem(method *ir.ANFMethod, reached []*ir.ANFMethod, c
 					}
 				case "load_param", "load_prop":
 					hit = uses("a "+v.Kind+" name", v.Name)
-				case "method_call":
-					if !thisRefs[v.Object] || values[v.Object] {
-						hit = fmt.Sprintf("has a method_call in '%s' on object '%s', which is not bound to @this only: the call drops the value of that name", m.Name, v.Object)
-					}
 				}
 				if hit != "" {
 					return hit

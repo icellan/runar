@@ -449,8 +449,8 @@ public final class StatefulScaffold {
      * Lowering finds every value by name on one stack, and inlines private methods
      * onto it. So a committed name must be plain (a hidden caller slot is called
      * {@code <name>#...}, an implicit one starts with {@code _}), and no parameter, loop
-     * variable, {@code if} result or load_param / load_prop may use it. A method_call
-     * drops the slot its object names, so that object must be an {@literal @}this binding.
+     * variable, {@code if} result or load_param / load_prop may use it. (A method_call
+     * drops the slot its object names; S4 in {@link IrRefScope} covers that.)
      * A private method's own bindings may share a committed name, as the frontends'
      * {@code t<N>} do: lowering hides the caller's slot during the call (X-0004).
      */
@@ -464,18 +464,13 @@ public final class StatefulScaffold {
         all.add(method);
         all.addAll(reached);
         for (AnfMethod m : all) {
-            Set<String> values = new HashSet<>();
             if (m.params() != null) {
                 for (AnfParam p : m.params()) {
                     String hit = captures(m, committed, "a parameter", p.name());
                     if (hit != null) return hit;
-                    values.add(p.name());
                 }
             }
-            Set<String> thisRefs = new HashSet<>();
-            classifyNames(m.body(), values, thisRefs);
-            thisRefs.removeAll(values);
-            String hit = findCapture(m, m.body(), committed, thisRefs);
+            String hit = findCapture(m, m.body(), committed);
             if (hit != null) return hit;
         }
         return null;
@@ -488,17 +483,7 @@ public final class StatefulScaffold {
             + " that name: values are found by name, so one could stand in for the other";
     }
 
-    private static void classifyNames(List<AnfBinding> bindings, Set<String> values, Set<String> thisRefs) {
-        for (AnfBinding b : bindings) {
-            boolean isThis = b.value() instanceof LoadConst lc && lc.value() instanceof BytesConst bc && "@this".equals(bc.hex());
-            (isThis ? thisRefs : values).add(b.name());
-            if (b.value() instanceof Loop loop) values.add(loop.iterVar());
-            if (b.value() instanceof If iff && iff.results() != null) values.addAll(iff.results());
-            for (List<AnfBinding> n : nested(b.value())) classifyNames(n, values, thisRefs);
-        }
-    }
-
-    private static String findCapture(AnfMethod m, List<AnfBinding> bindings, Set<String> committed, Set<String> thisRefs) {
+    private static String findCapture(AnfMethod m, List<AnfBinding> bindings, Set<String> committed) {
         for (AnfBinding b : bindings) {
             String hit = null;
             if (b.value() instanceof Loop loop) {
@@ -511,13 +496,10 @@ public final class StatefulScaffold {
                 hit = captures(m, committed, "a load_param name", lp.name());
             } else if (b.value() instanceof LoadProp lp) {
                 hit = captures(m, committed, "a load_prop name", lp.name());
-            } else if (b.value() instanceof MethodCall mc && !thisRefs.contains(mc.object())) {
-                hit = "has a method_call in '" + m.name() + "' on object '" + mc.object()
-                    + "', which is not bound to @this only: the call drops the value of that name";
             }
             if (hit != null) return hit;
             for (List<AnfBinding> n : nested(b.value())) {
-                hit = findCapture(m, n, committed, thisRefs);
+                hit = findCapture(m, n, committed);
                 if (hit != null) return hit;
             }
         }

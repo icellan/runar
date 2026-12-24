@@ -365,6 +365,8 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
     try ref_scope.check(work_allocator, program.properties, program.methods);
 
     if (opts.emit_ir) {
+        // Not lowered, so the check after lowering below is not reached.
+        try ref_scope.checkLocals(work_allocator, program.properties, program.methods);
         const canonical = try json_parser.serializeCanonicalJSON(work_allocator, program);
         try writeStdout(io, canonical);
         // N-186: honour --emit-source-map here too. Stack lowering is not
@@ -400,6 +402,8 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
     const stack_program = try stack_lower.lower(work_allocator, optimized_program);
     // F-0408: no PubKey parameter is copied while its width gate is left out.
     try stack_lower.checkIrPubKeyWidthGates(work_allocator, optimized_program);
+    // F-0987: no local stands in for a property.
+    try ref_scope.checkLocals(work_allocator, optimized_program.properties, optimized_program.methods);
     const optimized_methods = try peephole.optimize(work_allocator, stack_program.methods);
     const optimized_stack_program = types.StackProgram{
         .methods = optimized_methods,

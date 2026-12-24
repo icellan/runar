@@ -34,7 +34,7 @@ import runar.compiler.ir.anf.UpdateProp;
  * rule and diagnostics, 7 tiers); read its header for the full spec. In short:
  * S1 no two properties share a name; S2 every operand ref (StackLower's
  * collectRefs minus {@code load_param.name} and the {@code method_call}
- * object, which lowering drops only when a slot of that name exists; an empty
+ * object, which S4 covers; an empty
  * {@code add_output} preimage is exempt) names a binding made EARLIER in the
  * same block or an enclosing one, an enclosing loop's iterVar, or a parameter
  * (always in scope; F-0164 R2 stays OPEN, see ir-ref-scope.ts). Arm and
@@ -144,7 +144,7 @@ public final class IrRefScope {
      * helper read the argument. Every frontend binds such a parameter as
      * {@code <p>@local} (N-016); this is that rule on the {@code --ir}
      * boundary. The constructor is exempt. Run by {@code Cli.compileIr}
-     * right before S2, followed by S3 for bindings.
+     * right before S2.
      */
     public static void checkHelperParamNames(List<AnfProperty> props, List<AnfMethod> methods) {
         Set<String> names = new HashSet<>();
@@ -156,9 +156,6 @@ public final class IrRefScope {
                     throw new RuntimeException(helperParamPropertyMessage(m.name(), p.name()));
                 }
             }
-        }
-        for (AnfMethod m : methods) {
-            if (!"constructor".equals(m.name())) checkLocalNames(m.body(), names, m.name());
         }
     }
 
@@ -172,7 +169,16 @@ public final class IrRefScope {
      * S3 for bindings (F-0987): no binding or loop variable of a method may have a
      * property's name. Its slot would answer {@code load_prop}, and the state continuation,
      * in place of the property. Every frontend spells such a local {@code <p>@local}.
+     * Runs after stack lowering, so a refusal lowering raises keeps its own message.
      */
+    public static void checkLocalNames(List<AnfProperty> props, List<AnfMethod> methods) {
+        Set<String> names = new HashSet<>();
+        for (AnfProperty p : props) names.add(p.name());
+        for (AnfMethod m : methods) {
+            if (!"constructor".equals(m.name())) checkLocalNames(m.body(), names, m.name());
+        }
+    }
+
     private static void checkLocalNames(List<AnfBinding> bindings, Set<String> props, String method) {
         if (bindings == null) return;
         for (AnfBinding b : bindings) {
@@ -185,6 +191,71 @@ public final class IrRefScope {
                     throw new RuntimeException(localPropertyMessage(method, "loop variable", l.iterVar()));
                 }
                 checkLocalNames(l.body(), props, method);
+            }
+        }
+    }
+
+    public static String methodCallObjectMessage(String method, String binding, String object) {
+        return "IR validation: method '" + method + "': method_call '" + binding + "' has object '" + object
+            + "', which is not bound to @this only; stack lowering drops the value of that name before the call";
+    }
+
+    /**
+     * S4 (F-0987): a method_call's object must be bound to {@literal @}this, and to nothing
+     * else, in its method. The object has no runtime value, so lowering drops the slot
+     * of that name before it inlines the call. A value of that name was dropped, and a
+     * later read then found an older one. A private method that does not bind the name
+     * dropped its caller's value. An object that names nothing in the whole program
+     * matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
+     * with `_`, as unnamed and implicit slots do. The constructor is exempt.
+     */
+    public static void checkMethodCallObjects(List<AnfProperty> props, List<AnfMethod> methods) {
+        Set<String> taken = new HashSet<>();
+        for (AnfProperty p : props) taken.add(p.name());
+        List<String[]> offenders = new ArrayList<>();
+        for (AnfMethod m : methods) {
+            if (!"constructor".equals(m.name())) methodCallOffenders(m, taken, offenders);
+        }
+        for (String[] o : offenders) {
+            if (o[2] == null || o[2].isEmpty() || o[2].startsWith("_") || taken.contains(o[2])) {
+                throw new RuntimeException(methodCallObjectMessage(o[0], o[1], o[2]));
+            }
+        }
+    }
+
+    /** Adds the method's names to {@code taken}, and its calls whose object is not {@literal @}this only to {@code out}. */
+    private static void methodCallOffenders(AnfMethod m, Set<String> taken, List<String[]> out) {
+        Set<String> values = new HashSet<>();
+        if (m.params() != null) for (AnfParam p : m.params()) values.add(p.name());
+        Set<String> thisRefs = new HashSet<>();
+        List<AnfBinding> calls = new ArrayList<>();
+        collectNames(m.body(), values, thisRefs, calls);
+        taken.addAll(values);
+        taken.addAll(thisRefs);
+        for (AnfBinding b : calls) {
+            String object = ((MethodCall) b.value()).object();
+            if (!thisRefs.contains(object) || values.contains(object)) {
+                out.add(new String[] {m.name(), b.name(), object});
+            }
+        }
+    }
+
+    private static void collectNames(
+        List<AnfBinding> bindings, Set<String> values, Set<String> thisRefs, List<AnfBinding> calls
+    ) {
+        if (bindings == null) return;
+        for (AnfBinding b : bindings) {
+            boolean isThis = b.value() instanceof LoadConst lc && lc.value() instanceof BytesConst bc && "@this".equals(bc.hex());
+            (isThis ? thisRefs : values).add(b.name());
+            if (b.value() instanceof MethodCall) {
+                calls.add(b);
+            } else if (b.value() instanceof If iv) {
+                if (iv.results() != null) values.addAll(iv.results());
+                collectNames(iv.thenBranch(), values, thisRefs, calls);
+                collectNames(iv.elseBranch(), values, thisRefs, calls);
+            } else if (b.value() instanceof Loop l) {
+                values.add(l.iterVar());
+                collectNames(l.body(), values, thisRefs, calls);
             }
         }
     }

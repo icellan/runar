@@ -787,6 +787,8 @@ module RunarCompiler
     IR::RefScope.assert_unique_property_names!(program) if ir_input
     # F-0408: no PubKey parameter is copied while its width gate is left out.
     Codegen.assert_ir_pubkey_width_gates!(program) if ir_input
+    # F-0987: no local stands in for a property.
+    IR::RefScope.assert_local_names!(program) if ir_input
 
     # Peephole optimization -- runs on Stack IR before emission.
     stack_methods.each do |sm|

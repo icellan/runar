@@ -567,6 +567,13 @@ pub fn runPipeline(
         },
         error.OutOfMemory => return error.OutOfMemory,
     };
+    ref_scope.checkLocals(work, program.properties, program.methods) catch |err| switch (err) {
+        error.RefScopeViolation => {
+            diag.addError(work, "  anf lowering error: ", required_fields.lastDiagnostic() orelse "binding has the name of a property");
+            return error.ANFLowerFailed;
+        },
+        error.OutOfMemory => return error.OutOfMemory,
+    };
 
     // Wave 66: snapshot the pre-optimization Pass-4 ANF program before Pass 4.25
     // constant folding and Pass 4.5 EC optimization so `--verify-lean` passes true

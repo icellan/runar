@@ -5,8 +5,7 @@ Port of packages/runar-compiler/src/ir/ir-ref-scope.ts (shared rule and
 diagnostics, 7 tiers); read its header for the full spec. In short:
 S1 no two properties share a name; S2 every operand ref (stack lowering's
 ``collect_refs`` minus ``load_param.name`` and the ``method_call`` object,
-which lowering drops only when a slot of that name exists; an empty
-``add_output`` preimage is exempt) names a binding made EARLIER in the same
+which S4 covers; an empty ``add_output`` preimage is exempt) names a binding made EARLIER in the same
 block or an enclosing one, an enclosing loop's iterVar, or a parameter (always
 in scope; F-0164 R2 stays OPEN, see ir-ref-scope.ts). Arm and loop-body
 bindings do not escape. S2 runs in the loader after every other IR rule;
@@ -116,10 +115,11 @@ def local_property_message(method: str, what: str, name: str) -> str:
     )
 
 
-def _assert_ir_local_names(program: ANFProgram) -> None:
+def assert_ir_local_names(program: ANFProgram) -> None:
     """S3 for bindings (F-0987): no binding or loop variable of a method may have a
     property's name. Its slot would answer `load_prop`, and the state continuation,
-    in place of the property. Every frontend spells such a local `<p>@local`."""
+    in place of the property. Every frontend spells such a local `<p>@local`.
+    Runs after stack lowering, so a refusal lowering raises keeps its own message."""
     props = {p.name for p in program.properties}
 
     def walk(bindings, method: str) -> None:
@@ -137,11 +137,57 @@ def _assert_ir_local_names(program: ANFProgram) -> None:
             walk(m.body, m.name)
 
 
+def method_call_object_message(method: str, binding: str, obj: str) -> str:
+    return (
+        f"IR validation: method '{method}': method_call '{binding}' has object '{obj}', which is not "
+        f"bound to @this only; stack lowering drops the value of that name before the call"
+    )
+
+
+def _assert_ir_method_call_objects(program: ANFProgram) -> None:
+    """S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
+    else, in its method. The object has no runtime value, so lowering drops the slot
+    of that name before it inlines the call. A value of that name was dropped, and a
+    later read then found an older one. A private method that does not bind the name
+    dropped its caller's value. An object that names nothing in the whole program
+    matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
+    with `_`, as unnamed and implicit slots do. The constructor is exempt."""
+    taken = {p.name for p in program.properties}
+    offenders: list[tuple[str, str, str]] = []
+    for m in program.methods:
+        if m.name == "constructor":
+            continue
+        values = {p.name for p in (m.params or [])}
+        this_refs: set[str] = set()
+        calls: list[tuple[str, str]] = []
+
+        def walk(bindings) -> None:
+            for b in bindings or []:
+                v = b.value
+                is_this = v.kind == "load_const" and v.const_string == "@this"
+                (this_refs if is_this else values).add(b.name)
+                if v.kind == "method_call":
+                    calls.append((b.name, v.object or ""))
+                elif v.kind == "if":
+                    values.update(v.results or [])
+                elif v.kind == "loop" and v.iter_var:
+                    values.add(v.iter_var)
+                for nested in (v.then, v.else_, v.body):
+                    walk(nested)
+
+        walk(m.body)
+        taken |= values | this_refs
+        offenders += [(m.name, n, o) for n, o in calls if o not in this_refs or o in values]
+    for method, name, obj in offenders:
+        if obj in taken or obj == "" or obj.startswith("_"):
+            raise ValueError(method_call_object_message(method, name, obj))
+
+
 def assert_ir_ref_scope(program: ANFProgram) -> None:
-    """S3 then S2, methods in program order; the first refusal wins. Run after
+    """S3, S2, then S4, methods in program order; the first refusal wins. Run after
     every other IR rule, before stack lowering."""
     _assert_ir_helper_param_names(program)
-    _assert_ir_local_names(program)
     for m in program.methods:
         seed = {p.name for p in (m.params or [])}
         _check_block(m.body, seed, m.name)
+    _assert_ir_method_call_objects(program)

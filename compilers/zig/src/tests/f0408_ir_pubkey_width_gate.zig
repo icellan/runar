@@ -72,7 +72,8 @@ test "F-0408: a key a helper loads without declaring it is refused" {
 }
 
 test "F-0408: an operand whose own binding has no stack slot reaches the caller's" {
-    try expectRefused(
+    // The caller's hidden slot has a reserved name since F-0987.
+    try std.testing.expectError(error.ReservedName, check(
         \\{"name":"h","isPublic":false,"params":[],"body":[
         \\{"name":"pk","value":{"kind":"load_const","value":"aa"}},
         \\{"name":"c0","value":{"kind":"load_const","value":true}},
@@ -80,7 +81,11 @@ test "F-0408: an operand whose own binding has no stack slot reaches the caller'
         \\{"name":"h1","value":{"kind":"call","func":"cat","args":["pk#@1","pk#@1"]}}]},
     ,
         \\{"name":"t1","value":{"kind":"method_call","object":"this","method":"h","args":[]}}
-    , "binding 'h1' of method 'h'");
+    ));
+    try std.testing.expectEqualStrings(
+        "'pk#@1' is reserved for compiler-generated names and cannot be used as an identifier",
+        required_fields.lastDiagnostic() orelse return error.NoDiagnostic,
+    );
     try expectRefused(
         \\{"name":"h","isPublic":false,"params":[{"name":"k","type":"PubKey"}],"body":[
         \\{"name":"z","value":{"kind":"load_const","value":"@ref:k"}},

@@ -218,6 +218,7 @@ test {
     _ = @import("tests/f0535_fixed_array_oversize_literal_index.zig");
     _ = @import("tests/f0414_ir_unknown_unary_op.zig");
     _ = @import("tests/f0409_ir_helper_param_property_name.zig");
+    _ = @import("tests/f0987_ir_method_call_object.zig");
     _ = @import("tests/f0415_ir_loop_step.zig");
     _ = @import("tests/f0387_for_const_body_write.zig");
     _ = @import("tests/f0410_ir_state_call_names.zig");

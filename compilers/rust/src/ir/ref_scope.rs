@@ -15,8 +15,7 @@
 //! enclosing one, an enclosing loop's iterVar, or a parameter (always in
 //! scope; F-0164 R2 stays OPEN, see ir-ref-scope.ts). Arm and loop-body
 //! bindings do not escape. Refs are stack lowering's `collect_refs` minus
-//! `load_param.name` and the `method_call` object (lowering drops the object
-//! only when a slot of that name exists); an empty `add_output` preimage is
+//! `load_param.name` and the `method_call` object (S4 covers it); an empty `add_output` preimage is
 //! exempt.
 //!
 //! Strictly additive. S2 runs after every other IR rule and before stack
@@ -27,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use super::{ANFBinding, ANFProgram, ANFValue};
+use super::{ANFBinding, ANFMethod, ANFProgram, ANFValue};
 
 pub fn duplicate_property_message(prop: &str) -> String {
     format!(
@@ -154,6 +153,15 @@ pub fn local_property_message(method: &str, what: &str, name: &str) -> String {
 /// S3 for bindings (F-0987): no binding or loop variable of a method may have a
 /// property's name. Its slot would answer `load_prop`, and the state continuation,
 /// in place of the property. Every frontend spells such a local `<p>@local`.
+/// Runs after stack lowering, so a refusal lowering raises keeps its own message.
+pub fn assert_ir_local_names(program: &ANFProgram) -> Result<(), String> {
+    let props: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
+    for m in program.methods.iter().filter(|m| m.name != "constructor") {
+        check_local_names(&m.body, &props, &m.name)?;
+    }
+    Ok(())
+}
+
 fn check_local_names(bindings: &[ANFBinding], props: &HashSet<&str>, method: &str) -> Result<(), String> {
     for b in bindings {
         if props.contains(b.name.as_str()) {
@@ -176,17 +184,79 @@ fn check_local_names(bindings: &[ANFBinding], props: &HashSet<&str>, method: &st
     Ok(())
 }
 
-/// S3 then S2 (per-path def-before-use), methods in program order; the first
+pub fn method_call_object_message(method: &str, binding: &str, object: &str) -> String {
+    format!(
+        "IR validation: method '{}': method_call '{}' has object '{}', which is not bound to @this only; \
+         stack lowering drops the value of that name before the call",
+        method, binding, object
+    )
+}
+
+/// S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
+/// else, in its method. The object has no runtime value, so lowering drops the slot
+/// of that name before it inlines the call. A value of that name was dropped, and a
+/// later read then found an older one. A private method that does not bind the name
+/// dropped its caller's value. An object that names nothing in the whole program
+/// matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
+/// with `_`, as unnamed and implicit slots do. The constructor is exempt.
+/// Adds the method's names to `taken`; returns its calls whose object is not `@this` only.
+fn method_call_offenders<'a>(m: &'a ANFMethod, taken: &mut HashSet<&'a str>) -> Vec<(&'a str, &'a str, &'a str)> {
+    fn walk<'a>(
+        bindings: &'a [ANFBinding],
+        values: &mut HashSet<&'a str>,
+        this_refs: &mut HashSet<&'a str>,
+        calls: &mut Vec<(&'a str, &'a str)>,
+    ) {
+        for b in bindings {
+            match &b.value {
+                ANFValue::LoadConst { value } if value.as_str() == Some("@this") => {
+                    this_refs.insert(&b.name);
+                    continue;
+                }
+                ANFValue::MethodCall { object, .. } => calls.push((&b.name, object)),
+                ANFValue::If { then, else_branch, results, .. } => {
+                    values.extend(results.iter().map(String::as_str));
+                    walk(then, values, this_refs, calls);
+                    walk(else_branch, values, this_refs, calls);
+                }
+                ANFValue::Loop { body, iter_var, .. } => {
+                    values.insert(iter_var);
+                    walk(body, values, this_refs, calls);
+                }
+                _ => {}
+            }
+            values.insert(&b.name);
+        }
+    }
+    let mut values: HashSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
+    let mut this_refs = HashSet::new();
+    let mut calls = Vec::new();
+    walk(&m.body, &mut values, &mut this_refs, &mut calls);
+    taken.extend(values.iter().chain(this_refs.iter()));
+    calls
+        .into_iter()
+        .filter(|(_, o)| !this_refs.contains(o) || values.contains(o))
+        .map(|(name, object)| (m.name.as_str(), name, object))
+        .collect()
+}
+
+/// S3, S2 (per-path def-before-use), then S4, methods in program order; the first
 /// refusal wins. Run after every other IR rule, before stack lowering.
 pub fn assert_ir_ref_scope(program: &ANFProgram) -> Result<(), String> {
     assert_ir_helper_param_names(program)?;
-    let props: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
-    for m in program.methods.iter().filter(|m| m.name != "constructor") {
-        check_local_names(&m.body, &props, &m.name)?;
-    }
     for m in &program.methods {
         let seed: HashSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
         check_block(&m.body, &seed, &m.name)?;
+    }
+    let mut taken: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
+    let mut offenders = Vec::new();
+    for m in program.methods.iter().filter(|m| m.name != "constructor") {
+        offenders.extend(method_call_offenders(m, &mut taken));
+    }
+    for (method, name, object) in offenders {
+        if taken.contains(object) || object.is_empty() || object.starts_with('_') {
+            return Err(method_call_object_message(method, name, object));
+        }
     }
     Ok(())
 }

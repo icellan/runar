@@ -63,10 +63,8 @@ func refScopeOperands(v *ANFValue) []string {
 	case "call":
 		return v.Args
 	case "method_call":
-		// The object is not a value operand: stack lowering drops it only when
-		// a slot of that name is on the stack and ignores it otherwise
-		// (codegen/stack.go lowerMethodCall), and F-0159/F-0160 pin an
-		// unbound object compiling. Only the args are checked.
+		// Args only: the object is not a value operand, and an unbound one
+		// compiles (F-0159). S4 refuses an object that names a value.
 		return v.Args
 	case "if":
 		return []string{v.Cond}
@@ -128,9 +126,27 @@ func LocalPropertyMessage(method, what, name string) string {
 		"stack lowering resolves this." + name + " by name and would read the " + what + ", so the frontends bind it as '" + name + "@local'"
 }
 
-// S3 for bindings (F-0987): no binding or loop variable of a method may have a
+// AssertIRLocalNames is S3 for bindings (F-0987): no binding or loop variable of a method may have a
 // property's name. Its slot would answer `load_prop`, and the state continuation,
 // in place of the property. Every frontend spells such a local `<p>@local`.
+// Runs after stack lowering, so a refusal lowering raises keeps its own message.
+func AssertIRLocalNames(program *ANFProgram) error {
+	props := make(map[string]bool, len(program.Properties))
+	for _, p := range program.Properties {
+		props[p.Name] = true
+	}
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if m.Name == "constructor" {
+			continue
+		}
+		if err := refScopeLocalNames(m.Body, props, m.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func refScopeLocalNames(bindings []ANFBinding, props map[string]bool, method string) error {
 	for i := range bindings {
 		b := &bindings[i]
@@ -149,7 +165,66 @@ func refScopeLocalNames(bindings []ANFBinding, props map[string]bool, method str
 	return nil
 }
 
-// AssertIRRefScope runs S1, S3 then S2, methods in program order; the first
+// MethodCallObjectMessage is the S4 diagnostic, shared verbatim by all seven tiers.
+func MethodCallObjectMessage(method, binding, object string) string {
+	return "IR validation: method '" + method + "': method_call '" + binding + "' has object '" + object + "', which is not bound to @this only; " +
+		"stack lowering drops the value of that name before the call"
+}
+
+// S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
+// else, in its method. The object has no runtime value, so lowering drops the slot
+// of that name before it inlines the call. A value of that name was dropped, and a
+// later read then found an older one. A private method that does not bind the name
+// dropped its caller's value. An object that names nothing in the whole program
+// matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
+// with `_`, as unnamed and implicit slots do. The constructor is exempt.
+func refScopeMethodCallObjects(m *ANFMethod, taken map[string]bool) (offenders []*ANFBinding) {
+	values, thisRefs := map[string]bool{}, map[string]bool{}
+	for _, p := range m.Params {
+		values[p.Name] = true
+	}
+	var calls []*ANFBinding
+	var walk func([]ANFBinding)
+	walk = func(bindings []ANFBinding) {
+		for i := range bindings {
+			b := &bindings[i]
+			v := &b.Value
+			if v.Kind == "load_const" && v.ConstString != nil && *v.ConstString == "@this" {
+				thisRefs[b.Name] = true
+			} else {
+				values[b.Name] = true
+			}
+			switch v.Kind {
+			case "method_call":
+				calls = append(calls, b)
+			case "if":
+				for _, r := range v.Results {
+					values[r] = true
+				}
+			case "loop":
+				values[v.IterVar] = true
+			}
+			walk(v.Then)
+			walk(v.Else)
+			walk(v.Body)
+		}
+	}
+	walk(m.Body)
+	for n := range values {
+		taken[n] = true
+	}
+	for n := range thisRefs {
+		taken[n] = true
+	}
+	for _, b := range calls {
+		if o := b.Value.Object; !thisRefs[o] || values[o] {
+			offenders = append(offenders, b)
+		}
+	}
+	return offenders
+}
+
+// AssertIRRefScope runs S1, S3, S2 then S4, methods in program order; the first
 // refusal wins.
 //
 // S3 (F-0409): a private method's parameter may not share a property's name.
@@ -178,21 +253,26 @@ func AssertIRRefScope(program *ANFProgram) error {
 	}
 	for i := range program.Methods {
 		m := &program.Methods[i]
-		if m.Name == "constructor" {
-			continue
-		}
-		if err := refScopeLocalNames(m.Body, seen, m.Name); err != nil {
-			return err
-		}
-	}
-	for i := range program.Methods {
-		m := &program.Methods[i]
 		seed := map[string]bool{}
 		for _, p := range m.Params {
 			seed[p.Name] = true
 		}
 		if err := refScopeCheckBlock(m.Body, seed, m.Name); err != nil {
 			return err
+		}
+	}
+	offenders := make([][]*ANFBinding, len(program.Methods))
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if m.Name != "constructor" {
+			offenders[i] = refScopeMethodCallObjects(m, seen)
+		}
+	}
+	for i, bs := range offenders {
+		for _, b := range bs {
+			if o := b.Value.Object; seen[o] || o == "" || o[0] == '_' {
+				return fmt.Errorf("%s", MethodCallObjectMessage(program.Methods[i].Name, b.Name, o))
+			}
 		}
 	}
 	return nil

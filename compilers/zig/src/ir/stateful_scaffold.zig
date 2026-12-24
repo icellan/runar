@@ -524,30 +524,6 @@ fn isPlainName(name: []const u8) bool {
     return true;
 }
 
-/// Whether `name` is bound in `m`, and only ever to `@this`.
-fn isThisOnly(m: *const types.ANFMethod, name: []const u8) bool {
-    for (m.params) |p| {
-        if (std.mem.eql(u8, p.name, name)) return false;
-    }
-    const this_count = countThis(m.body, name);
-    return this_count > 0 and this_count == countName(m.body, name);
-}
-
-fn countThis(bindings: []const types.ANFBinding, name: []const u8) usize {
-    var n: usize = 0;
-    for (bindings) |b| {
-        switch (b.value) {
-            .load_const => |v| {
-                if (std.mem.eql(u8, b.name, name) and v.value == .string and std.mem.eql(u8, v.value.string, "@this")) n += 1;
-            },
-            .@"if" => |v| n += countThis(v.then, name) + countThis(v.@"else", name),
-            .loop => |v| n += countThis(v.body, name),
-            else => {},
-        }
-    }
-    return n;
-}
-
 fn captures(method: []const u8, m: *const types.ANFMethod, committed: []const []const u8, what: []const u8, name: []const u8) bool {
     const end = std.mem.indexOfScalar(u8, name, '#') orelse name.len;
     if (!isTaken(committed, name[0..end])) return false;
@@ -563,8 +539,8 @@ fn captures(method: []const u8, m: *const types.ANFMethod, committed: []const []
 /// Lowering finds every value by name on one stack, and inlines private methods
 /// onto it. So a committed name must be plain (a hidden caller slot is called
 /// `<name>#...`, an implicit one starts with `_`), and no parameter, loop
-/// variable, `if` result or load_param / load_prop may use it. A method_call
-/// drops the slot its object names, so that object must be an `@this` binding.
+/// variable, `if` result or load_param / load_prop may use it. (A method_call
+/// drops the slot its object names; S4 in ref_scope.zig covers that.)
 /// A private method's own bindings may share a committed name, as the frontends'
 /// `t<N>` do: lowering hides the caller's slot during the call (X-0004).
 /// Returns whether it found one; the diagnostic is set then.
@@ -608,13 +584,6 @@ fn bodyCaptures(method: []const u8, m: *const types.ANFMethod, bindings: []const
             },
             .load_param => |v| if (captures(method, m, committed, "a load_param name", v.name)) return true,
             .load_prop => |v| if (captures(method, m, committed, "a load_prop name", v.name)) return true,
-            .method_call => |v| if (!isThisOnly(m, v.object)) {
-                required_fields.setDiag(
-                    "IR validation: stateful method '{s}' has a method_call in '{s}' on object '{s}', which is not bound to @this only: the call drops the value of that name",
-                    .{ method, m.name, v.object },
-                );
-                return true;
-            },
             else => {},
         }
     }
