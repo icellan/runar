@@ -422,7 +422,8 @@ fn describe(e: Exp) []const u8 {
         .@"if" => "if",
     };
 }
-var describe_buf: [128]u8 = undefined;
+/// Per thread: two threads refusing at once would garble each other's text.
+threadlocal var describe_buf: [128]u8 = undefined;
 
 fn countName(bindings: []const types.ANFBinding, name: []const u8) usize {
     var n: usize = 0;

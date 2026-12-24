@@ -117,7 +117,11 @@ fn parseTx(allocator: std.mem.Allocator, hex_str: []const u8) !ParsedTx {
     return tx;
 }
 
-test "N-227: claim() on AllReadonlyCleanstack pays the fee floor" {
+const Via = enum { call, prepare };
+
+/// Deploy AllReadonlyCleanstack, spend it with claim(), and hold the broadcast
+/// call to the fee floor.
+fn expectClaimPaysFeeFloor(via: Via) !void {
     const allocator = std.testing.allocator;
     var artifact = try types.RunarArtifact.fromJson(allocator, ARTIFACT_JSON);
     defer artifact.deinit();
@@ -148,7 +152,18 @@ test "N-227: claim() on AllReadonlyCleanstack pays the fee floor" {
     // SigHashPreimage). is_stateful is false here, so neither param is
     // hidden from the caller — mirrors the TS N-085 repro's [null, null].
     const args = [_]types.StateValue{ .{ .int = 0 }, .{ .int = 0 } };
-    const call_txid = try contract.call("claim", &args, prov.provider(), signer.signer(), .{});
+    const call_txid = switch (via) {
+        .call => try contract.call("claim", &args, prov.provider(), signer.signer(), .{}),
+        .prepare => blk: {
+            var prepared = try contract.prepareCall("claim", &args, prov.provider(), signer.signer(), .{});
+            defer prepared.deinit(allocator);
+            try std.testing.expectEqual(@as(usize, 1), prepared.sighashes.len);
+            // Only its size matters here: a DER signature plus its sighash byte
+            // is at most 72 bytes, and MockProvider runs no script.
+            const sigs = [_][]const u8{"30" ** 72};
+            break :blk try contract.finalizeCall(&prepared, &sigs, prov.provider());
+        },
+    };
     defer allocator.free(call_txid);
 
     const txs = prov.getBroadcastedTxs();
@@ -176,4 +191,16 @@ test "N-227: claim() on AllReadonlyCleanstack pays the fee floor" {
     // this to `actual_fee < required_fee` makes the assertion fail, proving
     // it is not vacuous.
     try std.testing.expect(actual_fee >= required_fee);
+}
+
+test "N-227: claim() on AllReadonlyCleanstack pays the fee floor" {
+    try expectClaimPaysFeeFloor(.call);
+}
+
+// F-0249: prepareCall() chose its path by whether the contract has mutable
+// state, so this contract took the one that prices the call without its
+// preimage. It dispatches on the method's preimage parameter now (F-0262). The
+// signature is a stand-in, so this does not prove the prepared spend valid.
+test "F-0249: prepareCall + finalizeCall of claim() pays the fee floor" {
+    try expectClaimPaysFeeFloor(.prepare);
 }
