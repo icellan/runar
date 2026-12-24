@@ -35,12 +35,16 @@ public final class ReservedNames {
         Pattern.compile("^_codePart$"),
         Pattern.compile("^__param_"),
         Pattern.compile("^__shadowed_"),
-        Pattern.compile("^_pub_[0-9]+$")
+        Pattern.compile("^_pub_[0-9]+$"),
+        // <slot>#...; control characters separate internal map keys.
+        Pattern.compile("[#\\x00-\\x1f]")
     );
 
     private static final List<Pattern> ANF_BINDING = List.of(
         Pattern.compile("^t[0-9]+$"),
-        Pattern.compile("^__merge\\$[0-9]+$")
+        Pattern.compile("^__merge\\$[0-9]+$"),
+        // A method named "@1" would mint the hidden-slot name <slot>#@1.
+        Pattern.compile("^@")
     );
 
     private static final List<Pattern> SOURCE_ONLY = List.of(

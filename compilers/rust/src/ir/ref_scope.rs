@@ -142,10 +142,48 @@ fn assert_ir_helper_param_names(program: &ANFProgram) -> Result<(), String> {
     Ok(())
 }
 
+pub fn local_property_message(method: &str, what: &str, name: &str) -> String {
+    format!(
+        "IR validation: method '{}': {} '{}' has the name of a property; \
+         stack lowering resolves this.{} by name and would read the {}, \
+         so the frontends bind it as '{}@local'",
+        method, what, name, name, what, name
+    )
+}
+
+/// S3 for bindings (F-0987): no binding or loop variable of a method may have a
+/// property's name. Its slot would answer `load_prop`, and the state continuation,
+/// in place of the property. Every frontend spells such a local `<p>@local`.
+fn check_local_names(bindings: &[ANFBinding], props: &HashSet<&str>, method: &str) -> Result<(), String> {
+    for b in bindings {
+        if props.contains(b.name.as_str()) {
+            return Err(local_property_message(method, "binding", &b.name));
+        }
+        match &b.value {
+            ANFValue::If { then, else_branch, .. } => {
+                check_local_names(then, props, method)?;
+                check_local_names(else_branch, props, method)?;
+            }
+            ANFValue::Loop { body, iter_var, .. } => {
+                if props.contains(iter_var.as_str()) {
+                    return Err(local_property_message(method, "loop variable", iter_var));
+                }
+                check_local_names(body, props, method)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// S3 then S2 (per-path def-before-use), methods in program order; the first
 /// refusal wins. Run after every other IR rule, before stack lowering.
 pub fn assert_ir_ref_scope(program: &ANFProgram) -> Result<(), String> {
     assert_ir_helper_param_names(program)?;
+    let props: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
+    for m in program.methods.iter().filter(|m| m.name != "constructor") {
+        check_local_names(&m.body, &props, &m.name)?;
+    }
     for m in &program.methods {
         let seed: HashSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
         check_block(&m.body, &seed, &m.name)?;

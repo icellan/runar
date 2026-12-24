@@ -112,10 +112,34 @@ module RunarCompiler
         end
       end
 
+      def self.local_property_message(method, what, name)
+        "IR validation: method '#{method}': #{what} '#{name}' has the name of a property; " \
+          "stack lowering resolves this.#{name} by name and would read the #{what}, " \
+          "so the frontends bind it as '#{name}@local'"
+      end
+
+      # S3 for bindings (F-0987): no binding or loop variable of a method may have a
+      # property's name. Its slot would answer `load_prop`, and the state continuation,
+      # in place of the property. Every frontend spells such a local `<p>@local`.
+      def self.assert_local_names!(bindings, props, method)
+        (bindings || []).each do |b|
+          raise ArgumentError, local_property_message(method, "binding", b.name) if props.include?(b.name)
+
+          v = b.value
+          if v.kind == "loop" && props.include?(v.iter_var)
+            raise ArgumentError, local_property_message(method, "loop variable", v.iter_var)
+          end
+
+          [v.then, v.else_, v.body].each { |n| assert_local_names!(n, props, method) }
+        end
+      end
+
       # S3 then S2, methods in program order; the first refusal wins. Run after
       # every other IR rule, before stack lowering.
       def self.assert!(program)
         assert_helper_param_names!(program)
+        props = Set.new(program.properties.map(&:name))
+        program.methods.each { |m| assert_local_names!(m.body, props, m.name) unless m.name == "constructor" }
         program.methods.each do |m|
           seed = Set.new((m.params || []).map(&:name))
           check_block(m.body, seed, m.name)

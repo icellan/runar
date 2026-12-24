@@ -7,7 +7,10 @@ package ir
 //
 //   ANF lowering           t<digits>, __merge$<digits>
 //   fixed-array expansion  <name>__<digits>, __idx_<digits>, __val_<digits>
-//   stack lowering         _codePart, __param_*, __shadowed_*, _pub_<digits>
+//   stack lowering         _codePart, __param_*, __shadowed_*, _pub_<digits>,
+//                          <slot>#..., so `#` anywhere (and control characters,
+//                          which separate internal map keys); a declared name
+//                          `@...` (a method `@1` would mint `<slot>#@1`)
 //   auto-injected params   _changePKH, _changeAmount, _newAmount,
 //                          _serialisedOutputs, _prevOutScript_<digits>,
 //                          _spentOutpointHash (D25's hidden state field), and
@@ -38,11 +41,12 @@ func isStackLoweringReserved(name string) bool {
 	return name == "_codePart" ||
 		strings.HasPrefix(name, "__param_") ||
 		strings.HasPrefix(name, "__shadowed_") ||
-		rePubSlot.MatchString(name)
+		rePubSlot.MatchString(name) ||
+		strings.ContainsFunc(name, func(r rune) bool { return r == '#' || r < 0x20 })
 }
 
 func isANFBindingReserved(name string) bool {
-	return reDigitsSuffix.MatchString(name) || reMergeTemp.MatchString(name)
+	return reDigitsSuffix.MatchString(name) || reMergeTemp.MatchString(name) || strings.HasPrefix(name, "@")
 }
 
 func isSourceOnlyReserved(name string) bool {
@@ -114,6 +118,7 @@ func assertNoReservedIRNames(p *ANFProgram) error {
 				refs = append(refs, v.Args...)
 				refs = append(refs, v.StateValues...)
 				refs = append(refs, v.Elements...)
+				refs = append(refs, v.Results...)
 			}
 			for _, r := range refs {
 				if err := check(r, false); err != nil {

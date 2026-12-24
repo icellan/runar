@@ -5540,7 +5540,7 @@ func (ctx *loweringContext) lowerRawScript(bindingName, bytesHex string, inArity
 	for i := 0; i < outArity; i++ {
 		slotName := bindingName
 		if outArity != 1 {
-			slotName = fmt.Sprintf("%s.%d", bindingName, i)
+			slotName = fmt.Sprintf("%s#%d", bindingName, i)
 		}
 		ctx.sm.push(slotName)
 	}

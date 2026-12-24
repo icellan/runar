@@ -162,9 +162,40 @@ function assertIrHelperParamNames(program: ANFProgram): void {
   }
 }
 
+export function localPropertyMessage(method: string, what: string, name: string): string {
+  return (
+    `IR validation: method '${method}': ${what} '${name}' has the name of a property; ` +
+    `stack lowering resolves this.${name} by name and would read the ${what}, so the frontends bind it as '${name}@local'`
+  );
+}
+
+/**
+ * S3 for bindings (F-0987): no binding or loop variable of a method may have a
+ * property's name. Its slot would answer `load_prop`, and the state continuation,
+ * in place of the property. Every frontend spells such a local `<p>@local`.
+ */
+function assertIrLocalNames(program: ANFProgram): void {
+  const props = new Set(program.properties.map((p) => p.name));
+  const walk = (bindings: ANFBinding[] | undefined, method: string): void => {
+    for (const b of bindings ?? []) {
+      if (props.has(b.name)) throw new Error(localPropertyMessage(method, 'binding', b.name));
+      const v = b.value;
+      if (v.kind === 'if') {
+        walk(v.then, method);
+        walk(v.else, method);
+      } else if (v.kind === 'loop') {
+        if (props.has(v.iterVar)) throw new Error(localPropertyMessage(method, 'loop variable', v.iterVar));
+        walk(v.body, method);
+      }
+    }
+  };
+  for (const m of program.methods) if (m.name !== 'constructor') walk(m.body, m.name);
+}
+
 /** S3 then S2 (per-path def-before-use), methods in program order; the first refusal wins. */
 export function assertIrRefScope(program: ANFProgram): void {
   assertIrHelperParamNames(program);
+  assertIrLocalNames(program);
   for (const m of program.methods) {
     checkBlock(m.body, new Set(m.params.map((p) => p.name)), m.name);
   }

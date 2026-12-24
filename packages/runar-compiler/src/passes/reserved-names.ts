@@ -25,6 +25,13 @@
  *                        __param_<name>           param slot shadowing a mutable property
  *                        __shadowed_<n>_<name>    caller slot shadowed by an inlined param
  *                        _pub_<digits>            Groth16 public-input slots (Go tier)
+ *                        <slot>#...               a caller slot hidden during an inlined
+ *                                                 call, a waiting argument, a slot a call
+ *                                                 left behind, a multi-output raw_script's
+ *                                                 slots; so `#` is reserved anywhere in a
+ *                                                 name, and `@...` as a declared name (a
+ *                                                 method `@1` would mint `<slot>#@1`)
+ *                        control characters       separate the parts of internal map keys
  *   auto-injected params _changePKH, _changeAmount, _newAmount, _serialisedOutputs,
  *                        _prevOutScript_<digits>, _spentOutpointHash (D25's hidden
  *                        state field), and txPreimage in a
@@ -32,7 +39,7 @@
  *                        own txPreimage parameter, so it stays legal there)
  *
  * NOT reserved, and why:
- *   - `<name>@<n>` / `<name>@local` (04-anf-lower alpha-renaming): `@` is not an
+ *   - `<name>@<n>` / `<name>@local` (04-anf-lower alpha-renaming): an inner `@` is not an
  *     identifier character in any of the nine surfaces.
  *   - EC-optimizer names (`<binding>_k`, `<binding>_k_<i>`, ...): F-086 allocates
  *     them against every name the method already uses, so they cannot collide.
@@ -53,11 +60,14 @@ const STACK_LOWERING_RESERVED: readonly RegExp[] = [
   /^__param_/,
   /^__shadowed_/,
   /^_pub_[0-9]+$/,
+  // eslint-disable-next-line no-control-regex
+  /[#\u0000-\u001f]/,
 ];
 
 const ANF_BINDING_RESERVED: readonly RegExp[] = [
   /^t[0-9]+$/,
   /^__merge\$[0-9]+$/,
+  /^@/,
 ];
 
 const SOURCE_ONLY_RESERVED: readonly RegExp[] = [

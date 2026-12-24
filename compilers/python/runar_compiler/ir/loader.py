@@ -320,7 +320,7 @@ def _assert_no_reserved_ir_names(program: ANFProgram) -> None:
                     check(r, False)
                 if k == "assert":
                     check(v.raw_value, False)
-                for lst in (v.args, v.state_values, v.elements):
+                for lst in (v.args, v.state_values, v.elements, v.results):
                     for r in lst or []:
                         check(r, False)
             walk(v.body)

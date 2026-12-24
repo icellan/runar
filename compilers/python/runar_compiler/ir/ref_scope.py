@@ -108,10 +108,40 @@ def _assert_ir_helper_param_names(program: ANFProgram) -> None:
                 raise ValueError(helper_param_property_message(m.name, p.name))
 
 
+def local_property_message(method: str, what: str, name: str) -> str:
+    return (
+        f"IR validation: method '{method}': {what} '{name}' has the name of a property; "
+        f"stack lowering resolves this.{name} by name and would read the {what}, "
+        f"so the frontends bind it as '{name}@local'"
+    )
+
+
+def _assert_ir_local_names(program: ANFProgram) -> None:
+    """S3 for bindings (F-0987): no binding or loop variable of a method may have a
+    property's name. Its slot would answer `load_prop`, and the state continuation,
+    in place of the property. Every frontend spells such a local `<p>@local`."""
+    props = {p.name for p in program.properties}
+
+    def walk(bindings, method: str) -> None:
+        for b in bindings or []:
+            if b.name in props:
+                raise ValueError(local_property_message(method, "binding", b.name))
+            v = b.value
+            if v.kind == "loop" and v.iter_var in props:
+                raise ValueError(local_property_message(method, "loop variable", v.iter_var))
+            for nested in (v.then, v.else_, v.body):
+                walk(nested, method)
+
+    for m in program.methods:
+        if m.name != "constructor":
+            walk(m.body, m.name)
+
+
 def assert_ir_ref_scope(program: ANFProgram) -> None:
     """S3 then S2, methods in program order; the first refusal wins. Run after
     every other IR rule, before stack lowering."""
     _assert_ir_helper_param_names(program)
+    _assert_ir_local_names(program)
     for m in program.methods:
         seed = {p.name for p in (m.params or [])}
         _check_block(m.body, seed, m.name)

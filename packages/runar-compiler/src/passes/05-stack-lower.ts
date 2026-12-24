@@ -2127,7 +2127,7 @@ class LoweringContext {
       this.stackMap.pop();
     }
     for (let i = 0; i < outArity; i++) {
-      const slotName = outArity === 1 ? bindingName : `${bindingName}.${i}`;
+      const slotName = outArity === 1 ? bindingName : `${bindingName}#${i}`;
       this.stackMap.push(slotName);
     }
     this.trackDepth();

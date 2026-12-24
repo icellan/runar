@@ -6262,7 +6262,7 @@ module RunarCompiler::Codegen
       emit_op({ op: "raw_bytes", raw_bytes: bytes, in_arity: in_arity, out_arity: out_arity })
       in_arity.times { @sm.pop }
       out_arity.times do |i|
-        slot_name = out_arity == 1 ? binding_name : "#{binding_name}.#{i}"
+        slot_name = out_arity == 1 ? binding_name : "#{binding_name}##{i}"
         @sm.push(slot_name)
       end
       _track_depth

@@ -11,7 +11,10 @@
 //!
 //!   ANF temps               t<digits>, __merge$<digits>
 //!   FixedArray expansion    <name>__<digits>, __idx_<digits>, __val_<digits>
-//!   stack lowering          _codePart, __param_*, __shadowed_*, _pub_<digits>
+//!   stack lowering          _codePart, __param_*, __shadowed_*, _pub_<digits>,
+//!                           <slot>#..., so `#` anywhere (and control characters,
+//!                           which separate internal map keys); a declared name
+//!                           `@...` (a method `@1` would mint `<slot>#@1`)
 //!   auto-injected params    _changePKH, _changeAmount, _newAmount,
 //!                           _serialisedOutputs, _prevOutScript_<digits>,
 //!                           _spentOutpointHash (D25's hidden state field),
@@ -35,15 +38,21 @@ fn prefixDigits(name: []const u8, prefix: []const u8) bool {
     return std.mem.startsWith(u8, name, prefix) and allDigits(name[prefix.len..]);
 }
 
+fn hasSlotSeparator(name: []const u8) bool {
+    for (name) |c| if (c == '#' or c < 0x20) return true;
+    return false;
+}
+
 fn isStackLoweringReserved(name: []const u8) bool {
     return std.mem.eql(u8, name, "_codePart") or
         std.mem.startsWith(u8, name, "__param_") or
         std.mem.startsWith(u8, name, "__shadowed_") or
-        prefixDigits(name, "_pub_");
+        prefixDigits(name, "_pub_") or
+        hasSlotSeparator(name);
 }
 
 fn isAnfBindingReserved(name: []const u8) bool {
-    return prefixDigits(name, "t") or prefixDigits(name, "__merge$");
+    return prefixDigits(name, "t") or prefixDigits(name, "__merge$") or std.mem.startsWith(u8, name, "@");
 }
 
 /// `^.+__[0-9]+$`: a non-empty stem, `__`, then digits to the end.

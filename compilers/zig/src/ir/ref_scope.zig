@@ -103,6 +103,35 @@ fn checkBlock(a: Allocator, bindings: []const types.ANFBinding, outer: *const Sc
     }
 }
 
+fn localProperty(method: []const u8, what: []const u8, name: []const u8) Error {
+    required_fields.setDiag(
+        "IR validation: method '{s}': {s} '{s}' has the name of a property; " ++
+            "stack lowering resolves this.{s} by name and would read the {s}, so the frontends bind it as '{s}@local'",
+        .{ method, what, name, name, what, name },
+    );
+    return error.RefScopeViolation;
+}
+
+/// S3 for bindings (F-0987): no binding or loop variable of a method may have a
+/// property's name. Its slot would answer `load_prop`, and the state continuation,
+/// in place of the property. Every frontend spells such a local `<p>@local`.
+fn checkLocalNames(bindings: []const types.ANFBinding, props: *const Scope, method: []const u8) Error!void {
+    for (bindings) |b| {
+        if (props.contains(b.name)) return localProperty(method, "binding", b.name);
+        switch (b.value) {
+            .@"if" => |iv| {
+                try checkLocalNames(iv.then, props, method);
+                try checkLocalNames(iv.@"else", props, method);
+            },
+            .loop => |lp| {
+                if (props.contains(lp.iter_var)) return localProperty(method, "loop variable", lp.iter_var);
+                try checkLocalNames(lp.body, props, method);
+            },
+            else => {},
+        }
+    }
+}
+
 /// S1, S3 then S2, methods in program order; the first refusal wins.
 pub fn check(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -139,6 +168,9 @@ pub fn check(allocator: Allocator, properties: []const types.ANFProperty, method
                 return error.RefScopeViolation;
             }
         }
+    }
+    for (methods) |m| {
+        if (!std.mem.eql(u8, m.name, "constructor")) try checkLocalNames(methodBindings(m), &seen, m.name);
     }
     for (methods) |m| {
         const body = methodBindings(m);

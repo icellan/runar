@@ -121,6 +121,34 @@ func HelperParamPropertyMessage(method, param string) string {
 		"stack lowering resolves this." + param + " by name and would read the argument, so the frontends bind it as '" + param + "@local'"
 }
 
+// LocalPropertyMessage is the diagnostic of S3 for bindings, shared verbatim by
+// all seven tiers.
+func LocalPropertyMessage(method, what, name string) string {
+	return "IR validation: method '" + method + "': " + what + " '" + name + "' has the name of a property; " +
+		"stack lowering resolves this." + name + " by name and would read the " + what + ", so the frontends bind it as '" + name + "@local'"
+}
+
+// S3 for bindings (F-0987): no binding or loop variable of a method may have a
+// property's name. Its slot would answer `load_prop`, and the state continuation,
+// in place of the property. Every frontend spells such a local `<p>@local`.
+func refScopeLocalNames(bindings []ANFBinding, props map[string]bool, method string) error {
+	for i := range bindings {
+		b := &bindings[i]
+		if props[b.Name] {
+			return fmt.Errorf("%s", LocalPropertyMessage(method, "binding", b.Name))
+		}
+		if b.Value.Kind == "loop" && props[b.Value.IterVar] {
+			return fmt.Errorf("%s", LocalPropertyMessage(method, "loop variable", b.Value.IterVar))
+		}
+		for _, n := range [][]ANFBinding{b.Value.Then, b.Value.Else, b.Value.Body} {
+			if err := refScopeLocalNames(n, props, method); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // AssertIRRefScope runs S1, S3 then S2, methods in program order; the first
 // refusal wins.
 //
@@ -146,6 +174,15 @@ func AssertIRRefScope(program *ANFProgram) error {
 			if seen[p.Name] {
 				return fmt.Errorf("%s", HelperParamPropertyMessage(m.Name, p.Name))
 			}
+		}
+	}
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if m.Name == "constructor" {
+			continue
+		}
+		if err := refScopeLocalNames(m.Body, seen, m.Name); err != nil {
+			return err
 		}
 	}
 	for i := range program.Methods {

@@ -4932,7 +4932,7 @@ class _LoweringContext:
         for i in range(out_arity):
             slot_name = binding_name
             if out_arity != 1:
-                slot_name = f"{binding_name}.{i}"
+                slot_name = f"{binding_name}#{i}"
             self.sm.push(slot_name)
         self._track_depth()
 

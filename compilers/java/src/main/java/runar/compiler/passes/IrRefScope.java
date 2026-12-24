@@ -144,7 +144,7 @@ public final class IrRefScope {
      * helper read the argument. Every frontend binds such a parameter as
      * {@code <p>@local} (N-016); this is that rule on the {@code --ir}
      * boundary. The constructor is exempt. Run by {@code Cli.compileIr}
-     * right before S2.
+     * right before S2, followed by S3 for bindings.
      */
     public static void checkHelperParamNames(List<AnfProperty> props, List<AnfMethod> methods) {
         Set<String> names = new HashSet<>();
@@ -155,6 +155,36 @@ public final class IrRefScope {
                 if (names.contains(p.name())) {
                     throw new RuntimeException(helperParamPropertyMessage(m.name(), p.name()));
                 }
+            }
+        }
+        for (AnfMethod m : methods) {
+            if (!"constructor".equals(m.name())) checkLocalNames(m.body(), names, m.name());
+        }
+    }
+
+    public static String localPropertyMessage(String method, String what, String name) {
+        return "IR validation: method '" + method + "': " + what + " '" + name + "' has the name of a property; "
+            + "stack lowering resolves this." + name + " by name and would read the " + what
+            + ", so the frontends bind it as '" + name + "@local'";
+    }
+
+    /**
+     * S3 for bindings (F-0987): no binding or loop variable of a method may have a
+     * property's name. Its slot would answer {@code load_prop}, and the state continuation,
+     * in place of the property. Every frontend spells such a local {@code <p>@local}.
+     */
+    private static void checkLocalNames(List<AnfBinding> bindings, Set<String> props, String method) {
+        if (bindings == null) return;
+        for (AnfBinding b : bindings) {
+            if (props.contains(b.name())) throw new RuntimeException(localPropertyMessage(method, "binding", b.name()));
+            if (b.value() instanceof If iv) {
+                checkLocalNames(iv.thenBranch(), props, method);
+                checkLocalNames(iv.elseBranch(), props, method);
+            } else if (b.value() instanceof Loop l) {
+                if (props.contains(l.iterVar())) {
+                    throw new RuntimeException(localPropertyMessage(method, "loop variable", l.iterVar()));
+                }
+                checkLocalNames(l.body(), props, method);
             }
         }
     }

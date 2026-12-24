@@ -2212,7 +2212,7 @@ const LowerCtx = struct {
         } else {
             var j: usize = 0;
             while (j < out_n) : (j += 1) {
-                const slot = try std.fmt.allocPrint(self.allocator, "{s}.{d}", .{ bind_name, j });
+                const slot = try std.fmt.allocPrint(self.allocator, "{s}#{d}", .{ bind_name, j });
                 // The slot name is owned by the program lifetime alongside other
                 // allocations — track via owned_push_data ([]u8) cast to []const u8
                 // via append on slots list (StackMap stores []const u8 references).

@@ -1260,7 +1260,7 @@ function assertBindingValueRules(program: ANFProgram): void {
  * spelling and stay legal. See `passes/reserved-names.ts`.
  *
  * Checked: property names; method names; parameter names; binding names and
- * loop `iterVar`s; the name a `load_param` / `load_prop` / `update_prop`
+ * loop `iterVar`s; `if` result names; the name a `load_param` / `load_prop` / `update_prop`
  * addresses; every binding reference (operands, arguments, `@ref:` aliases).
  * The message is the source validator's, shared verbatim with the six native
  * loaders.
@@ -1295,7 +1295,7 @@ function assertNoReservedIrNames(program: ANFProgram): void {
             check(v[key], false);
           }
           if (v.kind === 'assert') check(v.value, false);
-          for (const key of ['args', 'stateValues', 'elements']) {
+          for (const key of ['args', 'stateValues', 'elements', 'results']) {
             const list = v[key];
             if (Array.isArray(list)) for (const r of list) check(r, false);
           }

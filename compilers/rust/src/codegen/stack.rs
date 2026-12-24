@@ -5886,7 +5886,7 @@ impl LoweringContext {
         }
         for i in 0..out_arity {
             let slot_name = if out_arity != 1 {
-                format!("{}.{}", binding_name, i)
+                format!("{}#{}", binding_name, i)
             } else {
                 binding_name.to_string()
             };

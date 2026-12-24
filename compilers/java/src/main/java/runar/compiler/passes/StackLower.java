@@ -6922,7 +6922,7 @@ public final class StackLower {
             for (int i = 0; i < inArity; i++) sm.pop();
             for (int i = 0; i < outArity; i++) {
                 String slotName = bindingName;
-                if (outArity != 1) slotName = bindingName + "." + i;
+                if (outArity != 1) slotName = bindingName + "#" + i;
                 sm.push(slotName);
             }
             trackDepth();

@@ -396,6 +396,7 @@ fn checkReservedIrBindings(bindings: []const types.ANFBinding) ParseError!void {
             },
             .@"if" => |v| {
                 try checkReservedIrName(v.cond, false);
+                for (v.results) |r| try checkReservedIrName(r, false);
                 try checkReservedIrBindings(v.then);
                 try checkReservedIrBindings(v.@"else");
             },
