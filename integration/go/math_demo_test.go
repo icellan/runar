@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -213,4 +214,67 @@ func TestMathDemo_ChainOperations(t *testing.T) {
 	}
 	t.Logf("result->50 TX: %s", txid3)
 	t.Logf("chain: 1000->100->10->50 succeeded")
+}
+
+// TestMathDemo_RemainingMethods spends the methods no other test in this file
+// calls (F-0303). The expected values are worked out by hand, and are read back
+// from the output script the node returns, not from the SDK's own state.
+func TestMathDemo_RemainingMethods(t *testing.T) {
+	for _, c := range []struct {
+		method  string
+		initial int64
+		args    []interface{}
+		want    int64
+	}{
+		{"withdrawWithFee", 10000, []interface{}{int64(1000), int64(250)}, 8975}, // 1000 + 1000*250/10000
+		{"withdrawWithFee", 1025, []interface{}{int64(1000), int64(250)}, 0},     // exactly the whole balance
+		{"makeAbs", -42, []interface{}{}, 42},
+		{"makeAbs", 42, []interface{}{}, 42},
+		{"takeMin", 500, []interface{}{int64(300)}, 300},
+		{"takeMin", 500, []interface{}{int64(700)}, 500},
+		{"takeMax", 500, []interface{}{int64(300)}, 500},
+		{"takeMax", 500, []interface{}{int64(700)}, 700},
+		{"moduloBy", 17, []interface{}{int64(5)}, 2},
+		{"moduloBy", -17, []interface{}{int64(5)}, -2}, // OP_MOD keeps the dividend's sign
+		{"divmodBy", 17, []interface{}{int64(5)}, 3},
+	} {
+		t.Run(fmt.Sprintf("%s_%d_%v", c.method, c.initial, c.args), func(t *testing.T) {
+			contract, provider, signer := setupMathDemo(t, c.initial)
+			txid, _, err := contract.Call(c.method, c.args, provider, signer, nil)
+			if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if _, err := helpers.AssertOnChainState(contract.Artifact, txid, 0, map[string]interface{}{"value": c.want}); err != nil {
+				t.Fatalf("on-chain state: %v", err)
+			}
+		})
+	}
+}
+
+// TestMathDemo_WithdrawWithFee_Overdraw_Rejected: the fee counts against the
+// balance, so 1000 plus its 25 fee cannot come out of 1024.
+func TestMathDemo_WithdrawWithFee_Overdraw_Rejected(t *testing.T) {
+	contract, provider, signer := setupMathDemo(t, 1024)
+	expectNodeRejects(t, "withdrawal over the balance", contract, provider, signer,
+		"withdrawWithFee", []interface{}{int64(1000), int64(250)}, nil)
+}
+
+// TestMathDemo_AssertWithin: the range is [lo, hi).
+func TestMathDemo_AssertWithin(t *testing.T) {
+	contract, provider, signer := setupMathDemo(t, 10)
+	expectNodeRejects(t, "value equal to hi", contract, provider, signer, "assertWithin", []interface{}{int64(5), int64(10)}, nil)
+	expectNodeRejects(t, "value below lo", contract, provider, signer, "assertWithin", []interface{}{int64(11), int64(20)}, nil)
+	if _, _, err := contract.Call("assertWithin", []interface{}{int64(10), int64(11)}, provider, signer, nil); err != nil {
+		t.Fatalf("value equal to lo must be accepted: %v", err)
+	}
+}
+
+func TestMathDemo_AssertNonZero(t *testing.T) {
+	zero, provider, signer := setupMathDemo(t, 0)
+	expectNodeRejects(t, "zero value", zero, provider, signer, "assertNonZero", []interface{}{}, nil)
+
+	negative, provider, signer := setupMathDemo(t, -1)
+	if _, _, err := negative.Call("assertNonZero", []interface{}{}, provider, signer, nil); err != nil {
+		t.Fatalf("a non-zero value must be accepted: %v", err)
+	}
 }

@@ -190,3 +190,86 @@ func TestAuction_WrongSigner_Rejected(t *testing.T) {
 	}
 	assertOnlyOwnerSigSpends(t, contract, provider, "close", []interface{}{nil}, callOpts, auctioneer, attacker)
 }
+
+// fundedSigner funds w on the node and returns an SDK signer for it.
+func fundedSigner(t *testing.T, w *helpers.Wallet) runar.Signer {
+	t.Helper()
+	helpers.RPCCall("importaddress", w.Address, "", false)
+	if _, err := helpers.FundWallet(w, 1.0); err != nil {
+		t.Fatalf("fund: %v", err)
+	}
+	signer, err := helpers.SDKSignerFromWallet(w)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	return signer
+}
+
+// expectNodeRejects makes a call that the node must refuse in the script.
+func expectNodeRejects(t *testing.T, what string, contract *runar.RunarContract, provider *helpers.BatchRPCProvider, signer runar.Signer, method string, args []interface{}, opts *runar.CallOptions) {
+	t.Helper()
+	before := provider.BroadcastAttempts
+	_, _, err := contract.Call(method, args, provider, signer, opts)
+	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
+		t.Fatalf("%s: not a node rejection: %v", what, bad)
+	}
+}
+
+// TestAuction_Bid spends Auction.bid on the node (F-0303). Every refused bid
+// below differs from an accepted one in a single value, and the contract UTXO
+// they fail to spend is the one the accepted bid then spends.
+func TestAuction_Bid(t *testing.T) {
+	const pot, highest = int64(5000), int64(1000)
+	first := helpers.NewWallet()
+	bidder := helpers.NewWallet()
+	contract, _ := deployAuction(t, helpers.NewWallet(), first, highest, 1000000)
+	artifact := getAuctionArtifact(t)
+
+	provider := helpers.NewBatchRPCProvider()
+	defer provider.MineAll()
+	signer := fundedSigner(t, bidder)
+
+	bid := func(amount int64) []interface{} { return []interface{}{nil, bidder.PubKeyHex(), amount} }
+	pays := func(amount int64) *runar.CallOptions { return &runar.CallOptions{Satoshis: pot + amount} }
+
+	expectNodeRejects(t, "bid below the highest", contract, provider, signer, "bid", bid(highest-1), pays(highest-1))
+	expectNodeRejects(t, "bid equal to the highest", contract, provider, signer, "bid", bid(highest), pays(highest))
+	expectNodeRejects(t, "bid paid one satoshi short", contract, provider, signer, "bid", bid(highest+1), pays(highest))
+
+	txid, _, err := contract.Call("bid", bid(highest+1), provider, signer, pays(highest+1))
+	if err != nil {
+		t.Fatalf("a fully paid higher bid must be accepted: %v", err)
+	}
+	if _, err := helpers.AssertOnChainState(artifact, txid, 0, map[string]interface{}{
+		"highestBidder": bidder.PubKeyHex(), "highestBid": highest + 1,
+	}); err != nil {
+		t.Fatalf("on-chain state after bid: %v", err)
+	}
+	if got := contract.GetCurrentUtxo().Satoshis; got != pot+highest+1 {
+		t.Fatalf("pot after bid = %d, want %d", got, pot+highest+1)
+	}
+
+	// The new state is what the next bid is measured against.
+	pot2 := pot + highest + 1
+	expectNodeRejects(t, "second bid equal to the first", contract, provider, signer, "bid", bid(highest+1),
+		&runar.CallOptions{Satoshis: pot2 + highest + 1})
+	if _, _, err := contract.Call("bid", bid(highest+2), provider, signer,
+		&runar.CallOptions{Satoshis: pot2 + highest + 2}); err != nil {
+		t.Fatalf("second, higher bid must be accepted: %v", err)
+	}
+}
+
+// TestAuction_Bid_WrongSigner_Rejected: a bid naming a key the spender does not
+// hold is refused, and the same transaction signed by that key is accepted.
+func TestAuction_Bid_WrongSigner_Rejected(t *testing.T) {
+	bidder := helpers.NewWallet()
+	contract, _ := deployAuction(t, helpers.NewWallet(), helpers.NewWallet(), 1000, 1000000)
+
+	provider := helpers.NewBatchRPCProvider()
+	defer provider.MineAll()
+	fundedSigner(t, bidder)
+
+	assertOnlyOwnerSigSpends(t, contract, provider, "bid",
+		[]interface{}{nil, bidder.PubKeyHex(), int64(2000)},
+		&runar.CallOptions{Satoshis: 7000}, bidder, helpers.NewWallet())
+}
