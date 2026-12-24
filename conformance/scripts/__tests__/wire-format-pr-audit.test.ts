@@ -2153,7 +2153,7 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
     const fund28Reviewer = 'fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)';
-    const fund29Reviewer = 'fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)';
+    const fund29Reviewer = 'fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
