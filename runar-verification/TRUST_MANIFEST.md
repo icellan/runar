@@ -14,7 +14,7 @@ counts:
 | Opaque defaults with bodies | 0 | No opaque declarations carry defaults |
 | `partial def` | 0 | No partial definitions under `RunarVerification/` (library proofs & compiler model; standalone test/CLI drivers live under `tests/`) |
 | Unproved `@[implemented_by]` compiler twins | 0 | All 33 fast-path compiler twins migrated to kernel-proved `@[csimp]` (Wave 52; Ratchet 4 enforces `implemented_by ≤ 2`, oracle axioms only) |
-| Lean compiler warnings | 0 | Across all 160 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
+| Lean compiler warnings | 0 | Across all 161 tracked modules (`RUNAR_LEAN_STRICT=1 ./scripts/lean-verify.sh`) |
 
 ## v1 Trust Boundary — PROVE / AXIOMATIZE / DEFER
 
@@ -36,7 +36,10 @@ passing `pass3=true`, with only intentional NEW-008 `oversize-bigint-shift` excl
 peephole → emit → bytes → parse → execute) in **both Fold-OFF and Fold-ON** modes. The 9
 surface-syntax parsers remain outside the Lean kernel (covered by cross-tier
 conformance tests, with **102/102 = 100%** in-scope conformance fixtures bridged
-byte-for-byte from TypeScript Pass 1–3 AST JSON into Lean). The property proved
+byte-for-byte from TypeScript Pass 1–3 AST JSON into Lean via `verify-frontend-ast.sh`,
+and **693/693 (0 failures)** multi-language source contracts bridged byte-for-byte from
+Go's Pass 1–3 frontend across all 9 surface languages `.runar.{go,rs,ts,py,sol,move,rb,zig,java}`
+into Lean via `verify-go-frontend-ast.sh`). The property proved
 is **observational (accept/reject) agreement** between the reference operational
 semantics (`Frontend.evalMethodAST` / `ANF.Eval.evalBindingsPFuel` /
 `ANF.Eval.evalBindingsPSFuel`) and parsed-byte execution of the emitted Bitcoin

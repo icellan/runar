@@ -1,6 +1,7 @@
 import RunarVerification.Stack.CompSim.DeploymentSplicing
 import RunarVerification.Stack.CompSim.CompileHexSafeComplete
 import RunarVerification.Stack.CompSim.BsvConsensusLifting
+import RunarVerification.Stack.CompSim.BsvConsensusStatic
 import RunarVerification.Stack.CompSim.StatefulOutputCapstones
 import RunarVerification.AxiomAuditCmd
 
@@ -67,6 +68,7 @@ open RunarVerification.Stack.CompSim.CompileHexSafeComplete
 open RunarVerification.Stack.CompSim.DeploymentSplicing
 open RunarVerification.Stack.CompSim.BsvConsensusSemantics
 open RunarVerification.Stack.CompSim.BsvConsensusLifting
+open RunarVerification.Stack.CompSim.BsvConsensusStatic
 
 /-! ## Part 1: Full SDK `getLockingScript()` Pipeline Model & Unified Deployed Capstone (`R6`) -/
 
@@ -2835,6 +2837,551 @@ private def sampleIns : SdkInscription :=
 #audit_axioms runBsvConsensusBytes_append_sdkInscriptionEnvelope
 #audit_axioms sdkGetLockingScript_splits_codePart_and_state
 #audit_axioms sdkGetLockingScript_bsvConsensus_capstone
+
+/-! ## Part 7 (Wave 71B): Universal Compiler Template → `sdkBuildCodeScript` Bridge & Zero-Oracle/Zero-Aligned Deployed SDK Capstone -/
+
+/-! ### 7.1 Universal Compiler Template → `sdkApplySubstitutions` / `sdkBuildCodeScript` Bridge -/
+
+/-- Flatten a list of `DeployTemplatePart`s into the raw compiler template `ByteArray`
+(each `.ctorSlot` and `.codeSepSlot` occupies a single `0x00` `OP_0` placeholder byte). -/
+def templateBytesOfParts : List DeployTemplatePart → ByteArray
+  | [] => ByteArray.empty
+  | .literal bs :: rest => ByteArray.mk bs.toArray ++ templateBytesOfParts rest
+  | .ctorSlot _ _ :: rest => ByteArray.mk #[0x00] ++ templateBytesOfParts rest
+  | .codeSepSlot _ :: rest => ByteArray.mk #[0x00] ++ templateBytesOfParts rest
+
+/-- Extract the exact ascending-offset substitution list `(byteOffset, encodedPushBytes)`
+for a `DeployTemplatePart` list starting at `off`. -/
+def templateSubsOfParts
+    (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int) (off : Nat) :
+    List DeployTemplatePart → List (Nat × ByteArray)
+  | [] => []
+  | .literal bs :: rest =>
+      templateSubsOfParts ctorArgs codeSepVals (off + bs.length) rest
+  | .ctorSlot idx _ :: rest =>
+      (off, Emit.encodePushVal (ctorArgs idx)) ::
+        templateSubsOfParts ctorArgs codeSepVals (off + 1) rest
+  | .codeSepSlot k :: rest =>
+      (off, Emit.encodePushBigInt (codeSepVals k)) ::
+        templateSubsOfParts ctorArgs codeSepVals (off + 1) rest
+
+private theorem byteArray_extract_append_right (pfx sfx : ByteArray) (off : Nat) :
+    (pfx ++ sfx).extract 0 (pfx.size + off) = pfx ++ sfx.extract 0 off := by
+  apply ByteArray.ext
+  apply Array.ext
+  · change ((pfx ++ sfx).extract 0 (pfx.size + off)).size = (pfx ++ sfx.extract 0 off).size
+    simp only [ByteArray.size_append, ByteArray.size_extract]; omega
+  · intro i hi1 hi2
+    have hI1 : i < ((pfx ++ sfx).extract 0 (pfx.size + off)).size := hi1
+    have hI2 : i < (pfx ++ sfx.extract 0 off).size := hi2
+    change ((pfx ++ sfx).extract 0 (pfx.size + off))[i]'hI1 = (pfx ++ sfx.extract 0 off)[i]'hI2
+    rw [ByteArray.getElem_extract]
+    simp only [Nat.zero_add]
+    by_cases hP : i < pfx.size
+    · rw [ByteArray.getElem_append_left hP, ByteArray.getElem_append_left hP]
+    · have hGe : pfx.size ≤ i := Nat.le_of_not_lt hP
+      rw [ByteArray.getElem_append_right hGe, ByteArray.getElem_append_right hGe, ByteArray.getElem_extract]
+      simp
+
+private theorem byteArray_extract_append_tail (pfx sfx : ByteArray) (off : Nat) :
+    (pfx ++ sfx).extract (pfx.size + off) (pfx ++ sfx).size = sfx.extract off sfx.size := by
+  apply ByteArray.ext
+  apply Array.ext
+  · change ((pfx ++ sfx).extract (pfx.size + off) (pfx ++ sfx).size).size = (sfx.extract off sfx.size).size
+    simp only [ByteArray.size_append, ByteArray.size_extract]; omega
+  · intro i hi1 hi2
+    have hI1 : i < ((pfx ++ sfx).extract (pfx.size + off) (pfx ++ sfx).size).size := hi1
+    have hI2 : i < (sfx.extract off sfx.size).size := hi2
+    change ((pfx ++ sfx).extract (pfx.size + off) (pfx ++ sfx).size)[i]'hI1 =
+      (sfx.extract off sfx.size)[i]'hI2
+    rw [ByteArray.getElem_extract, ByteArray.getElem_extract]
+    have hGe : pfx.size ≤ pfx.size + off + i := by omega
+    rw [ByteArray.getElem_append_right hGe]
+    congr 1; omega
+
+private theorem sdkSpliceOne_append_right (pfx sfx enc : ByteArray) (off : Nat) :
+    sdkSpliceOne (pfx ++ sfx) (pfx.size + off) enc = pfx ++ sdkSpliceOne sfx off enc := by
+  unfold sdkSpliceOne
+  rw [byteArray_extract_append_right pfx sfx off]
+  have hAdd : pfx.size + off + 1 = pfx.size + (off + 1) := by omega
+  rw [hAdd, byteArray_extract_append_tail pfx sfx (off + 1)]
+  simp only [ByteArray.append_assoc]
+
+private theorem sdkSpliceFold_map_shift
+    (subs : List (Nat × ByteArray)) (pfx sfx : ByteArray) :
+    (subs.map (fun s => (pfx.size + s.1, s.2))).foldl
+      (fun acc sub => sdkSpliceOne acc sub.1 sub.2) (pfx ++ sfx) =
+    pfx ++ subs.foldl (fun acc sub => sdkSpliceOne acc sub.1 sub.2) sfx := by
+  induction subs generalizing sfx with
+  | nil => rfl
+  | cons sub rest ih =>
+      simp only [List.map_cons, List.foldl_cons]
+      rw [sdkSpliceOne_append_right pfx sfx sub.2 sub.1]
+      exact ih (sdkSpliceOne sfx sub.1 sub.2)
+
+private theorem templateSubsOfParts_shift
+    (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int) (d off : Nat)
+    (parts : List DeployTemplatePart) :
+    templateSubsOfParts ctorArgs codeSepVals (d + off) parts =
+      (templateSubsOfParts ctorArgs codeSepVals off parts).map (fun s => (d + s.1, s.2)) := by
+  induction parts generalizing off with
+  | nil => rfl
+  | cons p rest ih =>
+      cases p with
+      | literal bs =>
+          simp only [templateSubsOfParts]
+          have hA : d + off + bs.length = d + (off + bs.length) := by omega
+          rw [hA, ih (off + bs.length)]
+      | ctorSlot idx nm =>
+          simp only [templateSubsOfParts, List.map_cons]
+          have hA : d + off + 1 = d + (off + 1) := by omega
+          rw [hA, ih (off + 1)]
+      | codeSepSlot k =>
+          simp only [templateSubsOfParts, List.map_cons]
+          have hA : d + off + 1 = d + (off + 1) := by omega
+          rw [hA, ih (off + 1)]
+
+private theorem sdkSpliceOne_zero_single (b : UInt8) (rest enc : ByteArray) :
+    sdkSpliceOne (ByteArray.mk #[b] ++ rest) 0 enc = enc ++ rest := by
+  unfold sdkSpliceOne
+  have h0 : (ByteArray.mk #[b] ++ rest).extract 0 0 = ByteArray.empty := by
+    apply ByteArray.ext; apply Array.ext <;> simp
+  have h1 : (ByteArray.mk #[b] ++ rest).extract 1 (ByteArray.mk #[b] ++ rest).size = rest := by
+    have hSz : (ByteArray.mk #[b]).size = 1 := rfl
+    have hT := byteArray_extract_append_tail (ByteArray.mk #[b]) rest 0
+    simp only [hSz, Nat.add_zero] at hT
+    rw [hT]
+    apply ByteArray.ext; apply Array.ext
+    · simp
+    · intro i hi1 hi2
+      change (rest.extract 0 rest.size)[i]'hi1 = rest[i]'hi2
+      rw [ByteArray.getElem_extract]; simp only [Nat.zero_add]; rfl
+  rw [h0, h1]
+  have hEmptyL : ∀ a : ByteArray, ByteArray.empty ++ a = a := by
+    intro a; apply ByteArray.ext; apply Array.ext
+    · simp
+    · intro i hi1 hi2
+      change (ByteArray.empty ++ a)[i]'hi1 = a[i]'hi2
+      rw [ByteArray.getElem_append_right (by simp)]
+      simp only [ByteArray.size_empty, Nat.sub_zero]; rfl
+  rw [hEmptyL]
+
+private theorem byteArray_mk_append_list (a b : List UInt8) :
+    ByteArray.mk a.toArray ++ ByteArray.mk b.toArray = ByteArray.mk (a ++ b).toArray := by
+  have hToList : (ByteArray.mk a.toArray ++ ByteArray.mk b.toArray).toList =
+      (ByteArray.mk (a ++ b).toArray).toList := by
+    rw [Parse.ByteArray.toList_append, Parse.ByteArray.toList_eq_data_toList,
+      Parse.ByteArray.toList_eq_data_toList, Parse.ByteArray.toList_eq_data_toList]
+  apply ByteArray.ext
+  have hArr := congrArg List.toArray hToList
+  simp only [Parse.ByteArray.toList_eq_data_toList, Array.toArray_toList] at hArr
+  exact hArr
+
+private theorem byteArray_toList_toArray (a : ByteArray) :
+    ByteArray.mk a.toList.toArray = a := by
+  apply ByteArray.ext
+  rw [Parse.ByteArray.toList_eq_data_toList, Array.toArray_toList]
+
+/-- Folding `sdkSpliceOne` over `(templateSubsOfParts ctorArgs codeSepVals 0 parts).reverse`
+on `templateBytesOfParts parts` equals `spliceDeployTemplate parts ctorArgs codeSepVals`
+**bit-for-bit** for ANY list of `DeployTemplatePart`s! -/
+theorem sdkSpliceFold_rev_templateSubsOfParts
+    (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int) (parts : List DeployTemplatePart) :
+    (templateSubsOfParts ctorArgs codeSepVals 0 parts).reverse.foldl
+      (fun acc sub => sdkSpliceOne acc sub.1 sub.2) (templateBytesOfParts parts) =
+      ByteArray.mk (spliceDeployTemplate parts ctorArgs codeSepVals).toArray := by
+  induction parts with
+  | nil =>
+      apply ByteArray.ext
+      rfl
+  | cons p rest ih =>
+      cases p with
+      | literal bs =>
+          simp only [templateBytesOfParts, templateSubsOfParts, Nat.zero_add]
+          have hSh : templateSubsOfParts ctorArgs codeSepVals (bs.length + 0) rest =
+              (templateSubsOfParts ctorArgs codeSepVals 0 rest).map (fun s => (bs.length + s.1, s.2)) :=
+            templateSubsOfParts_shift ctorArgs codeSepVals bs.length 0 rest
+          rw [show bs.length = bs.length + 0 by omega, hSh, ← List.map_reverse]
+          have hPfxSz : (ByteArray.mk bs.toArray).size = bs.length := by
+            change bs.toArray.size = bs.length; simp
+          rw [← hPfxSz, sdkSpliceFold_map_shift _ (ByteArray.mk bs.toArray) (templateBytesOfParts rest), ih]
+          rw [byteArray_mk_append_list]
+          simp [spliceDeployTemplate]
+      | ctorSlot idx nm =>
+          simp only [templateBytesOfParts, templateSubsOfParts, Nat.zero_add, List.reverse_cons, List.foldl_append]
+          have hSh : templateSubsOfParts ctorArgs codeSepVals (1 + 0) rest =
+              (templateSubsOfParts ctorArgs codeSepVals 0 rest).map (fun s => (1 + s.1, s.2)) :=
+            templateSubsOfParts_shift ctorArgs codeSepVals 1 0 rest
+          rw [show (1 : Nat) = 1 + 0 by rfl, hSh, ← List.map_reverse]
+          have hPfxSz : (ByteArray.mk #[0x00]).size = 1 := rfl
+          rw [← hPfxSz, sdkSpliceFold_map_shift _ (ByteArray.mk #[0x00]) (templateBytesOfParts rest), ih]
+          simp only [List.foldl_cons, List.foldl_nil]
+          rw [sdkSpliceOne_zero_single]
+          rw [← byteArray_toList_toArray (Emit.encodePushVal (ctorArgs idx)), byteArray_mk_append_list]
+          simp [spliceDeployTemplate]
+      | codeSepSlot k =>
+          simp only [templateBytesOfParts, templateSubsOfParts, Nat.zero_add, List.reverse_cons, List.foldl_append]
+          have hSh : templateSubsOfParts ctorArgs codeSepVals (1 + 0) rest =
+              (templateSubsOfParts ctorArgs codeSepVals 0 rest).map (fun s => (1 + s.1, s.2)) :=
+            templateSubsOfParts_shift ctorArgs codeSepVals 1 0 rest
+          rw [show (1 : Nat) = 1 + 0 by rfl, hSh, ← List.map_reverse]
+          have hPfxSz : (ByteArray.mk #[0x00]).size = 1 := rfl
+          rw [← hPfxSz, sdkSpliceFold_map_shift _ (ByteArray.mk #[0x00]) (templateBytesOfParts rest), ih]
+          simp only [List.foldl_cons, List.foldl_nil]
+          rw [sdkSpliceOne_zero_single]
+          rw [← byteArray_toList_toArray (Emit.encodePushBigInt (codeSepVals k)), byteArray_mk_append_list]
+          simp [spliceDeployTemplate]
+
+private theorem templateSubsOfParts_ge_off
+    (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int) (off : Nat) (parts : List DeployTemplatePart) :
+    ∀ s ∈ templateSubsOfParts ctorArgs codeSepVals off parts, off ≤ s.1 := by
+  induction parts generalizing off with
+  | nil => intro s hs; cases hs
+  | cons p rest ih =>
+      intro s hs
+      cases p with
+      | literal bs =>
+          have h := ih (off + bs.length) s hs; omega
+      | ctorSlot idx nm =>
+          simp only [templateSubsOfParts, List.mem_cons] at hs
+          rcases hs with rfl | hs'
+          · exact Nat.le_refl _
+          · have h := ih (off + 1) s hs'; omega
+      | codeSepSlot k =>
+          simp only [templateSubsOfParts, List.mem_cons] at hs
+          rcases hs with rfl | hs'
+          · exact Nat.le_refl _
+          · have h := ih (off + 1) s hs'; omega
+
+private theorem templateSubsOfParts_strictAsc
+    (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int) (off : Nat) (parts : List DeployTemplatePart) :
+    (templateSubsOfParts ctorArgs codeSepVals off parts).Pairwise (fun a b => a.1 < b.1) := by
+  induction parts generalizing off with
+  | nil => exact .nil
+  | cons p rest ih =>
+      cases p with
+      | literal bs => exact ih (off + bs.length)
+      | ctorSlot idx nm =>
+          refine List.pairwise_cons.mpr ⟨?_, ih (off + 1)⟩
+          intro b hb
+          have h := templateSubsOfParts_ge_off ctorArgs codeSepVals (off + 1) rest b hb
+          omega
+      | codeSepSlot k =>
+          refine List.pairwise_cons.mpr ⟨?_, ih (off + 1)⟩
+          intro b hb
+          have h := templateSubsOfParts_ge_off ctorArgs codeSepVals (off + 1) rest b hb
+          omega
+
+private theorem pairwise_reverse_iff {α : Type} (R : α → α → Prop) (xs : List α) :
+    xs.reverse.Pairwise R ↔ xs.Pairwise (fun a b => R b a) := by
+  induction xs with
+  | nil => simp
+  | cons x rest ih =>
+      simp [List.reverse_cons, List.pairwise_append, List.pairwise_cons,
+        List.mem_reverse, ih, and_comm]
+
+private theorem insertByDesc_perm {α : Type} (key : α → Nat) (x : α) (xs : List α) :
+    List.Perm (insertByDesc key x xs) (x :: xs) := by
+  induction xs with
+  | nil => exact List.Perm.refl _
+  | cons y ys ih =>
+      unfold insertByDesc
+      by_cases h : key x ≥ key y
+      · rw [if_pos h]
+      · rw [if_neg h]
+        exact (List.Perm.cons y ih).trans (List.Perm.swap x y ys)
+
+private theorem sortByDesc_perm {α : Type} (key : α → Nat) (xs : List α) :
+    List.Perm (sortByDesc key xs) xs := by
+  induction xs with
+  | nil => exact List.Perm.refl _
+  | cons x xs ih =>
+      unfold sortByDesc
+      exact (insertByDesc_perm key x _).trans (List.Perm.cons x ih)
+
+private theorem insertByDesc_pairwise {α : Type} (key : α → Nat) (x : α) (xs : List α)
+    (hSorted : xs.Pairwise (fun a b => key b ≤ key a)) :
+    (insertByDesc key x xs).Pairwise (fun a b => key b ≤ key a) := by
+  induction xs with
+  | nil => simp [insertByDesc]
+  | cons y ys ih =>
+      unfold insertByDesc
+      have ⟨hYAll, hYs⟩ := List.pairwise_cons.mp hSorted
+      by_cases h : key x ≥ key y
+      · rw [if_pos h]
+        refine List.pairwise_cons.mpr ⟨?_, hSorted⟩
+        intro z hz
+        simp only [List.mem_cons] at hz
+        rcases hz with rfl | hz'
+        · exact h
+        · exact Nat.le_trans (hYAll z hz') h
+      · rw [if_neg h]
+        refine List.pairwise_cons.mpr ⟨?_, ih hYs⟩
+        intro z hz
+        have hMem := (insertByDesc_perm key x ys).subset hz
+        simp only [List.mem_cons] at hMem
+        rcases hMem with rfl | hz'
+        · omega
+        · exact hYAll z hz'
+
+private theorem sortByDesc_pairwise {α : Type} (key : α → Nat) (xs : List α) :
+    (sortByDesc key xs).Pairwise (fun a b => key b ≤ key a) := by
+  induction xs with
+  | nil => exact .nil
+  | cons x xs ih => exact insertByDesc_pairwise key x _ ih
+
+private theorem eq_of_perm_sorted_strictDesc {α : Type} (key : α → Nat) :
+    ∀ (xs ys : List α),
+      List.Perm xs ys →
+      xs.Pairwise (fun a b => key b ≤ key a) →
+      ys.Pairwise (fun a b => key b < key a) →
+      xs = ys
+  | [], [], _, _, _ => rfl
+  | [], _ :: _, hP, _, _ => by cases hP.length_eq
+  | _ :: _, [], hP, _, _ => by cases hP.length_eq
+  | x :: xs, y :: ys, hP, hX, hY => by
+      have ⟨hXAll, hXs⟩ := List.pairwise_cons.mp hX
+      have ⟨hYAll, hYs⟩ := List.pairwise_cons.mp hY
+      have hXIn : x ∈ y :: ys := hP.subset (by simp)
+      have hYIn : y ∈ x :: xs := hP.symm.subset (by simp)
+      have hEq : x = y := by
+        simp only [List.mem_cons] at hXIn hYIn
+        rcases hXIn with rfl | hXInYs
+        · rfl
+        · rcases hYIn with rfl | hYInXs
+          · rfl
+          · have h1 : key x < key y := hYAll x hXInYs
+            have h2 : key y ≤ key x := hXAll y hYInXs
+            omega
+      subst hEq
+      congr 1
+      exact eq_of_perm_sorted_strictDesc key xs ys ((List.perm_cons x).mp hP) hXs hYs
+
+/-- **Wave 71B Theorem 1 (`sdkApplySubstitutions_perm_eq_spliceDeployTemplate`):**
+For ANY permutation `subs` of `templateSubsOfParts ctorArgs codeSepVals 0 parts` (including
+the SDK's `ctorSubs ++ csSubs` ordering where constructor and `codeSepIndex` slots are interleaved
+in the template), `sdkApplySubstitutions (templateBytesOfParts parts) subs` produces **bit-for-bit
+identical** bytes to `spliceDeployTemplate parts ctorArgs codeSepVals`! -/
+theorem sdkApplySubstitutions_perm_eq_spliceDeployTemplate
+    (parts : List DeployTemplatePart) (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int)
+    (subs : List (Nat × ByteArray))
+    (hPerm : List.Perm subs (templateSubsOfParts ctorArgs codeSepVals 0 parts)) :
+    sdkApplySubstitutions (templateBytesOfParts parts) subs =
+      ByteArray.mk (spliceDeployTemplate parts ctorArgs codeSepVals).toArray := by
+  unfold sdkApplySubstitutions
+  have hRevStrict : (templateSubsOfParts ctorArgs codeSepVals 0 parts).reverse.Pairwise (fun a b => b.1 < a.1) :=
+    (pairwise_reverse_iff (fun (a b : Nat × ByteArray) => b.1 < a.1) _).mpr
+      (templateSubsOfParts_strictAsc ctorArgs codeSepVals 0 parts)
+  have hSortPerm : List.Perm (sortByDesc Prod.fst subs)
+      (templateSubsOfParts ctorArgs codeSepVals 0 parts).reverse :=
+    (sortByDesc_perm Prod.fst subs).trans (hPerm.trans (List.reverse_perm _).symm)
+  have hSortEq : sortByDesc Prod.fst subs = (templateSubsOfParts ctorArgs codeSepVals 0 parts).reverse :=
+    eq_of_perm_sorted_strictDesc Prod.fst _ _ hSortPerm (sortByDesc_pairwise Prod.fst subs) hRevStrict
+  rw [hSortEq]
+  exact sdkSpliceFold_rev_templateSubsOfParts ctorArgs codeSepVals parts
+
+/-- **Wave 71B Theorem 2 (`sdkBuildCodeScript_of_tree_eq_directEmit`, Universal Compiler Template → SDK Bridge):**
+For ANY arbitrary nested `.ifOp` tree `ops : List StackOp` and ANY `SdkArtifact` whose:
+- `templateBytes = templateBytesOfParts (opsToDeployTemplatePartsIndexed 0 ops).1`,
+- `codePartLenSlots = []`, and
+- `ctorSubs ++ csSubs` is a permutation of `templateSubsOfParts ctorArgs codeSepVals 0 parts`
+  (with `codeSepVals` matching `sdkResolveCodeSepSlotValues`),
+`sdkBuildCodeScript artifact (fun i => Emit.encodePushVal (ctorArgs i)) inscription?` produces
+**bit-for-bit identical bytes** to `Emit.emitOps (substituteDeployOpsIndexed ctorArgs codeSepVals 0 ops).1`
+AND unconditionally satisfies BIP-62 `MINIMALDATA` whenever `ops` and all slot values are minimal! -/
+theorem sdkBuildCodeScript_of_tree_eq_directEmit
+    (ops : List StackOp) (artifact : SdkArtifact)
+    (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int)
+    (inscription? : Option SdkInscription)
+    (hTemplate : artifact.templateBytes = templateBytesOfParts (opsToDeployTemplatePartsIndexed 0 ops).1)
+    (hNoPinSlots : artifact.codePartLenSlots = [])
+    (hSubsPerm : List.Perm
+      (artifact.constructorSlots.map (fun s => (s.byteOffset, Emit.encodePushVal (ctorArgs s.paramIndex))) ++
+       (sdkResolveCodeSepSlotValues artifact (fun i => Emit.encodePushVal (ctorArgs i))).map
+         (fun rs => (rs.1, Emit.encodePushBigInt (Int.ofNat rs.2))))
+      (templateSubsOfParts ctorArgs codeSepVals 0 (opsToDeployTemplatePartsIndexed 0 ops).1)) :
+    sdkBuildCodeScript artifact (fun i => Emit.encodePushVal (ctorArgs i)) inscription? =
+      some (Emit.emitOps (substituteDeployOpsIndexed ctorArgs codeSepVals 0 ops).1) ∧
+    (opsMinimalSafe ops = true →
+      (∀ idx, pushValMinimalSafe (ctorArgs idx) = true) →
+      (∀ k, pushValMinimalSafe (.bigint (codeSepVals k)) = true) →
+      checkMinimalDataBytes
+        (Emit.emitOps (substituteDeployOpsIndexed ctorArgs codeSepVals 0 ops).1).toList = true) := by
+  let encArgs := fun i => Emit.encodePushVal (ctorArgs i)
+  let parts := (opsToDeployTemplatePartsIndexed 0 ops).1
+  let directBytes := Emit.emitOps (substituteDeployOpsIndexed ctorArgs codeSepVals 0 ops).1
+  have hSpliceDirect : ByteArray.mk (spliceDeployTemplate parts ctorArgs codeSepVals).toArray = directBytes := by
+    rw [(spliceDeployTemplate_tree_eq_directEmit_perSlot ctorArgs codeSepVals 0 ops).2]
+    exact byteArray_toList_toArray directBytes
+  have hBuildEq : sdkBuildCodeScript artifact encArgs inscription? = some directBytes := by
+    unfold sdkBuildCodeScript
+    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty) = true
+    · rw [if_pos hEmpty]
+      have hCtorNil : artifact.constructorSlots = [] := by
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1
+      have hCsNil : artifact.codeSepIndexSlots = [] := by
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.2
+      have hResNil : sdkResolveCodeSepSlotValues artifact encArgs = [] := by
+        unfold sdkResolveCodeSepSlotValues; rw [hCsNil]; rfl
+      rw [hCtorNil, hResNil] at hSubsPerm
+      have hSubsNil : templateSubsOfParts ctorArgs codeSepVals 0 parts = [] :=
+        (List.Perm.nil_eq hSubsPerm).symm
+      have hAppEq := sdkApplySubstitutions_perm_eq_spliceDeployTemplate parts ctorArgs codeSepVals [] hSubsPerm
+      have hNoOp : sdkApplySubstitutions (templateBytesOfParts parts) [] = templateBytesOfParts parts := rfl
+      rw [hTemplate, ← hNoOp, hAppEq, hSpliceDirect]
+    · rw [if_neg hEmpty]
+      have hPatch : ∀ spliced subs len, sdkPatchCodePartLenSlots artifact spliced subs len = some spliced := by
+        intro spliced subs len; unfold sdkPatchCodePartLenSlots; rw [hNoPinSlots]; rfl
+      rw [hPatch, hTemplate]
+      rw [sdkApplySubstitutions_perm_eq_spliceDeployTemplate parts ctorArgs codeSepVals _ hSubsPerm, hSpliceDirect]
+  refine ⟨hBuildEq, ?_⟩
+  intro hOps hArgs hCs
+  rw [← (spliceDeployTemplate_tree_eq_directEmit_perSlot ctorArgs codeSepVals 0 ops).2]
+  exact spliceDeployTemplate_tree_minimalData_perSlot ops ctorArgs codeSepVals 0 hOps hArgs hCs
+
+/-! ### 7.2 Zero-`hOracle`, Zero-`hAligned`, Zero-`hClean`, Zero-`hParseCode` Deployed SDK BSV Consensus Capstone -/
+
+/-- Decidable single-call static verifier discharging `codePrefixCleanForOpReturn`,
+`parseScriptWithOffsets`, `sopsSigOpsAtOffset`, `sopsOnlyVerifySigOps`, and
+`checkBsvStaticSpannedOps` simultaneously for deployed locking-script code bytes! -/
+def checkBsvStaticCodeBytesVerifyOnly
+    (targetOff : Nat) (initAbsStk : List AbsSlot) (codeBytes : ByteArray) : Bool :=
+  codePrefixCleanForOpReturn codeBytes.toList 0 &&
+  match parseScriptWithOffsets codeBytes with
+  | .ok sops =>
+      sopsSigOpsAtOffset targetOff sops &&
+      sopsOnlyVerifySigOps sops &&
+      (checkBsvStaticSpannedOps sops initAbsStk []).isSome
+  | .error _ => false
+
+/-- **Wave 71B Headline Capstone (`sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone`):**
+Discharges ALL FOUR residual operational hypotheses (`hOracle`, `hAligned`, `hClean`, `hParseCode`)
+from `sdkGetLockingScript_bsvConsensus_capstone` simultaneously via:
+- `AuthBackendTxBound ecdsaVerify` + `EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag)`
+  + `serializeBip143Preimage ... = some realPre` (discharging `hOracle` + ECDSA/sighash alignment), AND
+- `checkBsvStaticCodeBytesVerifyOnly targetOff initAbsStk codeBytes = true` (decidable static
+  checker discharging `hClean`, `hParseCode`, numeric `MINIMALDATA`, `NULLDUMMY`, and sig-op
+  `OP_CODESEPARATOR` offset alignment in one shot)! -/
+theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (targetOff : Nat) (realPre : ByteArray)
+    (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
+    (inscription? : Option SdkInscription) (stateTail? : Option ByteArray)
+    (deployedBytes : ByteArray)
+    (p : ANFProgram) (hex : String)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (initAbsStk : List AbsSlot)
+    (hPG : flags.postGenesis = true)
+    (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag))
+    (hSdk : sdkGetLockingScript artifact encodedCtorArgs inscription? stateTail? = some deployedBytes)
+    (hInsBounds : ∀ ins, inscription? = some ins → ins.contentType.size < 2 ^ 32 ∧ ins.data.size < 2 ^ 32)
+    (hTailNonEmpty : ∀ tail, stateTail? = some tail → tail.size > 0)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hSdkMatchesCompiled : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      sdkBuildCodeScript artifact encodedCtorArgs inscription? = some codeBytes)
+    (hVer : checkCompileHexCompleteStatefulDispatch p = true)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p ((p.methods.filter (·.isPublic))[sel]'hSel) initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      (Emit.publicMethodsOf (compileHexStackOf p))[sel]? = some sm →
+      peelParamGates p ((p.methods.filter (·.isPublic))[sel]'hSel) sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hAbsRel : AbsStackRel initAbsStk (.vBigint (Int.ofNat sel) :: initialStack.stack))
+    (hStaticCode : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      checkBsvStaticCodeBytesVerifyOnly targetOff initAbsStk codeBytes = true) :
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+    ∃ codeBytes : ByteArray,
+      hexToBytes hex = some codeBytes ∧
+      checkMinimalDataBytes codeBytes.toList = true ∧
+      splitTopLevelOpReturn deployedBytes =
+        (match inscription? with | none => codeBytes | some ins => codeBytes ++ sdkBuildInscriptionEnvelope ins,
+         stateTail?) ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties
+          (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+          codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+        (runBsvConsensusBytes env deployedBytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+      (∀ sFinal,
+        runBsvConsensusBytes env deployedBytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
+      (∀ badSel : Int, badSel < 0 ∨ badSel ≥ Int.ofNat (p.methods.filter (·.isPublic)).length →
+        ∀ st : StackState,
+          BsvConsensusBytesAligned env codeBytes { st with stack := .vBigint badSel :: st.stack } →
+          scriptAcceptsClean
+            (runBsvConsensusBytes env deployedBytes { st with stack := .vBigint badSel :: st.stack }) = false) := by
+  have hOracle : PushTxOracleConsistentFor initialStack.preimage (pushTxFlagByte sp.flag) := by
+    rw [hPre]
+    exact (Bip143TxDerivation.pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) realPre
+      hForkId hEcdsa hTxBound hRealPre).1
+  have hClean : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      codePrefixCleanForOpReturn codeBytes.toList 0 = true := by
+    intro codeBytes hHex
+    have hS := hStaticCode codeBytes hHex
+    unfold checkBsvStaticCodeBytesVerifyOnly at hS
+    exact (Bool.and_eq_true _ _ |>.mp hS).1
+  have hParseCode : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      ∃ sops, parseScriptWithOffsets codeBytes = .ok sops := by
+    intro codeBytes hHex
+    have hS := hStaticCode codeBytes hHex
+    unfold checkBsvStaticCodeBytesVerifyOnly at hS
+    have hR := (Bool.and_eq_true _ _ |>.mp hS).2
+    cases hP : parseScriptWithOffsets codeBytes with
+    | error _ => rw [hP] at hR; cases hR
+    | ok sops => exact ⟨sops, rfl⟩
+  have hAligned : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      BsvConsensusBytesAligned (bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags) codeBytes
+        { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } := by
+    intro codeBytes hHex
+    have hS := hStaticCode codeBytes hHex
+    unfold checkBsvStaticCodeBytesVerifyOnly at hS
+    have hR := (Bool.and_eq_true _ _ |>.mp hS).2
+    refine bsvConsensusBytesAligned_of_static_txBound_verifyOnly
+      tx inputIdx deployedBytes ecdsaVerify flags (pushTxFlagByte sp.flag) targetOff codeBytes initAbsStk []
+      { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }
+      hTxBound hPre ?_ ⟨hAbsRel, by rw [hEntry.altEmpty]; trivial⟩
+    intro sops hP
+    rw [hP] at hR
+    simp only [Bool.and_eq_true] at hR
+    exact ⟨hR.1.1, hR.1.2, hR.2⟩
+  exact sdkGetLockingScript_bsvConsensus_capstone tx inputIdx ecdsaVerify flags
+    artifact encodedCtorArgs inscription? stateTail? deployedBytes
+    p hex sel hSel Γ0 codePart sp initialAnf initialStack
+    hPG hSdk hInsBounds hTailNonEmpty hCompileHex hSdkMatchesCompiled hVer hSplit hΓ0 hOracle
+    hEntry hGates hCodeLen hPinTop hClean hParseCode hAligned
+
+/-! ### 7.3 Wave 71B Concrete Anti-Vacuity `#guard` Witness & `#audit_axioms` -/
+
+#guard sdkApplySubstitutions (templateBytesOfParts (opsToDeployTemplatePartsIndexed 0 sampleMultiCodeSepTree).1)
+    (templateSubsOfParts sampleCtorArgs samplePerSlotVals 0 (opsToDeployTemplatePartsIndexed 0 sampleMultiCodeSepTree).1) ==
+  Emit.emitOps (substituteDeployOpsIndexed sampleCtorArgs samplePerSlotVals 0 sampleMultiCodeSepTree).1
+
+#audit_axioms sdkSpliceFold_rev_templateSubsOfParts
+#audit_axioms sdkApplySubstitutions_perm_eq_spliceDeployTemplate
+#audit_axioms sdkBuildCodeScript_of_tree_eq_directEmit
+#audit_axioms sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
 
 end DeployedLockingScriptCapstone
 end CompSim

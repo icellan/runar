@@ -573,3 +573,28 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
      in-place `codePartLenSlots` patching size preservation, `adjustCodeSepOffset` soundness,
      unconditional zero-`hParse` 1sat ordinals inscription envelope no-op under `runBsvConsensusBytes`,
      live byte-for-byte parity `#guard` against `packages/runar-sdk`, and `sdkGetLockingScript_bsvConsensus_capstone`).
+9. **Multi-Tx Tx-Bound Capstones, Concrete ECDSA Spend Witnesses, `--verify-deployed`, & Multi-Language Go Pass 1–3 Bridge (Waves 71–73):**
+   - **Wave 71:** Lifted all 7 shipped specs & theorems in `ShippedContractInvariants.lean`, `StatefulOutputCapstones.lean`,
+     and `MultiTxProtocolInvariants.lean` off legacy single-tx `PushTxOracleConsistent` onto per-transaction
+     `encodeTxAuthKey` + `AuthBackendTxBound ecdsaVerify` + `EcdsaVerifySoundForAnyS` (exporting
+     `txBoundVerifySigAt` for the auctioneer `close` signature on `auctionLifecycle_close_after_k_bids` and
+     `auctionLifecycle_close_at_zero_bids`). In `DeployedLockingScriptCapstone.lean`, proved the universal
+     compiler-template → `sdkBuildCodeScript` bridge (`sdkApplySubstitutions_perm_eq_spliceDeployTemplate`,
+     `sdkBuildCodeScript_of_tree_eq_directEmit`) and discharged all four residual hypotheses (`hOracle`,
+     `hAligned`, `hClean`, `hParseCode`) in `sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone`
+     via `AuthBackendTxBound` + decidable `checkBsvStaticCodeBytesVerifyOnly`.
+   - **Wave 72:** Added general compressed-pubkey secp256k1 DER verification (`ecdsaVerifyDerSecp256k1`),
+     deterministic low-S signing (`signSecp256k1Der`), zero-axiom proofs (`ecdsaVerifyDerSecp256k1_anySPubKey_eq`,
+     `ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForAnyS`, `ecdsaVerifySecp256k1_sign_k1_sound`), and
+     **4 live concrete end-to-end strict-BSV ECDSA-signed spend witnesses** (`P2PKH.unlock`, `Auction.bid` `0x43`,
+     `SimpleNFT.transfer` `0x41`, `FungibleToken.transfer` `0x41` 400+600=1000 split — 4/4 positive spends
+     accepted cleanly and 8/8 tampered spends rejected under `BsvExecFlags.nVersion1` + `CLEANSTACK` +
+     `SIGHASH_FORKID`) in `ConcreteSpendWitnesses.lean` and `runarVerify --verify-concrete-witnesses`.
+     Wired `runarVerify --verify-deployed <spec.json>` against `DeployedLockingScriptCapstone.sdkGetLockingScript`
+     with live `RunarContract.getLockingScript()` ↔ Lean Vitest parity tests in `packages/runar-sdk`.
+   - **Wave 73:** Cut `runarVerify --self-test` wall-clock time **10×** (from ~5 min to ~29s) via zero-allocation
+     `anfProgramFoldUnchanged`, Fold-ON reuse (`foldReused=98, foldRecompiled=4`, still checking
+     `checkFoldPruneSafeB` + Fold-ON theorem gate), and `Task.spawn` multi-threaded execution. Added the
+     Go compiler multi-language Pass 1–3 AST → Lean `frontendVerify` bridge (`compilers/go/cmd/pass3-ast-bridge`,
+     `scripts/verify-go-frontend-ast.sh`), verifying **693/693 contracts byte-exact + zero-axiom certified
+     (0 failures)** across **all 9 surface languages** (`.runar.{go,rs,ts,py,sol,move,rb,zig,java}`).

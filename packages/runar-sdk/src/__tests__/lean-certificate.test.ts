@@ -1,8 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LeanCertificate, RunarArtifact } from 'runar-ir-schema';
+import { RunarContract } from '../contract.js';
 import {
   assertValidLeanCertificate,
   computeArtifactScriptSha256,
@@ -284,6 +287,133 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
           `vector ${v.name}: expected reason containing ${JSON.stringify(v.expectReasonSubstr)}, got ${JSON.stringify(res.reasons)}`,
         ).toBe(true);
       }
+    }
+  });
+
+  it('Wave 72B: live RunarContract.getLockingScript() matches Lean runarVerify --verify-deployed byte-for-byte (with ctorSlots, codeSepIndexSlots, codePartLenSlots, inscription, state, and template IR)', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const repoRoot = resolve(here, '../../../..');
+    const verifyBin = resolve(repoRoot, 'runar-verification/.lake/build/bin/runarVerify');
+    if (!existsSync(verifyBin)) {
+      return; // Skip cleanly in JS-only CI jobs where Lean binary is not built
+    }
+
+    const tmpDir = mkdtempSync(join(tmpdir(), 'runar-verify-deployed-'));
+    try {
+      // Case 1: Full SDK pipeline (constructorSlots + codeSepIndexSlots + codePartLenSlots + 1sat inscription + state tail)
+      const fullArtifact: RunarArtifact = {
+        ...makeFullCertifiedArtifact({ deployment: 'direct' }),
+        script: '00ab000400000000819c6951',
+        abi: {
+          constructor: { params: [{ name: 'tag', type: 'ByteString' }, { name: 'count', type: 'bigint' }] },
+          methods: [{ name: 'unlock', params: [], isPublic: true }],
+        },
+        constructorSlots: [{ paramIndex: 0, byteOffset: 0 }],
+        codeSepIndexSlots: [{ byteOffset: 2, codeSepIndex: 1 }],
+        codePartLenSlots: [{ byteOffset: 4 }],
+        stateFields: [{ name: 'count', type: 'bigint', index: 1 }],
+      };
+      const contract = new RunarContract(fullArtifact, ['aabbcc', 42n]);
+      contract.withInscription({ contentType: 'text/plain', data: '68656c6c6f' });
+      const deployedHex = contract.getLockingScript();
+      const codePartHex = contract.getCodePartHex();
+      expect(deployedHex.startsWith(`${codePartHex}6a`)).toBe(true);
+      const stateHex = deployedHex.slice(codePartHex.length + 2);
+
+      const specPath = join(tmpDir, 'deployed-full.json');
+      writeFileSync(
+        specPath,
+        JSON.stringify({
+          name: 'sdk-full-deployed',
+          templateHex: fullArtifact.script,
+          deployedHex,
+          constructorSlots: fullArtifact.constructorSlots,
+          codeSepIndexSlots: fullArtifact.codeSepIndexSlots,
+          codePartLenSlots: fullArtifact.codePartLenSlots,
+          encodedConstructorArgs: ['03aabbcc'],
+          inscription: { contentType: 'text/plain', dataHex: '68656c6c6f' },
+          stateHex,
+        }),
+        'utf8',
+      );
+      const out = execFileSync(verifyBin, ['--verify-deployed', specPath, '--json'], { encoding: 'utf8' });
+      const res = JSON.parse(out);
+      expect(res.ok).toBe(true);
+      expect(res.deployedByteMatch).toBe(true);
+      expect(res.codePrefixClean).toBe(true);
+      expect(res.inscriptionClean).toBe(true);
+      expect(res.deployedMinimalData).toBe(true);
+      expect(res.stateSplitExact).toBe(true);
+      expect(res.theorem).toBe(
+        'RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone',
+      );
+
+      // Tampered deployed script must fail closed
+      const tamperedSpecPath = join(tmpDir, 'deployed-tampered.json');
+      const lastByte = parseInt(deployedHex.slice(-2), 16) ^ 0x01;
+      const tamperedHex = deployedHex.slice(0, -2) + lastByte.toString(16).padStart(2, '0');
+      writeFileSync(
+        tamperedSpecPath,
+        JSON.stringify({
+          name: 'sdk-tampered',
+          templateHex: fullArtifact.script,
+          deployedHex: tamperedHex,
+          constructorSlots: fullArtifact.constructorSlots,
+          codeSepIndexSlots: fullArtifact.codeSepIndexSlots,
+          codePartLenSlots: fullArtifact.codePartLenSlots,
+          encodedConstructorArgs: ['03aabbcc'],
+          inscription: { contentType: 'text/plain', dataHex: '68656c6c6f' },
+          stateHex,
+        }),
+        'utf8',
+      );
+      const badRun = spawnSync(verifyBin, ['--verify-deployed', tamperedSpecPath, '--json'], { encoding: 'utf8' });
+      expect(badRun.status).toBe(1);
+      const badRes = JSON.parse(badRun.stdout);
+      expect(badRes.ok).toBe(false);
+      expect(badRes.deployedByteMatch).toBe(false);
+
+      // Case 2: Real conformance P2PKH template IR + live constructor-spliced deployed script
+      const p2pkhIr = JSON.parse(
+        readFileSync(resolve(repoRoot, 'conformance/tests/basic-p2pkh/expected-ir.json'), 'utf8'),
+      );
+      const p2pkhHex = readFileSync(
+        resolve(repoRoot, 'conformance/tests/basic-p2pkh/expected-script.hex'),
+        'utf8',
+      ).trim();
+      const p2pkhArtifact: RunarArtifact = {
+        ...makeFullCertifiedArtifact({ deployment: 'canonical-ctor' }),
+        script: p2pkhHex,
+        abi: {
+          constructor: { params: [{ name: 'pubKeyHash', type: 'Addr' }] },
+          methods: [{ name: 'unlock', params: [{ name: 'sig', type: 'Sig' }, { name: 'pubKey', type: 'PubKey' }], isPublic: true }],
+        },
+        constructorSlots: [{ paramIndex: 0, byteOffset: 2 }],
+      };
+      const pkh = '22'.repeat(20);
+      const p2pkhContract = new RunarContract(p2pkhArtifact, [pkh]);
+      const p2pkhDeployed = p2pkhContract.getLockingScript();
+      const p2pkhSpecPath = join(tmpDir, 'deployed-p2pkh.json');
+      writeFileSync(
+        p2pkhSpecPath,
+        JSON.stringify({
+          name: 'basic-p2pkh-deployed',
+          ir: p2pkhIr,
+          templateHex: p2pkhHex,
+          deployedHex: p2pkhDeployed,
+          constructorSlots: p2pkhArtifact.constructorSlots,
+          encodedConstructorArgs: [`14${pkh}`],
+        }),
+        'utf8',
+      );
+      const p2pkhOut = execFileSync(verifyBin, ['--verify-deployed', p2pkhSpecPath, '--json'], { encoding: 'utf8' });
+      const p2pkhRes = JSON.parse(p2pkhOut);
+      expect(p2pkhRes.ok).toBe(true);
+      expect(p2pkhRes.templateVerified).toBe(true);
+      expect(p2pkhRes.deployedByteMatch).toBe(true);
+      expect(p2pkhRes.deployedMinimalData).toBe(true);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
