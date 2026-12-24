@@ -1762,6 +1762,45 @@ private theorem parsePushVal?_none_append (x : UInt8) (rest b : List UInt8)
   rw [if_neg ‹_›]; split at h <;> try cases h
   rw [if_neg ‹_›]
 
+private theorem isNonMinimalPushHead_append_of_parsePushVal? (x : UInt8) (rest b : List UInt8)
+    (pv : PushVal) (tl : List UInt8)
+    (h : Parse.parsePushVal? (x :: rest) = some (.ok (pv, tl))) :
+    isNonMinimalPushHead (x :: (rest ++ b)) = isNonMinimalPushHead (x :: rest) := by
+  by_cases h01 : x = 0x01
+  · subst h01
+    cases rest with
+    | nil => simp [Parse.parsePushVal?, Parse.takeBytes, bind, Except.bind] at h
+    | cons _ _ => rfl
+  · by_cases h4c : x = 0x4c
+    · subst h4c
+      cases rest with
+      | nil => simp [Parse.parsePushVal?, Parse.parsePushdata1] at h
+      | cons _ _ => rfl
+    · by_cases h4d : x = 0x4d
+      · subst h4d
+        cases rest with
+        | nil => simp [Parse.parsePushVal?, Parse.parsePushdata2] at h
+        | cons _ r1 =>
+            cases r1 with
+            | nil => simp [Parse.parsePushVal?, Parse.parsePushdata2] at h
+            | cons _ _ => rfl
+      · by_cases h4e : x = 0x4e
+        · subst h4e
+          cases rest with
+          | nil => simp [Parse.parsePushVal?, Parse.parsePushdata4] at h
+          | cons _ r1 =>
+              cases r1 with
+              | nil => simp [Parse.parsePushVal?, Parse.parsePushdata4] at h
+              | cons _ r2 =>
+                  cases r2 with
+                  | nil => simp [Parse.parsePushVal?, Parse.parsePushdata4] at h
+                  | cons _ r3 =>
+                      cases r3 with
+                      | nil => simp [Parse.parsePushVal?, Parse.parsePushdata4] at h
+                      | cons _ _ => rfl
+        · unfold isNonMinimalPushHead
+          simp [h01, h4c, h4d, h4e]
+
 private theorem parseStackOpSpannedFuel_mono_append :
     ∀ (fuel fuel' : Nat) (pos : Nat) (a b : List UInt8) (sop : SpannedOp) (pos' : Nat) (tail : List UInt8),
       fuel ≤ fuel' →
@@ -1783,8 +1822,11 @@ private theorem parseStackOpSpannedFuel_mono_append :
               | ok pair =>
                   rcases pair with ⟨pv, tl⟩
                   have hPV' := parsePushVal?_append (x :: rest) b pv tl hPV
+                  have hNmEq := isNonMinimalPushHead_append_of_parsePushVal? x rest b pv tl hPV
                   simp only [List.cons_append] at hPV'
                   rw [hPV']
+                  dsimp only at h ⊢
+                  rw [hNmEq]
                   cases tl with
                   | nil =>
                       -- `tl = []`, so `tl ++ b = b` starts with `0x00` (≠ 0x79, 0x7a)!
@@ -2276,7 +2318,7 @@ private theorem parseOpsSpannedFuel_sdkBuildInscriptionEnvelope
     rw [hPV0]; dsimp only
     have hSub : (0x00 :: 0x63 :: 0x03 :: 0x6f :: 0x72 :: 0x64 :: 0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))).length -
         (0x63 :: 0x03 :: 0x6f :: 0x72 :: 0x64 :: 0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))).length = 1 := by simp
-    rw [hSub]; rfl
+    rw [hSub]; simp [isNonMinimalPushHead]
   -- Inner body inside `0x63`:
   have hIn1 : parseStackOpSpannedFuel (k + 6) (pos + 2)
       (0x03 :: 0x6f :: 0x72 :: 0x64 :: 0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))) =
@@ -2287,7 +2329,7 @@ private theorem parseOpsSpannedFuel_sdkBuildInscriptionEnvelope
     rw [hPV1]; dsimp only
     have hSub : (0x03 :: 0x6f :: 0x72 :: 0x64 :: 0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))).length -
         (0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))).length = 4 := by simp
-    rw [hSub]; simp [ordOp, Nat.add_assoc]
+    rw [hSub]; simp [ordOp, isNonMinimalPushHead, Nat.add_assoc]
   have hIn2 : parseStackOpSpannedFuel (k + 5) (pos + 6) (0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))) =
       .ok (oneOp, pos + 7, ctPush ++ (0x00 :: (dPush ++ [0x68]))) := by
     unfold parseStackOpSpannedFuel
@@ -2304,7 +2346,7 @@ private theorem parseOpsSpannedFuel_sdkBuildInscriptionEnvelope
     · rename_i hC _; cases hC
     · have hSub : (0x51 :: ctB0 :: (ctRest ++ 0x00 :: (dPush ++ [0x68]))).length -
           (ctB0 :: (ctRest ++ 0x00 :: (dPush ++ [0x68]))).length = 1 := by simp
-      rw [hSub]
+      rw [hSub]; simp [oneOp, isNonMinimalPushHead]
   have hIn3 : parseStackOpSpannedFuel (k + 4) (pos + 7) (ctPush ++ (0x00 :: (dPush ++ [0x68]))) =
       .ok (sopCt, posCt, 0x00 :: (dPush ++ [0x68])) := by
     obtain ⟨pvCt, hPVCt⟩ := parsePushVal?_sdkEncodePushData ins.contentType (0x00 :: (dPush ++ [0x68])) hCt
@@ -2329,7 +2371,7 @@ private theorem parseOpsSpannedFuel_sdkBuildInscriptionEnvelope
     · rename_i hC _; cases hC
     · rename_i hC _; cases hC
     · have hSub : (0x00 :: dB0 :: (dRest ++ [0x68])).length - (dB0 :: (dRest ++ [0x68])).length = 1 := by simp
-      rw [hSub]
+      rw [hSub]; simp [zeroOp, isNonMinimalPushHead]
   have hIn5 : parseStackOpSpannedFuel (k + 2) (posCt + 1) (dPush ++ [0x68]) =
       .ok (sopD, posD, [0x68]) := by
     obtain ⟨pvD, hPVD⟩ := parsePushVal?_sdkEncodePushData ins.data [0x68] hData
@@ -2404,35 +2446,38 @@ private theorem runBsvConsensusSpannedOpsAux_append (env : BsvConsensusEnv) (sop
             | none => rfl
             | some p =>
                 rcases p with ⟨v, s'⟩; dsimp only
-                cases hB : asBool? v with
-                | none => rfl
-                | some b =>
-                    cases b with
-                    | true =>
-                        dsimp only
-                        cases hT : runBsvConsensusSpannedOpsAux env thn s' with
-                        | error e => rfl
-                        | ok rT =>
-                            rcases rT with ⟨s'', env''⟩; dsimp only
-                            by_cases hH2 : env''.halted = true
-                            · rw [if_pos hH2, if_pos hH2]; dsimp only
-                              exact (runBsvConsensusSpannedOpsAux_halted env'' sops2 s'' hH2).symm
-                            · rw [if_neg hH2, if_neg hH2]; exact ih env'' s''
-                    | false =>
-                        dsimp only
-                        cases els with
-                        | none => dsimp only; exact ih env s'
-                        | some elsB =>
-                            dsimp only
-                            cases hE : runBsvConsensusSpannedOpsAux env elsB s' with
-                            | error e => rfl
-                            | ok rE =>
-                                rcases rE with ⟨s'', env''⟩; dsimp only
-                                by_cases hH2 : env''.halted = true
-                                · rw [if_pos hH2, if_pos hH2]; dsimp only
-                                  exact (runBsvConsensusSpannedOpsAux_halted env'' sops2 s'' hH2).symm
-                                · rw [if_neg hH2, if_neg hH2]; exact ih env'' s''
-      | leaf op st en nm =>
+                by_cases hMI : (env.flags.requireMinimalIf && !isMinimalIfVal v) = true
+                · rw [if_pos hMI, if_pos hMI]
+                · rw [if_neg hMI, if_neg hMI]
+                  cases hB : asBool? v with
+                  | none => rfl
+                  | some b =>
+                      cases b with
+                      | true =>
+                          dsimp only
+                          cases hT : runBsvConsensusSpannedOpsAux env thn s' with
+                          | error e => rfl
+                          | ok rT =>
+                              rcases rT with ⟨s'', env''⟩; dsimp only
+                              by_cases hH2 : env''.halted = true
+                              · rw [if_pos hH2, if_pos hH2]; dsimp only
+                                exact (runBsvConsensusSpannedOpsAux_halted env'' sops2 s'' hH2).symm
+                              · rw [if_neg hH2, if_neg hH2]; exact ih env'' s''
+                      | false =>
+                          dsimp only
+                          cases els with
+                          | none => dsimp only; exact ih env s'
+                          | some elsB =>
+                              dsimp only
+                              cases hE : runBsvConsensusSpannedOpsAux env elsB s' with
+                              | error e => rfl
+                              | ok rE =>
+                                  rcases rE with ⟨s'', env''⟩; dsimp only
+                                  by_cases hH2 : env''.halted = true
+                                  · rw [if_pos hH2, if_pos hH2]; dsimp only
+                                    exact (runBsvConsensusSpannedOpsAux_halted env'' sops2 s'' hH2).symm
+                                  · rw [if_neg hH2, if_neg hH2]; exact ih env'' s''
+      | leaf op st en nm nmp =>
           simp only [List.cons_append]
           by_cases hCS : op = .opcode "OP_CODESEPARATOR"
           · subst hCS
@@ -2448,9 +2493,12 @@ private theorem runBsvConsensusSpannedOpsAux_append (env : BsvConsensusEnv) (sop
                 by_cases hNm : (env.flags.requireMinimalNum && nm) = true
                 · rw [if_pos hNm, if_pos hNm]
                 · rw [if_neg hNm, if_neg hNm]
-                  cases hSt : stepBsvConsensusNonIf env (.opcode "OP_CODESEPARATOR") s with
-                  | error e => rfl
-                  | ok s' => dsimp only; exact ih _ s'
+                  by_cases hNmp : (env.flags.requireMinimalPush && nmp) = true
+                  · rw [if_pos hNmp, if_pos hNmp]
+                  · rw [if_neg hNmp, if_neg hNmp]
+                    cases hSt : stepBsvConsensusNonIf env (.opcode "OP_CODESEPARATOR") s with
+                    | error e => rfl
+                    | ok s' => dsimp only; exact ih _ s'
           · rw [runBsvConsensusSpannedOpsAux, runBsvConsensusSpannedOpsAux]
             · by_cases hH : env.halted = true
               · rw [if_pos hH, if_pos hH]; dsimp only
@@ -2463,16 +2511,19 @@ private theorem runBsvConsensusSpannedOpsAux_append (env : BsvConsensusEnv) (sop
                   by_cases hNm : (env.flags.requireMinimalNum && nm) = true
                   · rw [if_pos hNm, if_pos hNm]
                   · rw [if_neg hNm, if_neg hNm]
-                    cases hSt : stepBsvConsensusNonIf env op s with
-                    | error e => rfl
-                    | ok s' => dsimp only; exact ih _ s'
+                    by_cases hNmp : (env.flags.requireMinimalPush && nmp) = true
+                    · rw [if_pos hNmp, if_pos hNmp]
+                    · rw [if_neg hNmp, if_neg hNmp]
+                      cases hSt : stepBsvConsensusNonIf env op s with
+                      | error e => rfl
+                      | ok s' => dsimp only; exact ih _ s'
             · exact hCS
             · exact hCS
 
 private theorem runBsvConsensusSpannedOpsAux_falseIf_noop
     (env : BsvConsensusEnv) (body : List SpannedOp) (p0 p1 p2 : Nat) (s : StackState) :
     runBsvConsensusSpannedOpsAux env
-      [.leaf (.push (.bigint 0)) p0 p1 false, .ifOp body none p1 p2] s = .ok (s, env) := by
+      [.leaf (.push (.bigint 0)) p0 p1 false false, .ifOp body none p1 p2] s = .ok (s, env) := by
   rw [runBsvConsensusSpannedOpsAux]
   · by_cases hH : env.halted = true
     · rw [if_pos hH]
@@ -2480,7 +2531,8 @@ private theorem runBsvConsensusSpannedOpsAux_falseIf_noop
       simp only [isOpReturnOp, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
         stepBsvConsensusNonIf, stepNonIf, StackState.push]
       rw [runBsvConsensusSpannedOpsAux]
-      simp only [hH, Bool.false_eq_true, ↓reduceIte, StackState.pop?, asBool?, runBsvConsensusSpannedOpsAux]
+      simp only [hH, isMinimalIfVal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+        StackState.pop?, asBool?, runBsvConsensusSpannedOpsAux]
       have hDec : decide ((0 : Int) ≠ 0) = false := by decide
       rw [hDec]
   · intro h; cases h
@@ -2558,7 +2610,7 @@ theorem runBsvConsensusBytes_append_sdkInscriptionEnvelope
             have hP2 := hPos ins.data
             simp only [ByteArray.size_append, hSz1, hSz2, hSz3]; omega
           have hParseApp : parseScriptWithOffsets (codeBytes ++ envBytes) =
-              .ok (sopsC ++ [.leaf (.push (.bigint 0)) posC (posC + 1) false, .ifOp envBody none (posC + 1) endPos]) := by
+              .ok (sopsC ++ [.leaf (.push (.bigint 0)) posC (posC + 1) false false, .ifOp envBody none (posC + 1) endPos]) := by
             unfold parseScriptWithOffsets parseOpsSpanned
             rw [Parse.ByteArray.toList_append, List.length_append]
             have hFuelEq : codeBytes.toList.length + envBytes.toList.length + 1 =
@@ -3275,6 +3327,7 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
     (initialAnf : ANF.Eval.State) (initialStack : StackState)
     (initAbsStk : List AbsSlot)
     (hPG : flags.postGenesis = true)
+    (hNoMinIf : flags.requireMinimalIf = false)
     (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
     (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag) (ANF.Eval.Crypto.hash256 realPre))
     (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
@@ -3361,7 +3414,7 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
     refine bsvConsensusBytesAligned_of_static_txBound_verifyOnly
       tx inputIdx deployedBytes ecdsaVerify flags (pushTxFlagByte sp.flag) targetOff codeBytes initAbsStk []
       { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }
-      hTxBound hPre ?_ ⟨hAbsRel, by rw [hEntry.altEmpty]; trivial⟩
+      hNoMinIf hTxBound hPre ?_ ⟨hAbsRel, by rw [hEntry.altEmpty]; trivial⟩
     intro sops hP
     rw [hP] at hR
     simp only [Bool.and_eq_true] at hR
@@ -3487,6 +3540,7 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
     (initialAnf : ANF.Eval.State) (initialStack : StackState)
     (initArgsAbsStk : List AbsSlot)
     (hPG : flags.postGenesis = true)
+    (hNoMinIf : flags.requireMinimalIf = false)
     (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
     (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag) (ANF.Eval.Crypto.hash256 realPre))
     (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
@@ -3553,7 +3607,7 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
       tx inputIdx ecdsaVerify flags targetOff realPre
       artifact encodedCtorArgs inscription? stateTail? deployedBytes
       p hex sel hSel Γ0 codePart sp initialAnf initialStack (.minNum :: initArgsAbsStk)
-      hPG hForkId hEcdsa hTxBound hRealPre hPre hSdk hInsBounds hTailNonEmpty
+      hPG hNoMinIf hForkId hEcdsa hTxBound hRealPre hPre hSdk hInsBounds hTailNonEmpty
       hCompileHex hSdkMatchesCompiled hVer hSplit hΓ0 hEntry hGates hCodeLen hPinTop
       hMainAbsRel hStaticCode
   refine ⟨codeBytes, hHex, hMin, hSplitEq, hAcc, hShape, ?_⟩
@@ -3567,7 +3621,7 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
     refine bsvConsensusBytesAligned_of_static_txBound_verifyOnly
       tx inputIdx deployedBytes ecdsaVerify flags (pushTxFlagByte sp.flag) targetOff codeBytes
       (.minNum :: initArgsAbsStk) [] { st with stack := .vBigint badSel :: st.stack }
-      hTxBound hStPre ?_ ⟨⟨rfl, hStRel⟩, by rw [hStAlt]; trivial⟩
+      hNoMinIf hTxBound hStPre ?_ ⟨⟨rfl, hStRel⟩, by rw [hStAlt]; trivial⟩
     intro sops hP
     rw [hP] at hR
     simp only [Bool.and_eq_true] at hR

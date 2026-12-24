@@ -163,9 +163,11 @@ theorem ecdsaVerifyDerSecp256k1_concrete_txHash_witness :
       · exact absurd h1 hDiff1
       · exact absurd h2 hDiff2
 
-/-- Deterministic `k = 1` low-S secp256k1 ECDSA scalar for private key `privKey` and digest `digest`:
-`s = lowS((beUnsignedInt digest + GEN_X * privKey) % CURVE_N)`. -/
-def signK1LowS (privKey : Int) (digest : ByteArray) : Int :=
+/-- **TEST-ONLY INSECURE FIXED-NONCE (`k = 1`) SIGNER SCALAR — NEVER USE FOR REAL KEYS!**
+Signing two distinct messages with `k = 1` trivially reveals `privKey`. This deterministic helper
+exists solely to produce valid strict-DER secp256k1 test signatures for the verifier soundness proof
+(`ecdsaVerifyDerSecp256k1_sign_sound`) and synthetic concrete spend witnesses. -/
+def testOnlyInsecureK1LowS (privKey : Int) (digest : ByteArray) : Int :=
   anySLowS ((beUnsignedInt digest + GEN_X * privKey) % CURVE_N)
 
 /-- Encode a positive integer `s` (`1 ≤ s < CURVE_N`) as minimal big-endian signed DER integer bytes
@@ -174,11 +176,13 @@ def encodeDerPosInt (s : Int) : ByteArray :=
   let le := Stack.encodeMinimalLE s
   ByteArray.mk le.toList.reverse.toArray
 
-/-- Produce a real strict-DER secp256k1 ECDSA signature (with trailing 1-byte BIP-143 sighash `flag`)
-for private key `privKey` (`Q = ecMulGen privKey`) and 32-byte `digest`, using deterministic `k = 1`
-and BIP-62 low-S normalization. -/
-def signSecp256k1Der (privKey : Int) (digest : ByteArray) (flag : UInt8) : ByteArray :=
-  let s := signK1LowS privKey digest
+/-- **TEST-ONLY INSECURE FIXED-NONCE (`k = 1`) DER SIGNER — NEVER USE FOR REAL KEYS!**
+Produces a real strict-DER secp256k1 ECDSA signature (with trailing 1-byte BIP-143 sighash `flag`)
+for `privKey` (`Q = ecMulGen privKey`) and 32-byte `digest`, using deterministic fixed nonce `k = 1`
+and BIP-62 low-S normalization. Strictly for verifier tests and synthetic spend witnesses; production
+signing MUST use RFC 6979 or fresh CSPRNG nonces. -/
+def testOnlyInsecureK1SignSecp256k1Der (privKey : Int) (digest : ByteArray) (flag : UInt8) : ByteArray :=
+  let s := testOnlyInsecureK1LowS privKey digest
   let sBE := encodeDerPosInt s
   let totalLen := 36 + sBE.size
   ByteArray.mk #[0x30, UInt8.ofNat totalLen] ++
@@ -189,18 +193,18 @@ def signSecp256k1Der (privKey : Int) (digest : ByteArray) (flag : UInt8) : ByteA
 
 /-- **Wave 72A Theorem 3 (`ecdsaVerifySecp256k1_sign_k1_sound`):**
 For EVERY private key `privKey` (`ecOnCurve (ecMulGen privKey) = true`) and EVERY digest `digest`
-with `(beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0`, `signK1LowS privKey digest` is
-unconditionally accepted by `ecdsaVerifySecp256k1` against `ecMulGen privKey`! -/
+with `(beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0`, `testOnlyInsecureK1LowS privKey digest`
+is unconditionally accepted by `ecdsaVerifySecp256k1` against `ecMulGen privKey`! -/
 theorem ecdsaVerifySecp256k1_sign_k1_sound (privKey : Int) (digest : ByteArray)
     (hOn : ecOnCurve (ecMulGen privKey) = true)
     (hNe : (beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0) :
-    ecdsaVerifySecp256k1 GEN_X (signK1LowS privKey digest) (ecMulGen privKey) (beUnsignedInt digest) = true := by
+    ecdsaVerifySecp256k1 GEN_X (testOnlyInsecureK1LowS privKey digest) (ecMulGen privKey) (beUnsignedInt digest) = true := by
   have hNPos : (0 : Int) < CURVE_N := by unfold CURVE_N; omega
   let s0 := (beUnsignedInt digest + GEN_X * privKey) % CURVE_N
   have hs0Lo : 0 ≤ s0 := Int.emod_nonneg _ (by omega)
   have hs0Hi : s0 < CURVE_N := Int.emod_lt_of_pos _ hNPos
   have hs0Pos : 1 ≤ s0 := by omega
-  have hSign : signK1LowS privKey digest = anySLowS s0 := rfl
+  have hSign : testOnlyInsecureK1LowS privKey digest = anySLowS s0 := rfl
   rw [hSign]
   unfold anySLowS
   by_cases hHi : s0 > CURVE_N / 2
@@ -648,18 +652,18 @@ stripping the trailing sighash flag byte from `signSecp256k1Der privKey digest f
 `parseDerSigRS` to `some (GEN_X, signK1LowS privKey digest)`! -/
 theorem parseDerSigRS_signSecp256k1Der_stripFlag (privKey : Int) (digest : ByteArray) (flag : UInt8)
     (hNe : (beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0) :
-    let sig := signSecp256k1Der privKey digest flag
-    parseDerSigRS (sig.extract 0 (sig.size - 1)) = some (GEN_X, signK1LowS privKey digest) := by
+    let sig := testOnlyInsecureK1SignSecp256k1Der privKey digest flag
+    parseDerSigRS (sig.extract 0 (sig.size - 1)) = some (GEN_X, testOnlyInsecureK1LowS privKey digest) := by
   dsimp only
   have hNPos : (0 : Int) < CURVE_N := curveN_pos
   let s0 := (beUnsignedInt digest + GEN_X * privKey) % CURVE_N
   have hs0Lo : 0 ≤ s0 := Int.emod_nonneg _ (by omega)
   have hs0Hi : s0 < CURVE_N := Int.emod_lt_of_pos _ hNPos
-  have hsPos : 0 < signK1LowS privKey digest := by
-    unfold signK1LowS anySLowS
+  have hsPos : 0 < testOnlyInsecureK1LowS privKey digest := by
+    unfold testOnlyInsecureK1LowS anySLowS
     change 0 < if CURVE_N / 2 < s0 then CURVE_N - s0 else s0
     split <;> omega
-  let s := signK1LowS privKey digest
+  let s := testOnlyInsecureK1LowS privKey digest
   let sBE := encodeDerPosInt s
   have hSBeToList : sBE.toList = (Stack.encodeMinimalLE s).toList.reverse := by
     unfold sBE encodeDerPosInt
@@ -687,7 +691,7 @@ theorem parseDerSigRS_signSecp256k1Der_stripFlag (privKey : Int) (digest : ByteA
   have hsBEHi : sBE.size ≤ 32 := by
     rw [hsBESizeEq]
     exact encodeMinimalLE_anySLowS_size_le_32 (beUnsignedInt digest + GEN_X * privKey)
-  unfold signSecp256k1Der
+  unfold testOnlyInsecureK1SignSecp256k1Der
   dsimp only
   rw [extract_append_singleton]
   unfold parseDerSigRS
@@ -779,11 +783,11 @@ against the 33-byte SEC compressed public key `ecEncodeCompressed (ecMulGen priv
 theorem ecdsaVerifyDerSecp256k1_sign_sound (privKey : Int) (digest : ByteArray) (flag : UInt8)
     (hOn : ecOnCurve (ecMulGen privKey) = true)
     (hNe : (beUnsignedInt digest + GEN_X * privKey) % CURVE_N ≠ 0) :
-    let sig := signSecp256k1Der privKey digest flag
+    let sig := testOnlyInsecureK1SignSecp256k1Der privKey digest flag
     ecdsaVerifyDerSecp256k1 (sig.extract 0 (sig.size - 1))
       (ecEncodeCompressed (ecMulGen privKey)) digest = true := by
   dsimp only
-  rw [ecdsaVerifyDerSecp256k1_of_some _ _ _ (ecMulGen privKey) GEN_X (signK1LowS privKey digest)
+  rw [ecdsaVerifyDerSecp256k1_of_some _ _ _ (ecMulGen privKey) GEN_X (testOnlyInsecureK1LowS privKey digest)
     (ecDecompressPubKey_ecEncodeCompressed (ecMulGen privKey) hOn)
     (parseDerSigRS_signSecp256k1Der_stripFlag privKey digest flag hNe)]
   exact ecdsaVerifySecp256k1_sign_k1_sound privKey digest hOn hNe
@@ -848,18 +852,45 @@ structure ConcreteWitnessReport where
   detail : String
   deriving Repr
 
-private def runConcreteBsvCheck (tx : SpendingTx) (deployedBytes : ByteArray) (stk : List Value) : Bool :=
-  let env := bsvConsensusEnvOfSpendingTx tx 0 deployedBytes ecdsaVerifyDerSecp256k1 bsvStrictExecFlags
-  let initState : StackState := { stack := stk, altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
-  scriptAcceptsClean (runBsvConsensusBytes env deployedBytes initState)
+/-- Total input satoshis of a `SpendingTx`. -/
+def txTotalInputs (tx : SpendingTx) : Nat :=
+  tx.inputs.foldl (fun acc inp => acc + inp.prevSatoshis.toNat) 0
+
+/-- Total output satoshis of a `SpendingTx`. -/
+def txTotalOutputs (tx : SpendingTx) : Nat :=
+  tx.outputs.foldl (fun acc out => acc + out.satoshis.toNat) 0
+
+/-- Wave 78A: Full wire-level strict-BSV `scriptSig || scriptPubKey` spend check:
+1. Enforces strictly positive miner fee (`txTotalInputs tx > txTotalOutputs tx`, rejecting
+   unbalanced `bad-txns-in-belowout` and zero-fee spends);
+2. Encodes the unlocking arguments into raw `scriptSig` wire bytes via `encodeSdkUnlockingScript`
+   and checks BIP-62 `MINIMALDATA` on `scriptSigBytes`;
+3. Executes `scriptSigBytes` from the empty stack via `runBsvConsensusBytes`, clears `altstack`
+   (matching Bitcoin Core / BSV `EvalScript`), and executes `deployedBytes` under
+   `bsvConsensusEnvOfSpendingTx tx 0 deployedBytes ecdsaVerifyDerSecp256k1 bsvStrictExecFlags` +
+   `scriptAcceptsClean` (`CLEANSTACK`). -/
+private def runConcreteBsvCheck (tx : SpendingTx) (deployedBytes : ByteArray)
+    (unlockArgs : List PushVal) (sel? : Option Nat) : Bool :=
+  if !(txTotalInputs tx > txTotalOutputs tx) then false
+  else
+    let scriptSigBytes := encodeSdkUnlockingScript unlockArgs sel?
+    if !checkMinimalDataBytes scriptSigBytes.toList then false
+    else
+      let env := bsvConsensusEnvOfSpendingTx tx 0 deployedBytes ecdsaVerifyDerSecp256k1 bsvStrictExecFlags
+      let emptyState : StackState := { stack := [], altstack := [], outputs := [], props := [], preimage := ByteArray.empty }
+      match runBsvConsensusBytes env scriptSigBytes emptyState with
+      | .error _ => false
+      | .ok afterUnlock =>
+          let lockInit : StackState := { afterUnlock with altstack := [] }
+          scriptAcceptsClean (runBsvConsensusBytes env deployedBytes lockInit)
 
 private def dummyTxid32 (tag : UInt8) : ByteArray :=
   ByteArray.mk (Array.replicate 32 tag)
 
 /-- **Concrete Spend Witness 1: `P2PKH.unlock` (`SIGHASH_ALL | FORKID = 0x41`):**
-Compiles `concreteP2pkhProgram` via `Pipeline.compileHexSafe`, signs a concrete `SpendingTx`
-with real secp256k1 private key `d = 2`, and executes `runBsvConsensusBytes` with ALL 6 strict
-BSV flags enabled! -/
+Compiles `concreteP2pkhProgram` via `Pipeline.compileHexSafe`, signs a fee-paying `SpendingTx`
+(10,000 in → 9,500 out, 500 sat fee) with real secp256k1 private key `d = 2`, serializes `scriptSig`
+via `encodeSdkUnlockingScript`, and executes `scriptSig || scriptPubKey` under strict BSV flags! -/
 def runP2PKHConcreteWitness : ConcreteWitnessReport :=
   let alicePriv : Int := 2
   let alicePub := ecEncodeCompressed (ecMulGen alicePriv)
@@ -889,21 +920,21 @@ def runP2PKHConcreteWitness : ConcreteWitnessReport :=
                 rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := codeBytes.size,
                 detail := "serializeBip143Preimage failed" }
           | some pre =>
-              let sig := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
-              let okValid := runConcreteBsvCheck tx codeBytes [.vBytes alicePub, .vBytes sig]
-              let rejBadSig := !(runConcreteBsvCheck tx codeBytes [.vBytes alicePub, .vBytes (tamperDerSig sig)])
-              let rejWrongPk := !(runConcreteBsvCheck tx codeBytes [.vBytes bobPub, .vBytes sig])
+              let sig := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let okValid := runConcreteBsvCheck tx codeBytes [.bytes sig, .bytes alicePub] none
+              let rejBadSig := !(runConcreteBsvCheck tx codeBytes [.bytes (tamperDerSig sig), .bytes alicePub] none)
+              let rejWrongPk := !(runConcreteBsvCheck tx codeBytes [.bytes sig, .bytes bobPub] none)
               { contractName := "P2PKH.unlock"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejWrongPk
                 compiledBytes := codeBytes.size
                 deployedBytes := codeBytes.size
-                detail := if okValid && rejBadSig && rejWrongPk then "OK (real secp256k1 ECDSA + strict BSV VM)"
+                detail := if okValid && rejBadSig && rejWrongPk then "OK (real secp256k1 ECDSA + wire scriptSig + fee-paying strict BSV VM)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} wrongPk={rejWrongPk}" }
 
 /-- **Concrete Spend Witness 2: Shipped `Auction.bid` (`sel = 0`, `SIGHASH_SINGLE | FORKID = 0x43`,
-N-027 pot payment + 316-op `OP_PUSH_TX` + real bidder ECDSA sig!):** -/
+N-027 pot payment + 2-input balanced funding (1000+2000 → 2500, 500 sat fee) + re-signed underbid!):** -/
 def runAuctionBidConcreteWitness : ConcreteWitnessReport :=
   let auctioneerPub := ecEncodeCompressed (ecMulGen 3)
   let oldBidderPub := ecEncodeCompressed (ecMulGen 4)
@@ -926,41 +957,52 @@ def runAuctionBidConcreteWitness : ConcreteWitnessReport :=
           let deployedBytes := assembleDeployedLockingScript codeBytes (some oldState)
           let newState := newBidderPub ++ ANF.Eval.Crypto.numToBinFixed 1500 8
           let nextLocking := assembleDeployedLockingScript codeBytes (some newState)
+          let underbidState := newBidderPub ++ ANF.Eval.Crypto.numToBinFixed 900 8
+          let underbidLocking := assembleDeployedLockingScript codeBytes (some underbidState)
+          -- Balanced 2-input tx: contract input (1000) + bidder funding input (2000) = 3000 > 2500 output (500 sat fee)
           let tx : SpendingTx :=
             { version := 1
-              inputs := [{ prevTxid := dummyTxid32 0x22, prevVout := 0, prevSatoshis := 1000, sequence := 0xfffffffe }]
+              inputs :=
+                [ { prevTxid := dummyTxid32 0x22, prevVout := 0, prevSatoshis := 1000, sequence := 0xfffffffe }
+                , { prevTxid := dummyTxid32 0x23, prevVout := 1, prevSatoshis := 2000, sequence := 0xfffffffe } ]
               outputs := [{ satoshis := 2500, lockingScript := nextLocking }]
               locktime := 100 }
+          -- Consistent re-signed underbid tx (900 <= 1000): valid OP_PUSH_TX + valid ECDSA + matching state/pot (1000+900=1900),
+          -- so ONLY the `bidAmount > highestBid` invariant rejects!
+          let txUnderbid : SpendingTx :=
+            { tx with outputs := [{ satoshis := 1900, lockingScript := underbidLocking }] }
           let csOff := initialCodeSepOffset codeBytes
           let scriptCode := deployedBytes.extract csOff deployedBytes.size
-          match serializeBip143Preimage tx 0 scriptCode 0x43 with
-          | none =>
-              { contractName := "Auction.bid", acceptedValid := false, rejectedBadSig := false,
-                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
-                detail := "serializeBip143Preimage failed" }
-          | some pre =>
-              let sig := signSecp256k1Der newBidderPriv (ANF.Eval.Crypto.hash256 pre) 0x43
-              -- Params of `bid`: [sig, bidder, bidAmount, _newAmount, txPreimage] + `_codePart` at bottom, `sel = 0` on top
-              let validStk : List Value :=
-                [.vBigint 0, .vBytes pre, .vBigint 2500, .vBigint 1500, .vBytes newBidderPub, .vBytes sig, .vBytes codeBytes]
-              let badSigStk : List Value :=
-                [.vBigint 0, .vBytes pre, .vBigint 2500, .vBigint 1500, .vBytes newBidderPub, .vBytes (tamperDerSig sig), .vBytes codeBytes]
-              let underbidStk : List Value :=
-                [.vBigint 0, .vBytes pre, .vBigint 2500, .vBigint 900, .vBytes newBidderPub, .vBytes sig, .vBytes codeBytes]
-              let okValid := runConcreteBsvCheck tx deployedBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
-              let rejUnderbid := !(runConcreteBsvCheck tx deployedBytes underbidStk)
+          match serializeBip143Preimage tx 0 scriptCode 0x43,
+                serializeBip143Preimage txUnderbid 0 scriptCode 0x43 with
+          | some pre, some preUnderbid =>
+              let sig := testOnlyInsecureK1SignSecp256k1Der newBidderPriv (ANF.Eval.Crypto.hash256 pre) 0x43
+              let sigUnderbid := testOnlyInsecureK1SignSecp256k1Der newBidderPriv (ANF.Eval.Crypto.hash256 preUnderbid) 0x43
+              -- Params of `bid`: [_codePart, sig, bidder, bidAmount, _newAmount, txPreimage] + sel=0
+              let validArgs : List PushVal :=
+                [.bytes codeBytes, .bytes sig, .bytes newBidderPub, .bigint 1500, .bigint 2500, .bytes pre]
+              let badSigArgs : List PushVal :=
+                [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes newBidderPub, .bigint 1500, .bigint 2500, .bytes pre]
+              let underbidArgs : List PushVal :=
+                [.bytes codeBytes, .bytes sigUnderbid, .bytes newBidderPub, .bigint 900, .bigint 1900, .bytes preUnderbid]
+              let okValid := runConcreteBsvCheck tx deployedBytes validArgs (some 0)
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigArgs (some 0))
+              let rejUnderbid := !(runConcreteBsvCheck txUnderbid deployedBytes underbidArgs (some 0))
               { contractName := "Auction.bid"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejUnderbid
                 compiledBytes := codeBytes.size
                 deployedBytes := deployedBytes.size
-                detail := if okValid && rejBadSig && rejUnderbid then "OK (0x43 OP_PUSH_TX + bidder ECDSA + N-027 pot payment)"
+                detail := if okValid && rejBadSig && rejUnderbid then "OK (0x43 OP_PUSH_TX + 2-input fee-paying + re-signed underbid rejected)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} underbid={rejUnderbid}" }
+          | _, _ =>
+              { contractName := "Auction.bid", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
+                detail := "serializeBip143Preimage failed" }
 
 /-- **Concrete Spend Witness 3: Shipped `SimpleNFT.transfer` (`sel = 0`, `SIGHASH_ALL | FORKID = 0x41`,
-316-op `OP_PUSH_TX` + owner ECDSA sig + exact continuation output!):** -/
+2-input fee-paying (1000+500 → 1000) + re-signed wrong-owner continuation output rejected!):** -/
 def runSimpleNftTransferConcreteWitness : ConcreteWitnessReport :=
   let ownerPriv : Int := 7
   let ownerPub := ecEncodeCompressed (ecMulGen ownerPriv)
@@ -984,40 +1026,46 @@ def runSimpleNftTransferConcreteWitness : ConcreteWitnessReport :=
           let nextLocking := assembleDeployedLockingScript codeBytes (some newOwnerPub)
           let tx : SpendingTx :=
             { version := 1
-              inputs := [{ prevTxid := dummyTxid32 0x33, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }]
+              inputs :=
+                [ { prevTxid := dummyTxid32 0x33, prevVout := 0, prevSatoshis := 1000, sequence := 0xffffffff }
+                , { prevTxid := dummyTxid32 0x34, prevVout := 1, prevSatoshis := 500, sequence := 0xffffffff } ]
               outputs := [{ satoshis := 1000, lockingScript := nextLocking }]
               locktime := 0 }
+          let wrongOwnerOutTx : SpendingTx :=
+            { tx with outputs := [{ satoshis := 1000, lockingScript := deployedBytes }] }
           let csOff := initialCodeSepOffset codeBytes
           let scriptCode := deployedBytes.extract csOff deployedBytes.size
-          match serializeBip143Preimage tx 0 scriptCode 0x41 with
-          | none =>
-              { contractName := "SimpleNFT.transfer", acceptedValid := false, rejectedBadSig := false,
-                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
-                detail := "serializeBip143Preimage failed" }
-          | some pre =>
-              let sig := signSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 pre) 0x41
+          match serializeBip143Preimage tx 0 scriptCode 0x41,
+                serializeBip143Preimage wrongOwnerOutTx 0 scriptCode 0x41 with
+          | some pre, some preWrong =>
+              let sig := testOnlyInsecureK1SignSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let sigWrong := testOnlyInsecureK1SignSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 preWrong) 0x41
               let zeroPkh := ByteArray.mk (Array.replicate 20 0)
-              -- Params of `transfer`: [sig, newOwner, outputSatoshis, _changePKH, _changeAmount, txPreimage] + `_codePart`, `sel = 0`
-              let validStk : List Value :=
-                [.vBigint 0, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBytes newOwnerPub, .vBytes sig, .vBytes codeBytes]
-              let badSigStk : List Value :=
-                [.vBigint 0, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBytes newOwnerPub, .vBytes (tamperDerSig sig), .vBytes codeBytes]
-              let wrongOwnerOutTx : SpendingTx :=
-                { tx with outputs := [{ satoshis := 1000, lockingScript := deployedBytes }] }
-              let okValid := runConcreteBsvCheck tx deployedBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
-              let rejWrongOut := !(runConcreteBsvCheck wrongOwnerOutTx deployedBytes validStk)
+              -- Params of `transfer`: [_codePart, sig, newOwner, outputSatoshis, _changePKH, _changeAmount, txPreimage] + sel=0
+              let validArgs : List PushVal :=
+                [.bytes codeBytes, .bytes sig, .bytes newOwnerPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+              let badSigArgs : List PushVal :=
+                [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes newOwnerPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+              let wrongOutArgs : List PushVal :=
+                [.bytes codeBytes, .bytes sigWrong, .bytes newOwnerPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preWrong]
+              let okValid := runConcreteBsvCheck tx deployedBytes validArgs (some 0)
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigArgs (some 0))
+              let rejWrongOut := !(runConcreteBsvCheck wrongOwnerOutTx deployedBytes wrongOutArgs (some 0))
               { contractName := "SimpleNFT.transfer"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejWrongOut
                 compiledBytes := codeBytes.size
                 deployedBytes := deployedBytes.size
-                detail := if okValid && rejBadSig && rejWrongOut then "OK (0x41 OP_PUSH_TX + owner ECDSA + continuation NFT output)"
+                detail := if okValid && rejBadSig && rejWrongOut then "OK (0x41 OP_PUSH_TX + fee-paying + re-signed wrong-owner output rejected)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} wrongOut={rejWrongOut}" }
+          | _, _ =>
+              { contractName := "SimpleNFT.transfer", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
+                detail := "serializeBip143Preimage failed" }
 
 /-- **Concrete Spend Witness 4: Shipped `FungibleToken.transfer` (`sel = 0`, `SIGHASH_ALL | FORKID = 0x41`,
-3-method dispatcher + partial-split 2-output supply conservation `400 + 600 = 1000` + real ECDSA!):** -/
+fee-paying 2500 → 1000+1000 split + re-signed inflated-supply 401+600 rejected!):** -/
 def runFungibleTokenTransferConcreteWitness : ConcreteWitnessReport :=
   let alicePriv : Int := 11
   let alicePub := ecEncodeCompressed (ecMulGen alicePriv)
@@ -1044,7 +1092,7 @@ def runFungibleTokenTransferConcreteWitness : ConcreteWitnessReport :=
           let outInflated := assembleDeployedLockingScript codeBytes (some (stateOf bobPub 401 0))
           let tx : SpendingTx :=
             { version := 1
-              inputs := [{ prevTxid := dummyTxid32 0x44, prevVout := 0, prevSatoshis := 2000, sequence := 0xffffffff }]
+              inputs := [{ prevTxid := dummyTxid32 0x44, prevVout := 0, prevSatoshis := 2500, sequence := 0xffffffff }]
               outputs :=
                 [ { satoshis := 1000, lockingScript := outBob }
                 , { satoshis := 1000, lockingScript := outAlice } ]
@@ -1055,30 +1103,34 @@ def runFungibleTokenTransferConcreteWitness : ConcreteWitnessReport :=
                 , { satoshis := 1000, lockingScript := outAlice } ] }
           let csOff := initialCodeSepOffset codeBytes
           let scriptCode := deployedBytes.extract csOff deployedBytes.size
-          match serializeBip143Preimage tx 0 scriptCode 0x41 with
-          | none =>
-              { contractName := "FungibleToken.transfer", acceptedValid := false, rejectedBadSig := false,
-                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
-                detail := "serializeBip143Preimage failed" }
-          | some pre =>
-              let sig := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+          match serializeBip143Preimage tx 0 scriptCode 0x41,
+                serializeBip143Preimage txInflated 0 scriptCode 0x41 with
+          | some pre, some preInf =>
+              let sig := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let sigInf := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 preInf) 0x41
               let zeroPkh := ByteArray.mk (Array.replicate 20 0)
-              -- Params of `transfer`: [sig, to, amount, outputSatoshis, _changePKH, _changeAmount, txPreimage] + `_codePart`, `sel = 0`
-              let validStk : List Value :=
-                [.vBigint 0, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBigint 400, .vBytes bobPub, .vBytes sig, .vBytes codeBytes]
-              let badSigStk : List Value :=
-                [.vBigint 0, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBigint 400, .vBytes bobPub, .vBytes (tamperDerSig sig), .vBytes codeBytes]
-              let okValid := runConcreteBsvCheck tx deployedBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
-              let rejInflated := !(runConcreteBsvCheck txInflated deployedBytes validStk)
+              -- Params of `transfer`: [_codePart, sig, to, amount, outputSatoshis, _changePKH, _changeAmount, txPreimage] + sel=0
+              let validArgs : List PushVal :=
+                [.bytes codeBytes, .bytes sig, .bytes bobPub, .bigint 400, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+              let badSigArgs : List PushVal :=
+                [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes bobPub, .bigint 400, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+              let infArgs : List PushVal :=
+                [.bytes codeBytes, .bytes sigInf, .bytes bobPub, .bigint 400, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preInf]
+              let okValid := runConcreteBsvCheck tx deployedBytes validArgs (some 0)
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigArgs (some 0))
+              let rejInflated := !(runConcreteBsvCheck txInflated deployedBytes infArgs (some 0))
               { contractName := "FungibleToken.transfer"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejInflated
                 compiledBytes := codeBytes.size
                 deployedBytes := deployedBytes.size
-                detail := if okValid && rejBadSig && rejInflated then "OK (0x41 OP_PUSH_TX + owner ECDSA + 400+600=1000 split)"
+                detail := if okValid && rejBadSig && rejInflated then "OK (0x41 OP_PUSH_TX + fee-paying + re-signed 401+600 inflation rejected)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} inflated={rejInflated}" }
+          | _, _ =>
+              { contractName := "FungibleToken.transfer", acceptedValid := false, rejectedBadSig := false,
+                rejectedBadSpend := false, compiledBytes := codeBytes.size, deployedBytes := deployedBytes.size,
+                detail := "serializeBip143Preimage failed" }
 
 /-- **Concrete Spend Witness 5: Shipped `Auction.close` (`sel = 1`, `SIGHASH_ALL | FORKID = 0x41`,
 terminal auctioneer ECDSA + block-height locktime ≥ deadline + non-final sequence!):** -/
@@ -1112,22 +1164,18 @@ def runAuctionCloseConcreteWitness : ConcreteWitnessReport :=
           match serializeBip143Preimage tx 0 scriptCode 0x41,
                 serializeBip143Preimage txEarly 0 scriptCode 0x41 with
           | some pre, some preEarly =>
-              let sig := signSecp256k1Der auctioneerPriv (ANF.Eval.Crypto.hash256 pre) 0x41
-              let sigEarly := signSecp256k1Der auctioneerPriv (ANF.Eval.Crypto.hash256 preEarly) 0x41
-              -- Params of `close`: [sig, txPreimage] (`usesCode = false`), `sel = 1`
-              let validStk : List Value := [.vBigint 1, .vBytes pre, .vBytes sig]
-              let badSigStk : List Value := [.vBigint 1, .vBytes pre, .vBytes (tamperDerSig sig)]
-              let earlyStk : List Value := [.vBigint 1, .vBytes preEarly, .vBytes sigEarly]
-              let okValid := runConcreteBsvCheck tx deployedBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
-              let rejEarly := !(runConcreteBsvCheck txEarly deployedBytes earlyStk)
+              let sig := testOnlyInsecureK1SignSecp256k1Der auctioneerPriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let sigEarly := testOnlyInsecureK1SignSecp256k1Der auctioneerPriv (ANF.Eval.Crypto.hash256 preEarly) 0x41
+              let okValid := runConcreteBsvCheck tx deployedBytes [.bytes sig, .bytes pre] (some 1)
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes [.bytes (tamperDerSig sig), .bytes pre] (some 1))
+              let rejEarly := !(runConcreteBsvCheck txEarly deployedBytes [.bytes sigEarly, .bytes preEarly] (some 1))
               { contractName := "Auction.close"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejEarly
                 compiledBytes := codeBytes.size
                 deployedBytes := deployedBytes.size
-                detail := if okValid && rejBadSig && rejEarly then "OK (0x41 OP_PUSH_TX + auctioneer ECDSA + locktime>=deadline)"
+                detail := if okValid && rejBadSig && rejEarly then "OK (0x41 OP_PUSH_TX + wire scriptSig + locktime>=deadline)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} early={rejEarly}" }
           | _, _ =>
               { contractName := "Auction.close", acceptedValid := false, rejectedBadSig := false,
@@ -1170,22 +1218,18 @@ def runSimpleNftBurnConcreteWitness : ConcreteWitnessReport :=
                 detail := "serializeBip143Preimage failed" }
           | some pre =>
               let digest := ANF.Eval.Crypto.hash256 pre
-              let sig := signSecp256k1Der ownerPriv digest 0x41
-              let attackerSig := signSecp256k1Der attackerPriv digest 0x41
-              -- Params of `burn`: [sig, txPreimage] (`usesCode = false`), `sel = 1`
-              let validStk : List Value := [.vBigint 1, .vBytes pre, .vBytes sig]
-              let badSigStk : List Value := [.vBigint 1, .vBytes pre, .vBytes (tamperDerSig sig)]
-              let wrongOwnerStk : List Value := [.vBigint 1, .vBytes pre, .vBytes attackerSig]
-              let okValid := runConcreteBsvCheck tx deployedBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
-              let rejWrongOwner := !(runConcreteBsvCheck tx deployedBytes wrongOwnerStk)
+              let sig := testOnlyInsecureK1SignSecp256k1Der ownerPriv digest 0x41
+              let attackerSig := testOnlyInsecureK1SignSecp256k1Der attackerPriv digest 0x41
+              let okValid := runConcreteBsvCheck tx deployedBytes [.bytes sig, .bytes pre] (some 1)
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes [.bytes (tamperDerSig sig), .bytes pre] (some 1))
+              let rejWrongOwner := !(runConcreteBsvCheck tx deployedBytes [.bytes attackerSig, .bytes pre] (some 1))
               { contractName := "SimpleNFT.burn"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejWrongOwner
                 compiledBytes := codeBytes.size
                 deployedBytes := deployedBytes.size
-                detail := if okValid && rejBadSig && rejWrongOwner then "OK (0x41 OP_PUSH_TX + terminal owner ECDSA)"
+                detail := if okValid && rejBadSig && rejWrongOwner then "OK (0x41 OP_PUSH_TX + wire scriptSig + terminal owner ECDSA)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} wrongOwner={rejWrongOwner}" }
 
 /-- **Concrete Spend Witness 7: Shipped `FungibleToken.send` (`sel = 1`, `SIGHASH_ALL | FORKID = 0x41`,
@@ -1225,26 +1269,25 @@ def runFungibleTokenSendConcreteWitness : ConcreteWitnessReport :=
           match serializeBip143Preimage tx 0 scriptCode 0x41,
                 serializeBip143Preimage txShort 0 scriptCode 0x41 with
           | some pre, some preShort =>
-              let sig := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
-              let sigShort := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 preShort) 0x41
+              let sig := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let sigShort := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 preShort) 0x41
               let zeroPkh := ByteArray.mk (Array.replicate 20 0)
-              -- Params of `send`: [sig, to, outputSatoshis, _changePKH, _changeAmount, txPreimage] + `_codePart`, `sel = 1`
-              let validStk : List Value :=
-                [.vBigint 1, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBytes bobPub, .vBytes sig, .vBytes codeBytes]
-              let badSigStk : List Value :=
-                [.vBigint 1, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBytes bobPub, .vBytes (tamperDerSig sig), .vBytes codeBytes]
-              let shortStk : List Value :=
-                [.vBigint 1, .vBytes preShort, .vBigint 0, .vBytes zeroPkh, .vBigint 1000, .vBytes bobPub, .vBytes sigShort, .vBytes codeBytes]
-              let okValid := runConcreteBsvCheck tx deployedBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
-              let rejShort := !(runConcreteBsvCheck txShort deployedBytes shortStk)
+              let validArgs : List PushVal :=
+                [.bytes codeBytes, .bytes sig, .bytes bobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+              let badSigArgs : List PushVal :=
+                [.bytes codeBytes, .bytes (tamperDerSig sig), .bytes bobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre]
+              let shortArgs : List PushVal :=
+                [.bytes codeBytes, .bytes sigShort, .bytes bobPub, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preShort]
+              let okValid := runConcreteBsvCheck tx deployedBytes validArgs (some 1)
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigArgs (some 1))
+              let rejShort := !(runConcreteBsvCheck txShort deployedBytes shortArgs (some 1))
               { contractName := "FungibleToken.send"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejShort
                 compiledBytes := codeBytes.size
                 deployedBytes := deployedBytes.size
-                detail := if okValid && rejBadSig && rejShort then "OK (0x41 OP_PUSH_TX + owner ECDSA + 700+300=1000 full send)"
+                detail := if okValid && rejBadSig && rejShort then "OK (0x41 OP_PUSH_TX + wire scriptSig + 700+300=1000 full send)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} shortOut={rejShort}" }
           | _, _ =>
               { contractName := "FungibleToken.send", acceptedValid := false, rejectedBadSig := false,
@@ -1298,29 +1341,28 @@ def runFungibleTokenMergeConcreteWitness : ConcreteWitnessReport :=
           match serializeBip143Preimage tx 0 scriptCode 0x41,
                 serializeBip143Preimage txInflated 0 scriptCode 0x41 with
           | some pre, some preInf =>
-              let sig := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
-              let sigInf := signSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 preInf) 0x41
+              let sig := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 pre) 0x41
+              let sigInf := testOnlyInsecureK1SignSecp256k1Der alicePriv (ANF.Eval.Crypto.hash256 preInf) 0x41
               let zeroPkh := ByteArray.mk (Array.replicate 20 0)
-              -- Params of `merge`: [sig, otherBalance, allPrevouts, otherParentTx, outputSatoshis, _changePKH, _changeAmount, txPreimage] + `_codePart`, `sel = 2`
-              let validStk : List Value :=
-                [ .vBigint 2, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000,
-                  .vBytes otherParentTxBytes, .vBytes allPrevouts, .vBigint 250, .vBytes sig, .vBytes codeBytes ]
-              let badSigStk : List Value :=
-                [ .vBigint 2, .vBytes pre, .vBigint 0, .vBytes zeroPkh, .vBigint 1000,
-                  .vBytes otherParentTxBytes, .vBytes allPrevouts, .vBigint 250, .vBytes (tamperDerSig sig), .vBytes codeBytes ]
-              let infStk : List Value :=
-                [ .vBigint 2, .vBytes preInf, .vBigint 0, .vBytes zeroPkh, .vBigint 1000,
-                  .vBytes otherParentTxBytes, .vBytes allPrevouts, .vBigint 251, .vBytes sigInf, .vBytes codeBytes ]
-              let okValid := runConcreteBsvCheck tx deployedBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigStk)
-              let rejInf := !(runConcreteBsvCheck txInflated deployedBytes infStk)
+              let validArgs : List PushVal :=
+                [ .bytes codeBytes, .bytes sig, .bigint 250, .bytes allPrevouts,
+                  .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre ]
+              let badSigArgs : List PushVal :=
+                [ .bytes codeBytes, .bytes (tamperDerSig sig), .bigint 250, .bytes allPrevouts,
+                  .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes pre ]
+              let infArgs : List PushVal :=
+                [ .bytes codeBytes, .bytes sigInf, .bigint 251, .bytes allPrevouts,
+                  .bytes otherParentTxBytes, .bigint 1000, .bytes zeroPkh, .bigint 0, .bytes preInf ]
+              let okValid := runConcreteBsvCheck tx deployedBytes validArgs (some 2)
+              let rejBadSig := !(runConcreteBsvCheck tx deployedBytes badSigArgs (some 2))
+              let rejInf := !(runConcreteBsvCheck txInflated deployedBytes infArgs (some 2))
               { contractName := "FungibleToken.merge"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejInf
                 compiledBytes := codeBytes.size
                 deployedBytes := deployedBytes.size
-                detail := if okValid && rejBadSig && rejInf then "OK (0x41 OP_PUSH_TX + 2-input companion parent tx parser + 1000+(200+50)=1250)"
+                detail := if okValid && rejBadSig && rejInf then "OK (0x41 OP_PUSH_TX + wire scriptSig + 2-input companion parent tx parser)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} inflated={rejInf}" }
           | _, _ =>
               { contractName := "FungibleToken.merge", acceptedValid := false, rejectedBadSig := false,
@@ -1363,23 +1405,19 @@ def runEscrowReleaseConcreteWitness : ConcreteWitnessReport :=
                 detail := "serializeBip143Preimage failed" }
           | some pre =>
               let digest := ANF.Eval.Crypto.hash256 pre
-              let sellerSig := signSecp256k1Der sellerPriv digest 0x41
-              let arbiterSig := signSecp256k1Der arbiterPriv digest 0x41
-              let buyerSig := signSecp256k1Der buyerPriv digest 0x41
-              -- Params of `release`: [sellerSig, arbiterSig], `sel = 0`
-              let validStk : List Value := [.vBigint 0, .vBytes arbiterSig, .vBytes sellerSig]
-              let badArbStk : List Value := [.vBigint 0, .vBytes (tamperDerSig arbiterSig), .vBytes sellerSig]
-              let wrongSellerStk : List Value := [.vBigint 0, .vBytes arbiterSig, .vBytes buyerSig]
-              let okValid := runConcreteBsvCheck tx codeBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx codeBytes badArbStk)
-              let rejWrongSeller := !(runConcreteBsvCheck tx codeBytes wrongSellerStk)
+              let sellerSig := testOnlyInsecureK1SignSecp256k1Der sellerPriv digest 0x41
+              let arbiterSig := testOnlyInsecureK1SignSecp256k1Der arbiterPriv digest 0x41
+              let buyerSig := testOnlyInsecureK1SignSecp256k1Der buyerPriv digest 0x41
+              let okValid := runConcreteBsvCheck tx codeBytes [.bytes sellerSig, .bytes arbiterSig] (some 0)
+              let rejBadSig := !(runConcreteBsvCheck tx codeBytes [.bytes sellerSig, .bytes (tamperDerSig arbiterSig)] (some 0))
+              let rejWrongSeller := !(runConcreteBsvCheck tx codeBytes [.bytes buyerSig, .bytes arbiterSig] (some 0))
               { contractName := "Escrow.release"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejWrongSeller
                 compiledBytes := codeBytes.size
                 deployedBytes := codeBytes.size
-                detail := if okValid && rejBadSig && rejWrongSeller then "OK (2-party seller + arbiter ECDSA + strict BSV VM)"
+                detail := if okValid && rejBadSig && rejWrongSeller then "OK (2-party seller + arbiter ECDSA + wire scriptSig + strict BSV VM)"
                           else s!"FAIL valid={okValid} badArb={rejBadSig} wrongSeller={rejWrongSeller}" }
 
 /-- Find the post-`OP_CODESEPARATOR` byte offset (`endOff`) of the first top-level
@@ -1388,9 +1426,9 @@ def firstCodeSepEndOffset (codeBytes : ByteArray) : Nat :=
   match parseScriptWithOffsets codeBytes with
   | .ok sops =>
       match sops.find? (fun
-        | .leaf (.opcode "OP_CODESEPARATOR") _ _ _ => true
+        | .leaf (.opcode "OP_CODESEPARATOR") _ _ _ _ => true
         | _ => false) with
-      | some (.leaf _ _ endOff _) => endOff
+      | some (.leaf _ _ endOff _ _) => endOff
       | _ => 0
   | .error _ => 0
 
@@ -1430,23 +1468,18 @@ def runCovenantVaultSpendConcreteWitness : ConcreteWitnessReport :=
                 serializeBip143Preimage txUnderpay 0 codeBytes 0x41,
                 serializeBip143Preimage txUnderpay 0 scriptCodePostCs 0x41 with
           | some preSig, some prePushTx, some preSigUnder, some prePushTxUnder =>
-              let sig := signSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 preSig) 0x41
-              let sigUnder := signSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 preSigUnder) 0x41
-              -- Single public method `spend(sig, txPreimage)`: `checkSig` runs before mid-script `OP_CODESEPARATOR`,
-              -- then `checkPreimage` runs after `OP_CODESEPARATOR`!
-              let validStk : List Value := [.vBytes prePushTx, .vBytes sig]
-              let badSigStk : List Value := [.vBytes prePushTx, .vBytes (tamperDerSig sig)]
-              let underStk : List Value := [.vBytes prePushTxUnder, .vBytes sigUnder]
-              let okValid := runConcreteBsvCheck tx codeBytes validStk
-              let rejBadSig := !(runConcreteBsvCheck tx codeBytes badSigStk)
-              let rejUnder := !(runConcreteBsvCheck txUnderpay codeBytes underStk)
+              let sig := testOnlyInsecureK1SignSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 preSig) 0x41
+              let sigUnder := testOnlyInsecureK1SignSecp256k1Der ownerPriv (ANF.Eval.Crypto.hash256 preSigUnder) 0x41
+              let okValid := runConcreteBsvCheck tx codeBytes [.bytes sig, .bytes prePushTx] none
+              let rejBadSig := !(runConcreteBsvCheck tx codeBytes [.bytes (tamperDerSig sig), .bytes prePushTx] none)
+              let rejUnder := !(runConcreteBsvCheck txUnderpay codeBytes [.bytes sigUnder, .bytes prePushTxUnder] none)
               { contractName := "CovenantVault.spend"
                 acceptedValid := okValid
                 rejectedBadSig := rejBadSig
                 rejectedBadSpend := rejUnder
                 compiledBytes := codeBytes.size
                 deployedBytes := codeBytes.size
-                detail := if okValid && rejBadSig && rejUnder then "OK (mid-script OP_CODESEPARATOR + owner ECDSA + 0x41 OP_PUSH_TX P2PKH covenant)"
+                detail := if okValid && rejBadSig && rejUnder then "OK (mid-script OP_CODESEPARATOR + wire scriptSig + 0x41 OP_PUSH_TX)"
                           else s!"FAIL valid={okValid} badSig={rejBadSig} underpay={rejUnder}" }
           | _, _, _, _ =>
               { contractName := "CovenantVault.spend", acceptedValid := false, rejectedBadSig := false,
