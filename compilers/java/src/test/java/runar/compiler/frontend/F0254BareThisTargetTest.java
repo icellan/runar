@@ -61,4 +61,60 @@ class F0254BareThisTargetTest {
             assertTrue(errs.isEmpty(), stmt + ": " + errs);
         }
     }
+
+    private static final String AFFINE_RB = """
+        require 'runar'
+
+        class A < Runar::SmartContract
+          prop :sig, Sig, readonly: true
+          prop :pk, PubKey, readonly: true
+
+          def initialize(sig, pk)
+            super(sig, pk)
+            @sig = sig
+            @pk = pk
+          end
+
+          runar_public a: PubKey
+          def unlock(a)
+            assert check_sig(FIRST, @pk)
+            assert check_sig(SECOND, a)
+          end
+        end
+        """;
+
+    private static final String AFFINE_PY = """
+        from runar import SmartContract, Sig, PubKey, public, assert_, check_sig
+
+
+        class A(SmartContract):
+            sig: Sig
+            pk: PubKey
+
+            def __init__(self, sig: Sig, pk: PubKey):
+                super().__init__(sig, pk)
+                self.sig = sig
+                self.pk = pk
+
+            @public
+            def unlock(self, a: PubKey):
+                assert_(check_sig(FIRST, self.pk))
+                assert_(check_sig(SECOND, a))
+        """;
+
+    /** A Sig property may be consumed once, however each use is spelled. */
+    @Test
+    void aSigPropertyIsConsumedOnce() throws Exception {
+        String[][] surfaces = {{"A.runar.rb", AFFINE_RB, "@sig"}, {"A.runar.py", AFFINE_PY, "self.sig"}};
+        for (String[] s : surfaces) {
+            String[][] uses = {{"this.sig", "this.sig"}, {s[2], "this.sig"}, {"this.sig", s[2]}};
+            for (String[] use : uses) {
+                ContractNode contract = ParserDispatch.parse(s[1].replace("FIRST", use[0]).replace("SECOND", use[1]), s[0]);
+                Validate.run(contract);
+                List<String> errs = Typecheck.collect(contract);
+                assertTrue(errs.stream().anyMatch(e -> e.contains("affine value 'this.sig' has already been consumed")),
+                    s[0] + " " + String.join(", ", use) + ": " + errs);
+            }
+        }
+    }
 }

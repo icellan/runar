@@ -2482,6 +2482,8 @@ module RunarCompiler
       # Resolve the canonical affine origin for an expression.
       def affine_origin_of_expr(expr)
         return nil if expr.nil?
+
+        expr = bare_this_as_property(expr)
         if expr.is_a?(Identifier)
           # Reached only for an identifier with no recorded alias (F-0129:
           # aliased identifiers resolve through affine_origins_of_expr).
@@ -2489,6 +2491,16 @@ module RunarCompiler
         elsif expr.is_a?(PropertyAccessExpr)
           "prop:#{expr.property}"
         end
+      end
+
+      # F-0254: a member read of the name `this` as the property access it
+      # denotes. On surfaces whose receiver is spelled differently, a scalar
+      # `this.x` is a MemberExpr, yet lowering reads the same property, so the
+      # affine rule must see one origin for both spellings.
+      def bare_this_as_property(expr)
+        return expr unless expr.is_a?(MemberExpr) && expr.object.is_a?(Identifier) && expr.object.name == "this"
+
+        PropertyAccessExpr.new(property: expr.property)
       end
 
       # F-0129: the affine origin keys an expression carries, one entry per
@@ -2502,6 +2514,7 @@ module RunarCompiler
       # Anything else carries none. Mirrors affineOriginsOfExpr in the TS
       # reference 03-typecheck.ts.
       def affine_origins_of_expr(expr, env)
+        expr = bare_this_as_property(expr)
         case expr
         when Identifier
           return @affine_aliases[expr.name].dup if @affine_aliases.key?(expr.name)

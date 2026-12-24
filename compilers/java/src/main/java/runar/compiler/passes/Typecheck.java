@@ -1998,6 +1998,7 @@ public final class Typecheck {
 
         /** Resolve the canonical affine origin for an expression. */
         private String affineOriginOfExpr(Expression expr) {
+            expr = bareThisAsProperty(expr);
             if (expr instanceof Identifier id) {
                 // Reached only for an identifier with no recorded alias
                 // (F-0129: aliased identifiers resolve through
@@ -2008,6 +2009,18 @@ public final class Typecheck {
                 return "prop:" + pa.property();
             }
             return null;
+        }
+
+        /**
+         * F-0254: a member read of the name {@code this} as the property access
+         * it denotes. On surfaces whose receiver is spelled differently, a
+         * scalar {@code this.x} is a MemberExpr, yet lowering reads the same
+         * property, so the affine rule must see one origin for both spellings.
+         */
+        private static Expression bareThisAsProperty(Expression expr) {
+            return expr instanceof MemberExpr m && m.object() instanceof Identifier id && id.name().equals("this")
+                ? new PropertyAccessExpr(m.property())
+                : expr;
         }
 
         /**
@@ -2022,6 +2035,7 @@ public final class Typecheck {
          * {@code affineOriginsOfExpr} in the TS reference 03-typecheck.ts.
          */
         private List<String> affineOriginsOfExpr(Expression expr, Env env) {
+            expr = bareThisAsProperty(expr);
             List<String> result = new ArrayList<>();
             if (expr instanceof Identifier id) {
                 List<String> aliased = affineAliases.get(id.name());

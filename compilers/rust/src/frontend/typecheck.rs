@@ -519,6 +519,20 @@ fn loop_may_run_twice(init: &Statement, condition: &Expression) -> bool {
 // Type checker
 // ---------------------------------------------------------------------------
 
+/// F-0254: the property a member read of the name `this` denotes. On surfaces
+/// whose receiver is spelled differently, a scalar `this.x` is a `MemberExpr`,
+/// yet lowering reads the same property, so the affine rule must see one origin
+/// for both spellings.
+fn bare_this_property(expr: &Expression) -> Option<&String> {
+    match expr {
+        Expression::MemberExpr { object, property } => match object.as_ref() {
+            Expression::Identifier { name, .. } if name == "this" => Some(property),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Types whose values can be consumed at most once.
 fn is_affine_type(t: &str) -> bool {
     matches!(t, "Sig" | "SigHashPreimage")
@@ -2642,6 +2656,9 @@ terminal (no state mutation)",
     /// Identifiers consult the alias map; property accesses use the
     /// "prop:<name>" namespace; everything else returns None.
     fn affine_origin_of_expr(&self, expr: &Expression) -> Option<String> {
+        if let Some(property) = bare_this_property(expr) {
+            return Some(format!("prop:{}", property));
+        }
         match expr {
             // Reached only for an identifier with no recorded alias
             // (F-0129: aliased identifiers resolve through
@@ -2669,6 +2686,12 @@ terminal (no state mutation)",
     /// Anything else carries none. Mirrors affineOriginsOfExpr in the TS
     /// reference 03-typecheck.ts.
     fn affine_origins_of_expr(&self, expr: &Expression, env: &TypeEnv) -> Vec<String> {
+        if let Some(property) = bare_this_property(expr) {
+            return match self.prop_types.get(property) {
+                Some(t) if is_affine_type(t) => vec![format!("prop:{}", property)],
+                _ => Vec::new(),
+            };
+        }
         match expr {
             Expression::Identifier { name, .. } => {
                 if let Some(aliased) = self.affine_aliases.get(name) {

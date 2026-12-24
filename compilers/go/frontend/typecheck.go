@@ -2435,6 +2435,7 @@ func loopMayRunTwice(s ForStmt) bool {
 // accesses use a "prop:<name>" namespace. Returns "" when the
 // expression has no traceable affine origin.
 func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
+	expr = bareThisAsProperty(expr)
 	if id, ok := expr.(Identifier); ok {
 		// Reached only for an identifier with no recorded alias (F-0129:
 		// aliased identifiers resolve through affineOriginsOfExpr first).
@@ -2447,6 +2448,19 @@ func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
 		return "prop:" + pa.Property
 	}
 	return ""
+}
+
+// bareThisAsProperty turns a member read of the name `this` into the property
+// access it denotes (F-0254). On surfaces whose receiver is spelled
+// differently, a scalar `this.x` is a MemberExpr, yet lowering reads the same
+// property, so the affine rule must see one origin for both spellings.
+func bareThisAsProperty(expr Expression) Expression {
+	if m, ok := expr.(MemberExpr); ok {
+		if id, ok := m.Object.(Identifier); ok && id.Name == "this" {
+			return PropertyAccessExpr{Property: m.Property}
+		}
+	}
+	return expr
 }
 
 // snapshotAffineAliases copies the alias map (F-0129). Aliases follow
@@ -2476,7 +2490,7 @@ func (tc *typeChecker) snapshotAffineAliases() map[string][]string {
 // Anything else carries none. Mirrors affineOriginsOfExpr in the TS
 // reference 03-typecheck.ts.
 func (tc *typeChecker) affineOriginsOfExpr(expr Expression, env *typeEnv) []string {
-	switch e := expr.(type) {
+	switch e := bareThisAsProperty(expr).(type) {
 	case Identifier:
 		if aliased, exists := tc.affineAliases[e.Name]; exists {
 			return append([]string(nil), aliased...)

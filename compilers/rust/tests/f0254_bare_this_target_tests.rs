@@ -76,3 +76,53 @@ fn f0254_scalar_read_keeps_the_control_script() {
         assert_eq!(script(file, wrap, &format!("{recv}count = this.count + 1")).unwrap(), control);
     }
 }
+
+const AFFINE_RB: &str = r#"require 'runar'
+
+class A < Runar::SmartContract
+  prop :sig, Sig, readonly: true
+  prop :pk, PubKey, readonly: true
+
+  def initialize(sig, pk)
+    super(sig, pk)
+    @sig = sig
+    @pk = pk
+  end
+
+  runar_public a: PubKey
+  def unlock(a)
+    assert check_sig(FIRST, @pk)
+    assert check_sig(SECOND, a)
+  end
+end
+"#;
+
+const AFFINE_PY: &str = r#"from runar import SmartContract, Sig, PubKey, public, assert_, check_sig
+
+
+class A(SmartContract):
+    sig: Sig
+    pk: PubKey
+
+    def __init__(self, sig: Sig, pk: PubKey):
+        super().__init__(sig, pk)
+        self.sig = sig
+        self.pk = pk
+
+    @public
+    def unlock(self, a: PubKey):
+        assert_(check_sig(FIRST, self.pk))
+        assert_(check_sig(SECOND, a))
+"#;
+
+/// A Sig property may be consumed once, however each use is spelled.
+#[test]
+fn f0254_a_sig_property_is_consumed_once() {
+    for (file, src, own) in [("A.runar.rb", AFFINE_RB, "@sig"), ("A.runar.py", AFFINE_PY, "self.sig")] {
+        for (first, second) in [("this.sig", "this.sig"), (own, "this.sig"), ("this.sig", own)] {
+            let err = script(file, &src.replace("FIRST", first).replace("SECOND", second), "")
+                .expect_err(&format!("{file}: {first} then {second} compiled"));
+            assert!(err.contains("affine value 'this.sig' has already been consumed"), "{file}: {err}");
+        }
+    }
+}

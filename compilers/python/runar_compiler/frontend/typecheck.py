@@ -897,6 +897,20 @@ def _consumed_param_summary(
     return summary
 
 
+def _bare_this_as_property(expr: Expression) -> Expression:
+    """F-0254: a member read of the name ``this`` as the property access it
+    denotes. On surfaces whose receiver is spelled differently, a scalar
+    ``this.x`` is a MemberExpr, yet lowering reads the same property, so the
+    affine rule must see one origin for both spellings."""
+    if (
+        isinstance(expr, MemberExpr)
+        and isinstance(expr.object, Identifier)
+        and expr.object.name == "this"
+    ):
+        return PropertyAccessExpr(property=expr.property)
+    return expr
+
+
 class _TypeChecker:
     def __init__(self, contract: ContractNode) -> None:
         self.contract = contract
@@ -2358,6 +2372,7 @@ class _TypeChecker:
         """Resolve the canonical affine origin for an expression.
         Identifiers consult the alias map; property accesses use a
         ``prop:<name>`` namespace."""
+        expr = _bare_this_as_property(expr)
         if isinstance(expr, Identifier):
             # Reached only for an identifier with no recorded alias (F-0129:
             # aliased identifiers resolve through _affine_origins_of_expr).
@@ -2379,6 +2394,7 @@ class _TypeChecker:
 
         Anything else carries none. Mirrors affineOriginsOfExpr in the TS
         reference 03-typecheck.ts."""
+        expr = _bare_this_as_property(expr)
         if isinstance(expr, Identifier):
             if expr.name in self.affine_aliases:
                 return list(self.affine_aliases[expr.name])

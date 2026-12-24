@@ -78,3 +78,51 @@ def test_refuses_an_element_use(tmp_path, file, wrap, recv, stmt):
 def test_scalar_read_keeps_the_control_script(tmp_path, file, wrap, recv):
     control = compile_script(tmp_path, file, wrap, f"{recv}count = {recv}count + 1")
     assert compile_script(tmp_path, file, wrap, f"{recv}count = this.count + 1") == control
+
+
+AFFINE_RB = """require 'runar'
+
+class A < Runar::SmartContract
+  prop :sig, Sig, readonly: true
+  prop :pk, PubKey, readonly: true
+
+  def initialize(sig, pk)
+    super(sig, pk)
+    @sig = sig
+    @pk = pk
+  end
+
+  runar_public a: PubKey
+  def unlock(a)
+    assert check_sig(FIRST, @pk)
+    assert check_sig(SECOND, a)
+  end
+end
+"""
+
+AFFINE_PY = """from runar import SmartContract, Sig, PubKey, public, assert_, check_sig
+
+
+class A(SmartContract):
+    sig: Sig
+    pk: PubKey
+
+    def __init__(self, sig: Sig, pk: PubKey):
+        super().__init__(sig, pk)
+        self.sig = sig
+        self.pk = pk
+
+    @public
+    def unlock(self, a: PubKey):
+        assert_(check_sig(FIRST, self.pk))
+        assert_(check_sig(SECOND, a))
+"""
+
+
+@pytest.mark.parametrize("file,src,own", [("A.runar.rb", AFFINE_RB, "@sig"), ("A.runar.py", AFFINE_PY, "self.sig")])
+@pytest.mark.parametrize("first,second", [("this.sig", "this.sig"), ("OWN", "this.sig"), ("this.sig", "OWN")])
+def test_a_sig_property_is_consumed_once_however_it_is_spelled(tmp_path, file, src, own, first, second):
+    path = tmp_path / file
+    path.write_text(src.replace("FIRST", first).replace("SECOND", second).replace("OWN", own))
+    with pytest.raises(CompilationError, match=r"affine value 'this\.sig' has already been consumed"):
+        compile_from_source(str(path))

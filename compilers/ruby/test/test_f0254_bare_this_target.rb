@@ -56,6 +56,46 @@ class TestF0254BareThisTarget < Minitest::Test
             STMT
   SRC
 
+  AFFINE_RB = <<~'SRC'
+    require 'runar'
+
+    class A < Runar::SmartContract
+      prop :sig, Sig, readonly: true
+      prop :pk, PubKey, readonly: true
+
+      def initialize(sig, pk)
+        super(sig, pk)
+        @sig = sig
+        @pk = pk
+      end
+
+      runar_public a: PubKey
+      def unlock(a)
+        assert check_sig(FIRST, @pk)
+        assert check_sig(SECOND, a)
+      end
+    end
+  SRC
+
+  AFFINE_PY = <<~'SRC'
+    from runar import SmartContract, Sig, PubKey, public, assert_, check_sig
+
+
+    class A(SmartContract):
+        sig: Sig
+        pk: PubKey
+
+        def __init__(self, sig: Sig, pk: PubKey):
+            super().__init__(sig, pk)
+            self.sig = sig
+            self.pk = pk
+
+        @public
+        def unlock(self, a: PubKey):
+            assert_(check_sig(FIRST, self.pk))
+            assert_(check_sig(SECOND, a))
+  SRC
+
   SURFACES = [['P.runar.rb', RB, '@'], ['P.runar.py', PY, 'self.']].freeze
 
   def compile(file, wrap, stmt)
@@ -64,6 +104,17 @@ class TestF0254BareThisTarget < Minitest::Test
       File.write(path, wrap.sub('STMT') { stmt })
       out, err, status = Open3.capture3('ruby', CLI, '--source', path, '--hex')
       return [status.success?, out.strip, err]
+    end
+  end
+
+  # A Sig property may be consumed once, however each use is spelled.
+  [['A.runar.rb', AFFINE_RB, '@sig'], ['A.runar.py', AFFINE_PY, 'self.sig']].each do |file, src, own|
+    define_method("test_a_sig_property_is_consumed_once_#{file}") do
+      [%w[this.sig this.sig], [own, 'this.sig'], ['this.sig', own]].each do |first, second|
+        ok, _, err = compile(file, src.sub('FIRST') { first }.sub('SECOND') { second }, '')
+        refute ok, "#{first} then #{second} compiled"
+        assert_includes err, "affine value 'this.sig' has already been consumed"
+      end
     end
   end
 

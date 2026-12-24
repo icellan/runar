@@ -84,3 +84,51 @@ describe('F-0254: the Python receiver', () => {
     expect(run(py('self.count = (self).count + 1'), 'P.runar.py').script).toBe(control);
   });
 });
+
+/** A Sig property may be consumed once, however each use is spelled. */
+const AFFINE_PY = `from runar import SmartContract, Sig, PubKey, public, assert_, check_sig
+
+
+class A(SmartContract):
+    sig: Sig
+    pk: PubKey
+
+    def __init__(self, sig: Sig, pk: PubKey):
+        super().__init__(sig, pk)
+        self.sig = sig
+        self.pk = pk
+
+    @public
+    def unlock(self, a: PubKey):
+        assert_(check_sig(FIRST, self.pk))
+        assert_(check_sig(SECOND, a))
+`;
+const AFFINE_RB = `require 'runar'
+
+class A < Runar::SmartContract
+  prop :sig, Sig, readonly: true
+  prop :pk, PubKey, readonly: true
+
+  def initialize(sig, pk)
+    super(sig, pk)
+    @sig = sig
+    @pk = pk
+  end
+
+  runar_public a: PubKey
+  def unlock(a)
+    assert check_sig(FIRST, @pk)
+    assert check_sig(SECOND, a)
+  end
+end
+`;
+describe.each([
+  ['A.runar.py', AFFINE_PY, 'self.sig'] as const,
+  ['A.runar.rb', AFFINE_RB, '@sig'] as const,
+])('F-0254: a Sig property read through `this` in %s', (file, src, own) => {
+  it.each([['this.sig', 'this.sig'], [own, 'this.sig'], ['this.sig', own]])('refuses `%s` then `%s`', (a, b) => {
+    const r = run(src.replace('FIRST', a).replace('SECOND', b), file);
+    expect(r.script).toBeNull();
+    expect(r.errors).toContain("affine value 'this.sig' has already been consumed");
+  });
+});
