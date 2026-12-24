@@ -4244,9 +4244,9 @@
       "sha256": "8f0752c864801598691fe3e486fd3897bd00d92d72a1c5ebfc001a35c32aa355",
       "verified-against": "second-implementation",
       "reason": "F-0290 follow-up: NEW compiler vector, no existing golden moved. One StatefulSmartContract whose literals lie on both sides of 2^53 - 1 and 2^127, and the JSON text the artifact must hold for each. The texts and states were written by hand from the source literals, not stamped by a compiler. Oracles actually run: conformance/negatives/f0290-artifact-big-int-parity.test.ts requires the TS, Go, Rust, Python, Ruby and Java compilers to write the method constants as recorded and the TS SDK to compute the recorded next state from each artifact; TS, Rust and Java also write the initial values as recorded. Go, Python and Ruby write an initial value past 2^53 - 1 as a bare number, which the test lists as a known gap. A Zig binary built on 2026-12-11 writes bare numbers and the TS SDK computes a wrong next state from them. The current Zig source passes in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run.",
-      "reviewer": "fix-session: fund31 F-0290 artifact integers",
+      "reviewer": "fix-session: fund31 F-0290 artifact integers; independent review: remediation/reviews/group-fund31.md (Fable)",
       "date": "2026-12-24",
-      "review-status": "pending"
+      "review-status": "reviewed"
     }
   ]
 }
