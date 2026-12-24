@@ -13,7 +13,7 @@
 // match at least one file that exists in the repo today.
 // -----------------------------------------------------------------------------
 
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, onTestFinished } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
@@ -750,7 +750,11 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
   });
 
   it('a wire family with NO declared mapping fails closed, even next to a pin of every strong family', () => {
-    expect(WIRE_FAMILY_PIN_GLOBS['sdk-transaction-assembly']).toBeUndefined();
+    // Every family is mapped today, so one mapping is taken away for this test.
+    const mapping = WIRE_FAMILY_PIN_GLOBS as Record<string, readonly string[]>;
+    const saved = mapping['sdk-transaction-assembly']!;
+    delete mapping['sdk-transaction-assembly'];
+    onTestFinished(() => { mapping['sdk-transaction-assembly'] = saved; });
     const res = auditChangedPaths([
       'packages/runar-zig/src/sdk_call.zig',
       'conformance/tests/stateful/expected-script.hex',
@@ -779,14 +783,14 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     }
   });
 
-  it('the only unmapped wire family is the one deliberately left unmapped', () => {
+  it('no wire family is unmapped', () => {
     // A NEW wire family added without a mapping fails closed in the gate; this
     // makes that visible here too. Map it (with a reason) or extend this list
     // in the open.
     const unmapped = WIRE_FORMAT_RULES.map((r) => r.family).filter(
       (f) => WIRE_FAMILY_PIN_GLOBS[f] === undefined,
     );
-    expect(unmapped).toEqual(['sdk-transaction-assembly']);
+    expect(unmapped).toEqual([]);
   });
 
   it('java-deploy-builder: TransactionBuilder.java + a moved sdk-output locking hex ⇒ pass; + only a compiler golden ⇒ FAIL', () => {
@@ -1125,6 +1129,72 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     }
     const real = readFileSync(join(REPO_ROOT, ARRAY_OUTPUTS), 'utf8');
     expect(withArray([...PIN_PATH_SCOPE[ARRAY_OUTPUTS]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0392: the change-pkh vector ----------------------------------------
+  // The first pin of sdk-transaction-assembly. It counts for sdk_call.zig only.
+  const CHANGE_PKH = 'conformance/sdk-call/change-pkh.json';
+  const CALL_ZIG = 'packages/runar-zig/src/sdk_call.zig';
+  const changeCase = { artifact: { asm: 'x' }, preparedTxHex: 'aa', sighash: 'bb', broadcastTxHex: 'cc' };
+  const changeVector = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({ notes: 'n', stateful: changeCase, stateless: changeCase, ...over });
+  const withChange = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, CHANGE_PKH], {
+      content: { sha256: () => null, pinContent: (p) => (p === CHANGE_PKH ? { before, after } : null) },
+    });
+
+  it('change-pkh vector: a moved transaction of either case covers sdk_call.zig', () => {
+    expect(auditChangedPaths([CALL_ZIG]).ok, 'no pin').toBe(false);
+    expect(withChange([CALL_ZIG], null, changeVector()).ok, 'new vector').toBe(true);
+    for (const name of ['stateful', 'stateless']) {
+      for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+        const moved = changeVector({ [name]: { ...changeCase, [key]: 'dd' } });
+        expect(withChange([CALL_ZIG], changeVector(), moved).ok, `${name}.${key}`).toBe(true);
+      }
+    }
+  });
+
+  it('change-pkh vector: no other pin covers sdk_call.zig, and it covers no other wire-format file', () => {
+    const res = auditChangedPaths([
+      CALL_ZIG,
+      'conformance/tests/stateful/expected-script.hex',
+      'conformance/sdk-output/tests/stateful-bytestring-op-n-state/expected-locking.hex',
+      'conformance/sdk-vertical/cases/bigint-0/expected-locking.hex',
+      'conformance/sdk-multi-contract/vectors.json',
+      WITNESS_REL,
+    ]);
+    expect(res.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-transaction-assembly']);
+    expect(PIN_PATH_SCOPE[CHANGE_PKH]).toEqual([CALL_ZIG]);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => g !== CALL_ZIG)
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-zig/src/sdk_contract.zig');
+    for (const p of others) {
+      expect(withChange([p], null, changeVector()).ok, p).toBe(false);
+      expect(withChange([CALL_ZIG, p], null, changeVector()).ok, `sdk_call.zig + ${p}`).toBe(false);
+    }
+  });
+
+  it('change-pkh vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const cases: Array<[string, string | null]> = [
+      ['notes', changeVector({ notes: 'rewritten' })],
+      ['artifact', changeVector({ stateful: { ...changeCase, artifact: { asm: 'y' } } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['a case removed', changeVector({ stateless: undefined })],
+      ['an empty transaction', changeVector({ stateful: { ...changeCase, broadcastTxHex: '' } })],
+    ];
+    for (const [name, after] of cases) expect(withChange([CALL_ZIG], changeVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([CALL_ZIG, CHANGE_PKH]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('change-pkh vector: its generator and test are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-change-pkh.ts', 'change-pkh.test.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, CHANGE_PKH), 'utf8');
+    expect(withChange([CALL_ZIG], null, real).ok).toBe(true);
   });
 
   // --- F-0408: the asm key gate vector ---------------------------------------
@@ -2198,15 +2268,14 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // 2026-12-24 — the `stack_lower.zig` entry of F-0529 is SPENT and deleted: the
     // file now skips a constructor marked public, which is not refuse-only, and
     // the public-constructor vector covers it.
+    // 2026-12-24 — the `sdk_call.zig` entry of F-0639 is SPENT and deleted: F-0392
+    // edits the file and adds the change-pkh vector, the first pin of its family.
     const entries = loadExceptions(REPO_ROOT);
-    const zigReviewer =
-      'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
     const fund28Reviewer = 'fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)';
     const fund29Reviewer = 'fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
-      'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },

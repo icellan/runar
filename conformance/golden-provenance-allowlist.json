@@ -4229,6 +4229,15 @@
       "reviewer": "fix-session: zigfu F-0529 public constructor",
       "date": "2026-12-24",
       "review-status": "pending"
+    },
+    {
+      "path": "conformance/sdk-call/change-pkh.json",
+      "sha256": "d19920c9ed708355c0e41a3afb9e9cc686c9aa5de739d2276452467966186184",
+      "verified-against": "second-implementation",
+      "reason": "F-0392: NEW cross-SDK call vector, no existing golden moved. Two calls whose changeAddress is a 40-hex pubkey hash that is not the signer's: MergeCounter.increment, a stateful call that names the same key in changePubKey, and P2PKH.unlock, a stateless one. Stamped by the TS SDK's prepareCall() and call() via conformance/sdk-call/generate-change-pkh.ts (--check reproduces it), which also requires the Base58Check address of the same key to give the same transactions. Oracles actually run: conformance/sdk-call/change-pkh.test.ts runs every input of both transactions on the real @bsv/sdk Spend and checks that the last output pays the hash; packages/runar-go/sdk_f0392_change_pkh_test.go reproduces the prepared tx, sighash and broadcast tx of both. The Rust, Python, Ruby and Java SDKs were not run on it. The Zig SDK, whose fix this vector pins, was only put through zig ast-check, not compiled or run (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: zigfu F-0392 change address",
+      "date": "2026-12-24",
+      "review-status": "pending"
     }
   ]
 }

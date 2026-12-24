@@ -389,5 +389,6 @@ test {
     _ = @import("sdk_f0463_merge_null_args_test.zig");
     _ = @import("sdk_f0448_outputs_then_call_test.zig");
     _ = @import("sdk_f0448_array_outputs_test.zig");
+    _ = @import("sdk_f0392_change_pkh_test.zig");
     _ = @import("leak_detector_probe_test.zig");
 }
