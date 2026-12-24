@@ -13,8 +13,7 @@ import { compareRoundTripArtifacts, compareTsRoundTripArtifacts, runAllIrRoundTr
 //
 // What this proves: the comparison reports a difference in any artifact field,
 // also when only one side has the field, except the build clock and the source
-// map, and Zig's anf on one contract (a known gap); and the TS tier takes
-// part, through its own `--ir` -> `--from-ir` CLI.
+// map; and the TS tier takes part, through its own `--ir` -> `--from-ir` CLI.
 // What it does not prove: that every fixture round-trips in every tier. The
 // `--ir-roundtrip` run itself does that.
 
@@ -62,16 +61,10 @@ describe('F-0290: the round trip compares the whole artifact', () => {
     expect(compare({ [field]: undefined })).toContain(`go: ${field} differs`);
   });
 
-  it('leaves out only `anf`, only for zig, and only on OversizeBigintShift (known gap)', () => {
-    const diff = (id: string, contractName: string, over: Record<string, unknown>) => {
-      const direct = { ...base, contractName };
-      return compareRoundTripArtifacts(id, ir, direct, { ...direct, ...over }).join('\n');
-    };
-    expect(diff('zig', 'OversizeBigintShift', { anf: {} })).toBe('');
-    expect(diff('zig', 'OversizeBigintShift', { constructorSlots: [] })).toContain('zig: constructorSlots differs');
-    expect(diff('zig', 'C', { anf: {} })).toContain('zig: anf differs');
-    for (const id of ['go', 'rust', 'python', 'ruby', 'java']) {
-      expect(diff(id, 'OversizeBigintShift', { anf: {} })).toContain(`${id}: anf differs`);
+  it('compares `anf` in every tier, Zig on OversizeBigintShift included', () => {
+    const direct = { ...base, contractName: 'OversizeBigintShift' };
+    for (const id of ['go', 'rust', 'python', 'zig', 'ruby', 'java']) {
+      expect(compareRoundTripArtifacts(id, ir, direct, { ...direct, anf: {} }).join('\n')).toContain(`${id}: anf differs`);
     }
   });
 

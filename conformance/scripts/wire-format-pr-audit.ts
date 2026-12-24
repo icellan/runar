@@ -442,6 +442,9 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   'conformance/negatives/f0987-raw-script-multi-output.json',
   // Compiler vector for an --ir constructor marked public (F-0529). Same rules.
   'conformance/negatives/f0529-public-constructor.json',
+  // Compiler vector for integers past 2^53 - 1 in the artifact (F-0290): counts
+  // only when a recorded JSON text moves, and only for the Zig emitter.
+  'conformance/negatives/f0290-artifact-big-int.json',
   // Real-crypto execution witnesses (accept/reject + expectedState). CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/witnesses/real-crypto/*.json',
@@ -465,6 +468,7 @@ export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/negatives/f0408-asm-pubkey-width-gate.json',
   'conformance/negatives/f0987-raw-script-multi-output.json',
   'conformance/negatives/f0529-public-constructor.json',
+  'conformance/negatives/f0290-artifact-big-int.json',
 ];
 
 /** Evidence ABOUT bytes, in a repo-level file rather than a tier's test root. */
@@ -584,6 +588,7 @@ const CHANGE_PKH_VECTOR = 'conformance/sdk-call/change-pkh.json';
 const ASM_KEY_GATE_VECTOR = 'conformance/negatives/f0408-asm-pubkey-width-gate.json';
 const RAW_MULTI_OUTPUT_VECTOR = 'conformance/negatives/f0987-raw-script-multi-output.json';
 const PUBLIC_CONSTRUCTOR_VECTOR = 'conformance/negatives/f0529-public-constructor.json';
+const ARTIFACT_BIG_INT_VECTOR = 'conformance/negatives/f0290-artifact-big-int.json';
 
 /** The files the sdk-call vectors evidence: RunarContract in each SDK. */
 const SDK_CONTRACT_FILES = [
@@ -623,6 +628,10 @@ const STACK_LOWER_FILES = [
  * The asm key gate, raw_script multi-output and public constructor vectors are
  * compiled by all seven compilers. Their contracts have no transaction outputs, so they do not evidence
  * the framing in anf-lower.
+ *
+ * The artifact big-int vector evidences the Zig emitter alone. It records JSON
+ * texts, no script, and in the other tiers the artifact's integers are written
+ * outside the emit file of this family.
  */
 export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
   [TERMINAL_CALL_VECTOR]: SDK_CONTRACT_FILES,
@@ -634,6 +643,7 @@ export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
   [ASM_KEY_GATE_VECTOR]: STACK_LOWER_FILES,
   [RAW_MULTI_OUTPUT_VECTOR]: STACK_LOWER_FILES,
   [PUBLIC_CONSTRUCTOR_VECTOR]: STACK_LOWER_FILES,
+  [ARTIFACT_BIG_INT_VECTOR]: ['compilers/zig/src/codegen/emit.zig'],
 };
 
 export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> = {
@@ -682,6 +692,7 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
     ...SDK_VERTICAL_PINS,
     ...SDK_OUTPUT_PINS,
     ...REAL_CRYPTO_WITNESS_PINS,
+    ARTIFACT_BIG_INT_VECTOR,
   ],
   // Every SDK driver in sdk-output and sdk-vertical parses the artifact before
   // it can produce a locking script or a readback verdict. Compiler goldens do
@@ -951,6 +962,7 @@ const VECTOR_BYTES: Readonly<Record<string, (v: any) => unknown[]>> = {
   [ASM_KEY_GATE_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
   [RAW_MULTI_OUTPUT_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
   [PUBLIC_CONSTRUCTOR_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
+  [ARTIFACT_BIG_INT_VECTOR]: (v) => v.cases.flatMap((c: any) => [...c.constants, ...c.initialValues]),
 };
 
 /** The recorded bytes of a vector, or null if it has none or is unreadable. */
@@ -1448,6 +1460,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
     lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
     lines.push('        conformance/negatives/f0529-public-constructor.json (--ir constructor marked public; stack lowerers only)');
+    lines.push('        conformance/negatives/f0290-artifact-big-int.json (integers past 2^53 - 1 in the artifact; emit.zig only)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
     lines.push('The wire-format path(s) that need it, by family:');
@@ -1506,6 +1519,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
   lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
   lines.push('        conformance/negatives/f0529-public-constructor.json (--ir constructor marked public; stack lowerers only)');
+  lines.push('        conformance/negatives/f0290-artifact-big-int.json (integers past 2^53 - 1 in the artifact; emit.zig only)');
   lines.push('        conformance/witnesses/real-crypto/*.json             (spends + expectedState)');
   lines.push('      An `input.json`, a runner, a generator or a note is NOT a pin, and a');
   lines.push('      tier-local unit test is only a WEAK pin — it never satisfies this gate');

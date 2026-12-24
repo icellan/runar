@@ -161,6 +161,8 @@ const GOLDEN_MATCHERS = [
   (p) => p === 'conformance/negatives/f0987-raw-script-multi-output.json',
   // The same for an --ir constructor marked public (F-0529).
   (p) => p === 'conformance/negatives/f0529-public-constructor.json',
+  // How the artifact writes an integer past 2^53 - 1 (F-0290).
+  (p) => p === 'conformance/negatives/f0290-artifact-big-int.json',
   // Decompiler baseline (self-produced coverage/idiom baseline).
   (p) => p === 'packages/decompiler/coverage-baseline.json',
   // Script-size regression baseline. The size gate compares each fixture's

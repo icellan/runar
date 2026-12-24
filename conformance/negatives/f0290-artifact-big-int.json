@@ -1,0 +1,35 @@
+{
+  "description": "F-0290 -- how a compiler artifact writes an integer that a double cannot hold. Past 2^53 - 1 the JSON text is the quoted decimal with an n suffix, up to 2^53 - 1 it is a bare number. constants is the text of each load_const of method go in the artifact's anf, in order, and initialValues the text of each property's initialValue, both in anf.properties and in stateFields. The values are the literals of the source. TypeScript quotes every integer, which reads the same. initialState and nextState are the states the TS SDK must read from the artifact, before and after go(0). Run by f0290-artifact-big-int-parity.test.ts and compilers/zig/src/tests/f0290_artifact_big_int.zig.",
+  "cases": [
+    {
+      "name": "ArtifactBigInt",
+      "source": "import { StatefulSmartContract, assert } from 'runar-lang';\n\nclass ArtifactBigInt extends StatefulSmartContract {\n  a: bigint = 9007199254740991n;\n  b: bigint = 9007199254740993n;\n  c: bigint = -9007199254740993n;\n  d: bigint = 9223372036854775807n;\n\n  constructor() {\n    super();\n  }\n\n  public go(x: bigint) {\n    assert(x < 170141183460469231731687303715884105727n);\n    assert(x < 170141183460469231731687303715884105729n);\n    this.a = 9007199254740991n - x;\n    this.b = 9007199254740995n + x;\n    this.c = x - 9007199254740997n;\n    this.d = 9223372036854775805n + x;\n  }\n}\n",
+      "constants": [
+        "\"170141183460469231731687303715884105727n\"",
+        "\"170141183460469231731687303715884105729n\"",
+        "9007199254740991",
+        "\"9007199254740995n\"",
+        "\"9007199254740997n\"",
+        "\"9223372036854775805n\""
+      ],
+      "initialValues": [
+        "9007199254740991",
+        "\"9007199254740993n\"",
+        "\"-9007199254740993n\"",
+        "\"9223372036854775807n\""
+      ],
+      "initialState": {
+        "a": "9007199254740991",
+        "b": "9007199254740993",
+        "c": "-9007199254740993",
+        "d": "9223372036854775807"
+      },
+      "nextState": {
+        "a": "9007199254740991",
+        "b": "9007199254740995",
+        "c": "-9007199254740997",
+        "d": "9223372036854775805"
+      }
+    }
+  ]
+}

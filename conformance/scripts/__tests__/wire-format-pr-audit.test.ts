@@ -1341,6 +1341,53 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     expect(withCtor([...PIN_PATH_SCOPE[PUBLIC_CTOR]!], null, real).ok).toBe(true);
   });
 
+  // --- F-0290: the artifact big-int vector -----------------------------------
+  // Records JSON texts written by the artifact emitter; covers emit.zig only.
+  const BIG_INT = 'conformance/negatives/f0290-artifact-big-int.json';
+  const EMIT_ZIG = 'compilers/zig/src/codegen/emit.zig';
+  const bigIntVector = (constants: unknown[] = ['"9n"'], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ description: 'd', cases: [{ name: 'c', source: 's', constants, initialValues: ['1'] }], ...over });
+  const withBigInt = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, BIG_INT], {
+      content: { sha256: () => null, pinContent: (p) => (p === BIG_INT ? { before, after } : null) },
+    });
+
+  it('artifact big-int vector: a moved text covers emit.zig and no other wire-format file', () => {
+    expect(PIN_PATH_SCOPE[BIG_INT]).toEqual([EMIT_ZIG]);
+    expect(withBigInt([EMIT_ZIG], null, bigIntVector()).ok).toBe(true);
+    expect(withBigInt([EMIT_ZIG], bigIntVector(), bigIntVector(['"8n"'])).ok).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => g !== EMIT_ZIG)
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('compilers/go/codegen/emit.go');
+    for (const p of others) {
+      expect(withBigInt([p], null, bigIntVector()).ok, p).toBe(false);
+      expect(withBigInt([EMIT_ZIG, p], null, bigIntVector()).ok, `emit.zig + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(BIG_INT)).map(([f]) => f))
+      .toEqual(['codeseparator-emit-and-artifact']);
+  });
+
+  it('artifact big-int vector: prose, source-only, deleted, empty or broken content does not count', () => {
+    const cases: Array<[string, string | null]> = [
+      ['description', bigIntVector(undefined, { description: 'rewritten' })],
+      ['source', bigIntVector().replace('"source":"s"', '"source":"t"')],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['no cases', bigIntVector(undefined, { cases: [] })],
+      ['an empty text', bigIntVector(['"9n"', ''])],
+    ];
+    for (const [name, after] of cases) expect(withBigInt([EMIT_ZIG], bigIntVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([EMIT_ZIG, BIG_INT]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('artifact big-int vector: the test beside it is no pin, and the checked-in file is readable as one', () => {
+    expect(pinKindOf('conformance/negatives/f0290-artifact-big-int-parity.test.ts')).toBeNull();
+    const real = readFileSync(join(REPO_ROOT, BIG_INT), 'utf8');
+    expect(withBigInt([EMIT_ZIG], null, real).ok).toBe(true);
+  });
+
   // --- F-0125 review round 2 -------------------------------------------------
   // A real-crypto witness only evidences what its KIND executes: `stateful`
   // drives deploy → call through the TS SDK on the real engine; `stateless-
