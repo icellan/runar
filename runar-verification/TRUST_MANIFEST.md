@@ -323,20 +323,47 @@ interface (0 compiler/codegen axioms):
   and discharges `hPinTop` from `OP_SIZE` (`pinTop_derived_from_codePart_opSize`).
   `Stack/CompSim/BoundDeploymentTyping.lean` separates unbound templates from deployed typed
   contracts (`deployedProps_satisfies_envTyped_and_propsMatch`, `p2pkh_deployed_25B_full_capstone`).
-* **Shipped production contract invariants & BSV resource profiling (Wave 56, F7/F9).**
-  `Stack/CompSim/ShippedContractInvariants.lean` proves independent transaction-level semantic
+* **Shipped production contract invariants, concrete ECDSA witnesses, active-pin SDK deployment & BSV resource profiling (Waves 56–79, F7/F9).**
+  `Stack/CompSim/ShippedContractInvariants.lean`, `Stack/CompSim/ShippedCovenantInvariants.lean`,
+  `Stack/CompSim/StatefulCorpusInvariants.lean`, `Stack/CompSim/StatefulOutputCapstones.lean`, and
+  `Stack/CompSim/MultiTxProtocolInvariants.lean` prove independent transaction-level semantic
   specifications directly over compiled multi-method Bitcoin Script bytes for exact shipped
-  `Auction` (`bid` incl. N-027 pot payment + `close`), `SimpleNFT` (`transfer` + `burn`), and
-  `FungibleToken` (`transfer` covering both 1-output full transfer and 2-output partial split
-  with exact supply conservation + `send`), all 6 gated by `#audit_axioms` (`native_decide in TCB: false`).
+  `Auction` (`bid` incl. N-027 pot payment + `close`), `SimpleNFT` (`transfer` + `burn`),
+  `FungibleToken` (`transfer` + `send` + `merge` incl. full 33-statement companion parent-tx raw-tx
+  walker for companion parent txs with `scriptSig < 253B`), `Escrow`, `CovenantVault`,
+  `CrossCovenantRef`, `OrdinalNFT`/`BSV21Token`, and multi-method stateful counter dispatch —
+  all migrated onto per-transaction `encodeTxAuthKey` + `AuthBackendTxBound` + satisfiable
+  digest-scoped `EcdsaVerifySoundForTxHash` (`Hash256NoModNCollision` + concrete kernel witness
+  `ecdsaVerifyDerSecp256k1_concrete_txHash_witness`; all gated by `#audit_axioms`, `native_decide in TCB: false`).
+  `Stack/CompSim/ConcreteSpendWitnesses.lean` kernel-proves secp256k1 Tonelli–Shanks point
+  decompression and end-to-end DER sign-verify soundness (`ecDecompressPubKeyRaw_ecEncodeCompressed`,
+  `ecdsaVerifyDerSecp256k1_sign_sound`) and executes **10/10** live fee-paying (`totalIn > totalOut`),
+  wire-level `scriptSig` (`encodeSdkUnlockingScript`) strict-BSV ECDSA spend witnesses (+ 20/20
+  re-signed tamper/domain rejections, using explicitly marked `testOnlyInsecureK1SignSecp256k1Der`)
+  gated in `ci.yml` via `runarVerify --verify-concrete-witnesses`.
+  `Stack/CompSim/DeployedLockingScriptCapstone.lean` proves active-pin SDK template equivalence
+  (`sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit`) and zero-`BsvConsensusBytesAligned` deployed
+  execution across both valid and invalid selectors (`sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone`),
+  exposed in production via `packages/runar-sdk` (`buildLeanDeployedVerifySpec`) and `packages/runar-cli`
+  (`runar verify-deployed`, strict mode rejecting missing `ir` unless `--allow-assembly-only` and
+  reporting exact proved theorem scope only).
+  `BsvExecFlags` separates `nVersion1` (push+num `MINIMALDATA`), `nVersion2` (BSV Chronicle),
+  `noNullFail` (instantiating `bsvConsensusBytesAligned_of_static_txBound_noNullFail`), and
+  `strictAll` (optional `MINIMALIF`), with **196/196 v2 + 18/18 strict v1** 3-way differential parity.
   `tests/RunarVerify.lean` (`ResourceProfile`) and `scripts/report-resource-profile.sh` report
-  script byte size, stack/altstack depth, opcode counts, estimated BSV fee (1 sat/KB), and 10 MB
-  post-Genesis spendability compliance across all 13 flagship contracts.
-* **Stateful `PushTxOracleConsistent` & output-commitment boundary.** Stateful theorems
-  prove accept/reject equivalence under the abstract `PushTxOracleConsistent` preimage
-  oracle hypothesis; semantic output-byte commitments (e.g., `hash256(outputs) == extractOutputHash(txPreimage)`)
-  are checked by the contract's on-chain assertions and proved per-contract in
-  `ProductionInvariants.lean` / `StatefulCorpusInvariants.lean` / `FlagshipSecurityInvariants*.lean`.
+  script byte size, stack/altstack depth, opcode counts, approximate spend tx/fee heuristics
+  (counting per-method `.addOutput` continuation outputs), and 10 MB post-Genesis spendability
+  compliance across all 13 flagship contracts.
+* **Oracle-binding (`AuthBackendTxBound`) & `PushTxOracleConsistent` boundary.** Stateful and
+  signature-using compiler theorems link the two abstract oracle axioms (`authBackend`,
+  `preimageBackend`) to concrete ECDSA verification via the explicit instantiation hypothesis
+  `AuthBackendTxBound ecdsaVerify` (proved non-contradictory across distinct transactions via
+  `encodeTxAuthKey`) plus `EcdsaVerifySoundForTxHash` (`Hash256NoModNCollision`); independently,
+  `ConcreteSpendWitnesses.lean` runs `ecdsaVerifyDerSecp256k1` directly inside `runBsvConsensusBytes`
+  without invoking either oracle axiom. Semantic output-byte commitments
+  (`hash256(outputs) == extractOutputHash(txPreimage)`) are checked by on-chain assertions and
+  proved per-contract in `ProductionInvariants.lean` / `ShippedContractInvariants.lean` /
+  `StatefulOutputCapstones.lean` / `MultiTxProtocolInvariants.lean`.
 
 ### What this verification does and does not guarantee
 

@@ -523,13 +523,27 @@ private def opcodeStackDelta (b : Nat) : Nat × Nat :=
   else if b == 0x63 || b == 0x64 || b == 0x69 then (1, 0) -- IF/NOTIF/VERIFY
   else (0, 0)
 
+mutual
+private def countAddOutputs : List ANFBinding → Nat
+  | [] => 0
+  | ⟨_, v, _⟩ :: rest => countAddOutputsVal v + countAddOutputs rest
+termination_by bs => sizeOf bs
+
+private def countAddOutputsVal : ANFValue → Nat
+  | .addOutput _ _ _ | .addRawOutput _ _ => 1
+  | .ifVal _ thn els _ => max (countAddOutputs thn) (countAddOutputs els)
+  | .loop cnt body _ _ _ => cnt * countAddOutputs body
+  | _ => 0
+termination_by v => sizeOf v
+end
+
 /-- Compute a deterministic O(N)-time, O(1)-stack BSV post-Genesis resource & policy profile
 directly from raw compiled script hex bytes + contract metadata (Wave 57, audit finding R9).
 - Accurate Bitcoin-Core-style `sigOpCount`: `OP_CHECKSIG*` counts as 1; `OP_CHECKMULTISIG*`
   preceded by `OP_1..OP_16` counts as `N` pubkeys (and conservatively 20 otherwise).
 - Static peak stack depth estimate (`maxStackEstimate`) starting from max public method arity.
 - Deployment fee (`estimatedFeeSatAt1SatPerKB`) and spending tx fee (`estimatedSpendFeeSatAt1SatPerKB`,
-  including unlocking witness + typical tx overhead + stateful continuation locking script when stateful). -/
+  including unlocking witness + typical tx overhead + stateful continuation locking scripts when stateful). -/
 def computeResourceProfile (p : ANFProgram) (compiledHex : String) : ResourceProfile := Id.run do
   let utf8 := compiledHex.toUTF8
   let hexLen := utf8.size
@@ -642,17 +656,30 @@ def computeResourceProfile (p : ANFProgram) (compiledHex : String) : ResourcePro
   -- Conservative deployment tx estimate: lockingScript + 200B typical tx overhead
   let estTxBytes := nBytes + 200
   let estFee := max 1 ((estTxBytes + 999) / 1000)
-  -- Wave 66: realistic BIP-143 preimage size for stateful spends!
-  -- BIP-143 preimage = 156B fixed fields + varInt(scriptCodeLen) + scriptCodeLen (scriptCode ≈ nBytes + 64B state)
-  -- plus `_codePart` push (`nBytes + 5`) whenever any public method uses `_codePart`.
+  -- Wave 66 / Wave 79: approximate typical-spend tx size heuristic!
+  -- Counts continuation outputs per public method (handling multi-output splits like
+  -- `FungibleToken.transfer`'s 2× `addOutput`), sizes BIP-143 preimage + `_codePart` push for
+  -- stateful methods, and prices `ByteString` params at 128B vs 72B for fixed-size params.
+  -- Note: callers passing arbitrarily large variable-length `ByteString` arguments (such as a full
+  -- companion parent tx in `FungibleToken.merge`) must add those payload bytes on top of this baseline.
   let varIntBytes (k : Nat) : Nat :=
     if k < 0xfd then 1 else if k ≤ 0xffff then 3 else 5
   let scriptCodeEst := nBytes + 64
   let preimageEst := 156 + varIntBytes scriptCodeEst + scriptCodeEst + 5
   let usesCodePart := pubs.any fun m => CompSim.methodUsesCodePart p.methods p.properties m
   let codePartPushEst := if usesCodePart then nBytes + 5 else 0
-  let witnessEst := initArgs * 72 + (if isStateful then preimageEst + codePartPushEst else 0)
-  let contOutputEst := if isStateful then nBytes + 64 else 34
+  let maxContOutputs :=
+    if !isStateful then 0
+    else pubs.foldl (fun acc m => max acc (max 1 (countAddOutputs m.body))) 1
+  let paramBytes (pr : ANFParam) : Nat :=
+    if pr.name == "txPreimage" || pr.name == "_codePart" then 0
+    else match pr.type with
+      | .byteString => 128
+      | _ => 72
+  let maxUserArgBytes :=
+    pubs.foldl (fun acc m => max acc (m.params.foldl (fun s pr => s + paramBytes pr) 0)) 0
+  let witnessEst := maxUserArgBytes + (if isStateful then preimageEst + codePartPushEst else 0)
+  let contOutputEst := if isStateful then maxContOutputs * (nBytes + 64) + 34 else 34
   let estSpendTxBytes := 200 + witnessEst + contOutputEst
   let estSpendFee := max 1 ((estSpendTxBytes + 999) / 1000)
   return {
