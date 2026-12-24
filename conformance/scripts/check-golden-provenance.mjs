@@ -157,6 +157,8 @@ const GOLDEN_MATCHERS = [
   // lowerers, so a silent re-stamp is the issue-#122 risk. The other JSON files
   // in negatives/ are inputs or case tables, not goldens.
   (p) => p === 'conformance/negatives/f0408-asm-pubkey-width-gate.json',
+  // The same for a raw_script with several outputs (F-0987).
+  (p) => p === 'conformance/negatives/f0987-raw-script-multi-output.json',
   // Decompiler baseline (self-produced coverage/idiom baseline).
   (p) => p === 'packages/decompiler/coverage-baseline.json',
   // Script-size regression baseline. The size gate compares each fixture's

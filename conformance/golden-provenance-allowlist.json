@@ -4211,6 +4211,15 @@
       "reviewer": "fix-session: F-0626 ByteString equality",
       "date": "2026-12-23",
       "review-status": "pending"
+    },
+    {
+      "path": "conformance/negatives/f0987-raw-script-multi-output.json",
+      "sha256": "d6a2aa6fa9174fcb3d4dc3f4634ce9a39aa6bb15a6e60573a163a053cc252f1c",
+      "verified-against": "second-implementation",
+      "reason": "F-0987: NEW compiler vector, no existing golden moved. One UnsafeSmartContract source and three --ir programs in which a raw_script leaves two or three values on the stack, two of them with a constant named like the first output. The scripts were recorded from the TypeScript compiler and no tool restamps them. Oracles actually run: conformance/negatives/f0987-raw-script-multi-output-parity.test.ts requires the TS, Go, Rust, Python, Ruby and Java compilers to emit them on --ir (and from source for the first), and runs every script on the real @bsv/sdk Spend with hand-computed accepted and refused values. A Zig binary built before the fix emits other bytes for the two cases with the constant. The current Zig source was not run: the host has Zig 0.17.1 and the build needs the pinned 0.16.0.",
+      "reviewer": "fix-session: fund28 F-0987 raw_script output names",
+      "date": "2026-12-24",
+      "review-status": "pending"
     }
   ]
 }

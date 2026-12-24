@@ -1175,6 +1175,54 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     expect(withAsm([...PIN_PATH_SCOPE[ASM_GATE]!], null, real).ok).toBe(true);
   });
 
+  // --- F-0987: the raw_script multi-output vector ----------------------------
+  // Compiled by all seven compilers, so it covers their stack lowerers only.
+  const RAW_MULTI = 'conformance/negatives/f0987-raw-script-multi-output.json';
+  const rawVector = (scripts: unknown[] = ['aa', 'bb'], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ description: 'd', cases: scripts.map((scriptHex, i) => ({ name: `c${i}`, source: 's', scriptHex })), ...over });
+  const withRaw = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, RAW_MULTI], {
+      content: { sha256: () => null, pinContent: (p) => (p === RAW_MULTI ? { before, after } : null) },
+    });
+
+  it('raw_script multi-output vector: a moved script covers the seven stack lowerers and no other wire-format file', () => {
+    const scope = [...PIN_PATH_SCOPE[RAW_MULTI]!];
+    expect(scope).toHaveLength(7);
+    expect(withRaw(scope, rawVector(), rawVector(['aa', 'cc'])).ok).toBe(true);
+    for (const f of scope) expect(withRaw([f], null, rawVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-compiler/src/passes/04-anf-lower.ts');
+    for (const p of others) {
+      expect(withRaw([p], null, rawVector()).ok, p).toBe(false);
+      expect(withRaw([scope[0]!, p], null, rawVector()).ok, `05-stack-lower.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(RAW_MULTI)).map(([f]) => f))
+      .toEqual(['state-framing-stack-lower']);
+  });
+
+  it('raw_script multi-output vector: prose, source-only, deleted, empty or broken content does not count', () => {
+    const file = ['compilers/go/codegen/stack.go'];
+    const cases: Array<[string, string | null]> = [
+      ['description', rawVector(undefined, { description: 'rewritten' })],
+      ['source', rawVector().replace('"source":"s"', '"source":"t"')],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['no cases', rawVector([])],
+      ['an empty script', rawVector(['aa', ''])],
+    ];
+    for (const [name, after] of cases) expect(withRaw(file, rawVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, RAW_MULTI]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('raw_script multi-output vector: the test beside it is no pin, and the checked-in file is readable as one', () => {
+    expect(pinKindOf('conformance/negatives/f0987-raw-script-multi-output-parity.test.ts')).toBeNull();
+    const real = readFileSync(join(REPO_ROOT, RAW_MULTI), 'utf8');
+    expect(withRaw([...PIN_PATH_SCOPE[RAW_MULTI]!], null, real).ok).toBe(true);
+  });
+
   // --- F-0125 review round 2 -------------------------------------------------
   // A real-crypto witness only evidences what its KIND executes: `stateful`
   // drives deploy → call through the TS SDK on the real engine; `stateless-
@@ -2089,16 +2137,24 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // 2026-12-23 — the `sdk_state.zig` entry is SPENT and deleted: F-0450 edits
     // the file (a FixedArray value of the wrong shape is refused) and moves its
     // own pin, the new sdk-output fixture state-nested-fixed-array.
+    // 2026-12-24 — two entries (F-0613), `packages/runar-rs/src/sdk/contract.rs`
+    // and `script_utils.rs`: bad change addresses, change keys, byte arguments
+    // and scripts are refused with an Err where they panicked or were encoded
+    // as garbage. No encoding or splicing line changed, so no pinned byte can
+    // move. Each is spent, and must be deleted, on the next edit to its file.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
+    const fund28Reviewer = 'fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
+      'packages/runar-rs/src/sdk/contract.rs': { expires: '2027-06-22', reviewer: fund28Reviewer },
+      'packages/runar-rs/src/sdk/script_utils.rs': { expires: '2027-06-22', reviewer: fund28Reviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an

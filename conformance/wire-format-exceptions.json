@@ -32,6 +32,22 @@
       "expires": "2027-06-18",
       "sha256": "ea041cd136d8f0adda86f4daf7d20830980bf802609b6f69a2d72494126a1f28",
       "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/contract.rs",
+      "reason": "refuse-only (F-0613): deploy and prepareCall return Err for a change address that is not a P2PKH address, public key or public key hash, for a change public key that is not 33 or 65 bytes of hex, for a signer that cannot give its key, and for a method byte argument that is not hex; these panicked, hashed an unspendable change key or pushed corrupt bytes before. No splicing or encoding line changed, so accepted inputs build the same bytes",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "065e46ac877646154eebad1718c4fb329ea444b8696d7434a8bd6682490fbee2",
+      "reviewer": "fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)"
+    },
+    {
+      "path": "packages/runar-rs/src/sdk/script_utils.rs",
+      "reason": "refuse-only (F-0613): the P2PKH script builder returns Err where it panicked and keeps the same address rules and output, and extract_constructor_args returns Err for a script that is not hex; push-data encoding is untouched, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "6584f893fb158f41f5cf5d6b85b0e10a4124bb09f587379c3ad81aa4094d591b",
+      "reviewer": "fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)"
     }
   ]
 }
