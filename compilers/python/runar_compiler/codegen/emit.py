@@ -477,18 +477,22 @@ def encode_push_value(value: PushValue) -> tuple[str, str]:
         return "00", "OP_FALSE"
 
     if value.kind == "bigint":
-        return encode_push_big_int(value.big_int if value.big_int is not None else 0)
+        if value.big_int is None:
+            raise ValueError('push of kind "bigint" carries no value: refusing to emit a silent OP_0 for it')
+        return encode_push_big_int(value.big_int)
 
     if value.kind == "bytes":
-        data = value.bytes_val if value.bytes_val is not None else b""
+        data = value.bytes_val
+        if data is None:
+            raise ValueError('push of kind "bytes" carries no value: refusing to emit a silent OP_0 for it')
         encoded = encode_push_data(data)
         h = encoded.hex()
         if len(data) == 0:
             return h, "OP_0"
         return h, f"<{data.hex()}>"
 
-    # default
-    return "00", "OP_0"
+    # F-0529: this used to return OP_0, a valid push of the wrong value.
+    raise ValueError(f"unknown push kind {value.kind!r}: refusing to emit a silent OP_0 for it")
 
 
 def encode_push_big_int(n: int) -> tuple[str, str]:

@@ -1920,8 +1920,9 @@ fn lower_assignment(target: &Expression, value: &Expression, ctx: &mut LoweringC
         return;
     }
 
-    // For other targets, lower them
-    lower_expr_to_ref(target, ctx);
+    // F-0529: any other target used to be lowered as a read, dropping the write.
+    // The type checker refuses one from source (F-0034).
+    panic!("ANF lowering: cannot assign to this target: {:?}", target);
 }
 
 fn lower_if_statement(

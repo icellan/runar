@@ -325,6 +325,10 @@ const LowerError = error{
     /// (spec/stack-ir.md: the compiler MUST verify it never exceeds 800). The
     /// sentence is in `stackDepthDiag()`.
     MaxStackDepthExceeded,
+    /// F-0529: a public method whose body does not end with an assert (or an
+    /// `if` whose arms both do, or a terminal raw_script with out_arity 1).
+    /// The spend would be decided by whatever the body leaves on the stack.
+    PublicMethodMissingTerminalAssert,
 };
 
 // ============================================================================
@@ -8035,8 +8039,11 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
             setStackDepthDiag(method.name, ctx.max_depth);
             return LowerError.MaxStackDepthExceeded;
         }
-        if (!method.is_public or (!endsWithAssert(bindings) and !endsWithTerminalRawScript(bindings))) {
-            try ctx.emitOp(.op_1);
+        // F-0529: this used to append OP_1, which made such a method spendable
+        // by anyone. Both the source and the --ir path refuse it before here
+        // (N-071); a direct caller of `lower` has no other guard.
+        if (!endsWithAssert(bindings) and !endsWithTerminalRawScript(bindings)) {
+            return LowerError.PublicMethodMissingTerminalAssert;
         }
 
         const flat = try ctx.flattenStream(allocator);
@@ -8724,8 +8731,7 @@ fn endsWithAssert(bindings: []const types.ANFBinding) bool {
         // TS reference compiler propagates `terminalAssert=true` into the
         // last `if` binding, and both branches leave a truthy value on the
         // stack instead of executing OP_VERIFY. Treat such a terminal `if`
-        // as ending-with-assert so we don't append an extra OP_1 at the
-        // method tail.
+        // as ending-with-assert.
         .@"if" => |ie| endsWithAssert(ie.then) and endsWithAssert(ie.@"else"),
         else => false,
     };
@@ -8733,8 +8739,7 @@ fn endsWithAssert(bindings: []const types.ANFBinding) bool {
 
 /// Returns true when the last binding is a `raw_script` with declared
 /// out_arity 1. Mirrors the validator's `endsWithTerminalAsm` rule — such a
-/// terminal asm({...}) leaves a single truthy value on the stack, so the
-/// stack lowerer must NOT append a trailing OP_1.
+/// terminal asm({...}) leaves the single value that decides the spend.
 fn endsWithTerminalRawScript(bindings: []const types.ANFBinding) bool {
     if (bindings.len == 0) return false;
     return switch (bindings[bindings.len - 1].value) {
@@ -9577,6 +9582,34 @@ test "lower simple P2PKH contract" {
     try std.testing.expect(!found_verify);
 }
 
+/// The tail a public method body must have (F-0529), for tests whose subject is
+/// what comes before it.
+const assert_tail = [_]types.ANFBinding{
+    .{ .name = "_ok", .value = .{ .load_const = .{ .value = .{ .boolean = true } } } },
+    .{ .name = "_end", .value = .{ .assert = .{ .value = "_ok" } } },
+};
+
+// F-0529: `lower` appended OP_1 to a public method that does not end with an
+// assert, so an empty body, or one that only computes, was spendable by anyone.
+//
+// Does NOT prove: that source or --ir reaches this check; both refuse such a
+// method earlier (N-071).
+test "lower refuses a public method that does not end with an assert (F-0529)" {
+    const allocator = std.testing.allocator;
+    const computes = [_]types.ANFBinding{
+        .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 42 } } } },
+    };
+    for ([_][]const types.ANFBinding{ &.{}, &computes }) |body| {
+        const method = types.ANFMethod{ .name = "spend", .is_public = true, .params = &.{}, .bindings = @constCast(body) };
+        const program = types.ANFProgram{
+            .contract_name = "Open",
+            .properties = &.{},
+            .methods = @constCast(&[_]types.ANFMethod{method}),
+        };
+        try std.testing.expectError(error.PublicMethodMissingTerminalAssert, lower(allocator, program));
+    }
+}
+
 test "lower arithmetic bindings" {
     const allocator = std.testing.allocator;
 
@@ -9589,7 +9622,7 @@ test "lower arithmetic bindings" {
                 .right = "y",
             } },
         },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "add",
@@ -9635,7 +9668,7 @@ test "lower literal push" {
     const bindings = [_]types.ANFBinding{
         .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 42 } } } },
         .{ .name = "t1", .value = .{ .load_const = .{ .value = .{ .boolean = true } } } },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "test_method",
@@ -9676,7 +9709,7 @@ test "lower hash builtin" {
                 .args = &[_][]const u8{"data"},
             } },
         },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "hashIt",
@@ -9725,7 +9758,7 @@ test "lower sha256Compress builtin" {
                 .args = &[_][]const u8{ "state", "block" },
             } },
         },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "compress",
@@ -9781,7 +9814,7 @@ test "lower sha256Finalize builtin" {
                 .args = &[_][]const u8{ "state", "remaining", "bit_len" },
             } },
         },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "finalize",
@@ -9850,7 +9883,7 @@ test "lower if expression" {
     const bindings = [_]types.ANFBinding{
         .{ .name = "cond", .value = .{ .load_const = .{ .value = .{ .boolean = true } } } },
         .{ .name = "result", .value = .{ .@"if" = &if_expr } },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "choose",
@@ -9907,7 +9940,7 @@ test "lower for loop unrolling" {
 
     const bindings = [_]types.ANFBinding{
         .{ .name = "loop_result", .value = .{ .loop = &loop_val } },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "looper",
@@ -9962,7 +9995,7 @@ test "lower for loop keeps outer const alive across iterations (fix 5)" {
     const bindings = [_]types.ANFBinding{
         .{ .name = "base", .value = .{ .load_const = .{ .value = .{ .integer = 5 } } } },
         .{ .name = "loop_result", .value = .{ .loop = &loop_val } },
-    };
+    } ++ assert_tail;
 
     const method = types.ANFMethod{
         .name = "looper",
@@ -10092,10 +10125,10 @@ test "lower multi-method produces one StackMethod per public method" {
 
     const bindings1 = [_]types.ANFBinding{
         .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 1 } } } },
-    };
+    } ++ assert_tail;
     const bindings2 = [_]types.ANFBinding{
         .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 2 } } } },
-    };
+    } ++ assert_tail;
 
     var methods_arr = [_]types.ANFMethod{
         .{ .name = "methodA", .is_public = true, .params = &.{}, .bindings = @constCast(&bindings1) },

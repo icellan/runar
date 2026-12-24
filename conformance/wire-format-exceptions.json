@@ -48,6 +48,70 @@
       "expires": "2027-06-22",
       "sha256": "6584f893fb158f41f5cf5d6b85b0e10a4124bb09f587379c3ad81aa4094d591b",
       "reviewer": "fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)"
+    },
+    {
+      "path": "compilers/go/frontend/anf_lower.go",
+      "reason": "refuse-only (F-0529): a missing or unknown expression, an unknown statement and an assignment to a non-lvalue fail the compile where they became 0, nothing or a read; no accepted program reaches these arms, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "277da5e0d026b6e3eebc17d9390239c30c782db218f76df3fe8ce269fad14945",
+      "reviewer": "fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)"
+    },
+    {
+      "path": "compilers/java/src/main/java/runar/compiler/passes/AnfLower.java",
+      "reason": "refuse-only (F-0529): a missing expression and an assignment to a non-lvalue fail the compile where they became 0 or a read; no accepted program reaches these arms, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "033ce56bc2b9384c166ff93e690426e319a8613f7a74564ae88924061b23806b",
+      "reviewer": "fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)"
+    },
+    {
+      "path": "compilers/python/runar_compiler/codegen/emit.py",
+      "reason": "refuse-only (F-0529): a push of unknown kind, or one carrying no value, is refused where it became OP_0; every push the compiler builds carries both, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "65acee4f9cc6fcbda9bdb0afc94332ecf1a1410562eda31f2bac1b30c94ccacf",
+      "reviewer": "fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)"
+    },
+    {
+      "path": "compilers/python/runar_compiler/frontend/anf_lower.py",
+      "reason": "refuse-only (F-0529): a missing or unknown expression, an unknown statement and an assignment to a non-lvalue fail the compile where they became 0, nothing or a read; no accepted program reaches these arms, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "da7183e90c107ab260702581b10d8ae675432977ff439db5342c2e2fcf0fd18a",
+      "reviewer": "fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)"
+    },
+    {
+      "path": "compilers/ruby/lib/runar_compiler/codegen/emit.rb",
+      "reason": "refuse-only (F-0529): a push of unknown kind, or one carrying no value, is refused where it became OP_0; every push the compiler builds carries both, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "d7334be39fb4aa8223bf733d62207c12f8dee12bceab58b3259d32a18d749edd",
+      "reviewer": "fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)"
+    },
+    {
+      "path": "compilers/ruby/lib/runar_compiler/frontend/anf_lower.rb",
+      "reason": "refuse-only (F-0529): a missing or unknown expression, an unknown statement and an assignment to a non-lvalue fail the compile where they became 0, nothing or a read; no accepted program reaches these arms, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "c91f7cc6e8e17c5e5e685e6f2f0234604819289b8ffa6f32831dc4b4a845fa24",
+      "reviewer": "fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)"
+    },
+    {
+      "path": "compilers/rust/src/frontend/anf_lower.rs",
+      "reason": "refuse-only (F-0529): an assignment to a non-lvalue fails the compile where it became a read; no accepted program reaches this arm, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "fa862d12215f82530e545c7c2b131a045af9d27465346af7baee78ed93519858",
+      "reviewer": "fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)"
+    },
+    {
+      "path": "compilers/zig/src/passes/stack_lower.zig",
+      "reason": "refuse-only (F-0529): a public method that does not end with an assert is refused where OP_1 was appended; the source and --ir paths already refuse it before this point, so no pinned byte can move",
+      "date": "2026-12-24",
+      "expires": "2027-06-22",
+      "sha256": "6ddb6c4f0471a6808d34c83147124333cfb9fd6972b4f557be97cd161691c939",
+      "reviewer": "fix-session: fund29 (independent review pending: remediation/reviews/group-fund29.md)"
     }
   ]
 }

@@ -1393,6 +1393,9 @@ module RunarCompiler
               emit(Frontend._make_load_const_string("@ref:#{ref}"))
             end
           end
+        else
+          # F-0529: a statement kind this pass does not know used to vanish.
+          raise ArgumentError, "ANF lowering: cannot lower a statement of type #{stmt.class}"
         end
 
         @current_source_loc = nil
@@ -1402,11 +1405,9 @@ module RunarCompiler
       # Expression lowering (the core ANF conversion)
       # -----------------------------------------------------------------
 
-      # @param expr [Expression, nil]
+      # @param expr [Expression]
       # @return [String] the binding name
       def lower_expr_to_ref(expr)
-        return emit(Frontend._make_load_const_int(0)) if expr.nil?
-
         case expr
         when BigIntLiteral
           emit(Frontend._make_load_const_int(expr.value))
@@ -1523,7 +1524,9 @@ module RunarCompiler
           element_refs = expr.elements.map { |elem| lower_expr_to_ref(elem) }
           emit(IR::ANFValue.new(kind: "array_literal").tap { |v| v.elements = element_refs })
         else
-          emit(Frontend._make_load_const_int(0))
+          # F-0529: a missing expression, or a kind this pass does not know,
+          # used to become the number 0.
+          raise ArgumentError, "ANF lowering: cannot lower an expression of type #{expr.class}"
         end
       end
 
@@ -1555,8 +1558,9 @@ module RunarCompiler
           return
         end
 
-        # For other targets, lower the target expression
-        lower_expr_to_ref(stmt.target)
+        # F-0529: any other target used to be lowered as a read, dropping the
+        # write. The type checker refuses one from source (F-0034).
+        raise ArgumentError, "ANF lowering: cannot assign to a target of type #{stmt.target.class}"
       end
 
       # @param stmt [IfStmt]

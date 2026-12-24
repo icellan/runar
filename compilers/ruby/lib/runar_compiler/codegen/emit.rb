@@ -318,12 +318,14 @@ module RunarCompiler
       end
 
       if kind == "bigint"
-        n = value[:big_int] || 0
+        n = value[:big_int]
+        raise ArgumentError, "push of kind \"bigint\" carries no value: refusing to emit a silent OP_0 for it" if n.nil?
         return encode_push_big_int(n)
       end
 
       if kind == "bytes"
-        data = value[:bytes_val] || "".b
+        data = value[:bytes_val]
+        raise ArgumentError, "push of kind \"bytes\" carries no value: refusing to emit a silent OP_0 for it" if data.nil?
         encoded = encode_push_data(data)
         h = bytes_to_hex(encoded)
         if data.bytesize == 0
@@ -332,8 +334,8 @@ module RunarCompiler
         return [h, "<#{bytes_to_hex(data)}>"]
       end
 
-      # default
-      ["00", "OP_0"]
+      # F-0529: this used to return OP_0, a valid push of the wrong value.
+      raise ArgumentError, "unknown push kind #{kind.inspect}: refusing to emit a silent OP_0 for it"
     end
 
     # Encode an integer as a push operation, using small-integer opcodes
