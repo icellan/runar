@@ -199,6 +199,21 @@ pub fn method_call_object_message(method: &str, binding: &str, object: &str) -> 
 /// dropped its caller's value. An object that names nothing in the whole program
 /// matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
 /// with `_`, as unnamed and implicit slots do. The constructor is exempt.
+/// Run again on the optimized program, which has bindings the EC optimizer named.
+pub fn assert_ir_method_call_objects(program: &ANFProgram) -> Result<(), String> {
+    let mut taken: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
+    let mut offenders = Vec::new();
+    for m in program.methods.iter().filter(|m| m.name != "constructor") {
+        offenders.extend(method_call_offenders(m, &mut taken));
+    }
+    for (method, name, object) in offenders {
+        if taken.contains(object) || object.is_empty() || object.starts_with('_') {
+            return Err(method_call_object_message(method, name, object));
+        }
+    }
+    Ok(())
+}
+
 /// Adds the method's names to `taken`; returns its calls whose object is not `@this` only.
 fn method_call_offenders<'a>(m: &'a ANFMethod, taken: &mut HashSet<&'a str>) -> Vec<(&'a str, &'a str, &'a str)> {
     fn walk<'a>(
@@ -248,15 +263,5 @@ pub fn assert_ir_ref_scope(program: &ANFProgram) -> Result<(), String> {
         let seed: HashSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
         check_block(&m.body, &seed, &m.name)?;
     }
-    let mut taken: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
-    let mut offenders = Vec::new();
-    for m in program.methods.iter().filter(|m| m.name != "constructor") {
-        offenders.extend(method_call_offenders(m, &mut taken));
-    }
-    for (method, name, object) in offenders {
-        if taken.contains(object) || object.is_empty() || object.starts_with('_') {
-            return Err(method_call_object_message(method, name, object));
-        }
-    }
-    Ok(())
+    assert_ir_method_call_objects(program)
 }

@@ -207,8 +207,9 @@ export function methodCallObjectMessage(method: string, binding: string, object:
  * dropped its caller's value. An object that names nothing in the whole program
  * matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
  * with `_`, as unnamed and implicit slots do. The constructor is exempt.
+ * Run again on the optimized program, which has bindings the EC optimizer named.
  */
-function assertIrMethodCallObjects(program: ANFProgram): void {
+export function assertIrMethodCallObjects(program: ANFProgram): void {
   const calls: Array<{ method: string; name: string; object: string; self: Set<string>; values: Set<string> }> = [];
   const taken = new Set(program.properties.map((p) => p.name));
   for (const m of program.methods) {

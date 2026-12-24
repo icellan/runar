@@ -178,6 +178,16 @@ fn collectNames(
 /// dropped its caller's value. An object that names nothing in the whole program
 /// matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
 /// with `_`, as unnamed and implicit slots do. The constructor is exempt.
+/// Run again on the optimized program, which has bindings the EC optimizer named.
+pub fn checkObjects(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var names: Scope = .empty;
+    for (properties) |p| try names.put(a, p.name, {});
+    try checkMethodCallObjects(a, methods, &names);
+}
+
 /// `taken` holds the property names on entry.
 fn checkMethodCallObjects(a: Allocator, methods: []const types.ANFMethod, taken: *Scope) Error!void {
     var offenders: std.ArrayListUnmanaged(Offender) = .empty;

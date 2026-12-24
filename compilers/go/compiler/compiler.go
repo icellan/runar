@@ -446,6 +446,9 @@ func compileFromProgram(program *ir.ANFProgram, irInput bool, opts ...CompileOpt
 		if err := ir.AssertIRLocalNames(program); err != nil {
 			return nil, err
 		}
+		if err := ir.AssertIRMethodCallObjects(program); err != nil {
+			return nil, err
+		}
 	}
 
 	// Peephole optimization — runs on Stack IR before emission.

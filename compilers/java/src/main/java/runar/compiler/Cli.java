@@ -859,6 +859,7 @@ public final class Cli {
             StackLower.checkIrPubKeyWidthGates(anf);
             // F-0987: no local stands in for a property.
             IrRefScope.checkLocalNames(anf.properties(), anf.methods());
+            IrRefScope.checkMethodCallObjects(anf.properties(), anf.methods());
         }
         return stack;
     }

@@ -404,6 +404,7 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
     try stack_lower.checkIrPubKeyWidthGates(work_allocator, optimized_program);
     // F-0987: no local stands in for a property.
     try ref_scope.checkLocals(work_allocator, optimized_program.properties, optimized_program.methods);
+    try ref_scope.checkObjects(work_allocator, optimized_program.properties, optimized_program.methods);
     const optimized_methods = try peephole.optimize(work_allocator, stack_program.methods);
     const optimized_stack_program = types.StackProgram{
         .methods = optimized_methods,

@@ -722,13 +722,16 @@ def _compile_from_program(
     # refusal lowering raises (an unknown builtin such as bn254MultiPairing3)
     # keeps its own message. S2 runs in the IR loader.
     if ir_input:
-        from runar_compiler.ir.ref_scope import assert_ir_local_names, assert_ir_unique_property_names
+        from runar_compiler.ir.ref_scope import (
+            assert_ir_local_names, assert_ir_method_call_objects, assert_ir_unique_property_names,
+        )
         assert_ir_unique_property_names(program)
         # F-0408: no PubKey parameter is copied while its width gate is left out.
         from runar_compiler.codegen.stack import assert_ir_pubkey_width_gates
         assert_ir_pubkey_width_gates(program)
         # F-0987: no local stands in for a property.
         assert_ir_local_names(program)
+        assert_ir_method_call_objects(program)
 
     # Peephole optimization -- runs on Stack IR before emission.
     for sm in stack_methods:

@@ -1175,6 +1175,7 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
         codegen::stack::assert_ir_pubkey_width_gates(&optimized)?;
         // F-0987: no local stands in for a property.
         ir::ref_scope::assert_ir_local_names(&optimized)?;
+        ir::ref_scope::assert_ir_method_call_objects(&optimized)?;
     }
 
     // Peephole optimization — runs on Stack IR before emission. Uses the

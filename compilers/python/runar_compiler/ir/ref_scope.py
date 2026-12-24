@@ -144,14 +144,15 @@ def method_call_object_message(method: str, binding: str, obj: str) -> str:
     )
 
 
-def _assert_ir_method_call_objects(program: ANFProgram) -> None:
+def assert_ir_method_call_objects(program: ANFProgram) -> None:
     """S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
     else, in its method. The object has no runtime value, so lowering drops the slot
     of that name before it inlines the call. A value of that name was dropped, and a
     later read then found an older one. A private method that does not bind the name
     dropped its caller's value. An object that names nothing in the whole program
     matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
-    with `_`, as unnamed and implicit slots do. The constructor is exempt."""
+    with `_`, as unnamed and implicit slots do. The constructor is exempt.
+    Run again on the optimized program, which has bindings the EC optimizer named."""
     taken = {p.name for p in program.properties}
     offenders: list[tuple[str, str, str]] = []
     for m in program.methods:
@@ -190,4 +191,4 @@ def assert_ir_ref_scope(program: ANFProgram) -> None:
     for m in program.methods:
         seed = {p.name for p in (m.params or [])}
         _check_block(m.body, seed, m.name)
-    _assert_ir_method_call_objects(program)
+    assert_ir_method_call_objects(program)

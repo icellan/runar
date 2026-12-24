@@ -152,6 +152,17 @@ module RunarCompiler
       # dropped its caller's value. An object that names nothing in the whole program
       # matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
       # with `_`, as unnamed and implicit slots do. The constructor is exempt.
+      # Run again on the optimized program, which has bindings the EC optimizer named.
+      def self.assert_method_call_objects!(program)
+        props = Set.new(program.properties.map(&:name))
+        callers = program.methods.reject { |m| m.name == "constructor" }
+        callers.flat_map { |m| method_call_offenders(m, props) }.each do |method, name, object|
+          next unless props.include?(object) || object.empty? || object.start_with?("_")
+
+          raise ArgumentError, method_call_object_message(method, name, object)
+        end
+      end
+
       # Adds the method's names to +taken+; returns its calls whose object is not `@this` only.
       def self.method_call_offenders(method, taken)
         values = Set.new((method.params || []).map(&:name))
@@ -177,17 +188,11 @@ module RunarCompiler
       # every other IR rule, before stack lowering.
       def self.assert!(program)
         assert_helper_param_names!(program)
-        props = Set.new(program.properties.map(&:name))
         program.methods.each do |m|
           seed = Set.new((m.params || []).map(&:name))
           check_block(m.body, seed, m.name)
         end
-        callers = program.methods.reject { |m| m.name == "constructor" }
-        callers.flat_map { |m| method_call_offenders(m, props) }.each do |method, name, object|
-          next unless props.include?(object) || object.empty? || object.start_with?("_")
-
-          raise ArgumentError, method_call_object_message(method, name, object)
-        end
+        assert_method_call_objects!(program)
       end
     end
   end

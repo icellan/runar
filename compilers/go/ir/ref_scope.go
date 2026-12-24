@@ -171,13 +171,38 @@ func MethodCallObjectMessage(method, binding, object string) string {
 		"stack lowering drops the value of that name before the call"
 }
 
-// S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
+// AssertIRMethodCallObjects is S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
 // else, in its method. The object has no runtime value, so lowering drops the slot
 // of that name before it inlines the call. A value of that name was dropped, and a
 // later read then found an older one. A private method that does not bind the name
 // dropped its caller's value. An object that names nothing in the whole program
 // matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
 // with `_`, as unnamed and implicit slots do. The constructor is exempt.
+// Run again on the optimized program, which has bindings the EC optimizer named.
+func AssertIRMethodCallObjects(program *ANFProgram) error {
+	seen := make(map[string]bool, len(program.Properties))
+	for _, p := range program.Properties {
+		seen[p.Name] = true
+	}
+	offenders := make([][]*ANFBinding, len(program.Methods))
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if m.Name != "constructor" {
+			offenders[i] = refScopeMethodCallObjects(m, seen)
+		}
+	}
+	for i, bs := range offenders {
+		for _, b := range bs {
+			if o := b.Value.Object; seen[o] || o == "" || o[0] == '_' {
+				return fmt.Errorf("%s", MethodCallObjectMessage(program.Methods[i].Name, b.Name, o))
+			}
+		}
+	}
+	return nil
+}
+
+// refScopeMethodCallObjects adds the method's names to taken and returns its
+// calls whose object is not `@this` only.
 func refScopeMethodCallObjects(m *ANFMethod, taken map[string]bool) (offenders []*ANFBinding) {
 	values, thisRefs := map[string]bool{}, map[string]bool{}
 	for _, p := range m.Params {
@@ -261,19 +286,5 @@ func AssertIRRefScope(program *ANFProgram) error {
 			return err
 		}
 	}
-	offenders := make([][]*ANFBinding, len(program.Methods))
-	for i := range program.Methods {
-		m := &program.Methods[i]
-		if m.Name != "constructor" {
-			offenders[i] = refScopeMethodCallObjects(m, seen)
-		}
-	}
-	for i, bs := range offenders {
-		for _, b := range bs {
-			if o := b.Value.Object; seen[o] || o == "" || o[0] == '_' {
-				return fmt.Errorf("%s", MethodCallObjectMessage(program.Methods[i].Name, b.Name, o))
-			}
-		}
-	}
-	return nil
+	return AssertIRMethodCallObjects(program)
 }

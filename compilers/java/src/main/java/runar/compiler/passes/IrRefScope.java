@@ -208,6 +208,7 @@ public final class IrRefScope {
      * dropped its caller's value. An object that names nothing in the whole program
      * matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
      * with `_`, as unnamed and implicit slots do. The constructor is exempt.
+     * Run again on the optimized program, which has bindings the EC optimizer named.
      */
     public static void checkMethodCallObjects(List<AnfProperty> props, List<AnfMethod> methods) {
         Set<String> taken = new HashSet<>();

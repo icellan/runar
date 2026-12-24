@@ -789,6 +789,7 @@ module RunarCompiler
     Codegen.assert_ir_pubkey_width_gates!(program) if ir_input
     # F-0987: no local stands in for a property.
     IR::RefScope.assert_local_names!(program) if ir_input
+    IR::RefScope.assert_method_call_objects!(program) if ir_input
 
     # Peephole optimization -- runs on Stack IR before emission.
     stack_methods.each do |sm|
