@@ -1903,7 +1903,7 @@ module RunarCompiler
 
             if check(TOK_LPAREN)
               args = parse_call_args
-              if expr.is_a?(Identifier) && expr.name == "this"
+              if expr.is_a?(Identifier) && expr.name == "self"
                 expr = CallExpr.new(
                   callee: MemberExpr.new(
                     object: Identifier.new(name: "this"),
@@ -1918,7 +1918,7 @@ module RunarCompiler
                 )
               end
             else
-              if expr.is_a?(Identifier) && expr.name == "this"
+              if expr.is_a?(Identifier) && expr.name == "self"
                 expr = PropertyAccessExpr.new(property: prop_name)
               else
                 expr = MemberExpr.new(object: expr, property: prop_name)
@@ -2039,10 +2039,12 @@ module RunarCompiler
           end
         end
 
-        # self -> this
+        # F-0254: kept as +self+. The postfix loop folds +self.x+ into the
+        # contract property, so a source-level +this+ (an ordinary name in
+        # Python) must not share its spelling.
         if tok.kind == TOK_IDENT && tok.value == "self"
           advance
-          return Identifier.new(name: "this")
+          return Identifier.new(name: "self")
         end
 
         # Parenthesized expression

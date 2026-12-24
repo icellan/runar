@@ -224,6 +224,7 @@ test {
     _ = @import("tests/f0387_for_const_body_write.zig");
     _ = @import("tests/f0410_ir_state_call_names.zig");
     _ = @import("tests/f0252_non_receiver_member_read.zig");
+    _ = @import("tests/f0254_bare_this_target.zig");
     _ = @import("tests/f0257_loop_eq_condition.zig");
     _ = @import("tests/f0629_smartcontract_readonly_keyword.zig");
     _ = @import("tests/f0633_sighash_single_continuation_suffix.zig");

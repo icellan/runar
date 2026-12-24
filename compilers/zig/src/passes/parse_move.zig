@@ -1884,6 +1884,19 @@ const Parser = struct {
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 
+    /// F-0254: a source-level `this` is not the receiver on this surface (`contract` / `self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
+    }
+
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
         if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
             types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
@@ -2187,6 +2200,7 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -2235,6 +2249,7 @@ const Parser = struct {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
                             } else if (std.mem.eql(u8, id, "this")) {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
+                                self.refuseBareThisTarget(expr, start_loc);
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = member } };
                             }

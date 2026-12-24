@@ -320,6 +320,9 @@ pub const AssignmentNode = struct { target: []const u8, value: Expression };
 /// F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
 pub const INVALID_ASSIGNMENT_TARGET = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned.";
 
+/// F-0254: `this.arr[i]` where `this` is not the surface's receiver spelling.
+pub const BARE_THIS_INDEX = "'this' is not the contract receiver in this format, so an element of its property cannot be read or written; use the format's own receiver.";
+
 /// F-0034: whether `target` can be written (`=`, `op=`, `++`, `--`): a local
 /// or parameter, a contract property, or an index chain over one of those.
 /// `this` on its own is not a value, and a member of anything but the
@@ -360,6 +363,15 @@ pub fn appendUnwritableTarget(allocator: std.mem.Allocator, errors: *std.ArrayLi
     // The AST column is 1-based; diagnostics print 0-based columns (N-078).
     const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
     const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, col, msg }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
+/// F-0254: record BARE_THIS_INDEX at `loc`; an allocation failure is a hard
+/// stop, see `appendUnwritableTarget`.
+pub fn appendBareThisIndex(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, col, BARE_THIS_INDEX }) catch @panic("out of memory");
     errors.append(allocator, f) catch @panic("out of memory");
 }
 

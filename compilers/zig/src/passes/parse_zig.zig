@@ -297,6 +297,8 @@ const Parser = struct {
     /// parse_ts.zig does (N-463). Both are only ever handed a list
     /// `parseArgList` just returned.
     last_arg_locs: []const ?types.SourceLocation = &.{},
+    /// F-0254: the method being parsed spells its receiver `this`.
+    this_is_receiver: bool = false,
     file_name: []const u8,
     /// N-492: parenthesised-primary positions, for operand locations.
     operand_locs: operand_loc.OperandLocs(Token) = .{},
@@ -1085,6 +1087,8 @@ const Parser = struct {
         // its top-level `return .{ ... }` stays the struct return.
         const saved_init_depth = self.init_method_depth;
         self.init_method_depth = if (std.mem.eql(u8, name, "init")) self.block_depth + 1 else null;
+        // F-0254: a private `fn helper(this: *T)` spells its receiver `this`.
+        self.this_is_receiver = !has_receiver and params.items.len > 0 and std.mem.eql(u8, params.items[0].name, "this");
         const body = self.parseBlock();
         self.init_method_depth = saved_init_depth;
         var sighash_type: ?i32 = null;
@@ -1538,6 +1542,19 @@ const Parser = struct {
         if (self.current.kind == .rbrace) _ = self.bump();
     }
 
+    /// F-0254: a source-level `this` is not the receiver on this surface (`self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
+    }
+
     fn parseExpressionStatement(self: *Parser) ?Statement {
         const loc = self.currentSourceLoc();
         const expr = self.parseExpression() orelse { _ = self.bump(); return null; };
@@ -1761,6 +1778,7 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -1814,11 +1832,13 @@ const Parser = struct {
                     // do. It used to take the previous member's name, so
                     // `p.this.pk` became `this.pk` and read the contract
                     // property.
+                    const was_self = expr == .identifier and std.mem.eql(u8, expr.identifier, "self");
                     const object_name = switch (expr) {
                         .identifier => |id| if (std.mem.eql(u8, id, "self")) "this" else id,
                         else => "unknown",
                     };
                     expr = .{ .property_access = .{ .object = object_name, .property = member } };
+                    if (!self.this_is_receiver and std.mem.eql(u8, object_name, "this") and !was_self) self.refuseBareThisTarget(expr, start_loc);
                 }
             } else if (self.current.kind == .lbracket) {
                 _ = self.bump();

@@ -2769,7 +2769,7 @@ impl<'a> PyParser<'a> {
                         let arg_refs: Vec<&Expression> = args.iter().collect();
                         if !self.grow(&mut dt, &expr, &[]) || !self.grow(&mut dt, &expr, &arg_refs) { break; }
                         // Handle self.method(...) -> this.method(...)
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
+                        if matches!(&expr, Expression::Identifier { name, .. } if name == "self") {
                             expr = Expression::CallExpr {
                                 callee: Box::new(Expression::MemberExpr {
                                     object: Box::new(Expression::Identifier {
@@ -2793,7 +2793,7 @@ impl<'a> PyParser<'a> {
                         }
                     } else {
                         // Property access
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
+                        if matches!(&expr, Expression::Identifier { name, .. } if name == "self") {
                             expr = Expression::PropertyAccess { property: prop, source_location: None };
                             dt = DepthTracker::new();
                         } else {
@@ -2847,9 +2847,11 @@ impl<'a> PyParser<'a> {
             Token::HexStringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::StringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::SelfKw => {
-                // self -> this
+                // F-0254: kept as `self`. The postfix loop folds `self.x` into the
+                // contract property, so a source-level `this` (an ordinary name in
+                // Python) must not share its spelling.
                 Expression::Identifier {
-                    name: "this".to_string(),
+                    name: "self".to_string(),
                     source_location: None,
                 }
             }

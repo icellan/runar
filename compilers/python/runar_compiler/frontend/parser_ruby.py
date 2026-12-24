@@ -2140,10 +2140,9 @@ class _RbParser:
                         )
                 else:
                     # Property access
-                    if isinstance(expr, Identifier) and expr.name == "this":
-                        expr = PropertyAccessExpr(property=prop_name)
-                    else:
-                        expr = MemberExpr(object=expr, property=prop_name)
+                    # F-0254: ``@x`` is the contract property; ``this`` is an
+                    # ordinary name in Ruby and is never folded into the receiver.
+                    expr = MemberExpr(object=expr, property=prop_name)
                 continue
 
             # Function call: ``expr(args...)``

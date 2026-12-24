@@ -2009,11 +2009,9 @@ public final class RbParser {
                             expr = new CallExpr(new MemberExpr(expr, propName), args);
                         }
                     } else {
-                        if (expr instanceof Identifier id && "this".equals(id.name())) {
-                            expr = new PropertyAccessExpr(propName);
-                        } else {
-                            expr = new MemberExpr(expr, propName);
-                        }
+                        // F-0254: `@x` is the contract property; `this` is an ordinary
+                        // name in Ruby and is never folded into the receiver.
+                        expr = new MemberExpr(expr, propName);
                     }
                     continue;
                 }

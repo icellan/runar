@@ -2916,16 +2916,13 @@ impl<'a> RbParser<'a> {
                         }
                     } else {
                         // Property access
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
-                            expr = Expression::PropertyAccess { property: prop, source_location: None };
-                            dt = DepthTracker::new();
-                        } else {
-                            if !self.grow(&mut dt, &expr, &[]) { break; }
-                            expr = Expression::MemberExpr {
-                                object: Box::new(expr),
-                                property: prop,
-                            };
-                        }
+                        // F-0254: `@x` is the contract property; `this` is an ordinary
+                        // name in Ruby and is never folded into the receiver.
+                        if !self.grow(&mut dt, &expr, &[]) { break; }
+                        expr = Expression::MemberExpr {
+                            object: Box::new(expr),
+                            property: prop,
+                        };
                     }
                 }
                 Token::LParen => {

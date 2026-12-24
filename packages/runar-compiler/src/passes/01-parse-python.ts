@@ -1955,7 +1955,7 @@ class PyParser {
         if (isCall) {
           const args = this.parseCallArgs();
           // Handle self.method(...) → this.method(...)
-          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'this') {
+          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'self') {
             expr = {
               kind: 'call_expr',
               callee: { kind: 'member_expr', object: { kind: 'identifier', name: 'this' }, property: propName },
@@ -1970,7 +1970,7 @@ class PyParser {
           }
         } else {
           // Property access
-          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'this') {
+          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'self') {
             expr = { kind: 'property_access', property: propName };
           } else {
             expr = { kind: 'member_expr', object: expr, property: propName };
@@ -2071,10 +2071,12 @@ class PyParser {
       }
     }
 
-    // self -> this
+    // F-0254: kept as `self`. The postfix loop folds `self.x` into the contract
+    // property, so a source-level `this` (an ordinary name in Python) must not
+    // share its spelling.
     if (tok.type === 'self') {
       this.advance();
-      return { kind: 'identifier', name: 'this' };
+      return { kind: 'identifier', name: 'self' };
     }
 
     // Parenthesized expression

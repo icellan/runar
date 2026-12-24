@@ -2198,11 +2198,9 @@ class RbParser {
           }
         } else {
           // Property access
-          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'this') {
-            expr = { kind: 'property_access', property: propName };
-          } else {
-            expr = { kind: 'member_expr', object: expr, property: propName };
-          }
+          // F-0254: `@x` is the contract property; `this` is an ordinary name in
+          // Ruby and is never folded into the receiver.
+          expr = { kind: 'member_expr', object: expr, property: propName };
         }
         continue;
       }

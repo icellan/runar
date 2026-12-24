@@ -2190,11 +2190,9 @@ module RunarCompiler
               end
             else
               # Property access
-              if expr.is_a?(Identifier) && expr.name == "this"
-                expr = PropertyAccessExpr.new(property: prop_name)
-              else
-                expr = MemberExpr.new(object: expr, property: prop_name)
-              end
+              # F-0254: +@x+ is the contract property; +this+ is an ordinary name
+              # in Ruby and is never folded into the receiver.
+              expr = MemberExpr.new(object: expr, property: prop_name)
             end
             next
           end

@@ -836,6 +836,10 @@ const Parser = struct {
     /// last; the caller copies them onto the call node it builds, as
     /// parse_ts.zig does (N-463).
     last_arg_locs: []const ?types.SourceLocation = &.{},
+    /// F-0254: where the last primary was a source-level `this`, else null.
+    /// `this` is an ordinary name on this surface, but the receiver has the
+    /// same spelling in this tier's AST; see `refuseBareThisTarget`.
+    bare_this_loc: ?types.SourceLocation = null,
     file_name: []const u8,
     /// N-492: parenthesised-primary positions, for operand locations.
     operand_locs: operand_loc.OperandLocs(Token) = .{},
@@ -2028,6 +2032,19 @@ const Parser = struct {
 
     /// `raw_name` is the source spelling of an identifier target (F-0035), or
     /// "" when the target is not a single identifier token.
+    /// F-0254: a source-level `this` is not the receiver on this surface (`self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
+    }
+
     fn buildAssignment(self: *Parser, target: Expression, raw_name: []const u8, value: Expression, loc: types.SourceLocation) ?Statement {
         if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
             types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
@@ -2419,6 +2436,7 @@ const Parser = struct {
                         .identifier => |id| {
                             if (std.mem.eql(u8, id, "self") or std.mem.eql(u8, id, "this")) {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
+                                if (self.bare_this_loc) |loc| self.refuseBareThisTarget(expr, loc);
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = member } };
                             }
@@ -2455,6 +2473,7 @@ const Parser = struct {
     }
 
     fn parsePrimary(self: *Parser) ?Expression {
+        self.bare_this_loc = null;
         return switch (self.current.kind) {
             .number => blk: {
                 const tok = self.bump();
@@ -2496,6 +2515,7 @@ const Parser = struct {
                     break :blk Expression{ .literal_int = 0 };
                 }
                 if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "this" };
+                if (std.mem.eql(u8, name, "this")) self.bare_this_loc = self.tokenSourceLoc(tok);
                 if (std.mem.eql(u8, name, "super")) break :blk Expression{ .identifier = "super" };
 
                 // bytes.fromhex("dead") pattern
