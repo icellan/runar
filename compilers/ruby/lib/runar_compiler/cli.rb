@@ -508,6 +508,11 @@ module RunarCompiler
           # Skip value_ref if raw_value was already emitted as "value"
           next if name_str == "value_ref" && has_raw_value
 
+          if name_str == "initial_value"
+            d["initialValue"] = RunarCompiler._initial_value_to_json(v)
+            next
+          end
+
           key = _snake_key(name_str)
           d[key] = _anf_to_camel_dict(v)
         end

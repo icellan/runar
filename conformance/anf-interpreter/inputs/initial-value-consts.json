@@ -1,0 +1,20 @@
+{
+  "anfPath": "conformance/anf-interpreter/programs/initial-value-consts.anf.json",
+  "methodName": "go",
+  "currentState": {
+    "copied": "0n",
+    "sum": "0n",
+    "negated": "0n",
+    "and": "0n",
+    "xor": "0n",
+    "shifted": "0n",
+    "larger": "0n"
+  },
+  "args": { "x": "1n" },
+  "constructorArgs": [],
+  "scriptOracle": {
+    "source": "conformance/anf-interpreter/programs/InitialValueConsts.runar.ts",
+    "constructorArgs": [],
+    "methodArgs": ["1n"]
+  }
+}

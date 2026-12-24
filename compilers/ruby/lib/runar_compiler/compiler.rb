@@ -1502,7 +1502,7 @@ module RunarCompiler
       d["stateFields"] = artifact.state_fields.map do |sf|
         sfd = { "name" => sf.name, "type" => sf.type, "index" => sf.index }
         sfd["ctorParamIndex"] = sf.ctor_param_index unless sf.ctor_param_index.nil?
-        sfd["initialValue"] = sf.initial_value unless sf.initial_value.nil?
+        sfd["initialValue"] = _initial_value_to_json(sf.initial_value) unless sf.initial_value.nil?
         if sf.respond_to?(:fixed_array) && !sf.fixed_array.nil?
           sfd["fixedArray"] = {
             "elementType" => sf.fixed_array[:element_type],
@@ -1564,6 +1564,20 @@ module RunarCompiler
   # -------------------------------------------------------------------------
   # Helpers
   # -------------------------------------------------------------------------
+
+  # The form of a property's initial value that goes into JSON: an integer as
+  # Frontend._bigint_json_value encodes it, an array element by element,
+  # anything else unchanged. F-0290: past 2^53 - 1 a bare number is rounded by a
+  # reader that parses numbers as doubles, the TS SDK included.
+  def self._initial_value_to_json(val)
+    require_relative "frontend/anf_lower"
+
+    case val
+    when Array then val.map { |v| _initial_value_to_json(v) }
+    when Integer then Frontend._bigint_json_value(val)
+    else val
+    end
+  end
 
   # Serialize an ANFProgram to a JSON-compatible dict (camelCase keys).
   def self._serialize_anf_program(program)
@@ -1651,7 +1665,7 @@ module RunarCompiler
       "contractName" => program.contract_name,
       "properties" => program.properties.map do |p|
         pd = { "name" => p.name, "type" => p.type, "readonly" => p.readonly }
-        pd["initialValue"] = p.initial_value unless p.initial_value.nil?
+        pd["initialValue"] = _initial_value_to_json(p.initial_value) unless p.initial_value.nil?
         # N-095: the FixedArray regrouping chain, omitted on ordinary fields.
         chain = p.synthetic_array_chain
         pd["syntheticArrayChain"] = chain unless chain.nil? || chain.empty?

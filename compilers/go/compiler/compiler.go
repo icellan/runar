@@ -91,6 +91,14 @@ type StateField struct {
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
 }
 
+// MarshalJSON writes the initial value as ir.InitialValueToJSON does (F-0290).
+func (f StateField) MarshalJSON() ([]byte, error) {
+	type stateFieldAlias StateField
+	a := stateFieldAlias(f)
+	a.InitialValue = ir.InitialValueToJSON(a.InitialValue)
+	return json.Marshal(a)
+}
+
 // ConstructorSlot records a constructor parameter placeholder in the compiled script.
 type ConstructorSlot = codegen.ConstructorSlot
 

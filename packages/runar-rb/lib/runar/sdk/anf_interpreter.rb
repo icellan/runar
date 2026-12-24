@@ -359,7 +359,10 @@ module Runar
           if current_state.key?(name)
             env[name] = current_state[name]
           elsif !prop['initialValue'].nil?
-            env[name] = prop['initialValue']
+            # F-0290: an integer is written as "<n>n", as in load_const below.
+            # Kept as a string it took the ByteString arm of a binary operator.
+            init = prop['initialValue']
+            env[name] = init.is_a?(String) && init.match?(BIGINT_LITERAL_RE) ? init.chomp('n').to_i : init
           elsif ctor_idx.key?(name) && ctor_idx[name] < constructor_args.length
             env[name] = constructor_args[ctor_idx[name]]
           end

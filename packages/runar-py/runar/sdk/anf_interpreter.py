@@ -764,7 +764,10 @@ def _run_method(
         if name in current_state:
             env[name] = current_state[name]
         elif prop.get('initialValue') is not None:
-            env[name] = prop['initialValue']
+            # F-0290: an integer is written as "<n>n", as in load_const below.
+            # Kept as a string it took the ByteString arm of a binary operator.
+            init = prop['initialValue']
+            env[name] = int(init[:-1]) if isinstance(init, str) and _BIGINT_RE.match(init) else init
         elif name in ctor_idx and ctor_idx[name] < len(constructor_args):
             env[name] = constructor_args[ctor_idx[name]]
 

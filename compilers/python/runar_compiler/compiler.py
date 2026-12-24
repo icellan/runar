@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from runar_compiler.ir.types import ANFProgram, bigint_json_value
+from runar_compiler.ir.types import ANFProgram, bigint_json_value, initial_value_to_json
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT as _SIGHASH_DEFAULT
 # F-213: every source entry point runs with recursion headroom for a
 # MAX_SOURCE_NESTING-deep program (see input_limits.COMPILE_RECURSION_LIMIT).
@@ -1323,7 +1323,7 @@ def artifact_to_json(artifact: Artifact) -> str:
             if sf.ctor_param_index is not None:
                 sf_dict["ctorParamIndex"] = sf.ctor_param_index
             if sf.initial_value is not None:
-                sf_dict["initialValue"] = sf.initial_value
+                sf_dict["initialValue"] = initial_value_to_json(sf.initial_value)
             if sf.fixed_array:
                 sf_dict["fixedArray"] = {
                     "elementType": sf.fixed_array["elementType"],
@@ -1469,7 +1469,7 @@ def _serialize_anf_program(program: ANFProgram) -> dict[str, Any]:
                 "name": p.name,
                 "type": p.type,
                 "readonly": p.readonly,
-                **({"initialValue": p.initial_value} if p.initial_value is not None else {}),
+                **({"initialValue": initial_value_to_json(p.initial_value)} if p.initial_value is not None else {}),
                 # N-095 / F-038: same wire key, same omit-when-empty rule as --emit-ir.
                 **({"syntheticArrayChain": [dict(c) for c in p.synthetic_array_chain]}
                    if p.synthetic_array_chain else {}),

@@ -35,7 +35,7 @@ type ANFProperty struct {
 }
 
 // UnmarshalJSON keeps a numeric property's initialValue exact, as
-// StateField.UnmarshalJSON does: the Go compiler writes a bare JSON number and
+// StateField.UnmarshalJSON does: the Go compiler wrote a bare JSON number before F-0290 and
 // float64 rounds anything above 2^53 (F-0447).
 func (p *ANFProperty) UnmarshalJSON(data []byte) error {
 	type plain ANFProperty

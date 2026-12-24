@@ -5,8 +5,8 @@ import { compileFromANF, loadANFFromJSON } from '../index.js';
  * N-212 — a bare JSON integer wider than 2^53 on the `--from-ir` boundary.
  *
  * Decision R82: every tier parses such an integer EXACTLY. Go, Python and Ruby
- * `--emit-ir` write an oversize property initializer as a bare JSON number, so
- * the reference tier must be able to read what its peers write.
+ * `--emit-ir` wrote an oversize property initializer as a bare JSON number until
+ * F-0290, so the reference tier must be able to read what its peers wrote.
  *
  * Before: `JSON.parse` rounded the token to a double before any Rúnar code saw
  * it, and `coerceNumericBigInts` refused anything past

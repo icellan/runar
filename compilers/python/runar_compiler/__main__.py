@@ -27,7 +27,7 @@ from runar_compiler.compiler import (
     compile_source_to_ir_collecting_warnings,
 )
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT
-from runar_compiler.ir.types import SourceLocation
+from runar_compiler.ir.types import SourceLocation, initial_value_to_json
 
 
 # GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
@@ -564,6 +564,9 @@ def _anf_to_camel_dict(obj: object) -> object:
             # F-065 / F-088: omit the default ALL|FORKID (0x41) so explicit
             # `@sighash ALL|FORKID` and no directive emit identical ANF.
             if f.name == "sighash_type" and v == SIGHASH_DEFAULT:
+                continue
+            if f.name == "initial_value":
+                d["initialValue"] = initial_value_to_json(v)
                 continue
             key = _snake_key(f.name)
             d[key] = _anf_to_camel_dict(v)

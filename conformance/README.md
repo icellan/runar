@@ -586,6 +586,7 @@ Goldens are **self-produced** by the very implementation under test — `pnpm ru
 - `conformance/negatives/f0987-raw-script-multi-output.json` (the seven-compiler vector for a `raw_script` that leaves several values on the stack, registered F-0987)
 - `conformance/negatives/f0529-public-constructor.json` (the seven-compiler vector for an `--ir` constructor marked public, registered F-0529)
 - `conformance/negatives/f0290-artifact-big-int.json` (the seven-compiler vector for integers past 2^53 - 1 in the artifact JSON, registered F-0290)
+- `conformance/negatives/f0290-initial-value-shapes.json` (the seven-compiler vector for readonly, FixedArray and ByteString initial values in the artifact and IR JSON, registered F-0290)
 - `conformance/script-size-baseline.json`
 - `packages/decompiler/coverage-baseline.json`
 
