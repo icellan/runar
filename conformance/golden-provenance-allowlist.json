@@ -4199,27 +4199,27 @@
       "sha256": "dae561abddd01f8640be7a621940e5de281f9ba1af7f7346c347fce7bc748379",
       "verified-against": "differential-oracle",
       "reason": "F-0626: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/ByteStringEqCase.runar.ts compares caller ByteStrings with a stored one: same = \"ABCD\" and other = \"ABCE\" against want = \"abcd\". The golden (hits 1, misses 1) was written by hand from OP_EQUAL's byte semantics, not from an interpreter; every SDK interpreter compared the hex text and failed it before the fix. The input carries a scriptOracle block, so cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and compares the decoded continuation state with the lenient golden, whose state is identical to the strict one. The TS, Go, Python, Rust, Ruby and Java drivers reproduce it. The Zig driver was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
-      "reviewer": "fix-session: F-0626 ByteString equality",
+      "reviewer": "fix-session: F-0626 ByteString equality; independent review: remediation/reviews/group-fund28.md (Fable)",
       "date": "2026-12-23",
-      "review-status": "pending"
+      "review-status": "reviewed"
     },
     {
       "path": "conformance/anf-interpreter/expected-strict/bytestring-eq-case.json",
       "sha256": "dae561abddd01f8640be7a621940e5de281f9ba1af7f7346c347fce7bc748379",
       "verified-against": "differential-oracle",
       "reason": "F-0626: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/ByteStringEqCase.runar.ts compares caller ByteStrings with a stored one: same = \"ABCD\" and other = \"ABCE\" against want = \"abcd\". The golden (hits 1, misses 1, and the assert passes) was written by hand from OP_EQUAL's byte semantics, not from an interpreter; every SDK interpreter compared the hex text and failed it before the fix. The input carries a scriptOracle block, so cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and compares the decoded continuation state with the lenient golden, whose state is identical to the strict one. The TS, Go, Python, Rust, Ruby and Java drivers reproduce it. The Zig driver was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
-      "reviewer": "fix-session: F-0626 ByteString equality",
+      "reviewer": "fix-session: F-0626 ByteString equality; independent review: remediation/reviews/group-fund28.md (Fable)",
       "date": "2026-12-23",
-      "review-status": "pending"
+      "review-status": "reviewed"
     },
     {
       "path": "conformance/negatives/f0987-raw-script-multi-output.json",
       "sha256": "d6a2aa6fa9174fcb3d4dc3f4634ce9a39aa6bb15a6e60573a163a053cc252f1c",
       "verified-against": "second-implementation",
       "reason": "F-0987: NEW compiler vector, no existing golden moved. One UnsafeSmartContract source and three --ir programs in which a raw_script leaves two or three values on the stack, two of them with a constant named like the first output. The scripts were recorded from the TypeScript compiler and no tool restamps them. Oracles actually run: conformance/negatives/f0987-raw-script-multi-output-parity.test.ts requires the TS, Go, Rust, Python, Ruby and Java compilers to emit them on --ir (and from source for the first), and runs every script on the real @bsv/sdk Spend with hand-computed accepted and refused values. A Zig binary built before the fix emits other bytes for the two cases with the constant. The current Zig source was not run: the host has Zig 0.17.1 and the build needs the pinned 0.16.0.",
-      "reviewer": "fix-session: fund28 F-0987 raw_script output names",
+      "reviewer": "fix-session: fund28 F-0987 raw_script output names; independent review: remediation/reviews/group-fund28.md (Fable)",
       "date": "2026-12-24",
-      "review-status": "pending"
+      "review-status": "reviewed"
     }
   ]
 }
