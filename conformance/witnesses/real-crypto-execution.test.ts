@@ -195,6 +195,31 @@ function checkTemplateHash(
   expect(computeTemplateHash(artifact, constructorArgs), `${label}: computeTemplateHash`).toBe(pin.hash256);
 }
 
+/**
+ * F-0233: the R1K1 wallet has two ways to spend, and its P-256 path is nearly
+ * all of the locking script (about 955 KB). The spec only ever ran `recoverK1`,
+ * which skips that code, so the fixture counted as executed while the P-256
+ * verifier in it never ran. Each path needs an accept and a near-miss reject.
+ */
+describe('r1-k1-wallet covers both spending paths (F-0233)', () => {
+  const spec: Spec = JSON.parse(readFileSync(join(SPEC_DIR, 'r1-k1-wallet.json'), 'utf-8'));
+  const ir = JSON.parse(readFileSync(join(TESTS_DIR, 'r1-k1-wallet', 'expected-ir.json'), 'utf-8')) as {
+    methods: { name: string; isPublic: boolean }[];
+  };
+  const methods = ir.methods.filter((m) => m.isPublic && m.name !== 'constructor').map((m) => m.name);
+
+  it('the fixture has the two public methods this check is about', () => {
+    expect(methods).toEqual(['spendR1', 'recoverK1']);
+  });
+  for (const method of methods) {
+    it(`${method} has an accepted spend and a crypto near-miss reject`, () => {
+      const spends = spec.spends.filter((s) => s.method === method);
+      expect(spends.some((s) => s.expect === 'accept')).toBe(true);
+      expect(spends.some((s) => s.expect === 'reject' && s.cryptoNearMiss === true)).toBe(true);
+    });
+  }
+});
+
 describe('real-crypto execution (source vs real @bsv/sdk Spend, fold-ON)', () => {
   for (const specFile of specFiles) {
     const spec: Spec = JSON.parse(readFileSync(join(SPEC_DIR, specFile), 'utf-8'));

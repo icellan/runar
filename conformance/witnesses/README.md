@@ -128,6 +128,13 @@ hex for byte payloads, `true`/`false`, and `null` for an SDK-auto-signed Sig.
 explicit `addOutput(<sats>, …)`; `lockTime` threads `nLockTime` for
 `extractLocktime` / `currentBlockHeight` introspection.
 
+A stateless method that calls `checkPreimage` takes two more placeholders in
+its args. `{"$preimage":"spend"}` is the BIP-143 preimage of the spending
+transaction, and `{"$preimage":"other-tx"}` is a well-formed preimage of a
+different one, which the script must refuse. `{"$p256sig":"<private scalar>"}`
+is a P-256 signature by that 32-byte hex key over whichever preimage the spend
+supplies. `r1-k1-wallet.json` uses all three.
+
 ## Exemptions — every fixture is witnessed, executed, OR in the coverage ledger
 
 `completeness.test.ts` fails CI if any `conformance/tests/<fixture>` is neither

@@ -204,11 +204,22 @@ export function resolveCtorArray(raw: unknown): (bigint | boolean | string)[] {
   });
 }
 
-/** Resolve stateless method args (sig → SignMarker, pubkey/pkh → bytes). */
+/** Resolve stateless method args (sig → SignMarker, pubkey/pkh → bytes).
+ *  F-0233: `{"$preimage": "spend" | "other-tx"}` is a real BIP-143 preimage and
+ *  `{"$p256sig": "<private scalar hex>"}` a real P-256 signature over it; the
+ *  runner fills in both, see PreimageMarker and P256SignMarker. */
 export function resolveStatelessArgs(raw: unknown[]): StatelessArg[] {
   return raw.map((v) => {
     const ph = placeholder(v);
     if (ph?.tag === 'sig') return { signWith: ph.key };
+    if (ph?.tag === 'preimage') {
+      if (ph.key !== 'spend' && ph.key !== 'other-tx') throw new Error(`$preimage: unknown value ${ph.key}`);
+      return { preimageOf: ph.key };
+    }
+    if (ph?.tag === 'p256sig') {
+      if (!/^[0-9a-f]{64}$/.test(ph.key)) throw new Error('$p256sig: need a 32-byte private scalar in hex');
+      return { p256SignWith: ph.key };
+    }
     if (ph?.tag === 'pubkey') return hexBytes(testKey(ph.key).pubKey);
     if (ph?.tag === 'pkh') return hexBytes(testKey(ph.key).pubKeyHash);
     const s = scalar(v);

@@ -58,6 +58,7 @@
  * rejection (`cryptoNearMiss`); the accept path is additionally cross-checked
  * against the interpreter for source-vs-script agreement.
  */
+import { createECDH, createHash, createPrivateKey, sign as cryptoSign } from 'node:crypto';
 import { compile } from 'runar-compiler';
 import {
   PrivateKey,
@@ -94,7 +95,23 @@ export interface SignMarker {
   signWith: string;
 }
 
-export type StatelessArg = bigint | boolean | Uint8Array | SignMarker;
+/** Marker for a `SigHashPreimage` arg of a stateless method (F-0233). `spend`
+ *  is the BIP-143 preimage of the transaction being validated. `other-tx` is an
+ *  equally well-formed preimage of a transaction that differs only in
+ *  nLockTime, which `checkPreimage` must refuse. */
+export interface PreimageMarker {
+  preimageOf: 'spend' | 'other-tx';
+}
+
+/** Marker for a raw 64-byte `r || s` P-256 signature over HASH256 of the
+ *  method's own `SigHashPreimage` arg, whichever transaction that arg describes
+ *  (F-0233). The value is the 32-byte private scalar in hex. OpenSSL signs with
+ *  a random nonce, so the bytes differ from run to run. */
+export interface P256SignMarker {
+  p256SignWith: string;
+}
+
+export type StatelessArg = bigint | boolean | Uint8Array | SignMarker | PreimageMarker | P256SignMarker;
 
 export interface RealExecResult {
   /** Did the compiled script verify on the real `@bsv/sdk` Spend engine? */
@@ -267,6 +284,47 @@ function findPublicMethod(artifact: RunarArtifact, name: string): ABIMethod {
   return m;
 }
 
+/** The script a stateless method's `checkPreimage` signs over: what follows the
+ *  method's OP_CODESEPARATOR, or the whole script when it has none. Throws when
+ *  the separators cannot be matched to the methods, rather than guess. */
+function checkPreimageSubscript(artifact: RunarArtifact, lockingHex: string, publicIdx: number): string {
+  const indices =
+    artifact.codeSeparatorIndices ??
+    (artifact.codeSeparatorIndex === undefined ? [] : [artifact.codeSeparatorIndex]);
+  if (indices.length === 0) return lockingHex;
+  const publicCount = artifact.abi.methods.filter((m) => m.isPublic).length;
+  if (indices.length !== 1 && indices.length !== publicCount) {
+    throw new Error(
+      `${artifact.contractName}: ${indices.length} OP_CODESEPARATORs for ${publicCount} public methods`,
+    );
+  }
+  const at = indices.length === 1 ? indices[0]! : indices[publicIdx]!;
+  if (lockingHex.slice(at * 2, at * 2 + 2) !== 'ab') {
+    throw new Error(`${artifact.contractName}: no OP_CODESEPARATOR at byte ${at}`);
+  }
+  return lockingHex.slice((at + 1) * 2);
+}
+
+/** Sign HASH256(preimage) with a P-256 key; returns raw `r || s`. */
+function p256SignPreimage(scalarHex: string, preimage: Uint8Array): Uint8Array {
+  const ecdh = createECDH('prime256v1');
+  ecdh.setPrivateKey(Buffer.from(scalarHex, 'hex'));
+  const pub = ecdh.getPublicKey();
+  const key = createPrivateKey({
+    format: 'jwk',
+    key: {
+      kty: 'EC',
+      crv: 'P-256',
+      d: Buffer.from(scalarHex, 'hex').toString('base64url'),
+      x: pub.subarray(1, 33).toString('base64url'),
+      y: pub.subarray(33, 65).toString('base64url'),
+    },
+  });
+  // sign() applies the second SHA-256 itself.
+  const firstHash = createHash('sha256').update(preimage).digest();
+  return new Uint8Array(cryptoSign('sha256', firstHash, { key, dsaEncoding: 'ieee-p1363' }));
+}
+
 export function runStatelessSigned(opts: StatelessSignedOptions): RealExecResult {
   const compiled = compile(opts.source, {
     fileName: opts.fileName,
@@ -291,10 +349,10 @@ export function runStatelessSigned(opts: StatelessSignedOptions): RealExecResult
 
   const lockingScript = LockingScript.fromHex(lockingHex);
 
-  // Build the real single-input BIP-143 sighash preimage (subscript = the full
-  // locking script; stateless contracts carry no OP_CODESEPARATOR so the
-  // subscript is the whole script). All checkSig / checkMultiSig ops in a
-  // single-input spend sign this same digest.
+  // Build the real single-input BIP-143 sighash preimage for `signWith` args.
+  // The subscript is the full locking script, which is right for a checkSig /
+  // checkMultiSig that no OP_CODESEPARATOR precedes. A stateless method only has
+  // a separator when it calls checkPreimage; see `checkPreimageSubscript`.
   const scope = TransactionSignature.SIGHASH_ALL | TransactionSignature.SIGHASH_FORKID;
   // F-055: version 1 (CONSENSUS_SPEND_CONTEXT), the version every SDK-built
   // transaction carries; version 2 would put the Spend below in relaxed mode.
@@ -315,11 +373,40 @@ export function runStatelessSigned(opts: StatelessSignedOptions): RealExecResult
     return bytesToHex(new Uint8Array(txSig.toChecksigFormat()));
   }
 
+  // F-0233: fill in the preimage first, then the P-256 signatures over it. Both
+  // become plain bytes, so the interpreter below gets the same values.
+  const publicMethods = artifact.abi.methods.filter((m) => m.isPublic);
+  const publicIdx = publicMethods.findIndex((m) => m.name === opts.method);
+  const withPreimage = opts.args.map((a, i) => {
+    if (typeof a !== 'object' || !('preimageOf' in a)) return a;
+    if (method.params[i]!.type !== 'SigHashPreimage') {
+      throw new Error(`${opts.method}: preimageOf given for ${method.params[i]!.type} param '${method.params[i]!.name}'`);
+    }
+    return new Uint8Array(
+      TransactionSignature.formatBytes({
+        ...CONSENSUS_SPEND_CONTEXT,
+        lockTime: a.preimageOf === 'spend' ? CONSENSUS_SPEND_CONTEXT.lockTime : 1,
+        otherInputs: [],
+        outputs: [],
+        subscript: LockingScript.fromHex(checkPreimageSubscript(artifact, lockingHex, publicIdx)),
+        scope,
+      }),
+    );
+  });
+  const args = withPreimage.map((a) => {
+    if (typeof a !== 'object' || !('p256SignWith' in a)) return a;
+    const preimageArg = withPreimage[method.params.findIndex((p) => p.type === 'SigHashPreimage')];
+    if (!(preimageArg instanceof Uint8Array)) {
+      throw new Error(`${opts.method}: p256SignWith needs a SigHashPreimage arg to sign`);
+    }
+    return p256SignPreimage(a.p256SignWith, preimageArg);
+  });
+
   // Build unlocking pushes.
   const pushes: Uint8Array[] = [];
-  for (let i = 0; i < opts.args.length; i++) {
+  for (let i = 0; i < args.length; i++) {
     const param = method.params[i]!;
-    const a = opts.args[i]!;
+    const a = args[i]!;
     if (typeof a === 'object' && !(a instanceof Uint8Array) && 'signWith' in a) {
       pushes.push(encodePushData(hexToBytes(derSig(a.signWith))));
     } else {
@@ -327,8 +414,6 @@ export function runStatelessSigned(opts: StatelessSignedOptions): RealExecResult
     }
   }
   // Method selector for multi-public-method contracts.
-  const publicMethods = artifact.abi.methods.filter((m) => m.isPublic);
-  const publicIdx = publicMethods.findIndex((m) => m.name === opts.method);
   if (publicIdx !== -1 && publicMethods.length > 1) {
     pushes.push(encodePushData(encodeScriptNumber(BigInt(publicIdx))));
   }
@@ -369,7 +454,7 @@ export function runStatelessSigned(opts: StatelessSignedOptions): RealExecResult
       const tc = TestContract.fromSource(opts.source, opts.constructorArgs, opts.fileName);
       const named: Record<string, unknown> = {};
       method.params.forEach((p, i) => {
-        const a = opts.args[i]!;
+        const a = args[i]!;
         if (typeof a === 'object' && !(a instanceof Uint8Array) && 'signWith' in a) {
           const k = TEST_KEYS.find((k) => k.name === a.signWith);
           named[p.name] = hexToBytes(k!.testSig); // real sig over TEST_MESSAGE

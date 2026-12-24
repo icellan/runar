@@ -1,14 +1,79 @@
 {
   "fixture": "r1-k1-wallet",
   "kind": "stateless-signed",
-  "note": "Executes the exact R1-K1 fixture bytes through @bsv/sdk Spend. The recovery branch uses a real secp256k1 BIP-143 signature; the dedicated example suite separately exercises the P-256 branch with a real prime256v1 signature and its salted public-key commitment.",
+  "note": "Executes the exact R1-K1 fixture bytes through @bsv/sdk Spend, on both spending paths. recoverK1 uses a real secp256k1 BIP-143 signature. spendR1 runs the whole P-256 verifier (about 955 KB of the script) with a real OpenSSL prime256v1 signature over HASH256 of the real BIP-143 preimage. The preimage's scriptCode starts after spendR1's OP_CODESEPARATOR. r1SaltedPubKeyHash is HASH160(R1 public key || salt), computed with OpenSSL and not with the compiler: R1 private scalar b1 repeated 32 times, salt a5 repeated 32 times.",
   "constructorArgs": {
-    "r1SaltedPubKeyHash": "1111111111111111111111111111111111111111",
+    "r1SaltedPubKeyHash": "00aedb9ee6e9ea9a115a5a19c9e37559bb15a9ca",
     "k1PubKeyHash": {
       "$pkh": "alice"
     }
   },
   "spends": [
+    {
+      "method": "spendR1",
+      "args": [
+        {
+          "$p256sig": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+        },
+        "0246477afbf18e7321ba3cf31ac245d8974352522508f2f5a61221cbf54998a974",
+        "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        {
+          "$preimage": "spend"
+        }
+      ],
+      "expect": "accept",
+      "note": "the committed P-256 key signs this transaction; the 955 KB verifier runs to the end and accepts"
+    },
+    {
+      "method": "spendR1",
+      "args": [
+        {
+          "$p256sig": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+        },
+        "0246477afbf18e7321ba3cf31ac245d8974352522508f2f5a61221cbf54998a974",
+        "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        {
+          "$preimage": "spend"
+        }
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "vmErrorPattern": "The top stack element must be truthy",
+      "note": "the committed public key and salt with a signature by another P-256 key over the same real preimage: every earlier assert holds, so only verifyECDSA_P256 can refuse it"
+    },
+    {
+      "method": "spendR1",
+      "args": [
+        {
+          "$p256sig": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+        },
+        "0246477afbf18e7321ba3cf31ac245d8974352522508f2f5a61221cbf54998a974",
+        "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        {
+          "$preimage": "other-tx"
+        }
+      ],
+      "expect": "reject",
+      "cryptoNearMiss": true,
+      "vmErrorPattern": "OP_CHECKSIGVERIFY requires that a valid signature",
+      "note": "the right key signs a well-formed preimage of a different transaction (nLockTime 1): the P-256 signature is valid for that preimage, so only checkPreimage's binding to the spending transaction can refuse it"
+    },
+    {
+      "method": "spendR1",
+      "args": [
+        {
+          "$p256sig": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+        },
+        "0246477afbf18e7321ba3cf31ac245d8974352522508f2f5a61221cbf54998a974",
+        "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        {
+          "$preimage": "spend"
+        }
+      ],
+      "expect": "reject",
+      "vmErrorPattern": "OP_EQUALVERIFY requires the top two stack items to be equal",
+      "note": "the right key and signature with a salt that does not open the commitment"
+    },
     {
       "method": "recoverK1",
       "args": [
