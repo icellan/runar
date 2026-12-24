@@ -568,6 +568,11 @@ func (p *parseContext) checkOptionalChaining(root *sitter.Node) {
 // backslash. A TypeScript name may spell its characters as `\uXXXX` or
 // `\u{X}`; Rúnar takes none of them, as the Python, Zig, Ruby and Java tiers.
 func (p *parseContext) checkIdentifierEscapes(root *sitter.Node) {
+	// A name's text is a slice of p.source, so without a backslash there is
+	// nothing to refuse; skip the full-tree walk (CPU cost on large input).
+	if bytes.IndexByte(p.source, '\\') < 0 {
+		return
+	}
 	tsWalk(root, func(n *sitter.Node) bool {
 		if strings.Contains(n.Type(), "identifier") && n.ChildCount() == 0 && strings.Contains(p.nodeText(n), "\\") {
 			p.errors = append(p.errors, lexDiag("Unexpected character '\\'", p.fileName, int(n.StartPoint().Row)+1, p.origCol(n.StartPoint())))
