@@ -7961,6 +7961,13 @@ const check_preimage_sighash_tail = "7e21038ff83d8cf12121491609c4939dc11c4aa3550
 // Public API
 // ============================================================================
 
+/// The constructor is no spend method whatever its flag says: an `--ir` file can
+/// mark it `isPublic: true`, and it must not get a dispatch arm. By name, as in
+/// the peer tiers (stack.go `LowerToStack`).
+fn isSpendMethod(method: types.ANFMethod) bool {
+    return method.is_public and !std.mem.eql(u8, method.name, "constructor");
+}
+
 /// Lower an ANF program to Stack IR.
 ///
 /// Each public method is lowered into its own StackMethod. The multi-method
@@ -7983,7 +7990,7 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
     // disagree about which layout a method was lowered for.
     var script_level_code_separator = false;
     for (program.methods) |method| {
-        if (!method.is_public) continue;
+        if (!isSpendMethod(method)) continue;
         if (methodUsesCodePartFull(methodBindings(method), program.properties, program.methods)) {
             script_level_code_separator = true;
             break;
@@ -7991,7 +7998,7 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
     }
 
     for (program.methods) |method| {
-        if (!method.is_public) continue;
+        if (!isSpendMethod(method)) continue;
 
         var ctx = LowerCtx.init(allocator, program);
         defer ctx.deinit();
@@ -9607,6 +9614,31 @@ test "lower refuses a public method that does not end with an assert (F-0529)" {
             .methods = @constCast(&[_]types.ANFMethod{method}),
         };
         try std.testing.expectError(error.PublicMethodMissingTerminalAssert, lower(allocator, program));
+    }
+}
+
+// An --ir file can mark the constructor public. Lowered as a method, a
+// constructor that ends with an assert became dispatch arm 0, spendable without
+// a key. The script bytes are pinned for all tiers by
+// conformance/negatives/f0529-public-constructor.json.
+test "lower skips a constructor marked public" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const no_assert = [_]types.ANFBinding{
+        .{ .name = "t0", .value = .{ .load_const = .{ .value = .{ .integer = 42 } } } },
+    };
+    for ([_][]const types.ANFBinding{ &assert_tail, &no_assert }) |ctor_body| {
+        const program = types.ANFProgram{
+            .contract_name = "Marked",
+            .properties = &.{},
+            .methods = @constCast(&[_]types.ANFMethod{
+                .{ .name = "constructor", .is_public = true, .params = &.{}, .bindings = @constCast(ctor_body) },
+                .{ .name = "spend", .is_public = true, .params = &.{}, .bindings = @constCast(&assert_tail) },
+            }),
+        };
+        const result = try lower(arena.allocator(), program);
+        try std.testing.expectEqual(@as(usize, 1), result.methods.len);
+        try std.testing.expectEqualStrings("spend", result.methods[0].name);
     }
 }
 

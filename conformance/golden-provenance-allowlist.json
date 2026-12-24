@@ -4220,6 +4220,15 @@
       "reviewer": "fix-session: fund28 F-0987 raw_script output names; independent review: remediation/reviews/group-fund28.md (Fable)",
       "date": "2026-12-24",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/negatives/f0529-public-constructor.json",
+      "sha256": "ce0b9da5a89412d6a37cf18243eac35920a29ce1d68cf7ffe436210cfa4e7cc1",
+      "verified-against": "second-implementation",
+      "reason": "F-0529 follow-up: NEW compiler vector, no existing golden moved. Three --ir programs taken from the arithmetic and multi-method fixtures with the constructor marked isPublic:true, two of them with assert(true) appended to the constructor. Each script is copied from the fixture's expected-script.hex, not stamped, because the constructor is no spend method and its flag must change nothing. Oracles actually run: conformance/negatives/f0529-public-constructor-parity.test.ts requires the TS, Go, Rust, Python, Ruby and Java compilers to emit them on --ir, and runs them on the real @bsv/sdk Spend. A Zig binary built on 2026-12-11 emits an extra dispatch arm for all three, and Spend accepts a key-less spend of the two whose constructor ends with an assert. The current Zig source was not run: the host has Zig 0.17.1 and the build needs the pinned 0.16.0.",
+      "reviewer": "fix-session: zigfu F-0529 public constructor",
+      "date": "2026-12-24",
+      "review-status": "pending"
     }
   ]
 }

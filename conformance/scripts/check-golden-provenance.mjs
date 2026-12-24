@@ -159,6 +159,8 @@ const GOLDEN_MATCHERS = [
   (p) => p === 'conformance/negatives/f0408-asm-pubkey-width-gate.json',
   // The same for a raw_script with several outputs (F-0987).
   (p) => p === 'conformance/negatives/f0987-raw-script-multi-output.json',
+  // The same for an --ir constructor marked public (F-0529).
+  (p) => p === 'conformance/negatives/f0529-public-constructor.json',
   // Decompiler baseline (self-produced coverage/idiom baseline).
   (p) => p === 'packages/decompiler/coverage-baseline.json',
   // Script-size regression baseline. The size gate compares each fixture's

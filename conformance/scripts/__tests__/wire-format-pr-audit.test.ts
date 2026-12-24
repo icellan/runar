@@ -1223,6 +1223,54 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     expect(withRaw([...PIN_PATH_SCOPE[RAW_MULTI]!], null, real).ok).toBe(true);
   });
 
+  // --- F-0529: the public constructor vector ---------------------------------
+  // Compiled by all seven compilers, so it covers their stack lowerers only.
+  const PUBLIC_CTOR = 'conformance/negatives/f0529-public-constructor.json';
+  const ctorVector = (scripts: unknown[] = ['aa', 'bb'], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ description: 'd', cases: scripts.map((scriptHex, i) => ({ name: `c${i}`, ir: 's', scriptHex })), ...over });
+  const withCtor = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, PUBLIC_CTOR], {
+      content: { sha256: () => null, pinContent: (p) => (p === PUBLIC_CTOR ? { before, after } : null) },
+    });
+
+  it('public constructor vector: a moved script covers the seven stack lowerers and no other wire-format file', () => {
+    const scope = [...PIN_PATH_SCOPE[PUBLIC_CTOR]!];
+    expect(scope).toEqual([...PIN_PATH_SCOPE[RAW_MULTI]!]);
+    expect(withCtor(scope, ctorVector(), ctorVector(['aa', 'cc'])).ok).toBe(true);
+    for (const f of scope) expect(withCtor([f], null, ctorVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('compilers/zig/src/passes/anf_lower.zig');
+    for (const p of others) {
+      expect(withCtor([p], null, ctorVector()).ok, p).toBe(false);
+      expect(withCtor([scope[0]!, p], null, ctorVector()).ok, `05-stack-lower.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(PUBLIC_CTOR)).map(([f]) => f))
+      .toEqual(['state-framing-stack-lower']);
+  });
+
+  it('public constructor vector: prose, program-only, deleted, empty or broken content does not count', () => {
+    const file = ['compilers/zig/src/passes/stack_lower.zig'];
+    const cases: Array<[string, string | null]> = [
+      ['description', ctorVector(undefined, { description: 'rewritten' })],
+      ['program', ctorVector().replace('"ir":"s"', '"ir":"t"')],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['no cases', ctorVector([])],
+      ['an empty script', ctorVector(['aa', ''])],
+    ];
+    for (const [name, after] of cases) expect(withCtor(file, ctorVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, PUBLIC_CTOR]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('public constructor vector: the test beside it is no pin, and the checked-in file is readable as one', () => {
+    expect(pinKindOf('conformance/negatives/f0529-public-constructor-parity.test.ts')).toBeNull();
+    const real = readFileSync(join(REPO_ROOT, PUBLIC_CTOR), 'utf8');
+    expect(withCtor([...PIN_PATH_SCOPE[PUBLIC_CTOR]!], null, real).ok).toBe(true);
+  });
+
   // --- F-0125 review round 2 -------------------------------------------------
   // A real-crypto witness only evidences what its KIND executes: `stateful`
   // drives deploy → call through the TS SDK on the real engine; `stateless-
@@ -2147,6 +2195,9 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // lowerer: input they cannot lower is refused where it became 0, OP_0, OP_1
     // or nothing. No accepted program reaches those arms, so no pinned byte can
     // move. Each is spent, and must be deleted, on the next edit to its file.
+    // 2026-12-24 — the `stack_lower.zig` entry of F-0529 is SPENT and deleted: the
+    // file now skips a constructor marked public, which is not refuse-only, and
+    // the public-constructor vector covers it.
     const entries = loadExceptions(REPO_ROOT);
     const zigReviewer =
       'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
@@ -2168,7 +2219,6 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       'compilers/ruby/lib/runar_compiler/codegen/emit.rb': { expires: '2027-06-22', reviewer: fund29Reviewer },
       'compilers/ruby/lib/runar_compiler/frontend/anf_lower.rb': { expires: '2027-06-22', reviewer: fund29Reviewer },
       'compilers/rust/src/frontend/anf_lower.rs': { expires: '2027-06-22', reviewer: fund29Reviewer },
-      'compilers/zig/src/passes/stack_lower.zig': { expires: '2027-06-22', reviewer: fund29Reviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an

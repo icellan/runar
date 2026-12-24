@@ -437,6 +437,8 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   'conformance/negatives/f0408-asm-pubkey-width-gate.json',
   // Compiler vector for a raw_script with several outputs (F-0987). Same rules.
   'conformance/negatives/f0987-raw-script-multi-output.json',
+  // Compiler vector for an --ir constructor marked public (F-0529). Same rules.
+  'conformance/negatives/f0529-public-constructor.json',
   // Real-crypto execution witnesses (accept/reject + expectedState). CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/witnesses/real-crypto/*.json',
@@ -458,6 +460,7 @@ export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/sdk-call/array-outputs-then-call.json',
   'conformance/negatives/f0408-asm-pubkey-width-gate.json',
   'conformance/negatives/f0987-raw-script-multi-output.json',
+  'conformance/negatives/f0529-public-constructor.json',
 ];
 
 /** Evidence ABOUT bytes, in a repo-level file rather than a tier's test root. */
@@ -576,6 +579,7 @@ const OUTPUTS_THEN_CALL_VECTOR = 'conformance/sdk-call/outputs-then-call.json';
 const ARRAY_OUTPUTS_VECTOR = 'conformance/sdk-call/array-outputs-then-call.json';
 const ASM_KEY_GATE_VECTOR = 'conformance/negatives/f0408-asm-pubkey-width-gate.json';
 const RAW_MULTI_OUTPUT_VECTOR = 'conformance/negatives/f0987-raw-script-multi-output.json';
+const PUBLIC_CONSTRUCTOR_VECTOR = 'conformance/negatives/f0529-public-constructor.json';
 
 /** The files the sdk-call vectors evidence: RunarContract in each SDK. */
 const SDK_CONTRACT_FILES = [
@@ -588,7 +592,7 @@ const SDK_CONTRACT_FILES = [
   'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java',
 ] as const;
 
-/** The stack lowerer of each compiler, the only wire file that places the width gate or names raw_script outputs. */
+/** The stack lowerer of each compiler, the only wire file that places the width gate, names raw_script outputs or picks the spend methods. */
 const STACK_LOWER_FILES = [
   'packages/runar-compiler/src/passes/05-stack-lower.ts',
   'compilers/go/codegen/stack.go',
@@ -608,8 +612,8 @@ const STACK_LOWER_FILES = [
  * `constructor-slot-splicing`: contract.ts never calls slot-layout.ts, and
  * ContractScript.java (the splicing itself) is pinned by the deploy-time hexes.
  *
- * The asm key gate and raw_script multi-output vectors are compiled by all seven
- * compilers. Their contracts have no transaction outputs, so they do not evidence
+ * The asm key gate, raw_script multi-output and public constructor vectors are
+ * compiled by all seven compilers. Their contracts have no transaction outputs, so they do not evidence
  * the framing in anf-lower.
  */
 export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
@@ -620,6 +624,7 @@ export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
   [ARRAY_OUTPUTS_VECTOR]: SDK_CONTRACT_FILES,
   [ASM_KEY_GATE_VECTOR]: STACK_LOWER_FILES,
   [RAW_MULTI_OUTPUT_VECTOR]: STACK_LOWER_FILES,
+  [PUBLIC_CONSTRUCTOR_VECTOR]: STACK_LOWER_FILES,
 };
 
 export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> = {
@@ -697,9 +702,9 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   // they carry post-state values and output sequences, not script bytes, so no
   // lowering change can move them (their `programs/` also hold .runar.ts
   // sources that cross-interpreter.test.ts compiles, but the compiled script is
-  // not what the expectation files pin). The asm key gate and raw_script
-  // multi-output vectors count for the seven stack lowerers of this family only
-  // (PIN_PATH_SCOPE).
+  // not what the expectation files pin). The asm key gate, raw_script
+  // multi-output and public constructor vectors count for the seven stack
+  // lowerers of this family only (PIN_PATH_SCOPE).
   'state-framing-stack-lower': [
     ...COMPILER_GOLDEN_PINS,
     ...SDK_OUTPUT_PINS,
@@ -707,6 +712,7 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
     ...REAL_CRYPTO_WITNESS_PINS,
     ASM_KEY_GATE_VECTOR,
     RAW_MULTI_OUTPUT_VECTOR,
+    PUBLIC_CONSTRUCTOR_VECTOR,
   ],
   // The cross-tier ANF-interpreter expectations are replayed by all seven SDK
   // interpreters; a stateful witness's expectedState is the TS interpreter's
@@ -926,6 +932,7 @@ const VECTOR_BYTES: Readonly<Record<string, (v: any) => unknown[]>> = {
   [ARRAY_OUTPUTS_VECTOR]: (v) => [v.first, v.withOutputs, v.after].flatMap(callTxs),
   [ASM_KEY_GATE_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
   [RAW_MULTI_OUTPUT_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
+  [PUBLIC_CONSTRUCTOR_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
 };
 
 /** The recorded bytes of a vector, or null if it has none or is unreadable. */
@@ -1421,6 +1428,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/sdk-call/array-outputs-then-call.json (the same with array state; SDK contract files only)');
     lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
     lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
+    lines.push('        conformance/negatives/f0529-public-constructor.json (--ir constructor marked public; stack lowerers only)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
     lines.push('The wire-format path(s) that need it, by family:');
@@ -1477,6 +1485,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-call/array-outputs-then-call.json    (the same with array state; SDK contract files only)');
   lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
   lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
+  lines.push('        conformance/negatives/f0529-public-constructor.json (--ir constructor marked public; stack lowerers only)');
   lines.push('        conformance/witnesses/real-crypto/*.json             (spends + expectedState)');
   lines.push('      An `input.json`, a runner, a generator or a note is NOT a pin, and a');
   lines.push('      tier-local unit test is only a WEAK pin — it never satisfies this gate');

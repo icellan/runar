@@ -104,14 +104,6 @@
       "expires": "2027-06-22",
       "sha256": "fa862d12215f82530e545c7c2b131a045af9d27465346af7baee78ed93519858",
       "reviewer": "fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)"
-    },
-    {
-      "path": "compilers/zig/src/passes/stack_lower.zig",
-      "reason": "refuse-only (F-0529): a public method that does not end with an assert is refused where OP_1 was appended; the source and --ir paths already refuse it before this point, so no pinned byte can move",
-      "date": "2026-12-24",
-      "expires": "2027-06-22",
-      "sha256": "6ddb6c4f0471a6808d34c83147124333cfb9fd6972b4f557be97cd161691c939",
-      "reviewer": "fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)"
     }
   ]
 }
