@@ -30,7 +30,8 @@ import { buildSourceTiers, judge, compileHex, REPO, type Tier } from './tier-har
  * What this proves, per tier: the two audit probes and the captures in a
  * helper, an `if` condition and an `else` arm are refused with the shared
  * sentence; the rule holds for every name in the shared arity table that takes
- * a fixed argument count; a count mismatch is refused too (by the type checker
+ * a fixed argument count, while a private method named like a compiler
+ * intrinsic is compiled like one with any other name; a count mismatch is refused too (by the type checker
  * or by R-189 in lowering, so only the verdict is pinned); so is the capture
  * with the name spelled in unicode escapes (verdict only); the KEEP rows
  * compile to the hex they had before the rule.
@@ -100,10 +101,29 @@ const KEEP: Array<{ name: string; text: string; hex: string }> = [
   { name: 'private toByteString, called with a literal (lowered as the built-in)', text: hashLock("  private toByteString(b: ByteString): ByteString { return b; }\n", 'preimage: ByteString', "assert(sha256(cat(preimage, toByteString('00'))) === this.h);"), hex: '01007ea80087' },
 ];
 
-/** name -> argument counts, from the TS tier's copy of the shared arity table. */
-function arityTable(): Array<[string, number]> {
+const counter = (helpers: string, body: string) => `import { StatefulSmartContract, assert } from 'runar-lang';
+
+class Counter extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+${helpers}
+  public inc(x: bigint) { ${body} }
+}
+`;
+const helper = (name: string, count: number) =>
+  `  private ${name}(${Array.from({ length: count }, (_, k) => `a${k}: bigint`).join(', ')}): bigint { return 1n; }\n`;
+const indexing = (helpers: string) => hashLock(helpers, 'preimage: ByteString, i: bigint', 'const b: ByteString = preimage[i]; assert(sha256(b) === this.h);');
+
+/**
+ * name -> argument counts of one table in the TS tier's copy of the shared
+ * arity file. One table at a time: `BUILTIN_ARITY` holds the built-ins,
+ * `INTRINSIC_ARITY` the calls only the compiler emits (F-0410).
+ */
+function arityTable(tableName: 'BUILTIN_ARITY' | 'INTRINSIC_ARITY'): Array<[string, number]> {
   const src = readFileSync(join(REPO, 'packages/runar-compiler/src/ir/builtin-arity.ts'), 'utf8');
-  return [...src.matchAll(/^ {2}(\w+): \[(\d+)/gm)].map((m) => [m[1]!, Number(m[2])]);
+  const block = new RegExp(`^const ${tableName}\\b[^\n]*\\{\n([\\s\\S]*?)^\\};`, 'm').exec(src)?.[1];
+  if (block === undefined) throw new Error(`${tableName} not found in builtin-arity.ts`);
+  return [...block.matchAll(/^ {2}(\w+): \[(\d+)/gm)].map((m) => [m[1]!, Number(m[2])]);
 }
 /** Lowered as the built-in even when a private method has the name. */
 const INTRINSIC_FIRST = ['assert', 'checkPreimage', 'extractPrevOutputScript', 'requireOutputP2PKH', 'continuationAmount', 'currentBlockHeight'];
@@ -158,7 +178,7 @@ describe('F-0029: a private method cannot replace a built-in call on .runar.ts',
   }
 
   it('the rule names every built-in of the shared arity table', () => {
-    const table = arityTable().filter(([name]) => !INTRINSIC_FIRST.includes(name) && !REFUSED_EARLIER.includes(name));
+    const table = arityTable('BUILTIN_ARITY').filter(([name]) => !INTRINSIC_FIRST.includes(name) && !REFUSED_EARLIER.includes(name));
     expect(table.length).toBeGreaterThan(100);
     const path = write(sweep(table), 'Sweep.runar.ts');
     const got = each((t) => {
@@ -166,6 +186,51 @@ describe('F-0029: a private method cannot replace a built-in call on .runar.ts',
       return `${j.verdict}; missing: ${table.filter(([name]) => !j.diag.includes(`so the call to '${name}' is ambiguous`)).map(([name]) => name).join(', ')}`;
     });
     expect(got).toEqual(each(() => 'rejected; missing: '));
+  }, 900_000);
+
+  // F-0410's intrinsic names are not built-ins: no source call spells one, and
+  // the calls the compiler emits are never handed to a method of the same name.
+  it('a private method named like a compiler intrinsic does not replace the emitted call', () => {
+    const intrinsics = arityTable('INTRINSIC_ARITY');
+    expect(intrinsics.map(([name]) => name).sort()).toEqual(['__array_access', 'computeStateOutput', 'computeStateOutputHash']);
+    const helpers = intrinsics.map(([name, count]) => helper(name, count)).join('');
+    // A stateful method (computeStateOutput*) and a byte index (__array_access).
+    // Each tier must answer the same with and without the methods. Ruby, Java
+    // and Zig do not lower a byte index (F-0166 ported it to four tiers), so
+    // there a refusal both ways is allowed; wherever it compiles, one script.
+    const cases = [
+      { plain: counter('', 'this.count++; assert(x > 0n);'), helped: counter(helpers, 'this.count++; assert(x > 0n);'), mustCompile: TIERS.map((t) => t.id) },
+      { plain: indexing(''), helped: indexing(helpers), mustCompile: ['ts', 'go', 'rust', 'python'] },
+    ];
+    for (const row of cases) {
+      const a = write(row.plain);
+      const b = write(row.helped);
+      for (const mode of [(t: Tier) => t, foldOff]) {
+        const outcome = (path: string) => each((t) => (judge(mode(t), path).verdict === 'rejected' ? 'rejected' : compileHex(mode(t), path)));
+        const plain = outcome(a);
+        const want = compileHex(mode(TIERS.find((t) => t.id === 'ts')!), a);
+        expect(plain).toEqual(each((t) => (!row.mustCompile.includes(t.id) && plain[t.id] === 'rejected' ? 'rejected' : want)));
+        expect(outcome(b)).toEqual(plain);
+      }
+    }
+    // With the method, a bare call is that method: the same script as under any
+    // other name, not the intrinsic.
+    for (const [name, count] of intrinsics) {
+      const args = Array(count).fill('x').join(', ');
+      const calling = (callee: string) => write(counter(helper(callee, count), `const r = ${callee}(${args}); this.count++; assert(r === x);`));
+      const renamed = calling('own');
+      const named = calling(name);
+      for (const mode of [(t: Tier) => t, foldOff]) {
+        const want = compileHex(mode(TIERS.find((t) => t.id === 'ts')!), renamed);
+        expect(each((t) => compileHex(mode(t), renamed)), name).toEqual(each(() => want));
+        expect(each((t) => compileHex(mode(t), named)), name).toEqual(each(() => want));
+      }
+    }
+    // Without a method of that name, a source program cannot call one at all.
+    for (const [name, count] of intrinsics) {
+      const path = write(counter('', `const r = ${name}(${Array(count).fill('x').join(', ')}); assert(x > 0n);`));
+      expect(each((t) => judge(t, path).verdict), name).toEqual(each(() => 'rejected'));
+    }
   }, 900_000);
 
   for (const row of KEEP) {
