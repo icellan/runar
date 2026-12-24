@@ -27,13 +27,18 @@ require 'runar/sdk'
 #
 # Proves: the Ruby SDK's +claim()+ call on a zero-mutable-field
 # StatefulSmartContract broadcasts a tx whose actual fee (computed from the
-# REAL broadcast bytes this spec parses itself: sum of known input satoshis
-# minus sum of output satoshis) meets the 100 sat/KB floor MockProvider's
-# fee rate reports.
+# REAL broadcast bytes this spec parses itself: sum of input satoshis, each
+# input valued by the deploy tx output it spends, minus sum of output
+# satoshis) meets the 100 sat/KB floor MockProvider's fee rate reports.
+#
+# F-0978: this spec used to assume that the second input was the seeded
+# 100,000-sat coin. Deploy spends that coin and the call spends the deploy's
+# CHANGE, so the fee it computed was thousands of sats too high and a call
+# missing the N-227 rebuild still passed.
 #
 # Does NOT prove on-chain acceptance: Ruby ships no ScriptVM (see CLAUDE.md),
 # and MockProvider's own broadcast check here is value-conservation /
-# non-vacuity, not a real script interpreter — the TS/Go/Rust/Python SDK
+# non-vacuity, not a real script interpreter — the TS/Go/Python SDK
 # tests cover the spend. Also does not prove the same fix in TypeScript
 # (already fixed, N-085), Go, Rust, Python, Zig or Java — each tier is a
 # separate item slot — nor anything about continuation-bearing (non-empty
@@ -82,8 +87,8 @@ RSpec.describe 'N-227 zero-mutable-field StatefulSmartContract call fee floor' d
     Runar::SDK::RunarArtifact.from_json(RunarCompiler.artifact_to_json(RunarCompiler.compile_from_source(path)))
   end
 
-  # Minimal raw-tx hex parser: just enough to sum output satoshis and count
-  # inputs. Deliberately independent of any crate/library's internal tx
+  # Minimal raw-tx hex parser: returns [[prev txid in display order, prev
+  # index] per input, satoshis per output]. Deliberately independent of any crate/library's internal tx
   # types — reads the standard non-segwit Bitcoin tx wire format directly
   # off the bytes the SDK broadcast.
   def parse_tx(hex_str)
@@ -113,22 +118,24 @@ RSpec.describe 'N-227 zero-mutable-field StatefulSmartContract call fee floor' d
 
     pos += 4 # version
     input_count = read_varint.call
-    input_count.times do
+    outpoints = Array.new(input_count) do
+      outpoint = [bytes[pos, 32].reverse.unpack1('H*'), bytes[pos + 32, 4].unpack1('V')]
       pos += 32 + 4 # prev txid + prev index
       script_len = read_varint.call
       pos += script_len
       pos += 4 # sequence
+      outpoint
     end
     output_count = read_varint.call
-    total_output_satoshis = 0
-    output_count.times do
-      total_output_satoshis += bytes[pos, 8].unpack1('q<')
+    output_satoshis = Array.new(output_count) do
+      satoshis = bytes[pos, 8].unpack1('q<')
       pos += 8
       script_len = read_varint.call
       pos += script_len
+      satoshis
     end
 
-    [input_count, total_output_satoshis]
+    [outpoints, output_satoshis]
   end
 
   it 'claim() is accepted by MockProvider with the fee floor enforced' do
@@ -148,24 +155,25 @@ RSpec.describe 'N-227 zero-mutable-field StatefulSmartContract call fee floor' d
       ))
 
       contract = Runar::SDK::RunarContract.new(art, [caller_pub_key])
-      contract.deploy(provider, signer, Runar::SDK::DeployOptions.new(satoshis: 5_000, change_address: caller_address))
+      deploy_txid, = contract.deploy(provider, signer, Runar::SDK::DeployOptions.new(satoshis: 5_000, change_address: caller_address))
 
       # claim(sig, txPreimage): both auto-resolved (nil => SDK fills Sig +
       # SigHashPreimage). is_stateful is false here, so neither param is
       # hidden from the caller — mirrors the TS N-085 repro's [null, null].
       contract.call('claim', [nil, nil], provider, signer)
 
-      call_hex = provider.get_broadcasted_txs.last
-      input_count, total_out = parse_tx(call_hex)
+      expect(provider.get_broadcasted_txs.length).to eq(2)
+      deploy_hex, call_hex = provider.get_broadcasted_txs
+      _, deploy_outputs = parse_tx(deploy_hex)
+      outpoints, call_outputs = parse_tx(call_hex)
 
-      # Total input value: the contract's own deployed UTXO (5000 sats) plus,
-      # if more than one input is present, the ONE funding UTXO this spec
-      # registered (100000 sats) — this spec controls the entire UTXO
-      # universe, so the input count alone determines which UTXOs were spent.
-      total_in = 5_000
-      total_in += 100_000 if input_count > 1
+      # Total input value: every coin the call can spend is an output of the
+      # deploy tx (the contract coin and the deploy change), so look each input
+      # up there. MockProvider names a broadcast by the txid deploy returned.
+      expect(outpoints.map(&:first).uniq).to eq([deploy_txid])
+      total_in = outpoints.sum { |_, vout| deploy_outputs.fetch(vout) }
 
-      actual_fee = total_in - total_out
+      actual_fee = total_in - call_outputs.sum
       fee_rate = provider.get_fee_rate
       tx_size_bytes = call_hex.length / 2
       required_fee = (tx_size_bytes * fee_rate / 1000.0).ceil
