@@ -168,7 +168,7 @@ Options:
                         --source, and again via its own --emit-ir -> --ir,
                         and require the two artifacts to be equal except for
                         the build clock and the source map (known gap:
-                        Zig's anf is not compared). TS compares the
+                        Zig's anf on oversize-bigint-shift). TS compares the
                         contractName, script and asm its --from-ir writes.
                         The per-fixture \`compilers\` allowlist scopes it.
   --prebuild            Pre-build all native compiler binaries (Go, Rust, Zig,

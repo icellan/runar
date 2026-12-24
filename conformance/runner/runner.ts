@@ -2219,10 +2219,12 @@ const ROUND_TRIP_IGNORED = new Set(['buildTimestamp', 'sourceMap']);
 /**
  * KNOWN GAP (F-0290): Zig's artifact writes an integer past 2^53 - 1 in `anf`
  * as a bare JSON number, where its own --emit-ir and the other tiers write
- * "<n>n", so `anf` differs on oversize-bigint-shift. Remove this entry together
- * with the fix in compilers/zig/src/codegen/emit.zig (emitConstValueJson).
+ * "<n>n", so `anf` differs on oversize-bigint-shift, the only fixture with such an
+ * integer. Keyed `<tier>:<contractName>`; every other contract is compared in
+ * full. Remove this entry together with the fix in
+ * compilers/zig/src/codegen/emit.zig (emitConstValueJson).
  */
-const ROUND_TRIP_KNOWN_GAPS: Readonly<Record<string, readonly string[]>> = { zig: ['anf'] };
+const ROUND_TRIP_KNOWN_GAPS: Readonly<Record<string, readonly string[]>> = { 'zig:OversizeBigintShift': ['anf'] };
 
 function roundTripDiffs(
   id: string,
@@ -2305,8 +2307,9 @@ export function compareRoundTripArtifacts(
   }
   // F-0290: every field either artifact has, not a chosen few, so a field added
   // later is compared without anyone remembering this list.
+  const knownGaps = ROUND_TRIP_KNOWN_GAPS[`${id}:${String(direct.contractName)}`] ?? [];
   const fields = [...new Set([...Object.keys(direct), ...Object.keys(viaIr)])]
-    .filter((f) => !ROUND_TRIP_IGNORED.has(f) && !ROUND_TRIP_KNOWN_GAPS[id]?.includes(f));
+    .filter((f) => !ROUND_TRIP_IGNORED.has(f) && !knownGaps.includes(f));
   errors.push(...roundTripDiffs(id, fields, direct, viaIr));
   return errors;
 }
