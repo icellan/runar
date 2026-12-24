@@ -87,8 +87,8 @@ func (c *FunctionPatterns) Scale(sig runar.Sig, numerator runar.Bigint, denomina
 	c.Balance = scaleValue(c.Balance, numerator, denominator)
 }
 
-// Normalize clamps the balance to a range and rounds down to the nearest
-// step size. Demonstrates composing multiple standalone helpers.
+// Normalize clamps the balance to [lo, hi] and rounds it toward zero to a multiple of
+// a positive step: -40, [-100, 100], step 16 gives -32. Composes standalone helpers.
 func (c *FunctionPatterns) Normalize(sig runar.Sig, lo runar.Bigint, hi runar.Bigint, step runar.Bigint) {
 	c.requireOwner(sig)
 
@@ -142,7 +142,7 @@ func clampValue(value runar.Bigint, lo runar.Bigint, hi runar.Bigint) runar.Bigi
 	return runar.Clamp(value, lo, hi)
 }
 
-// roundDown rounds a value down to the nearest multiple of step.
+// roundDown rounds a value toward zero to a multiple of a positive step: 7777 gives 7000 (step 1000), -40 gives -32 (step 16).
 // Demonstrates a standalone helper with arithmetic: value - (value % step).
 func roundDown(value runar.Bigint, step runar.Bigint) runar.Bigint {
 	remainder := runar.Safemod(value, step)

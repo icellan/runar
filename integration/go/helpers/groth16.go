@@ -4,31 +4,22 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/icellan/runar/compilers/go/codegen"
 	"github.com/icellan/runar/packages/runar-go/bn254witness"
 )
 
-// BuildGroth16WALockingScript generates the Bitcoin Script hex for a
-// witness-assisted Groth16 verifier with the given VK config. The locking
-// script has no constructor slots — the VK is baked into the script at
-// emit time. Use this with the runar-go SDK or raw TX helpers to protect
-// a UTXO.
-//
-// This produces only the verifier body (no method-dispatch framing), since
-// Emit() wraps single-method programs with no preamble.
-func BuildGroth16WALockingScript(config codegen.Groth16Config) (string, error) {
-	var ops []codegen.StackOp
-	codegen.EmitGroth16VerifierWitnessAssisted(func(op codegen.StackOp) {
-		ops = append(ops, op)
-	}, config)
-
-	method := codegen.StackMethod{Name: "groth16wa", Ops: ops}
-	result, err := codegen.Emit([]codegen.StackMethod{method})
-	if err != nil {
-		return "", fmt.Errorf("emit groth16 WA locking script: %w", err)
-	}
-	return result.ScriptHex, nil
-}
+// There is deliberately no locking-script builder here (F-0104). This
+// package used to export BuildGroth16WALockingScript, which emitted the raw
+// codegen.EmitGroth16VerifierWitnessAssisted verifier and described it as
+// UTXO protection. That verifier does NOT bind public inputs and has no
+// owner signature: anyone holding an honest proof of ANY statement under
+// the same verifying key can spend it, and an observer can re-attach a
+// broadcast witness to a transaction paying themselves. Deploy Groth16
+// verifiers through the bound path instead: compiler.CompileGroth16WA (or
+// `runarc groth16-wa --pub ...`), runar.NewGroth16WAContract, Deploy with
+// an owner key, and CallWithWitness with a
+// bn254witness.BuildFromProofWithInputs witness. The raw builder the
+// regtest verifier-math test needs lives in groth16_wa_test.go, which is
+// build-tagged test code and cannot be imported.
 
 // BuildGroth16WAUnlockingScript serializes a witness bundle as the
 // unlocking script hex. Witness values are pushed in the same order the

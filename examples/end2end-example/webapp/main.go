@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/icellan/runar/compilers/go/ir"
 )
 
@@ -68,6 +69,29 @@ type GameState struct {
 	ContractTxid  string `json:"contractTxid"`
 	ContractVout  uint32 `json:"-"`
 
+	// pendingFundingTx is the signed funding tx of this round when its
+	// broadcast got no answer from the node (F-0100): it may be in the
+	// mempool, paying into a script only this game's keys can spend. While it
+	// is set the bets are frozen and a retry only ever reconciles or resends
+	// these exact bytes; rebuilding could orphan a contract the app has no
+	// record of. Empty otherwise.
+	pendingFundingTx string
+
+	// pendingInit is a re-initialization that has not finished (F-0751): the
+	// replacement wallets, the oracle key and the funding payments already made
+	// to them. The live game fields are untouched until it completes. Nil
+	// otherwise.
+	pendingInit *pendingInit
+
+	// pendingSettle is this round's settlement once it is committed: the
+	// oracle price, the winner and the signed settle spend (F-0127). It is set
+	// before the spend is broadcast and cleared only when the round completes,
+	// or when the node proves nothing was sent. While it is set, a reveal never
+	// rolls a new price: it adopts the spend by txid or resends these exact
+	// bytes, so a spend the node may already hold is never contradicted by a
+	// second one. Nil otherwise.
+	pendingSettle *pendingSettle
+
 	AlicePubKey string `json:"alicePubKey"`
 	BobPubKey   string `json:"bobPubKey"`
 	AliceAddr   string `json:"aliceAddr"`
@@ -81,14 +105,43 @@ type GameState struct {
 	// matching parser via the filename extension in compiler.go.
 	Lang string `json:"lang"`
 
-	AliceUTXO *UTXO `json:"-"`
-	BobUTXO   *UTXO `json:"-"`
+	// AliceUTXO / BobUTXO are the output each wallet funds the next contract
+	// from (always the wallet's largest tracked output). AliceSpare /
+	// BobSpare are every other output the wallet owns, such as a settlement
+	// payout, so the displayed balance is what the wallet really holds
+	// (F-0281).
+	AliceUTXO  *UTXO   `json:"-"`
+	BobUTXO    *UTXO   `json:"-"`
+	AliceSpare []*UTXO `json:"-"`
+	BobSpare   []*UTXO `json:"-"`
 
 	// Oracle is the Rabin key whose signature on the price settles a round
 	// (F-162). Its factors never leave this process.
 	Oracle *RabinKey `json:"-"`
 
 	Log []LogEntry `json:"log"`
+}
+
+// pendingInit holds a replacement wallet pair while /api/init is still funding
+// it (F-0751). aliceTxid / bobTxid are the funding payments the node accepted.
+type pendingInit struct {
+	alice, bob         *Wallet
+	oracle             *RabinKey
+	lang               string
+	aliceTxid, bobTxid string
+	log                []LogEntry
+}
+
+// pendingSettle is a committed settlement of the current round (F-0127).
+type pendingSettle struct {
+	oracle      int
+	winner      string
+	winnerP2PKH string
+	txHex       string
+	// mayBeSent is set once a broadcast of txHex got any outcome other than
+	// "nothing sent"; from then on a node refusal no longer proves the spend
+	// is absent.
+	mayBeSent bool
 }
 
 type LogEntry struct {
@@ -156,9 +209,13 @@ func jsonError(w http.ResponseWriter, msg string, code int) {
 func handleInit(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -175,8 +232,9 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 	// F-056: a deployed PriceBet commits to the current Alice/Bob pubkeys and
 	// only their private keys (held nowhere but here) can spend it. Replacing
 	// them mid-round strands the contract UTXO for good, so re-init is allowed
-	// only from the idle/settled phases. "funding" is reachable only after an
-	// init that failed part-way, before any contract exists.
+	// only from the idle/settled phases. "funding" is no longer entered (F-0751
+	// keeps a part-way init in pendingInit) but stays allowed: no contract can
+	// exist in it.
 	switch game.Phase {
 	case "init", "funding", "ready", "complete":
 	default:
@@ -184,85 +242,104 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	game.Lang = normalizeLang(req.Lang)
+	// F-0751: the replacement game is built in pendingInit and only copied into
+	// the live fields once it is complete, so a failure part-way never leaves
+	// new addresses beside old balances or outpoints, and the existing ready
+	// game stays usable. The wallets and the funding payments already made
+	// stay in pendingInit, so a retry reuses and finishes them instead of
+	// minting another pair and stranding what was already paid to the first.
+	p := game.pendingInit
+	if p == nil {
+		alice, err := newWallet()
+		if err != nil {
+			jsonError(w, fmt.Sprintf("create alice wallet: %v", err), 500)
+			return
+		}
 
-	alice, err := newWallet()
-	if err != nil {
-		jsonError(w, fmt.Sprintf("create alice wallet: %v", err), 500)
-		return
+		bob, err := newWallet()
+		if err != nil {
+			jsonError(w, fmt.Sprintf("create bob wallet: %v", err), 500)
+			return
+		}
+
+		oracle, err := newRabinKey()
+		if err != nil {
+			jsonError(w, fmt.Sprintf("create oracle key: %v", err), 500)
+			return
+		}
+		p = &pendingInit{alice: alice, bob: bob, oracle: oracle}
+		game.pendingInit = p
+	}
+	p.lang = normalizeLang(req.Lang)
+
+	if p.aliceTxid == "" {
+		txid, err := fundWallet(p.alice.Address, 10.0)
+		if err != nil {
+			jsonError(w, fmt.Sprintf("fund alice: %v", err), 500)
+			return
+		}
+		p.aliceTxid = txid
+		p.log = append(p.log, LogEntry{
+			Message: "Alice funded: 10 BTC",
+			Txid:    txid,
+			Type:    "fund",
+		})
 	}
 
-	bob, err := newWallet()
-	if err != nil {
-		jsonError(w, fmt.Sprintf("create bob wallet: %v", err), 500)
-		return
+	if p.bobTxid == "" {
+		txid, err := fundWallet(p.bob.Address, 10.0)
+		if err != nil {
+			jsonError(w, fmt.Sprintf("fund bob: %v", err), 500)
+			return
+		}
+		p.bobTxid = txid
+		p.log = append(p.log, LogEntry{
+			Message: "Bob funded: 10 BTC",
+			Txid:    txid,
+			Type:    "fund",
+		})
 	}
-
-	oracle, err := newRabinKey()
-	if err != nil {
-		jsonError(w, fmt.Sprintf("create oracle key: %v", err), 500)
-		return
-	}
-
-	game.Alice = alice
-	game.Bob = bob
-	game.Oracle = oracle
-	game.AlicePubKey = alice.PubKeyHex
-	game.BobPubKey = bob.PubKeyHex
-	game.AliceAddr = alice.Address
-	game.BobAddr = bob.Address
-	game.History = nil
-	game.Log = nil
-	game.Round = 0
-	game.Phase = "funding"
-
-	aliceTxid, err := fundWallet(alice.Address, 10.0)
-	if err != nil {
-		jsonError(w, fmt.Sprintf("fund alice: %v", err), 500)
-		return
-	}
-	game.Log = append(game.Log, LogEntry{
-		Message: "Alice funded: 10 BTC",
-		Txid:    aliceTxid,
-		Type:    "fund",
-	})
-
-	bobTxid, err := fundWallet(bob.Address, 10.0)
-	if err != nil {
-		jsonError(w, fmt.Sprintf("fund bob: %v", err), 500)
-		return
-	}
-	game.Log = append(game.Log, LogEntry{
-		Message: "Bob funded: 10 BTC",
-		Txid:    bobTxid,
-		Type:    "fund",
-	})
 
 	if err := mine(1); err != nil {
 		jsonError(w, fmt.Sprintf("mine: %v", err), 500)
 		return
 	}
 
-	aliceUTXO, err := findUTXO(aliceTxid, alice.P2PKH)
+	aliceUTXO, err := findUTXO(p.aliceTxid, p.alice.P2PKH)
 	if err != nil {
 		jsonError(w, fmt.Sprintf("find alice utxo: %v", err), 500)
 		return
 	}
-	game.AliceUTXO = aliceUTXO
-	game.Alice.Balance = int64(aliceUTXO.Satoshis)
 
-	bobUTXO, err := findUTXO(bobTxid, bob.P2PKH)
+	bobUTXO, err := findUTXO(p.bobTxid, p.bob.P2PKH)
 	if err != nil {
 		jsonError(w, fmt.Sprintf("find bob utxo: %v", err), 500)
 		return
 	}
-	game.BobUTXO = bobUTXO
-	game.Bob.Balance = int64(bobUTXO.Satoshis)
 
+	// Everything the replacement needs is in hand: commit it in one step.
+	game.Lang = p.lang
+	game.Alice = p.alice
+	game.Bob = p.bob
+	game.Oracle = p.oracle
+	game.AlicePubKey = p.alice.PubKeyHex
+	game.BobPubKey = p.bob.PubKeyHex
+	game.AliceAddr = p.alice.Address
+	game.BobAddr = p.bob.Address
+	game.History = nil
+	game.Log = p.log
+	game.Round = 0
+	game.AliceUTXO = aliceUTXO
+	game.AliceSpare = nil
+	game.Alice.Balance = int64(aliceUTXO.Satoshis)
+	game.BobUTXO = bobUTXO
+	game.BobSpare = nil
+	game.Bob.Balance = int64(bobUTXO.Satoshis)
 	game.AliceBalance = game.Alice.Balance
 	game.BobBalance = game.Bob.Balance
 	game.Inited = true
 	game.Phase = "ready"
+	game.pendingInit = nil
 
 	jsonResponse(w, game)
 }
@@ -270,7 +347,7 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 func handleState(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
+	game := readSessionFor(w, r)
 	game.mu.Lock()
 	defer game.mu.Unlock()
 	jsonResponse(w, game)
@@ -279,9 +356,13 @@ func handleState(w http.ResponseWriter, r *http.Request) {
 func handleNewRound(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -317,9 +398,13 @@ func handleNewRound(w http.ResponseWriter, r *http.Request) {
 func handleBet(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -345,9 +430,19 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// F-0100: both bets are set in "betting" only after deployContract failed
+	// for this round. When nothing reached the node, no contract can exist and
+	// the round's bets start over from this request. When a funding tx may
+	// have been broadcast, the bets are frozen: a request restating a recorded
+	// bet retries the deploy, any other is refused below as "already bet".
+	if game.AliceBet != "" && game.BobBet != "" && game.pendingFundingTx == "" {
+		game.AliceBet, game.BobBet = "", ""
+	}
+	retry := game.pendingFundingTx != ""
+
 	switch req.Player {
 	case "alice":
-		if game.AliceBet != "" {
+		if game.AliceBet != "" && !(retry && game.AliceBet == req.Choice) {
 			jsonError(w, "alice already bet", 400)
 			return
 		}
@@ -360,7 +455,7 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "bob":
-		if game.BobBet != "" {
+		if game.BobBet != "" && !(retry && game.BobBet == req.Choice) {
 			jsonError(w, "bob already bet", 400)
 			return
 		}
@@ -385,6 +480,60 @@ func handleBet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonResponse(w, game)
+}
+
+// applyTx updates one wallet's tracked outputs for a transaction this app
+// built: every outpoint tx spends is dropped, every output of tx paying
+// p2pkhHex is added, and everything else stays. The largest remaining output
+// becomes the funding output and the rest are the spares; the funding output
+// is nil when the wallet holds nothing.
+func applyTx(primary *UTXO, spare []*UTXO, tx *transaction.Transaction, p2pkhHex string) (*UTXO, []*UTXO) {
+	spent := map[string]bool{}
+	for _, in := range tx.Inputs {
+		spent[fmt.Sprintf("%s:%d", in.SourceTXID.String(), in.SourceTxOutIndex)] = true
+	}
+	var all []*UTXO
+	if primary != nil {
+		all = append(all, primary)
+	}
+	all = append(all, spare...)
+	var kept []*UTXO
+	for _, u := range all {
+		if !spent[fmt.Sprintf("%s:%d", u.Txid, u.Vout)] {
+			kept = append(kept, u)
+		}
+	}
+	txid := tx.TxID().String()
+	for i, o := range tx.Outputs {
+		if o.LockingScript != nil && o.LockingScript.String() == p2pkhHex {
+			kept = append(kept, &UTXO{Txid: txid, Vout: uint32(i), Satoshis: o.Satoshis, Script: p2pkhHex})
+		}
+	}
+	best := -1
+	for i, u := range kept {
+		if best < 0 || u.Satoshis > kept[best].Satoshis {
+			best = i
+		}
+	}
+	if best < 0 {
+		return nil, nil
+	}
+	rest := make([]*UTXO, 0, len(kept)-1)
+	rest = append(rest, kept[:best]...)
+	rest = append(rest, kept[best+1:]...)
+	return kept[best], rest
+}
+
+// holdingsSats is the total a wallet holds across its tracked outputs.
+func holdingsSats(primary *UTXO, spare []*UTXO) int64 {
+	var total int64
+	if primary != nil {
+		total += int64(primary.Satoshis)
+	}
+	for _, u := range spare {
+		total += int64(u.Satoshis)
+	}
+	return total
 }
 
 // overUnder returns the wallets that bet "over" and "under".
@@ -439,50 +588,56 @@ func settleRound(game *GameState, price int64) (txHex, winner, winnerP2PKH strin
 
 // deployContract builds and broadcasts the contract funding tx for ONE
 // visitor's game (R-152: it used to reach for the package-level singleton).
+//
+// F-0100: a failure before the node accepted the tx leaves the game in
+// "betting" with both bets set; handleBet then lets the visitor retry. A
+// retry after an unknown broadcast outcome reuses pendingFundingTx instead of
+// compiling and building again.
 func deployContract(game *GameState) error {
-	scriptHex, err := gameLockingScript(game)
+	txHex := game.pendingFundingTx
+	if txHex == "" {
+		scriptHex, err := gameLockingScript(game)
+		if err != nil {
+			return fmt.Errorf("compile: %w", err)
+		}
+		game.LockingScript = scriptHex
+
+		if game.AliceUTXO == nil || game.BobUTXO == nil {
+			return fmt.Errorf("build funding tx: a wallet has no spendable output")
+		}
+		txHex, err = buildFundingTx(game.Alice, game.Bob, game.AliceUTXO, game.BobUTXO, scriptHex, contractSats)
+		if err != nil {
+			return fmt.Errorf("build funding tx: %w", err)
+		}
+	}
+
+	txid, err := sendFundingTx(game, txHex)
 	if err != nil {
-		return fmt.Errorf("compile: %w", err)
+		return err
 	}
-	game.LockingScript = scriptHex
+	game.pendingFundingTx = ""
 
-	aliceContrib := uint64(contractSats / 2)
-	bobContrib := uint64(contractSats) - aliceContrib
-
-	txHex, err := buildFundingTx(game.Alice, game.Bob, game.AliceUTXO, game.BobUTXO, scriptHex, contractSats)
-	if err != nil {
-		return fmt.Errorf("build funding tx: %w", err)
-	}
-
-	txid, err := broadcastTx(txHex)
-	if err != nil {
-		return fmt.Errorf("broadcast funding tx: %w", err)
-	}
-
-	if err := mine(1); err != nil {
-		return fmt.Errorf("mine: %w", err)
-	}
-
+	// F-0099: record the contract the moment the node accepts the funding tx.
+	// From here the coins sit in a script only this game's keys can spend, so
+	// the game must be "deployed" (protected from session eviction, and the
+	// phase reveal settles from) even if mining the block below fails. The
+	// wallet change lookups use getrawtransaction, which sees mempool txs.
 	game.ContractTxid = txid
 	game.ContractVout = 0
 
-	aliceChange := game.AliceUTXO.Satoshis - aliceContrib
-	bobChange := game.BobUTXO.Satoshis - bobContrib
-
-	aliceUTXOs, _ := findAllUTXOs(txid, game.Alice.P2PKH)
-	if len(aliceUTXOs) > 0 {
-		game.AliceUTXO = aliceUTXOs[0]
-		aliceChange = aliceUTXOs[0].Satoshis
+	// F-0282: what each wallet holds now comes from the funding tx this app
+	// built and the node accepted, not from a lookup that can fail or come
+	// back empty while the consumed inputs are still tracked as current.
+	// F-0281: outputs the wallet owned and the tx did not spend stay tracked.
+	fundingTx, err := transaction.NewTransactionFromHex(txHex)
+	if err != nil {
+		return fmt.Errorf("parse funding tx: %w", err)
 	}
+	game.AliceUTXO, game.AliceSpare = applyTx(game.AliceUTXO, game.AliceSpare, fundingTx, game.Alice.P2PKH)
+	game.BobUTXO, game.BobSpare = applyTx(game.BobUTXO, game.BobSpare, fundingTx, game.Bob.P2PKH)
 
-	bobUTXOs, _ := findAllUTXOs(txid, game.Bob.P2PKH)
-	if len(bobUTXOs) > 0 {
-		game.BobUTXO = bobUTXOs[0]
-		bobChange = bobUTXOs[0].Satoshis
-	}
-
-	game.Alice.Balance = int64(aliceChange)
-	game.Bob.Balance = int64(bobChange)
+	game.Alice.Balance = holdingsSats(game.AliceUTXO, game.AliceSpare)
+	game.Bob.Balance = holdingsSats(game.BobUTXO, game.BobSpare)
 	game.AliceBalance = game.Alice.Balance
 	game.BobBalance = game.Bob.Balance
 
@@ -494,15 +649,115 @@ func deployContract(game *GameState) error {
 		Type:    "deploy",
 	})
 
+	if err := mine(1); err != nil {
+		return fmt.Errorf("mine: %w", err)
+	}
+
 	return nil
+}
+
+// sendFundingTx gets txHex into the node's mempool and returns its txid.
+//
+// It tells apart the two ways a broadcast can fail (F-0100):
+//   - nothing sent: the node answered the send with a JSON-RPC error object AND
+//     answered a lookup of the tx's txid with "not found" (-5). Only that pair
+//     proves no contract exists, so only then may the caller build again. An
+//     error object alone does not: a node or a gateway in front of it can
+//     accept the tx and still reply with an error.
+//   - outcome unknown: anything else (transport error, lost or unreadable
+//     reply, a lookup that fails any other way). The tx may be in the mempool,
+//     so the exact bytes are kept in game.pendingFundingTx and every later
+//     attempt first asks the node for that txid and otherwise resends the same
+//     bytes. Once pending, a node refusal does not clear it either: the node
+//     may be refusing because it already has the tx (or a block does).
+//
+// Whenever the node has the txid, the tx is adopted as sent.
+func sendFundingTx(game *GameState, txHex string) (string, error) {
+	tx, err := transaction.NewTransactionFromHex(txHex)
+	if err != nil {
+		return "", fmt.Errorf("parse funding tx: %w", err)
+	}
+	txid, nothingSent, err := sendTxOnce(txHex, tx.TxID().String(), game.pendingFundingTx != "")
+	if err == nil {
+		return txid, nil
+	}
+	if nothingSent {
+		return "", fmt.Errorf("broadcast funding tx (refused by the node, nothing sent; bet again to retry): %w", err)
+	}
+	game.pendingFundingTx = txHex
+	return "", fmt.Errorf("broadcast funding tx (outcome unknown; bet the same choice again to retry the same transaction): %w", err)
+}
+
+// sendTxOnce broadcasts txHex (whose txid is localTxid) and returns the txid
+// the node holds. mayBeSent says an earlier attempt may already have reached
+// the node; the tx is then first looked up and adopted if the node has it.
+//
+// On failure, nothingSent is true only when this is a first attempt, the node
+// answered the send with a typed JSON-RPC error, AND it answered a lookup of
+// localTxid with a typed -5 "not found". Every other failure may have left the
+// tx in the mempool, and the caller must keep the exact bytes (F-0100, F-0127).
+func sendTxOnce(txHex, localTxid string, mayBeSent bool) (txid string, nothingSent bool, err error) {
+	if mayBeSent && nodeHasTx(localTxid) == txKnown {
+		return localTxid, false, nil
+	}
+
+	txid, err = broadcastTx(txHex)
+	if err == nil {
+		return txid, false, nil
+	}
+	var nodeErr *rpcError
+	if !mayBeSent && errors.As(err, &nodeErr) {
+		switch nodeHasTx(localTxid) {
+		case txKnown:
+			return localTxid, false, nil
+		case txNotFound:
+			return "", true, err
+		}
+	}
+	return "", false, err
+}
+
+type txLookup int
+
+const (
+	txUnknown txLookup = iota
+	txKnown
+	txNotFound
+)
+
+// rpcNoSuchTx is bitcoind's RPC_INVALID_ADDRESS_OR_KEY, which
+// getrawtransaction returns for "No such mempool or blockchain transaction".
+const rpcNoSuchTx = -5
+
+// nodeHasTx asks the node whether it holds txid. Only a node answer counts:
+// a typed -5 error is txNotFound, any other failure is txUnknown.
+func nodeHasTx(txid string) txLookup {
+	result, err := rpcCall("getrawtransaction", txid, true)
+	if err == nil {
+		// F-0752: a null, empty or non-transaction answer is not the node
+		// holding the tx; adopting it as sent would be a false positive.
+		if _, derr := decodeTx("getrawtransaction", result); derr != nil {
+			return txUnknown
+		}
+		return txKnown
+	}
+	var nodeErr *rpcError
+	if errors.As(err, &nodeErr) && nodeErr.Code == rpcNoSuchTx {
+		return txNotFound
+	}
+	return txUnknown
 }
 
 func handleReveal(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -514,34 +769,58 @@ func handleReveal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	oracle := rand.Intn(100) + 1
+	// F-0127: the price, winner and settle spend are committed in the game
+	// before the broadcast and survive every failure that may have reached the
+	// node. A reveal with a committed settlement finishes that one; only a
+	// settlement the node proved it never received may be rolled again.
+	ps := game.pendingSettle
+	if ps == nil {
+		oracle := rand.Intn(100) + 1
+		txHex, winner, winnerP2PKH, err := settleRound(game, int64(oracle))
+		if err != nil {
+			jsonError(w, fmt.Sprintf("build settle tx: %v", err), 500)
+			return
+		}
+		ps = &pendingSettle{oracle: oracle, winner: winner, winnerP2PKH: winnerP2PKH, txHex: txHex}
+		game.pendingSettle = ps
+	}
+	oracle, winner, winnerP2PKH := ps.oracle, ps.winner, ps.winnerP2PKH
 
-	txHex, winner, winnerP2PKH, err := settleRound(game, int64(oracle))
+	settleTx, err := transaction.NewTransactionFromHex(ps.txHex)
 	if err != nil {
-		jsonError(w, fmt.Sprintf("build settle tx: %v", err), 500)
+		if !ps.mayBeSent {
+			game.pendingSettle = nil
+		}
+		jsonError(w, fmt.Sprintf("parse settle tx: %v", err), 500)
 		return
 	}
-
-	spendTxid, err := broadcastTx(txHex)
+	spendTxid, nothingSent, err := sendTxOnce(ps.txHex, settleTx.TxID().String(), ps.mayBeSent)
 	if err != nil {
-		jsonError(w, fmt.Sprintf("broadcast spending tx: %v", err), 500)
+		if nothingSent {
+			game.pendingSettle = nil
+			jsonError(w, fmt.Sprintf("broadcast spending tx (refused by the node, nothing sent; reveal again to retry): %v", err), 500)
+			return
+		}
+		ps.mayBeSent = true
+		jsonError(w, fmt.Sprintf("broadcast spending tx (outcome unknown; reveal again to retry the same transaction): %v", err), 500)
 		return
 	}
+	ps.mayBeSent = true
 
 	if err := mine(1); err != nil {
-		jsonError(w, fmt.Sprintf("mine: %v", err), 500)
+		jsonError(w, fmt.Sprintf("mine: %v (settle tx %s is broadcast; reveal again to finish this round)", err, spendTxid), 500)
 		return
 	}
+	game.pendingSettle = nil
 
-	winnerUTXOs, _ := findAllUTXOs(spendTxid, winnerP2PKH)
+	// F-0281 / F-0282: the payout is read from the settle tx this app built,
+	// and joins the winner's tracked outputs instead of only its balance.
 	if winner == "alice" {
-		if len(winnerUTXOs) > 0 {
-			game.Alice.Balance = int64(game.AliceUTXO.Satoshis + winnerUTXOs[0].Satoshis)
-		}
+		game.AliceUTXO, game.AliceSpare = applyTx(game.AliceUTXO, game.AliceSpare, settleTx, winnerP2PKH)
+		game.Alice.Balance = holdingsSats(game.AliceUTXO, game.AliceSpare)
 	} else {
-		if len(winnerUTXOs) > 0 {
-			game.Bob.Balance = int64(game.BobUTXO.Satoshis + winnerUTXOs[0].Satoshis)
-		}
+		game.BobUTXO, game.BobSpare = applyTx(game.BobUTXO, game.BobSpare, settleTx, winnerP2PKH)
+		game.Bob.Balance = holdingsSats(game.BobUTXO, game.BobSpare)
 	}
 	game.AliceBalance = game.Alice.Balance
 	game.BobBalance = game.Bob.Balance
@@ -584,9 +863,9 @@ func handleReveal(w http.ResponseWriter, r *http.Request) {
 func handleLang(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	switch r.Method {
 	case "GET":
+		game := readSessionFor(w, r)
 		game.mu.Lock()
 		defer game.mu.Unlock()
 		jsonResponse(w, map[string]interface{}{
@@ -599,6 +878,11 @@ func handleLang(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			jsonError(w, "bad request", 400)
+			return
+		}
+		game, release := acquireSession(w, r)
+		defer release()
+		if game == nil {
 			return
 		}
 		game.mu.Lock()
@@ -677,6 +961,14 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 	}
 	resultCh := make(chan compileResult, 1)
 	go func() {
+		// F-0725: net/http recovers a panic only on the handler goroutine, so
+		// one unrecovered here would end the process and with it every
+		// visitor's in-memory keys. Answer this request with an error instead.
+		defer func() {
+			if r := recover(); r != nil {
+				resultCh <- compileResult{err: &compilerPanic{r}}
+			}
+		}()
 		hex, asm, anf, err := compileSourceFn([]byte(req.Source), filename)
 		resultCh <- compileResult{hex, asm, anf, err}
 	}()
@@ -688,7 +980,12 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		return
 	case res := <-resultCh:
 		if res.err != nil {
-			jsonError(w, res.err.Error(), 400)
+			status := 400
+			var cp *compilerPanic
+			if errors.As(res.err, &cp) {
+				status = http.StatusInternalServerError
+			}
+			jsonError(w, res.err.Error(), status)
 			return
 		}
 		payload := map[string]any{
@@ -705,6 +1002,13 @@ func handleCompile(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, payload)
 	}
 }
+
+// compilerPanic is a panic recovered from the compile goroutine (F-0725),
+// kept distinct from an ordinary compile error so it is answered as a server
+// fault rather than as the visitor's mistake.
+type compilerPanic struct{ value any }
+
+func (p *compilerPanic) Error() string { return fmt.Sprintf("compiler panic: %v", p.value) }
 
 // handleTemplate serves the starter contract for one language.
 //

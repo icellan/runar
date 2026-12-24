@@ -4,7 +4,10 @@
 //! order, same words (`conformance/negatives/ir-rabin-key-provenance.test.ts`).
 //!
 //! A ref is trusted when EVERY binding of that name in the method (flattened
-//! pre-order: a binding, then its then / else / body) is a `load_prop`, an
+//! pre-order: a binding, then its then / else / body) is a `load_prop` of a
+//! name `properties` declares (F-0017: stack lowering resolves an undeclared
+//! property by name on the stack, where a spender's parameter or a local can
+//! sit under it), an
 //! integer `load_const`, a `load_const "@ref:<x>"` with `<x>` trusted, a
 //! private method's `load_param` that every `method_call` site (at least one)
 //! binds to a trusted ref (least fixed point), or an `if` with no `results`
@@ -47,6 +50,7 @@ struct Ctx<'a> {
     /// private method name -> (args, caller method index)
     call_sites: HashMap<&'a str, Vec<(&'a [String], usize)>>,
     trusted_params: HashMap<&'a str, HashSet<usize>>,
+    declared_props: HashSet<&'a str>,
 }
 
 fn alias_target(value: &serde_json::Value) -> Option<String> {
@@ -66,7 +70,7 @@ fn is_trusted(ctx: &Ctx, ref_name: &str, mi: usize, visiting: &mut HashSet<Strin
     }
     let m = &ctx.methods[mi];
     let ok = values.iter().all(|v| match v {
-        ANFValue::LoadProp { .. } => true,
+        ANFValue::LoadProp { name, .. } => ctx.declared_props.contains(name.as_str()),
         ANFValue::LoadConst { value } => match parse_const_value(value) {
             Some(ConstValue::Int(_)) => true,
             _ => match alias_target(value) {
@@ -174,7 +178,8 @@ pub fn assert_rabin_key_provenance(program: &ANFProgram) -> Result<(), String> {
         }
     }
     let trusted_params = private_idx.keys().map(|k| (*k, HashSet::new())).collect();
-    let mut ctx = Ctx { methods, by_name, private_idx, call_sites, trusted_params };
+    let declared_props = program.properties.iter().map(|p| p.name.as_str()).collect();
+    let mut ctx = Ctx { methods, by_name, private_idx, call_sites, trusted_params, declared_props };
 
     // Least fixed point over private-method parameters. Iterate in program
     // order so the result does not depend on hash order.

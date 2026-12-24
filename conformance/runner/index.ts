@@ -74,9 +74,20 @@ function parseArgs(argv: string[]): CLIOptions {
       case '--tests-dir':
         opts.testsDir = resolve(argv[++i] ?? opts.testsDir);
         break;
-      case '--filter':
-        opts.filter = argv[++i];
+      case '--filter': {
+        // F-0267: a missing/empty/flag-like value used to leave the filter
+        // falsy, which discovery reads as "everything" — so a malformed
+        // `--update-golden --filter` restamped the whole corpus.
+        const value = argv[++i];
+        if (value === undefined || value.trim() === '' || value.startsWith('-')) {
+          console.error(
+            `--filter requires a fixture-name substring (got ${value === undefined ? 'nothing' : JSON.stringify(value)}).`,
+          );
+          process.exit(1);
+        }
+        opts.filter = value;
         break;
+      }
       case '--format':
         opts.format = (argv[++i] as CLIOptions['format']) ?? 'console';
         break;
@@ -423,7 +434,17 @@ async function main(): Promise<void> {
   const elapsedMs = Date.now() - startedAt;
   console.log(`\nCompleted ${results.length} test runs in ${(elapsedMs / 1000).toFixed(1)}s.`);
 
-  const report = generateReport(results);
+  // F-0733: decide the harness verdict BEFORE rendering, so the saved JSON and
+  // Markdown carry it (they used to be written first, with no harness status).
+  const empty = emptyFixtureSetError(results.length, {
+    mode: opts.multiFormat ? 'multi-format' : 'golden',
+    testsDir: opts.testsDir,
+    filter: opts.filter,
+  });
+  const report = generateReport(results, {
+    harnessFaults: getHarnessFaults(),
+    emptyRun: empty !== null,
+  });
 
   // Output the report
   switch (opts.format) {
@@ -480,11 +501,6 @@ async function main(): Promise<void> {
   }
   // A run that evaluated no fixtures never measured parity (R-103) — same
   // category as a harness fault, and reported with the same exit code.
-  const empty = emptyFixtureSetError(report.totalTests, {
-    mode: opts.multiFormat ? 'multi-format' : 'golden',
-    testsDir: opts.testsDir,
-    filter: opts.filter,
-  });
   if (empty) {
     console.error(empty);
     process.exit(EXIT_HARNESS_FAILURE);

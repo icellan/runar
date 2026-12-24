@@ -2,6 +2,7 @@ const std = @import("std");
 const bsvz = @import("bsvz");
 const state_mod = @import("sdk_state.zig");
 const envelope_sign = @import("sdk_envelope_sign.zig");
+const contract_mod = @import("sdk_contract.zig");
 
 // ---------------------------------------------------------------------------
 // OP_PUSH_TX — private key k=1 signing for sighash preimage verification
@@ -44,16 +45,98 @@ pub fn opPushTxPubKeyHex(allocator: std.mem.Allocator) ![]u8 {
 // N-185: signing is in sdk_envelope_sign.zig (shared with sdk_signer.zig's
 // LocalSigner, N-170); see that module's canonical-RFC-6979 doc comment.
 
+/// F-0328: true when every count, script length and fixed field a raw
+/// transaction declares fits in `bytes`. It walks the layout bsvz's
+/// Transaction.parseFromCursor reads (plain and BIP-239 extended format)
+/// without allocating. bsvz checks `bytes.len < cursor + script_len + 4` with
+/// script_len cast from a u64 varint; for a length near 2^64 that usize add
+/// overflows, which is a panic in Debug and ReleaseSafe that `catch` cannot
+/// stop, and a large input count is allocated before any input is read. Call
+/// this before Transaction.parse on bytes that came from outside.
+pub fn rawTxFits(bytes: []const u8) bool {
+    var pos: usize = 0;
+    const W = struct {
+        fn need(b: []const u8, p: *usize, n: u64) bool {
+            if (n > b.len - p.*) return false;
+            p.* += @intCast(n);
+            return true;
+        }
+        fn varInt(b: []const u8, p: *usize) ?u64 {
+            if (!need(b, p, 1)) return null;
+            const first = b[p.* - 1];
+            const size: usize = switch (first) {
+                0xff => 8,
+                0xfe => 4,
+                0xfd => 2,
+                else => return first,
+            };
+            const start = p.*;
+            if (!need(b, p, size)) return null;
+            var v: u64 = 0;
+            var i: usize = size;
+            while (i > 0) {
+                i -= 1;
+                v = (v << 8) | b[start + i];
+            }
+            return v;
+        }
+        fn script(b: []const u8, p: *usize) bool {
+            const l = varInt(b, p) orelse return false;
+            return need(b, p, l);
+        }
+    };
+    if (!W.need(bytes, &pos, 4)) return false; // version
+    var in_count = W.varInt(bytes, &pos) orelse return false;
+    var extended = false;
+    var out_count: ?u64 = null;
+    if (in_count == 0) {
+        const oc = W.varInt(bytes, &pos) orelse return false;
+        if (oc == 0) {
+            const start = pos;
+            if (!W.need(bytes, &pos, 4)) return false;
+            const marker = std.mem.readInt(u32, bytes[start..][0..4], .big);
+            if (marker != 0xEF) return true;
+            extended = true;
+            in_count = W.varInt(bytes, &pos) orelse return false;
+        } else {
+            out_count = oc;
+        }
+    }
+    var i: u64 = 0;
+    while (i < in_count) : (i += 1) {
+        if (!W.need(bytes, &pos, 36)) return false; // outpoint
+        if (!W.script(bytes, &pos)) return false; // unlocking script
+        if (!W.need(bytes, &pos, 4)) return false; // sequence
+        if (extended) {
+            if (!W.need(bytes, &pos, 8)) return false; // source satoshis
+            if (!W.script(bytes, &pos)) return false; // source locking script
+        }
+    }
+    const oc = out_count orelse (W.varInt(bytes, &pos) orelse return false);
+    i = 0;
+    while (i < oc) : (i += 1) {
+        if (!W.need(bytes, &pos, 8)) return false;
+        if (!W.script(bytes, &pos)) return false;
+    }
+    return W.need(bytes, &pos, 4); // locktime
+}
+
 pub const OpPushTxError = error{
     InvalidKey,
     InvalidTransaction,
     SigningFailed,
     InvalidEncoding,
     /// R-178: the code-separator offset is past the end of the subscript.
+    /// F-0322: it is below -1. X-0043: it is in range but not one of the
+    /// subscript's real OP_CODESEPARATOR offsets.
     InvalidCodeSeparatorIndex,
     /// N-041: the subscript is empty; no preimage over it can match the
     /// script the node executes.
     EmptySubscript,
+    /// F-0321: satoshis is negative.
+    InvalidSatoshis,
+    /// F-0321: the sighash type is not a one-byte type with the FORKID bit.
+    InvalidSigHashType,
     OutOfMemory,
 };
 
@@ -146,10 +229,18 @@ fn computeOpPushTxImpl(
         (bsvz.transaction.sighash.SigHashType.forkid | bsvz.transaction.sighash.SigHashType.all)
     else
         sig_hash_type;
+    // F-0321: the sighash type must be one byte with the FORKID bit set. A type
+    // without FORKID (e.g. 0x01) can never satisfy a BSV node, and a value above
+    // 0xff used to be signed with its appended flag byte truncated (0x141 -> 0x41).
+    if (scope > 0xff or (scope & 0x40) == 0) return OpPushTxError.InvalidSigHashType;
+    // F-0321: a negative amount used to reach the preimage builder unchecked.
+    if (satoshis < 0) return OpPushTxError.InvalidSatoshis;
 
     // Decode transaction
     const tx_bytes = bsvz.primitives.hex.decode(allocator, tx_hex) catch return OpPushTxError.InvalidTransaction;
     defer allocator.free(tx_bytes);
+    // F-0328: refuse declared lengths that do not fit before bsvz parses.
+    if (!rawTxFits(tx_bytes)) return OpPushTxError.InvalidTransaction;
     var tx = bsvz.transaction.Transaction.parse(allocator, tx_bytes) catch return OpPushTxError.InvalidTransaction;
     defer tx.deinit(allocator);
 
@@ -159,6 +250,10 @@ fn computeOpPushTxImpl(
     // a provider's contract UTXO). An empty one can never match the script the
     // node executes, so refuse it.
     if (subscript_hex.len == 0) return OpPushTxError.EmptySubscript;
+
+    // F-0322: -1 is the only "no separator" value. Anything below it used to be
+    // treated as "no separator" too, signing the untrimmed subscript.
+    if (code_separator_index < -1) return OpPushTxError.InvalidCodeSeparatorIndex;
 
     // If OP_CODESEPARATOR is present, use only the script after it as scriptCode.
     var script_code_hex = subscript_hex;
@@ -177,6 +272,15 @@ fn computeOpPushTxImpl(
         // the same unsignable condition the empty-subscript check above
         // exists to catch, just reached a different way. Refuse it too.
         if (script_code_hex.len == 0) return OpPushTxError.EmptySubscript;
+
+        // X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+        // subscript at a place the node never does, so the preimage commits
+        // to a scriptCode the node never computes. The index must be one of
+        // the separators the opcode walk finds (a 0xab inside push data is
+        // data).
+        const real_offsets = contract_mod.findCodesepOffsets(allocator, subscript_hex) catch return OpPushTxError.OutOfMemory;
+        defer allocator.free(real_offsets);
+        if (std.mem.indexOfScalar(i32, real_offsets, code_separator_index) == null) return OpPushTxError.InvalidCodeSeparatorIndex;
     }
 
     // Decode the script code bytes
@@ -412,4 +516,146 @@ test "N-155: a code separator on the subscript's last byte is refused" {
         res.deinit(allocator);
         return error.TestExpectedError;
     } else |err| try std.testing.expectEqualStrings("EmptySubscript", @errorName(err));
+}
+
+// F-0321 (CL-BUG-238, AG-BUG-079): a negative satoshis value and a sighash
+// type without the FORKID bit (0x01) or above one byte (0x141, appended flag
+// byte truncated to 0x41) used to be accepted. The index is `usize` in this
+// tier, so the negative-index half of F-0321 cannot occur here. Proves: both
+// entry points refuse each value; FORKID types still build. Does not prove:
+// anything about code_separator_index (F-0322). Verified by reading and
+// `zig ast-check` only; the repo's Zig 0.16 toolchain was not available.
+test "F-0321: hostile OP_PUSH_TX arguments are refused" {
+    const allocator = std.testing.allocator;
+
+    const tx_hex = "01000000" ++
+        "01" ++
+        "1111111111111111111111111111111111111111111111111111111111111111" ++
+        "00000000" ++
+        "00" ++
+        "ffffffff" ++
+        "01" ++
+        "e803000000000000" ++
+        "01" ++ "51" ++
+        "00000000";
+
+    try std.testing.expectError(OpPushTxError.InvalidSatoshis, computeOpPushTxWithSigHash(allocator, tx_hex, 0, "51", -1, -1, 0x41));
+    try std.testing.expectError(OpPushTxError.InvalidSatoshis, computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, "51", -1, -1, 0x41));
+    for ([_]u32{ 0x01, 0x141 }) |st| {
+        try std.testing.expectError(OpPushTxError.InvalidSigHashType, computeOpPushTxWithSigHash(allocator, tx_hex, 0, "51", 1000, -1, st));
+        try std.testing.expectError(OpPushTxError.InvalidSigHashType, computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, "51", 1000, -1, st));
+    }
+    for ([_]u32{ 0x41, 0x42, 0x43, 0xc1, 0xc2, 0xc3 }) |st| {
+        var ok = try computeOpPushTxWithSigHash(allocator, tx_hex, 0, "51", 1000, -1, st);
+        defer ok.deinit(allocator);
+        try std.testing.expect(ok.preimage_hex.len > 0);
+    }
+}
+
+// F-0322 (CL-BUG-238, AG-BUG-079): a code_separator_index below -1 used to be
+// treated as "no separator", signing the untrimmed subscript. (The i32 -> usize
+// widening means the trim arithmetic cannot overflow in this tier.) Proves:
+// -2 and minInt(i32) are refused with InvalidCodeSeparatorIndex; -1 and an
+// in-range index still work. Does not prove: that the byte at an in-range index
+// is OP_CODESEPARATOR (0xab); X-0043 added that check and its test below.
+// Verified by reading and `zig ast-check` only.
+test "F-0322: a code separator index below -1 is refused" {
+    const allocator = std.testing.allocator;
+
+    const tx_hex = "01000000" ++
+        "01" ++
+        "1111111111111111111111111111111111111111111111111111111111111111" ++
+        "00000000" ++
+        "00" ++
+        "ffffffff" ++
+        "01" ++
+        "e803000000000000" ++
+        "01" ++ "51" ++
+        "00000000";
+
+    for ([_]i32{ -2, -100, std.math.minInt(i32) }) |idx| {
+        try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTx(allocator, tx_hex, 0, "ab51", 1000, idx));
+        try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, "ab51", 1000, idx, 0x41));
+    }
+    for ([_]i32{ -1, 0 }) |idx| {
+        var ok = try computeOpPushTx(allocator, tx_hex, 0, "ab51", 1000, idx);
+        defer ok.deinit(allocator);
+        try std.testing.expect(ok.preimage_hex.len > 0);
+    }
+}
+
+// X-0043: an in-range code_separator_index used to be accepted whether or not
+// the byte there is an OP_CODESEPARATOR, producing a preimage over a scriptCode
+// the node never computes. Proves (once run): a non-separator opcode and a
+// 0xab inside push data are refused with InvalidCodeSeparatorIndex on both the
+// signing and the preimage-only path; a real separator is accepted and the
+// preimage is the one over the bytes after it. Does not prove: anything about
+// the callers that compute the index. Verified by reading and `zig ast-check`
+// only; the repo's Zig 0.16 toolchain was not available.
+test "X-0043: a code separator index must point at a real OP_CODESEPARATOR" {
+    const allocator = std.testing.allocator;
+
+    const tx_hex = "01000000" ++
+        "01" ++
+        "1111111111111111111111111111111111111111111111111111111111111111" ++
+        "00000000" ++
+        "00" ++
+        "ffffffff" ++
+        "01" ++
+        "e803000000000000" ++
+        "01" ++ "51" ++
+        "00000000";
+
+    // P2PKH: byte 0 is OP_DUP (0x76), byte 2 is the push length 0x14.
+    const p2pkh = "76a914" ++ ("00" ** 20) ++ "88ac";
+    for ([_]i32{ 0, 2 }) |idx| {
+        try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTx(allocator, tx_hex, 0, p2pkh, 1000, idx));
+        try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTxPreimageWithSigHash(allocator, tx_hex, 0, p2pkh, 1000, idx, 0x41));
+    }
+
+    // 01 ab = push one byte 0xab; byte 1 is 0xab but it is data.
+    try std.testing.expectError(OpPushTxError.InvalidCodeSeparatorIndex, computeOpPushTx(allocator, tx_hex, 0, "01ab51", 1000, 1));
+
+    // 51 ab 51: OP_1 OP_CODESEPARATOR OP_1; the scriptCode is the trailing "51".
+    var trimmed = try computeOpPushTx(allocator, tx_hex, 0, "51ab51", 1000, 1);
+    defer trimmed.deinit(allocator);
+    var want = try computeOpPushTx(allocator, tx_hex, 0, "51", 1000, -1);
+    defer want.deinit(allocator);
+    try std.testing.expectEqualStrings(want.preimage_hex, trimmed.preimage_hex);
+}
+
+// F-0328 round 2 (review of d3fb62ea1): bsvz's Transaction.parse checks
+// `bytes.len < cursor + script_len + 4` with script_len cast from a u64
+// varint; for 2^64-1 the usize add overflows, a panic `catch` cannot stop.
+// rawTxFits refuses such input before bsvz sees it. Proves (once run): the
+// item's own hostile hex and its output-script / input-count variants are
+// refused by rawTxFits and by computeOpPushTx with InvalidTransaction, and
+// plain and extended-format well-formed transactions still fit. Verified by
+// reading and `zig ast-check` only; the repo's Zig 0.16 toolchain was not
+// available.
+test "F-0328: hostile varint lengths are refused before bsvz parses" {
+    const allocator = std.testing.allocator;
+    const zeros36 = "00" ** 36;
+    const hostile = [_][]const u8{
+        "01000000" ++ "01" ++ zeros36 ++ "ff" ++ ("ff" ** 8),
+        "01000000" ++ "01" ++ zeros36 ++ "ff" ++ "0000000000000080",
+        "01000000" ++ "01" ++ zeros36 ++ "fe" ++ "00000080",
+        "01000000" ++ "01" ++ zeros36 ++ "00" ++ "ffffffff" ++ "01" ++ "e803000000000000" ++ "ff" ++ ("ff" ** 8),
+        "01000000" ++ "ff" ++ ("ff" ** 8),
+    };
+    for (hostile) |hex| {
+        const bytes = try bsvz.primitives.hex.decode(allocator, hex);
+        defer allocator.free(bytes);
+        try std.testing.expect(!rawTxFits(bytes));
+        try std.testing.expectError(OpPushTxError.InvalidTransaction, computeOpPushTx(allocator, hex, 0, "51", 1000, -1));
+    }
+    const good = "01000000" ++ "01" ++ ("11" ** 32) ++ "00000000" ++ "00" ++ "ffffffff" ++
+        "01" ++ "e803000000000000" ++ "0151" ++ "00000000";
+    const ef = "01000000" ++ "0000000000ef" ++ "01" ++ ("11" ** 32) ++ "00000000" ++ "00" ++ "ffffffff" ++
+        "e803000000000000" ++ "0151" ++ "01" ++ "e803000000000000" ++ "0151" ++ "00000000";
+    for ([_][]const u8{ good, ef }) |hex| {
+        const bytes = try bsvz.primitives.hex.decode(allocator, hex);
+        defer allocator.free(bytes);
+        try std.testing.expect(rawTxFits(bytes));
+    }
 }

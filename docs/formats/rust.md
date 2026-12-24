@@ -450,6 +450,8 @@ boundaries, by `packages/runar-rs/tests/mock_script_agreement.rs`.
 | `verify_slh_dsa_sha2_256s(&msg, &sig, &pk)` | `verifySLHDSA_SHA2_256s(msg, sig, pk)` |
 | `verify_slh_dsa_sha2_256f(&msg, &sig, &pk)` | `verifySLHDSA_SHA2_256f(msg, sig, pk)` |
 
+> **The 192/256 SLH-DSA functions are SHA-256-only, not FIPS 205.** FIPS 205 needs SHA-512 for those parameter sets, which Bitcoin Script cannot express (issue #137). A standard SLH-DSA-SHA2-192/256 signature will not verify; see [language-reference.md](../language-reference.md). The 128s/128f functions are FIPS 205 (SHA-256).
+
 ### EC (secp256k1) Functions
 
 | Rust function | Rúnar built-in |

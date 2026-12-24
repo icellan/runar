@@ -43,14 +43,15 @@ test "#213: encodeChangePkh refuses 19, 21, 54 bytes and non-hex, accepts exactl
     try std.testing.expectEqualStrings("14" ++ "ab" ** 20, out);
 }
 
+// X-0043: codeSeparatorIndex 0 must point at a real OP_CODESEPARATOR (0xab).
 const ROOT_ARTIFACT_JSON =
     \\{"version":"runar-v0.1.0","contractName":"PrBRoot","parentClass":"StatefulSmartContract",
     \\ "abi":{"constructor":{"params":[{"name":"root","type":"Sha256"}]},
     \\  "methods":[{"name":"updateRoot","isPublic":true,"params":[
     \\   {"name":"nextRoot","type":"Sha256"},{"name":"_changePKH","type":"Ripemd160"},
     \\   {"name":"_changeAmount","type":"bigint"},{"name":"txPreimage","type":"SigHashPreimage"}]}]},
-    \\ "script":"51","codeSeparatorIndex":0,
-    \\ "stateFields":[{"name":"root","type":"Sha256","index":0}]}
+    \\ "script":"ab51","codeSeparatorIndex":0,
+    \\ "stateFields":[{"name":"root","type":"Sha256","index":0,"ctorParamIndex":0}]}
 ;
 
 const FUND_SCRIPT = "76a914" ++ "00" ** 20 ++ "88ac";

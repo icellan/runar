@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    lex_error, static_method_message, unexpected_class_body_token_message,
+    dangling_ruby_method_directive_message, lex_error, loop_variable_rebind_message, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
     unexpected_token_after_class_message, unsupported_statement_message,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -73,6 +73,10 @@ pub fn parse_ruby(source: &str, file_name: Option<&str>) -> ParseResult {
             errors: vec![Diagnostic::error(sse.to_string(), None)],
             source_size_err: Some(sse),
         };
+    }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if let Some(r) = super::parser::lone_cr_guard_result(source) {
+        return r;
     }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
@@ -415,6 +419,22 @@ fn rb_token_text(tok: &Token) -> String {
         Token::Colon => ":".into(),
         Token::Comma => ",".into(),
         Token::Dot => ".".into(),
+        // F-0186: tokens that can begin an expression reach here too, when
+        // they trail an assert's argument on the same line.
+        Token::Minus => "-".into(),
+        Token::Bang => "!".into(),
+        Token::Tilde => "~".into(),
+        Token::Not => "not".into(),
+        Token::NilLit => "nil".into(),
+        Token::Assert => "assert".into(),
+        Token::Super => "super".into(),
+        Token::LParen => "(".into(),
+        Token::LBracket => "[".into(),
+        // An instance variable without its `@`, a string literal without
+        // its quotes: the text the other six tiers print.
+        Token::Ivar(name) => name.clone(),
+        Token::StringLit(v) => v.clone(),
+        Token::HexStringLit(v) => v.clone(),
         other => format!("{:?}", other),
     }
 }
@@ -468,7 +488,10 @@ fn tokenize(
         }
 
         let chars: Vec<char> = line.chars().collect();
-        let start_offset = chars.len() - stripped.len();
+        // F-0023: both sides in chars. `stripped.len()` is a UTF-8 byte count;
+        // subtracting it from a char count underflowed on multi-byte lines
+        // and the wrapped offset skipped the whole statement.
+        let start_offset = chars.len() - stripped.chars().count();
         let mut pos = start_offset;
 
         while pos < chars.len() {
@@ -819,8 +842,13 @@ fn tokenize(
                 {
                     pos += 1;
                 }
-                // Check for trailing ? or ! (Ruby method convention)
-                if pos < chars.len() && (chars[pos] == '?' || chars[pos] == '!') {
+                // Check for trailing ? or ! (Ruby method convention). F-0133:
+                // a `!` followed by `=` is the `!=` operator, not part of the
+                // name (`x!=y` is `x != y` in Ruby).
+                if pos < chars.len()
+                    && (chars[pos] == '?'
+                        || (chars[pos] == '!' && chars.get(pos + 1) != Some(&'=')))
+                {
                     pos += 1;
                 }
                 let word: String = chars[start..pos].iter().collect();
@@ -903,10 +931,51 @@ struct RbParser<'a> {
     errors: &'a mut Vec<String>,
     /// Track locally declared variables per method scope to distinguish decl from assignment.
     declared_locals: std::collections::HashSet<String>,
+    /// F-0035: the current method's parameters (AST names).
+    method_params: std::collections::HashSet<String>,
+    /// F-0428 (round 2): every `for` loop variable of the class (AST name,
+    /// source spelling), checked against the property names once the whole
+    /// class is parsed.
+    loop_vars: Vec<(String, String)>,
+    /// F-0035: statement-list nesting; 1 is the method body itself.
+    block_depth: usize,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: super::identifier_collision::DeclaredIdents,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
+    /// X-0029: while a command-form assert argument is parsed, the index of
+    /// its first token, and the index of the first keyword `or` / `and` met
+    /// at parenthesis/bracket depth 0 of it. Ruby binds those looser than a
+    /// command call (`assert x or y` is `(assert x) or y`), so they never
+    /// belong to the argument; the keyword is refused after the argument.
+    cmd_assert_arg_start: Option<usize>,
+    cmd_assert_keyword: Option<usize>,
+    /// Bracket depth of tokens [cmd_assert_arg_start, cmd_assert_scanned):
+    /// each token is scanned once, so the check stays linear.
+    cmd_assert_scanned: usize,
+    cmd_assert_depth: i64,
+    /// X-0030: true while a statement-level expression is parsed (nested
+    /// parse_expression calls are part of it), and whether the next
+    /// statement-level expression is an assignment right-hand side.
+    kw_scan_active: bool,
+    kw_strict_next: bool,
+}
+
+/// X-0030: one parenthesis/bracket group of `check_keyword_mix`.
+#[derive(Clone, Copy)]
+struct RbKwGroup {
+    first_kw: Option<usize>,
+    saw_or: bool,
+    and_after_or: Option<usize>,
+    saw_sym: bool,
+    pending_not: Option<usize>,
+    not_hit: Option<usize>,
+}
+
+impl RbKwGroup {
+    fn new() -> Self {
+        RbKwGroup { first_kw: None, saw_or: false, and_after_or: None, saw_sym: false, pending_not: None, not_hit: None }
+    }
 }
 
 impl<'a> RbParser<'a> {
@@ -923,8 +992,36 @@ impl<'a> RbParser<'a> {
             file,
             errors,
             declared_locals: std::collections::HashSet::new(),
+            method_params: std::collections::HashSet::new(),
+            loop_vars: Vec::new(),
+            block_depth: 0,
             idents: Default::default(),
             nest: NestingCounter::new(),
+            cmd_assert_arg_start: None,
+            cmd_assert_keyword: None,
+            cmd_assert_scanned: 0,
+            cmd_assert_depth: 0,
+            kw_scan_active: false,
+            kw_strict_next: false,
+        }
+    }
+
+    /// X-0029: record the keyword `or` / `and` at the current token when it
+    /// sits at depth 0 of a command-form assert argument.
+    fn note_cmd_assert_keyword(&mut self) {
+        if self.cmd_assert_arg_start.is_none() || self.cmd_assert_keyword.is_some() {
+            return;
+        }
+        while self.cmd_assert_scanned < self.pos && self.cmd_assert_scanned < self.tokens.len() {
+            match self.tokens[self.cmd_assert_scanned] {
+                Token::LParen | Token::LBracket => self.cmd_assert_depth += 1,
+                Token::RParen | Token::RBracket => self.cmd_assert_depth -= 1,
+                _ => {}
+            }
+            self.cmd_assert_scanned += 1;
+        }
+        if self.cmd_assert_depth == 0 {
+            self.cmd_assert_keyword = Some(self.pos);
         }
     }
 
@@ -1086,6 +1183,18 @@ impl<'a> RbParser<'a> {
         let mut pending_visibility: Option<Visibility> = None;
         let mut pending_param_types: Option<HashMap<String, TypeNode>> = None;
         let mut pending_sighash: Vec<Option<String>> = Vec::new();
+        // F-0429: the pending `runar_public` / `params` directive. Only a
+        // `def` (or another directive) may follow it; anything else refuses it.
+        let mut pending_directive: Option<&'static str> = None;
+        macro_rules! refuse_dangling_directive {
+            () => {
+                if let Some(d) = pending_directive.take() {
+                    self.errors.push(dangling_ruby_method_directive_message(d));
+                }
+                pending_visibility = None;
+                pending_param_types = None;
+            };
+        }
 
         while *self.peek() != Token::End && *self.peek() != Token::Eof {
             self.skip_newlines();
@@ -1095,6 +1204,7 @@ impl<'a> RbParser<'a> {
 
             // `prop :name, Type [, readonly: true]`
             if self.check_ident("prop") {
+                refuse_dangling_directive!();
                 if let Some(prop) = self.parse_prop(&parent_class) {
                     properties.push(prop);
                 }
@@ -1122,6 +1232,7 @@ impl<'a> RbParser<'a> {
 
             // `runar_public [key: Type, ...]`
             if self.check_ident("runar_public") {
+                pending_directive.get_or_insert("runar_public");
                 self.advance(); // 'runar_public'
                 pending_visibility = Some(Visibility::Public);
                 pending_param_types = self.parse_optional_param_types();
@@ -1131,6 +1242,7 @@ impl<'a> RbParser<'a> {
 
             // `params key: Type, ...`
             if self.check_ident("params") {
+                pending_directive.get_or_insert("params");
                 self.advance(); // 'params'
                 pending_param_types = self.parse_optional_param_types();
                 self.skip_newlines();
@@ -1160,6 +1272,7 @@ impl<'a> RbParser<'a> {
                 }
                 pending_visibility = None;
                 pending_param_types = None;
+                pending_directive = None;
                 pending_sighash.clear();
                 self.skip_newlines();
                 continue;
@@ -1168,6 +1281,7 @@ impl<'a> RbParser<'a> {
             // Ruby's bare visibility markers are no-ops here (visibility
             // comes from `runar_public`); examples/ruby uses them.
             if self.check_ident("private") || self.check_ident("public") {
+                refuse_dangling_directive!();
                 self.advance();
                 continue;
             }
@@ -1175,6 +1289,11 @@ impl<'a> RbParser<'a> {
             // N-004: refuse anything else (an indented `=begin` lexes as `=`).
             let stray = self.advance();
             self.errors.push(unexpected_class_body_token_message(&rb_token_text(&stray)));
+        }
+
+        // F-0429: a `runar_public` / `params` with no `def` after it.
+        if let Some(d) = pending_directive {
+            self.errors.push(dangling_ruby_method_directive_message(d));
         }
 
         // N-093: a `runar_sighash` with no `def` after it annotates nothing.
@@ -1233,6 +1352,14 @@ impl<'a> RbParser<'a> {
             if method.visibility == Visibility::Private {
                 let into_arms = has_value_return(&method.body);
                 promote_tail_returns(&mut method.body, into_arms);
+            }
+        }
+
+        // F-0428 (round 2): a loop variable named like a property (a bare
+        // name that is not a local reads the property on this surface).
+        for (name, raw) in &self.loop_vars {
+            if properties.iter().any(|p| &p.name == name) {
+                self.errors.push(loop_variable_rebind_message(raw));
             }
         }
 
@@ -1519,6 +1646,7 @@ impl<'a> RbParser<'a> {
         } else {
             Vec::new()
         };
+        self.method_params = params.iter().map(|p| p.name.clone()).collect();
 
         self.skip_newlines();
 
@@ -1600,6 +1728,7 @@ impl<'a> RbParser<'a> {
     fn parse_statements(&mut self) -> Vec<Statement> {
         let mut stmts = Vec::new();
 
+        self.block_depth += 1;
         while *self.peek() != Token::End
             && *self.peek() != Token::Elsif
             && *self.peek() != Token::Else
@@ -1619,6 +1748,7 @@ impl<'a> RbParser<'a> {
             }
             self.skip_newlines();
         }
+        self.block_depth -= 1;
 
         stmts
     }
@@ -1688,9 +1818,58 @@ impl<'a> RbParser<'a> {
         }
     }
 
+    /// Where token `idx` starts: (1-based line, 1-based column).
+    fn pos_at(&self, idx: usize) -> (usize, usize) {
+        self.positions.get(idx).or_else(|| self.positions.last()).copied().unwrap_or((1, 1))
+    }
+
     fn parse_assert_statement(&mut self) -> Statement {
+        let kw = self.pos_at(self.pos);
         self.advance(); // consume 'assert'
-        let expr = self.parse_expression();
+        // F-0186: `assert(` with no space is a call — its argument is the
+        // parenthesised expression alone, as in Ruby, where `assert(x) || y`
+        // asserts only x. `assert (x) || y` and `assert x || y` are command
+        // calls whose argument is the whole expression.
+        let open = self.pos_at(self.pos);
+        let expr = if *self.peek() == Token::LParen && open.0 == kw.0 && open.1 == kw.1 + "assert".len() {
+            self.advance();
+            let e = self.parse_expression();
+            self.expect(&Token::RParen);
+            e
+        } else {
+            // X-0029: a command call. A keyword `or` / `and` at depth 0 of
+            // its argument is noted while parsing (note_cmd_assert_keyword)
+            // and refused below at that keyword.
+            self.cmd_assert_arg_start = Some(self.pos);
+            self.cmd_assert_scanned = self.pos;
+            self.cmd_assert_depth = 0;
+            self.cmd_assert_keyword = None;
+            let e = self.parse_expression();
+            self.cmd_assert_arg_start = None;
+            e
+        };
+        let keyword = self.cmd_assert_keyword.take();
+        // Nothing may follow the argument on the same line except a block
+        // closer (`end` / `else` / `elsif`): a trailing operator, modifier or
+        // statement would otherwise apply to assert's result (or be
+        // mis-parsed as a block `if`), never to the condition.
+        if keyword.is_some()
+            || !matches!(self.peek(), Token::Newline | Token::Eof | Token::End | Token::Else | Token::Elsif)
+        {
+            let at = keyword.unwrap_or(self.pos);
+            let (line, col) = self.pos_at(at);
+            let text = rb_token_text(self.tokens.get(at).unwrap_or(&Token::Eof));
+            self.errors.push(format!(
+                "{}:{}:{}: {}",
+                self.file,
+                line,
+                col - 1,
+                unsupported_statement_message(&text)
+            ));
+            while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
+                self.advance();
+            }
+        }
         Statement::ExpressionStatement {
             expression: Expression::CallExpr {
                 callee: Box::new(Expression::Identifier {
@@ -1815,6 +1994,14 @@ impl<'a> RbParser<'a> {
 
         let raw_var = self.expect_ident();
         let var_name = self.idents.declare(&raw_var, snake_to_camel(&raw_var));
+        // F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+        // scopes it to the body. A loop variable that names an existing local
+        // or parameter would leave reads after the loop on the old value.
+        if self.declared_locals.contains(&var_name) || self.method_params.contains(&var_name) {
+            self.errors.push(loop_variable_rebind_message(&raw_var));
+        } else {
+            self.loop_vars.push((var_name.clone(), raw_var.clone()));
+        }
 
         self.expect(&Token::In);
 
@@ -1869,7 +2056,16 @@ impl<'a> RbParser<'a> {
         self.match_tok(&Token::Do);
         self.skip_newlines();
 
+        // Snapshot/restore declared_locals around the loop body so locals declared inside
+        // the loop do not leak into the surrounding scope, and pre-declare the
+        // loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+        // rather than a shadowing declaration (F-0028: the loop variable is
+        // read-only, and a shadow here hid the write from that rule). Mirrors
+        // 01-parse-ruby.ts.
+        let locals_before_body = self.declared_locals.clone();
+        self.declared_locals.insert(var_name.clone());
         let body = self.parse_statements();
+        self.declared_locals = locals_before_body;
         self.expect(&Token::End);
 
         // Construct a C-style for loop AST node
@@ -1990,7 +2186,7 @@ impl<'a> RbParser<'a> {
 
         // Simple assignment: @var = expr  |  @var[i] = expr
         if self.match_tok(&Token::Eq) {
-            let value = self.parse_expression();
+            let value = self.parse_assigned_value();
             return Statement::Assignment {
                 target,
                 value,
@@ -2010,7 +2206,7 @@ impl<'a> RbParser<'a> {
 
         if let Some(bin_op) = compound_op {
             self.advance();
-            let rhs = self.parse_expression();
+            let rhs = self.parse_assigned_value();
             let value = Expression::BinaryExpr {
                 operand_type: Default::default(),
                 op: bin_op,
@@ -2051,7 +2247,7 @@ impl<'a> RbParser<'a> {
         {
             self.advance(); // consume ident
             self.advance(); // consume '='
-            let value = self.parse_expression();
+            let value = self.parse_assigned_value();
             let camel_name = self.idents.declare(&raw_name, snake_to_camel(&raw_name));
 
             if self.declared_locals.contains(&camel_name) {
@@ -2063,6 +2259,10 @@ impl<'a> RbParser<'a> {
                 };
             } else {
                 // First assignment: variable declaration
+                // F-0035: a block-local declaration that shadows a parameter is refused.
+                if self.block_depth > 1 && self.method_params.contains(&camel_name) {
+                    self.errors.push(parameter_rebind_in_block_message(&raw_name));
+                }
                 self.declared_locals.insert(camel_name.clone());
                 return Statement::VariableDecl {
                     name: camel_name,
@@ -2079,7 +2279,7 @@ impl<'a> RbParser<'a> {
 
         // Simple assignment (e.g. a.b = expr)
         if self.match_tok(&Token::Eq) {
-            let value = self.parse_expression();
+            let value = self.parse_assigned_value();
             return Statement::Assignment {
                 target: expr,
                 value,
@@ -2099,7 +2299,7 @@ impl<'a> RbParser<'a> {
 
         if let Some(bin_op) = compound_op {
             self.advance();
-            let rhs = self.parse_expression();
+            let rhs = self.parse_assigned_value();
             let value = Expression::BinaryExpr {
                 operand_type: Default::default(),
                 op: bin_op,
@@ -2126,7 +2326,129 @@ impl<'a> RbParser<'a> {
     // -----------------------------------------------------------------------
 
     fn parse_expression(&mut self) -> Expression {
-        self.nested(zero(), |p| p.parse_ternary())
+        if self.kw_scan_active {
+            return self.nested(zero(), |p| p.parse_ternary());
+        }
+        // X-0030: a statement-level expression; scanned once it is parsed. A
+        // command-form assert argument whose depth-0 keyword X-0029 already
+        // refuses is left to that one diagnostic.
+        let start = self.pos;
+        let strict = self.kw_strict_next;
+        self.kw_strict_next = false;
+        let armed = self.cmd_assert_arg_start == Some(start);
+        self.kw_scan_active = true;
+        let expr = self.nested(zero(), |p| p.parse_ternary());
+        self.kw_scan_active = false;
+        // After a nesting refusal the input is treated as ended; the other
+        // tiers abort the parse there, so nothing more is scanned.
+        if !(armed && self.cmd_assert_keyword.is_some()) && !self.nest.exceeded() {
+            self.check_keyword_mix(start, self.pos, strict);
+        }
+        expr
+    }
+
+    /// X-0030: parse an assignment right-hand side (rule R1 of
+    /// `check_keyword_mix`).
+    fn parse_assigned_value(&mut self) -> Expression {
+        self.kw_strict_next = true;
+        self.parse_expression()
+    }
+
+    /// X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
+    /// reading can differ from Ruby's. Ruby gives `or` / `and` equal
+    /// precedence (left-associative) below `=`, `?:`, `||` and `&&`, and
+    /// `not` an operand that runs up to the next `or` / `and`; this parser
+    /// reads them as `||` / `&&` / `!` at their levels. Scanned over the
+    /// tokens [start, end) of one statement-level expression, per
+    /// parenthesis/bracket group, a `,` starting a new group:
+    ///   - R1 (strict, an assignment right-hand side): an `or` / `and` at
+    ///     depth 0 (`x = a or b` is `(x = a) or b` in Ruby);
+    ///   - R2: an `and` to the right of an `or` (`b or d and e` is
+    ///     `(b or d) and e`);
+    ///   - R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the
+    ///     group's first keyword (`b || d and e`, `b or d ? e : f`);
+    ///   - R4: a `not` followed in its group by `||`, `&&` or `?` before the
+    ///     next `or` / `and` (`not b || d` is `not (b || d)`).
+    /// The earliest offending token is reported with the X-0029 sentence.
+    fn check_keyword_mix(&mut self, start: usize, end: usize, strict: bool) {
+        let mut best: Option<usize> = None;
+        let take = |best: &mut Option<usize>, i: Option<usize>| {
+            if let Some(i) = i {
+                if best.map_or(true, |b| i < b) {
+                    *best = Some(i);
+                }
+            }
+        };
+        let judge = |best: &mut Option<usize>, g: &RbKwGroup, depth0: bool| {
+            if depth0 && strict {
+                take(best, g.first_kw);
+            }
+            if g.saw_sym {
+                take(best, g.first_kw);
+            }
+            take(best, g.and_after_or);
+            take(best, g.not_hit);
+        };
+        let mut stack = vec![RbKwGroup::new()];
+        let mut i = start;
+        while i < end && i < self.tokens.len() {
+            let depth0 = stack.len() == 1;
+            match self.tokens[i] {
+                Token::LParen | Token::LBracket => stack.push(RbKwGroup::new()),
+                Token::RParen | Token::RBracket => {
+                    if stack.len() > 1 {
+                        let g = stack.pop().unwrap();
+                        judge(&mut best, &g, false);
+                    }
+                }
+                Token::Comma => {
+                    let g = *stack.last().unwrap();
+                    judge(&mut best, &g, depth0);
+                    *stack.last_mut().unwrap() = RbKwGroup::new();
+                }
+                Token::Or | Token::And => {
+                    let g = stack.last_mut().unwrap();
+                    if g.first_kw.is_none() {
+                        g.first_kw = Some(i);
+                    }
+                    if self.tokens[i] == Token::Or {
+                        g.saw_or = true;
+                    } else if g.saw_or && g.and_after_or.is_none() {
+                        g.and_after_or = Some(i);
+                    }
+                    g.pending_not = None;
+                }
+                Token::Not => {
+                    let g = stack.last_mut().unwrap();
+                    if g.pending_not.is_none() {
+                        g.pending_not = Some(i);
+                    }
+                }
+                Token::OrOr | Token::AndAnd | Token::Question => {
+                    let g = stack.last_mut().unwrap();
+                    g.saw_sym = true;
+                    if g.pending_not.is_some() && g.not_hit.is_none() {
+                        g.not_hit = g.pending_not;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        while let Some(g) = stack.pop() {
+            judge(&mut best, &g, stack.is_empty());
+        }
+        if let Some(at) = best {
+            let (line, col) = self.pos_at(at);
+            let text = rb_token_text(self.tokens.get(at).unwrap_or(&Token::Eof));
+            self.errors.push(format!(
+                "{}:{}:{}: {}",
+                self.file,
+                line,
+                col - 1,
+                unsupported_statement_message(&text)
+            ));
+        }
     }
 
     /// Ruby ternary: `condition ? consequent : alternate`
@@ -2153,6 +2475,9 @@ impl<'a> RbParser<'a> {
         let mut left = self.parse_and();
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::Or || *self.peek() == Token::OrOr {
+            if *self.peek() == Token::Or {
+                self.note_cmd_assert_keyword();
+            }
             self.advance();
             let right = self.parse_and();
             if !self.grow(&mut dt, &left, &[&right]) { break; }
@@ -2172,6 +2497,9 @@ impl<'a> RbParser<'a> {
         let mut left = self.parse_not();
         let mut dt = DepthTracker::new();
         while *self.peek() == Token::And || *self.peek() == Token::AndAnd {
+            if *self.peek() == Token::And {
+                self.note_cmd_assert_keyword();
+            }
             self.advance();
             let right = self.parse_not();
             if !self.grow(&mut dt, &left, &[&right]) { break; }
@@ -2188,7 +2516,10 @@ impl<'a> RbParser<'a> {
 
     fn parse_not(&mut self) -> Expression {
         let op_loc = self.loc();
-        if *self.peek() == Token::Not || *self.peek() == Token::Bang {
+        // F-0133: only the keyword `not` binds below `==`/`<`. `!` binds
+        // tighter than every binary operator (`!a == b` is `(!a) == b` in
+        // Ruby), so it is parsed in parse_unary.
+        if *self.peek() == Token::Not {
             self.advance();
             let operand = self.nested(zero(), |p| p.parse_not());
             Expression::UnaryExpr {
@@ -3245,6 +3576,68 @@ end
         assert_eq!(contract.methods[0].visibility, Visibility::Private);
         assert_eq!(contract.methods[1].name, "verify");
         assert_eq!(contract.methods[1].visibility, Visibility::Public);
+    }
+
+    // F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`), only
+    // the keyword `not` sits below `==`, and `x!=y` lexes as `x != y`. The
+    // parser used to read `!a == b` as `!(a == b)` and lex `x!=y` as `x!` `=`
+    // `y`. Cross-tier bytes are checked in
+    // conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts.
+    fn f0133_assert_arg(body: &str) -> Expression {
+        let source = format!(
+            "class Bang < Runar::SmartContract\n  prop :k, Bigint\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint\n  def check(a, b, x, y)\n{}\n  end\nend\n",
+            body
+        );
+        let result = parse_ruby(&source, Some("Bang.runar.rb"));
+        assert!(result.errors.is_empty(), "{:?}: errors: {:?}", body, result.errors);
+        let contract = result.contract.unwrap();
+        let check = contract.methods.iter().find(|m| m.name == "check").unwrap();
+        match &check.body[0] {
+            Statement::ExpressionStatement { expression: Expression::CallExpr { args, .. }, .. } => args[0].clone(),
+            other => panic!("{:?}: unexpected statement {:?}", body, other),
+        }
+    }
+
+    fn f0133_ident(e: &Expression) -> &str {
+        match e {
+            Expression::Identifier { name, .. } => name,
+            other => panic!("want identifier, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_bang_binds_tighter_than_eq_f0133() {
+        match f0133_assert_arg("    assert !a == b") {
+            Expression::BinaryExpr { op: BinaryOp::StrictEq, left, right, .. } => {
+                match *left {
+                    Expression::UnaryExpr { op: UnaryOp::Not, ref operand, .. } => assert_eq!(f0133_ident(operand), "a"),
+                    ref other => panic!("want left (!a), got {:?}", other),
+                }
+                assert_eq!(f0133_ident(&right), "b");
+            }
+            other => panic!("`!a == b`: want (!a) === b, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_tight_not_equal_lexes_f0133() {
+        match f0133_assert_arg("    assert x!=y") {
+            Expression::BinaryExpr { op: BinaryOp::StrictNe, left, right, .. } => {
+                assert_eq!(f0133_ident(&left), "x");
+                assert_eq!(f0133_ident(&right), "y");
+            }
+            other => panic!("`x!=y`: want x !== y, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_not_keyword_stays_low_f0133() {
+        match f0133_assert_arg("    assert not a == b") {
+            Expression::UnaryExpr { op: UnaryOp::Not, operand, .. } => {
+                assert!(matches!(*operand, Expression::BinaryExpr { op: BinaryOp::StrictEq, .. }), "got {:?}", operand);
+            }
+            other => panic!("`not a == b`: want !(a === b), got {:?}", other),
+        }
     }
 }
 

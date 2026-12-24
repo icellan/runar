@@ -45,7 +45,7 @@ import static runar.lang.Builtins.verifySLHDSA_SHA2_128f;
 
 /**
  * PostQuantumSLHDSANaiveInsecure128f -- INSECURE pedagogical fixture exercising
- * the FIPS 205 SLH-DSA (SHA2-128s) signature verification primitive without
+ * the FIPS 205 SLH-DSA (SHA2-128f) signature verification primitive without
  * any transaction binding. See the file header for the full security
  * analysis.
  */

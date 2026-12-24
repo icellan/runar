@@ -83,7 +83,9 @@ describe('Sha256Digest alias — TS parser + SDK deploy round-trip', () => {
 
     const { provider, signer } = await setupFundedProvider(100_000);
 
-    // A deterministic 32-byte hash (the sha256 of "runar-test").
+    // An arbitrary fixed 32-byte value standing in for a digest. It is NOT
+    // the sha256 of any particular string (an earlier comment said it was the
+    // sha256 of "runar-test"; that is 3b672f7a…). Nothing here unlocks it.
     const digest =
       'be4d388e9e1b36f9a4c8c93f96bbdbe85d34e2f7d2f2e3d0cd94b1a19ad1e1c5';
 
@@ -99,5 +101,10 @@ describe('Sha256Digest alias — TS parser + SDK deploy round-trip', () => {
     // length mismatch.
     expect(contract.currentUtxo).toBeDefined();
     expect(contract.currentUtxo!.satoshis).toBe(50_000);
+
+    // F-0012 / CL-GAP-194: the title says the locking script EMBEDS the arg;
+    // assert that, on both the SDK's script and the one the deploy tracked.
+    expect(contract.getLockingScript()).toContain(digest);
+    expect(contract.currentUtxo!.script).toContain(digest);
   });
 });

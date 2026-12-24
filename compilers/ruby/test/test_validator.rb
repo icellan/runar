@@ -146,7 +146,7 @@ class TestValidator < Minitest::Test
       ]
     )
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("super") },
+    assert result.errors.any? { |e| e.message.include?("constructor must call super() as its first statement") },
            "expected error about missing super() call, got: #{result.error_strings}"
   end
 
@@ -174,7 +174,7 @@ class TestValidator < Minitest::Test
 
     contract = parse_ts(source, "Bad.runar.ts")
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("super") },
+    assert result.errors.any? { |e| e.message.include?("constructor must call super() as its first statement") },
            "expected error about super() not first, got: #{result.error_strings}"
   end
 
@@ -205,7 +205,7 @@ class TestValidator < Minitest::Test
     )
 
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("assert") },
+    assert result.errors.any? { |e| e.message.include?("public method 'check' must end with an assert() call") },
            "expected error about missing assert, got: #{result.error_strings}"
   end
 
@@ -273,7 +273,7 @@ class TestValidator < Minitest::Test
 
     contract = parse_ts(source, "Recursive.runar.ts")
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("recurs") },
+    assert result.errors.any? { |e| e.message.include?("recursion detected: method 'check' calls itself directly or indirectly") },
            "expected error about recursion, got: #{result.error_strings}"
   end
 
@@ -310,7 +310,7 @@ class TestValidator < Minitest::Test
 
     contract = parse_ts(source, "Indirect.runar.ts")
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("recurs") },
+    assert result.errors.any? { |e| e.message.include?("recursion detected: method 'helper' calls itself directly or indirectly") },
            "expected error about indirect recursion, got: #{result.error_strings}"
   end
 
@@ -339,7 +339,7 @@ class TestValidator < Minitest::Test
 
     contract = parse_ts(source, "Bad.runar.ts")
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.include?("x") },
+    assert result.errors.any? { |e| e.message.include?("property 'x' must be assigned in the constructor") },
            "expected error about property 'x' not assigned, got: #{result.error_strings}"
   end
 
@@ -359,7 +359,7 @@ class TestValidator < Minitest::Test
     )
 
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("readonly") },
+    assert result.errors.any? { |e| e.message.include?("Property 'x' in SmartContract must be declared readonly") },
            "expected error about non-readonly property on SmartContract, got: #{result.error_strings}"
   end
 
@@ -425,7 +425,7 @@ class TestValidator < Minitest::Test
 
     contract = parse_ts(source, "Bad.runar.ts")
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("void") },
+    assert result.errors.any? { |e| e.message.include?("property type 'void' is not valid") },
            "expected error about void property type, got: #{result.error_strings}"
   end
 
@@ -436,7 +436,7 @@ class TestValidator < Minitest::Test
   def test_empty_constructor_body
     contract = minimal_contract(constructor_body: [])
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("super") },
+    assert result.errors.any? { |e| e.message.include?("constructor must call super() as its first statement") },
            "expected error about super() with empty constructor, got: #{result.error_strings}"
   end
 
@@ -497,7 +497,7 @@ class TestValidator < Minitest::Test
 
     contract = parse_ts(source, "LoopBad.runar.ts")
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("constant") || e.message.downcase.include?("bound") },
+    assert result.errors.any? { |e| e.message.include?("For loop bound must be a compile-time constant") },
            "expected error about non-constant loop bound, got: #{result.error_strings}"
   end
 
@@ -528,7 +528,7 @@ class TestValidator < Minitest::Test
 
     contract = parse_ts(source, "LoopIdent.runar.ts")
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("constant") || e.message.downcase.include?("bound") },
+    assert result.errors.any? { |e| e.message.include?("Cannot determine loop bound at compile time") },
            "expected identifier loop bound to be rejected, got: #{result.error_strings}"
   end
 
@@ -563,7 +563,7 @@ class TestValidator < Minitest::Test
     )
 
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("odd length") },
+    assert result.errors.any? { |e| e.message.include?("ByteString literal 'abc' has odd length (3)") },
            "expected error about odd-length hex, got: #{result.error_strings}"
   end
 
@@ -598,7 +598,7 @@ class TestValidator < Minitest::Test
     )
 
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.downcase.include?("non-hex") },
+    assert result.errors.any? { |e| e.message.include?("ByteString literal 'GGZZ' contains non-hex characters") },
            "expected error about non-hex characters, got: #{result.error_strings}"
   end
 
@@ -713,7 +713,7 @@ class TestValidator < Minitest::Test
     )
 
     result = RunarCompiler::Frontend.validate(contract)
-    assert result.errors.any? { |e| e.message.include?("txPreimage") },
+    assert result.errors.any? { |e| e.message.include?("'txPreimage' is an implicit property of StatefulSmartContract and must not be declared") },
            "expected error about txPreimage being implicit, got: #{result.error_strings}"
   end
 

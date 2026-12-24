@@ -62,7 +62,8 @@
   {
    "name": "n",
    "type": "bigint",
-   "index": 1
+   "index": 1,
+   "ctorParamIndex": 1
   }
  ],
  "codeSeparatorIndex": 1,

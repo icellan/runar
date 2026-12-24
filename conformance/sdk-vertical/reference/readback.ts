@@ -126,9 +126,13 @@ function stateTail(artifact: RefArtifact, args: TypedArg[]): string {
   const fields = [...(artifact.stateFields ?? [])].sort((a, b) => Number(a.index) - Number(b.index));
   let tail = '6a';
   for (const f of fields) {
-    const pi = artifact.abi.constructor.params.findIndex((p) => p.name === f.name);
-    const arg = args[pi];
-    if (pi < 0 || arg === undefined) throw new Error(`state field '${String(f.name)}' has no constructor arg`);
+    // F-0182: the seeding argument is the one the compiler declares in
+    // `ctorParamIndex`; neither the field name nor `index` identifies it.
+    const pi = (f as { ctorParamIndex?: unknown }).ctorParamIndex;
+    const arg = typeof pi === 'number' && Number.isInteger(pi) && pi >= 0 ? args[pi] : undefined;
+    if (arg === undefined) {
+      throw new Error(`state field '${String(f.name)}' has no ctorParamIndex constructor arg`);
+    }
     if (f.type !== 'ByteString' || f.encoding !== 'pushdata') {
       throw new Error(`readback reference does not encode state field '${String(f.name)}' (${String(f.type)}/${String(f.encoding)})`);
     }

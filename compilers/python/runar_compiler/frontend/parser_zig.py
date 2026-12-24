@@ -1717,9 +1717,15 @@ class _ZigParser:
 
             return Identifier(name=tok.value, source_location=SourceLocation(file=self._file, line=tok.line, column=tok.col))
 
-        # Fallback
+        # F-0724: nothing in the Zig surface can start an expression with
+        # this token. It used to become an Identifier named after it, so
+        # `_ = ;` swallowed the `;` and `_ = }` the brace closing an `if`
+        # arm. Reported as the TS reference does.
+        self._errors.append(
+            f"{self._file}:{tok.line}:{tok.col}: Unexpected token in expression: '{tok.value or tok.kind}'"
+        )
         self._advance()
-        return Identifier(name=tok.value or "unknown")
+        return BigIntLiteral(value=0)
 
     def _parse_list_elements(self, close: int) -> list[Expression]:
         """F-026: the elements of a call argument list or array literal up to
@@ -1853,10 +1859,24 @@ def _collect_mutated_properties(body, out):
         _collect_mutated_in_stmt(stmt, out)
 
 
+def _written_property(target):
+    """The property an assignment target writes: ``self.p`` and also an
+    indexed write into it, ``self.p[i]`` or ``self.p[i][j]`` (F-0132). Only
+    the indexed object is followed; a property read inside an index
+    expression is not a write. None when the target is no property."""
+    node = target
+    while isinstance(node, IndexAccessExpr):
+        node = node.object
+    if isinstance(node, PropertyAccessExpr):
+        return node.property
+    return None
+
+
 def _collect_mutated_in_stmt(stmt, out):
     if isinstance(stmt, AssignmentStmt):
-        if isinstance(stmt.target, PropertyAccessExpr):
-            out.add(stmt.target.property)
+        written = _written_property(stmt.target)
+        if written is not None:
+            out.add(written)
         _collect_mutated_in_expr(stmt.target, out)
         _collect_mutated_in_expr(stmt.value, out)
     elif isinstance(stmt, VariableDeclStmt):
@@ -1917,6 +1937,11 @@ def parse_zig(source: str, file_name: str = "Contract.runar.zig") -> ParseResult
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
+    # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    from runar_compiler.frontend.parser_dispatch import lone_cr_guard_result
+    lone_cr = lone_cr_guard_result(source)
+    if lone_cr is not None:
+        return lone_cr
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_zig_tokens(source, file_name, lex)), lex

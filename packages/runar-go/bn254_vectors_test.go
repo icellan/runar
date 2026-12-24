@@ -257,3 +257,89 @@ func bytesEqual(a, b []byte) bool {
 	}
 	return true
 }
+
+// --- F-0111: adversarial G1 vectors (identity, off-curve, omega abort) ---
+//
+// tests/vectors/bn254_g1_adversarial.json holds the cases that cannot live in
+// bn254_g1.json, whose TestBN254G1_OnCurve requires every point to be on the
+// curve: results equal to O (64 zero bytes), off-curve inputs to
+// Bn254G1OnCurve, and the F-091 omega-partner pair Bn254G1Add must refuse.
+// Any O operand to add (O + O, O + Q, Q + O) is deliberately absent: F-0084,
+// a deferred decision on how the script and this mock treat O operands, could
+// change the right answer; tests/f0111-bn254-g1-adversarial-vectors.test.ts
+// gates which classes the file carries and recomputes every expected value.
+
+type bn254G1AdvVec struct {
+	Op              string  `json:"op"`
+	Ax              string  `json:"ax"`
+	Ay              string  `json:"ay"`
+	Bx              *string `json:"bx,omitempty"`
+	By              *string `json:"by,omitempty"`
+	Scalar          *string `json:"scalar,omitempty"`
+	ExpectedX       *string `json:"expected_x,omitempty"`
+	ExpectedY       *string `json:"expected_y,omitempty"`
+	ExpectedOnCurve *bool   `json:"expected_on_curve,omitempty"`
+	ExpectAbort     bool    `json:"expect_abort,omitempty"`
+	Desc            string  `json:"description"`
+}
+
+func TestBN254G1_Adversarial_GnarkVectors(t *testing.T) {
+	data, err := os.ReadFile("../../tests/vectors/bn254_g1_adversarial.json")
+	if err != nil {
+		t.Fatalf("load adversarial G1 vectors: %v", err)
+	}
+	var f struct {
+		Vectors []bn254G1AdvVec `json:"vectors"`
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatalf("parse adversarial G1 vectors: %v", err)
+	}
+	if len(f.Vectors) == 0 {
+		t.Fatal("no adversarial G1 vectors loaded")
+	}
+	seen := map[string]int{}
+	for _, v := range f.Vectors {
+		v := v
+		t.Run(v.Desc, func(t *testing.T) {
+			p := hexToPoint(v.Ax, v.Ay)
+			switch {
+			case v.Op == "on_curve":
+				if v.ExpectedOnCurve == nil {
+					t.Fatal("on_curve vector without expected_on_curve")
+				}
+				seen["on_curve"]++
+				if got := Bn254G1OnCurve(p); got != *v.ExpectedOnCurve {
+					t.Errorf("Bn254G1OnCurve = %v, want %v", got, *v.ExpectedOnCurve)
+				}
+			case v.Op == "add" && v.ExpectAbort:
+				seen["abort"]++
+				q := hexToPoint(*v.Bx, *v.By)
+				defer func() {
+					if recover() == nil {
+						t.Error("Bn254G1Add returned instead of panicking on an omega-partner pair")
+					}
+				}()
+				Bn254G1Add(p, q)
+			case v.Op == "add":
+				seen["add"]++
+				got := Bn254G1Add(p, hexToPoint(*v.Bx, *v.By))
+				if want := hexToPoint(*v.ExpectedX, *v.ExpectedY); !bytesEqual(got, want) {
+					t.Errorf("got %x, want %x", got, want)
+				}
+			case v.Op == "scalar_mul":
+				seen["scalar_mul"]++
+				got := Bn254G1ScalarMul(p, hexToBigInt(*v.Scalar))
+				if want := hexToPoint(*v.ExpectedX, *v.ExpectedY); !bytesEqual(got, want) {
+					t.Errorf("got %x, want %x", got, want)
+				}
+			default:
+				t.Fatalf("unknown op %q", v.Op)
+			}
+		})
+	}
+	for _, k := range []string{"on_curve", "abort", "add", "scalar_mul"} {
+		if seen[k] == 0 {
+			t.Errorf("no %s vectors in bn254_g1_adversarial.json", k)
+		}
+	}
+}

@@ -101,13 +101,21 @@ describe('R-188: an anonymous branch result is refused, not renamed', () => {
       const src = readFileSync(join(ROOT, f), 'utf-8');
       const name = f.split('/').pop()!;
       for (const disableConstantFolding of [true, false]) {
-        try {
-          compile(src, { fileName: name, disableConstantFolding });
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          // Only this refusal is a regression; a contract that already failed
-          // to compile for its own reasons is not this test's business.
+        // Only this refusal is a regression; a contract that already failed
+        // to compile for its own reasons is not this test's business.
+        const flag = (msg: string) => {
           if (/is\s+anonymous/.test(msg)) failures.push(`${f}: ${msg.slice(0, 160)}`);
+        };
+        try {
+          // F-0802: compile() does not throw for this refusal. It runs stack
+          // lowering inside a try whose catch pushes the message onto
+          // `diagnostics` and returns `success: false`, so the sweep must read
+          // the diagnostics; the catch below only sees a throw that escapes
+          // compile() itself.
+          const result = compile(src, { fileName: name, disableConstantFolding });
+          for (const d of result.diagnostics ?? []) flag(d.message);
+        } catch (e) {
+          flag(e instanceof Error ? e.message : String(e));
         }
       }
     }

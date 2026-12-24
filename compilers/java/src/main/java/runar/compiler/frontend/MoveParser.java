@@ -64,6 +64,11 @@ public final class MoveParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         List<String> lex = new ArrayList<>();
         List<Token> tokens = tokenize(source, filename, lex);
         // F-011: refuse an unterminated literal before parsing what follows it.
@@ -154,15 +159,28 @@ public final class MoveParser {
                 continue;
             }
 
-            // Multi-line comment /* ... */
+            // Multi-line comment /* ... */. F-0183: block comments nest, as in
+            // the Move compiler: each `/*` opens a level and each `*/` closes
+            // one, so a function commented out around an inner comment stays
+            // commented out. A comment still open at end of file is refused.
             if (ch == '/' && i + 1 < n && source.charAt(i + 1) == '*') {
+                int openLine = line;
+                int openCol = col;
                 i += 2;
                 col += 2;
-                while (i + 1 < n) {
-                    if (source.charAt(i) == '*' && source.charAt(i + 1) == '/') {
+                int depth = 1;
+                while (depth > 0 && i < n) {
+                    if (i + 1 < n && source.charAt(i) == '/' && source.charAt(i + 1) == '*') {
+                        depth++;
                         i += 2;
                         col += 2;
-                        break;
+                        continue;
+                    }
+                    if (i + 1 < n && source.charAt(i) == '*' && source.charAt(i + 1) == '/') {
+                        depth--;
+                        i += 2;
+                        col += 2;
+                        continue;
                     }
                     if (source.charAt(i) == '\n') {
                         line++;
@@ -171,6 +189,9 @@ public final class MoveParser {
                         col++;
                     }
                     i++;
+                }
+                if (depth > 0) {
+                    lex.add(LexDiag.at(filename, openLine, openCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
                 }
                 continue;
             }
@@ -1110,6 +1131,9 @@ public final class MoveParser {
             if (match(Kind.ASSIGN)) {
                 init = parseExpression();
             } else {
+                // F-0260: refused (spec/grammar.md requires an initializer); the
+                // zero placeholder only keeps the AST well-formed after the error.
+                errors.add(LexDiag.missingInitializer(location, nameTok.value()));
                 init = new BigIntLiteral(BigInteger.ZERO);
             }
 

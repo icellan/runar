@@ -14,6 +14,7 @@ import type {
   AssignmentStatement,
   PropertyAccessExpr,
   TernaryExpr,
+  Expression,
 } from '../ir/index.js';
 
 // ---------------------------------------------------------------------------
@@ -418,7 +419,15 @@ class Foo < Runar::SmartContract
   end
 end
 `;
-      const result = parseRubySource(rb, 'Foo.runar.rb');
+      // X-0029: at depth 0 of a command-form assert argument the keyword is
+      // refused (natively the statement asserts only `@x > 0`).
+      const bare = parseRubySource(rb, 'Foo.runar.rb').errors.filter(e => e.severity === 'error');
+      expect(bare.map(e => [e.message, e.loc?.line, e.loc?.column])).toEqual([
+        ["Unsupported statement starting with 'and'", 10, 18],
+      ]);
+      // Inside parentheses it keeps its whole-expression meaning: '&&'.
+      const result = parseRubySource(rb.replace('assert @x > 0 and @x < 10', 'assert (@x > 0 and @x < 10)'), 'Foo.runar.rb');
+      expect(result.errors.filter(e => e.severity === 'error')).toEqual([]);
       const bar = result.contract!.methods.find(m => m.name === 'bar')!;
       const assertStmt = bar.body[0] as ExpressionStatement;
       const assertCall = assertStmt.expression as CallExpr;
@@ -1477,5 +1486,212 @@ class Foo < Runar::SmartContract
         expect(result.contract).not.toBeNull();
       }
     });
+  });
+});
+
+// F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`), only the
+// keyword `not` sits below `==`, and `x!=y` lexes as `x != y`. The parser used
+// to read `!a == b` as `!(a == b)` and lex `x!=y` as `x!` `=` `y`. This checks
+// the AST shape; conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts
+// checks the compiled bytes against the .runar.ts twin in all seven tiers.
+describe('F-0133: `!` precedence and `x!=y` lexing', () => {
+  const bang = (body: string) => `
+class Bang < Runar::SmartContract
+  prop :k, Bigint
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint
+  def check(a, b, x, y)
+${body}
+  end
+end
+`;
+
+  function assertArg(body: string): Expression {
+    const result = parseRubySource(bang(body), 'Bang.runar.rb');
+    expect(result.errors.filter(e => e.severity === 'error')).toEqual([]);
+    const check = result.contract!.methods.find(m => m.name === 'check')!;
+    return ((check.body[0] as ExpressionStatement).expression as CallExpr).args[0]!;
+  }
+
+  it('parses `!a == b` as `(!a) === b`', () => {
+    const e = assertArg('    assert !a == b') as BinaryExpr;
+    expect(e.kind).toBe('binary_expr');
+    expect(e.op).toBe('===');
+    const left = e.left as UnaryExpr;
+    expect(left.kind).toBe('unary_expr');
+    expect(left.op).toBe('!');
+    expect((left.operand as Identifier).name).toBe('a');
+    expect((e.right as Identifier).name).toBe('b');
+  });
+
+  it('lexes `x!=y` as `x != y`', () => {
+    const e = assertArg('    assert x!=y') as BinaryExpr;
+    expect(e.kind).toBe('binary_expr');
+    expect(e.op).toBe('!==');
+    expect((e.left as Identifier).name).toBe('x');
+    expect((e.right as Identifier).name).toBe('y');
+  });
+
+  it('still parses `not a == b` as `!(a == b)`', () => {
+    const e = assertArg('    assert not a == b') as UnaryExpr;
+    expect(e.kind).toBe('unary_expr');
+    expect(e.op).toBe('!');
+    expect((e.operand as BinaryExpr).op).toBe('===');
+  });
+});
+
+// F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+// argument of an assert statement is refused, never folded into the
+// condition. Cross-tier gate: conformance/negatives/f0186-*.test.ts.
+describe('F-0186: nothing may follow an assert argument on the same line', () => {
+  const src = (body: string) => `require 'runar'
+
+class AParOr < Runar::SmartContract
+  prop :k, Bigint
+
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+
+  runar_public a: Bigint, b: Boolean
+  def unlock(a, b)
+    ${body}
+  end
+end
+`;
+
+  it('refuses `assert(a == @k) || b` at the `||` (audit probe AParOr)', () => {
+    const errors = parseRubySource(src('assert(a == @k) || b'), 'AParOr.runar.rb').errors.filter(e => e.severity === 'error');
+    expect(errors.map(e => [e.message, e.loc?.line, e.loc?.column])).toEqual([
+      ["Unsupported statement starting with '||'", 13, 20],
+    ]);
+  });
+
+  it('refuses a modifier `if` after assert(...)', () => {
+    const errors = parseRubySource(src('assert(a == @k) if b'), 'AParOr.runar.rb').errors.filter(e => e.severity === 'error');
+    expect(errors.map(e => e.message)).toEqual(["Unsupported statement starting with 'if'"]);
+  });
+
+  it('keeps `assert(a == @k)` and the command form `assert a == @k || b`', () => {
+    for (const body of ['assert(a == @k)', 'assert a == @k || b']) {
+      const result = parseRubySource(src(body), 'AParOr.runar.rb');
+      expect(result.errors.filter(e => e.severity === 'error')).toEqual([]);
+      const unlock = result.contract!.methods.find(m => m.name === 'unlock')!;
+      expect(unlock.body.length).toBe(1);
+      const arg = ((unlock.body[0] as ExpressionStatement).expression as CallExpr).args[0] as BinaryExpr;
+      expect(arg.op).toBe(body.includes('||') ? '||' : '===');
+    }
+  });
+});
+
+// X-0029: Ruby binds `or` / `and` looser than a command call, so
+// `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+// `and` at depth 0 of a command-form assert argument is refused at the
+// keyword (it compiled as assert((a == k) || b), weaker than native).
+// Inside parentheses, and in the adjacent call form, it keeps its
+// whole-expression meaning. Cross-tier gate:
+// conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+describe('X-0029: keyword or/and never continues a command-form assert argument', () => {
+  const src = (body: string) => `require 'runar'
+
+class AParOr < Runar::SmartContract
+  prop :k, Bigint
+
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+
+  runar_public a: Bigint, b: Boolean
+  def unlock(a, b)
+    ${body}
+  end
+end
+`;
+
+  for (const [body, col, tok] of [
+    ['assert a == @k or b', 19, 'or'],
+    ['assert a == @k and b', 19, 'and'],
+    ['assert (a == @k) or b', 21, 'or'],
+    ['assert b or a == @k', 13, 'or'],
+    ['assert a == @k || b or b', 24, 'or'],
+  ] as const) {
+    it(`refuses \`${body}\` at the \`${tok}\``, () => {
+      const errors = parseRubySource(src(body), 'AParOr.runar.rb').errors.filter(e => e.severity === 'error');
+      expect(errors.map(e => [e.message, e.loc?.line, e.loc?.column])[0]).toEqual([
+        `Unsupported statement starting with '${tok}'`, 13, col,
+      ]);
+    });
+  }
+
+  it('keeps the keywords inside parentheses and in the adjacent call form', () => {
+    for (const body of ['assert (a == @k or b)', 'assert(a == @k or b)', 'assert a == @k || (b and b)']) {
+      const result = parseRubySource(src(body), 'AParOr.runar.rb');
+      expect(result.errors.filter(e => e.severity === 'error'), body).toEqual([]);
+      const unlock = result.contract!.methods.find(m => m.name === 'unlock')!;
+      const arg = ((unlock.body[0] as ExpressionStatement).expression as CallExpr).args[0] as BinaryExpr;
+      expect(arg.op, body).toBe('||');
+    }
+  });
+});
+
+// X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||` and
+// `&&`, and gives `not` an operand that runs up to the next `or` / `and`.
+// Where this parser's reading (`||` / `&&` / `!` at their own levels) can
+// differ, the keyword is refused at the stated token: `x = a == @k or b` is
+// `(x = a == @k) or b`, `b or d and e` is `(b or d) and e`, `b or d ? e : b`
+// is `b or (d ? e : b)`, `not b || d` is `not (b || d)`. Shapes that mean the
+// same either way keep parsing. Cross-tier gate:
+// conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+describe('X-0030: keyword or/and/not refused where Ruby precedence differs', () => {
+  const src = (body: string) => `require 'runar'
+
+class KwMix < Runar::SmartContract
+  prop :k, Bigint
+
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+
+  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean
+  def unlock(a, b, d, e)
+    ${body}
+  end
+end
+`;
+
+  for (const [body, col, tok] of [
+    ['x = a == @k or b', 16, 'or'],
+    ['assert (b or d and e)', 19, 'and'],
+    ['assert (b || d and e)', 19, 'and'],
+    ['assert (b or d ? e : b)', 14, 'or'],
+    ['assert not b || d', 11, 'not'],
+    ['assert (not b ? d : e)', 12, 'not'],
+    ['x = not b || d', 8, 'not'],
+  ] as const) {
+    it(`refuses \`${body}\` at the \`${tok}\``, () => {
+      const errors = parseRubySource(src(body), 'KwMix.runar.rb').errors.filter(e => e.severity === 'error');
+      expect(errors.map(e => [e.message, e.loc?.line, e.loc?.column])).toEqual([
+        [`Unsupported statement starting with '${tok}'`, 13, col],
+      ]);
+    });
+  }
+
+  it('keeps the shapes whose reading is the same in Ruby', () => {
+    for (const body of [
+      'if b and d or e\n      assert e\n    end',
+      'assert (not b == d)',
+      'assert (not b or d)',
+      'x = (b or d)',
+      'assert not b',
+    ]) {
+      const result = parseRubySource(src(body), 'KwMix.runar.rb');
+      expect(result.errors.filter(e => e.severity === 'error'), body).toEqual([]);
+    }
   });
 });

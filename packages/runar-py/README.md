@@ -64,25 +64,25 @@ pip install -e .
 
 ## Quick start
 
-Deploy a `Counter` contract, increment it twice, then verify the on-chain state. This example uses `MockProvider` so you can run it without any network or node — switch to `RPCProvider` or `WhatsOnChainProvider` (see Section 14) to talk to a real chain.
+Deploy a `Counter` contract, increment it twice, then verify the on-chain state. This example uses `MockProvider` so you can run it without any network or node — switch to `RPCProvider` or `WhatsOnChainProvider` (see Section 14) to talk to a real chain. `MockProvider` validates every broadcast, and runs the scripts through the upstream interpreter whenever the optional `bsv-sdk >= 2.5.0` is installed (CI requires it). The funding coin must therefore be spendable by the signer: the example signs with a real `LocalSigner` and locks the funding UTXO to that signer's own P2PKH script. With `bsv-sdk` installed, a `MockSigner` placeholder signature, or a funding script locked to a made-up hash, is refused with `BroadcastRejected`.
 
 ```python
 import json
 from runar.sdk import (
-    RunarContract, RunarArtifact, MockProvider, MockSigner,
-    DeployOptions, Utxo,
+    RunarContract, RunarArtifact, MockProvider, LocalSigner,
+    DeployOptions, Utxo, build_p2pkh_script,
 )
 
 # 1. Load the compiled artifact (produced by `runar compile Counter.runar.py`)
 with open("Counter.artifact.json") as f:
     artifact = RunarArtifact.from_dict(json.load(f))
 
-# 2. Set up provider + signer + funding UTXO
-signer = MockSigner(address="00" * 20)
+# 2. Set up provider + signer + funding UTXO (locked to the signer's own key)
+signer = LocalSigner("11" * 32)  # throwaway test key
 provider = MockProvider("testnet")
 provider.add_utxo(signer.get_address(), Utxo(
     txid="aa" * 32, output_index=0,
-    satoshis=100_000, script="76a914" + "00" * 20 + "88ac",
+    satoshis=100_000, script=build_p2pkh_script(signer.get_public_key()),
 ))
 
 # 3. Construct the contract with initial state count=0 and connect
@@ -265,7 +265,7 @@ Or programmatically:
 
 ```python
 import json
-from runar_compiler import compile_from_source, artifact_to_json
+from runar_compiler.compiler import compile_from_source, artifact_to_json
 from runar.sdk import RunarArtifact
 
 compiled = compile_from_source("Counter.runar.py")
@@ -280,15 +280,17 @@ artifact = RunarArtifact.from_dict(artifact_dict)
 `RunarContract.deploy(...)` builds a P2PKH-funded transaction whose first output is the contract's locking script, signs all funding inputs, and broadcasts via the provider. The contract instance tracks the resulting UTXO so subsequent `call(...)` invocations spend from it.
 
 ```python
-from runar.sdk import RunarContract, MockProvider, MockSigner, DeployOptions, Utxo
+from runar.sdk import (
+    RunarContract, MockProvider, LocalSigner, DeployOptions, Utxo, build_p2pkh_script,
+)
 
 contract = RunarContract(artifact, [0])  # constructor args matching artifact.abi.constructor_params
 
-signer = MockSigner(address="00" * 20)
+signer = LocalSigner("11" * 32)  # throwaway test key
 provider = MockProvider("testnet")
 provider.add_utxo(signer.get_address(), Utxo(
     txid="aa" * 32, output_index=0,
-    satoshis=100_000, script="76a914" + "00" * 20 + "88ac",
+    satoshis=100_000, script=build_p2pkh_script(signer.get_public_key()),
 ))
 
 contract.connect(provider, signer)
@@ -377,9 +379,16 @@ prepared = contract.prepare_call(
     provider=provider, signer=signer,
 )
 
-# `prepared.sighash` is the 32-byte BIP-143 digest the external signer must sign:
-# hash256(preimage) = sha256(sha256(preimage)), ECDSA-signed DIRECTLY with no
-# further hashing (the same message the on-chain OP_CHECKSIG verifies).
+# `prepared.sighash` is the 32-byte input-0 BIP-143 ALL|FORKID digest the
+# external signer must sign (every Sig of the method signs this one value):
+# sha256(sha256(BIP-143 preimage)), ECDSA-signed DIRECTLY with no further
+# hashing (the same message the on-chain OP_CHECKSIG verifies). It equals
+# hash256(prepared.preimage) only when the covenant preimage is ALL|FORKID; a
+# stateless Sig method without checkPreimage has an empty preimage but still
+# gets a sighash. It is empty when there is no covenant preimage and the method
+# has no Sig, or when it executes an OP_CODESEPARATOR with no covenant
+# preimage (the SDK cannot determine the post-separator subscript there, so it
+# hands out no digest).
 # `prepared.tx_hex` is the built transaction (P2PKH funding inputs already signed).
 # `prepared.sig_indices` lists which arg positions need external Sig values.
 
@@ -443,7 +452,7 @@ The SDK manages all three of these for you:
 
 - It tracks the contract's current UTXO (`contract.get_utxo()`).
 - It runs the artifact's ANF interpreter ([`runar/sdk/anf_interpreter.py`](runar/sdk/anf_interpreter.py)) over your method to compute the new state from the current state and the args you passed.
-- It computes the OP_PUSH_TX signature ([`runar/sdk/oppushtx.py`](runar/sdk/oppushtx.py)) using the well-known k=1 private key.
+- It builds the BIP-143 preimage the covenant checks ([`runar/sdk/oppushtx.py`](runar/sdk/oppushtx.py)). No OP_PUSH_TX signature is pushed: since BUG-100 the script derives it on chain from that preimage.
 - It serializes new state with the same NUM2BIN sign-magnitude format the on-chain script expects ([`runar/sdk/state.py`](runar/sdk/state.py)).
 
 ```python
@@ -482,7 +491,7 @@ contract.call(
 
 ### Raw and data outputs
 
-- `this.addRawOutput(satoshis, scriptBytes)` produces an output with arbitrary script bytes. Not part of the continuation hash.
+- `this.addRawOutput(satoshis, scriptBytes)` produces an output with arbitrary script bytes. It is not a state continuation (the SDK does not track it as the contract's UTXO), but it IS covered by `hashOutputs`: raw outputs are folded into it in source order, interleaved with the state continuation.
 - `this.addDataOutput(satoshis, scriptBytes)` produces an output that *is* part of the continuation hash, in declaration order, between state outputs and the change output.
 
 The SDK auto-resolves `addDataOutput` calls via the ANF interpreter. To override, pass `CallOptions(data_outputs=[{"script": hex, "satoshis": int}, ...])`.
@@ -667,17 +676,17 @@ Typed wrapper:
 
 ```python
 import json
-from runar.sdk import RunarArtifact, MockProvider, MockSigner, DeployOptions, Utxo
+from runar.sdk import RunarArtifact, MockProvider, LocalSigner, DeployOptions, Utxo, build_p2pkh_script
 from generated.counter_contract import CounterContract
 
 with open("artifacts/Counter.json") as f:
     artifact = RunarArtifact.from_dict(json.load(f))
 
-signer = MockSigner(address="00" * 20)
+signer = LocalSigner("11" * 32)  # throwaway test key
 provider = MockProvider("testnet")
 provider.add_utxo(signer.get_address(), Utxo(
     txid="aa" * 32, output_index=0,
-    satoshis=100_000, script="76a914" + "00" * 20 + "88ac",
+    satoshis=100_000, script=build_p2pkh_script(signer.get_public_key()),
 ))
 
 counter = CounterContract(artifact, count=0)
@@ -714,7 +723,7 @@ Method names are converted to `snake_case` (`releaseBySeller` -> `release_by_sel
 
 ### 13a. Off-chain testing
 
-Contracts are normal Python classes — instantiate them directly and call methods. The `runar` package's intrinsics (`check_sig`, `check_preimage`, `verify_wots`, etc.) return `True` for business-logic testing while real hashes (`hash160`, `sha256`, `ripemd160`) are computed for real.
+Contracts are normal Python classes — instantiate them directly and call methods. The `runar` package's `check_preimage` returns `True` for business-logic testing; `check_sig` verifies a real ECDSA signature over a fixed test digest (use `mock_sig()` with `mock_pub_key()`), and real hashes (`hash160`, `sha256`, `ripemd160`) and the post-quantum / Rabin verifiers (`verify_wots`, ...) are computed for real.
 
 ```python
 import pytest
@@ -740,9 +749,9 @@ Mock helpers ([runar/builtins.py](runar/builtins.py)):
 
 | Function | Returns |
 |----------|---------|
-| `mock_sig()` | Deterministic 72-byte placeholder DER signature |
-| `mock_pub_key()` | Deterministic 33-byte compressed pubkey placeholder |
-| `mock_preimage()` | Deterministic 181-byte BIP-143 preimage placeholder |
+| `mock_sig()` | ALICE's real DER ECDSA signature over the fixed test message; passes `check_sig` with `mock_pub_key()` |
+| `mock_pub_key()` | ALICE's real 33-byte compressed public key |
+| `mock_preimage()` | 181 zero bytes (a BIP-143 preimage placeholder; `check_preimage` ignores it) |
 
 Real hashes / verifiers (always real math): `hash160`, `hash256`, `sha256`, `ripemd160`, `verify_rabin_sig`, `verify_wots`, `verify_slh_dsa_sha2_*`, `verify_ecdsa_p256`, `verify_ecdsa_p384`, `ec_add`, `ec_mul`, `ec_mul_gen`, `bb_field_*`, `kb_field_*`, `bn254_field_*`, `merkle_root_*`, `blake3_compress`, `blake3_hash`, `sha256_compress`, `sha256_finalize`.
 
@@ -887,11 +896,11 @@ BabyBear quartic extension field multiplication, returning each output coefficie
 
 BabyBear (p = 2^31 - 2^27 + 1) field arithmetic.
 
-#### `blake3_compress(state, block) -> tuple` / `blake3_hash(data: bytes) -> bytes`
+#### `blake3_compress(chaining_value, block) -> bytes` / `blake3_hash(message) -> bytes`
 
-BLAKE3 single-block compression and full-message hash.
+BLAKE3 single-block compression (`blockLen=64`, `counter=0`, `flags=11`) over a chaining value and a block, and the message hash. Both return `bytes`, not a tuple.
 
-#### `bool_cast(x: int) -> bool`
+#### `bool_cast(n: int) -> bool`
 
 Truthiness coercion of a bigint.
 
@@ -903,31 +912,31 @@ BN254 base field arithmetic, used for pairing-based verification.
 
 Concatenate two byte strings.
 
-#### `check_multi_sig(sigs: list, pub_keys: list) -> bool`
+#### `check_multi_sig(sigs: list, pks: list) -> bool`
 
-Bitcoin-style multi-signature check. Verifies each `sig` against the next `pub_key` in order. Returns `True` if every signature matches.
+Bitcoin-style multi-signature check. Verifies each `sig` against the next `pk` in order. Returns `True` if every signature matches.
 
 #### `check_preimage(preimage: bytes) -> bool`
 
 Always returns `True` for off-chain testing. The compiler emits `OP_CHECKSIGVERIFY`-style on-chain logic.
 
-#### `check_sig(sig, pub_key) -> bool`
+#### `check_sig(sig, pk) -> bool`
 
 Verifies a real ECDSA signature over the fixed `TEST_MESSAGE_DIGEST`. Accepts both raw `bytes` and hex-encoded `str`.
 
-#### `clamp(x: int, lo: int, hi: int) -> int`
+#### `clamp(value: int, lo: int, hi: int) -> int`
 
-Clamp `x` to `[lo, hi]`.
+Clamp `value` to `[lo, hi]`.
 
 #### `compile_check(source_or_path: str, file_name: str | None = None) -> None`
 
 Run the Rúnar frontend (parse → validate → typecheck) on a contract. Path or source string. Raises `RuntimeError` on any error or if `runar_compiler` is not installed.
 
-#### `divmod_(a: int, b: int) -> tuple[int, int]`
+#### `divmod_(a: int, b: int) -> int`
 
-Quotient/remainder pair, mirroring `OP_DIV`/`OP_MOD`.
+The quotient of `a / b`, truncated toward zero like `OP_DIV` (the Rúnar `divmod` builtin yields the quotient only; use `a - divmod_(a, b) * b` or the script's `OP_MOD` for the remainder). Raises `ZeroDivisionError` when `b` is 0.
 
-#### `ec_add(p: bytes, q: bytes) -> bytes`
+#### `ec_add(a: bytes, b: bytes) -> bytes`
 
 secp256k1 point addition. Inputs and outputs are 64-byte `Point` (x[32] || y[32], big-endian, no prefix).
 
@@ -939,9 +948,9 @@ Encode a 64-byte `Point` as a 33-byte compressed public key (`02`/`03` prefix + 
 
 Construct a 64-byte `Point` from two integers.
 
-#### `ec_mod_reduce(x: int) -> int`
+#### `ec_mod_reduce(value: int, m: int) -> int`
 
-Reduce an integer modulo `EC_N` (the secp256k1 curve order).
+Modular reduction `value % m` with a caller-supplied modulus `m` (pass `EC_N` to reduce modulo the secp256k1 curve order). The result is non-negative only for `m > 0`.
 
 #### `ec_mul(p: bytes, k: int) -> bytes`
 
@@ -967,9 +976,9 @@ Extract coordinate as integer.
 
 secp256k1 generator (64-byte Point), curve order, and field prime.
 
-#### `ecdsa_sign(priv_key: int, message_hash: bytes) -> bytes` / `ecdsa_verify(...)`
+#### `ecdsa_sign(priv_key: int, msg_hash: bytes) -> bytes` / `ecdsa_verify(sig_bytes: bytes, pk_bytes: bytes, msg_hash: bytes, sighash_byte: bool = True) -> bool`
 
-Pure-Python secp256k1 ECDSA. Used by the bundled fallback in `LocalSigner`.
+Pure-Python secp256k1 ECDSA (RFC 6979 deterministic `k`; `ecdsa_sign` returns a DER signature). Used by the bundled fallback in `LocalSigner`.
 
 #### `extract_amount(preimage: bytes) -> int` / `extract_locktime` / `extract_output_hash` / `extract_version` / `extract_sequence` / `extract_hash_prevouts` / `extract_outpoint`
 
@@ -983,9 +992,9 @@ Greatest common divisor.
 
 Real hashes via `hashlib`. Accept both `bytes` and hex `str`.
 
-#### `int_to_str(n: int) -> bytes`
+#### `int_to_str(v: int, length: int) -> bytes`
 
-Encode an integer as Bitcoin Script number bytes.
+Alias for `num2bin`: encode `v` as exactly `length` bytes of little-endian sign-magnitude (lowers to `OP_NUM2BIN`). It is a fixed-width encoding, not a minimal script number.
 
 #### `kb_ext4_*` / `kb_field_*`
 
@@ -999,45 +1008,45 @@ Length in bytes.
 
 Integer log base 2.
 
-#### `merkle_root_sha256(leaves: list[bytes], path: list[bytes]) -> bytes` / `merkle_root_hash256`
+#### `merkle_root_sha256(leaf: bytes, proof: bytes, index: int, depth: int) -> bytes` / `merkle_root_hash256(leaf, proof, index, depth)`
 
-Merkle root computation matching the on-chain implementation.
+Merkle root of one leaf, matching the on-chain implementation. `proof` is `depth` concatenated 32-byte sibling hashes; at level `i`, bit `i` of `index` is 1 when the sibling goes on the left. `merkle_root_hash256` hashes with double SHA-256.
 
 #### `mock_pub_key() -> bytes` / `mock_sig() -> bytes` / `mock_preimage() -> bytes`
 
-Deterministic placeholders for off-chain testing.
+`mock_sig()` and `mock_pub_key()` return ALICE's real test signature and public key (the signature verifies under `check_sig`); `mock_preimage()` returns 181 zero bytes. All three are deterministic.
 
 #### `mul_div(a: int, b: int, c: int) -> int`
 
-`(a * b) // c` without intermediate overflow concerns (Python ints are arbitrary precision, so this is just the formula).
+`a * b / c`, truncated toward zero like `OP_DIV` (not Python floor division, so a negative quotient rounds up). Python ints are arbitrary precision, so there is no intermediate overflow. Raises `ZeroDivisionError` when `c` is 0.
 
-#### `num2bin(value: int, length: int) -> bytes` / `bin2num(data: bytes) -> int`
+#### `num2bin(v: int, length: int) -> bytes` / `bin2num(data: bytes) -> int`
 
 NUM2BIN / BIN2NUM equivalents — fixed-width LE sign-magnitude bytes.
 
-#### `p256_keygen() -> P256KeyPair` / `p256_sign(key_pair, message) -> bytes`
+#### `p256_keygen() -> P256KeyPair` / `p256_sign(msg: bytes, sk: int) -> bytes`
 
-Real NIST P-256 key generation and signing.
+Real NIST P-256 key generation and signing: pass the message and the key pair's secret scalar (`p256_sign(msg, key_pair.sk)`). The message is hashed with SHA-256 and the signature is `r[32] || s[32]`.
 
-#### `p384_keygen() -> P384KeyPair` / `p384_sign(key_pair, message) -> bytes`
+#### `p384_keygen() -> P384KeyPair` / `p384_sign(msg: bytes, sk: int) -> bytes`
 
-Real NIST P-384 key generation and signing.
+Real NIST P-384 key generation and signing: pass the message and the key pair's secret scalar (`p384_sign(msg, key_pair.sk)`). `p384_sign` hashes `msg` with SHA-256 (not SHA-384) before signing, matching the on-chain `verifyECDSA_P384`.
 
-#### `percent_of(value: int, percent: int) -> int`
+#### `percent_of(amount: int, bps: int) -> int`
 
-`(value * percent) // 100`.
+`amount * bps / 10000`, truncated toward zero: `bps` is in basis points (100 bps = 1%), not percent.
 
 #### `pow_(base: int, exp: int) -> int`
 
 Bounded exponentiation.
 
-#### `pub_key_from_priv_key(priv_key: int) -> bytes`
+#### `pub_key_from_priv_key(priv_key_hex: str) -> bytes`
 
-Derive a 33-byte compressed pubkey via `priv_key * G` on secp256k1.
+Derive a 33-byte compressed pubkey via `priv_key * G` on secp256k1. The private key is a hex string, not an int.
 
-#### `public(func: F) -> F`
+#### `public(func: F | None = None, *, sighash: str | None = None)`
 
-Decorator marking a contract method as a public spending entry point. Source: [runar/decorators.py](runar/decorators.py).
+Decorator marking a contract method as a public spending entry point. Use it bare (`@public`) or with a sighash mode (`@public(sighash="SINGLE|FORKID")`); both forms return the decorated function. Source: [runar/decorators.py](runar/decorators.py).
 
 #### `reverse_bytes(data: bytes) -> bytes`
 
@@ -1047,15 +1056,15 @@ Reverse byte order.
 
 Integer division/mod with explicit zero-check semantics.
 
-#### `sign(x: int) -> int`
+#### `sign(n: int) -> int`
 
 `-1`, `0`, or `1`.
 
-#### `sign_test_message(priv_key: int) -> bytes`
+#### `sign_test_message(priv_key_hex: str) -> bytes`
 
 Sign the fixed `TEST_MESSAGE` for fixture generation.
 
-#### `slh_keygen(param_set: str) -> SLHKeyPair` / `slh_verify(pub_key, message, signature, param_set) -> bool`
+#### `slh_keygen(param_set: str) -> SLHKeyPair` / `slh_verify(msg: bytes, sig: bytes, pk: bytes, param_set: str = 'sha2_128s') -> bool`
 
 SLH-DSA key generation and verification for the repo's SHA-256-only variant (what the compiled on-chain verifier and the other six SDKs implement; for the 192/256 sets this is not FIPS 205, which uses SHA-512 there). `slh_verify` is stdlib-only; `slh_keygen` needs the optional `slh-dsa` package.
 
@@ -1077,17 +1086,17 @@ Substring (slice) of a byte string.
 
 #### `verify_ecdsa_p256(msg, sig, pubkey) -> bool` / `verify_ecdsa_p384`
 
-Real NIST P-256 / P-384 ECDSA verification. `sig` is `r[32] || s[32]` (or `[48]` for P-384), `pubkey` is the compressed encoding.
+Real NIST P-256 / P-384 ECDSA verification. `sig` is `r[32] || s[32]` (or `[48]` for P-384), `pubkey` is the compressed encoding. `msg` is the raw message: it is hashed with SHA-256 for BOTH curves, matching the on-chain verifier, so a P-384 signature made with SHA-384 (`SHA384withECDSA`) never verifies.
 
-#### `verify_rabin_sig(msg, sig, padding, pub_key) -> bool`
+#### `verify_rabin_sig(msg, sig, padding, pk) -> bool`
 
 Rabin signature verification: `(sig**2 + padding) mod n == SHA256(msg) mod n`.
 
 #### `verify_slh_dsa_sha2_128s` / `_128f` / `_192s` / `_192f` / `_256s` / `_256f`
 
-Real FIPS 205 SLH-DSA verification, six parameter sets.
+Real SLH-DSA verification, six parameter sets. 128s/128f are FIPS 205; the 192/256 sets are SHA-256-only, not FIPS 205 (FIPS 205 needs SHA-512 there and Bitcoin Script has none, #137), so a standard 192/256 signature will not verify.
 
-#### `verify_wots(msg, sig, pub_key) -> bool`
+#### `verify_wots(msg, sig, pubkey) -> bool`
 
 Real WOTS+ one-time signature verification.
 
@@ -1095,9 +1104,9 @@ Real WOTS+ one-time signature verification.
 
 `lo <= x < hi`.
 
-#### `wots_keygen() -> WOTSKeyPair` / `wots_sign(key_pair, message) -> bytes`
+#### `wots_keygen(seed: bytes | None = None, pub_seed: bytes | None = None) -> WOTSKeyPair` / `wots_sign(msg: bytes, sk: list[bytes], pub_seed: bytes) -> bytes`
 
-Real WOTS+ key generation and signing.
+Real WOTS+ key generation and signing: pass the key pair's parts (`wots_sign(msg, key_pair.sk, key_pair.pub_seed)`).
 
 #### Test key fixtures
 
@@ -1189,7 +1198,7 @@ Run the artifact's ANF interpreter to compute the new state after a method call.
 
 #### `compute_op_push_tx(tx_hex, input_index, subscript, satoshis, code_separator_index=-1) -> tuple[str, str]`
 
-Compute the OP_PUSH_TX DER signature (with sighash flag) and BIP-143 preimage. Uses k=1 for ECDSA — the on-chain script verifies against the generator point. Source: [runar/sdk/oppushtx.py:27](runar/sdk/oppushtx.py).
+Compute the OP_PUSH_TX DER signature (with sighash flag) and BIP-143 preimage. Uses k=1 for ECDSA — the on-chain script verifies against the generator point. `RunarContract.call` itself no longer pushes this signature (BUG-100: the script derives it on chain from the preimage); the helper remains for callers that want it. Source: [runar/sdk/oppushtx.py:27](runar/sdk/oppushtx.py).
 
 #### `ConstructorSlot`
 
@@ -1248,7 +1257,7 @@ Locate an inscription envelope within a script. Returns `None` if no envelope is
 
 #### `find_last_op_return(script_hex: str) -> int`
 
-Find the last OP_RETURN opcode boundary in a script. Returns the hex-char offset, or `-1` if not found.
+Find the first OP_RETURN opcode boundary in a script and stop. The name is kept for parity with the other SDKs; for a compiled locking script (`codePart + OP_RETURN + stateBytes`, a single separator) first and last coincide. Returns the hex-char offset, or `-1` if not found.
 
 #### `generate_python(artifact: RunarArtifact) -> str`
 
@@ -1692,7 +1701,7 @@ def test_wrong_constructor_arity_raises():
 
 **Q. Where do I get an artifact JSON?**
 
-Run `runar compile MyContract.runar.py --out MyContract.artifact.json`, or call `runar_compiler.compile_from_source(...)` and serialize via `artifact_to_json`.
+Run `runar compile MyContract.runar.py --out MyContract.artifact.json`, or call `runar_compiler.compiler.compile_from_source(...)` and serialize via `runar_compiler.compiler.artifact_to_json`.
 
 **Q. `compile_check` raises `RuntimeError("runar_compiler package not available...")`.**
 
@@ -1724,7 +1733,7 @@ For stateless contracts (`SmartContract`) there is no state to update — `get_s
 
 **Q. The contract is rejected on-chain even though my off-chain test passed.**
 
-Off-chain testing uses mock crypto (`check_sig` always True). On-chain, the script verifies real signatures. If your contract calls `check_sig`, the SDK auto-resolves `Sig` parameters to real signatures from the connected `Signer` — so this only happens if you passed a `MockSigner` to a real provider.
+Off-chain testing verifies signatures against a fixed test message (`check_sig` checks real ECDSA over that digest, and `check_preimage` returns `True`). On-chain, the script verifies real signatures over the real transaction digest. If your contract calls `check_sig`, the SDK auto-resolves `Sig` parameters to real signatures from the connected `Signer` — so this only happens if you passed a `MockSigner` to a real provider.
 
 **Q. `WhatsOnChainProvider.get_utxos(address)` returns UTXOs with empty `script` fields.**
 
@@ -1742,11 +1751,11 @@ Subclass `WalletClient` to bridge to your wallet's API, then use `WalletProvider
 
 ## Versioning and stability
 
-`runar` follows semantic versioning. The current version (see [pyproject.toml](pyproject.toml)) tracks the wider Rúnar release train — minor versions add features and may change ABI; patch versions are backward-compatible.
+`runar` follows semantic versioning. The current version (see [pyproject.toml](pyproject.toml)) is `1.0.0-rc.1`, the first release candidate for the Rúnar `1.0.0` line, and tracks the wider Rúnar release train.
 
 The compiled artifact JSON format (`RunarArtifact`) is part of the cross-SDK conformance contract and is stable across all 7 SDKs at any given version. See [conformance/sdk-output/](../../conformance/sdk-output/) for byte-identity proofs.
 
-The `runar.sdk` API surface is considered stable; deprecations are signaled in the changelog one minor release before removal.
+Until `1.0.0` ships, the `runar.sdk` API may still change between release candidates. No deprecation window is promised: a breaking change can land without a prior deprecation. Breaking changes are listed in [`CHANGELOG.md`](../../CHANGELOG.md) under a `BREAKING` entry (for example, `PreparedCall.op_push_tx_sig` was removed outright).
 
 ---
 

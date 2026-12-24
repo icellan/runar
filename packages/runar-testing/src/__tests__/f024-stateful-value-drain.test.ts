@@ -69,7 +69,7 @@
  * `== input + bet`); authors state those with `continuationAmount()`.
  */
 
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -79,6 +79,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { ALL_NATIVE, describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-f024-'));
@@ -257,7 +258,7 @@ async function callIncrement(
   };
 }
 
-describe('F-024 stateful-counter — all seven tiers emit one script', () => {
+describeNative(ALL_NATIVE, 'F-024 stateful-counter — all seven tiers emit one script', () => {
   it('every tier compiles Counter to the same locking-script template', () => {
     const hexes = TIERS.map((t) => [t.name, t.artifact().script] as const);
     for (const [name, hex] of hexes) expect(hex, `${name} diverges from ts`).toBe(hexes[0]![1]);
@@ -265,7 +266,7 @@ describe('F-024 stateful-counter — all seven tiers emit one script', () => {
 });
 
 for (const tier of TIERS) {
-  describe(`F-024 [${tier.name}] — the default continuation must conserve the input value`, () => {
+  describeNative([tier.name], `F-024 [${tier.name}] — the default continuation must conserve the input value`, () => {
     const artifact = tier.artifact();
     const increment = artifact.abi.methods.find((m) => m.name === 'increment')!;
     const attacker = testKey('eve');

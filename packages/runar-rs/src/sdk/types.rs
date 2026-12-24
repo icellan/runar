@@ -343,7 +343,17 @@ pub struct StateField {
     pub name: String,
     #[serde(rename = "type")]
     pub field_type: String,
+    /// Declaration position among ALL (expanded) properties, initialized
+    /// ones included. Ordering only: it is not a constructor-argument
+    /// position (F-0182).
     pub index: usize,
+    /// F-0182: position in `abi.constructor.params` of the argument that
+    /// seeds this field at deploy. The compiler sets it exactly when
+    /// `initial_value` is absent. Signed so an out-of-range negative value
+    /// reaches the seeding check and is refused there; a non-integer JSON
+    /// value (`1.5`, `"0"`) is refused at load by serde.
+    #[serde(default)]
+    pub ctor_param_index: Option<i64>,
     /// Compile-time default value for properties with initializers.
     /// When artifacts are loaded via plain JSON.parse (without a BigInt
     /// reviver), BigInt values appear as strings with an "n" suffix
@@ -741,9 +751,19 @@ mod tests {
 /// F-369's TS fix.
 #[derive(Debug, Clone)]
 pub struct PreparedCall {
-    /// BIP-143 sighash digest (hex) — `hash256(preimage)`, i.e.
-    /// `sha256(sha256(preimage))`. External signers ECDSA-sign these 32 bytes
-    /// DIRECTLY, with no further hashing.
+    /// The digest (hex, 32 bytes) of input 0 under BIP-143 ALL|FORKID,
+    /// `sha256(sha256(...))`, that the method's user `Sig` argument(s) sign.
+    /// External signers ECDSA-sign these 32 bytes DIRECTLY, with no further
+    /// hashing.
+    /// It is NOT always `hash256(preimage)`: user signatures are ALL|FORKID, so
+    /// when the covenant preimage is built under another mode (SIGHASH_SINGLE,
+    /// 0x43, is the default for a mutate-only method) the digest is recomputed
+    /// over the same transaction under ALL|FORKID and `preimage` cannot be used
+    /// to reproduce it. The two are equal only when the covenant preimage is
+    /// itself ALL|FORKID.
+    /// F-0083: with no covenant preimage it is still the input-0 ALL|FORKID
+    /// digest for the method's Sig(s), or "" when the method executes an
+    /// OP_CODESEPARATOR (subscript unknown; fail closed) or has no Sig.
     pub sighash: String,
     /// Full BIP-143 preimage (hex).
     pub preimage: String,

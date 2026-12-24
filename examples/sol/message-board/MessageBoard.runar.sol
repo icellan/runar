@@ -10,14 +10,14 @@ pragma runar ^0.1.0;
 /// automatically injects:
 ///   - `checkPreimage` at each public function entry -- verifies the spending
 ///     transaction matches the sighash preimage.
-///   - State continuation at each public function exit -- serializes updated
-///     state into the new output script.
+///   - State continuation at the exit of each non-terminal function (`post`) --
+///     serializes updated state into the new output script. `burn` is terminal and gets no continuation.
 ///
 /// Script layout (on-chain):
-///   Locking: <contract logic> OP_RETURN <message> <owner>
+///   Locking: <contract logic, owner baked in> OP_RETURN <message>
 ///
-/// The state (`message`) is serialized as push data after OP_RETURN. The
-/// `owner` is readonly and baked into the locking script.
+/// Only the state (`message`) is serialized as push data after OP_RETURN. The
+/// `owner` is readonly: baked into the contract logic, not in the state.
 ///
 /// Authorization: `post` has no access control -- anyone can update the
 /// message. `burn` requires the owner's signature to permanently destroy

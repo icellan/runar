@@ -18,11 +18,11 @@ class OraclePriceFeed(SmartContract):
         2. Price threshold -- the price must exceed 50,000 (application-specific business logic)
         3. Receiver authorization -- the receiver must provide a valid ECDSA signature
 
-    Use cases: derivatives/futures settlement, price-triggered payouts, conditional
-    escrow based on market data, insurance contracts.
+    Use cases (demonstration only): derivatives/futures settlement, price-triggered payouts, conditional escrow, insurance.
+    Signed message schema: the 8-byte price ONLY; no timestamp, expiry, asset/market id, denomination or settlement context.
 
-    Contract model: Stateless (SmartContract). The oracle's Rabin public key and the
-    receiver's ECDSA public key are immutable constructor parameters.
+    Contract model: Stateless (SmartContract); the Rabin and ECDSA public keys are immutable constructor parameters. Freshness,
+    market identity and denomination are NOT signed: the application must supply them (per-market oracle key, enforced expiry).
 
     Attributes:
         oracle_pub_key: Rabin public key of the trusted oracle (a large integer

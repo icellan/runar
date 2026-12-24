@@ -6,6 +6,7 @@ const peephole = @import("passes/peephole.zig");
 const ec_optimizer = @import("passes/ec_optimizer.zig");
 const emit = @import("codegen/emit.zig");
 const compiler_api = @import("compiler_api.zig");
+const ref_scope = @import("ir/ref_scope.zig");
 const input_limits = @import("frontend/input_limits.zig");
 
 /// `SOURCE_DATE_EPOCH` (Unix seconds) as given to this process, or null. Set
@@ -293,7 +294,11 @@ fn printIrError(err: anyerror) void {
         std.debug.print("error: {s}\n", .{stack_lower.ir_output_delegation_error});
         return;
     }
-    if (err == error.IRRequiredFieldMissing or err == error.IRFieldWrongType or err == error.IRIdentifierInvalid or err == error.PublicMethodMissingTerminalAssert or err == error.ReservedName or err == error.ParentClassRuleViolation or err == error.IllegalPropertyWrite or err == error.StatefulScaffoldMismatch or err == error.SyntheticArrayChainMalformed or err == error.RabinKeyProvenance or err == error.PreimageRuleViolation or err == error.DroppedContinuation or err == error.LocktimeDomain or err == error.ContinuationUnbound or err == error.IRRecursionDetected or err == error.IRCallDepthExceeded) {
+    if (err == error.MethodCallTarget) {
+        std.debug.print("error: {s}\n", .{stack_lower.methodCallTargetDiag()});
+        return;
+    }
+    if (err == error.IRRequiredFieldMissing or err == error.IRFieldWrongType or err == error.IRIdentifierInvalid or err == error.PublicMethodMissingTerminalAssert or err == error.ReservedName or err == error.ParentClassRuleViolation or err == error.IllegalPropertyWrite or err == error.StatefulScaffoldMismatch or err == error.SyntheticArrayChainMalformed or err == error.RabinKeyProvenance or err == error.BuiltinArityMismatch or err == error.PreimageRuleViolation or err == error.DroppedContinuation or err == error.LocktimeDomain or err == error.SighashUsageViolation or err == error.ContinuationUnbound or err == error.RefScopeViolation or err == error.IRRecursionDetected or err == error.IRCallDepthExceeded) {
         if (json_parser.required_fields.lastDiagnostic()) |msg| {
             std.debug.print("error: {s}\n", .{msg});
             return;
@@ -344,6 +349,16 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
     };
 
     const program = try json_parser.parseANFProgram(work_allocator, source);
+
+    // F-0164: unique property names, and every operand names an earlier
+    // binding on its path (ir/ref_scope.zig). Run here, after the loader's
+    // own rules (the last of which is D25) and before every output mode, not
+    // inside parseANFProgram, whose unit tests parse semantically incomplete
+    // fragments. The message is on required_fields.lastDiagnostic().
+    // F-0173: a method_call must name a private method (or getStateScript);
+    // see json_parser.assertMethodCallTargets.
+    try json_parser.assertMethodCallTargets(program.methods);
+    try ref_scope.check(work_allocator, program.properties, program.methods);
 
     if (opts.emit_ir) {
         const canonical = try json_parser.serializeCanonicalJSON(work_allocator, program);

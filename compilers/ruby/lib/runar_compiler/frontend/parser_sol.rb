@@ -1019,7 +1019,13 @@ module RunarCompiler
         if match(TOK_ASSIGN)
           init = parse_expression
         end
-        init = BigIntLiteral.new(value: 0) if init.nil?
+        if init.nil?
+          # F-0260: refused (spec/grammar.md requires an initializer); the
+          # zero placeholder only keeps the AST well-formed after the error.
+          @errors << Diagnostic.new(message: Frontend.missing_initializer_message(var_name),
+                                    severity: Severity::ERROR, loc: location)
+          init = BigIntLiteral.new(value: 0)
+        end
         expect(TOK_SEMICOLON)
         VariableDeclStmt.new(
           name: var_name,
@@ -1041,7 +1047,13 @@ module RunarCompiler
         if match(TOK_ASSIGN)
           init = parse_expression
         end
-        init = BigIntLiteral.new(value: 0) if init.nil?
+        if init.nil?
+          # F-0260: refused (spec/grammar.md requires an initializer); the
+          # zero placeholder only keeps the AST well-formed after the error.
+          @errors << Diagnostic.new(message: Frontend.missing_initializer_message(var_name),
+                                    severity: Severity::ERROR, loc: location)
+          init = BigIntLiteral.new(value: 0)
+        end
 
         expect(TOK_SEMICOLON)
 
@@ -1620,6 +1632,10 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+      lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
+      return lone_cr unless lone_cr.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_sol_tokens(source, file_name, lex) }, lex

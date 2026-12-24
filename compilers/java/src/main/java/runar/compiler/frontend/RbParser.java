@@ -85,6 +85,11 @@ public final class RbParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         List<String> lex = new ArrayList<>();
         List<Token> tokens = tokenize(source, filename, lex);
         // F-011: refuse an unterminated literal before parsing what follows it.
@@ -611,9 +616,13 @@ public final class RbParser {
                     while (pos < line.length() && isIdentPart(line.charAt(pos))) {
                         pos++;
                     }
-                    // Trailing ? or ! makes it a Ruby method ident (e.g. empty?)
+                    // Trailing ? or ! makes it a Ruby method ident (e.g. empty?).
+                    // F-0133: a `!` followed by `=` is the `!=` operator, not
+                    // part of the name (`x!=y` is `x != y` in Ruby).
                     if (pos < line.length()
-                        && (line.charAt(pos) == '?' || line.charAt(pos) == '!')) {
+                        && (line.charAt(pos) == '?'
+                            || (line.charAt(pos) == '!'
+                                && !(pos + 1 < line.length() && line.charAt(pos + 1) == '=')))) {
                         pos++;
                     }
                     String word = line.substring(nameStart, pos);
@@ -671,8 +680,134 @@ public final class RbParser {
         /** F-213 measure (A): parse nesting. */
         final SourceNesting.Counter nest = new SourceNesting.Counter();
         Set<String> declaredLocals = new HashSet<>();
+        /** F-0035: the current method's parameters (AST names). */
+        Set<String> methodParams = new HashSet<>();
+        /**
+         * F-0428 (round 2): every `for` loop variable of the class, as
+         * {AST name, source spelling, line, column}, checked against the
+         * property names once the whole class is parsed.
+         */
+        List<Object[]> loopVars = new ArrayList<>();
+        /** F-0035: statement-list nesting; 1 is the method body itself. */
+        int blockDepth = 0;
         /** F-017: declared (spelling, Rúnar name) pairs. */
         final IdentifierCollision.Declared idents = new IdentifierCollision.Declared();
+        /**
+         * X-0029: while a command-form assert argument is parsed, the index
+         * of its first token (else -1), and the first keyword {@code or} /
+         * {@code and} met at parenthesis/bracket depth 0 of it. Ruby binds
+         * those looser than a command call ({@code assert x or y} is
+         * {@code (assert x) or y}), so they never belong to the argument; the
+         * keyword is refused after the argument.
+         */
+        int cmdAssertArgStart = -1;
+        Token cmdAssertKeyword = null;
+        /** Bracket depth of tokens [cmdAssertArgStart, cmdAssertScanned): each token is scanned once, so the check stays linear. */
+        int cmdAssertScanned = 0;
+        int cmdAssertDepth = 0;
+
+        /** X-0029: record the keyword or/and at the current token when it sits at depth 0 of a command-form assert argument. */
+        void noteCmdAssertKeyword() {
+            if (cmdAssertArgStart < 0 || cmdAssertKeyword != null) return;
+            for (; cmdAssertScanned < pos && cmdAssertScanned < tokens.size(); cmdAssertScanned++) {
+                TK k = tokens.get(cmdAssertScanned).kind;
+                if (k == TK.LPAREN || k == TK.LBRACKET) cmdAssertDepth++;
+                else if (k == TK.RPAREN || k == TK.RBRACKET) cmdAssertDepth--;
+            }
+            if (cmdAssertDepth == 0) cmdAssertKeyword = peek();
+        }
+
+        /**
+         * X-0030: true while a statement-level expression is parsed (nested
+         * parseExpression calls are part of it), and whether the next
+         * statement-level expression is an assignment right-hand side.
+         */
+        boolean kwScanActive = false;
+        boolean kwStrictNext = false;
+
+        /** X-0030: one parenthesis/bracket group of {@link #checkKeywordMix}. */
+        static final class KwGroup {
+            int firstKw = -1;
+            boolean sawOr = false;
+            int andAfterOr = -1;
+            boolean sawSym = false;
+            int pendingNot = -1;
+            int notHit = -1;
+        }
+
+        private int kwBest;
+
+        private void kwTake(int i) {
+            if (i >= 0 && (kwBest < 0 || i < kwBest)) kwBest = i;
+        }
+
+        private void kwJudge(KwGroup g, boolean depth0, boolean strict) {
+            if (depth0 && strict) kwTake(g.firstKw);
+            if (g.sawSym) kwTake(g.firstKw);
+            kwTake(g.andAfterOr);
+            kwTake(g.notHit);
+        }
+
+        /**
+         * X-0030: refuse a keyword {@code or} / {@code and} / {@code not}
+         * wherever this parser's reading can differ from Ruby's. Ruby gives
+         * {@code or} / {@code and} equal precedence (left-associative) below
+         * {@code =}, {@code ?:}, {@code ||} and {@code &&}, and {@code not} an
+         * operand that runs up to the next {@code or} / {@code and}; this
+         * parser reads them as {@code ||} / {@code &&} / {@code !} at their
+         * levels. Scanned over the tokens [start, end) of one statement-level
+         * expression, per parenthesis/bracket group, a {@code ,} starting a
+         * new group:
+         * <ul>
+         *   <li>R1 (strict, an assignment right-hand side): an {@code or} /
+         *       {@code and} at depth 0 ({@code x = a or b} is
+         *       {@code (x = a) or b} in Ruby);</li>
+         *   <li>R2: an {@code and} to the right of an {@code or}
+         *       ({@code b or d and e} is {@code (b or d) and e});</li>
+         *   <li>R3: an {@code or} / {@code and} beside {@code ||}, {@code &&}
+         *       or {@code ?}, reported at the group's first keyword;</li>
+         *   <li>R4: a {@code not} followed in its group by {@code ||},
+         *       {@code &&} or {@code ?} before the next {@code or} /
+         *       {@code and} ({@code not b || d} is {@code not (b || d)}).</li>
+         * </ul>
+         * The earliest offending token is reported with the X-0029 sentence.
+         */
+        void checkKeywordMix(int start, int end, boolean strict) {
+            kwBest = -1;
+            java.util.ArrayDeque<KwGroup> stack = new java.util.ArrayDeque<>();
+            stack.push(new KwGroup());
+            for (int i = start; i < end && i < tokens.size(); i++) {
+                KwGroup g = stack.peek();
+                TK k = tokens.get(i).kind;
+                if (k == TK.LPAREN || k == TK.LBRACKET) {
+                    stack.push(new KwGroup());
+                } else if (k == TK.RPAREN || k == TK.RBRACKET) {
+                    if (stack.size() > 1) kwJudge(stack.pop(), false, strict);
+                } else if (k == TK.COMMA) {
+                    kwJudge(g, stack.size() == 1, strict);
+                    stack.pop();
+                    stack.push(new KwGroup());
+                } else if (k == TK.OR || k == TK.AND) {
+                    if (g.firstKw < 0) g.firstKw = i;
+                    if (k == TK.OR) g.sawOr = true;
+                    else if (g.sawOr && g.andAfterOr < 0) g.andAfterOr = i;
+                    g.pendingNot = -1;
+                } else if (k == TK.NOT) {
+                    if (g.pendingNot < 0) g.pendingNot = i;
+                } else if (k == TK.PIPEPIPE || k == TK.AMPAMP || k == TK.QUESTION) {
+                    g.sawSym = true;
+                    if (g.pendingNot >= 0 && g.notHit < 0) g.notHit = g.pendingNot;
+                }
+            }
+            while (!stack.isEmpty()) {
+                KwGroup g = stack.pop();
+                kwJudge(g, stack.isEmpty(), strict);
+            }
+            if (kwBest >= 0) {
+                Token t = tokens.get(kwBest);
+                errors.add(file + ":" + t.line + ":" + t.col + ": " + LexDiag.unsupportedStatement(t.value));
+            }
+        }
 
         Parser(List<Token> tokens, String file) {
             this.tokens = tokens;
@@ -805,12 +940,21 @@ public final class RbParser {
             // next def, each with the location of its macro.
             List<String> pendingSighash = new ArrayList<>();
             List<SourceLocation> pendingSighashLocs = new ArrayList<>();
+            // F-0429: the pending `runar_public` / `params` directive and
+            // where it was written. Only a `def` (or another directive) may
+            // follow it; anything else refuses it.
+            String pendingDirective = null;
+            SourceLocation pendingDirectiveLoc = null;
 
             while (peek().kind != TK.END && peek().kind != TK.EOF) {
                 skipNewlines();
                 if (peek().kind == TK.END || peek().kind == TK.EOF) break;
 
                 if (checkIdent("prop")) {
+                    refuseDanglingDirective(pendingDirective, pendingDirectiveLoc);
+                    pendingDirective = null;
+                    pendingVisibility = null;
+                    pendingParamTypes = null;
                     PropertyNode p = parseProp(parentClass);
                     if (p != null) properties.add(p);
                     skipNewlines();
@@ -833,6 +977,10 @@ public final class RbParser {
                     continue;
                 }
                 if (checkIdent("runar_public")) {
+                    if (pendingDirective == null) {
+                        pendingDirective = "runar_public";
+                        pendingDirectiveLoc = loc();
+                    }
                     advance();
                     pendingVisibility = "public";
                     pendingParamTypes = parseOptionalParamTypes();
@@ -840,6 +988,10 @@ public final class RbParser {
                     continue;
                 }
                 if (checkIdent("params")) {
+                    if (pendingDirective == null) {
+                        pendingDirective = "params";
+                        pendingDirectiveLoc = loc();
+                    }
                     advance();
                     pendingParamTypes = parseOptionalParamTypes();
                     skipNewlines();
@@ -868,6 +1020,7 @@ public final class RbParser {
                     }
                     pendingVisibility = null;
                     pendingParamTypes = null;
+                    pendingDirective = null;
                     pendingSighash = new ArrayList<>();
                     pendingSighashLocs = new ArrayList<>();
                     skipNewlines();
@@ -876,6 +1029,10 @@ public final class RbParser {
                 // Ruby's bare visibility markers are no-ops here (visibility
                 // comes from `runar_public`); examples/ruby uses them.
                 if (checkIdent("private") || checkIdent("public")) {
+                    refuseDanglingDirective(pendingDirective, pendingDirectiveLoc);
+                    pendingDirective = null;
+                    pendingVisibility = null;
+                    pendingParamTypes = null;
                     advance();
                     continue;
                 }
@@ -884,6 +1041,8 @@ public final class RbParser {
                 errors.add(file + ":" + stray.line + ":" + stray.col + ": "
                     + LexDiag.unexpectedClassBodyToken(stray.value));
             }
+            // F-0429: a `runar_public` / `params` with no `def` after it.
+            refuseDanglingDirective(pendingDirective, pendingDirectiveLoc);
             // N-093: a `runar_sighash` with no `def` after it annotates nothing.
             for (SourceLocation sl : pendingSighashLocs) {
                 errors.add(file + ":" + sl.line() + ":" + sl.column() + ": "
@@ -894,6 +1053,18 @@ public final class RbParser {
                 Token eofTok = peek();
                 errors.add(file + ":" + eofTok.line + ":" + eofTok.col
                     + ": unterminated class: missing closing 'end'");
+            }
+
+            // F-0428 (round 2): a loop variable named like a property (a
+            // bare name that is not a local reads the property here).
+            for (Object[] lv : loopVars) {
+                for (PropertyNode pn : properties) {
+                    if (pn.name().equals(lv[0])) {
+                        errors.add(file + ":" + lv[2] + ":" + lv[3] + ": "
+                            + LexDiag.loopVariableRebind((String) lv[1]));
+                        break;
+                    }
+                }
             }
 
             if (constructor == null) {
@@ -1138,6 +1309,8 @@ public final class RbParser {
             } else {
                 params = new ArrayList<>();
             }
+            methodParams = new HashSet<>();
+            for (ParamNode p : params) methodParams.add(p.name());
             skipNewlines();
 
             List<Statement> body = parseStatements();
@@ -1205,6 +1378,7 @@ public final class RbParser {
 
         List<Statement> parseStatements() {
             List<Statement> stmts = new ArrayList<>();
+            blockDepth++;
             while (peek().kind != TK.END && peek().kind != TK.ELSIF
                 && peek().kind != TK.ELSE && peek().kind != TK.EOF) {
                 skipNewlines();
@@ -1215,6 +1389,7 @@ public final class RbParser {
                 if (s != null) stmts.add(s);
                 skipNewlines();
             }
+            blockDepth--;
             return stmts;
         }
 
@@ -1251,8 +1426,44 @@ public final class RbParser {
         }
 
         Statement parseAssertStatement(SourceLocation l) {
-            advance(); // 'assert'
-            Expression e = parseExpression();
+            Token kw = advance(); // 'assert'
+            // F-0186: `assert(` with no space is a call -- its argument is
+            // the parenthesised expression alone, as in Ruby, where
+            // `assert(x) || y` asserts only x. `assert (x) || y` and
+            // `assert x || y` are command calls whose argument is the whole
+            // expression.
+            Token open = peek();
+            Expression e;
+            if (open.kind == TK.LPAREN && open.line == kw.line && open.col == kw.col + "assert".length()) {
+                advance();
+                e = parseExpression();
+                expect(TK.RPAREN, ")");
+            } else {
+                // X-0029: a command call. A keyword `or` / `and` at depth 0
+                // of its argument is noted while parsing
+                // (noteCmdAssertKeyword) and refused below at that keyword.
+                cmdAssertArgStart = pos;
+                cmdAssertScanned = pos;
+                cmdAssertDepth = 0;
+                cmdAssertKeyword = null;
+                try {
+                    e = parseExpression();
+                } finally {
+                    cmdAssertArgStart = -1;
+                }
+            }
+            Token keyword = cmdAssertKeyword;
+            cmdAssertKeyword = null;
+            // Nothing may follow the argument on the same line except a
+            // block closer (`end` / `else` / `elsif`): a trailing operator,
+            // modifier or statement would otherwise apply to assert's result
+            // (or be mis-parsed as a block `if`), never to the condition.
+            Token next = keyword != null ? keyword : peek();
+            if (keyword != null || (next.kind != TK.NEWLINE && next.kind != TK.EOF
+                    && next.kind != TK.END && next.kind != TK.ELSE && next.kind != TK.ELSIF)) {
+                errors.add(file + ":" + next.line + ":" + next.col + ": " + LexDiag.unsupportedStatement(next.value));
+                while (peek().kind != TK.NEWLINE && peek().kind != TK.EOF) advance();
+            }
             return new ExpressionStatement(
                 new CallExpr(new Identifier("assert"), List.of(e)),
                 l
@@ -1341,10 +1552,27 @@ public final class RbParser {
             return new Expression[] { member.object(), call.args().get(0) };
         }
 
+        /** F-0429: refuse a pending `runar_public` / `params` (no-op when none). */
+        void refuseDanglingDirective(String directive, SourceLocation at) {
+            if (directive == null) return;
+            errors.add(file + ":" + at.line() + ":" + at.column() + ": "
+                + LexDiag.danglingRubyMethodDirective(directive));
+        }
+
         Statement parseForStatement(SourceLocation l) {
             advance(); // 'for'
             Token iterTok = advance();
             String varName = idents.declare(iterTok.value, snakeToCamel(iterTok.value));
+            // F-0428: Ruby keeps the `for` variable bound after the loop;
+            // Rúnar scopes it to the body. A loop variable that names an
+            // existing local or parameter would leave reads after the loop
+            // on the old value: refuse it.
+            if (declaredLocals.contains(varName) || methodParams.contains(varName)) {
+                errors.add(file + ":" + iterTok.line + ":" + iterTok.col + ": "
+                    + LexDiag.loopVariableRebind(iterTok.value));
+            } else {
+                loopVars.add(new Object[] {varName, iterTok.value, iterTok.line, iterTok.col});
+            }
             expect(TK.IN, "in");
             Expression startExpr = parseExpression();
 
@@ -1389,7 +1617,16 @@ public final class RbParser {
 
             match(TK.DO);
             skipNewlines();
+            // Snapshot/restore declaredLocals around the loop body so locals declared inside
+            // the loop do not leak into the surrounding scope, and pre-declare the
+            // loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+            // rather than a shadowing declaration (F-0028: the loop variable is
+            // read-only, and a shadow here hid the write from that rule). Mirrors
+            // 01-parse-ruby.ts.
+            Set<String> localsBeforeBody = new HashSet<>(declaredLocals);
+            declaredLocals.add(varName);
             List<Statement> body = parseStatements();
+            declaredLocals = localsBeforeBody;
             expect(TK.END, "end");
 
             SourceLocation varLoc = new SourceLocation(file, iterTok.line, iterTok.col);
@@ -1457,7 +1694,7 @@ public final class RbParser {
             }
 
             if (match(TK.ASSIGN)) {
-                Expression value = parseExpression();
+                Expression value = parseAssignedValue();
                 return new AssignmentStatement(target, value, l);
             }
 
@@ -1465,7 +1702,7 @@ public final class RbParser {
             Expression.BinaryOp compoundOp = COMPOUND_OPS.get(opKind);
             if (compoundOp != null) {
                 advance();
-                Expression right = parseExpression();
+                Expression right = parseAssignedValue();
                 Expression value = new BinaryExpr(compoundOp, target, right);
                 return new AssignmentStatement(target, value, l);
             }
@@ -1486,10 +1723,15 @@ public final class RbParser {
             if (peekAhead(1).kind == TK.ASSIGN) {
                 advance(); // ident
                 advance(); // '='
-                Expression value = parseExpression();
+                Expression value = parseAssignedValue();
                 String camel = idents.declare(rawName, snakeToCamel(rawName));
                 if (declaredLocals.contains(camel)) {
                     return new AssignmentStatement(new Identifier(camel), value, l);
+                }
+                // F-0035: a block-local declaration that shadows a parameter is refused.
+                if (blockDepth > 1 && methodParams.contains(camel)) {
+                    errors.add(file + ":" + nameTok.line + ":" + nameTok.col + ": "
+                        + LexDiag.parameterRebindInBlock(rawName));
                 }
                 declaredLocals.add(camel);
                 return new VariableDeclStatement(camel, null, value, l);
@@ -1497,14 +1739,14 @@ public final class RbParser {
 
             Expression expr = parseExpression();
             if (match(TK.ASSIGN)) {
-                Expression value = parseExpression();
+                Expression value = parseAssignedValue();
                 return new AssignmentStatement(expr, value, l);
             }
             TK opKind = peek().kind;
             Expression.BinaryOp compoundOp = COMPOUND_OPS.get(opKind);
             if (compoundOp != null) {
                 advance();
-                Expression right = parseExpression();
+                Expression right = parseAssignedValue();
                 Expression value = new BinaryExpr(compoundOp, expr, right);
                 return new AssignmentStatement(expr, value, l);
             }
@@ -1516,7 +1758,29 @@ public final class RbParser {
         // ----------------------------------------------------------
 
         Expression parseExpression() {
-            return nest.nested(this::parseTernary);
+            if (kwScanActive) return nest.nested(this::parseTernary);
+            // X-0030: a statement-level expression; scanned once it is
+            // parsed. A command-form assert argument whose depth-0 keyword
+            // X-0029 already refuses is left to that one diagnostic.
+            int start = pos;
+            boolean strict = kwStrictNext;
+            kwStrictNext = false;
+            boolean armed = cmdAssertArgStart == start;
+            kwScanActive = true;
+            Expression e;
+            try {
+                e = nest.nested(this::parseTernary);
+            } finally {
+                kwScanActive = false;
+            }
+            if (!(armed && cmdAssertKeyword != null)) checkKeywordMix(start, pos, strict);
+            return e;
+        }
+
+        /** X-0030: parse an assignment right-hand side (rule R1 of {@link #checkKeywordMix}). */
+        Expression parseAssignedValue() {
+            kwStrictNext = true;
+            return parseExpression();
         }
 
         Expression parseTernary() {
@@ -1535,6 +1799,7 @@ public final class RbParser {
             SourceLocation start = loc();
             Expression left = parseAnd();
             while (peek().kind == TK.OR || peek().kind == TK.PIPEPIPE) {
+                if (peek().kind == TK.OR) noteCmdAssertKeyword();
                 advance();
                 Expression right = parseAnd();
                 left = new BinaryExpr(Expression.BinaryOp.OR, left, right, start);
@@ -1546,6 +1811,7 @@ public final class RbParser {
             SourceLocation start = loc();
             Expression left = parseNot();
             while (peek().kind == TK.AND || peek().kind == TK.AMPAMP) {
+                if (peek().kind == TK.AND) noteCmdAssertKeyword();
                 advance();
                 Expression right = parseNot();
                 left = new BinaryExpr(Expression.BinaryOp.AND, left, right, start);
@@ -1555,7 +1821,10 @@ public final class RbParser {
 
         Expression parseNot() {
             SourceLocation opLoc = loc();
-            if (peek().kind == TK.NOT || peek().kind == TK.BANG) {
+            // F-0133: only the keyword `not` binds below `==`/`<`. `!` binds
+            // tighter than every binary operator (`!a == b` is `(!a) == b` in
+            // Ruby), so it is parsed in parseUnary.
+            if (peek().kind == TK.NOT) {
                 advance();
                 Expression operand = nest.nested(this::parseNot);
                 return new UnaryExpr(Expression.UnaryOp.NOT, operand, opLoc);

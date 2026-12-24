@@ -53,7 +53,12 @@ describe('ECDemo', () => {
     it('rejects wrong x-coordinate', () => {
       const c = TestContract.fromSource(source, { pt: mockPt });
       const r = c.call('checkX', { expectedX: 999n });
+      // F-1253: `success === false` alone also accepts any setup or interpreter
+      // failure. 999n is not G's X, so the coordinate assert() is what fires, and the
+      // interpreter reports a failed assert() as exactly 'assert failed'.
+      expect(GxN).not.toBe(999n);
       expect(r.success).toBe(false);
+      expect(r.error).toBe('assert failed');
     });
   });
 

@@ -4,8 +4,8 @@
 # PriceBet Regtest Interactive Demo
 #
 # Walks through the complete lifecycle of a Rúnar smart contract on a real
-# BSV regtest node: key generation, funding, compilation, deployment, and
-# spending via the SETTLE or CANCEL path.
+# BSV regtest node: key generation, compilation, price choice, funding,
+# deployment, and spending via the SETTLE or CANCEL path.
 #
 # The user chooses the oracle price (or cancels), determining the winner:
 #   price > strike  → Alice wins (settle path)
@@ -13,9 +13,25 @@
 #   -1              → Both cancel (cancel path, refund split)
 #
 # Prerequisites:
-#   - BSV regtest node running on localhost:18332
-#   - Node wallet loaded and funded (mine some blocks first)
-#   - pnpm install && pnpm run build (from project root)
+#   - Ruby >= 3.0 (packages/runar-rb requires it; CI runs 3.3) and Bundler 2.6.2, the
+#     version recorded in Gemfile.lock (`gem install bundler -v 2.6.2`). Install the
+#     gems once with:
+#       cd examples/end2end-example/ruby && bundle install
+#   - No pnpm install or pnpm run build is needed. The demo is pure Ruby: it loads the
+#     SDK from packages/runar-rb/lib and runs the native Ruby compiler,
+#     compilers/ruby/bin/runar-compiler-ruby (stdlib only), with the `ruby` on PATH.
+#   - A BSV regtest node running on localhost:18332 with the wallet loaded and funded
+#     (mine some blocks first). `integration/regtest.sh start` starts such a node, and
+#     the demo needs two things of it:
+#       * txindex=1 (integration/regtest.sh sets it): the demo calls getrawtransaction
+#         with a txid and no block hash, which only finds transactions on a node that
+#         indexes all of them;
+#       * acceptance of zero-fee transactions: the funding and spend transactions pay
+#         no fee (inputs equal outputs), so the node's fee floor must allow that.
+#         UNCONFIRMED for integration/regtest.sh: it sets minminingtxfee=0.00000001
+#         (BSV/kB, i.e. 1 satoshi per kB, not zero) and this demo has not been run
+#         against it. If sendrawtransaction rejects the funding transaction for its
+#         fee, lower the node's fee floor; no other setting in that profile is about fees.
 #
 # Run:
 #   cd examples/end2end-example/ruby && bundle exec ruby regtest_demo.rb
@@ -41,6 +57,18 @@ require 'uri'
 
 require 'runar/sdk'
 require 'runar/sdk/local_signer'
+
+require_relative 'compiler_runner'
+require_relative 'price_input'
+
+# F-0507: everything below lives in RegtestDemo so that requiring this file
+# (for example from a spec that already loaded spec_helper.rb, which defines its
+# own compile_contract and PROJECT_ROOT) neither replaces another file's
+# top-level helpers nor runs the demo. The module body is deliberately not
+# re-indented, to keep the diff reviewable. `extend self` makes the helpers
+# callable as RegtestDemo.rpc, RegtestDemo.main, ...
+module RegtestDemo
+extend self
 
 # =============================================================================
 # Configuration
@@ -110,14 +138,14 @@ end
 
 def ask_for_price
   loop do
-    print "\n  #{C[:yellow]}Enter the price between 0 and 100000, or -1 to cancel the bet: #{C[:reset]}"
-    input = $stdin.gets&.strip
-    n = Integer(input, 10)
-    return n if n >= -1 && n <= 100_000
+    print "\n  #{C[:yellow]}Enter the price between #{PRICE_MIN} and #{PRICE_MAX}, or #{PRICE_CANCEL} to cancel the bet: #{C[:reset]}"
+    line = $stdin.gets
+    abort("\n  #{C[:red]}No price entered (end of input).#{C[:reset]}") if line.nil?
 
-    puts "  #{C[:red]}Invalid input. Enter a whole number between 0 and 100000, or -1.#{C[:reset]}"
-  rescue ArgumentError
-    puts "  #{C[:red]}Invalid input. Enter a whole number between 0 and 100000, or -1.#{C[:reset]}"
+    n = parse_price_answer(line)
+    return n unless n.nil?
+
+    puts "  #{C[:red]}Invalid input. Enter a whole number between #{PRICE_MIN} and #{PRICE_MAX}, or #{PRICE_CANCEL}.#{C[:reset]}"
   end
 end
 
@@ -306,13 +334,23 @@ def rpc(method, *params)
   body = JSON.generate(jsonrpc: '1.0', id: (@rpc_id += 1), method: method, params: params)
   auth = ["#{RPC_USER}:#{RPC_PASS}"].pack('m0')
 
-  uri     = URI.parse(RPC_URL)
+  # F-0697: the scheme picks the transport, and anything but http(s) is refused
+  # before a request is built or a connection opened.
+  uri = begin
+    URI.parse(RPC_URL)
+  rescue URI::InvalidURIError => e
+    raise "RPC_URL #{RPC_URL.inspect} is not a valid URL: #{e.message}"
+  end
+  unless %w[http https].include?(uri.scheme) && uri.host && !uri.host.empty?
+    raise "RPC_URL must be an http:// or https:// URL with a host, got #{RPC_URL.inspect}"
+  end
+
   request = Net::HTTP::Post.new(uri)
   request['Content-Type']  = 'application/json'
   request['Authorization'] = "Basic #{auth}"
   request.body = body
 
-  response = Net::HTTP.start(uri.host, uri.port, read_timeout: 600) do |http|
+  response = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', read_timeout: 600) do |http|
     http.request(request)
   end
 
@@ -343,6 +381,7 @@ def find_utxo(txid, expected_script)
   tx['vout'].each do |v|
     next unless v['scriptPubKey']['hex'] == expected_script
 
+    require_confirmed!("Funding transaction #{txid}", tx)
     return {
       txid:     txid,
       vout:     v['n'],
@@ -353,16 +392,37 @@ def find_utxo(txid, expected_script)
   raise "No output matching expected script in TX #{txid}"
 end
 
+# The demo says "confirmed" only after the node says so: a mining call that did
+# not confirm the transaction (or a node that never saw it) must stop the run.
+def require_confirmed!(what, tx_info)
+  confirmations = tx_info['confirmations'].to_i
+  if confirmations < 1
+    raise "#{what} has #{confirmations} confirmations after mining; expected at least 1. " \
+          'Not announcing it as confirmed.'
+  end
+
+  confirmations
+end
+
+# The demo says "complete" only when the transaction pays exactly what it was
+# built to pay: same number of outputs, in order, each with the expected script
+# and satoshi amount. An unknown recipient or a different amount is an error.
+def verify_outputs!(tx_info, expected_outputs)
+  actual = tx_info['vout'].map do |v|
+    { satoshis: (v['value'] * 1e8).round, script: v['scriptPubKey']['hex'] }
+  end
+  expected = expected_outputs.map { |o| { satoshis: o[:satoshis], script: o[:script] } }
+  return if actual == expected
+
+  raise "On-chain outputs do not match the expected spend.\n  expected: #{expected.inspect}\n  actual:   #{actual.inspect}"
+end
+
 # =============================================================================
 # Compilation helper (native Ruby compiler)
 # =============================================================================
 
 def compile_contract(abs_path)
-  compiler_bin = File.join(PROJECT_ROOT, 'compilers', 'ruby', 'bin', 'runar-compiler-ruby')
-
-  output = `ruby #{Shellwords.escape(compiler_bin)} --source #{Shellwords.escape(abs_path)} 2>&1`
-  status = Process.last_status
-  raise "Compilation failed:\n#{output}" unless status&.success?
+  output = run_ruby_compiler(abs_path)
 
   Runar::SDK::RunarArtifact.from_json(output)
 end
@@ -450,39 +510,11 @@ def rabin_sign(msg_bytes, kp)
   raise 'Rabin sign: no valid padding found within 1000 attempts'
 end
 
-# Find a valid signable price near the user's target.
-#
-# The contract's SHA256 hash of num2bin(price, 8) must have its final byte
-# in the range 0x01–0x7f (so it can be pushed as a minimal positive script
-# number). We search nearby prices until we find one that satisfies this.
-def find_valid_price_near(target, min_price, max_price, keypair)
-  10_001.times do |offset|
-    candidates = offset.zero? ? [target] : [target + offset, target - offset]
-
-    candidates.each do |price|
-      next unless price >= min_price && price <= max_price
-
-      msg_bytes = num2bin_le(price, 8)
-      h         = sha256(msg_bytes)
-      last_byte = h.getbyte(-1)
-
-      next if last_byte == 0 || last_byte >= 0x80
-
-      rabin_sig = rabin_sign(msg_bytes, keypair)
-      return { price: price, rabin_sig: rabin_sig }
-    rescue RuntimeError
-      next
-    end
-  end
-
-  raise 'Could not find a valid price in range'
-end
-
 # =============================================================================
 # Main demo
 # =============================================================================
 
-def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+def main(argv = ARGV) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   puts
   puts "#{C[:cyan]}#{C[:bold]}"
   puts '  ┌────────────────────────────────────────────────────────────────┐'
@@ -516,8 +548,12 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   end
 
   # Non-interactive mode: price from command line
-  non_interactive = !ARGV.empty?
-  cli_price = non_interactive ? Integer(ARGV[0], 10) : nil
+  non_interactive = !argv.empty?
+  cli_price = non_interactive ? parse_price_answer(argv[0]) : nil
+  if non_interactive && cli_price.nil?
+    abort("#{C[:red]}Invalid price argument #{argv[0].inspect}. " \
+          "Pass a whole number between #{PRICE_MIN} and #{PRICE_MAX}, or #{PRICE_CANCEL} to cancel.#{C[:reset]}")
+  end
 
   pause unless non_interactive
 
@@ -567,10 +603,93 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   pause unless non_interactive
 
   # ---------------------------------------------------------------------------
-  # Step 2: Fund Wallets
+  # Step 2: Compile Contract
   # ---------------------------------------------------------------------------
 
-  banner(2, 'Fund Wallets')
+  banner(2, 'Compile Contract')
+  puts '  Compiling before any funds move, so a compiler or artifact failure'
+  puts '  cannot strand the freshly generated keys.'
+  puts "  Contract: PriceBet.runar.rb"
+  puts "  Strike price: #{STRIKE}"
+  puts
+
+  artifact = compile_contract(CONTRACT_PATH)
+
+  ok('Compilation successful')
+  label('Contract name', artifact.contract_name)
+  label('Script size', "#{artifact.script.length / 2} bytes")
+  label('Methods', artifact.abi.methods.map(&:name).join(', '))
+  label('Constructor params', artifact.abi.constructor_params.map { |p| "#{p.name}: #{p.type}" }.join(', '))
+
+  # Inject constructor arguments into the compiled script.
+  # Args order matches the contract: alicePubKey, bobPubKey, oraclePubKey, strikePrice.
+  contract = Runar::SDK::RunarContract.new(artifact, [
+    alice_pub_key,
+    bob_pub_key,
+    oracle_keys[:n],
+    STRIKE
+  ])
+
+  locking_script = contract.get_locking_script
+
+  label('Locking script', "#{locking_script.length / 2} bytes")
+
+  pause unless non_interactive
+
+  # ---------------------------------------------------------------------------
+  # Step 3: Choose Price (Oracle Signs)
+  # ---------------------------------------------------------------------------
+
+  banner(3, 'Choose Price (or Cancel)')
+  puts "  Chosen now, before any funds move, so closed input cannot leave a funded"
+  puts "  contract with nothing to spend it. Strike price: #{STRIKE}"
+  puts '  If price > strike → Alice wins via settle.'
+  puts '  If price <= strike → Bob wins via settle.'
+  puts '  If -1 → both parties cancel the bet.'
+  puts
+
+  user_price = non_interactive ? cli_price : ask_for_price
+  is_cancel_path = user_price == -1
+
+  price      = 0
+  oracle_sig = nil
+
+  unless is_cancel_path
+    heading('Oracle signs the price')
+    puts "  Oracle signs exactly the price you entered: #{user_price}\n"
+
+    found      = sign_exact_price(user_price) { |p| rabin_sign(num2bin_le(p, 8), oracle_keys) }
+    price      = found[:price]
+    oracle_sig = found[:signature]
+
+    ok("Signed price: #{price}")
+    label('Rabin sig', oracle_sig[:sig].to_s[0, 40] + '...')
+    label('Rabin padding', oracle_sig[:padding].to_s)
+
+    heading('Verifying Rabin signature offline')
+    price_msg_bytes = num2bin_le(price, 8)
+    price_hash      = sha256(price_msg_bytes)
+    hash_int        = buffer_to_unsigned_le(price_hash)
+    computed        = (oracle_sig[:sig] * oracle_sig[:sig] + oracle_sig[:padding]) % oracle_keys[:n]
+    label('num2bin(price, 8)', bytes_to_hex(price_msg_bytes))
+    label('SHA256(msg)', bytes_to_hex(price_hash))
+    rabin_matches = computed == hash_int % oracle_keys[:n]
+    label('(sig² + pad) mod n',
+          rabin_matches ? "#{C[:green]}matches hash#{C[:reset]}" : "#{C[:red]}MISMATCH#{C[:reset]}")
+    raise "Rabin signature for price #{price} does not verify offline; not deploying anything." unless rabin_matches
+  else
+    ok('Cancel path selected — no oracle signature needed')
+  end
+
+  alice_wins = !is_cancel_path && price > STRIKE
+
+  pause unless non_interactive
+
+  # ---------------------------------------------------------------------------
+  # Step 4: Fund Wallets
+  # ---------------------------------------------------------------------------
+
+  banner(4, 'Fund Wallets')
   puts '  Sending 1 BSV to each party from the regtest node wallet.'
   puts
 
@@ -594,43 +713,13 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   pause unless non_interactive
 
   # ---------------------------------------------------------------------------
-  # Step 3: Compile Contract
+  # Step 5: Deploy Contract (Funding TX)
   # ---------------------------------------------------------------------------
 
-  banner(3, 'Compile Contract')
-  puts "  Contract: PriceBet.runar.rb"
-  puts "  Strike price: #{STRIKE}"
-  puts
-
-  artifact = compile_contract(CONTRACT_PATH)
-
-  ok('Compilation successful')
-  label('Contract name', artifact.contract_name)
-  label('Script size', "#{artifact.script.length / 2} bytes")
-  label('Methods', artifact.abi.methods.map(&:name).join(', '))
-  label('Constructor params', artifact.abi.constructor_params.map { |p| "#{p.name}: #{p.type}" }.join(', '))
-
-  pause unless non_interactive
-
-  # ---------------------------------------------------------------------------
-  # Step 4: Deploy Contract (Funding TX)
-  # ---------------------------------------------------------------------------
-
-  banner(4, 'Deploy Contract (Funding TX)')
+  banner(5, 'Deploy Contract (Funding TX)')
   puts '  Building a TX that creates the PriceBet UTXO on-chain.'
   puts '  Alice and Bob each contribute 1 BSV — the full 2 BSV goes to the bet.'
   puts
-
-  # Inject constructor arguments into the compiled script.
-  # Args order matches the contract: alicePubKey, bobPubKey, oraclePubKey, strikePrice.
-  contract = Runar::SDK::RunarContract.new(artifact, [
-    alice_pub_key,
-    bob_pub_key,
-    oracle_keys[:n],
-    STRIKE
-  ])
-
-  locking_script = contract.get_locking_script
 
   heading('Transaction layout')
   label('Input  0', "Alice UTXO (#{alice_utxo[:satoshis]} sats)")
@@ -675,64 +764,13 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   ok("Funding TX accepted: #{contract_txid}")
 
   mine(1)
-  ok('Block mined — contract UTXO confirmed')
+  ok('Block mined')
 
   contract_tx_info = rpc('getrawtransaction', contract_txid, true)
+  require_confirmed!('Funding TX', contract_tx_info)
+  ok('Contract UTXO confirmed')
   label('Confirmations', contract_tx_info['confirmations'].to_s)
   label('Contract UTXO', "#{contract_txid}:0  #{CONTRACT_SATS} sats")
-
-  pause unless non_interactive
-
-  # ---------------------------------------------------------------------------
-  # Step 5: Choose Price (Oracle Signs)
-  # ---------------------------------------------------------------------------
-
-  banner(5, 'Choose Price (or Cancel)')
-  puts "  The contract is now live on-chain. Strike price: #{STRIKE}"
-  puts '  If price > strike → Alice wins via settle.'
-  puts '  If price <= strike → Bob wins via settle.'
-  puts '  If -1 → both parties cancel the bet.'
-  puts
-
-  user_price = non_interactive ? cli_price : ask_for_price
-  is_cancel_path = user_price == -1
-
-  price      = 0
-  oracle_sig = nil
-
-  unless is_cancel_path
-    heading('Oracle signs the price')
-    alice_wins = user_price > STRIKE
-    min_price  = alice_wins ? STRIKE + 1 : 1
-    max_price  = alice_wins ? 100_000 : STRIKE
-    puts "  Finding a valid price near #{user_price} (#{alice_wins ? 'above' : 'at or below'} strike)...\n"
-
-    found      = find_valid_price_near(user_price, min_price, max_price, oracle_keys)
-    price      = found[:price]
-    oracle_sig = found[:rabin_sig]
-
-    ok("Found valid price: #{price}")
-    label('Rabin sig', oracle_sig[:sig].to_s[0, 40] + '...')
-    label('Rabin padding', oracle_sig[:padding].to_s)
-
-    heading('Verifying Rabin signature offline')
-    price_msg_bytes = num2bin_le(price, 8)
-    price_hash      = sha256(price_msg_bytes)
-    hash_int        = buffer_to_unsigned_le(price_hash)
-    computed        = (oracle_sig[:sig] * oracle_sig[:sig] + oracle_sig[:padding]) % oracle_keys[:n]
-    label('num2bin(price, 8)', bytes_to_hex(price_msg_bytes))
-    label('SHA256(msg)', bytes_to_hex(price_hash))
-    label('(sig² + pad) mod n',
-          computed == hash_int % oracle_keys[:n] \
-            ? "#{C[:green]}matches hash#{C[:reset]}" \
-            : "#{C[:red]}MISMATCH#{C[:reset]}")
-    last_byte = price_hash.getbyte(-1)
-    label('Hash byte[31]', "0x#{format('%02x', last_byte)} (must be 0x01–0x7f)")
-  else
-    ok('Cancel path selected — no oracle signature needed')
-  end
-
-  alice_wins = !is_cancel_path && price > STRIKE
 
   pause unless non_interactive
 
@@ -834,14 +872,14 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   label('Unlocking script', "#{unlock_script.length / 2} bytes")
 
   if is_cancel_path
-    heading('Script execution trace (cancel path)')
+    heading('Script execution trace (cancel path) — illustrative, hard-coded, not an execution result')
     puts '    Stack after scriptSig:       [ aliceSig, bobSig, 1 ]'
     puts '    OP_DUP OP_1 OP_NUMEQUAL:     [ ..., true ]  (1 == 1)'
     puts '    OP_IF (cancel):               enters cancel branch'
     puts "    checkSig(aliceSig, alicePK):  ECDSA verify  #{C[:green]}✓#{C[:reset]}"
     puts "    checkSig(bobSig, bobPK):      ECDSA verify  #{C[:green]}✓#{C[:reset]}"
   else
-    heading('Script execution trace (settle path)')
+    heading('Script execution trace (settle path) — illustrative, hard-coded, not an execution result')
     puts '    Stack after scriptSig:       [ price, rabinSig, padding, aliceSig, bobSig, 0 ]'
     puts '    OP_DUP OP_0 OP_NUMEQUAL:     [ ..., true ]  (0 == 0)'
     puts '    OP_IF (settle):               enters settle branch'
@@ -870,10 +908,12 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   ok("#{is_cancel_path ? 'Cancel' : 'Settle'} TX accepted: #{spend_txid}")
 
   mine(1)
-  winner_label = is_cancel_path ? 'Refund' : (alice_wins ? 'Alice payout' : 'Bob payout')
-  ok("Block mined — #{winner_label} confirmed")
+  ok('Block mined')
 
   spend_tx_info = rpc('getrawtransaction', spend_txid, true)
+  require_confirmed!("#{is_cancel_path ? 'Cancel' : 'Settle'} TX", spend_tx_info)
+  winner_label = is_cancel_path ? 'Refund' : (alice_wins ? 'Alice payout' : 'Bob payout')
+  ok("#{winner_label} confirmed")
   label('Confirmations', spend_tx_info['confirmations'].to_s)
 
   pause unless non_interactive
@@ -906,6 +946,7 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   puts "      txid: #{spend_txid}"
 
   verify_tx = rpc('getrawtransaction', spend_txid, true)
+  verify_outputs!(verify_tx, spend_outputs)
   verify_tx['vout'].each do |v|
     script_hex = v['scriptPubKey']['hex']
     who = if script_hex == alice_p2pkh
@@ -945,4 +986,6 @@ def main # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/Cyclom
   puts
 end
 
-main
+end
+
+RegtestDemo.main if $PROGRAM_NAME == __FILE__

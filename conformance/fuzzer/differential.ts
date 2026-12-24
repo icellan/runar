@@ -1,5 +1,5 @@
 import fc from 'fast-check';
-import { writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, mkdtempSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -482,9 +482,12 @@ function saveFinding(
   source: string,
   outputs: Array<{ name: string; output: string }>,
   mismatchDetails: string,
+  programIndex: number,
 ): void {
+  // F-0780: timestamp alone collides for findings saved within one
+  // millisecond or by concurrent runs; add the pid and the program index.
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const dir = join(findingsDir, timestamp);
+  const dir = join(findingsDir, `${timestamp}-${process.pid}-${programIndex}`);
   mkdirSync(dir, { recursive: true });
 
   writeFileSync(join(dir, 'source.runar.ts'), source, 'utf-8');
@@ -513,8 +516,11 @@ export async function runDifferentialFuzzing(
   const compareHex = options?.compareHex ?? false;
   const findingsDir = options?.findingsDir ?? join(__dirname, '..', 'fuzz-findings');
 
-  const tmpDir = join(__dirname, '..', '.tmp', 'fuzz');
-  if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
+  // F-0780: a private temp directory per run (the compilers' fixed per-tier
+  // source names in one shared directory raced between concurrent runs).
+  const tmpRoot = join(__dirname, '..', '.tmp', 'fuzz');
+  mkdirSync(tmpRoot, { recursive: true });
+  const tmpDir = mkdtempSync(join(tmpRoot, `run-${process.pid}-`));
 
   // IR mode's `ts` tier compiles in-process (see compileTsSource); warm the
   // cached compile() handle once, up front, rather than per-program.
@@ -567,7 +573,7 @@ export async function runDifferentialFuzzing(
       if (verbose) {
         console.log(`  MISMATCH: ${mismatchDetails}`);
       }
-      saveFinding(findingsDir, source, outputs, mismatchDetails!);
+      saveFinding(findingsDir, source, outputs, mismatchDetails!, i);
     } else if (verbose) {
       const compiledWith = outputs.map((o) => o.name).join(', ');
       console.log(`  OK (compiled with: ${compiledWith})`);
@@ -587,6 +593,8 @@ export async function runDifferentialFuzzing(
     results.push(result);
   }
 
+  rmSync(tmpDir, { recursive: true, force: true });
+
   console.log('');
   console.log(`Differential fuzzing complete: ${programs.length} programs, ${mismatchCount} mismatches`);
 
@@ -594,8 +602,11 @@ export async function runDifferentialFuzzing(
 }
 
 export async function runPropertyBasedDifferential(options?: FuzzerOptions): Promise<void> {
-  const tmpDir = join(__dirname, '..', '.tmp', 'fuzz');
-  if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
+  // F-0780: a private temp directory per run (the compilers' fixed per-tier
+  // source names in one shared directory raced between concurrent runs).
+  const tmpRoot = join(__dirname, '..', '.tmp', 'fuzz');
+  mkdirSync(tmpRoot, { recursive: true });
+  const tmpDir = mkdtempSync(join(tmpRoot, `run-${process.pid}-`));
 
   const compilers = options?.compilers ?? ['ts', 'go', 'rust', 'python', 'zig', 'ruby'];
   const compareHex = options?.compareHex ?? false;
@@ -604,6 +615,7 @@ export async function runPropertyBasedDifferential(options?: FuzzerOptions): Pro
   // cached compile() handle before fc.assert's (synchronous) predicate runs.
   if (!compareHex && compilers.includes('ts')) await loadTsCompile();
 
+  try {
   fc.assert(
     fc.property(runarContractArb, (source: string) => {
       const outputs: Array<{ name: string; output: string }> = [];
@@ -633,6 +645,9 @@ export async function runPropertyBasedDifferential(options?: FuzzerOptions): Pro
       verbose: options?.verbose ? fc.VerbosityLevel.Verbose : fc.VerbosityLevel.None,
     },
   );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 export { runarContractArb };

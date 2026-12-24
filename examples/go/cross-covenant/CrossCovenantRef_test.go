@@ -30,28 +30,74 @@ func TestCrossCovenantRef_VerifyAndExtract(t *testing.T) {
 	c.VerifyAndExtract(referencedOutput, stateRoot, 16)
 }
 
-func TestCrossCovenantRef_VerifyAndExtract_TamperedOutput(t *testing.T) {
+// assertionFailed is the panic value runar.Assert raises on a false condition.
+const assertionFailed = "runar: assertion failed"
+
+// refusalOf runs fn and classifies how it ended: refused is true only for the
+// contract assertion, unrelated carries any other panic value (F-1252).
+func refusalOf(fn func()) (refused bool, unrelated any) {
 	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for tampered output")
+		if r := recover(); r != nil {
+			if r == assertionFailed {
+				refused = true
+			} else {
+				unrelated = r
+			}
 		}
 	}()
-
-	c := &CrossCovenantRef{SourceScriptHash: outputHash}
-	tampered := runar.ByteString([]byte{0xff}) + referencedOutput[1:]
-	c.VerifyAndExtract(tampered, stateRoot, 16)
+	fn()
+	return false, nil
 }
 
-func TestCrossCovenantRef_VerifyAndExtract_WrongRoot(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected assertion failure for wrong state root")
-		}
-	}()
+func mustRefuse(t *testing.T, what string, fn func()) {
+	t.Helper()
+	refused, unrelated := refusalOf(fn)
+	if unrelated != nil {
+		t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", what, unrelated)
+	}
+	if !refused {
+		t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+	}
+}
 
-	c := &CrossCovenantRef{SourceScriptHash: outputHash}
+func TestRefusalOf_ClassifiesPanics(t *testing.T) {
+	if refused, unrelated := refusalOf(func() { panic("slice bounds out of range") }); refused || unrelated == nil {
+		t.Fatalf("an unrelated panic must not count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() { runar.Assert(false) }); !refused || unrelated != nil {
+		t.Fatalf("runar.Assert(false) must count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+}
+
+// F-1252: each row mismatches exactly ONE of the two conditions VerifyAndExtract
+// checks (the hash256 digest, the extracted root) and keeps the other valid.
+// The two conditions are evaluated here, outside the refusal boundary and
+// without calling the contract, so a row cannot pass because both were broken.
+// Both conditions end in the same runar.Assert panic, so the isolation comes
+// from these preconditions, not from the panic text.
+func TestCrossCovenantRef_VerifyAndExtract_RejectsEachConditionIndependently(t *testing.T) {
+	tamperedOutput := runar.ByteString([]byte{0xff}) + referencedOutput[1:]
 	wrongRoot := runar.ByteString(make([]byte, 32))
-	c.VerifyAndExtract(referencedOutput, wrongRoot, 16)
+
+	for _, k := range []struct {
+		name                       string
+		output, root               runar.ByteString
+		digestMatches, rootMatches bool
+	}{
+		{"tampered output, root bytes untouched", tamperedOutput, stateRoot, false, true},
+		{"wrong expected root, digest matches", referencedOutput, wrongRoot, true, false},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			if (runar.Hash256(k.output) == outputHash) != k.digestMatches {
+				t.Fatalf("fixture error: digest match should be %v", k.digestMatches)
+			}
+			if (runar.Substr(k.output, 16, 32) == k.root) != k.rootMatches {
+				t.Fatalf("fixture error: root match should be %v", k.rootMatches)
+			}
+			c := &CrossCovenantRef{SourceScriptHash: outputHash}
+			mustRefuse(t, k.name, func() { c.VerifyAndExtract(k.output, k.root, 16) })
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

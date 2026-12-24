@@ -8,6 +8,7 @@ contract syntax.
 from __future__ import annotations
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
+from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
 
 from runar_compiler.frontend.tail_return import has_value_return, promote_tail_returns
 from runar_compiler.frontend.ast_nodes import (
@@ -25,6 +26,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, with_nesting_li
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
     with_lex_errors,
@@ -284,21 +286,34 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 i += 1
             continue
 
-        # Multi-line comment /* ... */
+        # Multi-line comment /* ... */. F-0183: block comments nest, as in the
+        # Move compiler: each `/*` opens a level and each `*/` closes one, so a
+        # function commented out around an inner comment stays commented out.
+        # A comment still open at end of file is refused.
         if i + 1 < n and ch == "/" and source[i + 1] == "*":
+            open_line, open_col = line, col
             i += 2
             col += 2
-            while i + 1 < n:
-                if source[i] == "*" and source[i + 1] == "/":
+            depth = 1
+            while depth > 0 and i < n:
+                if i + 1 < n and source[i] == "/" and source[i + 1] == "*":
+                    depth += 1
                     i += 2
                     col += 2
-                    break
+                    continue
+                if i + 1 < n and source[i] == "*" and source[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                    col += 2
+                    continue
                 if source[i] == "\n":
                     line += 1
                     col = 0
                 else:
                     col += 1
                 i += 1
+            if depth > 0:
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col))
             continue
 
         start_col = col
@@ -1053,6 +1068,11 @@ class _MoveParser:
         if self.match(TOK_ASSIGN):
             init = self._parse_move_expression()
         else:
+            # F-0260: refused (spec/grammar.md requires an initializer); the
+            # zero placeholder only keeps the AST well-formed after the error.
+            self.errors.append(Diagnostic(
+                message=missing_initializer_message(name_tok.value), severity=Severity.ERROR, loc=loc,
+            ))
             init = BigIntLiteral(value=0)
 
         self.expect(TOK_SEMICOLON)
@@ -1721,6 +1741,11 @@ def parse_move(source: str, file_name: str) -> ParseResult:
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
+    # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    from runar_compiler.frontend.parser_dispatch import lone_cr_guard_result
+    lone_cr = lone_cr_guard_result(source)
+    if lone_cr is not None:
+        return lone_cr
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_move_tokens(source, file_name, lex)), lex

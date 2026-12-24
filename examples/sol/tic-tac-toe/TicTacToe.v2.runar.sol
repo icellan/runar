@@ -38,6 +38,11 @@ contract TicTacToe is StatefulSmartContract {
         // payout methods pay out. The compiler's own `>= input` floor alone would
         // let O join for free.
         require(continuationAmount() == extractAmount(this.txPreimage) + this.betAmount);
+        // X must have funded the deploy with exactly the bet (F-0097). The rule above
+        // binds O's payment to the input, not the input to betAmount: a 1-sat deploy
+        // joined with betAmount would leave a pot of 1 + betAmount while the payout
+        // methods pay 2 * betAmount, so O would fund X's freeroll.
+        require(extractAmount(this.txPreimage) == this.betAmount);
         this.playerO = opponentPK;
         this.status = 1;
         this.turn = 1;

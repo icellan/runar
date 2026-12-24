@@ -104,12 +104,17 @@ fn canonicalAppend(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8
             // Byte-order puts U+E000 first; UTF-16 order puts U+1F600 first
             // because the high surrogate 0xD83D < 0xE000.
             const utf16_keys = try allocator.alloc([]u16, kvs.len);
+            // Only the first `transcoded` slots hold a real allocation; the
+            // rest are undefined until written, so a key that fails to
+            // transcode must not have the slots behind it freed (F-0009).
+            var transcoded: usize = 0;
             defer {
-                for (utf16_keys) |k| allocator.free(k);
+                for (utf16_keys[0..transcoded]) |k| allocator.free(k);
                 allocator.free(utf16_keys);
             }
             for (kvs, 0..) |kv, i| {
                 utf16_keys[i] = try std.unicode.utf8ToUtf16LeAlloc(allocator, kv.key);
+                transcoded = i + 1;
             }
             const indices = try allocator.alloc(usize, kvs.len);
             defer allocator.free(indices);
@@ -177,13 +182,21 @@ fn appendJsonString(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u
         // 0xED, 0xA0..0xBF, 0x80..0xBF surrogate range (RFC 8785 §3.2.2.2
         // / audit D6). For valid multi-byte sequences, emit verbatim.
         if (b0 < 0xC2) return error.InvalidUtf8;
-        const size: usize = if (b0 < 0xE0) 2 else if (b0 < 0xF0) 3 else if (b0 < 0xF8) 4 else return error.InvalidUtf8;
+        const size: usize = if (b0 < 0xE0) 2 else if (b0 < 0xF0) 3 else if (b0 < 0xF5) 4 else return error.InvalidUtf8;
         if (i + size > s.len) return error.InvalidUtf8;
         // Validate continuation bytes.
         var j: usize = 1;
         while (j < size) : (j += 1) {
             if (s[i + j] & 0xC0 != 0x80) return error.InvalidUtf8;
         }
+        // F-0247: the second byte's range is restricted after E0 (no
+        // overlong form below U+0800), F0 (none below U+10000) and F4
+        // (nothing above U+10FFFF); F5..FF never lead (Unicode table 3-7).
+        // These used to be emitted verbatim, so the signed bytes were
+        // ill-formed UTF-8 that every UTF-16 tier refuses.
+        if (b0 == 0xE0 and s[i + 1] < 0xA0) return error.InvalidUtf8;
+        if (b0 == 0xF0 and s[i + 1] < 0x90) return error.InvalidUtf8;
+        if (b0 == 0xF4 and s[i + 1] > 0x8F) return error.InvalidUtf8;
         // Surrogate detection: only possible for the 3-byte form starting
         // with 0xED, 0xA0..0xBF.
         if (size == 3 and b0 == 0xED and s[i + 1] >= 0xA0 and s[i + 1] <= 0xBF) {
@@ -489,7 +502,7 @@ pub const MAX_ENVELOPE_FIELD_BYTES: usize = 4 * 1024 * 1024;
 ///
 /// 100 is Ruby's native JSON.parse default EXACTLY and sits 27 below rust's 127,
 /// so no tier has to hand-roll or reconfigure its parser to stay inside it. It is
-/// also far above what the wire needs: the deepest of the 207 checked-in
+/// also far above what the wire needs: the deepest of the 209 checked-in
 /// conformance artifacts is depth 15 and conformance/sdk-envelope/fixtures.json
 /// tops out at 6. The number is deliberately the SAME as canonicalJson's emit-side
 /// bound: if parse were the smaller of the two, a tier could emit a legal,
@@ -801,6 +814,53 @@ test "canonicalJson rejects duplicate object keys (audit D3)" {
     try testing.expectError(error.DuplicateObjectKey, result);
 }
 
+// F-0009: object KEYS take a different path from string values — they are
+// transcoded to UTF-16 for sorting before anything is emitted. The key buffer
+// used to be allocated undefined and a `defer` freed EVERY slot, so a key that
+// failed to transcode made the defer free the never-written slots behind it
+// (segfault at 0xaaaa… in Debug, heap corruption in ReleaseFast).
+//
+// What these prove: a bad key at a position that leaves later slots (and, for
+// the OOM sweep, every slot in turn) unwritten is reported as an error, with
+// no invalid free and no leak under `testing.allocator`.
+// What they do not prove: anything about ReleaseFast builds, nor about
+// `signEnvelope`, which reaches this code but is not exercised here. Note a
+// lone-surrogate KEY reports `InvalidUtf8` (the transcoder's verdict), whereas
+// a lone-surrogate VALUE reports `LoneSurrogate`; both are rejections.
+test "canonicalJson rejects invalid UTF-8 in an object key without freeing unwritten slots (F-0009)" {
+    const kvs = [_]Value.KeyValue{
+        .{ .key = "ok", .value = .Null },
+        .{ .key = "\xFF", .value = .Null },
+        .{ .key = "later", .value = .Null },
+    };
+    const out = canonicalJson(testing.allocator, .{ .Object = &kvs });
+    try testing.expectError(error.InvalidUtf8, out);
+}
+
+test "canonicalJson rejects a lone surrogate in an object key without freeing unwritten slots (F-0009)" {
+    const kvs = [_]Value.KeyValue{
+        .{ .key = "ok", .value = .Null },
+        .{ .key = "\xED\xA0\x80", .value = .Null },
+        .{ .key = "later", .value = .Null },
+    };
+    const out = canonicalJson(testing.allocator, .{ .Object = &kvs });
+    try testing.expectError(error.InvalidUtf8, out);
+}
+
+fn f0009CanonicalObject(allocator: std.mem.Allocator) !void {
+    const kvs = [_]Value.KeyValue{
+        .{ .key = "b", .value = .{ .Int = 1 } },
+        .{ .key = "a", .value = .{ .String = "x" } },
+        .{ .key = "c", .value = .Null },
+    };
+    const out = try canonicalJson(allocator, .{ .Object = &kvs });
+    allocator.free(out);
+}
+
+test "canonicalJson survives OOM at every allocation while transcoding object keys (F-0009)" {
+    try testing.checkAllAllocationFailures(testing.allocator, f0009CanonicalObject, .{});
+}
+
 test "canonicalJson rejects lone surrogate in string (audit D6)" {
     // 0xED 0xA0 0x80 is the UTF-8 encoding of U+D800 (high surrogate). RFC
     // 8785 §3.2.2.2 says input MUST be well-formed Unicode; the canonical
@@ -816,6 +876,60 @@ test "canonicalJson rejects invalid UTF-8 in string (audit D6)" {
     const bad = "\xC0\x80";
     const out = canonicalJson(testing.allocator, .{ .String = bad });
     try testing.expectError(error.InvalidUtf8, out);
+}
+
+// F-0247: mirrors conformance/sdk-envelope/canonical-json-utf8-vectors.json
+// (a Zig test cannot embed a file outside its package). Every "reject" vector
+// is refused as a string value and as an object key; every "accept" vector is
+// emitted verbatim in both positions.
+const f0247_reject = [_][]const u8{
+    "\xC0\xAF",         "\xC1\xBF",         "\xE0\x80\xAF",     "\xE0\x9F\xBF",
+    "\xE0\x80\x80",     "\xF0\x80\x80\xAF", "\xF0\x8F\xBF\xBF", "\xF4\x90\x80\x80",
+    "\xF4\xBF\xBF\xBF", "\xF5\x80\x80\x80", "\xF7\xBF\xBF\xBF", "\xF8\x88\x80\x80\x80",
+    "\xFF",             "\xED\xA0\x80",     "\xED\xBF\xBF",     "\xE2\x82",
+    "\xF0\x9F\x98",     "\x80",             "\xEF\x41",         "\xEF\xBF",
+    "\x41\xE0\x80\xAF\x42",
+};
+const f0247_accept = [_][]const u8{
+    "\xC2\x80",     "\xDF\xBF",         "\xE0\xA0\x80",     "\xED\x9F\xBF", "\xEE\x80\x80",
+    "\xEF\xBF\xBD", "\xEF\xBF\xBF",     "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF",
+};
+
+test "canonicalJson refuses ill-formed UTF-8 as a value and as a key (F-0247)" {
+    for (f0247_reject) |bad| {
+        if (canonicalJson(testing.allocator, .{ .String = bad })) |out| {
+            testing.allocator.free(out);
+            return error.TestUnexpectedResult;
+        } else |err| switch (err) {
+            error.InvalidUtf8, error.LoneSurrogate => {},
+            else => return err,
+        }
+        const kvs = [_]Value.KeyValue{.{ .key = bad, .value = .{ .Int = 1 } }};
+        if (canonicalJson(testing.allocator, .{ .Object = &kvs })) |out| {
+            testing.allocator.free(out);
+            return error.TestUnexpectedResult;
+        } else |err| switch (err) {
+            error.InvalidUtf8, error.LoneSurrogate => {},
+            else => return err,
+        }
+    }
+}
+
+test "canonicalJson keeps well-formed UTF-8 verbatim as a value and as a key (F-0247)" {
+    for (f0247_accept) |good| {
+        const out = try canonicalJson(testing.allocator, .{ .String = good });
+        defer testing.allocator.free(out);
+        const want = try std.mem.concat(testing.allocator, u8, &.{ "\"", good, "\"" });
+        defer testing.allocator.free(want);
+        try testing.expectEqualSlices(u8, want, out);
+
+        const kvs = [_]Value.KeyValue{.{ .key = good, .value = .{ .Int = 1 } }};
+        const out_k = try canonicalJson(testing.allocator, .{ .Object = &kvs });
+        defer testing.allocator.free(out_k);
+        const want_k = try std.mem.concat(testing.allocator, u8, &.{ "{\"", good, "\":1}" });
+        defer testing.allocator.free(want_k);
+        try testing.expectEqualSlices(u8, want_k, out_k);
+    }
 }
 
 test "canonicalJson preserves valid astral codepoint (😀, U+1F600)" {

@@ -1,0 +1,451 @@
+{
+  "contractName": "RabinAnyOfProbe",
+  "methods": [
+    {
+      "body": [
+        {
+          "name": "t0",
+          "value": {
+            "kind": "load_prop",
+            "name": "k1"
+          }
+        },
+        {
+          "name": "t1",
+          "value": {
+            "kind": "load_prop",
+            "name": "k2"
+          }
+        },
+        {
+          "name": "t2",
+          "value": {
+            "kind": "load_prop",
+            "name": "ok"
+          }
+        },
+        {
+          "name": "t3",
+          "value": {
+            "args": [
+              "t0",
+              "t1",
+              "t2"
+            ],
+            "func": "super",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t4",
+          "value": {
+            "kind": "load_prop",
+            "name": "k1"
+          }
+        },
+        {
+          "name": "t5",
+          "value": {
+            "kind": "update_prop",
+            "name": "k1",
+            "value": "t4"
+          }
+        },
+        {
+          "name": "t6",
+          "value": {
+            "kind": "load_prop",
+            "name": "k2"
+          }
+        },
+        {
+          "name": "t7",
+          "value": {
+            "kind": "update_prop",
+            "name": "k2",
+            "value": "t6"
+          }
+        },
+        {
+          "name": "t8",
+          "value": {
+            "kind": "load_prop",
+            "name": "ok"
+          }
+        },
+        {
+          "name": "t9",
+          "value": {
+            "kind": "update_prop",
+            "name": "ok",
+            "value": "t8"
+          }
+        }
+      ],
+      "isPublic": false,
+      "name": "constructor",
+      "params": [
+        {
+          "name": "k1",
+          "type": "RabinPubKey"
+        },
+        {
+          "name": "k2",
+          "type": "RabinPubKey"
+        },
+        {
+          "name": "ok",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "body": [
+        {
+          "name": "t0",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t1",
+          "value": {
+            "kind": "check_preimage",
+            "preimage": "t0",
+            "sighashFlag": 67
+          }
+        },
+        {
+          "name": "t2",
+          "value": {
+            "kind": "assert",
+            "value": "t1"
+          }
+        },
+        {
+          "name": "t3",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t4",
+          "value": {
+            "args": [
+              "t3"
+            ],
+            "func": "extractSigHashType",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t5",
+          "value": {
+            "kind": "load_const",
+            "value": 67
+          }
+        },
+        {
+          "name": "t6",
+          "value": {
+            "kind": "bin_op",
+            "left": "t4",
+            "op": "===",
+            "right": "t5"
+          }
+        },
+        {
+          "name": "t7",
+          "value": {
+            "kind": "assert",
+            "value": "t6"
+          }
+        },
+        {
+          "name": "t8",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t9",
+          "value": {
+            "kind": "deserialize_state",
+            "preimage": "t8"
+          }
+        },
+        {
+          "name": "t10",
+          "value": {
+            "kind": "load_param",
+            "name": "msg"
+          }
+        },
+        {
+          "name": "t11",
+          "value": {
+            "kind": "load_param",
+            "name": "sig"
+          }
+        },
+        {
+          "name": "t12",
+          "value": {
+            "kind": "load_param",
+            "name": "padding"
+          }
+        },
+        {
+          "name": "t13",
+          "value": {
+            "kind": "load_prop",
+            "name": "k1"
+          }
+        },
+        {
+          "name": "t14",
+          "value": {
+            "args": [
+              "t10",
+              "t11",
+              "t12",
+              "t13"
+            ],
+            "func": "verifyRabinSig",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t21",
+          "value": {
+            "cond": "t14",
+            "else": [
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "load_param",
+                  "name": "msg"
+                }
+              },
+              {
+                "name": "t17",
+                "value": {
+                  "kind": "load_param",
+                  "name": "sig"
+                }
+              },
+              {
+                "name": "t18",
+                "value": {
+                  "kind": "load_param",
+                  "name": "padding"
+                }
+              },
+              {
+                "name": "t19",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "k2"
+                }
+              },
+              {
+                "name": "t20",
+                "value": {
+                  "args": [
+                    "t16",
+                    "t17",
+                    "t18",
+                    "t19"
+                  ],
+                  "func": "verifyRabinSig",
+                  "kind": "call"
+                }
+              }
+            ],
+            "kind": "if",
+            "then": [
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "load_const",
+                  "value": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "t22",
+          "value": {
+            "kind": "update_prop",
+            "name": "ok",
+            "value": "t21"
+          }
+        },
+        {
+          "name": "t23",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t24",
+          "value": {
+            "args": [
+              "t23"
+            ],
+            "func": "extractAmount",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t25",
+          "value": {
+            "kind": "load_param",
+            "name": "_newAmount"
+          }
+        },
+        {
+          "name": "t26",
+          "value": {
+            "kind": "bin_op",
+            "left": "t25",
+            "op": ">=",
+            "right": "t24"
+          }
+        },
+        {
+          "name": "t27",
+          "value": {
+            "kind": "assert",
+            "value": "t26"
+          }
+        },
+        {
+          "name": "t28",
+          "value": {
+            "kind": "get_state_script"
+          }
+        },
+        {
+          "name": "t29",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t30",
+          "value": {
+            "kind": "load_param",
+            "name": "_newAmount"
+          }
+        },
+        {
+          "name": "t31",
+          "value": {
+            "args": [
+              "t29",
+              "t28",
+              "t30"
+            ],
+            "func": "computeStateOutput",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t32",
+          "value": {
+            "args": [
+              "t31"
+            ],
+            "func": "hash256",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t33",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t34",
+          "value": {
+            "args": [
+              "t33"
+            ],
+            "func": "extractOutputHash",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t35",
+          "value": {
+            "kind": "bin_op",
+            "left": "t32",
+            "op": "===",
+            "result_type": "bytes",
+            "right": "t34"
+          }
+        },
+        {
+          "name": "t36",
+          "value": {
+            "isAutoInjectedStateCheck": true,
+            "kind": "assert",
+            "value": "t35"
+          }
+        }
+      ],
+      "isPublic": true,
+      "name": "probe",
+      "params": [
+        {
+          "name": "msg",
+          "type": "ByteString"
+        },
+        {
+          "name": "sig",
+          "type": "RabinSig"
+        },
+        {
+          "name": "padding",
+          "type": "ByteString"
+        },
+        {
+          "name": "_newAmount",
+          "type": "bigint"
+        },
+        {
+          "name": "txPreimage",
+          "type": "SigHashPreimage"
+        }
+      ],
+      "sigHashType": 67
+    }
+  ],
+  "parentClass": "StatefulSmartContract",
+  "properties": [
+    {
+      "name": "k1",
+      "readonly": true,
+      "type": "RabinPubKey"
+    },
+    {
+      "name": "k2",
+      "readonly": true,
+      "type": "RabinPubKey"
+    },
+    {
+      "name": "ok",
+      "readonly": false,
+      "type": "boolean"
+    }
+  ]
+}

@@ -67,7 +67,7 @@ pub fn lower_to_anf(contract: &ContractNode) -> ANFProgram {
     // conditional assignments. This matches the TS reference compiler's
     // liftBranchUpdateProps transformation (04-anf-lower.ts line 50).
     for method in &mut methods {
-        method.body = lift_branch_update_props(method.body.clone());
+        method.body = lift_branch_update_props(method.body.clone(), &lift_mutable_props(contract), !method.is_public);
         if method.is_public {
             drop_terminal_if_results(&mut method.body);
         }
@@ -392,6 +392,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
 
     // Lower constructor (the TS reference includes the constructor in output)
     let mut ctor_ctx = LoweringContext::with_effects(contract, Some(side_effects.clone()));
+    ctor_ctx.lift_untrusted_inputs = true;
     for p in &contract.constructor.params {
         ctor_ctx.register_param_type(&p.name, &type_node_to_string(&p.param_type));
     }
@@ -407,6 +408,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
     // Lower each method (including private methods as separate entries)
     for method in &contract.methods {
         let mut method_ctx = LoweringContext::with_effects(contract, Some(side_effects.clone()));
+        method_ctx.lift_untrusted_inputs = method.visibility != Visibility::Public;
         // Issue #123: a non-default @sighash mode drives the OP_PUSH_TX binding
         // flag for any checkPreimage (auto-injected below, or a manual call) in
         // this method. Default ALL|FORKID leaves the flag `None` so the pinned
@@ -923,6 +925,18 @@ struct MethodScope {
     /// N-046 / N-047: the last `<name>@<n>` suffix handed out in this method,
     /// shared by every sub-context and inlined helper body.
     shadow_seq: usize,
+    /// F-0167: the binding names declared by each inlined helper body being
+    /// lowered (innermost last), and every binding name an inlined body that
+    /// has already been left declared in this method. A helper that ends on a
+    /// named local hands the caller that local's NAME as the call's value, and
+    /// the helper's scope is gone by the time a second inline in the same
+    /// expression declares the same name, so `this.h(a) + this.h(b)` read the
+    /// second binding twice. A declaration in an inlined body is therefore
+    /// renamed when a FINISHED inlined body already bound its name. A body's
+    /// names join the set only when the body is left, so sibling scopes inside
+    /// one body keep their names, and a helper inlined once keeps its IR.
+    inlined_bodies: Vec<HashSet<String>>,
+    inlined_binding_names: HashSet<String>,
 }
 
 impl MethodScope {
@@ -955,6 +969,11 @@ struct InlinedScopeState {
 }
 
 struct LoweringContext<'a> {
+    /// F-0169: this context lowers a method that is not public (a private
+    /// helper that stays a `method_call`, or the constructor). Its parameters
+    /// and the properties it reads hold whatever its caller passed or stored,
+    /// so the lift trusts none of them (see `lift_seed_written`).
+    lift_untrusted_inputs: bool,
     bindings: Vec<ANFBinding>,
     counter: usize,
     contract: &'a ContractNode,
@@ -1064,6 +1083,7 @@ impl<'a> LoweringContext<'a> {
 
     fn with_effects(contract: &'a ContractNode, side_effects: Option<SideEffectSummary>) -> Self {
         LoweringContext {
+            lift_untrusted_inputs: false,
             bindings: Vec::new(),
             counter: 0,
             contract,
@@ -1296,19 +1316,31 @@ impl<'a> LoweringContext<'a> {
             || self.is_local(&self.local_name(name))
             || self.is_param(name)
             || self.get_param_alias(name).is_some()
-            || self.loop_vars.contains(name);
-        if !in_scope {
-            return self.local_name(name);
+            || self.loop_vars.contains(name)
+            // F-0167: taken by an earlier inlined helper body in this method.
+            || {
+                let ms = self.method_scope.borrow();
+                !ms.inlined_bodies.is_empty()
+                    && ms.inlined_binding_names.contains(&self.local_name(name))
+            };
+        let binding = if !in_scope {
+            self.local_name(name)
+        } else {
+            let fresh = self.method_scope.borrow_mut().next_shadow_name(name);
+            self.scope_renames.insert(name.to_string(), fresh.clone());
+            fresh
+        };
+        if let Some(body) = self.method_scope.borrow_mut().inlined_bodies.last_mut() {
+            body.insert(binding.clone());
         }
-        let fresh = self.method_scope.borrow_mut().next_shadow_name(name);
-        self.scope_renames.insert(name.to_string(), fresh.clone());
-        fresh
+        binding
     }
 
     /// N-047: enter an inlined private helper's body. The helper is its own
     /// lexical scope: none of the caller's renames apply inside it, and none of
     /// its locals outlive it. Returns the state `leave_inlined_scope` restores.
     fn enter_inlined_scope(&mut self) -> InlinedScopeState {
+        self.method_scope.borrow_mut().inlined_bodies.push(HashSet::new());
         InlinedScopeState {
             scope_renames: std::mem::take(&mut self.scope_renames),
             local_names: self.local_names.clone(),
@@ -1318,6 +1350,11 @@ impl<'a> LoweringContext<'a> {
     }
 
     fn leave_inlined_scope(&mut self, saved: InlinedScopeState) {
+        {
+            let mut ms = self.method_scope.borrow_mut();
+            let body = ms.inlined_bodies.pop().unwrap_or_default();
+            ms.inlined_binding_names.extend(body);
+        }
         self.scope_renames = saved.scope_renames;
         self.local_names = saved.local_names;
         self.local_aliases = saved.local_aliases;
@@ -1590,6 +1627,49 @@ fn statement_reassigns(stmt: &Statement, name: &str) -> bool {
     }
 }
 
+/// F-0170: a bare read of a local is the local's own binding NAME, and it is
+/// consumed only when its parent operation is emitted, after every later
+/// sibling has been lowered. A later sibling that `++`/`--`es the same local
+/// rebinds that name first, so the earlier read would see the new value
+/// (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`). Such an
+/// expression is refused, the same in every tier. A read AFTER the update in
+/// evaluation order (`x++ + x`) is correct and is not affected; neither is a
+/// read through a fresh temp (a parameter, a property, an if-merged alias).
+fn read_before_increment_diagnostic(name: &str) -> String {
+    format!(
+        "Local variable '{}' is read and then changed by ++/-- later in the same expression; \
+         the read would see the changed value, which is not source order. \
+         Copy it into a separate local in an earlier statement first",
+        name
+    )
+}
+
+/// Whether reading `name` lowers to the bare binding name a `++`/`--` of it rebinds.
+fn is_bare_local_read(name: &str, ctx: &LoweringContext) -> bool {
+    let local = if let Some(renamed) = ctx.scope_renames.get(name) {
+        renamed.clone()
+    } else if ctx.get_param_alias(name).is_some() || ctx.is_param(name) {
+        return false;
+    } else {
+        ctx.local_name(name)
+    };
+    ctx.is_local(&local) && ctx.get_local_alias(&local).is_none() && local == ctx.local_target(name)
+}
+
+/// F-0170: refuse a bare local operand that a later sibling operand `++`/`--`es.
+fn refuse_read_before_increment(operands: &[&Expression], ctx: &LoweringContext) {
+    for i in 0..operands.len().saturating_sub(1) {
+        if let Expression::Identifier { name, .. } = operands[i] {
+            if !is_bare_local_read(name, ctx) {
+                continue;
+            }
+            if operands[i + 1..].iter().any(|o| expression_reassigns(o, name)) {
+                panic!("{}", read_before_increment_diagnostic(name));
+            }
+        }
+    }
+}
+
 fn expression_reassigns(expr: &Expression, name: &str) -> bool {
     match expr {
         Expression::BinaryExpr { left, right, .. } => {
@@ -1743,7 +1823,19 @@ fn lower_statement_with_reads(
             lower_for_statement(init, condition, update, body, ctx, reads_after);
         }
         Statement::ExpressionStatement { expression, .. } => {
-            lower_expr_to_ref(expression, ctx);
+            // F-0170: a statement `x++;` has no value, so it never needs the
+            // old-value copy a postfix expression makes.
+            match expression {
+                Expression::IncrementExpr { operand, prefix } => {
+                    lower_increment_expr(operand, *prefix, true, ctx);
+                }
+                Expression::DecrementExpr { operand, prefix } => {
+                    lower_decrement_expr(operand, *prefix, true, ctx);
+                }
+                _ => {
+                    lower_expr_to_ref(expression, ctx);
+                }
+            }
         }
         Statement::ReturnStatement { value, .. } => {
             if let Some(v) = value {
@@ -1755,12 +1847,11 @@ fn lower_statement_with_reads(
                 // count += 1n; } return count;`). Without this, the last binding
                 // is the if, not `count`, so inline_method_call in stack lowering
                 // can't find the return value.
-                if let Some(last) = ctx.bindings.last() {
-                    if last.name != ref_name {
-                        ctx.emit(ANFValue::LoadConst {
-                            value: serde_json::Value::String(format!("@ref:{}", ref_name)),
-                        });
-                    }
+                // F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+                if ctx.bindings.last().map_or(true, |last| last.name != ref_name) {
+                    ctx.emit(ANFValue::LoadConst {
+                        value: serde_json::Value::String(format!("@ref:{}", ref_name)),
+                    });
                 }
             }
         }
@@ -1976,7 +2067,10 @@ fn lower_if_statement(
     // A chain's DEEPEST `if` is never at top level, so it now declares results
     // and carries a normalisation block — which is why `collect_update_branches`
     // strips a declared block before matching (`strip_declared_results`).
-    let lifted = collect_update_branches(&cond_ref, &then_ctx.bindings, &else_ctx.bindings);
+    let mutable = lift_mutable_props(ctx.contract);
+    let mut prefix_written = lift_seed_written(ctx.lift_untrusted_inputs, &mutable);
+    lift_written_names(&ctx.bindings, &mutable, &mut prefix_written);
+    let lifted = collect_update_branches(&cond_ref, &then_ctx.bindings, &else_ctx.bindings, &prefix_written);
     let will_be_lifted = !ctx.nested && lifted.as_ref().is_some_and(|b| b.len() >= 2);
     let declares_results = !branch_has_outputs
         && !will_be_lifted
@@ -2316,6 +2410,14 @@ fn lower_for_statement(
         "_i".to_string()
     };
 
+    // F-0028 backstop. The trip count above comes from the header alone and
+    // the iterator is rebound on every lap, so a body write to it would be
+    // ignored and the source's skipped lap would still run. The validator
+    // refuses this with a location; `lower_to_anf` is public, so refuse here too.
+    if !super::loop_var_write::find_loop_variable_writes(body, &iter_var).is_empty() {
+        panic!("{}", super::loop_var_write::loop_variable_read_only_message(&iter_var));
+    }
+
     // Lower body into sub-context. The body repeats, so every read anywhere in
     // it is a read that happens after any given statement inside it.
     let mut body_reads = reads_after.clone();
@@ -2592,14 +2694,18 @@ fn lower_expr_to_ref(expr: &Expression, ctx: &mut LoweringContext) -> String {
         Expression::IndexAccess { object, index } => lower_index_access(object, index, ctx),
 
         Expression::IncrementExpr { operand, prefix } => {
-            lower_increment_expr(operand, *prefix, ctx)
+            lower_increment_expr(operand, *prefix, false, ctx)
         }
 
         Expression::DecrementExpr { operand, prefix } => {
-            lower_decrement_expr(operand, *prefix, ctx)
+            lower_decrement_expr(operand, *prefix, false, ctx)
         }
 
         Expression::ArrayLiteral { elements } => {
+            {
+                let elems: Vec<&Expression> = elements.iter().collect();
+                refuse_read_before_increment(&elems, ctx);
+            }
             // Lower each element to a reference, then emit an array_literal ANF node.
             let element_refs: Vec<String> = elements
                 .iter()
@@ -2791,6 +2897,7 @@ fn lower_binary_expr(
         return lower_ternary_expr(left, &consequent, &alternate, ctx);
     }
 
+    refuse_read_before_increment(&[left, right], ctx);
     let left_ref = lower_expr_to_ref(left, ctx);
     let right_ref = lower_expr_to_ref(right, ctx);
 
@@ -2841,6 +2948,13 @@ fn lower_call_expr(
     args: &[Expression],
     ctx: &mut LoweringContext,
 ) -> String {
+    {
+        let raw: Vec<&Expression> = args.iter().collect();
+        refuse_read_before_increment(&raw, ctx);
+        let flat = flatten_add_output_args(args);
+        let flat: Vec<&Expression> = flat.iter().collect();
+        refuse_read_before_increment(&flat, ctx);
+    }
     // `toByteString('<hex>')` IS the ByteStringLiteral production -- see
     // spec/grammar.md section 11:
     //
@@ -3464,6 +3578,7 @@ fn lower_index_access(
     index: &Expression,
     ctx: &mut LoweringContext,
 ) -> String {
+    refuse_read_before_increment(&[object, index], ctx);
     let obj_ref = lower_expr_to_ref(object, ctx);
     let index_ref = lower_expr_to_ref(index, ctx);
 
@@ -3476,9 +3591,23 @@ fn lower_index_access(
 fn lower_increment_expr(
     operand: &Expression,
     prefix: bool,
+    value_discarded: bool,
     ctx: &mut LoweringContext,
 ) -> String {
     let operand_ref = lower_expr_to_ref(operand, ctx);
+    // F-0170: for a local, the operand's ref is the local's own name, which the
+    // rebind below makes mean the NEW value. A postfix whose value is used
+    // copies the old value to a fresh temp first and yields that temp.
+    let old_ref = match operand {
+        Expression::Identifier { name, .. }
+            if !prefix && !value_discarded && operand_ref == ctx.local_target(name) =>
+        {
+            ctx.emit(ANFValue::LoadConst {
+                value: serde_json::Value::String(format!("@ref:{}", operand_ref)),
+            })
+        }
+        _ => operand_ref.clone(),
+    };
     let one_ref = ctx.emit(ANFValue::LoadConst {
         value: serde_json::Value::Number(serde_json::Number::from(1i64)),
     });
@@ -3509,16 +3638,30 @@ fn lower_increment_expr(
     if prefix {
         result
     } else {
-        operand_ref
+        old_ref
     }
 }
 
 fn lower_decrement_expr(
     operand: &Expression,
     prefix: bool,
+    value_discarded: bool,
     ctx: &mut LoweringContext,
 ) -> String {
     let operand_ref = lower_expr_to_ref(operand, ctx);
+    // F-0170: for a local, the operand's ref is the local's own name, which the
+    // rebind below makes mean the NEW value. A postfix whose value is used
+    // copies the old value to a fresh temp first and yields that temp.
+    let old_ref = match operand {
+        Expression::Identifier { name, .. }
+            if !prefix && !value_discarded && operand_ref == ctx.local_target(name) =>
+        {
+            ctx.emit(ANFValue::LoadConst {
+                value: serde_json::Value::String(format!("@ref:{}", operand_ref)),
+            })
+        }
+        _ => operand_ref.clone(),
+    };
     let one_ref = ctx.emit(ANFValue::LoadConst {
         value: serde_json::Value::Number(serde_json::Number::from(1i64)),
     });
@@ -3549,7 +3692,7 @@ fn lower_decrement_expr(
     if prefix {
         result
     } else {
-        operand_ref
+        old_ref
     }
 }
 
@@ -3824,8 +3967,133 @@ fn is_side_effect_free(value: &ANFValue) -> bool {
     )
 }
 
+/// Whether `name` is a compiler temp, `t<digits>` — the family reserved-names
+/// refuses as a source identifier.
+fn is_temp_name(name: &str) -> bool {
+    match name.strip_prefix('t') {
+        Some(digits) => !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()),
+        None => false,
+    }
+}
+
+/// Whether an arm prefix (or an else-if's condition setup) can be hoisted out
+/// of its arm by `lift_branch_update_props`: every binding is a pure
+/// computation AND is bound to a compiler temp.
+///
+/// The temp-name half is F-0027. The lift copies these bindings under FRESH
+/// temp names, so a binding named after a local or a parameter slot — a
+/// reassignment such as `k = p + 5n` inside the arm — stopped rebinding that
+/// name, and the excluded `if` declared no results either: code after the
+/// chain read the pre-branch value on every path (a guard bypass, or an
+/// unspendable method). Such a chain is not lifted; its `if` declares results
+/// like any other.
 fn all_bindings_side_effect_free(bindings: &[ANFBinding]) -> bool {
-    bindings.iter().all(|b| is_side_effect_free(&b.value))
+    bindings
+        .iter()
+        .all(|b| is_temp_name(&b.name) && is_side_effect_free(&b.value))
+}
+
+/// Binary operators that cannot fail when both operands are minimally encoded
+/// numbers (or, for `===` / `!==` with `result_type: "bytes"`, any byte
+/// strings: OP_EQUAL never fails), and whose result is again minimal: OP_ADD /
+/// OP_SUB / OP_MUL (the number size limit is out of reach of any practical
+/// spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes is OP_CAT and
+/// is not admitted.
+const LIFT_SAFE_BIN_OPS: [&str; 11] = ["+", "-", "*", "===", "!==", "<", ">", "<=", ">=", "&&", "||"];
+
+/// OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one.
+const LIFT_SAFE_UNARY_OPS: [&str; 2] = ["!", "-"];
+
+/// A name no identifier can take: in `written`, it marks EVERY parameter as
+/// rebound, so `cond_setup_cannot_abort` trusts no `load_param`.
+const LIFT_ALL_PARAMS: &str = "*params";
+
+/// The `written` set a method's prefix starts from. A public method's
+/// parameters are the spender's own pushes and its properties come from the
+/// deserialized state, so nothing is seeded. A method that is not public (a
+/// private helper that stays a `method_call`, or the constructor) receives its
+/// parameters and the mutable property values from its caller, which may pass
+/// a non-minimal number (`this.pick(sel, ~d)`, or `this.b = ~d` before the
+/// call): every parameter and every mutable property counts as rebound.
+/// Readonly properties and literals stay trusted.
+fn lift_seed_written(untrusted: bool, mutable: &[String]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if untrusted {
+        out.insert(LIFT_ALL_PARAMS.to_string());
+        out.extend(mutable.iter().cloned());
+    }
+    out
+}
+
+/// The contract's mutable (non-readonly) property names, for `lift_written_names`.
+fn lift_mutable_props(contract: &ContractNode) -> Vec<String> {
+    contract.properties.iter().filter(|p| !p.readonly).map(|p| p.name.clone()).collect()
+}
+
+/// Adds to `into` the names a method prefix may have rebound: every binding
+/// that is not a compiler temp (locals, reassigned parameters, merge temps)
+/// and every property an `update_prop` writes, at any depth. A `load_param` or
+/// `load_prop` of such a name reads whatever was stored there, which need not
+/// be a minimal number (`d = ~d`, `this.b = ~d`). A `method_call` (a private
+/// helper that stays a call) can write any mutable property, so it counts as
+/// writing all of `mutable`.
+fn lift_written_names(bindings: &[ANFBinding], mutable: &[String], into: &mut HashSet<String>) {
+    for b in bindings {
+        if !is_temp_name(&b.name) {
+            into.insert(b.name.clone());
+        }
+        match &b.value {
+            ANFValue::UpdateProp { name, .. } => {
+                into.insert(name.clone());
+            }
+            ANFValue::MethodCall { .. } => {
+                into.extend(mutable.iter().cloned());
+            }
+            ANFValue::If { then, else_branch, .. } => {
+                lift_written_names(then, mutable, into);
+                lift_written_names(else_branch, mutable, into);
+            }
+            ANFValue::Loop { body, .. } => lift_written_names(body, mutable, into),
+            _ => {}
+        }
+    }
+}
+
+/// Whether an else-if's condition setup provably cannot abort the script
+/// (F-0169). The lift hoists that setup in front of the whole chain, so it
+/// runs on paths where an earlier condition held and the source never
+/// evaluates it: `if (d == 0) {...} else if (100 / d > 5) {...}` divided by
+/// zero for d = 0, and `const x = ~d; ... else if (x > 5)` fed a non-minimal
+/// number to OP_GREATERTHAN. Fail-closed: every binding must be a literal, a
+/// read of a parameter or property that `written` shows was not rebound before
+/// the chain, or a LIFT_SAFE operator over operands bound earlier in this same
+/// setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a `@ref` alias, a
+/// local, an outer temp, a call) keeps the chain un-lifted: it lowers as a
+/// nested `if` with declared results, which keeps the condition inside its arm.
+fn cond_setup_cannot_abort(bindings: &[ANFBinding], written: &HashSet<String>) -> bool {
+    let mut own: HashSet<&str> = HashSet::new();
+    for b in bindings {
+        let ok = match &b.value {
+            ANFValue::LoadConst { value } => !value.as_str().is_some_and(|s| s.starts_with("@ref:")),
+            ANFValue::LoadParam { name } => !written.contains(name) && !written.contains(LIFT_ALL_PARAMS),
+            ANFValue::LoadProp { name, .. } => !written.contains(name),
+            ANFValue::BinOp { op, left, right, result_type } => {
+                LIFT_SAFE_BIN_OPS.contains(&op.as_str())
+                    && !(op == "+" && result_type.as_deref() == Some("bytes"))
+                    && own.contains(left.as_str())
+                    && own.contains(right.as_str())
+            }
+            ANFValue::UnaryOp { op, operand, .. } => {
+                LIFT_SAFE_UNARY_OPS.contains(&op.as_str()) && own.contains(operand.as_str())
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        own.insert(b.name.as_str());
+    }
+    true
 }
 
 /// Extract the update_prop target from a branch's bindings.
@@ -3894,6 +4162,7 @@ fn collect_update_branches(
     if_cond: &str,
     then_bindings: &[ANFBinding],
     else_bindings: &[ANFBinding],
+    written: &HashSet<String>,
 ) -> Option<Vec<UpdateBranch>> {
     let then_update = extract_branch_update(then_bindings)?;
 
@@ -3914,7 +4183,7 @@ fn collect_update_branches(
     let last_else = &else_bindings[else_bindings.len() - 1];
     if let ANFValue::If { cond, then, else_branch, results } = &last_else.value {
         let cond_setup = &else_bindings[..else_bindings.len() - 1];
-        if !all_bindings_side_effect_free(cond_setup) {
+        if !all_bindings_side_effect_free(cond_setup) || !cond_setup_cannot_abort(cond_setup, written) {
             return None;
         }
 
@@ -3923,6 +4192,7 @@ fn collect_update_branches(
             cond,
             strip_declared_results(then, &inner_results),
             strip_declared_results(else_branch, &inner_results),
+            written,
         )?;
 
         // Prepend condition setup to first inner branch
@@ -4085,7 +4355,7 @@ fn drop_terminal_if_results(bindings: &mut [ANFBinding]) {
 
 /// Transform if-bindings whose branches all end with update_prop into
 /// flat conditional assignments. Mirrors TS liftBranchUpdateProps.
-fn lift_branch_update_props(bindings: Vec<ANFBinding>) -> Vec<ANFBinding> {
+fn lift_branch_update_props(bindings: Vec<ANFBinding>, mutable: &[String], untrusted: bool) -> Vec<ANFBinding> {
     let mut next_idx = (max_temp_index(&bindings) + 1) as usize;
     let mut fresh = || -> String {
         let name = format!("t{}", next_idx);
@@ -4094,6 +4364,8 @@ fn lift_branch_update_props(bindings: Vec<ANFBinding>) -> Vec<ANFBinding> {
     };
 
     let mut result: Vec<ANFBinding> = Vec::new();
+    // F-0169: names rebound by the bindings before the current one.
+    let mut written: HashSet<String> = lift_seed_written(untrusted, mutable);
 
     for binding in &bindings {
         let if_val = match &binding.value {
@@ -4104,6 +4376,7 @@ fn lift_branch_update_props(bindings: Vec<ANFBinding>) -> Vec<ANFBinding> {
         };
 
         if if_val.is_none() {
+            lift_written_names(std::slice::from_ref(binding), mutable, &mut written);
             result.push(binding.clone());
             continue;
         }
@@ -4119,7 +4392,10 @@ fn lift_branch_update_props(bindings: Vec<ANFBinding>) -> Vec<ANFBinding> {
             cond,
             strip_declared_results(then_bindings, &own_results),
             strip_declared_results(else_bindings, &own_results),
+            &written,
         );
+        // Only now: the chain's own names are not part of its prefix.
+        lift_written_names(std::slice::from_ref(binding), mutable, &mut written);
 
         if branches.is_none() || branches.as_ref().map_or(true, |b| b.len() < 2) {
             result.push(binding.clone());

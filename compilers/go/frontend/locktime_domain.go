@@ -375,6 +375,8 @@ type sourceGates struct {
 	// Helper return levels, by helper key (name + argument levels).
 	returnLevels     map[string]int
 	returnInProgress map[string]bool
+	// F-0178 round 2: the contract's property names (see ltScopedBody).
+	props map[string]bool
 }
 
 func newSourceGates(contract *ContractNode) *sourceGates {
@@ -392,13 +394,18 @@ func newSourceGates(contract *ContractNode) *sourceGates {
 			sg.privates[m.Name] = m
 		}
 	}
+	sg.props = map[string]bool{}
+	for _, p := range contract.Properties {
+		sg.props[p.Name] = true
+	}
 	return sg
 }
 
 func (sg *sourceGates) exits(method MethodNode, params map[string]int) pathSet {
 	saved := sg.locals
-	sg.locals = collectLocktimeLocals(method.Body, params, sg.helperReturn)
-	live, returned := sg.stmts(method.Body, pathSetOf(0))
+	body := ltScopedBody(method, sg.props)
+	sg.locals = collectLocktimeLocals(body, ltSeedParams(method, params), sg.helperReturn)
+	live, returned := sg.stmts(body, pathSetOf(0))
 	sg.locals = saved
 	return live.union(returned)
 }
@@ -431,9 +438,10 @@ func (sg *sourceGates) helperReturn(name string, argLevels []int) (int, bool) {
 		return ltNone, true
 	}
 	sg.returnInProgress[key] = true
-	locals := collectLocktimeLocals(m.Body, params, sg.helperReturn)
+	body := ltScopedBody(m, sg.props)
+	locals := collectLocktimeLocals(body, ltSeedParams(m, params), sg.helperReturn)
 	allNone, allDirect := true, true
-	for _, r := range ltReturnExpressions(m.Body) {
+	for _, r := range ltReturnExpressions(body) {
 		lv := ltExprLevel(r, locals, sg.helperReturn)
 		if lv != ltNone {
 			allNone = false
@@ -565,13 +573,10 @@ func (sg *sourceGates) expr(e Expression, states pathSet) pathSet {
 		if ltIsCallTo(x, "assert") && len(x.Args) > 0 && sg.assertedPin(x.Args[0]) {
 			return s.orAll(ltPin)
 		}
-		name := ""
-		switch c := x.Callee.(type) {
-		case PropertyAccessExpr:
-			name = c.Property
-		case MemberExpr:
-			name = c.Property
-		}
+		// A bare `h(...)` resolves to the private method first, as the ANF
+		// lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
+		// Go, Rust, Python and Zig surfaces spell a helper call.
+		name := ltHelperCallName(x)
 		if helper, ok := sg.privates[name]; ok && name != "" {
 			levels := make([]int, len(x.Args))
 			for i, a := range x.Args {
@@ -581,6 +586,13 @@ func (sg *sourceGates) expr(e Expression, states pathSet) pathSet {
 		}
 		return s
 	case BinaryExpr:
+		// The right operand of && / || runs on some paths only: union the
+		// paths that skip it with the paths through it, as the ternary case
+		// does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+		if x.Op == "&&" || x.Op == "||" {
+			l := sg.expr(x.Left, states)
+			return l.union(sg.expr(x.Right, l))
+		}
 		s := sg.expr(x.Right, sg.expr(x.Left, states))
 		if sg.compare(x) == ltGateK {
 			return s.orAll(ltGate)
@@ -661,34 +673,88 @@ func ltExprLevel(e Expression, names map[string]int, hr ltHelperReturnLevel) int
 		if ltPropagateUnary[x.Op] {
 			return anyOf(x.Operand)
 		}
+	// F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+	case IncrementExpr:
+		return anyOf(x.Operand)
+	case DecrementExpr:
+		return anyOf(x.Operand)
 	case TernaryExpr:
 		return anyOf(x.Consequent, x.Alternate)
 	case CallExpr:
+		// A private helper's return carries the locktime taint into the
+		// caller (inlined, `this.height()` IS its returned expression). A
+		// bare `h(...)` naming a private method is that helper too (F-0175),
+		// as the ANF lowerer resolves it.
+		if name := ltHelperCallName(x); name != "" && hr != nil {
+			levels := make([]int, len(x.Args))
+			for i, a := range x.Args {
+				levels[i] = ltExprLevel(a, names, hr)
+			}
+			if lv, ok := hr(name, levels); ok {
+				return lv
+			}
+		}
 		// A builtin (identifier callee) derives from its arguments.
 		if _, ok := x.Callee.(Identifier); ok {
 			return anyOf(x.Args...)
 		}
-		// A private helper's return carries the locktime taint into the
-		// caller (inlined, `this.height()` IS its returned expression).
-		name := ""
-		switch c := x.Callee.(type) {
-		case PropertyAccessExpr:
-			name = c.Property
-		case MemberExpr:
-			name = c.Property
-		}
-		if name == "" || hr == nil {
-			return ltNone
-		}
-		levels := make([]int, len(x.Args))
-		for i, a := range x.Args {
-			levels[i] = ltExprLevel(a, names, hr)
-		}
-		if lv, ok := hr(name, levels); ok {
-			return lv
-		}
 	}
 	return ltNone
+}
+
+// ltLowererFirst: bare callees anf_lower.go's lowerCallExpr takes as an
+// intrinsic BEFORE it looks the name up among the private methods: a private
+// helper of that name called bare is never emitted, the intrinsic is (F-0175).
+// Kept equal to the lowerer by
+// conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+var ltLowererFirst = map[string]bool{
+	// F-0175 lowerer-first: begin
+	"toByteString":            true, // only with one byte-string literal argument
+	"super":                   true,
+	"assert":                  true,
+	"checkPreimage":           true, // only with at least one argument
+	"extractPrevOutputScript": true,
+	"requireOutputP2PKH":      true,
+	"continuationAmount":      true,
+	"currentBlockHeight":      true,
+	"asm":                     true,
+	// F-0175 lowerer-first: end
+}
+
+// ltLowersAsIntrinsic: the lowerer emits the intrinsic for this bare call,
+// not a private helper.
+func ltLowersAsIntrinsic(name string, args []Expression) bool {
+	if !ltLowererFirst[name] {
+		return false
+	}
+	switch name {
+	case "toByteString":
+		if len(args) != 1 {
+			return false
+		}
+		_, lit := args[0].(ByteStringLiteral)
+		return lit
+	case "checkPreimage":
+		return len(args) >= 1
+	}
+	return true
+}
+
+// ltHelperCallName: the private helper a call names, as the ANF lowerer
+// resolves it: `this.h` / member `h`, or a bare `h` (F-0175) unless the
+// lowerer takes that bare call as an intrinsic first; "" for any other callee.
+func ltHelperCallName(c CallExpr) string {
+	switch callee := c.Callee.(type) {
+	case PropertyAccessExpr:
+		return callee.Property
+	case MemberExpr:
+		return callee.Property
+	case Identifier:
+		if !ltLowersAsIntrinsic(callee.Name, c.Args) {
+			return callee.Name
+		}
+	}
+	return ""
 }
 
 // ltSourceBind is one binding of a local: an expression, or (for a tainted
@@ -698,9 +764,182 @@ type ltSourceBind struct {
 	level int
 }
 
+// ltSeedParams (F-0178): every parameter of m, at the level its call passes
+// it (NONE for a public method's, or an untainted argument). Each is one
+// binding of its name, so a parameter that is also assigned a locktime read
+// is DERIVED (bound to both), never DIRECT. Mirrors seedParams in
+// locktime-domain.ts.
+func ltSeedParams(m MethodNode, params map[string]int) map[string]int {
+	out := make(map[string]int, len(m.Params))
+	for _, p := range m.Params {
+		out[p.Name] = params[p.Name] // absent: ltNone (0)
+	}
+	return out
+}
+
+// ltScopedBody (F-0178): the method body with every shadowing declaration
+// alpha-renamed, as the ANF lowerer's declareLocal renames it (N-046): a
+// declaration (a local or a loop variable) whose name is already in scope (a
+// parameter, a local of an enclosing block or declared earlier in this one, a
+// loop variable) is bound under the fresh `<name>@<n>` for the rest of its
+// block, and every use it binds is renamed with it. A declaration that
+// collides with nothing keeps its name, as the lowerer keeps it. Without this
+// a block-scoped `y := extractLocktime(p)` lent its taint to the parameter `y`
+// it shadows, and an assert on the spender's `y` counted as the domain pin. A
+// call's identifier callee is a function name, never renamed. Mirrors
+// scopedBody in locktime-domain.ts.
+//
+// Round 2 (N-016 localName): a declaration that collides with nothing in
+// scope but shares a contract PROPERTY's name is bound as `<name>@local`, as
+// the lowerer binds it, so a bare read of the property outside the
+// declaration's block is not mistaken for the local (and its locktime taint).
+func ltScopedBody(m MethodNode, props map[string]bool) []Statement {
+	seq := 0
+	root := map[string]string{}
+	for _, p := range m.Params {
+		root[p.Name] = p.Name
+	}
+	scopes := []map[string]string{root}
+	lookup := func(name string) string {
+		for i := len(scopes) - 1; i >= 0; i-- {
+			if b, ok := scopes[i][name]; ok {
+				return b
+			}
+		}
+		return name
+	}
+	declare := func(name string) string {
+		binding := name
+		if props[name] {
+			binding = name + "@local"
+		}
+		for _, s := range scopes {
+			if _, ok := s[name]; ok {
+				seq++
+				binding = fmt.Sprintf("%s@%d", name, seq)
+				break
+			}
+		}
+		scopes[len(scopes)-1][name] = binding
+		return binding
+	}
+	var expr func(e Expression) Expression
+	exprs := func(es []Expression) []Expression {
+		if es == nil {
+			return nil
+		}
+		out := make([]Expression, len(es))
+		for i, x := range es {
+			out[i] = expr(x)
+		}
+		return out
+	}
+	expr = func(e Expression) Expression {
+		switch x := e.(type) {
+		case Identifier:
+			x.Name = lookup(x.Name)
+			return x
+		case BinaryExpr:
+			x.Left, x.Right = expr(x.Left), expr(x.Right)
+			return x
+		case UnaryExpr:
+			x.Operand = expr(x.Operand)
+			return x
+		case CallExpr:
+			if _, ok := x.Callee.(Identifier); !ok {
+				x.Callee = expr(x.Callee)
+			}
+			x.Args = exprs(x.Args)
+			return x
+		case MemberExpr:
+			x.Object = expr(x.Object)
+			return x
+		case TernaryExpr:
+			x.Condition, x.Consequent, x.Alternate = expr(x.Condition), expr(x.Consequent), expr(x.Alternate)
+			return x
+		case IndexAccessExpr:
+			x.Object, x.Index = expr(x.Object), expr(x.Index)
+			return x
+		case IncrementExpr:
+			x.Operand = expr(x.Operand)
+			return x
+		case DecrementExpr:
+			x.Operand = expr(x.Operand)
+			return x
+		case ArrayLiteralExpr:
+			x.Elements = exprs(x.Elements)
+			return x
+		}
+		return e
+	}
+	var stmt func(st Statement) Statement
+	block := func(stmts []Statement) []Statement {
+		if stmts == nil {
+			return nil
+		}
+		scopes = append(scopes, map[string]string{})
+		out := make([]Statement, len(stmts))
+		for i, st := range stmts {
+			out[i] = stmt(st)
+		}
+		scopes = scopes[:len(scopes)-1]
+		return out
+	}
+	declStmt := func(s VariableDeclStmt) VariableDeclStmt {
+		// The initializer is read before the new name is bound.
+		if s.Init != nil {
+			s.Init = expr(s.Init)
+		}
+		s.Name = declare(s.Name)
+		return s
+	}
+	stmt = func(st Statement) Statement {
+		switch s := st.(type) {
+		case VariableDeclStmt:
+			return declStmt(s)
+		case AssignmentStmt:
+			s.Target, s.Value = expr(s.Target), expr(s.Value)
+			return s
+		case ExpressionStmt:
+			s.Expr = expr(s.Expr)
+			return s
+		case ReturnStmt:
+			if s.Value != nil {
+				s.Value = expr(s.Value)
+			}
+			return s
+		case IfStmt:
+			s.Condition = expr(s.Condition)
+			s.Then = block(s.Then)
+			s.Else = block(s.Else)
+			return s
+		case ForStmt:
+			// The loop variable is scoped to the loop (header and body).
+			scopes = append(scopes, map[string]string{})
+			s.Init = declStmt(s.Init)
+			if s.Condition != nil {
+				s.Condition = expr(s.Condition)
+			}
+			s.Body = block(s.Body)
+			if s.Update != nil {
+				s.Update = stmt(s.Update)
+			}
+			scopes = scopes[:len(scopes)-1]
+			return s
+		}
+		return st
+	}
+	out := make([]Statement, len(m.Body))
+	for i, st := range m.Body {
+		out[i] = stmt(st)
+	}
+	return out
+}
+
 // collectLocktimeLocals: taint of the method's locals and parameters, from
 // every binding in the body (declaration or assignment, anywhere) plus one
-// binding per tainted parameter. Order-blind on purpose.
+// binding per parameter (F-0178: every parameter, NONE included), run on the
+// alpha-renamed body (ltScopedBody). Order-blind on purpose within a name.
 func collectLocktimeLocals(body []Statement, params map[string]int, hr ltHelperReturnLevel) map[string]int {
 	var binds []ltBind[ltSourceBind]
 	for n, lv := range params {
@@ -728,6 +967,22 @@ func collectLocktimeLocals(body []Statement, params map[string]int, hr ltHelperR
 		}
 	}
 	visit(body)
+	// F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of
+	// the local `t`, derived from it, exactly as `t = t + 1n` is.
+	walkExpressionsInBody(body, func(e Expression) {
+		var operand Expression
+		switch x := e.(type) {
+		case IncrementExpr:
+			operand = x.Operand
+		case DecrementExpr:
+			operand = x.Operand
+		default:
+			return
+		}
+		if id, ok := operand.(Identifier); ok {
+			binds = append(binds, ltBind[ltSourceBind]{id.Name, ltSourceBind{expr: e}})
+		}
+	})
 	asMap := func(set map[string]bool) map[string]int {
 		out := make(map[string]int, len(set))
 		for n := range set {
@@ -749,10 +1004,10 @@ func collectLocktimeLocals(body []Statement, params map[string]int, hr ltHelperR
 			if ltIsRead(b.expr) {
 				return true
 			}
-			if c, ok := b.expr.(CallExpr); ok {
-				if _, isID := c.Callee.(Identifier); !isID {
-					return ltExprLevel(b.expr, asMap(d), hr) == ltDirect
-				}
+			// A builtin call is never DIRECT (ltExprLevel derives it); a
+			// helper call, bare or `this.`, is DIRECT when its return is.
+			if _, ok := b.expr.(CallExpr); ok {
+				return ltExprLevel(b.expr, asMap(d), hr) == ltDirect
 			}
 			id, ok := b.expr.(Identifier)
 			return ok && d[id.Name]

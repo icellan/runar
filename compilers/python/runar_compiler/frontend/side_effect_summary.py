@@ -273,6 +273,9 @@ def _collect_expr(
     if isinstance(expr, (IncrementExpr, DecrementExpr)):
         if _writes_mutable_property(expr.operand, mutable_props):
             into.mutates_state = True
+        # F-0177: the operand may still hold a call (`this.arr[this.h()]++`),
+        # whose helper's effects must surface like any other call's.
+        _collect_expr(expr.operand, into, mutable_props, private_by_name, classify)
         return
     if isinstance(expr, CallExpr):
         callee = expr.callee

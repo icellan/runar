@@ -80,20 +80,81 @@ public final class RunarContract {
             );
         }
         constructorArgs = checkByteStringCtorArgs(artifact, constructorArgs);
+        // F-0162: numeric / boolean params take native values; null is refused for every type.
+        for (int i = 0; i < constructorArgs.size(); i++) {
+            RunarArtifact.ABIParam p = artifact.abi().constructor().params().get(i);
+            String problem = typedArgProblem(p.type(), constructorArgs.get(i), true);
+            if (problem != null) {
+                throw new InvalidConstructorArgException(
+                    "RunarContract: constructor arg '" + p.name() + "' (" + p.type() + ") of "
+                        + artifact.contractName() + " " + problem);
+            }
+        }
         checkPqPubkeyCtorArgs(artifact, constructorArgs);
         this.constructorArgs = List.copyOf(constructorArgs);
         this.state = new HashMap<>();
+        // F-0182: a field with initialValue takes its compile-time default; any
+        // other field is seeded from constructorArgs[ctorParamIndex], the
+        // compiler-declared argument position. Neither index (a declaration
+        // position that counts initialized properties) nor a name match (the
+        // constructor parameter may be named differently, or cross another
+        // property) identifies the argument, so a field carrying neither is
+        // refused rather than guessed. The restore path (fromUtxo / fromTxId)
+        // uses the private constructor below and never reaches this seeding:
+        // it replaces the whole state with what it decodes from the chain.
         if (artifact.isStateful()) {
             for (StateField f : artifact.stateFields()) {
-                if (f.initialValue() != null) {
+                // "Both" is checked before the FixedArray branch so the rule
+                // is the same for every field shape (and in every tier).
+                if (f.initialValue() != null && f.ctorParamIndex() != null) {
+                    throw new InvalidConstructorArgException(
+                        "RunarContract: state field '" + f.name() + "' of " + artifact.contractName()
+                            + " carries both initialValue and ctorParamIndex; the artifact is malformed");
+                }
+                if (f.fixedArray() != null) {
+                    if (f.initialValue() == null) {
+                        // A constructor parameter can never be a FixedArray,
+                        // so no constructor argument can seed one.
+                        throw new InvalidConstructorArgException(
+                            "RunarContract: FixedArray state field '" + f.name() + "' of "
+                                + artifact.contractName() + " has no array initialValue; a constructor "
+                                + "parameter cannot be a FixedArray, so no constructor argument can seed it");
+                    }
                     state.put(f.name(), f.initialValue());
                     continue;
                 }
-                if (f.index() < constructorArgs.size()) {
-                    state.put(f.name(), constructorArgs.get(f.index()));
-                }
+                int argIdx = stateFieldSeedIndex(artifact, f, constructorArgs.size());
+                state.put(f.name(), argIdx < 0 ? f.initialValue() : constructorArgs.get(argIdx));
             }
         }
+    }
+
+    /**
+     * F-0182: where a scalar state field's deploy-time value comes from: -1
+     * for its initialValue, otherwise its ctorParamIndex constructor argument.
+     * A field carrying both, neither, or an index that is not an argument
+     * position is malformed and refused.
+     */
+    private static int stateFieldSeedIndex(RunarArtifact artifact, StateField f, int argCount) {
+        String prefix = "RunarContract: state field '" + f.name() + "' of " + artifact.contractName() + " ";
+        boolean hasInit = f.initialValue() != null;
+        Integer cpi = f.ctorParamIndex();
+        if (hasInit && cpi != null) {
+            throw new InvalidConstructorArgException(
+                prefix + "carries both initialValue and ctorParamIndex; the artifact is malformed");
+        }
+        if (hasInit) return -1;
+        if (cpi == null) {
+            throw new InvalidConstructorArgException(
+                prefix + "has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it "
+                    + "is unknown (artifact predates ctorParamIndex: recompile the contract)");
+        }
+        if (cpi < 0 || cpi >= argCount) {
+            throw new InvalidConstructorArgException(
+                prefix + "has ctorParamIndex " + cpi + ", which is not a constructor argument position (0.."
+                    + (argCount - 1) + ")");
+        }
+        return cpi;
     }
 
     /**
@@ -142,6 +203,57 @@ public final class RunarContract {
             out.set(i, norm);
         }
         return out;
+    }
+
+    /** F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1. */
+    private static final java.util.Set<String> NUMERIC_ARG_TYPES =
+        java.util.Set.of("bigint", "int", "RabinSig", "RabinPubKey");
+    private static final java.util.Set<String> BOOLEAN_ARG_TYPES = java.util.Set.of("boolean", "bool");
+
+    /**
+     * F-0162: checks a constructor / method arg against its numeric or
+     * boolean ABI type. {@link ContractScript#encodeConstructorArg} dispatches
+     * on the value: a String is hex push data, except a decimal String for an
+     * {@code int}/{@code bigint} slot, so "800001" meant 800001 for a bigint
+     * but the bytes 80 00 01 for a RabinPubKey modulus, and null became the
+     * text "null". A numeric param takes a Long / Integer / Short / Byte /
+     * BigInteger, a boolean param a Boolean (bool/int cross-typing is
+     * byte-identical and left alone); String, null, Double, byte[] and
+     * everything else is refused, never parsed. With {@code refuseNullAll},
+     * null is refused for every type (callers that auto-resolve null slots
+     * run this after resolving them). FixedArray leaves are checked one by
+     * one. Returns the problem, or null. Same rule in all seven SDKs.
+     */
+    static String typedArgProblem(String type, Object value, boolean refuseNullAll) {
+        String leaf = type.trim();
+        boolean fixedArray = leaf.startsWith("FixedArray<");
+        while (leaf.startsWith("FixedArray<") && leaf.endsWith(">")) {
+            String inner = leaf.substring("FixedArray<".length(), leaf.length() - 1);
+            int comma = inner.lastIndexOf(',');
+            if (comma < 0) break;
+            leaf = inner.substring(0, comma).trim();
+        }
+        return typedLeafProblem(leaf, fixedArray, value, refuseNullAll);
+    }
+
+    private static String typedLeafProblem(String leaf, boolean fixedArray, Object v, boolean refuseNullAll) {
+        if (fixedArray && v instanceof List<?> list) {
+            for (Object x : list) {
+                String p = typedLeafProblem(leaf, true, x, refuseNullAll);
+                if (p != null) return p;
+            }
+            return null;
+        }
+        boolean nativeValue = v instanceof java.math.BigInteger || v instanceof Long || v instanceof Integer
+            || v instanceof Short || v instanceof Byte || v instanceof Boolean;
+        if (NUMERIC_ARG_TYPES.contains(leaf)) {
+            return nativeValue ? null
+                : "must be an integer (Long, Integer or BigInteger), not a string or other value";
+        }
+        if (BOOLEAN_ARG_TYPES.contains(leaf)) {
+            return nativeValue ? null : "must be a boolean, not a string or other value";
+        }
+        return refuseNullAll && v == null ? "must not be null" : null;
     }
 
     /** D12 PQ-F1: pk bytes each post-quantum verifier splits its pk operand at. */
@@ -1044,6 +1156,12 @@ public final class RunarContract {
                 resolved.set(i, "00".repeat(72));
             } else if ("PubKey".equals(type) && resolved.get(i) == null) {
                 resolved.set(i, ScriptUtils.bytesToHex(signer.pubKey()));
+            } else if (!isStateful && "SigHashPreimage".equals(type) && resolved.get(i) == null) {
+                // F-0147: a caller-visible preimage slot (zero-mutable-field
+                // StatefulSmartContract, or a stateless txPreimage method).
+                // buildPushTxUnlock overwrites it with the real preimage; the
+                // stand-in only keeps the null out of PreparedCall (List.copyOf).
+                resolved.set(i, "00".repeat(181));
             } else if (isAutoPrevoutsParam(userParams.get(i), resolved.get(i))) {
                 // `allPrevouts` is the documented auto-compute slot: the covenant
                 // hashes every input's outpoint, so its value only exists once the
@@ -1057,6 +1175,16 @@ public final class RunarContract {
             } else {
                 rejectUnresolvableNullArg(
                     "RunarContract." + api, userParams.get(i), i, resolved.get(i));
+            }
+        }
+
+        // F-0162: numeric / boolean args take native values, and no null
+        // survives auto-resolution (it would be encoded as the text "null").
+        for (int i = 0; i < userParams.size(); i++) {
+            String problem = typedArgProblem(userParams.get(i).type(), resolved.get(i), true);
+            if (problem != null) {
+                throw new IllegalArgumentException("RunarContract." + api + ": method '" + methodName
+                    + "' arg '" + userParams.get(i).name() + "' (" + userParams.get(i).type() + ") " + problem);
             }
         }
 
@@ -1276,7 +1404,7 @@ public final class RunarContract {
             signedArgs.set(idx, ScriptUtils.bytesToHex(der)
                 + String.format("%02x", USER_SIG_HASH));
         }
-        return finishPushTx(m, methodName, lay.tx(), lay, signedArgs, provider);
+        return finishPushTx(m, methodName, lay.tx(), lay, signedArgs, provider, true);
     }
 
     /**
@@ -1315,7 +1443,8 @@ public final class RunarContract {
         RawTx tx,
         PushTxLayout lay,
         List<Object> signedArgs,
-        Provider provider
+        Provider provider,
+        boolean ownsTracking
     ) {
         tx.setUnlockingScript(0, buildPushTxUnlock(
             m, methodName, signedArgs,
@@ -1331,10 +1460,10 @@ public final class RunarContract {
         UTXO nextUtxo = null;
         if (lay.isStateful() && lay.newLockingScript() != null) {
             nextUtxo = new UTXO(txid, lay.continuationIndex(), lay.continuationSats(), lay.newLockingScript());
-            this.currentUtxo = nextUtxo;
-        } else {
-            this.currentUtxo = null;
         }
+        // F-0677: a repeat of an already-committed PreparedCall must not move the
+        // tracked UTXO back to the output it spent.
+        if (ownsTracking) this.currentUtxo = nextUtxo;
         return new CallOutcome(txid, txHex, nextUtxo);
     }
 
@@ -1621,6 +1750,13 @@ public final class RunarContract {
                 } else {
                     rejectUnresolvableNullArg(
                         "RunarContract.call(additionalContractInputArgs[" + i + "])", p, j, r.get(j));
+                }
+                // F-0162: numeric / boolean args take native values, and no
+                // null survives auto-resolution (it would be encoded as "null").
+                String problem = typedArgProblem(p.type(), r.get(j), true);
+                if (problem != null) {
+                    throw new IllegalArgumentException("RunarContract.call(additionalContractInputArgs[" + i
+                        + "]): method '" + methodName + "' arg '" + p.name() + "' (" + p.type() + ") " + problem);
                 }
             }
             extraResolved.add(r);
@@ -2132,9 +2268,24 @@ public final class RunarContract {
         // call-site compatibility but ignored.
 
         // User args (already resolved).
+        //
+        // F-0147: when the contract is not isStateful (a zero-mutable-field
+        // StatefulSmartContract, or a stateless method taking txPreimage),
+        // the SigHashPreimage param is a user-visible ABI slot, not one the
+        // SDK hides. The preimage goes into THAT slot, once, exactly as the
+        // TS SDK does (resolvedArgs[preimageIndex] = preimage). Pushing the
+        // slot's caller value and then appending the preimage again put an
+        // extra item (a null slot even encoded as the non-hex "02null") on
+        // the stack and made the method unspendable.
+        boolean preimageInSlot = false;
         for (int i = 0; i < userArgs.size(); i++) {
             Object arg = userArgs.get(i);
             String type = i < m.params().size() ? m.params().get(i).type() : "ByteString";
+            if (!artifact.isStateful() && "SigHashPreimage".equals(type)) {
+                sb.append(ScriptUtils.encodePushData(preimageHex));
+                preimageInSlot = true;
+                continue;
+            }
             sb.append(ContractScript.encodeConstructorArg(arg, type));
         }
 
@@ -2149,8 +2300,10 @@ public final class RunarContract {
             sb.append(ContractScript.encodeConstructorArg(java.math.BigInteger.valueOf(newSatoshis), "bigint"));
         }
 
-        // Preimage push.
-        sb.append(ScriptUtils.encodePushData(preimageHex));
+        // Preimage push (stateful layout: after the change/newAmount slots).
+        if (!preimageInSlot) {
+            sb.append(ScriptUtils.encodePushData(preimageHex));
+        }
 
         // Intent-intrinsic witness pushes (`_prevOutScript_*` then
         // `_serialisedOutputs`, ABI order). Empty when the method has no
@@ -2401,6 +2554,20 @@ public final class RunarContract {
      * for any method). Witness values come from
      * {@link #setPrevOutScript} / {@link #setSerialisedOutputs}, not from
      * the user args list. */
+    /**
+     * F-0593: the user-arg arity check {@link #planCall} runs, for the prepare
+     * paths that do not go through it. Same message as planCall's.
+     */
+    private void requireUserArgCount(String api, String methodName, RunarArtifact.ABIMethod m, List<Object> args) {
+        int expected = userParams(m, artifact.isStateful()).size();
+        if (expected != args.size()) {
+            throw new IllegalArgumentException(
+                "RunarContract." + api + ": method '" + methodName + "' expects "
+                    + expected + " user args, got " + args.size()
+            );
+        }
+    }
+
     private static List<RunarArtifact.ABIParam> userParams(RunarArtifact.ABIMethod m, boolean isStateful) {
         List<RunarArtifact.ABIParam> out = new ArrayList<>();
         for (RunarArtifact.ABIParam p : m.params()) {
@@ -2720,6 +2887,11 @@ public final class RunarContract {
             );
         }
 
+        // F-0593: call() refuses a wrong user-arg count in planCall; this path
+        // does not go through planCall and used to build (and fund-sign) a tx
+        // whose contract input could not satisfy the script.
+        requireUserArgCount("prepareCall", methodName, m, args);
+
         // Snapshot state + apply pending updates so the prepared tx
         // reflects the continuation the caller expects.
         if (artifact.isStateful() && stateUpdates != null) {
@@ -2743,6 +2915,15 @@ public final class RunarContract {
             }
             rejectUnresolvableNullArg(
                 "RunarContract.prepareCall", m.params().get(i), i, resolved.get(i));
+        }
+
+        // F-0162: numeric / boolean args take native values.
+        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
+            String problem = typedArgProblem(m.params().get(i).type(), resolved.get(i), false);
+            if (problem != null) {
+                throw new IllegalArgumentException("RunarContract.prepareCall: method '" + methodName
+                    + "' arg '" + m.params().get(i).name() + "' (" + m.params().get(i).type() + ") " + problem);
+            }
         }
 
         // N-045 (defence in depth): a fixed-width method arg must have its
@@ -2918,12 +3099,19 @@ public final class RunarContract {
                 "RunarContract.prepareCall: contract has not been deployed."
             );
         }
+        // F-0593: the same DoS bound planCall applies, before any signing.
+        ScriptSizeExceededError.assertScriptHexUnderLimit(
+            currentUtxo.scriptHex(), InputLimits.MAX_SCRIPT_BYTES,
+            artifact.contractName() + ".prepareCall(" + methodName + ")"
+        );
         RunarArtifact.ABIMethod m = findMethod(methodName);
         if (m == null) {
             throw new IllegalArgumentException(
                 "RunarContract.prepareCall: method '" + methodName + "' not found"
             );
         }
+        // F-0593: the user-arg arity planCall enforces for call().
+        requireUserArgCount("prepareCall", methodName, m, args);
         boolean isStateful = artifact.isStateful();
         boolean methodNeedsChange = hasParam(m, "_changePKH");
         boolean methodNeedsNewAmount = hasParam(m, "_newAmount");
@@ -2947,6 +3135,10 @@ public final class RunarContract {
             }
             if ("PubKey".equals(type) && resolved.get(i) == null && signer != null) {
                 resolved.set(i, ScriptUtils.bytesToHex(signer.pubKey()));
+            }
+            // F-0147: see planCall -- the builder overwrites this slot.
+            if (!isStateful && "SigHashPreimage".equals(type) && resolved.get(i) == null) {
+                resolved.set(i, "00".repeat(181));
             }
             rejectUnresolvableNullArg(
                 "RunarContract.prepareTerminalCall", m.params().get(i), i, resolved.get(i));
@@ -3007,6 +3199,10 @@ public final class RunarContract {
 
         String contractUnlock;
         List<byte[]> sighashes;
+        // F-0080: the OP_PUSH_TX layout finalizeCall rebuilds input 0 from
+        // (preimage, codePart, selector). Without it finalizeCall falls back to
+        // the args-only stateless unlock and drops the preimage and _codePart.
+        PushTxLayout pushTxLayout = null;
 
         // Issue #123: the method's declared @sighash mode (default 0x41). Threaded
         // into the covenant preimage/sig AND the digest external signers produce.
@@ -3050,6 +3246,16 @@ public final class RunarContract {
                 /*changePkhHex (terminal: no change)*/ null,
                 0L, methodNeedsNewAmount, 0L, preimageHex,
                 intentWitnessHex
+            );
+            // Same arguments as contractUnlock above, so finishPushTx rebuilds
+            // exactly this unlock with the real Sigs spliced in. Terminal: no
+            // continuation (newLockingScript null clears the tracked UTXO).
+            pushTxLayout = new PushTxLayout(
+                tx, resolved, userSighash, methodSigHash, preimageHex,
+                /*changePkhHex*/ null, /*changeAmount*/ 0L, methodNeedsNewAmount,
+                /*newSats*/ 0L, /*newLockingScript*/ null,
+                /*continuationIndex*/ 0, /*continuationSats*/ 0L,
+                intentWitnessHex, /*isStateful*/ false
             );
         } else {
             // Pure stateless terminal — finalizeCall splices Sig pushes
@@ -3099,7 +3305,7 @@ public final class RunarContract {
             finalTx.toHex(), sighashes, sigIndices,
             methodName, resolved, currentUtxo, /*isStateful*/ false,
             /*continuation*/ null, /*newLockingScriptHex*/ null, /*newSatoshis*/ 0L,
-            intentWitnessHex
+            intentWitnessHex, pushTxLayout
         );
     }
 
@@ -3155,7 +3361,7 @@ public final class RunarContract {
         // D12 SDK-F1/F2: prepareCall left the tracked state untouched, so a
         // failed finalize has nothing to roll back (and must not: restoring
         // stateBefore would clobber another PreparedCall's commit).
-        CallOutcome outcome = finalizeCallOnce(prepared, signatures, provider, lateArgs);
+        CallOutcome outcome = finalizeCallOnce(prepared, signatures, provider, lateArgs, ownsState);
         // Commit the post-call state the transaction carries.
         if (ownsState && prepared.stateBefore != null && prepared.continuation != null) {
             restoreState(prepared.continuation);
@@ -3167,7 +3373,8 @@ public final class RunarContract {
         PreparedCall prepared,
         List<byte[]> signatures,
         Provider provider,
-        Map<Integer, String> lateArgs
+        Map<Integer, String> lateArgs,
+        boolean ownsState
     ) {
         if (prepared == null) {
             throw new IllegalArgumentException("RunarContract.finalizeCall: prepared is null");
@@ -3216,7 +3423,7 @@ public final class RunarContract {
         if (prepared.pushTx != null) {
             // OP_PUSH_TX path (N-145): rebuild input 0 exactly as call() does.
             return finishPushTx(m, prepared.methodName, RawTxParser.parse(prepared.txHex()),
-                prepared.pushTx, resolved, provider);
+                prepared.pushTx, resolved, provider, ownsState);
         }
         String unlockHex = buildUnlockingScript(m, resolved, prepared.intentWitnessHex);
 
@@ -3231,10 +3438,8 @@ public final class RunarContract {
         UTXO nextUtxo = null;
         if (prepared.isStateful && prepared.newLockingScriptHex != null) {
             nextUtxo = new UTXO(txid, 0, prepared.newSatoshis, prepared.newLockingScriptHex);
-            this.currentUtxo = nextUtxo;
-        } else {
-            this.currentUtxo = null;
         }
+        if (ownsState) this.currentUtxo = nextUtxo;
         return new CallOutcome(txid, finalHex, nextUtxo);
     }
 
@@ -3359,13 +3564,38 @@ public final class RunarContract {
     // directly; the three call sites are inside signing flows that need a
     // provider, a signer and a funded artifact to reach.
     static String subscriptAfterCodeSep(String scriptHex, int codeSepIdx) {
+        // F-0322: callers pass only a real separator offset (they test >= 0
+        // first), so a negative one is refused rather than left to substring().
+        if (codeSepIdx < 0) {
+            throw new IllegalArgumentException(
+                "codeSeparatorIndex " + codeSepIdx + " is negative");
+        }
+        // F-0322: compare before any arithmetic. (Integer.MAX_VALUE + 1) * 2
+        // wraps to 0, which passed the check below and returned the UNTRIMMED
+        // script as the scriptCode.
+        if (codeSepIdx >= scriptHex.length() / 2) {
+            throw new IllegalArgumentException(
+                "codeSeparatorIndex " + codeSepIdx + " is past the end of the subscript ("
+                    + (scriptHex.length() / 2) + " bytes)");
+        }
         int trimPos = (codeSepIdx + 1) * 2;
         if (trimPos > scriptHex.length()) {
             throw new IllegalArgumentException(
                 "codeSeparatorIndex " + codeSepIdx + " is past the end of the subscript ("
                     + (scriptHex.length() / 2) + " bytes)");
         }
-        return scriptHex.substring(trimPos);
+        String scriptCode = scriptHex.substring(trimPos);
+        // X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+        // script at a place the node never does, so the preimage commits to a
+        // scriptCode the node never computes. The index must be one of the
+        // separators the opcode walk finds (a 0xab inside push data is data).
+        // An empty trim is left to OpPushTx.preimage, which refuses it with the
+        // pinned N-155 empty-subscript message, as the other tiers do first.
+        if (!scriptCode.isEmpty() && !findCodesepOffsets(scriptHex).contains(codeSepIdx)) {
+            throw new IllegalArgumentException(
+                "codeSeparatorIndex " + codeSepIdx + " is not an OP_CODESEPARATOR in the subscript");
+        }
+        return scriptCode;
     }
 
 }

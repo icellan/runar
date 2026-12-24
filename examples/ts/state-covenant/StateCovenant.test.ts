@@ -156,6 +156,38 @@ describe('StateCovenant', () => {
     expect(r.success).toBe(false);
   });
 
+  it('rejects a mismatched pre-state root even when the transition digest is consistent with it (F-1144)', () => {
+    // The older wrong-pre-state case swaps the root but keeps the digest built
+    // for the ORIGINAL root, so the hash256 binding fails as well and the
+    // rejection cannot be attributed to the state-root equality check. Here the
+    // digest is recomputed for the supplied (well-typed, 32-byte) root, so the
+    // call is fully consistent except that the covenant does not hold that root.
+    const mismatched = 'ff'.repeat(32);
+    const args = buildAdvanceArgs(mismatched, 1n);
+    expect(args.batchDataHash).toBe(hash256(mismatched + args.newStateRoot));
+
+    // Accepted control: the SAME arguments against a covenant whose stored
+    // root is the supplied one. Everything else (proof, Merkle path, block
+    // number, digest) is identical, so the stored root is the sole difference.
+    const control = TestContract.fromSource(source, {
+      stateRoot: mismatched,
+      blockNumber: 0n,
+      verifyingKeyHash: VERIFYING_KEY_HASH,
+    });
+    expect(control.call('advanceState', args).success).toBe(true);
+
+    const c = TestContract.fromSource(source, {
+      stateRoot: GENESIS_STATE_ROOT,
+      blockNumber: 0n,
+      verifyingKeyHash: VERIFYING_KEY_HASH,
+    });
+    const r = c.call('advanceState', args);
+    expect(r.success).toBe(false);
+    // State must be untouched by the refused call.
+    expect(c.state.stateRoot).toBe(GENESIS_STATE_ROOT);
+    expect(c.state.blockNumber).toBe(0n);
+  });
+
   it('rejects non-increasing block number', () => {
     const args = buildAdvanceArgs(GENESIS_STATE_ROOT, 3n);
     const c = TestContract.fromSource(source, {

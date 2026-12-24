@@ -97,8 +97,9 @@ func TestECPrimitives_EncodeCompressed(t *testing.T) {
 
 	mustAccept(t, "CheckEncodeCompressed", func() { c.CheckEncodeCompressed(enc) })
 	mustRefuse(t, "CheckEncodeCompressed against -P", func() { c.CheckEncodeCompressed(negEnc) })
+	otherEnc := runar.EcEncodeCompressed(runar.EcMulGen(4))
 	mustRefuse(t, "CheckEncodeCompressed against another point", func() {
-		c.CheckEncodeCompressed(runar.EcEncodeCompressed(runar.EcMulGen(4)))
+		c.CheckEncodeCompressed(otherEnc)
 	})
 }
 
@@ -116,7 +117,8 @@ func TestECPrimitives_ModReduce(t *testing.T) {
 			t.Fatalf("EcModReduce(%d, %d) = %d, want %d", v, m, got, want)
 		}
 		mustAccept(t, "CheckModReduce", func() { c.CheckModReduce(v, m, want) })
-		mustRefuse(t, "CheckModReduce off by one", func() { c.CheckModReduce(v, m, want+1) })
+		wrong := want + 1
+		mustRefuse(t, "CheckModReduce off by one", func() { c.CheckModReduce(v, m, wrong) })
 	}
 }
 
@@ -170,10 +172,12 @@ func TestECPrimitives_AccessorMethodsCompareWholeCoordinates(t *testing.T) {
 		t.Fatalf("3G came back narrow (x %d bits, y %d bits)", x.BitLen(), y.BitLen())
 	}
 	mustAccept(t, "CheckX on the mock's X", func() { c.CheckX(x) })
-	mustRefuse(t, "CheckX off by one", func() { c.CheckX(new(big.Int).Add(x, big.NewInt(1))) })
+	xPlusOne := new(big.Int).Add(x, big.NewInt(1))
+	mustRefuse(t, "CheckX off by one", func() { c.CheckX(xPlusOne) })
 	mustRefuse(t, "CheckX given Y", func() { c.CheckX(y) })
 	mustAccept(t, "CheckY on the mock's Y", func() { c.CheckY(y) })
-	mustRefuse(t, "CheckY off by one", func() { c.CheckY(new(big.Int).Add(y, big.NewInt(1))) })
+	yPlusOne := new(big.Int).Add(y, big.NewInt(1))
+	mustRefuse(t, "CheckY off by one", func() { c.CheckY(yPlusOne) })
 
 	negY := runar.EcPointY(runar.EcNegate(c.Pt))
 	mustAccept(t, "CheckNegateY", func() { c.CheckNegateY(negY) })
@@ -183,9 +187,15 @@ func TestECPrimitives_AccessorMethodsCompareWholeCoordinates(t *testing.T) {
 	mustAccept(t, "CheckAdd", func() {
 		c.CheckAdd(runar.EcMulGen(4), runar.EcPointX(seven), runar.EcPointY(seven))
 	})
+	// The wrong expected point and the addend are built here, outside the
+	// refusal boundary (F-1254): 3G + 4G is 7G, so 8G is wrong in X and in Y.
+	eight, four := runar.EcMulGen(8), runar.EcMulGen(4)
+	eightX, eightY := runar.EcPointX(eight), runar.EcPointY(eight)
+	if runar.BigintBigEqual(eightX, runar.EcPointX(seven)) {
+		t.Fatal("fixture error: 8G must differ from 7G in X")
+	}
 	mustRefuse(t, "CheckAdd against 8G", func() {
-		eight := runar.EcMulGen(8)
-		c.CheckAdd(runar.EcMulGen(4), runar.EcPointX(eight), runar.EcPointY(eight))
+		c.CheckAdd(four, eightX, eightY)
 	})
 
 	nine := runar.EcMulGen(9)
@@ -196,9 +206,10 @@ func TestECPrimitives_AccessorMethodsCompareWholeCoordinates(t *testing.T) {
 	mustAccept(t, "CheckMulGen(1) == G", func() {
 		c.CheckMulGen(1, runar.EcPointX(g), runar.EcPointY(g))
 	})
+	two := runar.EcMulGen(2)
+	twoX, twoY := runar.EcPointX(two), runar.EcPointY(two)
 	mustRefuse(t, "CheckMulGen(1) against 2G", func() {
-		two := runar.EcMulGen(2)
-		c.CheckMulGen(1, runar.EcPointX(two), runar.EcPointY(two))
+		c.CheckMulGen(1, twoX, twoY)
 	})
 }
 
@@ -212,12 +223,49 @@ func mustAccept(t *testing.T, what string, fn func()) {
 	fn()
 }
 
-func mustRefuse(t *testing.T, what string, fn func()) {
-	t.Helper()
+// assertionFailed is the panic value runar.Assert raises on a false condition.
+const assertionFailed = "runar: assertion failed"
+
+// refusalOf runs fn and classifies how it ended: refused is true only for the
+// contract assertion, unrelated carries any other panic value (F-1254).
+func refusalOf(fn func()) (refused bool, unrelated any) {
 	defer func() {
-		if recover() == nil {
-			t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+		if r := recover(); r != nil {
+			if r == assertionFailed {
+				refused = true
+			} else {
+				unrelated = r
+			}
 		}
 	}()
 	fn()
+	return false, nil
+}
+
+// mustRefuse requires fn to be refused by the contract's own assertion. The
+// callbacks passed to it contain ONLY the contract call: every expected value
+// is built before it, so a fixture fault panics the test instead of satisfying
+// it, and an unrelated panic inside the method fails it.
+func mustRefuse(t *testing.T, what string, fn func()) {
+	t.Helper()
+	refused, unrelated := refusalOf(fn)
+	if unrelated != nil {
+		t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", what, unrelated)
+	}
+	if !refused {
+		t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+	}
+}
+
+// The helper itself: an unrelated panic must not be classed as a refusal.
+func TestRefusalOf_ClassifiesPanics(t *testing.T) {
+	if refused, unrelated := refusalOf(func() { panic("index out of range") }); refused || unrelated != "index out of range" {
+		t.Fatalf("an unrelated panic must not count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() { runar.Assert(false) }); !refused || unrelated != nil {
+		t.Fatalf("runar.Assert(false) must count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() {}); refused || unrelated != nil {
+		t.Fatalf("a normal return is neither: refused=%v unrelated=%v", refused, unrelated)
+	}
 }

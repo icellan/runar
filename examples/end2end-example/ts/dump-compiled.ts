@@ -5,7 +5,7 @@
  *   3. Stack IR (stack machine ops)
  *   4. Bitcoin Script ASM (human-readable opcodes)
  *   5. Bitcoin Script Hex (raw bytes)
- *   6. Artifact JSON (deployment bundle)
+ *   6. Artifact summary (version, compiler, contract, script size, ABI signatures)
  *   7. Annotated walkthrough of the locking + unlocking scripts
  *   8. Transaction structure explanation
  *
@@ -16,13 +16,15 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile } from 'runar-compiler';
+import { ALICE, BOB } from 'runar-testing';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(__dirname, 'PriceBet.runar.ts'), 'utf8');
 
 // ─── Compile with baked constructor args ────────────────────────────────────
-const ALICE_PK = '02' + 'aa'.repeat(32);
-const BOB_PK   = '02' + 'bb'.repeat(32);
+// The ALICE / BOB test keys PriceBet.test.ts uses: both are valid compressed secp256k1 points.
+const ALICE_PK = ALICE.pubKey;
+const BOB_PK   = BOB.pubKey;
 const ORACLE_PK_INT = 12345n;
 const STRIKE = 50000n;
 
@@ -167,10 +169,10 @@ for (let i = 0; i < hex.length; i += 64) {
 console.log();
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//  6. ARTIFACT  (deployment bundle)
+//  6. ARTIFACT SUMMARY  (fields and ABI of the deployable artifact)
 // ═══════════════════════════════════════════════════════════════════════════════
 console.log('═'.repeat(78));
-console.log('  6. ARTIFACT  (deployment JSON)');
+console.log('  6. ARTIFACT SUMMARY  (selected fields and ABI signatures only)');
 console.log('═'.repeat(78));
 console.log(`  version:       ${artifact.version}`);
 console.log(`  compiler:      ${artifact.compilerVersion}`);
@@ -230,7 +232,7 @@ Inside settle(price, rabinSig, padding, aliceSig, bobSig):
 
 Inside cancel(aliceSig, bobSig):
   1. OP_CHECKSIGVERIFY with aliceSig + alicePubKey
-  2. OP_CHECKSIGVERIFY with bobSig + bobPubKey
+  2. OP_CHECKSIG with bobSig + bobPubKey
 `);
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -265,11 +267,11 @@ console.log(`
 │  Input [0] spends the PriceBet UTXO with:                       │
 │    scriptSig (unlocking script), pushed LEFT to RIGHT:          │
 │                                                                 │
-│      <bobSig>       ─ Bob's DER signature (72 bytes)            │
-│      <aliceSig>     ─ Alice's DER signature (72 bytes)          │
-│      <padding>      ─ Rabin padding bytes                       │
-│      <rabinSig>     ─ Oracle's Rabin signature (integer)        │
 │      <price>        ─ The oracle-attested price (integer)        │
+│      <rabinSig>     ─ Oracle's Rabin signature (integer)        │
+│      <padding>      ─ Rabin padding bytes                       │
+│      <aliceSig>     ─ Alice's DER signature (72 bytes)          │
+│      <bobSig>       ─ Bob's DER signature (72 bytes)            │
 │      <0>            ─ Method selector: 0 = settle()             │
 │                                                                 │
 │  The BSV node concatenates: scriptSig | scriptPubKey            │
@@ -291,8 +293,8 @@ console.log(`
 │  Input [0] spends the PriceBet UTXO with:                       │
 │    scriptSig (unlocking script):                                │
 │                                                                 │
-│      <bobSig>       ─ Bob's DER signature                       │
 │      <aliceSig>     ─ Alice's DER signature                     │
+│      <bobSig>       ─ Bob's DER signature                       │
 │      <1>            ─ Method selector: 1 = cancel()             │
 │                                                                 │
 │  The locking script:                                            │
@@ -325,45 +327,45 @@ console.log('  9. OPCODE-BY-OPCODE STACK TRACE  (cancel path)');
 console.log('═'.repeat(78));
 console.log(`
 Scenario: Alice and Bob both agree to cancel. The spending TX pushes:
-  scriptSig: <bobSig> <aliceSig> <1>
+  scriptSig: <aliceSig> <bobSig> <1>
 
 The scriptSig pushes params in declaration order (left to right), so
-the last param declared is deepest on the stack. After scriptSig, the
-stack is (top on right):
+the first param declared (aliceSig) is deepest on the stack and the method
+selector goes on top. After scriptSig, the stack is (top on right):
 
-  [ bobSig, aliceSig, 1 ]
+  [ aliceSig, bobSig, 1 ]
 
-Then the locking script runs against this stack:
+Op numbers are the indices printed in section 4. Then the locking script
+runs against this stack:
 
  Op#  Opcode                Stack (top → right)
  ───  ─────────────────────  ─────────────────────────────────────────────
-  1   OP_DUP                [ bobSig, aliceSig, 1, 1 ]
-  2   OP_0                  [ bobSig, aliceSig, 1, 1, 0 ]
-  3   OP_NUMEQUAL           [ bobSig, aliceSig, 1, false ]
+  1   OP_DUP                [ aliceSig, bobSig, 1, 1 ]
+  2   OP_0                  [ aliceSig, bobSig, 1, 1, 0 ]
+  3   OP_NUMEQUAL           [ aliceSig, bobSig, 1, false ]
                             (1 != 0 → false)
-  4   OP_IF                 [ bobSig, aliceSig, 1 ]
+  4   OP_IF                 [ aliceSig, bobSig, 1 ]
                             false → skip to OP_ELSE (cancel branch)
 
-       ── skips settle() body (ops 5-54) ──
+       ── skips settle() body (ops 5-74) ──
 
- 55   OP_ELSE               [ bobSig, aliceSig, 1 ]
- 56   OP_DROP               [ bobSig, aliceSig ]
-                            drops the method selector
- 57   OP_SWAP               [ aliceSig, bobSig ]
-                            compiler reorders so first checkSig arg is on top
- 58   push <alicePK>        [ aliceSig, bobSig, alicePK ]
-                            baked-in 02aaaa... (33 bytes)
- 59   OP_CHECKSIGVERIFY     [ aliceSig ]
-                            pops top 2 (pubkey, sig) → verifies bobSig
+ 75   OP_ELSE               [ aliceSig, bobSig, 1 ]
+ 76   OP_1                  [ aliceSig, bobSig, 1, 1 ]
+ 77   OP_NUMEQUALVERIFY     [ aliceSig, bobSig ]
+                            selector must equal 1, and is consumed
+ 78   OP_SWAP               [ bobSig, aliceSig ]
+                            puts aliceSig where the first checkSig expects it
+ 79   push <alicePK>        [ bobSig, aliceSig, alicePK ]
+                            baked-in 03a34b... (33 bytes, ALICE.pubKey)
+ 80   OP_CHECKSIGVERIFY     [ bobSig ]
+                            pops pubkey then sig → verifies aliceSig
                             against alicePK. Passes → continues.
-                            (The compiler mapped bobSig to this position
-                             via OP_SWAP at step 57.)
- 60   push <bobPK>          [ aliceSig, bobPK ]
-                            baked-in 02bbbb... (33 bytes)
- 61   OP_CHECKSIG           [ true ]
-                            pops top 2 → verifies aliceSig against bobPK.
-                            Leaves TRUE on stack.
- 62   OP_ENDIF              [ true ]
+ 81   push <bobPK>          [ bobSig, bobPK ]
+                            baked-in 03d6bf... (33 bytes, BOB.pubKey)
+ 82   OP_CHECKSIG           [ true ]
+                            pops pubkey then sig → verifies bobSig
+                            against bobPK. Leaves TRUE on stack.
+ 83   OP_ENDIF              [ true ]
 
       Final stack has TRUE on top → script SUCCEEDS → TX is valid.
 

@@ -1,650 +1,414 @@
 //go:build ignore
 
 // sdk-usage-go.go -- Go SDK usage examples for eight representative Rúnar
-// contracts.
+// contracts: P2PKH, Escrow, Counter, FungibleToken, NFT, Auction,
+// OraclePriceFeed and CovenantVault.
 //
 // R-243: this used to say "all 8 Rúnar contracts". Eight is the right count for
-// this file; "all" was wrong about the world — the catalogue is roughly eighty
-// contract directories per tree across nine surfaces. See examples/README.md.
+// this file; the catalogue is roughly eighty contract directories per tree
+// across nine surfaces. See examples/README.md.
 //
-// Demonstrates how to use the Rúnar Go compiler and the official BSV go-sdk to:
-//   1. Compile .runar.ts contract source files to Bitcoin Script artifacts
-//   2. Generate keys, derive addresses, and build locking/unlocking scripts
-//   3. Construct deployment transactions using go-sdk transaction builder
-//   4. Compute BIP-143 sighash preimages for OP_PUSH_TX contracts
-//   5. Sign transactions with real ECDSA (secp256k1)
+// It uses two in-tree Go modules:
+//   - github.com/icellan/runar/compilers/go/compiler -- compiles the
+//     .runar.ts sources to an artifact;
+//   - github.com/icellan/runar/packages/runar-go     -- the deployment SDK
+//     (RunarContract, MockProvider, LocalSigner, ...).
+// The compiler's Artifact and the SDK's RunarArtifact share one JSON shape, so
+// the compiled artifact crosses the package boundary by a JSON round-trip (the
+// same pattern as examples/go/bsv20-token/BSV20Token_test.go).
 //
-// Prerequisites:
-//   go get github.com/bsv-blockchain/go-sdk
-//   go get github.com/icellan/runar/compilers/go
+// Every section runs against runar.NewMockProvider, which validates each
+// broadcast by executing the real scripts. Swap in WhatsOnChainProvider,
+// GorillaPoolProvider, RPCProvider or WalletProvider for real networks.
 //
-// Build & run:  go run sdk-usage-go.go
+// The pattern, for every contract:
+//   - runar.NewRunarContract(artifact, ctorArgs): one arg per constructor
+//     parameter, in declaration order (int64 / *big.Int for bigint, hex string
+//     for byte types).
+//   - Deploy(provider, signer, DeployOptions{Satoshis}): the locking script is
+//     the compiled code with the constructor args spliced in at the artifact's
+//     constructorSlots, followed (stateful contracts only) by OP_RETURN and the
+//     serialized mutable state.
+//   - Call(method, args, provider, signer, *CallOptions): args are the method's
+//     own params in declaration order. nil for a Sig param means "sign with
+//     signer"; nil for a stateless contract's SigHashPreimage param means
+//     "compute the BIP-143 preimage". Stateful contracts never take the
+//     preimage / change / continuation params as args -- the SDK supplies them.
+//
+// Run from this directory (the repo go.work resolves both modules):
+//   go run sdk-usage-go.go
+// tests/f0103-sdk-usage-references-compile.test.ts vets this file.
 
 package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"log"
 	"math/big"
-	"strings"
+	"path/filepath"
+	"runtime"
 
-	"github.com/bsv-blockchain/go-sdk/chainhash"
-	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
-	crypto "github.com/bsv-blockchain/go-sdk/primitives/hash"
-	"github.com/bsv-blockchain/go-sdk/script"
-	"github.com/bsv-blockchain/go-sdk/transaction"
-	sighash "github.com/bsv-blockchain/go-sdk/transaction/sighash"
-	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
-
-	// Rúnar Go compiler -- used as a library.
-	// In a real project:  import runar "github.com/icellan/runar/compilers/go"
-	// Exports: CompileFromSource, CompileFromIR, CompileFromIRBytes,
-	//          CompileSourceToIR, ArtifactToJSON, and the Artifact/ABI types.
+	"github.com/icellan/runar/compilers/go/compiler"
+	runar "github.com/icellan/runar/packages/runar-go"
 )
 
 // =========================================================================
-// OP_PUSH_TX Key (private key = 1)
+// Helpers
 // =========================================================================
-// The OP_PUSH_TX technique uses a well-known keypair to prove a pushed
-// preimage matches the spending transaction:
-//   Private key:  k = 1
-//   Public key:   P = G  (secp256k1 generator, compressed)
-// Any valid ECDSA signature under this key verifies the preimage is genuine.
-// Reference: https://wiki.bitcoinsv.io/index.php/OP_PUSH_TX
 
-var (
-	opPushTxKey    *ec.PrivateKey
-	opPushTxPubKey *ec.PublicKey
+// repoRoot locates the repository root from this file's location, so the
+// example runs from any working directory.
+func repoRoot() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "..", "..")
+}
+
+// compileContract compiles a contract (path relative to the repo root) and
+// converts the compiler's artifact into the SDK's RunarArtifact.
+func compileContract(rel string) *runar.RunarArtifact {
+	a, err := compiler.CompileFromSource(filepath.Join(repoRoot(), rel))
+	if err != nil {
+		log.Fatalf("compile %s: %v", rel, err)
+	}
+	raw, err := compiler.ArtifactToJSON(a)
+	if err != nil {
+		log.Fatalf("marshal %s: %v", rel, err)
+	}
+	var art runar.RunarArtifact
+	if err := json.Unmarshal(raw, &art); err != nil {
+		log.Fatalf("unmarshal %s: %v", rel, err)
+	}
+	fmt.Printf("Compiled %s: %d bytes\n", art.ContractName, len(art.Script)/2)
+	return &art
+}
+
+// Deterministic test keys -- never use these for real funds.
+const (
+	aliceKey = "0000000000000000000000000000000000000000000000000000000000000a11"
+	bobKey   = "0000000000000000000000000000000000000000000000000000000000000b0b"
+	carolKey = "0000000000000000000000000000000000000000000000000000000000000ca1"
 )
 
-func init() {
-	// Private key = 1 (big-endian, 32 bytes, zero-padded)
-	keyBytes := make([]byte, 32)
-	keyBytes[31] = 1
-	opPushTxKey, opPushTxPubKey = ec.PrivateKeyFromBytes(keyBytes)
-}
-
-// signOpPushTx signs a BIP-143 sighash preimage using the OP_PUSH_TX key (k=1).
-// Returns DER-encoded signature with SIGHASH_ALL|FORKID appended.
-func signOpPushTx(tx *transaction.Transaction, inputIdx uint32) ([]byte, []byte, error) {
-	// Compute BIP-143 preimage using the go-sdk
-	preimage, err := tx.CalcInputPreimage(inputIdx, sighash.AllForkID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("calc preimage: %w", err)
-	}
-
-	// Double-SHA256 hash of the preimage
-	hash := crypto.Sha256d(preimage)
-
-	// Sign with private key = 1
-	sig, err := opPushTxKey.Sign(hash)
-	if err != nil {
-		return nil, nil, fmt.Errorf("sign: %w", err)
-	}
-
-	// DER-encode and append sighash flag
-	sigBytes := sig.Serialize()
-	sigBytes = append(sigBytes, byte(sighash.AllForkID))
-
-	return sigBytes, preimage, nil
-}
-
-// buildUnlockingScript constructs a script by pushing each data element.
-func buildUnlockingScript(pushes ...[]byte) *script.Script {
-	s := &script.Script{}
-	for _, data := range pushes {
-		_ = s.AppendPushData(data)
-	}
+func signer(key string) *runar.LocalSigner {
+	s, err := runar.NewLocalSigner(key)
+	must(err)
 	return s
 }
 
-// appendMethodIndex appends a Rúnar method dispatch index to a script.
-// Uses canonical Bitcoin Script number opcodes: OP_0 (0), OP_1..OP_16 (1-16).
-func appendMethodIndex(s *script.Script, idx int) {
-	if idx == 0 {
-		_ = s.AppendOpcodes(script.Op0)
-	} else if idx >= 1 && idx <= 16 {
-		_ = s.AppendOpcodes(byte(0x50 + idx)) // OP_1=0x51, OP_2=0x52, ...
-	} else {
-		_ = s.AppendPushData(big.NewInt(int64(idx)).Bytes())
+func pubKey(s runar.Signer) string {
+	pk, err := s.GetPublicKey()
+	must(err)
+	return pk
+}
+
+var fundingCounter int
+
+// fund gives the signer a spendable P2PKH UTXO in the mock provider. In
+// production the provider looks the wallet's UTXOs up on chain instead.
+func fund(p *runar.MockProvider, s runar.Signer, satoshis int64) {
+	fundingCounter++
+	addr, err := s.GetAddress()
+	must(err)
+	p.AddUtxo(addr, runar.UTXO{
+		Txid:        fmt.Sprintf("%064x", fundingCounter),
+		OutputIndex: 0,
+		Satoshis:    satoshis,
+		Script:      runar.BuildP2PKHScript(pubKey(s)),
+	})
+}
+
+// hash160Hex is hash160(pubkey) as hex -- the value an Addr param holds.
+func hash160Hex(pubKeyHex string) string {
+	b, err := hex.DecodeString(pubKeyHex)
+	must(err)
+	return hex.EncodeToString([]byte(runar.Hash160(runar.PubKey(b))))
+}
+
+func must(err error) {
+	if err != nil {
+		log.Fatal(err)
 	}
 }
 
+func banner(title string) {
+	fmt.Printf("\n========================================\n  %s\n========================================\n", title)
+}
+
 // =========================================================================
-// Example 1: P2PKH (Pay to Public Key Hash)
+// 1. P2PKH -- stateless, unlock(sig Sig, pubKey PubKey)
 // =========================================================================
-// Source: examples/ts/p2pkh/P2PKH.runar.ts
-// Constructor: (pubKeyHash: Addr)
-// Method:      unlock(sig: Sig, pubKey: PubKey)
-// Stateful:    No
 
 func exampleP2PKH() {
-	fmt.Println("=== Example 1: P2PKH ===")
+	banner("1. P2PKH")
+	artifact := compileContract("examples/ts/p2pkh/P2PKH.runar.ts")
+	provider := runar.NewMockProvider("testnet")
+	alice := signer(aliceKey)
+	fund(provider, alice, 1_000_000)
 
-	// --- Step 1: Compile the contract ---
-	// artifact, err := runar.CompileFromSource("examples/ts/p2pkh/P2PKH.runar.ts")
-	// lockingScript, _ := script.NewFromHex(artifact.Script)
-	fmt.Println("  artifact, err := runar.CompileFromSource(\"examples/ts/p2pkh/P2PKH.runar.ts\")")
+	// Constructor: (pubKeyHash Addr)
+	contract := runar.NewRunarContract(artifact, []interface{}{hash160Hex(pubKey(alice))})
+	_, _, err := contract.Deploy(provider, alice, runar.DeployOptions{Satoshis: 10_000})
+	must(err)
 
-	// --- Step 2: Generate a keypair using go-sdk ---
-	ownerKey, err := ec.NewPrivateKey()
-	if err != nil {
-		panic(err)
-	}
-	ownerPub := ownerKey.PubKey()
-	ownerAddr, _ := script.NewAddressFromPublicKey(ownerPub, true)
-
-	fmt.Printf("  Owner address: %s\n", ownerAddr.AddressString)
-	fmt.Printf("  Owner pubkey:  %s\n", hex.EncodeToString(ownerPub.Compressed()))
-
-	// --- Step 3: Build P2PKH locking script via go-sdk ---
-	lockScript, _ := p2pkh.Lock(ownerAddr)
-
-	// --- Step 4: Deploy -- create a UTXO locked by the contract ---
-	// In production, the locking script comes from the compiled Rúnar artifact.
-	// Here we use a standard P2PKH for demonstration.
-	fundTxIDHex := "0102030405060708091011121314151617181920212223242526272829303132"
-	deployTx := transaction.NewTransaction()
-	_ = deployTx.AddInputFrom(fundTxIDHex, 0, lockScript.String(), 50000, nil)
-	deployTx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      10000,
-		LockingScript: lockScript,
-	})
-
-	deployTxID := deployTx.TxID()
-	fmt.Printf("  Deploy TXID: %s\n", deployTxID.String()[:32]+"...")
-
-	// --- Step 5: Spend -- unlock(sig, pubKey) ---
-	// The go-sdk P2PKH template handles signing automatically.
-	unlocker, _ := p2pkh.Unlock(ownerKey, nil)
-
-	spendTx := transaction.NewTransaction()
-	_ = spendTx.AddInputFrom(deployTxID.String(), 0, lockScript.String(), 10000, unlocker)
-	_ = spendTx.PayToAddress(ownerAddr.AddressString, 9500)
-
-	// Sign all inputs -- the P2PKH template computes sighash and signs
-	_ = spendTx.Sign()
-
-	fmt.Printf("  Spend TX: %d bytes\n", spendTx.Size())
-	fmt.Printf("  ScriptSig: %s\n", spendTx.Inputs[0].UnlockingScript.String()[:40]+"...")
-	fmt.Println("  Verifies: HASH160(pubKey) == pubKeyHash && CHECKSIG(sig, pubKey)")
-	fmt.Println()
+	// Unlocking script: <sig> <pubKey>. One public method, so no selector.
+	txid, _, err := contract.Call("unlock", []interface{}{nil, pubKey(alice)}, provider, alice, nil)
+	must(err)
+	fmt.Println("spent:", txid)
 }
 
 // =========================================================================
-// Example 2: Escrow (multi-method, no state)
+// 2. Escrow -- stateless, two methods with two signatures each:
+//      release(sellerSig Sig, arbiterSig Sig)
+//      refund(buyerSig Sig, arbiterSig Sig)
 // =========================================================================
-// Source: examples/ts/escrow/Escrow.runar.ts
-// Constructor: (buyer: PubKey, seller: PubKey, arbiter: PubKey)
-// Methods (4): releaseBySeller(sig), releaseByArbiter(sig),
-//              refundToBuyer(sig), refundByArbiter(sig)
-// Dispatch:    method index pushed as top stack element (0-3)
 
 func exampleEscrow() {
-	fmt.Println("=== Example 2: Escrow (4 methods) ===")
+	banner("2. Escrow")
+	artifact := compileContract("examples/ts/escrow/Escrow.runar.ts")
+	provider := runar.NewMockProvider("testnet")
+	buyer, seller, arbiter := signer(aliceKey), signer(bobKey), signer(carolKey)
+	fund(provider, buyer, 1_000_000)
+	fund(provider, seller, 1_000_000)
 
-	// artifact, err := runar.CompileFromSource("examples/ts/escrow/Escrow.runar.ts")
-	fmt.Println("  artifact, err := runar.CompileFromSource(\"examples/ts/escrow/Escrow.runar.ts\")")
+	// Constructor: (buyer PubKey, seller PubKey, arbiter PubKey)
+	escrow := runar.NewRunarContract(artifact, []interface{}{
+		pubKey(buyer), pubKey(seller), pubKey(arbiter),
+	})
+	_, _, err := escrow.Deploy(provider, buyer, runar.DeployOptions{Satoshis: 20_000})
+	must(err)
 
-	// Generate 3 keypairs: buyer, seller, arbiter
-	buyerKey, _ := ec.NewPrivateKey()
-	sellerKey, _ := ec.NewPrivateKey()
-	arbiterKey, _ := ec.NewPrivateKey()
-	_ = arbiterKey // used in method 1 and 3
-
-	fmt.Printf("  Buyer pubkey:   %s...\n", hex.EncodeToString(buyerKey.PubKey().Compressed())[:20])
-	fmt.Printf("  Seller pubkey:  %s...\n", hex.EncodeToString(sellerKey.PubKey().Compressed())[:20])
-
-	// The Rúnar compiler embeds constructor args (buyer, seller, arbiter pubkeys)
-	// into the locking script at compile time. The deployed script is self-contained.
-	//
-	// Multi-method dispatch: the compiler emits OP_DUP/OP_NUMEQUAL/OP_IF chains.
-	// scriptSig must push: <method_args...> <method_index>
-	//   0: releaseBySeller   1: releaseByArbiter
-	//   2: refundToBuyer     3: refundByArbiter
-
-	// Simulate a compiled contract locking script (in production, from artifact.Script)
-	lockScript, _ := script.NewFromHex("aa")
-
-	// --- Call releaseBySeller (method 0): <sig> <0> ---
-	// Sign the spending transaction's sighash
-	prevTxIDHex := strings.Repeat("aa", 32)
-	spendTx := transaction.NewTransaction()
-	_ = spendTx.AddInputFrom(prevTxIDHex, 0, lockScript.String(), 50000, nil)
-	sellerAddr, _ := script.NewAddressFromPublicKey(sellerKey.PubKey(), true)
-	_ = spendTx.PayToAddress(sellerAddr.AddressString, 49500)
-
-	// Compute sighash and sign with seller's key
-	sigHash, _ := spendTx.CalcInputSignatureHash(0, sighash.AllForkID)
-	sellerSig, _ := sellerKey.Sign(sigHash)
-	sellerSigBytes := append(sellerSig.Serialize(), byte(sighash.AllForkID))
-
-	// Build unlocking script: <sig> <method_index=0>
-	scriptSig := buildUnlockingScript(sellerSigBytes)
-	appendMethodIndex(scriptSig, 0) // OP_0
-	spendTx.Inputs[0].UnlockingScript = scriptSig
-
-	fmt.Printf("  releaseBySeller scriptSig: <sig> OP_0 (%d bytes)\n", len(*scriptSig))
-
-	// --- Call refundToBuyer (method 2): <sig> <2> ---
-	buyerSigHash, _ := spendTx.CalcInputSignatureHash(0, sighash.AllForkID)
-	buyerSig, _ := buyerKey.Sign(buyerSigHash)
-	buyerSigBytes := append(buyerSig.Serialize(), byte(sighash.AllForkID))
-	refundScript := buildUnlockingScript(buyerSigBytes)
-	appendMethodIndex(refundScript, 2) // OP_2
-
-	fmt.Printf("  refundToBuyer   scriptSig: <sig> OP_2 (%d bytes)\n", len(*refundScript))
-	fmt.Printf("  Spend TX: %d bytes\n\n", spendTx.Size())
+	// Call() signs every nil Sig with ONE signer. release() needs the seller
+	// AND the arbiter, so: PrepareCall builds the tx (funding inputs signed by
+	// the seller), each party signs the contract input, FinalizeCall injects
+	// the signatures and broadcasts. Escrow is stateless, so the signatures
+	// cover input 0 under the full locking script.
+	lockingScript := escrow.GetLockingScript()
+	prepared, err := escrow.PrepareCall("release", []interface{}{nil, nil}, provider, seller, nil)
+	must(err)
+	sellerSig, err := seller.Sign(prepared.TxHex, 0, lockingScript, 20_000, nil)
+	must(err)
+	arbiterSig, err := arbiter.Sign(prepared.TxHex, 0, lockingScript, 20_000, nil)
+	must(err)
+	txid, _, err := escrow.FinalizeCall(prepared, map[int]string{
+		prepared.SigIndices[0]: sellerSig,
+		prepared.SigIndices[1]: arbiterSig,
+	}, provider)
+	must(err)
+	// Unlocking script: <sellerSig> <arbiterSig> <0>; the last push selects
+	// the method by its index among the public methods (release=0, refund=1).
+	fmt.Println("released:", txid)
 }
 
 // =========================================================================
-// Example 3: Stateful Counter (OP_PUSH_TX)
+// 3. Counter -- stateful: increment(), decrement()
 // =========================================================================
-// Source: examples/ts/stateful-counter/Counter.runar.ts
-// Constructor: (count: bigint)      State: count (mutable)
-// Methods:     increment(txPreimage), decrement(txPreimage)
-// The contract verifies hash256(getStateScript()) == extractOutputHash(preimage),
-// ensuring the spending TX output carries the correctly updated state.
 
 func exampleCounter() {
-	fmt.Println("=== Example 3: Stateful Counter (OP_PUSH_TX) ===")
+	banner("3. Counter (stateful)")
+	artifact := compileContract("examples/ts/stateful-counter/Counter.runar.ts")
+	provider := runar.NewMockProvider("testnet")
+	alice := signer(aliceKey)
+	fund(provider, alice, 1_000_000)
 
-	// artifact, err := runar.CompileFromSource("examples/ts/stateful-counter/Counter.runar.ts")
-	fmt.Println("  artifact, err := runar.CompileFromSource(\"examples/ts/stateful-counter/Counter.runar.ts\")")
+	// Constructor: (count bigint). Locking script = code + OP_RETURN + state.
+	counter := runar.NewRunarContract(artifact, []interface{}{int64(0)})
+	_, _, err := counter.Deploy(provider, alice, runar.DeployOptions{Satoshis: 5_000})
+	must(err)
 
-	lockScript, _ := script.NewFromHex("aa") // placeholder for artifact.Script
-	fundTxIDHex := strings.Repeat("10", 32)
-
-	// --- Deploy with count=0 ---
-	deployTx := transaction.NewTransaction()
-	_ = deployTx.AddInputFrom(fundTxIDHex, 0, "00", 200000, nil)
-	deployTx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      100000,
-		LockingScript: lockScript,
-	})
-	dID := deployTx.TxID()
-	fmt.Printf("  Deploy (count=0): TXID=%s...\n", dID.String()[:32])
-
-	// --- Spend: increment (method 0, count 0 -> 1) ---
-	// Build TX skeleton with output carrying updated contract state (count=1).
-	spendTx := transaction.NewTransaction()
-	spendTx.AddInputWithOutput(&transaction.TransactionInput{
-		SourceTXID:       dID,
-		SourceTxOutIndex: 0,
-		SequenceNumber:   transaction.DefaultSequenceNumber,
-	}, &transaction.TransactionOutput{
-		Satoshis:      100000,
-		LockingScript: lockScript,
-	})
-	spendTx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      99500,
-		LockingScript: lockScript, // contract continues with updated state
-	})
-
-	// Compute BIP-143 preimage and OP_PUSH_TX signature using go-sdk
-	opPushTxSig, preimage, err := signOpPushTx(spendTx, 0)
-	if err != nil {
-		fmt.Printf("  ERROR: %v\n", err)
-		return
-	}
-
-	hash := crypto.Sha256d(preimage)
-	fmt.Printf("  Preimage: %d bytes, sighash=%s...\n", len(preimage), hex.EncodeToString(hash[:16]))
-	fmt.Printf("  OP_PUSH_TX sig: %d bytes (DER + sighash flag)\n", len(opPushTxSig))
-
-	// scriptSig: <opPushTxSig> <preimage> <methodIndex=0>
-	counterScript := buildUnlockingScript(opPushTxSig, preimage)
-	appendMethodIndex(counterScript, 0) // OP_0
-	spendTx.Inputs[0].UnlockingScript = counterScript
-
-	fmt.Printf("  Spend TX (count 0->1): %d bytes\n", spendTx.Size())
-	fmt.Println("  scriptSig: <opPushTxSig> <preimage> OP_0")
-	fmt.Println("  Decrement: same with OP_1 for method index 1")
-	fmt.Println()
+	// No user args: the SDK supplies the BIP-143 preimage (the OP_PUSH_TX
+	// signature is derived on-chain from it) and the change params, and works
+	// out the next state by interpreting the method.
+	_, _, err = counter.Call("increment", []interface{}{}, provider, alice, nil)
+	must(err)
+	fmt.Println("after increment:", counter.GetState())
+	_, _, err = counter.Call("decrement", []interface{}{}, provider, alice, nil)
+	must(err)
+	fmt.Println("after decrement:", counter.GetState())
 }
 
 // =========================================================================
-// Example 4: Fungible Token (stateful, OP_PUSH_TX)
+// 4. FungibleToken -- stateful, multi-output
+//      transfer(sig Sig, to PubKey, amount bigint, outputSatoshis bigint)
 // =========================================================================
-// Source: examples/ts/token-ft/FungibleTokenExample.runar.ts
-// Constructor: (owner: PubKey, supply: bigint)
-// State:       owner (mutable)     Readonly: supply
-// Method:      transfer(sig, newOwner, txPreimage)
 
 func exampleFungibleToken() {
-	fmt.Println("=== Example 4: Fungible Token ===")
-	fmt.Println("  artifact, err := runar.CompileFromSource(\"examples/ts/token-ft/FungibleTokenExample.runar.ts\")")
+	banner("4. FungibleToken")
+	artifact := compileContract("examples/ts/token-ft/FungibleTokenExample.runar.ts")
+	provider := runar.NewMockProvider("testnet")
+	alice, bob := signer(aliceKey), signer(bobKey)
+	fund(provider, alice, 1_000_000)
 
-	ownerKey, _ := ec.NewPrivateKey()
-	newOwnerKey, _ := ec.NewPrivateKey()
-
-	lockScript, _ := script.NewFromHex("aa")
-	fundTxIDHex := strings.Repeat("44", 32)
-
-	// --- Deploy ---
-	deployTx := transaction.NewTransaction()
-	_ = deployTx.AddInputFrom(fundTxIDHex, 0, "00", 100000, nil)
-	deployTx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      50000,
-		LockingScript: lockScript,
+	// Constructor: (owner PubKey, balance bigint, mergeBalance bigint, tokenId ByteString)
+	tokenID := hex.EncodeToString([]byte("RUNAR-FT-0001"))
+	token := runar.NewRunarContract(artifact, []interface{}{
+		pubKey(alice), int64(1000), int64(0), tokenID,
 	})
-	dID := deployTx.TxID()
+	_, _, err := token.Deploy(provider, alice, runar.DeployOptions{Satoshis: 1})
+	must(err)
 
-	// --- Transfer: single method, no method index needed ---
-	spendTx := transaction.NewTransaction()
-	spendTx.AddInputWithOutput(&transaction.TransactionInput{
-		SourceTXID:       dID,
-		SourceTxOutIndex: 0,
-		SequenceNumber:   transaction.DefaultSequenceNumber,
-	}, &transaction.TransactionOutput{
-		Satoshis:      50000,
-		LockingScript: lockScript,
-	})
-	spendTx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      49500,
-		LockingScript: lockScript, // continues with new owner
-	})
-
-	// Compute OP_PUSH_TX signature
-	opPushTxSig, preimage, _ := signOpPushTx(spendTx, 0)
-
-	// Sign with current owner's key
-	sigHash, _ := spendTx.CalcInputSignatureHash(0, sighash.AllForkID)
-	ownerSig, _ := ownerKey.Sign(sigHash)
-	ownerSigBytes := append(ownerSig.Serialize(), byte(sighash.AllForkID))
-
-	// scriptSig: <ownerSig> <newOwnerPubKey> <opPushTxSig> <preimage>
-	newOwnerPubBytes := newOwnerKey.PubKey().Compressed()
-	spendTx.Inputs[0].UnlockingScript = buildUnlockingScript(
-		ownerSigBytes, newOwnerPubBytes, opPushTxSig, preimage,
-	)
-
-	fmt.Printf("  Transfer TX: %d bytes\n", spendTx.Size())
-	fmt.Println("  scriptSig: <ownerSig> <newOwnerPubKey> <opPushTxSig> <preimage>")
-	fmt.Println("  Verifies: checkSig(sig,owner) && checkPreimage(preimage)")
-	fmt.Println("  Then: hash256(getStateScript()) == extractOutputHash(preimage)")
-	fmt.Println()
+	// transfer() calls addOutput twice: 300 to Bob, 700 back to Alice. Each
+	// continuation output carries its own state, given in output order.
+	txid, _, err := token.Call("transfer", []interface{}{nil, pubKey(bob), int64(300), int64(1)},
+		provider, alice, &runar.CallOptions{
+			Outputs: []runar.OutputSpec{
+				{Satoshis: 1, State: map[string]interface{}{"owner": pubKey(bob), "balance": int64(300), "mergeBalance": int64(0)}},
+				{Satoshis: 1, State: map[string]interface{}{"owner": pubKey(alice), "balance": int64(700), "mergeBalance": int64(0)}},
+			},
+		})
+	must(err)
+	fmt.Println("transfer:", txid)
 }
 
 // =========================================================================
-// Example 5: NFT (stateful + burn method)
+// 5. NFT -- stateful
+//      transfer(sig Sig, newOwner PubKey, outputSatoshis bigint)
+//      burn(sig Sig)
 // =========================================================================
-// Source: examples/ts/token-nft/NFTExample.runar.ts
-// Constructor: (owner: PubKey, tokenId: ByteString, metadata: ByteString)
-// State:       owner (mutable)
-// Methods:     transfer(sig, newOwner, txPreimage) [0], burn(sig) [1]
 
 func exampleNFT() {
-	fmt.Println("=== Example 5: NFT ===")
-	fmt.Println("  artifact, err := runar.CompileFromSource(\"examples/ts/token-nft/NFTExample.runar.ts\")")
+	banner("5. SimpleNFT")
+	artifact := compileContract("examples/ts/token-nft/NFTExample.runar.ts")
+	provider := runar.NewMockProvider("testnet")
+	alice, bob := signer(aliceKey), signer(bobKey)
+	fund(provider, alice, 1_000_000)
+	fund(provider, bob, 1_000_000)
 
-	ownerKey, _ := ec.NewPrivateKey()
-	tokenId := hex.EncodeToString([]byte("NFT-001"))
-	metadata := hex.EncodeToString([]byte("ipfs://QmExample"))
-	fmt.Printf("  tokenId=%s, metadata=%s\n", tokenId, metadata)
+	// Constructor: (owner PubKey, tokenId ByteString, metadata ByteString)
+	nft := runar.NewRunarContract(artifact, []interface{}{
+		pubKey(alice),
+		hex.EncodeToString([]byte("RUNAR-NFT-0001")),
+		hex.EncodeToString([]byte("ipfs://QmExample")),
+	})
+	_, _, err := nft.Deploy(provider, alice, runar.DeployOptions{Satoshis: 1})
+	must(err)
 
-	lockScript, _ := script.NewFromHex("aa")
-	fundTxIDHex := strings.Repeat("55", 32)
+	_, _, err = nft.Call("transfer", []interface{}{nil, pubKey(bob), int64(1)}, provider, alice, nil)
+	must(err)
+	fmt.Println("owner after transfer:", nft.GetState()["owner"])
 
-	// --- Transfer (method 0): OP_PUSH_TX pattern ---
-	fmt.Println("  transfer scriptSig: <ownerSig> <newOwner> <opPushTxSig> <preimage> OP_0")
-
-	// --- Burn (method 1): NO OP_PUSH_TX, no state continuation ---
-	burnTx := transaction.NewTransaction()
-	_ = burnTx.AddInputFrom(fundTxIDHex, 0, lockScript.String(), 50000, nil)
-	ownerAddr, _ := script.NewAddressFromPublicKey(ownerKey.PubKey(), true)
-	_ = burnTx.PayToAddress(ownerAddr.AddressString, 49500)
-
-	// Sign burn TX
-	burnHash, _ := burnTx.CalcInputSignatureHash(0, sighash.AllForkID)
-	burnSig, _ := ownerKey.Sign(burnHash)
-	burnSigBytes := append(burnSig.Serialize(), byte(sighash.AllForkID))
-
-	// scriptSig: <ownerSig> <method_index=1>
-	burnScript := buildUnlockingScript(burnSigBytes)
-	appendMethodIndex(burnScript, 1) // OP_1
-	burnTx.Inputs[0].UnlockingScript = burnScript
-
-	fmt.Printf("  burn scriptSig: <ownerSig> OP_1 (%d bytes)\n", len(*burnTx.Inputs[0].UnlockingScript))
-	fmt.Println("  Burn destroys the token -- no output carries the contract forward.")
-	fmt.Println()
+	// burn has no continuation output: the token is destroyed.
+	txid, _, err := nft.Call("burn", []interface{}{nil}, provider, bob, nil)
+	must(err)
+	fmt.Println("burned:", txid)
 }
 
 // =========================================================================
-// Example 6: Auction (stateful + locktime)
+// 6. Auction -- stateful
+//      bid(sig Sig, bidder PubKey, bidAmount bigint)
+//      close(sig Sig)
 // =========================================================================
-// Source: examples/ts/auction/Auction.runar.ts
-// Constructor: (auctioneer, highestBidder, highestBid, deadline)
-// State:       highestBidder (PubKey), highestBid (bigint)
-// Methods:     bid(bidder, bidAmount, txPreimage) [0]
-//              close(sig, txPreimage) [1]
-// Uses extractLocktime(preimage) for deadline enforcement.
 
 func exampleAuction() {
-	fmt.Println("=== Example 6: Auction (stateful + locktime) ===")
-	fmt.Println("  artifact, err := runar.CompileFromSource(\"examples/ts/auction/Auction.runar.ts\")")
+	banner("6. Auction")
+	artifact := compileContract("examples/ts/auction/Auction.runar.ts")
+	provider := runar.NewMockProvider("testnet")
+	auctioneer, bidder := signer(aliceKey), signer(bobKey)
+	fund(provider, auctioneer, 1_000_000)
+	fund(provider, bidder, 1_000_000)
 
-	auctioneerKey, _ := ec.NewPrivateKey()
-	prevBidderKey, _ := ec.NewPrivateKey()
-	_ = auctioneerKey
-
-	deadline := uint32(800000) // block height
-	lockScript, _ := script.NewFromHex("aa")
-	fundTxIDHex := strings.Repeat("66", 32)
-
-	// --- bid() [method 0] ---
-	// nLocktime must be < deadline. nSequence < 0xffffffff to enable locktime.
-	newBidderKey, _ := ec.NewPrivateKey()
-	newBidderPub := newBidderKey.PubKey().Compressed()
-
-	fundTxID, _ := chainhash.NewHashFromHex(fundTxIDHex)
-	bidTx := transaction.NewTransaction()
-	bidTx.LockTime = deadline - 1 // must be < deadline
-	bidTx.AddInputWithOutput(&transaction.TransactionInput{
-		SourceTXID:       fundTxID,
-		SourceTxOutIndex: 0,
-		SequenceNumber:   0xfffffffe, // < 0xffffffff to enable locktime
-	}, &transaction.TransactionOutput{
-		Satoshis:      50000,
-		LockingScript: lockScript,
+	// Constructor: (auctioneer, highestBidder, highestBid, deadline). The
+	// deadline is a block height compared against the closing tx's nLockTime.
+	const deadline = 800_000
+	auction := runar.NewRunarContract(artifact, []interface{}{
+		pubKey(auctioneer), pubKey(auctioneer), int64(0), int64(deadline),
 	})
+	_, _, err := auction.Deploy(provider, auctioneer, runar.DeployOptions{Satoshis: 1_000})
+	must(err)
 
-	// Output 0: contract continuation with updated state
-	bidTx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      51000, // new bid amount
-		LockingScript: lockScript,
-	})
-	// Output 1: refund previous bidder
-	prevBidderAddr, _ := script.NewAddressFromPublicKey(prevBidderKey.PubKey(), true)
-	_ = bidTx.PayToAddress(prevBidderAddr.AddressString, 1000)
+	// bid() requires continuationAmount() >= current amount + bidAmount, so the
+	// continuation output (Satoshis) carries the old pot plus the bid. There is
+	// no deadline check in bid(): nLockTime is a NOT-BEFORE, so a script can
+	// require "not before T" but never "before T". Bidding stays open until
+	// the auctioneer closes.
+	_, _, err = auction.Call("bid", []interface{}{nil, pubKey(bidder), int64(5_000)},
+		provider, bidder, &runar.CallOptions{Satoshis: 1_000 + 5_000})
+	must(err)
+	fmt.Println("after bid:", auction.GetState())
 
-	// OP_PUSH_TX signature
-	opPushTxSig, preimage, _ := signOpPushTx(bidTx, 0)
-
-	// scriptSig: <bidder> <bidAmount> <opPushTxSig> <preimage> OP_0
-	bidAmountBytes := big.NewInt(2000).Bytes()
-	bidScript := buildUnlockingScript(newBidderPub, bidAmountBytes, opPushTxSig, preimage)
-	appendMethodIndex(bidScript, 0) // OP_0
-	bidTx.Inputs[0].UnlockingScript = bidScript
-
-	fmt.Printf("  Bid TX: %d bytes, nLocktime=%d (< deadline %d)\n",
-		bidTx.Size(), bidTx.LockTime, deadline)
-	fmt.Println("  Verifies: bidAmount > highestBid && extractLocktime(preimage) < deadline")
-
-	// --- close() [method 1] ---
-	// nLocktime must be >= deadline.
-	fmt.Println("  close scriptSig: <auctioneerSig> <opPushTxSig> <preimage> OP_1")
-	fmt.Printf("  close TX nLocktime >= %d, no state continuation.\n\n", deadline)
+	// close() requires nLockTime >= deadline (a block height, < 500000000)
+	// and a non-final input sequence; setting Locktime makes the SDK stamp it
+	// and default every input's nSequence to 0xfffffffe. The tx is mineable
+	// only once the chain reaches the deadline.
+	lt := uint32(deadline)
+	txid, _, err := auction.Call("close", []interface{}{nil}, provider, auctioneer,
+		&runar.CallOptions{Locktime: &lt})
+	must(err)
+	fmt.Println("closed:", txid)
 }
 
 // =========================================================================
-// Example 7: Oracle Price Feed (Rabin signature)
+// 7. OraclePriceFeed -- stateless, Rabin signature
+//      settle(price bigint, rabinSig RabinSig, padding ByteString, sig Sig)
 // =========================================================================
-// Source: examples/ts/oracle-price/OraclePriceFeed.runar.ts
-// Constructor: (oraclePubKey: RabinPubKey, receiver: PubKey)
-// Method:      settle(price, rabinSig, padding, sig)
-// Stateless -- no OP_PUSH_TX needed.
 
 func exampleOraclePriceFeed() {
-	fmt.Println("=== Example 7: Oracle Price Feed (Rabin sig) ===")
-	fmt.Println("  artifact, err := runar.CompileFromSource(\"examples/ts/oracle-price/OraclePriceFeed.runar.ts\")")
+	banner("7. OraclePriceFeed")
+	artifact := compileContract("examples/ts/oracle-price/OraclePriceFeed.runar.ts")
+	provider := runar.NewMockProvider("testnet")
+	receiver := signer(aliceKey)
+	fund(provider, receiver, 1_000_000)
 
-	receiverKey, _ := ec.NewPrivateKey()
-	lockScript, _ := script.NewFromHex("aa")
-	fundTxIDHex := strings.Repeat("77", 32)
+	// The oracle's Rabin public key is the modulus n = p*q. runar-go ships a
+	// TEST key pair; a real oracle uses its own large primes.
+	p, q := runar.RabinTestP(), runar.RabinTestQ()
+	n := new(big.Int).Mul(p, q)
 
-	// The oracle signs price data with its Rabin private key off-chain.
-	// On-chain the contract verifies: verifyRabinSig(num2bin(price,8), rabinSig, padding, pubKey)
-	price := int64(55000)
-	fmt.Printf("  price=%d\n", price)
+	// Constructor: (oraclePubKey RabinPubKey, receiver PubKey)
+	oracle := runar.NewRunarContract(artifact, []interface{}{n, pubKey(receiver)})
+	_, _, err := oracle.Deploy(provider, receiver, runar.DeployOptions{Satoshis: 10_000})
+	must(err)
 
-	spendTx := transaction.NewTransaction()
-	_ = spendTx.AddInputFrom(fundTxIDHex, 0, lockScript.String(), 50000, nil)
-	receiverAddr, _ := script.NewAddressFromPublicKey(receiverKey.PubKey(), true)
-	_ = spendTx.PayToAddress(receiverAddr.AddressString, 49500)
+	// The oracle signs num2bin(price, 8): 8 bytes, little-endian. On-chain:
+	//   (rabinSig^2 + padding) mod n == SHA256(msg) mod n
+	// with 0 <= padding < 65536 and rabinSig < n.
+	price := int64(65_000)
+	msg := []byte(runar.Num2Bin(price, 8))
+	sig, _ := runar.RabinSign(msg, p, q)
+	_, padding := runar.RabinSignToBytes(msg, p, q) // padding as LE bytes (ByteString)
 
-	// Sign with receiver's key
-	sigHash, _ := spendTx.CalcInputSignatureHash(0, sighash.AllForkID)
-	sig, _ := receiverKey.Sign(sigHash)
-	sigBytes := append(sig.Serialize(), byte(sighash.AllForkID))
-
-	// scriptSig: <price> <rabinSig> <padding> <receiverSig>
-	priceBytes := big.NewInt(price).Bytes()
-	rabinSig := make([]byte, 64) // placeholder Rabin signature
-	padding := make([]byte, 32)  // placeholder Rabin padding
-	spendTx.Inputs[0].UnlockingScript = buildUnlockingScript(
-		priceBytes, rabinSig, padding, sigBytes,
-	)
-
-	fmt.Printf("  scriptSig: <price> <rabinSig> <padding> <receiverSig> (%d bytes)\n",
-		len(*spendTx.Inputs[0].UnlockingScript))
-	fmt.Println("  Verifies: verifyRabinSig && price > 50000 && checkSig(sig, receiver)")
-	fmt.Println()
+	txid, _, err := oracle.Call("settle",
+		[]interface{}{price, sig, hex.EncodeToString([]byte(padding)), nil},
+		provider, receiver, nil)
+	must(err)
+	fmt.Println("settled:", txid)
 }
 
 // =========================================================================
-// Example 8: Covenant Vault (OP_PUSH_TX, output enforcement)
+// 8. CovenantVault -- stateless contract that calls checkPreimage itself
+//      spend(sig Sig, txPreimage SigHashPreimage)
 // =========================================================================
-// Source: examples/ts/covenant-vault/CovenantVault.runar.ts
-// Constructor: (owner: PubKey, recipient: Addr, minAmount: bigint)
-// Method:      spend(sig, amount, txPreimage)
-// Stateless but uses checkPreimage to enforce spending constraints.
 
 func exampleCovenantVault() {
-	fmt.Println("=== Example 8: Covenant Vault ===")
-	fmt.Println("  artifact, err := runar.CompileFromSource(\"examples/ts/covenant-vault/CovenantVault.runar.ts\")")
+	banner("8. CovenantVault")
+	artifact := compileContract("examples/ts/covenant-vault/CovenantVault.runar.ts")
+	provider := runar.NewMockProvider("testnet")
+	owner, recipient := signer(aliceKey), signer(bobKey)
+	fund(provider, owner, 1_000_000)
 
-	ownerKey, _ := ec.NewPrivateKey()
-	recipientKey, _ := ec.NewPrivateKey()
-	recipientAddr, _ := script.NewAddressFromPublicKey(recipientKey.PubKey(), true)
-	minAmount := uint64(10000)
-	spendAmount := uint64(15000)
+	// Constructor: (owner PubKey, recipient Addr, minAmount bigint)
+	recipientPKH := hash160Hex(pubKey(recipient))
+	const minAmount = 1_000
+	vault := runar.NewRunarContract(artifact, []interface{}{pubKey(owner), recipientPKH, int64(minAmount)})
+	_, _, err := vault.Deploy(provider, owner, runar.DeployOptions{Satoshis: 1_500})
+	must(err)
 
-	lockScript, _ := script.NewFromHex("aa")
-	fundTxIDHex := strings.Repeat("99", 32)
-	fundTxID, _ := chainhash.NewHashFromHex(fundTxIDHex)
-
-	spendTx := transaction.NewTransaction()
-	spendTx.AddInputWithOutput(&transaction.TransactionInput{
-		SourceTXID:       fundTxID,
-		SourceTxOutIndex: 0,
-		SequenceNumber:   transaction.DefaultSequenceNumber,
-	}, &transaction.TransactionOutput{
-		Satoshis:      100000,
-		LockingScript: lockScript,
+	// spend() requires the tx's outputs to be EXACTLY one P2PKH output paying
+	// minAmount to recipient (hash256 of that output == hashOutputs in the
+	// preimage), so the call is terminal: TerminalOutputs fixes the output set
+	// and the fee comes out of the contract balance. Both args are nil: sign
+	// with owner, compute the preimage.
+	txid, _, err := vault.Call("spend", []interface{}{nil, nil}, provider, owner, &runar.CallOptions{
+		TerminalOutputs: []runar.TerminalOutput{
+			{ScriptHex: runar.BuildP2PKHScript(recipientPKH), Satoshis: minAmount},
+		},
 	})
-	_ = spendTx.PayToAddress(recipientAddr.AddressString, spendAmount)
-
-	// OP_PUSH_TX signature
-	opPushTxSig, preimage, _ := signOpPushTx(spendTx, 0)
-
-	// Sign with owner's key
-	sigHash, _ := spendTx.CalcInputSignatureHash(0, sighash.AllForkID)
-	ownerSig, _ := ownerKey.Sign(sigHash)
-	ownerSigBytes := append(ownerSig.Serialize(), byte(sighash.AllForkID))
-
-	// scriptSig: <ownerSig> <amount> <opPushTxSig> <preimage>
-	amountBytes := big.NewInt(int64(spendAmount)).Bytes()
-	spendTx.Inputs[0].UnlockingScript = buildUnlockingScript(
-		ownerSigBytes, amountBytes, opPushTxSig, preimage,
-	)
-
-	fmt.Printf("  Spend TX: %d bytes, amount=%d (>= minAmount=%d)\n",
-		spendTx.Size(), spendAmount, minAmount)
-	fmt.Println("  scriptSig: <ownerSig> <amount> <opPushTxSig> <preimage>")
-	fmt.Println("  Verifies: checkSig && checkPreimage && amount >= minAmount")
-	fmt.Printf("  Rejection: amount=%d would fail (< %d)\n\n", 5000, minAmount)
+	must(err)
+	fmt.Println("vault paid recipient:", txid)
 }
-
-// =========================================================================
-// OP_PUSH_TX Deep Dive
-// =========================================================================
-
-func explainOpPushTx() {
-	fmt.Println("=== OP_PUSH_TX: How It Works ===")
-	fmt.Println()
-	fmt.Println("OP_PUSH_TX is a technique (not an opcode) allowing a locking script")
-	fmt.Println("to introspect the spending transaction. Used by stateful contracts")
-	fmt.Println("(Counter, FT, NFT, Auction) and covenant contracts (Vault).")
-	fmt.Println()
-	fmt.Println("Mechanism:")
-	fmt.Println("  1. Spender builds BIP-143 sighash preimage and pushes it on stack")
-	fmt.Println("  2. Locking script verifies via ECDSA with well-known keypair (k=1)")
-	fmt.Println("  3. OP_CHECKSIG confirms preimage matches current transaction")
-	fmt.Println()
-	fmt.Printf("  Private key:  1\n")
-	fmt.Printf("  Public key:   G = %s\n", hex.EncodeToString(opPushTxPubKey.Compressed()))
-	fmt.Println()
-	fmt.Println("go-sdk sighash preimage:")
-	fmt.Println("  preimage, _ := tx.CalcInputPreimage(idx, sighash.AllForkID)")
-	fmt.Println("  hash, _ := tx.CalcInputSignatureHash(idx, sighash.AllForkID)")
-	fmt.Println("  sig, _ := opPushTxKey.Sign(hash)")
-	fmt.Println()
-	fmt.Println("BIP-143 preimage layout:")
-	fmt.Println("  [0:4]   nVersion       [4:36]  hashPrevouts   [36:68]  hashSequence")
-	fmt.Println("  [68:104] outpoint       [104:]  scriptCode(var) amount(8) nSequence(4)")
-	fmt.Println("  [...-40] hashOutputs(32) nLocktime(4) sighashType(4)")
-	fmt.Println()
-	fmt.Println("Field extractors (used by contracts):")
-	fmt.Println("  extractOutputHash -- verifies output matches updated state")
-	fmt.Println("  extractLocktime   -- time-based logic (Auction deadline)")
-	fmt.Println("  extractAmount     -- value constraints (Covenant minAmount)")
-	fmt.Println()
-	fmt.Println("Reference: https://wiki.bitcoinsv.io/index.php/OP_PUSH_TX")
-	fmt.Println()
-}
-
-// =========================================================================
-// Main
-// =========================================================================
 
 func main() {
-	fmt.Println("Rúnar Go SDK Usage Examples")
-	fmt.Println("==========================")
-	fmt.Println()
-	fmt.Println("Dependencies:")
-	fmt.Println("  github.com/bsv-blockchain/go-sdk  -- BSV transaction building, signing, keys")
-	fmt.Println("  github.com/icellan/runar/compilers/go        -- Rúnar contract compilation")
-	fmt.Println()
-	fmt.Println("Compiler API (github.com/icellan/runar/compilers/go):")
-	fmt.Println("  CompileFromSource(path)   -- .runar.ts -> Artifact (passes 1-6)")
-	fmt.Println("  CompileSourceToIR(path)   -- .runar.ts -> ANFProgram (passes 1-4)")
-	fmt.Println("  CompileFromIR(path)       -- ANF JSON -> Artifact (passes 5-6)")
-	fmt.Println("  CompileFromIRBytes(data)  -- ANF bytes -> Artifact")
-	fmt.Println("  ArtifactToJSON(artifact)  -- Artifact -> JSON")
-	fmt.Println()
-	fmt.Println("go-sdk API (github.com/bsv-blockchain/go-sdk):")
-	fmt.Println("  ec.NewPrivateKey()                        -- Generate random keypair")
-	fmt.Println("  ec.PrivateKeyFromHex(hex)                 -- Import private key")
-	fmt.Println("  key.PubKey().Compressed()                 -- Get compressed public key bytes")
-	fmt.Println("  script.NewAddressFromPublicKey(pub, true) -- Derive BSV address")
-	fmt.Println("  transaction.NewTransaction()              -- Create transaction")
-	fmt.Println("  tx.AddInputFrom(txid, vout, script, sat)  -- Add UTXO input")
-	fmt.Println("  tx.PayToAddress(addr, sat)                -- Add P2PKH output")
-	fmt.Println("  tx.CalcInputPreimage(idx, flag)           -- BIP-143 preimage")
-	fmt.Println("  key.Sign(hash)                            -- ECDSA sign")
-	fmt.Println()
-
 	exampleP2PKH()
 	exampleEscrow()
 	exampleCounter()
@@ -653,15 +417,5 @@ func main() {
 	exampleAuction()
 	exampleOraclePriceFeed()
 	exampleCovenantVault()
-	explainOpPushTx()
-
-	fmt.Println("Contract Summary:")
-	fmt.Println("  P2PKH              | stateless | unlock(sig, pubKey)")
-	fmt.Println("  Escrow             | stateless | 4 methods, method index dispatch")
-	fmt.Println("  Counter            | stateful  | increment/decrement + OP_PUSH_TX")
-	fmt.Println("  SimpleFungibleToken| stateful  | transfer + OP_PUSH_TX")
-	fmt.Println("  SimpleNFT          | stateful  | transfer (OP_PUSH_TX) + burn (no preimage)")
-	fmt.Println("  Auction            | stateful  | bid/close + OP_PUSH_TX + locktime")
-	fmt.Println("  OraclePriceFeed    | stateless | Rabin sig verification")
-	fmt.Println("  CovenantVault      | stateless | OP_PUSH_TX for output constraints")
+	fmt.Println("\nAll examples completed.")
 }

@@ -108,8 +108,12 @@ function accepts(lockingHex: string, unlockingHex: string): boolean {
       otherInputs: [],
       outputs: [],
     }).validate();
-  } catch {
-    return false; // a thrown validation error is a failed spend
+  } catch (e) {
+    // F-0881: only the engine's own verdict counts as a refused spend. Any
+    // other throw (malformed hex, a missing context field, a harness bug) was
+    // silently scored as "the script rejected it".
+    if (e instanceof Error && /^Script evaluation error/.test(e.message)) return false;
+    throw e;
   }
 }
 

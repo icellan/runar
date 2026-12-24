@@ -53,6 +53,42 @@ describe('PostQuantumSLHDSANaiveInsecure256s (always-on shape checks)', () => {
   });
 });
 
+// F-1279: the substring checks above match raw source text, so the call name
+// could come from a comment or another scope. This reads the LOWERED `spend`
+// method instead: exactly one SLH-DSA verifier call, to the SHA2-256s builtin,
+// with the arguments in the documented roles and order (message, signature,
+// stored key), whose result is what the method asserts. Not proved: anything
+// about the verifier's bytes or behaviour (the real-signature cases below and
+// conformance own those).
+describe('PostQuantumSLHDSANaiveInsecure256s (lowered spend body)', () => {
+  type Binding = { name: string; value: Record<string, unknown> };
+
+  it('spend asserts exactly one verifySLHDSA_SHA2_256s(msg, sig, pubkey)', () => {
+    const r = compile(source, { fileName: FILE });
+    expect(r.success, r.diagnostics.map((d) => d.message).join('\n')).toBe(true);
+    const spend = r.anf!.methods.find((m) => m.name === 'spend');
+    expect(spend, 'the spend method must survive lowering').toBeDefined();
+
+    const body = spend!.body as unknown as Binding[];
+    const byName = new Map(body.map((b) => [b.name, b.value]));
+
+    const verifiers = body.filter(
+      (b) => b.value.kind === 'call' && String(b.value.func).startsWith('verifySLHDSA'),
+    );
+    expect(verifiers.map((b) => b.value.func)).toEqual(['verifySLHDSA_SHA2_256s']);
+
+    const call = verifiers[0]!.value as { args: string[] };
+    const roles = call.args.map((a) => {
+      const v = byName.get(a)!;
+      return `${v.kind}:${v.name}`;
+    });
+    expect(roles).toEqual(['load_param:msg', 'load_param:sig', 'load_prop:pubkey']);
+
+    const asserts = body.filter((b) => b.value.kind === 'assert');
+    expect(asserts.map((b) => b.value.value)).toEqual([verifiers[0]!.name]);
+  });
+});
+
 describe('PostQuantumSLHDSANaiveInsecure256s (real signatures)', () => {
   const params = SLH_SHA2_256s;
   const seed = new Uint8Array(3 * params.n);

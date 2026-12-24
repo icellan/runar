@@ -184,6 +184,10 @@ function familyOfLiteral(expr: Expression): LiteralFamily | null {
   // ByteString element (`FixedArray<bigint, 2> = [toByteString('ab'), 0n]`)
   // slip past this family check on every tier.
   if (isToByteStringLiteral(expr)) return 'ByteString';
+  // F-0405: `-<bigint literal>` is a literal initializer too (02-validate's
+  // `isLiteralExpression`); without this arm it had no family and a negated
+  // element in a boolean or ByteString slot was never judged.
+  if (expr.kind === 'unary_expr' && expr.op === '-' && expr.operand.kind === 'bigint_literal') return 'bigint';
   switch (expr.kind) {
     case 'bigint_literal': return 'bigint';
     case 'bool_literal': return 'boolean';
@@ -255,8 +259,19 @@ class ExpandContext {
     this.orderCond = 0;
   }
 
+  /**
+   * F-0412: names of the contract's private methods. ANF lowering resolves a
+   * bare-identifier call `name(...)` to the private method `name` when one
+   * exists (04-anf-lower's `isPrivateMethod`), so for the N-048 order guard
+   * such a call is a method call and may write state.
+   */
+  readonly privateMethods: ReadonlySet<string>;
+
   constructor(contract: ContractNode) {
     this.contract = contract;
+    this.privateMethods = new Set(
+      contract.methods.filter(m => m.visibility === 'private').map(m => m.name),
+    );
   }
 
   freshIdxName(): string {
@@ -490,6 +505,20 @@ class ExpandContext {
         // this every tier accepted `FixedArray<bigint, 2> = [1n, true]` and
         // emitted a DIFFERENT program (the boolean became the number 1, a hex
         // literal became a byte string under OP_ADD).
+        // F-0406: an array literal has no literal family, so the check below
+        // never judged one in a scalar slot; the slot kept it as an
+        // initializer ANF lowering cannot read, and silently became a
+        // constructor parameter.
+        if (slotInit !== undefined && slotInit.kind === 'array_literal') {
+          const declared = meta.elementType.kind === 'primitive_type' ? meta.elementType.name : 'FixedArray';
+          this.errors.push(makeDiagnostic(
+            `Property '${meta.rootName}' initializer element ${i} is an array literal, ` +
+            `but the FixedArray element type is '${declared}'`,
+            'error',
+            loc,
+          ));
+          continue;
+        }
         if (slotInit !== undefined) {
           const want = familyOfElementType(meta.elementType);
           const got = familyOfLiteral(slotInit);
@@ -880,7 +909,7 @@ class ExpandContext {
         const callee = this.rewriteExpression(expr.callee, prelude);
         this.orderRead = readBeforeCallee;
         const args = expr.args.map(a => this.rewriteExpression(a, prelude));
-        if (isEffectfulCall(expr)) this.orderEffect = true;
+        if (isEffectfulCall(expr, this.privateMethods)) this.orderEffect = true;
         return { ...expr, callee, args };
       }
 
@@ -1106,7 +1135,7 @@ class ExpandContext {
     // Hoist the index if impure — any sub-expressions inside `initExpr.index`
     // are also rewritten (for chained array accesses inside the index).
     const prelude: Statement[] = [];
-    const indexRef = this.rewriteAndHoistIndex(initExpr.index, prelude, loc);
+    const rawIndexRef = this.rewriteAndHoistIndex(initExpr.index, prelude, loc);
 
     const N = meta.slotNames.length;
     if (N < 2) {
@@ -1118,6 +1147,10 @@ class ExpandContext {
       };
       return { prelude, fallbackInit, dispatch: [] };
     }
+
+    // F-0168: only a dispatch compares the index, so the copy is needed
+    // (and made) only past the length-1 return above.
+    const indexRef = this.hoistIfNamesTarget(rawIndexRef, target, prelude, loc);
 
     // Fallback = last slot (matches the ternary's out-of-range branch).
     const fallbackInit: PropertyAccessExpr = {
@@ -1250,7 +1283,7 @@ class ExpandContext {
     // index THEN value, but the value is rewritten first so hoisted names are
     // allocated as before; for the N-048 order checks the value's nested
     // reads are judged as if the target index had already been evaluated.
-    this.orderEffect = exprHasEffect(indexAccess.index);
+    this.orderEffect = exprHasEffect(indexAccess.index, this.privateMethods);
     this.orderRead = exprHasRead(indexAccess.index);
     const rewrittenValue = this.rewriteExpression(stmt.value, prelude);
     // Index rewrite. The target index is the first thing evaluated.
@@ -1300,7 +1333,7 @@ class ExpandContext {
     // A side-effecting value is hoisted to `__val_K` in front of the dispatch,
     // which reads a pure (unhoisted) index only afterwards: that would move
     // the value's effect ahead of the index read (N-048).
-    if (isPureReference(rewrittenIndex) && exprHasEffect(stmt.value)) {
+    if (isPureReference(rewrittenIndex) && exprHasEffect(stmt.value, this.privateMethods)) {
       this.errors.push(makeDiagnostic(HOIST_ORDER_DIAGNOSTIC, 'error', loc));
     }
 
@@ -1471,6 +1504,31 @@ class ExpandContext {
   }
 
   /**
+   * F-0168: copy a bare identifier or property index into a fresh `__idx_K`
+   * when it names the target of a statement-form read. The fallback
+   * assignment writes the target before the dispatch compares the index, so
+   * `x = this.arr[x]` and `this.st = this.next[this.st]` would compare the
+   * overwritten value, and a shadowing `const x = this.arr[x]` in an inner
+   * block would compare the new binding. Any other index is returned as is.
+   */
+  private hoistIfNamesTarget(
+    indexRef: Expression,
+    target: Expression,
+    prelude: Statement[],
+    loc: SourceLocation | undefined,
+  ): Expression {
+    const same =
+      (indexRef.kind === 'identifier' && target.kind === 'identifier' && indexRef.name === target.name) ||
+      (indexRef.kind === 'property_access' && target.kind === 'property_access' &&
+        indexRef.property === target.property);
+    if (!same) return indexRef;
+    const name = this.freshIdxName();
+    const safeLoc: SourceLocation = loc ?? { file: '<synthetic>', line: 0, column: 0 };
+    prelude.push({ kind: 'variable_decl', name, mutable: false, init: indexRef, sourceLocation: safeLoc });
+    return { kind: 'identifier', name, sourceLocation: safeLoc };
+  }
+
+  /**
    * If the expression is impure (anything other than identifier /
    * literal / property_access), hoist it to a fresh `const` binding in
    * `prelude` and return an identifier reference. Otherwise return the
@@ -1515,34 +1573,43 @@ const HOIST_ORDER_DIAGNOSTIC =
 
 /**
  * A call is treated as side-effecting unless its callee is a bare
- * identifier (a built-in function). Method calls — output intrinsics and
+ * identifier naming a built-in function. Method calls — output intrinsics and
  * inlined private methods, which may write state — count as effects.
+ *
+ * F-0412: a bare identifier that names a private method is such a method call
+ * (ANF lowering resolves it to the method before any builtin), so it counts as
+ * an effect too, exactly like `this.name(...)`.
  */
-function isEffectfulCall(expr: Extract<Expression, { kind: 'call_expr' }>): boolean {
-  return expr.callee.kind !== 'identifier';
+function isEffectfulCall(
+  expr: Extract<Expression, { kind: 'call_expr' }>,
+  privateMethods: ReadonlySet<string>,
+): boolean {
+  if (expr.callee.kind !== 'identifier') return true;
+  return privateMethods.has(expr.callee.name);
 }
 
 /** Syntactic: does evaluating `expr` perform a side effect? */
-function exprHasEffect(expr: Expression): boolean {
+function exprHasEffect(expr: Expression, privateMethods: ReadonlySet<string>): boolean {
+  const has = (e: Expression): boolean => exprHasEffect(e, privateMethods);
   switch (expr.kind) {
     case 'increment_expr':
     case 'decrement_expr':
       return true;
     case 'call_expr':
-      return isEffectfulCall(expr) || expr.args.some(exprHasEffect);
+      return isEffectfulCall(expr, privateMethods) || expr.args.some(has);
     case 'binary_expr':
-      return exprHasEffect(expr.left) || exprHasEffect(expr.right);
+      return has(expr.left) || has(expr.right);
     case 'unary_expr':
-      return exprHasEffect(expr.operand);
+      return has(expr.operand);
     case 'member_expr':
-      return exprHasEffect(expr.object);
+      return has(expr.object);
     case 'ternary_expr':
-      return exprHasEffect(expr.condition) || exprHasEffect(expr.consequent) ||
-        exprHasEffect(expr.alternate);
+      return has(expr.condition) || has(expr.consequent) ||
+        has(expr.alternate);
     case 'index_access':
-      return exprHasEffect(expr.object) || exprHasEffect(expr.index);
+      return has(expr.object) || has(expr.index);
     case 'array_literal':
-      return expr.elements.some(exprHasEffect);
+      return expr.elements.some(has);
     default:
       return false;
   }

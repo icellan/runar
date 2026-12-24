@@ -134,8 +134,8 @@ PropertyAssignment
 ### Rules
 
 - The constructor MUST call `super(...)` as its first statement.
-- The `super(...)` call MUST pass **all** declared properties in declaration order.
-- Every property MUST be assigned exactly once in the constructor body (via `this.x = ...`).
+- The `super(...)` call MUST pass **all** declared properties that have no declaration initializer, in declaration order.
+- Every property that has no declaration initializer MUST be assigned exactly once in the constructor body (via `this.x = ...`). A property with an initializer (§4) need not be passed to `super(...)` or assigned: the initializer is its value. The compilers do not yet reject passing it or assigning it anyway; a constructor assignment to such a property is dropped without a diagnostic, so do not write one.
 - The constructor defines the contract's deployment parameters -- the values passed become the locking script.
 
 ---
@@ -167,7 +167,7 @@ MethodBody
 
 - Public methods are **entry points** -- they correspond to spending paths in the locking script.
 - Public methods MUST return `void`.
-- Public methods MUST end with an `assert(...)` call as their final statement. This assert encodes the spending condition: if it fails, the transaction is invalid.
+- A public method of a `SmartContract` MUST end with an `assert(...)` call as its final statement, or with an `if`/`else` whose branches both end with one. This assert encodes the spending condition: if it fails, the transaction is invalid. Two base classes differ: a public method of an `UnsafeSmartContract` may instead end with a terminal `asm({...})` whose `out_arity` is 1 (an `if`/`else` whose branches each end in an `assert(...)` or such an `asm` also counts); and a public method of a `StatefulSmartContract` that changes state or emits an output (`addOutput`, `addRawOutput` or `addDataOutput`, directly or through a private helper) has no final-`assert` requirement, because the compiler appends the state-continuation check after its body, so such a method may end in a state assignment (for example `this.count++;`). A terminal stateful method, one that neither changes state nor emits an output, gets no continuation check and MUST still end with `assert(...)`; the compiler rejects it otherwise.
 - Public methods MUST NOT contain a `return` statement, in either spelling. This is a consequence of the two rules above and of the fact that `return` has no early-exit semantics (see §9, Statement Restrictions): `return e;` would return a value from a `void` method, and `return;` would let the method terminate without reaching the `assert` that encodes its spending condition. Restructure the guard as an `if`/`else`, or move the logic into a private helper, where `return` is allowed.
 - Parameters of public methods form part of the **unlocking script** (scriptSig).
 
@@ -362,6 +362,7 @@ Statement
     | AssignmentStatement
     | IfStatement
     | ForStatement
+    | IncrementStatement
     | ExpressionStatement
     | ReturnStatement
     ;
@@ -376,6 +377,11 @@ AssignmentStatement
 
 AssignmentOperator
     = '=' | '+=' | '-=' | '*=' | '/=' | '%='
+    ;
+
+IncrementStatement
+    = AssignmentTarget ( '++' | '--' ) ';'
+    | ( '++' | '--' ) AssignmentTarget ';'
     ;
 
 AssignmentTarget
@@ -394,7 +400,7 @@ Block
     ;
 
 ForStatement
-    = 'for' '(' ('let' | 'var') Identifier ':' 'bigint' '=' Expression ';'
+    = 'for' '(' ('let' | 'var') Identifier [ ':' 'bigint' ] '=' Expression ';'
                 ( Identifier RelOp Expression | Expression RelOp Identifier ) ';'
                 Identifier ( '++' | '--' ) ')' Block
     ;
@@ -424,19 +430,24 @@ ReturnStatement
 
 ### Statement Restrictions
 
+- **Assignment targets**: the target of `=`, of a compound assignment and of `++` / `--` MUST be a local variable, a parameter, a contract property (`this.x`) or an element of a `FixedArray` property (`this.arr[i]`, with exactly as many indices as the property's declared `FixedArray` nesting: `this.grid[0][1]` on a two-dimensional `grid`). A conditional (`(c ? this.a : this.b) = 5n`), an array or tuple pattern (`[this.a, this.b] = [this.b, this.a]`), a call, an arithmetic expression, a literal, an element indexed past its property's nesting (`this.arr[i][0n] = 5n` on a one-dimensional `arr`), and an element of a `FixedArray` property reached through anything but the contract (`x.arr[0n] = 5n`) are compile errors in all seven compilers on every surface where the spelling parses (F-0034; `conformance/negatives/f0034-non-lvalue-assignment-target.test.ts` is the seven-tier gate and lists the shapes it pins). Swap two properties through an explicit temporary. A contract receiver or a target wrapped in parentheses or an `as` cast is the receiver or target itself: `(this).a = 5n`, `(this as T).a = 5n`, `(this.a) = 5n` and `(this.a as bigint) = 5n` on the TypeScript surface, and `(this).a = v` on the Java surface, compile to the script of `this.a = ...` in all seven compilers, and the rules that apply to `this.a` (readonly, affine use) apply to the wrapped spelling (F-0039; `conformance/negatives/f0039-wrapped-this-receiver.test.ts`). The rule is not yet uniform outside those shapes, and nothing here should be read as claiming it is: a non-null assertion (`this!.a = 5n`, `this.a! = 5n`) is the plain write in the TypeScript, Go and Rust compilers and a parse error in the other four, whose TypeScript-surface parsers have no postfix `!`; a parenthesised or dereferenced receiver on the Go, Python and Move surfaces (`(c).A = v`, a statement-leading `(self).a = v`, `(*contract).a = v`) is the plain write in some compilers and a parse or type error in others; and `self = 5` on the Python and Ruby surfaces declares a local in some compilers and is refused in others. In each of these a compiler that accepts the spelling emits the plain write (or, for `self = 5`, a local); none drops the write.
+
 - **Variable declarations**: `const` variables cannot be reassigned. `let` variables can be reassigned but not re-declared in the same scope. Neither can `const` (or `var`), in any combination. A scope is one statement list -- a method or constructor body, an `if` branch, an `else` branch, a loop body -- and a method's parameters belong to its body's top-level scope, so `let p = ...` at the top of a method whose parameter is `p` is a re-declaration; a loop's iterator belongs to the loop header, not to its body. A declaration in a nested statement list that reuses an outer name is not a same-scope re-declaration and is not refused by this rule (N-509; `conformance/negatives/n509-redeclare-same-scope-parity.test.ts` is the seven-tier gate). `var` is accepted as a spelling of `let` -- a mutable local with identical semantics and identical emitted script (no function-scope hoisting, no use-before-declaration) -- on the TypeScript surface, in statement position and in a `for` initializer, in all seven compilers (N-054). A declaration list declares **exactly one** variable -- `let a = 1n, b = 2n;` is an error, in statement position and in a for-initializer alike. The VariableDeclaration production above already admits only one declarator; the rule is restated here because it is enforced, not merely implied.
   - Like the for-loop left-hand-side rule, this is a spending-condition rule. Every declarator after the first used to be discarded before the AST was built, and the value is not always what is lost: a private helper carrying the contract's guard, called from a for-initializer's second declarator, compiled to byte-identical output to the same loop with the declarator deleted (`008b519c77` either way), and `@bsv/sdk` `Spend.validate()` accepted a value the guard exists to reject. The dropped name is never referenced again, so nothing downstream can catch it as an undeclared variable. (W5; `conformance/negatives/N43-multi-declarator-statement.runar.ts` and `N44-for-init-extra-declarator.runar.ts` are the seven-tier gates.)
+  - On the `.runar.py` and `.runar.rb` surfaces there is no declaration keyword: a plain `name = expr` declares a local when `name` is not yet a local of the method, and assigns otherwise. A parameter is not a local in that sense, so `b = b + 1` on a parameter `b` is a declaration. At the top level of a method it is refused by the rule above. Inside an `if` branch or a loop body it would be a block-local that shadows the parameter, leaving the parameter unchanged after the block, and it is refused with its own diagnostic; copy the parameter into a local before the block and assign to that. The compound form `b += 1` is an assignment and is accepted. (F-0035; `conformance/negatives/f0035-py-rb-parameter-rebind-in-block.test.ts` is the seven-tier gate.)
+  - On the same two surfaces a `for` loop variable must not name a parameter or a local already bound in the method, nor a property of the contract (a bare name that is not a local reads the property on these surfaces). Python and Ruby keep the last iterated value in the variable after the loop, while Rúnar scopes the loop variable to the loop body, so a read after the loop would see the old value; the loop is refused with its own diagnostic. This also refuses a nested loop that reuses the enclosing loop's variable name. Two sequential loops may reuse one name. (F-0428; `conformance/negatives/f0428-py-rb-loop-variable-rebind-parity.test.ts` is the seven-tier gate.)
 - **For loops**: MUST be bounded. The loop bound (the right-hand side of the comparison) MUST be a compile-time constant integer literal or `const` variable initialized to a literal. The **left**-hand side of the comparison MUST be the loop variable itself -- not a computed expression (`i + 1n < 2n`), and not a different variable (`j < 3n`). The loop variable MUST use simple increment (`++`) or decrement (`--`). Nested loops are allowed but the total unrolled iteration count must be statically determinable.
   - The reversed spelling is accepted. When the RIGHT-hand side of a `<`, `<=`, `>` or `>=` condition is the loop variable and the left-hand side is not, the parser swaps the operands and mirrors the operator before any rule above is checked: `10n > i` is `i < 10n`, `10n >= i` is `i <= 10n`, `0n < i` is `i > 0n`, `0n <= i` is `i >= 0n`. The two spellings compile to byte-identical script in every compiler and on every input format with a loop comparison (TypeScript, Solidity-like, Move `while`, Go, Zig `while`, Java). Nothing else is rewritten, so `i + 1n < 2n` and `j < 3n` are still rejected, and a mirrored condition still has to agree with the update direction. (N-115; `conformance/negatives/n115-reversed-loop-condition-parity.test.ts` is the seven-tier gate.)
   - The left-hand-side rule is a spending-condition rule, not a style rule. The loop is unrolled at compile time as `start + k*step` and the trip count comes from the bound alone, so `for (let i = 0n; i + 1n < 2n; i++)` runs ONCE in the source language and TWICE in the emitted script. A contract whose first lap checks a signature and whose second lap overwrites the result spends on an EMPTY signature: measured through `@bsv/sdk` `Spend.validate()`, `i + 1n < 2n` accepted it and the semantically identical `i < 1n` rejected it. (W4; `conformance/negatives/N40-loop-computed-condition-left.runar.ts` and `N41-loop-condition-stray-variable.runar.ts` are the seven-tier gates.)
   - The comparison direction MUST agree with the update: `<` / `<=` with `++`, `>` / `>=` with `--`. (`conformance/negatives/N42-loop-direction-mismatch.runar.ts`.)
+  - The loop variable is read-only inside the loop body: `i = e`, `i += e`, `i++` and `--i` on it are refused, in any expression position and at any nesting depth. The trip count comes from the loop header alone and the loop variable is rebound on every lap, so a write to it could not change which laps run -- a lap the source skips would still execute. A body-local declaration of the same name, or a nested loop reusing it, is a different binding and stays writable. (`conformance/negatives/f0028-loop-variable-read-only.test.ts`.)
 - **Output intrinsics in a loop body**: `this.addOutput`, `this.addRawOutput` and `this.addDataOutput` MUST NOT be called inside a loop body, directly or through a private helper called there. A loop body lowers into its own scope whose declared outputs never reach the method's output list, so the state continuation would commit to fewer outputs than the transaction actually creates -- a covenant no shipped SDK can spend, whose successor is unspendable. Declare the outputs at the method's top level. (R-127; `conformance/negatives/N30-output-intrinsic-in-loop.runar.ts` is the seven-tier gate.)
 - **While loops, do-while loops**: **disallowed**.
 - **Switch statements**: **disallowed** (use if/else chains).
 - **Labeled statements, break, continue**: **disallowed**.
 - **Throw statements**: **disallowed** (use `assert(false)`).
 - **Try/catch/finally**: **disallowed**.
-- **Return statements**: legal only in a **private** method, where `return e;` supplies the value the call site is inlined with (`spec/semantics.md` §4.6). There is **no early exit** in Rúnar: statement sequencing (`spec/semantics.md` §4.7) is unconditional, so a `return` never skips the statements that follow it. A `return` in a **public** method is an **error** (see §6, Public Methods).
+- **Return statements**: legal only in a **private** method, where `return e;` supplies the value the call site is inlined with (`spec/semantics.md` §4.6). There is **no early exit** in Rúnar: statement sequencing (`spec/semantics.md` §4.7) is unconditional, so a `return` never skips the statements that follow it. A `return` in a private method MUST therefore be in **tail position** (`spec/semantics.md` §4.6): the last statement of the method, of an arm of a trailing `if`, or of the then-arm of a guard `if (c) { ...; return x; }` with no `else`, whose following statements the compiler moves into the `else` arm. A `return` in a loop body, in any other `if`, or followed by another statement is an **error** (`conformance/negatives/f0040-non-tail-return.test.ts`). A `return` in a **public** method is an **error** (see §6, Public Methods).
 
 ---
 
@@ -599,6 +610,29 @@ Reserved words follow TypeScript conventions. Additionally, the following are re
 - All type names listed in section 8
 - All built-in function names (e.g., `assert`, `checkSig`, `hash256`, `hash160`)
 
+On every source format except `.runar.ts` a private method may not take the
+place of a built-in function it is named like. Names are compared ignoring case and underscores, so
+`_check_sig`, `checkSig` and `check_sig_` all count as `checkSig`. The refusal
+reads `Private method '<name>' is named like a built-in function`:
+
+- `.runar.py`, `.runar.rs`, `.runar.go`, `.runar.move`: a bare call spelled like
+  a built-in (`check_sig(...)`, `runar.CheckSig(...)`, `runar::check_sig(...)`)
+  is refused when the contract has such a private method or free function. The
+  method stays legal while it is only called through its receiver
+  (`self.check_sig(...)`, `c.checkSig(...)`). On these formats the surface's
+  built-in alias spellings also count as the built-in they alias:
+  `int_to_str` as `int2str` on `.runar.py`; `reverse_byte_string` as
+  `reverseBytes` and `bool_cast` as `bool` on `.runar.rs` and `.runar.move`;
+  `bin2num_big` / `num2bin_big` as `bin2num` / `num2bin` on `.runar.rs`.
+- `.runar.go`, in addition: a `runar.`-qualified reference (`runar.PubKey(a)`,
+  `runar.Bn254FieldNegP(a)`) always means the runar package, never a contract
+  function. When the contract declares a function or method spelled the same
+  way (ignoring case and underscores), the reference is refused with
+  `Contract function '<name>' is spelled like 'runar.<X>'`. A name spelled like
+  a built-in is refused by the rule above instead.
+- `.runar.zig`, `.runar.rb`, `.runar.sol`, `.runar.java`: such a private method
+  is refused where it is declared.
+
 ---
 
 ## 13. Built-in Functions
@@ -660,6 +694,8 @@ BuiltinFunction_PQ
     ;
 ```
 
+**Interoperability.** `verifySLHDSA_SHA2_128s` and `verifySLHDSA_SHA2_128f` are FIPS 205 (SHA-256). `verifySLHDSA_SHA2_192s`, `_192f`, `_256s` and `_256f` are SHA-256-only variants at the 192/256 parameter shapes, not FIPS 205: FIPS 205 needs SHA-512 for those sets, which Bitcoin Script cannot express (issue #137), so a standard SLH-DSA-SHA2-192/256 signature will not verify. See `docs/language-reference.md`.
+
 ### Elliptic Curve (secp256k1)
 
 ```ebnf
@@ -689,14 +725,22 @@ BuiltinFunction_NistEC
     | 'p384Negate'             /* p384Negate(p: P384Point): P384Point */
     | 'p384OnCurve'            /* p384OnCurve(p: P384Point): boolean */
     | 'p384EncodeCompressed'   /* p384EncodeCompressed(p: P384Point): ByteString */
-    | 'verifyECDSA_P256'       /* verifyECDSA_P256(msgHash: ByteString, sig: ByteString, pubKey: ByteString): boolean */
-    | 'verifyECDSA_P384'       /* verifyECDSA_P384(msgHash: ByteString, sig: ByteString, pubKey: ByteString): boolean */
+    | 'verifyECDSA_P256'       /* verifyECDSA_P256(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean */
+    | 'verifyECDSA_P384'       /* verifyECDSA_P384(msg: ByteString, sig: ByteString, pubKey: ByteString): boolean */
     ;
 ```
 
-The NIST curves are a separate production because they carry a separate script
--size warning: a single `verifyECDSA_P256` call exceeds the BSV default
-`maxscriptsizepolicy` on its own. See `docs/language-reference.md`.
+The NIST curves are a separate production because of their script size: a
+single `verifyECDSA_P256` call exceeds the BSV default `maxscriptsizepolicy` on
+its own. The compiler emits no size diagnostic for it (or for anything else, see
+`spec/semantics.md`); the size is documented, not gated. See
+`docs/language-reference.md`.
+
+Both verifiers hash their first argument with SHA-256 inside the script
+(`e = SHA-256(msg)`, all 32 bytes, no truncation): `msg` is the raw message,
+not a digest. `verifyECDSA_P384` does NOT use SHA-384 (Bitcoin Script has no
+SHA-512 family, #137), so standard `SHA384withECDSA` signatures never verify;
+the P-384 signer must use ECDSA-with-SHA-256.
 
 ### Byte-String Operations
 
@@ -787,6 +831,8 @@ BuiltinFunction_Preimage
     ;
 ```
 
+> **Note:** `extractScriptCode` returns `CompactSize(len) || scriptCode` (the bytes at preimage offset 104 up to 52 bytes before the end), i.e. the result INCLUDES the CompactSize length prefix: 1 byte for scripts shorter than 253 bytes, `0xfd` + 2 little-endian bytes up to 65535 bytes, `0xfe` + 4 bytes above that. The split points are computed at run time from the preimage length, not at compile time. A contract that compares the result with expected script bytes must strip the prefix first.
+
 > **Note:** Despite the name, `extractInputIndex` returns the **prevout output index** (the index of the output in the *previous* transaction that created the UTXO being spent), NOT the spending input's position in the current transaction's input list.
 
 ### State Management (StatefulSmartContract only)
@@ -842,6 +888,17 @@ BuiltinFunction
     ;
 ```
 
+The built-in constants the type checker also knows (its `KNOWN_GLOBALS`) are:
+
+```ebnf
+BuiltinConstant
+    = 'EC_P'      /* secp256k1 field prime, bigint */
+    | 'EC_N'      /* secp256k1 group order, bigint */
+    | 'EC_G'      /* secp256k1 generator point, Point */
+    | 'SigHash'   /* namespace: SigHash.ALL, SigHash.FORKID, ... */
+    ;
+```
+
 **What "complete" excludes.** The productions above cover every builtin that is
 part of the Rúnar language in ALL SEVEN tiers. They deliberately do not list the
 EVM/STARK proof-system primitives — BabyBear (`bb*`), KoalaBear (`kb*`), BN254
@@ -856,9 +913,12 @@ define it.
 reads the type checker's own tables and requires every non-Go-only builtin to
 appear here.
 
-**Intent intrinsics.** The three in `BuiltinFunction_Intent` are cross-tier
-compiler intrinsics, not library calls: each lowers to an auto-injected witness
-parameter plus the assertions that bind it to the spending transaction.
+**Intent intrinsics.** The four in `BuiltinFunction_Intent` are cross-tier
+compiler intrinsics, not library calls. `requireOutputP2PKH` and
+`extractPrevOutputScript` each lower to an auto-injected witness parameter plus
+the assertions that bind it to the spending transaction; `currentBlockHeight`
+and `continuationAmount` desugar to reads of the preimage's `nLockTime` and of
+`_newAmount` (both described below and under the continuation hash above).
 
 `requireOutputP2PKH(i, pubKeyHash, amount)` asserts that output `i` of the
 spending transaction is a standard 34-byte P2PKH paying `amount` to

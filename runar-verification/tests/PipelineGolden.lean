@@ -1192,7 +1192,7 @@ number. It is pinned from both sides:
 -- 2026-12-12 (Wave 5a-3): 5 secp256k1 fixtures (`convergence-proof`, `ec-demo`,
 -- `ec-primitives`, `ec-unit`, `schnorr-zkp`) live-matched byte-exact:
 -- 102 = baselineMatches (80) + (22 - 0). Every non-Go-only fixture is byte-exact!
-def expectedByteExact : Nat := 102
+def expectedByteExact : Nat := 103
 
 /--
 Number of fixtures the run must DISCOVER under `conformance/tests`.
@@ -1231,7 +1231,7 @@ the terminal assert).
 2026-12-07: 102 -> 103 for `post-quantum-wots-plus` (RFC 8391 verifyWOTSPlus;
 byte-exact via `Stack/WotsPlus.lean`, in `baselineMatches`).
 -/
-def expectedFixtureTotal : Nat := 103
+def expectedFixtureTotal : Nat := 104
 
 def baselineMatches : List String := [
   -- 2026-09 R-010 Lean port: 20 pre-R-010 matches plus 19 recovered
@@ -1265,6 +1265,7 @@ def baselineMatches : List String := [
   "fixed-array-write",
   "function-patterns",
   "go-dsl-bytestring-literal",
+  "helper-loop-iterator-shadow",
   "hex-to-bytes-initializer",
   "if-else",
   "if-without-else",
@@ -1621,7 +1622,7 @@ double-push bug in `lowerIf` was closed. Baseline 33 → 34.
 -/
 example : baselineMatches.length + goOnlyFixtures.length
         + cryptoAxiomPending.length + mathBuiltinsPending.length
-        + lowerDivergencePending.length = 103 := by rfl
+        + lowerDivergencePending.length = 104 := by rfl
 
 /-! ### Finding #24 — the hand-maintained counts are pinned to the buckets
 

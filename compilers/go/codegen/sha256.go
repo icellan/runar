@@ -17,7 +17,10 @@
 //	Alt: [initState(32 bytes BE)]
 package codegen
 
-import "math/big"
+import (
+	"math/big"
+	"sync"
+)
 
 // SHA-256 round constants
 var sha256K = [64]uint32{
@@ -443,21 +446,26 @@ func generateCompressOps(guardOperands bool) []StackOp {
 	return em.ops
 }
 
-// Cache the ops since they're identical every time
-var sha256CompressOpsCache []StackOp
-var sha256GuardedCompressOpsCache []StackOp
+// Cache the ops since they're identical every time. The once guards make the
+// first fill safe when several compilations run concurrently (F-0326).
+var (
+	sha256CompressOpsCache        []StackOp
+	sha256CompressOpsOnce         sync.Once
+	sha256GuardedCompressOpsCache []StackOp
+	sha256GuardedCompressOpsOnce  sync.Once
+)
 
 func getCompressOps() []StackOp {
-	if sha256CompressOpsCache == nil {
+	sha256CompressOpsOnce.Do(func() {
 		sha256CompressOpsCache = generateCompressOps(false)
-	}
+	})
 	return sha256CompressOpsCache
 }
 
 func getGuardedCompressOps() []StackOp {
-	if sha256GuardedCompressOpsCache == nil {
+	sha256GuardedCompressOpsOnce.Do(func() {
 		sha256GuardedCompressOpsCache = generateCompressOps(true)
-	}
+	})
 	return sha256GuardedCompressOpsCache
 }
 

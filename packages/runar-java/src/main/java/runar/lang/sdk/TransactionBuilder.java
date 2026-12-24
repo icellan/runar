@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import runar.lang.sdk.RunarArtifact.StateField;
+
 /**
  * Builds deploy and call transactions. Parity target:
  * {@code packages/runar-go/sdk_deployment.go} and
@@ -33,6 +35,15 @@ public final class TransactionBuilder {
      * constructor args into the artifact template and outputs
      * {@code satoshis} to that locking script. Any remaining input
      * value (minus fees) goes to {@code changeAddress}.
+     *
+     * <p>F-0145: the locking script is the one {@link RunarContract#deploy}
+     * funds, so a stateful contract carries {@code OP_RETURN || state} with
+     * the initial state derived from the constructor args and the fields'
+     * {@code initialValue}s. It used to be rendered with no state at all,
+     * ending in a bare {@code 6a}: an output whose first spend cannot
+     * rebuild its own state continuation, so the funds were stuck. A state
+     * field whose initial value cannot be derived is refused rather than
+     * deployed.
      */
     public static DeployResult buildDeployTransaction(
         RunarArtifact artifact,
@@ -42,7 +53,20 @@ public final class TransactionBuilder {
         long satoshis,
         String changeAddress
     ) {
-        String lockingScript = ContractScript.renderLockingScript(artifact, constructorArgs, null);
+        RunarContract contract = new RunarContract(artifact, constructorArgs);
+        if (artifact.isStateful()) {
+            for (StateField f : artifact.stateFields()) {
+                if (contract.state(f.name()) == null) {
+                    throw new IllegalArgumentException(
+                        "TransactionBuilder.buildDeployTransaction: " + artifact.contractName()
+                            + " state field \"" + f.name() + "\" has no initial value: it has no "
+                            + "initialValue and no constructor arg supplies it. Refusing to deploy "
+                            + "an output whose state section does not describe the contract"
+                    );
+                }
+            }
+        }
+        String lockingScript = contract.lockingScript();
         return buildDeployWithLockingScript(lockingScript, provider, signer, satoshis, changeAddress);
     }
 

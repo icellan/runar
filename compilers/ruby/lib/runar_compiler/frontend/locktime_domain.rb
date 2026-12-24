@@ -152,6 +152,46 @@ module RunarCompiler
         e.is_a?(CallExpr) && e.callee.is_a?(Identifier) && e.callee.name == name
       end
 
+      # Bare callees anf_lower.rb's _lower_call_expr takes as an intrinsic BEFORE
+      # it looks the name up among the private methods: a private helper of that
+      # name called bare is never emitted, the intrinsic is (F-0175). Kept equal
+      # to the lowerer by
+      # conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+      LOWERER_FIRST = [
+        # F-0175 lowerer-first: begin
+        "toByteString", # only with one byte-string literal argument
+        "super",
+        "assert",
+        "checkPreimage", # only with at least one argument
+        "extractPrevOutputScript",
+        "requireOutputP2PKH",
+        "continuationAmount",
+        "currentBlockHeight",
+        "asm",
+        # F-0175 lowerer-first: end
+      ].freeze
+
+      # True when the lowerer emits the intrinsic for this bare call, not a
+      # private helper.
+      def self.lowers_as_intrinsic?(name, args)
+        return false unless LOWERER_FIRST.include?(name)
+        return args.length == 1 && args[0].is_a?(ByteStringLiteral) if name == "toByteString"
+        return args.length >= 1 if name == "checkPreimage"
+
+        true
+      end
+
+      # The private helper a call names, as the ANF lowerer resolves it: this.h /
+      # member h, or a bare h (F-0175) unless the lowerer takes that bare call as
+      # an intrinsic first; nil for any other callee.
+      def self.helper_call_name(e)
+        callee = e.callee
+        return callee.property if callee.is_a?(PropertyAccessExpr) || callee.is_a?(MemberExpr)
+        return callee.name if callee.is_a?(Identifier) && !lowers_as_intrinsic?(callee.name, e.args || [])
+
+        nil
+      end
+
       # currentBlockHeight() pins itself (anf_lower.rb); mirrors locktime-domain.ts.
       def self.read?(e)
         call_to?(e, "extractLocktime")
@@ -252,23 +292,24 @@ module RunarCompiler
         when Identifier then names[e.name] || NONE
         when BinaryExpr then PROPAGATE.include?(e.op) ? any.call(e.left, e.right) : NONE
         when UnaryExpr then PROPAGATE_UNARY.include?(e.op) ? any.call(e.operand) : NONE
+        # F-0177: a ++/-- value carries its operand's taint, as `t + 1n` does.
+        when IncrementExpr, DecrementExpr then any.call(e.operand)
         when TernaryExpr then any.call(e.consequent, e.alternate)
         when CallExpr
-          # A builtin (identifier callee) derives from its arguments.
-          next_level = nil
-          if e.callee.is_a?(Identifier)
-            next_level = any.call(*(e.args || []))
+          # A private helper's return carries the locktime taint into the
+          # caller (inlined, this.height() IS its returned expression). A bare
+          # h(...) naming a private method is that helper too (F-0175), as the
+          # ANF lowerer resolves it.
+          name = helper_call_name(e)
+          lv = (helper_return.call(name, (e.args || []).map { |a| expr_level(a, names, helper_return) }) if name && helper_return)
+          if !lv.nil?
+            lv
+          elsif e.callee.is_a?(Identifier)
+            # A builtin (identifier callee) derives from its arguments.
+            any.call(*(e.args || []))
           else
-            # A private helper's return carries the locktime taint into the
-            # caller (inlined, this.height() IS its returned expression).
-            callee = e.callee
-            name = callee.is_a?(PropertyAccessExpr) || callee.is_a?(MemberExpr) ? callee.property : nil
-            if name && helper_return
-              lv = helper_return.call(name, (e.args || []).map { |a| expr_level(a, names, helper_return) })
-              next_level = lv
-            end
+            NONE
           end
-          next_level || NONE
         else NONE
         end
       end
@@ -291,9 +332,124 @@ module RunarCompiler
         out
       end
 
+      # F-0178: every parameter of m, at the level its call passes it (NONE for
+      # a public method's, or an untainted argument). Each is one binding of
+      # its name, so a parameter that is also assigned a locktime read is
+      # DERIVED (bound to both), never DIRECT. Mirrors seedParams in
+      # locktime-domain.ts.
+      def self.seed_params(m, params)
+        (m.params || []).to_h { |p| [p.name, params.fetch(p.name, NONE)] }
+      end
+
+      # F-0178: the method body with every shadowing declaration alpha-renamed,
+      # as the ANF lowerer's declare_local renames it (N-046): a declaration (a
+      # local or a loop variable) whose name is already in scope (a parameter,
+      # a local of an enclosing block or declared earlier in this one, a loop
+      # variable) is bound under the fresh `<name>@<n>` for the rest of its
+      # block, and every use it binds is renamed with it. A declaration that
+      # collides with nothing keeps its name, as the lowerer keeps it. Without
+      # this a block-scoped `y = extract_locktime(p)` lent its taint to the
+      # parameter `y` it shadows, and an assert on the spender's `y` counted as
+      # the domain pin. A call's identifier callee is a function name, never
+      # renamed. Mirrors scopedBody in locktime-domain.ts.
+      #
+      # Round 2 (N-016 local_name): a declaration that collides with nothing in
+      # scope but shares a contract PROPERTY's name is bound as `<name>@local`,
+      # as the lowerer binds it, so a bare read of the property outside the
+      # declaration's block is not mistaken for the local (and its locktime
+      # taint).
+      def self.scoped_body(m, props = Set.new)
+        seq = 0
+        scopes = [(m.params || []).to_h { |p| [p.name, p.name] }]
+        lookup = lambda do |name|
+          scopes.reverse_each { |sc| return sc[name] if sc.key?(name) }
+          name
+        end
+        declare = lambda do |name|
+          binding = props.include?(name) ? "#{name}@local" : name
+          if scopes.any? { |sc| sc.key?(name) }
+            seq += 1
+            binding = "#{name}@#{seq}"
+          end
+          scopes.last[name] = binding
+          binding
+        end
+        expr = nil
+        node = lambda do |v|
+          if v.is_a?(Array)
+            v.map { |x| node.call(x) }
+          elsif v.is_a?(Struct) && !v.is_a?(SourceLocation)
+            expr.call(v)
+          else
+            v
+          end
+        end
+        expr = lambda do |e|
+          next e unless e.is_a?(Struct)
+
+          out = e.dup
+          if e.is_a?(Identifier)
+            out.name = lookup.call(e.name)
+            next out
+          end
+          e.each_pair do |k, v|
+            next if e.is_a?(CallExpr) && k == :callee && v.is_a?(Identifier)
+
+            out[k] = node.call(v)
+          end
+          out
+        end
+        stmt = nil
+        block = lambda do |list|
+          next nil if list.nil?
+
+          scopes.push({})
+          out = list.map { |x| stmt.call(x) }
+          scopes.pop
+          out
+        end
+        stmt = lambda do |st|
+          case st
+          when VariableDeclStmt
+            # The initializer is read before the new name is bound.
+            out = st.dup
+            out.init = expr.call(st.init)
+            out.name = declare.call(st.name)
+            out
+          when IfStmt
+            out = st.dup
+            out.condition = expr.call(st.condition)
+            out.then = block.call(st.then)
+            out.else_ = block.call(st.else_)
+            out
+          when ForStmt
+            # The loop variable is scoped to the loop (header and body).
+            scopes.push({})
+            out = st.dup
+            out.init = stmt.call(st.init) if st.init
+            out.condition = expr.call(st.condition)
+            out.body = block.call(st.body)
+            out.update = stmt.call(st.update) if st.update
+            scopes.pop
+            out
+          when Struct
+            # Assignment, return, expression and assert statements: their
+            # expressions only.
+            out = st.dup
+            st.each_pair { |k, v| out[k] = node.call(v) }
+            out
+          else
+            st
+          end
+        end
+        (m.body || []).map { |x| stmt.call(x) }
+      end
+
       # Taint of the method's locals and parameters, from every binding in the
-      # body (declaration or assignment, anywhere) plus one binding per tainted
-      # parameter. Order-blind on purpose, as the ANF names every binding the same.
+      # body (declaration or assignment, anywhere) plus one binding per
+      # parameter (F-0178: every parameter, NONE included), run on the
+      # alpha-renamed body (scoped_body). Order-blind on purpose within a name,
+      # as the ANF names every binding the same.
       def self.collect_locktime_locals(body, params, helper_return = nil)
         binds = params.map { |n, lv| [n, lv] }
         visit = lambda do |stmts|
@@ -311,6 +467,19 @@ module RunarCompiler
           end
         end
         visit.call(body)
+        # F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of
+        # the local `t`, derived from it, exactly as `t = t + 1n` is.
+        incs = lambda do |node|
+          if node.is_a?(Array)
+            node.each { |x| incs.call(x) }
+          elsif node.is_a?(Struct)
+            if (node.is_a?(IncrementExpr) || node.is_a?(DecrementExpr)) && node.operand.is_a?(Identifier)
+              binds << [node.operand.name, node]
+            end
+            node.to_h.each_value { |v| incs.call(v) }
+          end
+        end
+        incs.call(body)
         tainted = lambda do |b, t|
           next b != NONE if b.is_a?(Integer)
 
@@ -318,7 +487,9 @@ module RunarCompiler
         end
         direct = lambda do |b, d|
           next b == DIRECT if b.is_a?(Integer)
-          if b.is_a?(CallExpr) && !b.callee.is_a?(Identifier)
+          # A builtin call is never DIRECT (expr_level derives it); a helper
+          # call, bare or this., is DIRECT when its return is.
+          if b.is_a?(CallExpr) && !read?(b)
             next expr_level(b, d.to_h { |n| [n, DIRECT] }, helper_return) == DIRECT
           end
 
@@ -331,6 +502,8 @@ module RunarCompiler
         def initialize(contract)
           @privates = {}
           (contract.methods || []).each { |m| @privates[m.name] = m if m.visibility == "private" }
+          # F-0178 round 2: the contract's property names (see scoped_body).
+          @props = Set.new((contract.properties || []).map(&:name))
           # Helper exits, by helper name and the taint level of each parameter.
           @helper_exits = {}
           @in_progress = Set.new
@@ -355,8 +528,9 @@ module RunarCompiler
           return NONE if @return_in_progress.include?(key)
 
           @return_in_progress.add(key)
-          locals = LocktimeDomain.collect_locktime_locals(m.body || [], params, @helper_return)
-          levels = LocktimeDomain.return_expressions(m.body).map { |r| LocktimeDomain.expr_level(r, locals, @helper_return) }
+          body = LocktimeDomain.scoped_body(m, @props)
+          locals = LocktimeDomain.collect_locktime_locals(body, LocktimeDomain.seed_params(m, params), @helper_return)
+          levels = LocktimeDomain.return_expressions(body).map { |r| LocktimeDomain.expr_level(r, locals, @helper_return) }
           @return_in_progress.delete(key)
           lv = if levels.all? { |l| l == NONE } then NONE
                elsif levels.all? { |l| l == DIRECT } then DIRECT
@@ -367,8 +541,9 @@ module RunarCompiler
 
         def exits(method, params)
           saved = @locals
-          @locals = LocktimeDomain.collect_locktime_locals(method.body || [], params, @helper_return)
-          live, returned = stmts(method.body, FRESH)
+          body = LocktimeDomain.scoped_body(method, @props)
+          @locals = LocktimeDomain.collect_locktime_locals(body, LocktimeDomain.seed_params(method, params), @helper_return)
+          live, returned = stmts(body, FRESH)
           @locals = saved
           live | returned
         end
@@ -439,13 +614,23 @@ module RunarCompiler
             args.each { |a| s = expr(a, s) }
             return LocktimeDomain.or_all(s, P) if LocktimeDomain.call_to?(e, "assert") && args[0] && asserted_pin?(args[0])
 
-            callee = e.callee
-            name = callee.is_a?(PropertyAccessExpr) || callee.is_a?(MemberExpr) ? callee.property : nil
+            # A bare h(...) resolves to the private method first, as the ANF
+            # lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
+            # Go, Rust, Python and Zig surfaces spell a helper call.
+            name = LocktimeDomain.helper_call_name(e)
             h = name && @privates[name]
             h ? LocktimeDomain.compose(s, helper(h, args.map { |a| level(a) })) : s
           when BinaryExpr
-            s = expr(e.right, expr(e.left, states))
-            compare(e) == :gate ? LocktimeDomain.or_all(s, G) : s
+            # The right operand of && / || runs on some paths only: union the
+            # paths that skip it with the paths through it, as the ternary case
+            # does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+            if e.op == "&&" || e.op == "||"
+              left = expr(e.left, states)
+              left | expr(e.right, left)
+            else
+              s = expr(e.right, expr(e.left, states))
+              compare(e) == :gate ? LocktimeDomain.or_all(s, G) : s
+            end
           when UnaryExpr, IncrementExpr, DecrementExpr then expr(e.operand, states)
           when TernaryExpr
             c = expr(e.condition, states)

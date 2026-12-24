@@ -317,4 +317,32 @@ class D25ContinuationBindingTest {
         RuntimeException e = assertThrows(RuntimeException.class, () -> loadIr(p.withMethods(ms)));
         assertTrue(e.getMessage().contains("every add_output must carry"), e.getMessage());
     }
+
+    /**
+     * F-0589: resolve rebuilt each SINGLE-mode method with the 7-argument
+     * constructor, which defaults the declared returnType (D12 FE-F4) to null.
+     * Proves the declared return type survives apply; does not prove every
+     * other MethodNode field (the rebuilt node is compared on returnType,
+     * name, params, body, visibility and bindingVariant only).
+     */
+    @Test
+    void applyKeepsTheDeclaredReturnTypeOfEveryRebuiltContinuationMethod() {
+        String src = STATEFUL + "\nclass Counter extends StatefulSmartContract {\n"
+            + "  count: bigint;\n"
+            + "  constructor(count: bigint) { super(count); this.count = count; }\n"
+            + "  public increment(): void { this.count++; }\n"
+            + "  public decrement(): void { assert(this.count > 0n); this.count--; }\n"
+            + "}\n";
+        ContractNode in = parse(src, "Counter");
+        var before = in.methods().stream().filter(m -> !m.name().equals("constructor")).toList();
+        assertFalse(before.isEmpty());
+        for (var m : before) assertTrue(m.returnType() != null, "precondition: " + m.name() + " declares a return type");
+        ContractNode out = ContinuationBinding.apply(in);
+        for (var m : before) {
+            var after = out.methods().stream().filter(x -> x.name().equals(m.name())).findFirst().orElseThrow();
+            assertEquals(0x43, after.sighashType(), "precondition: " + m.name() + " was rebuilt");
+            assertEquals(m.returnType(), after.returnType(), m.name() + " lost its declared return type");
+            assertEquals(m.bindingVariant(), after.bindingVariant());
+        }
+    }
 }

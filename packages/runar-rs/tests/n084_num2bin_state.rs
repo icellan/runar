@@ -20,7 +20,7 @@ use runar_lang::sdk::SdkValue;
 const TYPES: &[&str] = &["int", "bigint", "RabinSig", "RabinPubKey"];
 
 fn field(t: &str) -> Vec<StateField> {
-    vec![StateField { name: "k".into(), field_type: t.into(), index: 0, initial_value: None, fixed_array: None }]
+    vec![StateField { name: "k".into(), field_type: t.into(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None }]
 }
 
 fn run(t: &str, v: SdkValue) -> Result<String, String> {

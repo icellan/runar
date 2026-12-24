@@ -249,6 +249,12 @@ fn eliminateDeadBindingsFiltered(
         // the liveness rule from degenerating into "never delete an `if` or a
         // `loop`" -- an arm's bindings almost always reference each other.
         const own_refs = try allocator.alloc(std.StringHashMap(void), current.len);
+        // Every map is initialised (an empty StringHashMap allocates nothing and
+        // cannot fail) BEFORE the cleanup below is registered and before any
+        // fallible reference collection. The cleanup visits the whole array, so
+        // an error partway through the collection loop used to deinitialise
+        // slots that were still `undefined` (F-0730).
+        for (own_refs) |*m| m.* = std.StringHashMap(void).init(allocator);
         defer {
             for (own_refs) |*m| m.deinit();
             allocator.free(own_refs);
@@ -257,7 +263,6 @@ fn eliminateDeadBindingsFiltered(
         defer ref_count.deinit();
 
         for (current, 0..) |binding, i| {
-            own_refs[i] = std.StringHashMap(void).init(allocator);
             try collectRefs(binding.value, &own_refs[i]);
             var it = own_refs[i].keyIterator();
             while (it.next()) |name| {

@@ -14,7 +14,7 @@
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit"
   },
-  "files": ["dist"],
+  "files": ["dist", "!dist/__tests__"],
   "license": "MIT",
   "repository": {
     "type": "git",

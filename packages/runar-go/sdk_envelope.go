@@ -17,8 +17,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -104,7 +107,7 @@ func canonicalAppend(out []byte, value any, seen map[uintptr]bool, depth int) ([
 	case float64:
 		return appendFloat(out, v)
 	case json.Number:
-		return append(out, v.String()...), nil
+		return appendJSONNumber(out, v)
 	case []any:
 		// G1: depth guard on entry to the container, before iterating children.
 		if depth > MaxWireNesting {
@@ -163,6 +166,43 @@ func canonicalAppend(out []byte, value any, seen map[uintptr]bool, depth int) ([
 	return nil, fmt.Errorf("canonical JSON: unsupported type %T", value)
 }
 
+// jsonNumberToken is the RFC 8259 §6 number grammar. json.Number is a plain
+// string type, so a caller can hand CanonicalJSON any text in one; only a real
+// number token may reach the signed bytes.
+var jsonNumberToken = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+
+// appendJSONNumber canonicalises a json.Number (what encoding/json yields under
+// UseNumber, e.g. for VerifyEnvelopeResult.Data). F-0041: it used to be
+// appended verbatim, so "1.50" / "1e3" / "-0" / "1.0" kept their source
+// spelling where the TS reference (JSON.parse + JSON.stringify) and every other
+// tier emit the ECMA-262 form, and a non-number string was spliced in raw.
+//
+//   - not a number token: refused.
+//   - a token with a fraction or exponent: parsed as a double and emitted
+//     through appendFloat, exactly like a float64 leaf (+-Inf on overflow is
+//     refused; underflow to zero emits 0).
+//   - an integer token: its digits are emitted exactly, as Go's int64/uint64
+//     arms do, with "-0" written "0". Integers beyond 2^53 therefore stay exact
+//     here (as in the Python/Java/Ruby tiers) while TS rounds them to a double;
+//     that integer-domain policy is a separate cross-tier item, not decided here.
+func appendJSONNumber(out []byte, n json.Number) ([]byte, error) {
+	s := string(n)
+	if !jsonNumberToken.MatchString(s) {
+		return nil, fmt.Errorf("canonical JSON: json.Number %q is not a JSON number", s)
+	}
+	if strings.ContainsAny(s, ".eE") {
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil && !math.IsInf(f, 0) {
+			return nil, fmt.Errorf("canonical JSON: json.Number %q: %v", s, err)
+		}
+		return appendFloat(out, f)
+	}
+	if s == "-0" {
+		return append(out, '0'), nil
+	}
+	return append(out, s...), nil
+}
+
 // appendFloat formats f matching ES Number.prototype.toString. Rejects NaN/Inf.
 // Integer-valued floats within safe-integer range serialize without a decimal point
 // (e.g. 42 not 42.0), matching the JS spec.
@@ -170,7 +210,10 @@ func appendFloat(out []byte, f float64) ([]byte, error) {
 	if f != f { // NaN
 		return nil, fmt.Errorf("canonical JSON: NaN not supported")
 	}
-	if f > 1e308 || f < -1e308 {
+	// F-0041: the finite doubles in (1e308, MaxFloat64] are ordinary numbers
+	// (ECMA-262 prints them, e.g. 1.7976931348623157e+308); only +-Inf is
+	// refused, as in every other tier.
+	if math.IsInf(f, 0) {
 		return nil, fmt.Errorf("canonical JSON: Infinity not supported")
 	}
 	if f == 0 {
@@ -340,7 +383,10 @@ func appendJSONString(out []byte, s string) ([]byte, error) {
 		// decodeRune returns utf8.RuneError for malformed sequences; treat
 		// any such case as a hard rejection rather than silently folding
 		// to U+FFFD (which is exactly what the audit D6 vector catches).
-		if r == 0xFFFD && size == 1 && s[i] != 0xEF {
+		// F-0247: a real U+FFFD (EF BF BD) decodes with size 3; size 1 is
+		// always a malformed sequence, whatever its lead byte. (A 0xEF lead
+		// used to be exempt, so EF 41 was signed as U+FFFD 'A'.)
+		if r == 0xFFFD && size == 1 {
 			return nil, fmt.Errorf("canonical JSON: malformed UTF-8 at byte %d", i)
 		}
 		switch r {
@@ -399,14 +445,19 @@ func decodeRune(s string) (rune, int) {
 		}
 		return rune(b0&0x1F)<<6 | rune(s[1]&0x3F), 2
 	}
+	// F-0247: the second byte's range is restricted after E0 (no overlong
+	// form below U+0800), F0 (none below U+10000) and F4 (nothing above
+	// U+10FFFF), and F5..FF never lead (Unicode table 3-7). Without these an
+	// overlong sequence decoded and was re-encoded, so E0 80 AF signed as "/".
 	if b0 < 0xF0 {
-		if len(s) < 3 || s[1]&0xC0 != 0x80 || s[2]&0xC0 != 0x80 {
+		if len(s) < 3 || s[1]&0xC0 != 0x80 || s[2]&0xC0 != 0x80 || (b0 == 0xE0 && s[1] < 0xA0) {
 			return 0xFFFD, 1
 		}
 		return rune(b0&0x0F)<<12 | rune(s[1]&0x3F)<<6 | rune(s[2]&0x3F), 3
 	}
-	if b0 < 0xF8 {
-		if len(s) < 4 || s[1]&0xC0 != 0x80 || s[2]&0xC0 != 0x80 || s[3]&0xC0 != 0x80 {
+	if b0 < 0xF5 {
+		if len(s) < 4 || s[1]&0xC0 != 0x80 || s[2]&0xC0 != 0x80 || s[3]&0xC0 != 0x80 ||
+			(b0 == 0xF0 && s[1] < 0x90) || (b0 == 0xF4 && s[1] > 0x8F) {
 			return 0xFFFD, 1
 		}
 		return rune(b0&0x07)<<18 | rune(s[1]&0x3F)<<12 | rune(s[2]&0x3F)<<6 | rune(s[3]&0x3F), 4
@@ -597,7 +648,7 @@ const (
 //
 // 100 is Ruby's native JSON.parse default EXACTLY and sits 27 below rust's 127,
 // so no tier has to hand-roll or reconfigure its parser to stay inside it. It is
-// also far above what the wire needs: the deepest of the 207 checked-in
+// also far above what the wire needs: the deepest of the 209 checked-in
 // conformance artifacts is depth 15 and conformance/sdk-envelope/fixtures.json
 // tops out at 6. The number is deliberately the SAME as canonicalJson's emit-side
 // bound: if parse were the smaller of the two, a tier could emit a legal,

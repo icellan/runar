@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -76,11 +77,18 @@ type ABI struct {
 
 // StateField describes a stateful contract field.
 type StateField struct {
-	Name         string         `json:"name"`
-	Type         string         `json:"type"`
-	Index        int            `json:"index"`
-	InitialValue interface{}    `json:"initialValue,omitempty"`
-	FixedArray   *ABIFixedArray `json:"fixedArray,omitempty"`
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+	// CtorParamIndex (F-0182) is the position in abi.constructor.params of the
+	// argument that seeds this field at deploy: its position among the
+	// deploy-time properties (no InitialValue), the leaves of one FixedArray
+	// counted once (see ctorParamIndexOf). Present exactly when InitialValue is absent.
+	// Index is a declaration position that counts initialized properties, so
+	// it is not a constructor-argument position.
+	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
+	InitialValue   interface{}    `json:"initialValue,omitempty"`
+	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
 }
 
 // ConstructorSlot records a constructor parameter placeholder in the compiled script.
@@ -206,7 +214,7 @@ func CompileFromIR(irPath string, opts ...CompileOptions) (*Artifact, error) {
 		return nil, fmt.Errorf("loading IR: %w", err)
 	}
 
-	return CompileFromProgram(program, disableFoldForIRInput(opts)...)
+	return compileFromProgram(program, disableFoldForIRInput(opts)...)
 }
 
 // CompileFromIRBytes compiles from raw ANF IR JSON bytes.
@@ -216,7 +224,7 @@ func CompileFromIRBytes(data []byte, opts ...CompileOptions) (*Artifact, error) 
 		return nil, fmt.Errorf("loading IR: %w", err)
 	}
 
-	return CompileFromProgram(program, disableFoldForIRInput(opts)...)
+	return compileFromProgram(program, disableFoldForIRInput(opts)...)
 }
 
 // disableFoldForIRInput forces the ANF constant-folding pass off when the
@@ -290,7 +298,97 @@ func TypeCheckOptionsFor(o CompileOptions) (frontend.TypeCheckOptions, error) {
 }
 
 // CompileFromProgram compiles a parsed ANF program to a Rúnar artifact.
+//
+// F-0090: the program is held to the IR loader's rules first (ir.ValidateProgram),
+// so a caller-built program is refused exactly as the same program read from an
+// IR file is. The IR-file and source entry points call compileFromProgram
+// directly: the loader has already run these rules, and the source path's ANF
+// comes from this tier's own frontend.
 func CompileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifact, error) {
+	if err := ir.ValidateProgram(program); err != nil {
+		return nil, err
+	}
+	return compileFromProgram(program, opts...)
+}
+
+// checkProgramRules is the ANF-level refusal gate every entry point that
+// compiles a contract to a script must run before stack lowering.
+// F-0101: it used to live inline in compileFromProgram only, so the
+// *WithResult entry points (the playground's path) never ran it and compiled
+// contracts `runar-go --source` refuses.
+func checkProgramRules(program *ir.ANFProgram) error {
+	// R-012 / F-007: the IR entry points never run frontend.Validate, so the
+	// verifySP1FRI refusal has to be re-asserted here against the ANF
+	// observable. Unconditional: the verifier is not implemented for v1.
+	// See sp1_fri_ir_guard.go.
+	if err := guardUnsoundSP1FriIR(program); err != nil {
+		return err
+	}
+
+	// F-0159 / F-0160: any ANF binding that stack lowering would send to the
+	// bn254Pairing or bn254MultiPairing3 builtin arm, refused before fold/DCE
+	// so a dead call is refused too. The source path already refused it in
+	// the typechecker.
+	if err := checkIRNoBn254Pairing(program); err != nil {
+		return err
+	}
+
+	// F-0173: a method_call must name a private method (or getStateScript);
+	// see ir/method_call_targets.go. After F-0159 / F-0160 so a method_call
+	// spelling of those builtins keeps its own, more specific diagnostic.
+	if err := ir.AssertMethodCallTargets(program); err != nil {
+		return err
+	}
+
+	// F-004: re-assert the validator rules that decide covenant vs
+	// anyone-can-spend (terminal assert, no readonly writes) on the ANF.
+	// See ir_frontend_rules.go.
+	return checkIRFrontendRules(program)
+}
+
+// checkIRNoBn254Pairing mirrors how codegen/stack.go resolves a binding to the
+// bn254Pairing builtin:
+//   - `call` with func bn254Pairing: lowerCall never consults private methods,
+//     so it always reaches the builtin;
+//   - `method_call` with method bn254Pairing: lowerMethodCall inlines a
+//     PRIVATE (non-public, non-constructor) method of that name if one exists,
+//     and otherwise falls through to lowerCall whatever the object is.
+//
+// So a contract with a private method literally named bn254Pairing keeps
+// calling it through method_call.
+//
+// F-0160 applies the same resolution to bn254MultiPairing3, whatever the
+// argument count.
+var refusedBN254Builtins = map[string]string{
+	"bn254Pairing":       codegen.BN254PairingRefusal,
+	"bn254MultiPairing3": codegen.BN254MultiPairing3Refusal,
+}
+
+func checkIRNoBn254Pairing(program *ir.ANFProgram) error {
+	privateShadow := map[string]bool{}
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if _, refused := refusedBN254Builtins[m.Name]; refused && !m.IsPublic {
+			privateShadow[m.Name] = true
+		}
+	}
+	for i := range program.Methods {
+		if err := walkIRBindings(program.Methods[i].Body, func(v *ir.ANFValue) error {
+			if msg, ok := refusedBN254Builtins[v.Func]; ok && v.Kind == "call" {
+				return errors.New(msg)
+			}
+			if msg, ok := refusedBN254Builtins[v.Method]; ok && v.Kind == "method_call" && !privateShadow[v.Method] {
+				return errors.New(msg)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func compileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifact, error) {
 	o := mergeOptions(opts)
 
 	// F-223: applyConstructorArgs below mutates Properties slice elements in
@@ -306,18 +404,7 @@ func CompileFromProgram(program *ir.ANFProgram, opts ...CompileOptions) (*Artifa
 	clonedProgram.Properties = append([]ir.ANFProperty(nil), program.Properties...)
 	program = &clonedProgram
 
-	// R-012 / F-007: the IR entry points never run frontend.Validate, so the
-	// verifySP1FRI refusal has to be re-asserted here against the ANF
-	// observable. Unconditional: the verifier is not implemented for v1.
-	// See sp1_fri_ir_guard.go.
-	if err := guardUnsoundSP1FriIR(program); err != nil {
-		return nil, err
-	}
-
-	// F-004: re-assert the validator rules that decide covenant vs
-	// anyone-can-spend (terminal assert, no readonly writes) on the ANF.
-	// See ir_frontend_rules.go.
-	if err := checkIRFrontendRules(program); err != nil {
+	if err := checkProgramRules(program); err != nil {
 		return nil, err
 	}
 
@@ -405,7 +492,9 @@ func assembleArtifact(program *ir.ANFProgram, scriptHex, scriptAsm string, const
 	}
 
 	// Build state fields for stateful contracts.
-	// Index = property position (matching constructor arg order), not sequential mutable index.
+	// Index = declaration position among ALL (expanded) properties, initialized
+	// ones included; ordering only. The constructor-argument position is
+	// CtorParamIndex (F-0182), set below.
 	var stateEntries []regroupEntry
 	for i, prop := range program.Properties {
 		if prop.Readonly {
@@ -432,6 +521,9 @@ func assembleArtifact(program *ir.ANFProgram, scriptHex, scriptAsm string, const
 		}
 		if e.initialValue != nil {
 			sf.InitialValue = e.initialValue
+		} else {
+			cpi := ctorParamIndexOf(program.Properties, e.index)
+			sf.CtorParamIndex = &cpi
 		}
 		if e.fixedArray != nil {
 			sf.FixedArray = e.fixedArray
@@ -595,7 +687,7 @@ func CompileFromSourceCollectingWarnings(sourcePath string, opts ...CompileOptio
 	// purpose is collecting warnings emitted none of these.
 	warnings = append(warnings, frontend.CollectEmbedAlwaysDCEWarnings(expandedContract, program)...)
 
-	artifact, err := CompileFromProgram(program, o)
+	artifact, err := compileFromProgram(program, o)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -931,6 +1023,17 @@ func CompileFromSourceStrWithResult(source string, fileName string, opts ...Comp
 	}
 	result.ANF = anfProgram
 
+	// F-0101: the same ANF refusal gate compileFromProgram runs (SP1 FRI
+	// guard + checkIRFrontendRules), in the same place: after lowering and
+	// before constructor args are baked. Without it this path compiled
+	// contracts the CLI refuses (an unpinned D26 locktime gate in a bare-called
+	// helper; a terminal stateful method with no assert).
+	if err := checkProgramRules(result.ANF); err != nil {
+		result.Diagnostics = append(result.Diagnostics, frontend.MakeDiagnostic(
+			err.Error(), frontend.SeverityError, nil))
+		return result
+	}
+
 	// Bake constructor args into ANF properties.
 	if errs := applyConstructorArgs(result.ANF, o.ConstructorArgs); len(errs) > 0 {
 		for _, msg := range errs {
@@ -1111,4 +1214,50 @@ func BuildABIMethods(program *ir.ANFProgram, stackMethods []codegen.StackMethod,
 		methods = append(methods, m)
 	}
 	return methods
+}
+
+// ctorParamIndexOf (F-0182) is the abi.constructor.params position of the
+// argument that seeds the property at index: the deploy-time properties
+// (no InitialValue) declared before it, counting the expanded leaves of one
+// FixedArray (consecutive properties whose outermost chain level names the
+// same base) as ONE grouped parameter. No source frontend makes a FixedArray
+// deploy-time, so the grouping only matters for a hand-built IR.
+func ctorParamIndexOf(props []ir.ANFProperty, index int) int {
+	base := func(j int) string {
+		if len(props[j].SyntheticArrayChain) == 0 {
+			return ""
+		}
+		return props[j].SyntheticArrayChain[0].Base
+	}
+	n := 0
+	for j := 0; j < index; j++ {
+		if props[j].InitialValue != nil {
+			continue
+		}
+		if b := base(j); b != "" && j > 0 && props[j-1].InitialValue == nil && base(j-1) == b {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// CtorParamIndexFor (F-0182) returns the ctorParamIndex the artifact
+// assembler gives the state field for the ANF property named name: nil when
+// the property has an InitialValue (or does not exist), otherwise its
+// abi.constructor.params position. Exported so tools that assemble an SDK
+// artifact by hand (integration/go/helpers) reuse the assembler's rule
+// instead of re-deriving it.
+func CtorParamIndexFor(program *ir.ANFProgram, name string) *int {
+	for i, p := range program.Properties {
+		if p.Name != name {
+			continue
+		}
+		if p.InitialValue != nil {
+			return nil
+		}
+		cpi := ctorParamIndexOf(program.Properties, i)
+		return &cpi
+	}
+	return nil
 }

@@ -495,10 +495,11 @@ func bn254Fp2MulCopy(t *BN254Tracker, aPrefix, bPrefix, rPrefix string) {
 		d3 := t.findDepth(b1)
 		t.pick(d3, "_mc_b1")
 		// Now top 4 are the copies. Use flat Fp2Mul.
-		fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:len(t.nm)-4]
 		fe.fp2Mul()
 		t.nm = append(t.nm, rPrefix+"_0", rPrefix+"_1")
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.copyToTop(aPrefix+"_0", "_mc_a0")
@@ -517,10 +518,11 @@ func bn254Fp2SqrCopy(t *BN254Tracker, aPrefix, rPrefix string) {
 		t.pick(d0, "_sc_a0")
 		d1 := t.findDepth(a1)
 		t.pick(d1, "_sc_a1")
-		fe := newFlatEmitterWithThreshold(t.e, len(t.nm), t.modThreshold)
+		fe := t.newFlat()
 		t.nm = t.nm[:len(t.nm)-2]
 		fe.fp2Sqr()
 		t.nm = append(t.nm, rPrefix+"_0", rPrefix+"_1")
+		t.syncFlatSizes(fe)
 		return
 	}
 	t.copyToTop(aPrefix+"_0", "_sc_a0")
@@ -1109,12 +1111,14 @@ func bn254Fp6RenamePrefix(t *BN254Tracker, srcPrefix, dstPrefix string) {
 		sfx := string(rune('0' + i))
 		for j := len(t.nm) - 1; j >= 0; j-- {
 			if t.nm[j] == srcPrefix+"_"+sfx+"_0" {
+				t.copySize(j, dstPrefix+"_"+sfx+"_0")
 				t.nm[j] = dstPrefix + "_" + sfx + "_0"
 				break
 			}
 		}
 		for j := len(t.nm) - 1; j >= 0; j-- {
 			if t.nm[j] == srcPrefix+"_"+sfx+"_1" {
+				t.copySize(j, dstPrefix+"_"+sfx+"_1")
 				t.nm[j] = dstPrefix + "_" + sfx + "_1"
 				break
 			}

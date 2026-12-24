@@ -6,7 +6,7 @@ import { SmartContract, assert } from 'runar-lang';
  * `<<` and `>>` compile to `OP_LSHIFT` / `OP_RSHIFT`, which operate on the
  * operand's raw stack BYTES and PRESERVE its byte length — they are NOT numeric
  * shifts (spec/opcodes.md:176, docs/language-reference.md:287). So `16 << 3`
- * leaves the 1-byte `0x80` and `4 >> 2` leaves `0x00`, neither of which is a
+ * leaves the 1-byte `0x80` and `1 >> 1` leaves `0x00`, neither of which is a
  * MINIMALLY encoded script number. The `===` below is a numeric read, and every
  * numeric read on chain decodes with fRequireMinimal=true and ABORTS on a
  * non-minimal operand — so the spend fails for such an `a` whatever expected

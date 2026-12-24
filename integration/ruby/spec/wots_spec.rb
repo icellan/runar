@@ -25,19 +25,7 @@ WOTS_INLINE_SOURCE = <<~TS.freeze
 TS
 
 def compile_source_wots(source, file_name)
-  script = <<~JS
-    (async () => {
-      const { compile } = await import('#{PROJECT_ROOT}/packages/runar-compiler/dist/index.js');
-      const result = compile(#{source.inspect}, { fileName: #{file_name.inspect} });
-      if (!result.success) { console.error(JSON.stringify(result.diagnostics)); process.exit(1); }
-      const json = JSON.stringify(result.artifact, (k, v) => typeof v === 'bigint' ? v.toString() + 'n' : v);
-      process.stdout.write(json);
-    })();
-  JS
-  node = ENV['NODE_BIN'] || 'node'
-  output = `#{node} -e #{Shellwords.escape(script)} 2>&1`
-  raise "Compile failed: #{output}" unless Process.last_status&.success?
-  Runar::SDK::RunarArtifact.from_json(output)
+  compile_inline_source(source, file_name)
 end
 
 RSpec.describe 'verifyWOTS' do # rubocop:disable RSpec/DescribeClass

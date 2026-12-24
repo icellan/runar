@@ -215,3 +215,28 @@ test "R2-NEGATIVES: assertTxRejected requires the node's refusal and reason" {
     var genuine: Stub = .{ .send_error = error.RpcFailed, .send_message = SCRIPT_FAILURE };
     try helpers.assertTxRejectedWith(genuine.ops(), a, "00", helpers.SCRIPT_VERIFY_FAILED);
 }
+
+// ---------------------------------------------------------------------------
+// F-0798: the node reports amounts as JSON doubles in BTC. Truncating
+// `amount * 1e8` lost a satoshi for some values (0.00994993 -> 994992), and the
+// funding input's sighash commits to that recorded value.
+// ---------------------------------------------------------------------------
+
+fn satsOfAmountJson(json: []const u8) !i64 {
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    return helpers.btcToSats(parsed.value.object.get("amount").?);
+}
+
+test "F-0798: btcToSats rounds a listunspent amount instead of truncating it" {
+    try std.testing.expectEqual(@as(i64, 994993), try satsOfAmountJson("{\"amount\":0.00994993}"));
+    try std.testing.expectEqual(@as(i64, 29000000), try satsOfAmountJson("{\"amount\":0.29}"));
+    try std.testing.expectEqual(@as(i64, 100000000), try satsOfAmountJson("{\"amount\":1.0}"));
+    try std.testing.expectEqual(@as(i64, 1), try satsOfAmountJson("{\"amount\":0.00000001}"));
+    try std.testing.expectEqual(@as(i64, 0), try satsOfAmountJson("{\"amount\":0.0}"));
+}
+
+test "F-0798: btcToSats keeps the integer and non-number branches" {
+    try std.testing.expectEqual(@as(i64, 200000000), try satsOfAmountJson("{\"amount\":2}"));
+    try std.testing.expectEqual(@as(i64, 0), try satsOfAmountJson("{\"amount\":\"1.0\"}"));
+}

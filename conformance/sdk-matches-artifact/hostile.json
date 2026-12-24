@@ -41,7 +41,8 @@
         {
           "name": "balance",
           "type": "bigint",
-          "index": 0
+          "index": 0,
+          "ctorParamIndex": 0
         }
       ]
     },

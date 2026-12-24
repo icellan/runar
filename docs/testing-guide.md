@@ -681,7 +681,7 @@ This applies to every native-tier package — `runar` (Go), `runar::prelude` (Ru
 | `checkPreimage` | **Mocked → always `true`** | The interpreter does not synthesize a BIP-143 preimage; use `setMockPreimage` to control the *fields* the contract reads. |
 | `verifyRabinSig` | **Real** | Runs the actual Rabin verification: `(sig² + padding) mod n === SHA256(msg) mod n`. |
 | `verifyWOTS` | **Real** | Runs the actual WOTS+ verification (hash-chain replay). A bad WOTS+ signature *does* fail this check. |
-| `verifySLHDSA_SHA2_*` | **Real** (all 6 parameter sets) | Runs the actual FIPS 205 verifier. |
+| `verifySLHDSA_SHA2_*` | **Real** (all 6 parameter sets) | Runs the SLH-DSA verifier. The 128s/128f sets are FIPS 205; the 192/256 sets are SHA-256-only, not FIPS 205 (FIPS 205 needs SHA-512 there, which Bitcoin Script lacks, #137), so a standard SLH-DSA-SHA2-192/256 signature will not verify. |
 | `sha256`, `hash160`, `hash256`, `ripemd160` | **Real** | Standard hash functions. |
 | `sha256Compress`, `sha256Finalize` | **Real** | Partial-block SHA-256 primitives. |
 | `ecAdd`, `ecMul`, `ecMulGen`, `ecNegate`, `ecOnCurve`, `ecModReduce`, `ecEncodeCompressed`, `ecMakePoint`, `ecPointX`, `ecPointY` | **Real** | secp256k1 field/group arithmetic. Schnorr-ZKP and other EC-arithmetic contracts therefore *do* fail the interpreter when the math is wrong. |
@@ -1303,7 +1303,7 @@ Post-quantum signature verification (WOTS+ and SLH-DSA) has dedicated testing at
 Pure TypeScript implementations in `packages/runar-testing/src/crypto/`:
 
 - `wots.ts` — WOTS+ keygen, sign, verify (18 unit tests)
-- `slh-dsa.ts` — SLH-DSA for all 6 SHA-256 parameter sets (9 unit tests)
+- `slh-dsa.ts` — SLH-DSA for all 6 SHA-256 parameter sets (9 unit tests). The 192/256 sets are SHA-256-only, not FIPS 205 (#137)
 
 ```bash
 npx vitest run packages/runar-testing/src/crypto/__tests__/

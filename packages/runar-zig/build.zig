@@ -6,7 +6,6 @@ fn createConfiguredRootModule(
     optimize: std.builtin.OptimizeMode,
     frontend_module: *std.Build.Module,
     bsvz_module: *std.Build.Module,
-    bsvz_runar_harness_module: ?*std.Build.Module,
 ) *std.Build.Module {
     const root_module = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
@@ -15,17 +14,29 @@ fn createConfiguredRootModule(
     });
     root_module.addImport("runar_frontend", frontend_module);
     root_module.addImport("bsvz", bsvz_module);
-    if (bsvz_runar_harness_module) |harness_module| {
-        root_module.addImport("bsvz_runar_harness", harness_module);
-    }
     return root_module;
 }
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // F-0022: the compiler frontend lives outside this package
+    // (`build.zig.zon` `.paths`), so a `zig fetch` copy does not carry it.
+    // Pointing `runar_frontend` at the missing file made every consumer build
+    // fail, frontend user or not. A fetched copy gets a stand-in that is a
+    // compile error on first use instead: the SDK builds, and
+    // `compileCheckSource` / `compileCheckFile` refuse at build time.
+    const has_compiler_frontend = blk: {
+        const frontend_path = b.pathFromRoot("../../compilers/zig/src/frontend_api.zig");
+        const file = b.build_root.handle.openFile(b.graph.io, frontend_path, .{}) catch break :blk false;
+        file.close(b.graph.io);
+        break :blk true;
+    };
     const frontend_module = b.createModule(.{
-        .root_source_file = b.path("../../compilers/zig/src/frontend_api.zig"),
+        .root_source_file = if (has_compiler_frontend)
+            b.path("../../compilers/zig/src/frontend_api.zig")
+        else
+            b.path("src/frontend_unavailable.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -35,39 +46,13 @@ pub fn build(b: *std.Build) void {
     });
     const bsvz_module = bsvz_dep.module("bsvz");
 
-    const has_bsvz_runar_harness = blk: {
-        const harness_path = b.pathFromRoot("../../../bsvz/tests/support/runar_harness.zig");
-        const file = b.build_root.handle.openFile(b.graph.io, harness_path, .{}) catch |err| switch (err) {
-            error.FileNotFound => break :blk false,
-            else => break :blk false,
-        };
-        file.close(b.graph.io);
-        break :blk true;
-    };
-
-    var bsvz_runar_harness_module: ?*std.Build.Module = null;
-    if (has_bsvz_runar_harness) {
-        const harness_module = b.createModule(.{
-            .root_source_file = b.path("../../../bsvz/tests/support/runar_harness.zig"),
-            .target = target,
-            .optimize = optimize,
-        });
-        harness_module.addImport("bsvz", bsvz_module);
-        bsvz_runar_harness_module = harness_module;
-    }
-
-    const build_options = b.addOptions();
-    build_options.addOption(bool, "has_bsvz_runar_harness", has_bsvz_runar_harness);
-
     const root_module = createConfiguredRootModule(
         b,
         target,
         optimize,
         frontend_module,
         bsvz_module,
-        bsvz_runar_harness_module,
     );
-    root_module.addOptions("build_options", build_options);
 
     const runar_module = b.addModule("runar", .{
         .root_source_file = b.path("src/root.zig"),
@@ -76,7 +61,6 @@ pub fn build(b: *std.Build) void {
     });
     runar_module.addImport("runar_frontend", frontend_module);
     runar_module.addImport("bsvz", bsvz_module);
-    runar_module.addOptions("build_options", build_options);
 
     const tests = b.addTest(.{
         .root_module = root_module,
@@ -104,6 +88,61 @@ pub fn build(b: *std.Build) void {
     });
     const install_n173_panic_probe = b.addInstallArtifact(n173_panic_probe_exe, .{});
     run_tests.step.dependOn(&install_n173_panic_probe.step);
+
+    // ── F-0007 non-test compileCheckFile probe ──
+    // `compileCheckFile` read through `std.testing.io`, which is a
+    // `@compileError` outside a test binary, so the exported helper could not
+    // be called from any application. Every existing test of it is itself a
+    // test binary and so could not notice. This builds an ordinary executable
+    // against the PUBLIC `runar` module and runs it on a real contract; a
+    // non-zero exit (or a failure to compile) fails `zig build test`.
+    const f0007_probe_module = b.createModule(.{
+        .root_source_file = b.path("src/compile_check_f0007_probe.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    f0007_probe_module.addImport("runar", runar_module);
+    const f0007_probe_exe = b.addExecutable(.{
+        .name = "runar-f0007-compile-check-probe",
+        .root_module = f0007_probe_module,
+    });
+    const run_f0007_probe = b.addRunArtifact(f0007_probe_exe);
+    run_f0007_probe.addFileArg(b.path("../../examples/zig/p2pkh/P2PKH.runar.zig"));
+    run_f0007_probe.expectExitCode(0);
+    const f0007_probe_step = b.step("compile-check-nontest", "Call compileCheckFile from a non-test executable (F-0007)");
+    f0007_probe_step.dependOn(&run_f0007_probe.step);
+    test_step.dependOn(&run_f0007_probe.step);
+
+    // ── F-0022 standalone-fetch check ──
+    // Every in-repo consumer reaches this package by path, where
+    // `../../compilers` resolves and `.paths` is never applied, so none of
+    // them could notice that a fetched copy did not build. This test fetches
+    // the package for real into a scratch project and builds against it; see
+    // src/standalone_fetch_f0022_test.zig.
+    const f0022_test = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/standalone_fetch_f0022_test.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+        .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .simple },
+    });
+    const run_f0022_test = b.addRunArtifact(f0022_test);
+    run_f0022_test.setEnvironmentVariable("RUNAR_ZIG_EXE", b.graph.zig_exe);
+    run_f0022_test.setEnvironmentVariable("RUNAR_ZIG_PKG_DIR", b.pathFromRoot("."));
+    // The scratch directory lives outside this package (a scratch project
+    // inside it would be staged into itself) and is named after this build
+    // root, so two checkouts running the test at once do not share it.
+    run_f0022_test.setEnvironmentVariable(
+        "RUNAR_ZIG_WORK_DIR",
+        b.graph.global_cache_root.join(b.allocator, &.{ "tmp", b.fmt("runar-zig-f0022-{x}", .{
+            std.hash.Wyhash.hash(0, b.pathFromRoot(".")),
+        }) }) catch @panic("OOM"),
+    );
+    run_f0022_test.has_side_effects = true;
+    const f0022_step = b.step("standalone-fetch-check", "Build against a real zig fetch copy of this package (F-0022)");
+    f0022_step.dependOn(&run_f0022_test.step);
+    test_step.dependOn(&run_f0022_test.step);
 
     // ── Analyzer CLI executable (used by tools/analyzer-runner/zig.sh) ──
     const analyzer_cli_module = b.createModule(.{

@@ -562,4 +562,102 @@ class AnfOptimizeTest {
         assertEquals(Call.class, v.getClass());
         assertEquals("ecMul", ((Call) v).func(), "ecMul must survive when the point is not G");
     }
+
+    // --- F-0880: degenerate scalars for the three scalar-fusing rules ---
+    //
+    // The rows above fuse small scalars only. These pin the cases where the
+    // fused scalar wraps to 0 or 1 (identity, generator), where k1 == k2 (a
+    // doubling) and where the product is 0 mod n. Expectations are the
+    // TypeScript reference tier's rewrite values for the same inputs, so a Java
+    // divergence is a cross-tier hex divergence. Nothing here executes a script;
+    // the execution check lives in packages/runar-testing/src/__tests__/
+    // f0880-ec-optimizer-degenerate-execution.test.ts.
+
+    private static AnfBinding bigConst(String name, BigInteger v) {
+        return bind(name, new LoadConst(new BigIntConst(v)));
+    }
+
+    private static AnfProgram mulGenAdd(BigInteger k1, BigInteger k2) {
+        List<AnfBinding> in = new ArrayList<>();
+        in.add(bigConst("k1", k1));
+        in.add(bind("t1", new Call("ecMulGen", List.of("k1"))));
+        in.add(bigConst("k2", k2));
+        in.add(bind("t3", new Call("ecMulGen", List.of("k2"))));
+        in.add(bind("t4", new Call("ecAdd", List.of("t1", "t3"))));
+        in.add(bind("t5", new Assert("t4")));
+        return AnfOptimize.run(singleMethod("m", in));
+    }
+
+    private static AnfProgram samePointAdd(BigInteger k1, BigInteger k2) {
+        List<AnfBinding> in = new ArrayList<>();
+        in.add(bind("p", new LoadParam("pt")));
+        in.add(bigConst("k1", k1));
+        in.add(bind("left", new Call("ecMul", List.of("p", "k1"))));
+        in.add(bigConst("k2", k2));
+        in.add(bind("right", new Call("ecMul", List.of("p", "k2"))));
+        in.add(bind("t4", new Call("ecAdd", List.of("left", "right"))));
+        in.add(bind("t5", new Assert("t4")));
+        return AnfOptimize.run(singleMethod("m", in));
+    }
+
+    private static void assertConstHex(AnfProgram out, String name, String want, String what) {
+        AnfValue v = findValue(out, name);
+        assertEquals(LoadConst.class, v.getClass(), what + ": " + name + " must be a load_const");
+        assertEquals(want, ((BytesConst) ((LoadConst) v).value()).hex(), what);
+    }
+
+    private static void assertCallWithScalar(AnfProgram out, String name, String func, int scalarArg,
+                                             BigInteger want, String what) {
+        AnfValue v = findValue(out, name);
+        assertEquals(Call.class, v.getClass(), what + ": " + name + " must be a call");
+        Call c = (Call) v;
+        assertEquals(func, c.func(), what);
+        AnfValue scalar = findValue(out, c.args().get(scalarArg));
+        assertEquals(LoadConst.class, scalar.getClass(), what + ": fused scalar must be a load_const");
+        assertEquals(want, ((BigIntConst) ((LoadConst) scalar).value()).value(), what);
+    }
+
+    @Test
+    void f0880RuleTenSumNWrapsToIdentity() {
+        AnfProgram out = mulGenAdd(CURVE_N.subtract(BigInteger.valueOf(5)), BigInteger.valueOf(5));
+        assertConstHex(out, "t4", INFINITY_HEX, "(n-5)G + 5G must be the identity");
+    }
+
+    @Test
+    void f0880RuleTenSumNPlusOneWrapsToGenerator() {
+        AnfProgram out = mulGenAdd(CURVE_N.subtract(BigInteger.ONE), BigInteger.TWO);
+        assertConstHex(out, "t4", G_HEX, "(n-1)G + 2G must be the generator");
+    }
+
+    @Test
+    void f0880RuleTenEqualScalarsFuseToDouble() {
+        AnfProgram out = mulGenAdd(BigInteger.valueOf(5), BigInteger.valueOf(5));
+        assertCallWithScalar(out, "t4", "ecMulGen", 0, BigInteger.TEN, "5G + 5G must fuse to ecMulGen(10)");
+    }
+
+    @Test
+    void f0880RuleElevenEqualScalarsFuseToDoubleOverOnePoint() {
+        AnfProgram out = samePointAdd(BigInteger.valueOf(5), BigInteger.valueOf(5));
+        assertEquals("p", ((Call) findValue(out, "t4")).args().get(0), "must multiply the shared point");
+        assertCallWithScalar(out, "t4", "ecMul", 1, BigInteger.TEN, "ecMul(p,5) + ecMul(p,5) must fuse to ecMul(p, 10)");
+    }
+
+    @Test
+    void f0880RuleElevenSumNWrapsToIdentity() {
+        AnfProgram out = samePointAdd(CURVE_N.subtract(BigInteger.valueOf(5)), BigInteger.valueOf(5));
+        assertConstHex(out, "t4", INFINITY_HEX, "ecMul(p, n-5) + ecMul(p, 5) must be the identity");
+    }
+
+    @Test
+    void f0880RuleNineProductZeroModNIsIdentity() {
+        List<AnfBinding> in = new ArrayList<>();
+        in.add(bind("p", new LoadParam("pt")));
+        in.add(bigConst("k1", CURVE_N));
+        in.add(bind("inner", new Call("ecMul", List.of("p", "k1"))));
+        in.add(bigConst("k2", BigInteger.valueOf(3)));
+        in.add(bind("outer", new Call("ecMul", List.of("inner", "k2"))));
+        in.add(bind("t5", new Assert("outer")));
+        AnfProgram out = AnfOptimize.run(singleMethod("m", in));
+        assertConstHex(out, "outer", INFINITY_HEX, "ecMul(ecMul(p, n), 3) must be the identity");
+    }
 }

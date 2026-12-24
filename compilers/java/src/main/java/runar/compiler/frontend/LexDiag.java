@@ -25,6 +25,12 @@ final class LexDiag {
     static final String UNTERMINATED_STRING_LITERAL = "unterminated string literal";
 
     /**
+     * F-0183: a .runar.rs or .runar.move block comment still open at end of
+     * file (those block comments nest), reported at the outermost {@code /*}.
+     */
+    static final String UNTERMINATED_BLOCK_COMMENT = "unterminated block comment";
+
+    /**
      * N-121 (user decision R85; the TS reference's OPTIONAL_CHAINING): a
      * .runar.ts {@code ?.}, located at the {@code ?}. Only the first
      * {@code ?.} in a file is reported.
@@ -106,6 +112,60 @@ final class LexDiag {
     }
 
     /**
+     * F-0035 (the TS reference's parameterRebindInBlockMessage).
+     * {@code .runar.py} and {@code .runar.rb} have no declaration keyword, so
+     * a plain {@code name = expr} whose name is not yet a local of the method
+     * declares one. When the name is a parameter and the statement sits in an
+     * if branch or a loop body, that declaration is block-local and reads
+     * after the block see the caller's argument. {@code name} is the
+     * parameter as written in the source.
+     */
+    static String parameterRebindInBlock(String name) {
+        return "'" + name + "' is a method parameter, and this format has no declaration keyword: "
+            + "assigning to it inside an if branch or loop body would declare a new block-local variable "
+            + "and leave the parameter unchanged after the block. "
+            + "Copy the parameter into a local variable before the block and assign to that instead.";
+    }
+
+    /**
+     * F-0432 (the TS reference's PY_FROMHEX_STRING_LITERAL):
+     * {@code .runar.py} {@code bytes.fromhex(...)} takes exactly one str
+     * literal; a bytes literal (CPython raises TypeError) or any other
+     * argument is refused.
+     */
+    static final String PY_FROMHEX_STRING_LITERAL = "expected a string literal in bytes.fromhex()";
+
+    /**
+     * F-0429 (the TS reference's danglingRubyMethodDirectiveMessage). A
+     * {@code .runar.rb} {@code runar_public} or {@code params} line that is
+     * not followed by the {@code def} it describes: kept pending across a
+     * {@code prop}, a bare {@code private} / {@code public} marker or the end
+     * of the class, it made a later helper a public spending path.
+     * {@code directive} is {@code runar_public} or {@code params}.
+     */
+    static String danglingRubyMethodDirective(String directive) {
+        return "'" + directive + "' must be followed directly by the 'def' of the method it describes "
+            + "(only 'runar_public', 'params' or 'runar_sighash' may come between); "
+            + "a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. "
+            + "Move it to the line above the method it describes.";
+    }
+
+    /**
+     * F-0428 (the TS reference's loopVariableRebindMessage). A
+     * {@code .runar.py} / {@code .runar.rb} {@code for} loop whose variable
+     * already names a parameter or a local of the method: Python and Ruby keep
+     * the last iterated value bound after the loop, while Rúnar scopes the
+     * loop variable to the unrolled body, so a read after the loop saw the old
+     * value. {@code name} is the loop variable as written in the source.
+     */
+    static String loopVariableRebind(String name) {
+        return "for-loop variable '" + name + "' already names a parameter or local variable of this method, or a property of the contract: "
+            + "Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable "
+            + "to the loop body, so a read after the loop would see the old value. "
+            + "Give the loop variable a name of its own.";
+    }
+
+    /**
      * N-050: a static or class-level method (the TS reference's
      * staticMethodMessage): {@code static} on .runar.ts / .runar.java,
      * {@code @staticmethod} / {@code @classmethod} on .runar.py,
@@ -115,6 +175,100 @@ final class LexDiag {
      */
     static String staticMethod(String name) {
         return "static methods are not allowed in Rúnar contracts; method '" + name + "' is declared static";
+    }
+
+    /**
+     * F-0340 / F-0359: a {@code static} field on .runar.java. A static field
+     * lives on the class, not the instance, so it is not a contract property
+     * (it used to become a synthesized constructor parameter or state field).
+     * {@code name} is the field name as written in the source.
+     */
+    /**
+     * F-0358: an ordinary .runar.java method named {@code constructor}.
+     * {@code constructor} is the AST name of the real constructor, so such a
+     * method was installed as the constructor (Go, Python) or silently
+     * dropped from the method list (TS, Rust, Ruby, Java), while Zig kept it
+     * as a method. The constructor is declared with the class name.
+     */
+    /**
+     * F-0363: a .runar.java {@code x.fromHex("...")} whose receiver is not a
+     * Rúnar byte-string type ({@code T} or {@code runar.lang.types.T}). The
+     * literal fold used to erase any receiver.
+     */
+    /**
+     * F-0362 (round 2): type arguments after {@code new} in .runar.java.
+     * Generic array creation is not legal Java (javac: "generic array
+     * creation"), and the arguments used to be skipped.
+     */
+    static final String JAVA_GENERIC_NEW =
+        "type arguments are not supported after 'new' (generic array creation is not legal Java)";
+
+    static final String JAVA_FROM_HEX_RECEIVER =
+        "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
+
+    static final String JAVA_METHOD_NAMED_CONSTRUCTOR =
+        "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
+
+    /**
+     * F-0758: a top-level declaration after the contract class. A .runar.java
+     * file declares exactly one class; the extra declaration used to be
+     * silently discarded.
+     */
+    static final String JAVA_EXTRA_TOP_LEVEL_DECLARATION =
+        "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
+
+    /** F-0760: a .runar.java method declared without a body (`void f(...);`,
+     * abstract or not). It used to be given an empty body by TS, Go, Zig and Java. */
+    static String javaMethodWithoutBody(String name) {
+        return "method '" + name + "' has no body; a .runar.java method must be declared with a body";
+    }
+
+    /**
+     * F-0764: the radix of {@code new BigInteger(s, radix)} is not an integer
+     * literal from 2 to 36 (java.math.BigInteger's Character.MIN_RADIX ..
+     * MAX_RADIX).
+     */
+    static final String JAVA_BIGINTEGER_RADIX =
+        "the radix of new BigInteger(\"...\", radix) must be an integer literal from 2 to 36";
+
+    static String staticField(String name) {
+        return "static fields are not allowed in Rúnar contracts; field '" + name + "' is declared static";
+    }
+
+    /**
+     * F-0255: a {@code public} get/set accessor on .runar.ts (the TS
+     * reference's publicAccessorMessage). An accessor is never a contract
+     * method; a {@code public} one reads as a spending path that would not
+     * exist.
+     */
+    static String publicAccessor(String name) {
+        return "accessor '" + name + "' is declared public: a get/set accessor is not a contract method "
+            + "and never a spending entry point; declare a public method instead";
+    }
+
+    /**
+     * F-0193: a class member keyword ({@code public} / {@code private} /
+     * {@code protected} followed by a name) inside a .runar.ts get/set
+     * accessor's brackets: the accessor was not closed before the next member.
+     */
+    static String memberInAccessor(String word) {
+        return "'" + word + "' inside a get/set accessor starts a class member; "
+            + "close the accessor's brackets before it";
+    }
+
+    /**
+     * F-0176: a .runar.ts class member whose name is quoted, numeric or
+     * computed. Shared wording with the six other tiers.
+     */
+    static final String NON_IDENTIFIER_MEMBER_NAME =
+        "a class member name must be an identifier: quoted, numeric and computed member names are not supported";
+
+    /**
+     * F-0193: a .runar.ts class member of no shape the hand-written parser
+     * reads (a property, a method or the constructor).
+     */
+    static String unsupportedMember(String name) {
+        return "unsupported class member '" + name + "': expected a property, a method or the constructor";
     }
 
     /**
@@ -181,6 +335,29 @@ final class LexDiag {
         return "bare string literal \"" + lit + "\" is ambiguous in .runar.zig source: natively it is ASCII text "
             + "but the compiler reads it as hex \u2014 write runar.hexToBytes(\"" + lit + "\") for hex bytes";
     }
+
+    /**
+     * F-0260: a local declaration with no initializer ({@code let fee: bigint;},
+     * Move {@code let fee;}, Solidity {@code int fee;}, Go {@code var fee runar.Int},
+     * Python {@code fee: Bigint}) is refused. spec/grammar.md's
+     * VariableDeclaration production requires {@code = Expression}; the text is
+     * the TS reference's verbatim. Defaulting the local to 0 instead turned
+     * {@code assert(paid >= fee)} into {@code paid >= 0}. {@code name} is the
+     * variable name as written in the source.
+     */
+    static String missingInitializer(runar.compiler.ir.ast.SourceLocation loc, String name) {
+        return at(loc.file(), loc.line(), loc.column(), "Variable '" + name + "' must have an initializer");
+    }
+
+    /**
+     * X-0014: {@code None} used as a value in .runar.py ({@code fee = None},
+     * {@code f(None)}, {@code return None}, {@code x == None}, a property
+     * {@code = None}) is refused. Rúnar has no null value; mapping {@code None}
+     * to 0 turned {@code fee = None; assert(paid >= fee)} into {@code paid >= 0}.
+     * The {@code -> None} return annotation is not a value and stays legal.
+     */
+    static final String PY_NONE_VALUE =
+        "None is not supported: R\u00fanar has no null value; initialise with an explicit value";
 
     /** {@code file:line:col: message}. */
     static String at(String file, int line, int col, String message) {

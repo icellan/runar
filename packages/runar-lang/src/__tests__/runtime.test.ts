@@ -367,12 +367,17 @@ describe('runtime builtins', () => {
   // ---- Post-quantum / Rabin mocks ----
 
   describe('verification mocks', () => {
-    it('verifyWOTS returns true', () => {
-      expect(verifyWOTS(toByteString(''), toByteString(''), toByteString(''))).toBe(true);
+    // F-0010: these two asserted `true` for an EMPTY signature under an EMPTY
+    // key, which pinned the always-true mock. Acceptance of valid signatures
+    // and the crafted forgeries for all seven verifiers are covered in
+    // runar-testing/src/__tests__/f0010-runtime-pq-verifiers.test.ts, where
+    // the signers live.
+    it('verifyWOTS rejects an empty signature', () => {
+      expect(verifyWOTS(toByteString(''), toByteString(''), toByteString(''))).toBe(false);
     });
 
-    it('verifySLHDSA_SHA2_128s returns true', () => {
-      expect(verifySLHDSA_SHA2_128s(toByteString(''), toByteString(''), toByteString(''))).toBe(true);
+    it('verifySLHDSA_SHA2_128s rejects an empty signature', () => {
+      expect(verifySLHDSA_SHA2_128s(toByteString(''), toByteString(''), toByteString(''))).toBe(false);
     });
 
     it('verifyRabinSig returns false for invalid signature', () => {

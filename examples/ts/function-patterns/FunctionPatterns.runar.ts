@@ -87,8 +87,8 @@ class FunctionPatterns extends StatefulSmartContract {
   }
 
   /**
-   * Normalize clamps the balance to a range and rounds down.
-   * Demonstrates composing multiple private helper methods.
+   * Normalize clamps the balance to [lo, hi] and rounds it toward zero to a multiple of
+   * a positive step: -40, [-100, 100], step 16 gives -32. Composes private helper methods.
    */
   public normalize(sig: Sig, lo: bigint, hi: bigint, step: bigint) {
     this.requireOwner(sig);
@@ -123,7 +123,7 @@ class FunctionPatterns extends StatefulSmartContract {
     return clamp(value, lo, hi);
   }
 
-  /** Round down to the nearest multiple of step. */
+  /** Round toward zero to a multiple of a positive step: 7777 gives 7000 (step 1000), -40 gives -32 (step 16). */
   private roundDown(value: bigint, step: bigint): bigint {
     const remainder = safemod(value, step);
     return value - remainder;

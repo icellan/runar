@@ -19,6 +19,8 @@ describe('DataOutputTest (Move)', () => {
     const r = c.call('publish', { payload: '6a0568656c6c6f' });
     expect(r.success).toBe(true);
     expect(c.state.count).toBe(1n);
-    expect(r.outputs!.some((o) => '_dataScript' in (o as object))).toBe(true);
+    // F-1022: pin the whole output list, not just the presence of a tag: exactly one
+    // entry, zero satoshis, and the byte-exact supplied payload (no extra/duplicate entries).
+    expect(r.outputs).toEqual([{ satoshis: 0n, _dataScript: '6a0568656c6c6f' }]);
   });
 });

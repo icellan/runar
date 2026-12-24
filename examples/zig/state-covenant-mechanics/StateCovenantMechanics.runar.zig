@@ -27,9 +27,9 @@ pub const StateCovenantMechanics = struct {
         // R-192: keeps the readonly commitment LIVE. The Go-only merkle check was its only reader, and an eliminated readonly field would make this fixture a different contract from the one it was split out of.
         runar.assert(runar.len(self.verifyingKeyHash) == 32);
 
-        // Verify Baby Bear field multiplication (simplified proof check)
+        // Not checked here: Baby Bear field multiplication (removed from this fixture; no proof is verified).
 
-        // Verify Merkle commitment
+        // Not checked here: Merkle commitment verification (removed; the key hash is only length-checked).
 
         // Batch data hash binding
         const expectedBatchHash = runar.hash256(runar.cat(preStateRoot, newStateRoot));
@@ -40,3 +40,7 @@ pub const StateCovenantMechanics = struct {
         self.blockNumber = newBlockNumber;
     }
 };
+// StateCovenantMechanics is a state-continuation example and does NOT verify a proof. advanceState checks exactly four things:
+// the block number strictly increases, preStateRoot equals the current stateRoot, the readonly verifyingKeyHash is 32 bytes long,
+// and batchDataHash equals hash256(preStateRoot || newStateRoot). Baby Bear and Merkle proof checks are not part of this fixture;
+// verifyingKeyHash is a length-checked commitment retained for it. The state continuation is compiler-injected.

@@ -149,6 +149,11 @@ public final class MockCrypto {
         // OP_WITHIN bound and blocks the sig=0 / padding=SHA256(msg) forgery.
         if (padBN.signum() < 0 || padBN.compareTo(RABIN_PADDING_LIMIT) >= 0) return false;
 
+        // F-0045: a RabinSig is pushed as a Script number and the script's F-144
+        // normalization reads those sign-magnitude bytes as UNSIGNED, so a
+        // negative sig means that unsigned value on chain (-s is NOT s).
+        if (sig.signum() < 0) sig = bytesToUnsignedLE(encodeScriptNumber(sig));
+
         // Signature range: sig < n, mirroring the on-chain F-368 gate. sig + k*n
         // squares to the same residue but the deployed script aborts on it.
         if (sig.compareTo(pubKey) >= 0) return false;

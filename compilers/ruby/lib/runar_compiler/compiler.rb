@@ -10,6 +10,7 @@ require "time"
 require "set"
 
 require_relative "ir/types"
+require_relative "ir/method_call_targets"
 require_relative "frontend/sighash_directive"
 require_relative "frontend/binding_variant_directive"
 require_relative "frontend/embed_always_dce"
@@ -53,8 +54,15 @@ module RunarCompiler
   #   fixed_array[:element_type]     — element type string (may itself be "FixedArray<...>")
   #   fixed_array[:length]           — N (outer dimension)
   #   fixed_array[:synthetic_names]  — flat leaf names in declaration order
-  StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, keyword_init: true) do
-    def initialize(name: "", type: "", index: 0, initial_value: nil, fixed_array: nil)
+  #
+  # +index+ is the declaration position among ALL (expanded) properties,
+  # initialized ones included: ordering only, not a constructor-argument
+  # position. +ctor_param_index+ (F-0182) is the position in
+  # abi.constructor.params of the argument that seeds the field at deploy (its
+  # position among the deploy-time properties, those with no initial value);
+  # set exactly when +initial_value+ is nil.
+  StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, :ctor_param_index, keyword_init: true) do
+    def initialize(name: "", type: "", index: 0, initial_value: nil, fixed_array: nil, ctor_param_index: nil)
       super
     end
   end
@@ -171,6 +179,19 @@ module RunarCompiler
     require_relative "frontend/input_limits"
     Frontend::InputLimits.assert_source_bytes_under_limit(source)
 
+    # X-0007: a lone CR is refused before any tokenizer sees it (see
+    # InputLimits.lone_carriage_return_message). Not on .runar.py (X-0006
+    # reads it as a line break) or .runar.go (N-439/N-440: discarded inside a
+    # raw literal).
+    # X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+    # every surface, .runar.py and .runar.go included (same scan, same position
+    # rule; the lone-CR part stays off there).
+    lone_cr_allowed = file_name.downcase.end_with?(*LONE_CR_EXEMPT_SURFACES)
+    if lone_cr_allowed || file_name.downcase.end_with?(*LONE_CR_SURFACES)
+      lone = Frontend::InputLimits.lone_cr_guard_result(source, lone_cr_allowed)
+      return lone unless lone.nil?
+    end
+
     # Fail-closed guard for the author-facing comment directives +@sighash+
     # (#123, per-method sighash type) and +@embedAlways+ (#109, readonly-field
     # DCE opt-out). Both are honored ONLY on the +.runar.ts+ surface (matching
@@ -233,6 +254,20 @@ module RunarCompiler
     end
   end
   private_class_method :_parse_source_dispatch
+
+  # X-0007: the surfaces on which a lone carriage return (\r not followed by
+  # \n) is refused. Most of their tokenizers ended a +//+ / +#+ comment at \n
+  # only, so a lone CR after a comment hid the next statement (a checkSig
+  # assert vanished from the script) while an editor showed it on its own
+  # line; the seven tiers disagreed per format. +.runar.py+ is absent (X-0006:
+  # a line break there) and so is +.runar.go+ (N-439/N-440: discarded inside a
+  # backtick raw literal; open for a user decision). Same list and message in
+  # all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+  LONE_CR_SURFACES = %w[.runar.ts .runar.sol .runar.move .runar.rs .runar.zig .runar.rb .runar.java].freeze
+  private_constant :LONE_CR_SURFACES
+  # X-0008: a lone CR is allowed on these two surfaces, the separators are not.
+  LONE_CR_EXEMPT_SURFACES = %w[.runar.py .runar.go].freeze
+  private_constant :LONE_CR_EXEMPT_SURFACES
 
   # Non-TS extension -> [human-readable surface name, format doc, native
   # @sighash spelling, native @embedAlways spelling] for the shared guard
@@ -304,7 +339,9 @@ module RunarCompiler
   # them, so +--parse-only+ ran the validator and discarded everything it had
   # to say). An empty array means "parser ok, nothing to report".
   def self.parse_and_validate_only(source_path)
-    source = File.read(source_path)
+    # F-0810: the shared reader, so a failed read is the same
+    # CompilationError ("reading source file: ...") as on every other entry.
+    source = _read_file(source_path)
     parse_result = _parse_source(source, source_path)
     if parse_result.errors && !parse_result.errors.empty?
       raise CompilationError, "parse errors:\n  " + parse_result.error_strings.join("\n  ")
@@ -448,19 +485,14 @@ module RunarCompiler
   # byte-identical.
   def self._apply_constructor_args(program, args)
     return if args.nil?
-    # An empty *record* is the unchecked no-op placeholder path; an array
-    # (even empty) is a shape error handled by check (a) below.
-    return if !args.is_a?(Array) && args.empty?
 
-    # (a) Shape / positional-array reject.
-    if args.is_a?(Array)
-      prop_names = program.properties.map(&:name).join(", ")
-      example = program.properties.empty? ? "propName" : program.properties.first.name
-      raise CompilationError,
-            "constructorArgs must be a record keyed by property name, not a positional array. " \
-            "Contract '#{program.contract_name}' properties: [#{prop_names}]. " \
-            "Example: { #{example}: <value> }"
-    end
+    # (a) Shape: must be a Hash. Checked BEFORE any `empty?` / `each_key` call,
+    # so a non-record can neither take the placeholder path below nor raise
+    # NoMethodError (F-0754).
+    _assert_constructor_args_record!(program, args)
+
+    # An empty *record* is the unchecked no-op placeholder path.
+    return if args.empty?
 
     # (b) Unknown-key reject.
     prop_names_list = program.properties.map(&:name)
@@ -479,6 +511,10 @@ module RunarCompiler
     end
     raise CompilationError, type_errors.join("; ") unless type_errors.empty?
 
+    # (e) A FixedArray is baked whole or not at all (F-0755).
+    partial = _find_partially_baked_fixed_arrays(program, args)
+    raise CompilationError, partial.join("; ") unless partial.empty?
+
     # Bake values into ANF property initial_values.
     program.properties.each do |prop|
       prop.initial_value = args[prop.name] if args.key?(prop.name)
@@ -489,6 +525,60 @@ module RunarCompiler
     raise CompilationError, unbaked.join("; ") unless unbaked.empty?
   end
   private_class_method :_apply_constructor_args
+
+  # F-0754: constructor_args is a name-keyed record (a Hash) or nil. Shared by
+  # _apply_constructor_args and compile_from_program so neither inspects
+  # emptiness of a value that is not a record. A positional array keeps its own
+  # diagnostic (the natural `[value]` guess).
+  def self._assert_constructor_args_record!(program, args)
+    return if args.nil? || args.is_a?(Hash)
+
+    if args.is_a?(Array)
+      prop_names = program.properties.map(&:name).join(", ")
+      example = program.properties.empty? ? "propName" : program.properties.first.name
+      raise CompilationError,
+            "constructorArgs must be a record keyed by property name, not a positional array. " \
+            "Contract '#{program.contract_name}' properties: [#{prop_names}]. " \
+            "Example: { #{example}: <value> }"
+    end
+
+    raise CompilationError,
+          "constructorArgs must be a record keyed by property name (a Hash), got #{args.class}. " \
+          "Contract '#{program.contract_name}' properties: [#{program.properties.map(&:name).join(', ')}]."
+  end
+  private_class_method :_assert_constructor_args_record!
+
+  # F-0755: pass 3b expands a FixedArray property into scalar leaves (board__0,
+  # board__1, ...), and constructorArgs is keyed by those leaf names. Supplying
+  # only some leaves of one array passed every other bake check, then artifact
+  # assembly dropped the initialised leaves from the constructor ABI and the
+  # regrouper blamed the IR ("malformed synthetic-array chain"). Refuse it here,
+  # before anything is baked, naming the logical array and the missing leaves.
+  # A leaf already initialised (a source initializer) counts as supplied, so an
+  # array whose other leaves already carry values may be overridden leaf by leaf.
+  #
+  # @return [Array<String>] error messages (empty when valid)
+  def self._find_partially_baked_fixed_arrays(program, args)
+    groups = {}
+    program.properties.each do |prop|
+      chain = _normalise_chain(prop.synthetic_array_chain)
+      next if chain.empty?
+
+      (groups[chain.first[:base]] ||= []) << prop
+    end
+    groups.filter_map do |root, leaves|
+      next unless leaves.any? { |l| args.key?(l.name) }
+
+      missing = leaves.reject { |l| args.key?(l.name) || !l.initial_value.nil? }
+      next if missing.empty?
+
+      supplied = leaves.select { |l| args.key?(l.name) }.map(&:name)
+      "constructorArgs bakes only part of FixedArray '#{root}' (supplied: #{supplied.join(', ')}; " \
+        "missing: #{missing.map(&:name).join(', ')}). A FixedArray is baked whole or not at all: " \
+        "provide a value for every leaf (#{leaves.map(&:name).join(', ')}) or for none."
+    end
+  end
+  private_class_method :_find_partially_baked_fixed_arrays
 
   # F-101: the diagnostic for a constructorArgs value that does not match its
   # property's declared type, or nil when it matches. Stack lowering pushes
@@ -622,7 +712,7 @@ module RunarCompiler
   # compileFromIR never folds IR input. Force folding off here; peephole still folds.
   def self.compile_from_ir(ir_path, disable_constant_folding: false, constructor_args: nil)
     program = _load_ir(ir_path)
-    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args)
+    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
   end
 
   # Compile from raw ANF IR JSON bytes.
@@ -632,7 +722,7 @@ module RunarCompiler
   # @return [Artifact]
   def self.compile_from_ir_bytes(data, disable_constant_folding: false, constructor_args: nil)
     program = _load_ir_from_bytes(data)
-    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args)
+    compile_from_program(program, disable_constant_folding: true, constructor_args: constructor_args, ir_input: true)
   end
 
   # Compile a parsed ANF program to a Runar artifact.
@@ -642,9 +732,17 @@ module RunarCompiler
   # @param constructor_args [Hash, nil] property values to bake. N-095: validated
   #   and baked as the source pipeline does (and TS compileFromANF / Rust F-103),
   #   before folding and the EC optimizer. The caller's program is not mutated.
+  # @param ir_input [Boolean] true from the IR entry points: runs F-0164 S1
+  #   (unique property names) after stack lowering.
   # @return [Artifact]
-  def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil)
-    unless constructor_args.nil? || (!constructor_args.is_a?(Array) && constructor_args.empty?)
+  def self.compile_from_program(program, disable_constant_folding: false, constructor_args: nil, ir_input: false)
+    # F-0173: a method_call must name a private method (or getStateScript).
+    # Also run here, not only in the IR loader, so a caller-built program is
+    # held to it (see ir/method_call_targets.rb).
+    IR::MethodCallTargets.assert!(program)
+
+    _assert_constructor_args_record!(program, constructor_args)
+    unless constructor_args.nil? || constructor_args.empty?
       program = program.dup
       program.properties = program.properties.map(&:dup)
       _apply_constructor_args(program, constructor_args)
@@ -659,6 +757,11 @@ module RunarCompiler
 
     # Pass 5: Stack lowering
     stack_methods = _lower_to_stack(program)
+
+    # F-0164 S1 (IR input only): unique property names, after lowering so a
+    # refusal lowering raises (an unknown builtin such as bn254MultiPairing3)
+    # keeps its own message. S2 runs in the IR loader.
+    IR::RefScope.assert_unique_property_names!(program) if ir_input
 
     # Peephole optimization -- runs on Stack IR before emission.
     stack_methods.each do |sm|
@@ -911,6 +1014,19 @@ module RunarCompiler
                      m2[:index] == k &&
                      nxt[:type] == entry[:type]
 
+        # F-0756: the grouped entry inherits the head's remaining (outer) chain,
+        # so a follower whose outer markers differ would have its ancestry
+        # dropped and be folded into the head's array. Pass 3b never writes
+        # that; refuse it here rather than publish one field for two arrays.
+        if nchain[0..-2] != chain[0..-2]
+          raise ArgumentError,
+                "malformed synthetic-array chain on #{nxt[:name].inspect}: element " \
+                "#{m2[:index]} of #{marker[:base].inspect} has an outer marker that differs " \
+                "from the one on #{entry[:name].inspect}, which starts the run. " \
+                "Synthetic-array chains are written by the expand-fixed-arrays pass; " \
+                "this IR did not come from it"
+        end
+
         run << nxt
         k += 1
         j += 1
@@ -1000,6 +1116,32 @@ module RunarCompiler
     end
   end
   private_class_method :_normalise_chain
+
+  # F-0182: the abi.constructor.params position of the argument that seeds
+  # the property at +index+: the deploy-time properties (no initial value)
+  # declared before it, counting the expanded leaves of one FixedArray
+  # (consecutive properties whose outermost chain level names the same base)
+  # as ONE grouped parameter. No source frontend makes a FixedArray
+  # deploy-time, so the grouping only matters for a hand-built IR.
+  def self._ctor_param_index_of(props, index)
+    base = lambda do |j|
+      first = _normalise_chain(props[j].synthetic_array_chain).first
+      next nil if first.nil?
+
+      first.is_a?(Hash) ? first[:base] : first.base
+    end
+    n = 0
+    [index, props.length].min.times do |j|
+      next unless props[j].initial_value.nil?
+
+      b = base.call(j)
+      next if !b.nil? && j.positive? && props[j - 1].initial_value.nil? && base.call(j - 1) == b
+
+      n += 1
+    end
+    n
+  end
+  private_class_method :_ctor_param_index_of
 
   # -------------------------------------------------------------------------
   # Artifact assembly
@@ -1104,7 +1246,9 @@ module RunarCompiler
     end
 
     # Build state fields for stateful contracts
-    # index = position in constructor args (not sequential among state fields)
+    # index = declaration position among ALL (expanded) properties, initialized
+    # ones included (ordering only); the constructor-argument position is
+    # ctor_param_index (F-0182), set below.
     state_entries = []
     program.properties.each_with_index do |prop, i|
       next if prop.readonly
@@ -1121,7 +1265,11 @@ module RunarCompiler
     regrouped_state = _regroup_synthetic_runs(state_entries)
     state_fields = regrouped_state.map do |e|
       sf = StateField.new(name: e[:name], type: e[:type], index: e[:index] || 0)
-      sf.initial_value = e[:initial_value] unless e[:initial_value].nil?
+      if e[:initial_value].nil?
+        sf.ctor_param_index = _ctor_param_index_of(program.properties, sf.index)
+      else
+        sf.initial_value = e[:initial_value]
+      end
       if e[:fixed_array]
         sf.fixed_array = {
           element_type: e[:fixed_array][:element_type],
@@ -1324,6 +1472,7 @@ module RunarCompiler
     if artifact.state_fields && !artifact.state_fields.empty?
       d["stateFields"] = artifact.state_fields.map do |sf|
         sfd = { "name" => sf.name, "type" => sf.type, "index" => sf.index }
+        sfd["ctorParamIndex"] = sf.ctor_param_index unless sf.ctor_param_index.nil?
         sfd["initialValue"] = sf.initial_value unless sf.initial_value.nil?
         if sf.respond_to?(:fixed_array) && !sf.fixed_array.nil?
           sfd["fixedArray"] = {
@@ -1377,7 +1526,10 @@ module RunarCompiler
     d["anf"] = _serialize_anf_program(artifact.anf) unless artifact.anf.nil?
     d["leanCertificate"] = artifact.lean_certificate unless artifact.lean_certificate.nil?
 
-    JSON.pretty_generate(d)
+    # F-0713: pretty_generate defaults to max_nesting = 100; the artifact's anf
+    # nests three levels per else-if arm, so ~32 arms crashed here. The program
+    # was bounded by the 512 IR cap (or by the source's own structure).
+    JSON.pretty_generate(d, max_nesting: false)
   end
 
   # -------------------------------------------------------------------------
@@ -1393,8 +1545,15 @@ module RunarCompiler
       d = { "kind" => v.kind }
       d["name"] = v.name unless v.name.nil?
       unless v.raw_value.nil?
-        # raw_value is already JSON-ready (string, number, bool)
-        d["value"] = if v.raw_value.is_a?(String)
+        # raw_value holds JSON text on the source path (anf_lower.rb
+        # JSON.generate) but the decoded JSON value on the IR path (the
+        # loader) and from anf_optimize's make_const_hex / make_ref. A bare
+        # string equals its decoded twin const_string; emit it as-is. F-0091:
+        # re-parsing it turned the ByteString hex "3030" into the Integer
+        # 3030 and "1e10" into a Float in the artifact's anf.
+        d["value"] = if v.raw_value.is_a?(String) && v.raw_value == v.const_string
+                       v.raw_value
+                     elsif v.raw_value.is_a?(String)
                        begin
                          JSON.parse(v.raw_value)
                        rescue JSON::ParserError

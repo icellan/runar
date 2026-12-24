@@ -39,7 +39,7 @@
   "asm": "OP_DUP OP_HASH160 OP_0 OP_SWAP OP_SWAP OP_NUMEQUAL OP_VERIFY OP_SWAP OP_SWAP OP_CHECKSIG",
   "buildTimestamp": "2026-04-26T00:00:00Z",
   "stateFields": [
-    { "name": "amount", "type": "bigint", "index": 2 }
+    { "name": "amount", "type": "bigint", "index": 2, "ctorParamIndex": 2 }
   ],
   "constructorSlots": [],
   "codeSeparatorIndex": 4

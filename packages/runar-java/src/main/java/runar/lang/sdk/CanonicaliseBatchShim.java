@@ -51,7 +51,10 @@ public final class CanonicaliseBatchShim {
             }
             out.append(result).append('\n');
         }
-        System.out.print(out);
+        // canonicalJson emits non-ASCII as literal UTF-8; System.out would
+        // re-encode with the platform charset, so write the bytes ourselves.
+        byte[] bytes = out.toString().getBytes(StandardCharsets.UTF_8);
+        System.out.write(bytes, 0, bytes.length);
         System.out.flush();
     }
 }

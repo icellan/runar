@@ -16,8 +16,8 @@ import { compile } from '../index.js';
  * iteratively, with an explicit work stack, so the admissible input compiles.
  *
  * The source is remediation-logs/N-180/compgen.py's shape. The pinned digests
- * are sha256(scriptHex) of the UNMODIFIED Go compiler's output (`runar-go
- * --source compD k120.runar.ts --hex` at 5b75534ec, before any N-264 change):
+ * are sha256(scriptHex) of Go's output (`runar-go
+ * --source compD k120.runar.ts --hex` at c23deb24d, after the X-0004/X-0005 re-pin):
  * goroutine stacks grow, so Go compiled every depth before the fix, and its
  * D=8 output was byte-identical to all six other tiers'. That makes it an
  * independent oracle for the deep case no conformance fixture reaches.
@@ -43,8 +43,9 @@ function comp(d: number, k: number): string {
 
 const GO_DIGEST: Record<number, string> = {
   // N-216 (2026-10-21): re-pinned to the post-fix Go output (D=32: 30586 -> 30525 B, D=127: 121406 -> 121155 B); the opcode diff vs the 5b75534ec pin is only the branch-reconcile `<k> OP_ROLL` -> OP_SWAP / OP_ROT folds.
-  32: '84c53e49c0d144c35d8db922859dd52fd71590d0c2e6ebea5b82501593301ec8',
-  127: 'ccec07fd320da3dfe9c4013365bc1d9afbd83efbf6256ee009df920d129fab13',
+  // X-0004/X-0005 (c23deb24d) re-pin: inlined helpers no longer share the caller's stack namespace (x, r, tN collide); D=8 7629 -> 7615 B, D=32 30525 -> 30463 B, D=127 121155 -> 120903 B; the opcode diff is residue-cleanup placement only (ROT/DROP/NIP/DUP); Go, Rust and TS moved identically, and old and new scripts execute as the source on @bsv/sdk Spend. Regenerate: build compilers/go, then `runar-go --source compDk120.runar.ts --hex | tr -d '\n' | shasum -a 256`, with comp(D, 120) as the n264 tests generate it.
+  32: '0821d70d5a7e14b513853415f64676d13eb5f264571948d4012bf64b6e08c7c7',
+  127: '26a2df950b42b9e493e3ba36897f075b1ff57830916f8018340b4c41fe39cbee',
 };
 
 describe('N-264: composite call depth x nesting compiles without host-stack overflow', () => {

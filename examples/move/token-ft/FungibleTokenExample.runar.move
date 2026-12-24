@@ -15,7 +15,7 @@
 //   merge    -- Merge: 2 UTXOs -> 1 UTXO. Companion-parent merge (W8).
 //
 // Companion-parent merge (W8 / SoloMerge): authenticates the companion via
-// other_parent_tx. Input count is not identity. Pin:
+// other_parent_tx (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk). Input count is not identity. Pin:
 // packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts.
 //
 // The output stores both individual balances (balance and merge_balance) so they can

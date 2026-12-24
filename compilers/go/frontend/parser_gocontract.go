@@ -8,6 +8,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"math"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -30,6 +31,11 @@ func ParseGoContract(source []byte, fileName string) *ParseResult {
 	// DoS-bound size guard, enforced at every exported parser entry, not
 	// just ParseSource. F-177.
 	if res := sourceSizeGuardResult(source); res != nil {
+		return res
+	}
+	// X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+	// allowed on this surface).
+	if res := separatorGuardResult(source); res != nil {
 		return res
 	}
 	// F-026: every number token, extended over the [0-9A-Za-z_] characters
@@ -114,6 +120,7 @@ func parseGoContractSurface(source []byte, fileName string) *ParseResult {
 	p.collectGoDirectives(source)
 
 	contract := p.extractContract()
+	p.checkRunarQualifiedCapture()
 	p.reportStrayGoDirectives()
 	if contract == nil && len(p.errors) == 0 {
 		p.addError(goNoContractMessage)
@@ -218,6 +225,15 @@ type goContractParser struct {
 	// directives were resolved (consumed).
 	directives []goDirective
 	consumed   map[int]bool
+
+	// F-0187: every `runar.<member>` expression reference, in source order.
+	runarRefs []runarRef
+}
+
+// runarRef (F-0187) is one `runar.<member>` reference in an expression.
+type runarRef struct {
+	member string
+	loc    SourceLocation
 }
 
 // goDirective (N-093) is a Go DSL directive comment `//runar:<name> <args>`
@@ -339,6 +355,153 @@ func goForeignReceiverMessage(method, receiverType, contract string) string {
 		"methods on other types are not allowed", method, receiverType, contract)
 }
 
+// goSecondBaseMessage — F-0742: every tier's .runar.go parser emits this
+// verbatim at the second recognized base embedding of a struct (TS
+// reference: goSecondBaseMessage in 01-parse-go.ts).
+func goSecondBaseMessage(first, second string) string {
+	return fmt.Sprintf("a second Rúnar base embedding 'runar.%s' (after 'runar.%s'); "+
+		"a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract",
+		second, first)
+}
+
+// F-0277: array types in .runar.go source.
+func goSliceTypeMessage(spelled string) string {
+	return fmt.Sprintf("slice type '%s' is not supported in .runar.go source; use a fixed-length array [N]T", spelled)
+}
+const goArrayLengthMessage = "array length must be an integer literal in .runar.go source (a named or computed length is not supported)"
+
+// goForInitMessage — F-0276: emitted by every tier that reads a .runar.go
+// for-loop initializer as a statement and would otherwise drop it.
+const goForInitMessage = "for-loop initializer must declare the loop variable with := (an assignment or other statement there is not supported)"
+
+// goPredeclaredShadowMessage — F-0274: emitted verbatim by every tier's
+// .runar.go parser (TS reference: goPredeclaredShadowMessage in 01-parse-go.ts).
+func goPredeclaredShadowMessage(name string) string {
+	return fmt.Sprintf("'%s' shadows the predeclared constant '%s'; "+
+		"shadowing true or false is not supported in .runar.go source, rename it", name, name)
+}
+
+// goReceiverShadowMessage — F-0272: emitted verbatim by every tier's .runar.go
+// parser (TS reference: goReceiverShadowMessage in 01-parse-go.ts).
+func goReceiverShadowMessage(name, receiver string) string {
+	return fmt.Sprintf("'%s' shadows the method receiver '%s' (names are compared after camelCase conversion); "+
+		"shadowing the receiver is not supported in .runar.go source, rename it", name, receiver)
+}
+
+// checkReceiverShadow — F-0272: refuse, at the binding, every parameter or
+// local of a method whose camelCase name equals the receiver's. Selector
+// resolution compares against one method-wide receiver name, so a
+// selector on such a binding would otherwise be read as a contract
+// property.
+//
+// F-0274: it also refuses, in every func, a binding spelled `true` or
+// `false`. Those are predeclared constants in Go, not keywords, so such a
+// binding is legal Go, but every later `true` / `false` is read as the
+// literal.
+func (p *goContractParser) checkReceiverShadow(fn *ast.FuncDecl) {
+	recv := ""
+	if p.receiverName != "" && p.receiverName != "_" {
+		recv = goFieldToCamel(p.receiverName)
+	}
+	check := func(id *ast.Ident) {
+		if id == nil || id.Name == "_" {
+			return
+		}
+		if id.Name == "true" || id.Name == "false" {
+			loc := p.locAt(p.fset.Position(id.Pos()))
+			p.errors = append(p.errors, Diagnostic{Message: goPredeclaredShadowMessage(id.Name), Severity: SeverityError, Loc: &loc})
+		}
+		if recv == "" || goFieldToCamel(id.Name) != recv {
+			return
+		}
+		loc := p.locAt(p.fset.Position(id.Pos()))
+		p.errors = append(p.errors, Diagnostic{Message: goReceiverShadowMessage(id.Name, p.receiverName), Severity: SeverityError, Loc: &loc})
+	}
+	if fn.Type.Params != nil {
+		for _, f := range fn.Type.Params.List {
+			for _, n := range f.Names {
+				check(n)
+			}
+		}
+	}
+	// F-0272 / F-0274 round 2: a named result is a binding too.
+	if fn.Type.Results != nil {
+		for _, f := range fn.Type.Results.List {
+			for _, n := range f.Names {
+				check(n)
+			}
+		}
+	}
+	if fn.Body == nil {
+		return
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.AssignStmt:
+			if s.Tok == token.DEFINE {
+				for _, l := range s.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						check(id)
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range s.Names {
+				check(id)
+			}
+		case *ast.RangeStmt:
+			if s.Tok == token.DEFINE {
+				if id, ok := s.Key.(*ast.Ident); ok {
+					check(id)
+				}
+				if id, ok := s.Value.(*ast.Ident); ok {
+					check(id)
+				}
+			}
+		case *ast.FuncLit:
+			if s.Type.Params != nil {
+				for _, f := range s.Type.Params.List {
+					for _, id := range f.Names {
+						check(id)
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
+// checkPackageScopePredeclared — F-0274 round 2: refuse a package-scope
+// declaration (const, var, type, func) whose name is `true` or `false`.
+func (p *goContractParser) checkPackageScopePredeclared() {
+	check := func(id *ast.Ident) {
+		if id == nil || (id.Name != "true" && id.Name != "false") {
+			return
+		}
+		loc := p.locAt(p.fset.Position(id.Pos()))
+		p.errors = append(p.errors, Diagnostic{Message: goPredeclaredShadowMessage(id.Name), Severity: SeverityError, Loc: &loc})
+	}
+	for _, decl := range p.file.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch sp := spec.(type) {
+				case *ast.ValueSpec:
+					for _, n := range sp.Names {
+						check(n)
+					}
+				case *ast.TypeSpec:
+					check(sp.Name)
+				}
+			}
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				check(d.Name)
+			}
+		}
+	}
+}
+
 func (p *goContractParser) addError(msg string) {
 	p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError})
 }
@@ -392,9 +555,21 @@ func (p *goContractParser) extractContract() *ContractNode {
 			// Check for runar.SmartContract / runar.StatefulSmartContract embed
 			found := false
 			structParent := ""
+			firstBase := "" // F-0742: the first embedded base, to refuse a second one
 			for _, field := range structType.Fields.List {
 				if sel, ok := field.Type.(*ast.SelectorExpr); ok {
 					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "runar" {
+						switch sel.Sel.Name {
+						case "SmartContract", "StatefulSmartContract", "UnsafeSmartContract":
+							if len(field.Names) == 0 {
+								if firstBase != "" {
+									loc := p.locAt(p.fset.Position(field.Pos()))
+									p.errors = append(p.errors, MakeDiagnostic(goSecondBaseMessage(firstBase, sel.Sel.Name), SeverityError, &loc))
+								} else {
+									firstBase = sel.Sel.Name
+								}
+							}
+						}
 						switch sel.Sel.Name {
 						case "SmartContract":
 							structParent = "SmartContract"
@@ -479,6 +654,11 @@ func (p *goContractParser) extractContract() *ContractNode {
 		return nil
 	}
 
+	// F-0274 round 2: a package-scope const, var, type or func spelled
+	// `true` / `false` shadows the predeclared constant for the whole file;
+	// every later `true` / `false` would still be read as the literal.
+	p.checkPackageScopePredeclared()
+
 	// Find methods on this contract type
 	for _, decl := range p.file.Decls {
 		funcDecl, ok := decl.(*ast.FuncDecl)
@@ -518,6 +698,7 @@ func (p *goContractParser) extractContract() *ContractNode {
 		} else {
 			p.receiverName = ""
 		}
+		p.checkReceiverShadow(funcDecl)
 
 		params := p.extractParams(funcDecl.Type.Params)
 		returnType := p.checkReturnTypes(funcDecl, methodName, visibility == "public")
@@ -558,6 +739,7 @@ func (p *goContractParser) extractContract() *ContractNode {
 
 		methodName := p.idents.declare(funcDecl.Name.Name, goFieldToCamel(funcDecl.Name.Name))
 		p.receiverName = "" // no receiver for standalone functions
+		p.checkReceiverShadow(funcDecl)
 
 		params := p.extractParams(funcDecl.Type.Params)
 		returnType := p.checkReturnTypes(funcDecl, methodName, false)
@@ -670,13 +852,28 @@ func (p *goContractParser) resolveType(expr ast.Expr) TypeNode {
 		}
 		return mapGoType(e.Name)
 	case *ast.ArrayType:
-		if e.Len != nil {
-			if lit, ok := e.Len.(*ast.BasicLit); ok {
-				length, _ := strconv.Atoi(lit.Value)
-				return FixedArrayType{Element: p.resolveType(e.Elt), Length: length}
-			}
+		// F-0277: the length is decoded with Go's integer-literal rules
+		// (`0x3`, `0o3`, `010` octal, `1_0`), the same decoder every tier
+		// uses for expressions. It used to go through decimal strconv.Atoi
+		// with the error discarded: `[010]` became 10 rather than Go's 8 and
+		// `[0x3]` became 0. A slice or a length that is not an integer
+		// literal used to lose the array wrapper and type as the element.
+		loc := p.locAt(p.fset.Position(e.Pos()))
+		if e.Len == nil {
+			p.errors = append(p.errors, MakeDiagnostic(goSliceTypeMessage(types.ExprString(e)), SeverityError, &loc))
+			return CustomType{Name: "unknown"}
 		}
-		return p.resolveType(e.Elt)
+		lit, ok := e.Len.(*ast.BasicLit)
+		if !ok || lit.Kind != token.INT {
+			p.errors = append(p.errors, MakeDiagnostic(goArrayLengthMessage, SeverityError, &loc))
+			return CustomType{Name: "unknown"}
+		}
+		v := parseIntLiteralGo(lit.Value)
+		if v == nil || !v.Value.IsInt64() || v.Value.Int64() > math.MaxInt32 {
+			p.errors = append(p.errors, MakeDiagnostic(goArrayLengthMessage, SeverityError, &loc))
+			return CustomType{Name: "unknown"}
+		}
+		return FixedArrayType{Element: p.resolveType(e.Elt), Length: int(v.Value.Int64())}
 	}
 	return CustomType{Name: "unknown"}
 }
@@ -798,18 +995,23 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 	case *ast.AssignStmt:
 		if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
 			if s.Tok == token.DEFINE { // :=
-				target := p.convertExpression(s.Lhs[0])
-				init := p.convertExpression(s.Rhs[0])
-				if target == nil || init == nil {
+				// F-0274: the declared name comes from the declaration's
+				// identifier, not from converting it as an expression (a
+				// converted `true` / `false` is a literal and left the name
+				// empty). Go's parser accepts only identifiers on the left of
+				// `:=`.
+				raw, ok := s.Lhs[0].(*ast.Ident)
+				if !ok {
+					p.addError(fmt.Sprintf(
+						"unsupported short variable declaration at %s:%d:%d — the left side of := must be an identifier",
+						p.fileName, pos.Line, p.locAt(pos).Column))
 					return nil
 				}
-				name := ""
-				if ident, ok := target.(Identifier); ok {
-					name = ident.Name
-					if raw, ok := s.Lhs[0].(*ast.Ident); ok {
-						p.idents.declare(raw.Name, name)
-					}
+				init := p.convertExpression(s.Rhs[0])
+				if init == nil {
+					return nil
 				}
+				name := p.idents.declare(raw.Name, goFieldToCamel(raw.Name))
 				return VariableDeclStmt{
 					Name:           name,
 					Mutable:        true,
@@ -845,6 +1047,27 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 		if !ok {
 			return nil
 		}
+		// F-0038: one statement declares one name with one value. The loop
+		// below returns on the first name of the first spec that carries a
+		// value, so every further name, value and spec used to vanish with
+		// no diagnostic: `var x runar.Int = a, runar.Assert(ok)` lost the
+		// assert, and `var x, b = a, 7` left later reads of b bound to an
+		// outer b. Refused rather than lowered: the other six tiers refuse
+		// these forms on .runar.go, and Go binds all names after evaluating
+		// all values, which a statement-by-statement lowering would not.
+		if genDecl.Tok == token.VAR || genDecl.Tok == token.CONST {
+			multiple := len(genDecl.Specs) > 1
+			for _, spec := range genDecl.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok && (len(vs.Names) > 1 || len(vs.Values) > 1) {
+					multiple = true
+				}
+			}
+			if multiple {
+				p.addError(fmt.Sprintf(
+					"unsupported multiple declaration at %s:%d:%d — a `%s` statement must declare exactly one name with exactly one value in Rúnar contract; write one declaration per statement",
+					p.fileName, pos.Line, p.locAt(pos).Column, genDecl.Tok.String()))
+			}
+		}
 		for _, spec := range genDecl.Specs {
 			valueSpec, ok := spec.(*ast.ValueSpec)
 			if !ok {
@@ -872,6 +1095,17 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 		}
 
 	case *ast.IfStmt:
+		// F-0014: `if <init>; <cond> { ... }` is refused. The init statement
+		// used to be dropped without a diagnostic, so an assert placed there
+		// never reached the script. Refusing rather than hoisting the init
+		// keeps its scope from widening; the audit reports the other tiers
+		// refuse the form too.
+		if s.Init != nil {
+			initPos := p.fset.Position(s.Init.Pos())
+			p.addError(fmt.Sprintf(
+				"unsupported if init statement at %s:%d:%d — `if <stmt>; <cond>` is not valid in Rúnar contract; move the statement before the if",
+				p.fileName, initPos.Line, p.locAt(initPos).Column))
+		}
 		cond := p.convertExpression(s.Cond)
 		if cond == nil {
 			return nil
@@ -887,8 +1121,17 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 				// IfStmt nested directly in the Else field (no
 				// enclosing block). Treat the nested IfStmt as a
 				// single statement in the else block.
+				// F-0275: a failed conversion must not erase the branch --
+				// a nil else block is also how an absent else is spelled.
+				// Report it unless the recursive call already did.
+				before := len(p.errors)
 				if inner := p.convertStatement(e); inner != nil {
 					elseBlock = []Statement{inner}
+				} else if len(p.errors) == before {
+					elsePos := p.fset.Position(e.Pos())
+					p.addError(fmt.Sprintf(
+						"unsupported Go statement at %s:%d:%d — not valid in Rúnar contract",
+						p.fileName, elsePos.Line, p.locAt(elsePos).Column))
 				}
 			}
 		}
@@ -900,18 +1143,43 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 		}
 
 	case *ast.ForStmt:
+		// F-0276: every clause that is present must convert. A nil field is
+		// also how an omitted clause is spelled, so a clause that fails (or,
+		// for the initializer, converts to anything but a declaration) is
+		// reported here rather than left for the loop validator to misread.
 		var initStmt VariableDeclStmt
 		if s.Init != nil {
-			if init := p.convertStatement(s.Init); init != nil {
-				if vd, ok := init.(VariableDeclStmt); ok {
-					initStmt = vd
-				}
+			before := len(p.errors)
+			init := p.convertStatement(s.Init)
+			if vd, ok := init.(VariableDeclStmt); ok {
+				initStmt = vd
+			} else if init != nil || len(p.errors) == before {
+				initPos := p.fset.Position(s.Init.Pos())
+				p.addError(fmt.Sprintf("%s:%d:%d: %s",
+					p.fileName, initPos.Line, p.locAt(initPos).Column, goForInitMessage))
 			}
 		}
-		cond := p.convertExpression(s.Cond)
+		var cond Expression
+		if s.Cond != nil {
+			before := len(p.errors)
+			cond = p.convertExpression(s.Cond)
+			if cond == nil && len(p.errors) == before {
+				condPos := p.fset.Position(s.Cond.Pos())
+				p.addError(fmt.Sprintf(
+					"unsupported expression at %s:%d:%d — this for-loop condition is not valid in Rúnar contract",
+					p.fileName, condPos.Line, p.locAt(condPos).Column))
+			}
+		}
 		var update Statement
 		if s.Post != nil {
+			before := len(p.errors)
 			update = p.convertStatement(s.Post)
+			if update == nil && len(p.errors) == before {
+				postPos := p.fset.Position(s.Post.Pos())
+				p.addError(fmt.Sprintf(
+					"unsupported Go statement at %s:%d:%d — this for-loop update is not valid in Rúnar contract",
+					p.fileName, postPos.Line, p.locAt(postPos).Column))
+			}
 		}
 		body := p.extractStatements(s.Body)
 		return ForStmt{
@@ -924,8 +1192,20 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 
 	case *ast.ReturnStmt:
 		var value Expression
+		// F-0038: only Results[0] is kept below, so `return a, b` used to
+		// lose b with no diagnostic. A Rúnar method returns one value.
+		if len(s.Results) > 1 {
+			p.addError(fmt.Sprintf(
+				"unsupported multi-value return at %s:%d:%d — a Rúnar method returns at most one value",
+				p.fileName, pos.Line, p.locAt(pos).Column))
+		}
 		if len(s.Results) > 0 {
-			value = p.convertExpression(s.Results[0])
+			// F-0747: a result that fails to convert used to leave a bare
+			// `return`; it is a failed statement instead.
+			value = p.convertChild(s.Results[0])
+			if value == nil {
+				return nil
+			}
 		}
 		return ReturnStmt{Value: value, SourceLocation: loc}
 
@@ -947,6 +1227,22 @@ func (p *goContractParser) convertStatement(stmt ast.Stmt) Statement {
 	}
 
 	return nil
+}
+
+// convertChild converts a subexpression that its parent cannot do without.
+// F-0747: when the conversion fails and recorded no diagnostic of its own,
+// one is reported at the subexpression, so a failed child never leaves the
+// parent with a nil hole and no error.
+func (p *goContractParser) convertChild(expr ast.Expr) Expression {
+	before := len(p.errors)
+	out := p.convertExpression(expr)
+	if out == nil && len(p.errors) == before {
+		pos := p.fset.Position(expr.Pos())
+		p.addError(fmt.Sprintf(
+			"unsupported expression at %s:%d:%d — not valid in Rúnar contract",
+			p.fileName, pos.Line, p.locAt(pos).Column))
+	}
+	return out
 }
 
 func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
@@ -972,19 +1268,23 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		}
 
 	case *ast.Ident:
-		name := goFieldToCamel(e.Name)
-		if name == "true" {
+		// F-0274: the literals are recognised on the source spelling. After
+		// camelCase conversion a name such as `True` read as the constant.
+		// checkReceiverShadow refuses a binding spelled `true` / `false`, so
+		// these spellings always denote the predeclared constants here.
+		if e.Name == "true" {
 			return BoolLiteral{Value: true}
 		}
-		if name == "false" {
+		if e.Name == "false" {
 			return BoolLiteral{Value: false}
 		}
-		return Identifier{Name: name, SourceLocation: p.locAt(p.fset.Position(e.Pos()))}
+		return Identifier{Name: goFieldToCamel(e.Name), SourceLocation: p.locAt(p.fset.Position(e.Pos()))}
 
 	case *ast.SelectorExpr:
 		// runar.FuncName -> function call identifier
 		if ident, ok := e.X.(*ast.Ident); ok {
 			if ident.Name == "runar" {
+				p.recordRunarRef(e)
 				return Identifier{Name: mapGoBuiltin(e.Sel.Name)}
 			}
 			// receiver.Field -> property access (e.g. c.Count, m.Value).
@@ -1004,13 +1304,17 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 				ident.Name, e.Sel.Name, p.fileName, pos.Line, p.locAt(pos).Column))
 			return nil
 		}
-		obj := p.convertExpression(e.X)
+		obj := p.convertChild(e.X)
+		if obj == nil {
+			return nil
+		}
 		return MemberExpr{Object: obj, Property: goFieldToCamel(e.Sel.Name)}
 
 	case *ast.CallExpr:
 		// Handle type conversions: runar.Int(0), runar.Bigint(x), runar.BigintBig(x) -> inner value
 		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
 			if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "runar" {
+				p.recordRunarRef(sel)
 				typeName := sel.Sel.Name
 				if (typeName == "Int" || typeName == "Bigint" || typeName == "BigintBig" || typeName == "Bool") && len(e.Args) == 1 {
 					return p.convertExpression(e.Args[0])
@@ -1125,7 +1429,10 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		return BinaryExpr{Op: op, Left: left, Right: right, SourceLocation: p.locAt(p.fset.Position(e.Pos()))}
 
 	case *ast.UnaryExpr:
-		operand := p.convertExpression(e.X)
+		// Any other unary operator (`+`, `&`, `<-`) falls through to nil with
+		// no diagnostic of its own; the parent that needs the value reports
+		// it (convertChild, F-0747).
+		operand := p.convertChild(e.X)
 		if operand == nil {
 			return nil
 		}
@@ -1142,8 +1449,14 @@ func (p *goContractParser) convertExpression(expr ast.Expr) Expression {
 		return p.convertExpression(e.X)
 
 	case *ast.IndexExpr:
-		obj := p.convertExpression(e.X)
-		idx := p.convertExpression(e.Index)
+		obj := p.convertChild(e.X)
+		if obj == nil {
+			return nil
+		}
+		idx := p.convertChild(e.Index)
+		if idx == nil {
+			return nil
+		}
 		return IndexAccessExpr{Object: obj, Index: idx}
 
 	case *ast.CompositeLit:
@@ -1510,4 +1823,48 @@ func goParseNestingViolation(file *ast.File) ast.Node {
 		work = append(work, goNestChildren(it)...)
 	}
 	return nil
+}
+
+// recordRunarRef (F-0187) records one `runar.<member>` expression reference.
+func (p *goContractParser) recordRunarRef(sel *ast.SelectorExpr) {
+	p.runarRefs = append(p.runarRefs, runarRef{member: sel.Sel.Name, loc: p.locAt(p.fset.Position(sel.Pos()))})
+}
+
+// runarQualifiedCaptureMessage is F-0187's refusal for a contract function
+// spelled like a `runar.`-qualified call. The same sentence in all seven tiers.
+func runarQualifiedCaptureMessage(fn, member string) string {
+	return fmt.Sprintf("Contract function '%s' is spelled like 'runar.%s' (ignoring case and underscores); a runar.-qualified call always names the runar package, never a contract function, so the call is ambiguous; rename the function.", fn, member)
+}
+
+// checkRunarQualifiedCapture is F-0187: a `runar.`-qualified call never binds
+// a contract function. In Go, runar.X can only be the runar package's X, but
+// the parsers drop the qualifier, so a contract function spelled X captured
+// the call in some tiers (runar.PubKey(a) next to func PubKey,
+// runar.Bn254FieldNegP next to func Bn254FieldNegP) and not in others. Refuse
+// every such pair, comparing names ignoring case and underscores. A name
+// spelled like a built-in is left to F-0033's validator rule, which already
+// refuses it.
+func (p *goContractParser) checkRunarQualifiedCapture() {
+	funcs := map[string]string{}
+	for _, decl := range p.file.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		key := builtinLookalikeKey(fd.Name.Name)
+		if _, seen := funcs[key]; !seen {
+			funcs[key] = fd.Name.Name
+		}
+	}
+	reported := map[string]bool{}
+	for _, ref := range p.runarRefs {
+		key := builtinLookalikeKey(ref.member)
+		fn, ok := funcs[key]
+		if !ok || reported[key] || isBuiltinLookalikeName(ref.member) {
+			continue
+		}
+		reported[key] = true
+		loc := ref.loc
+		p.errors = append(p.errors, MakeDiagnostic(runarQualifiedCaptureMessage(fn, ref.member), SeverityError, &loc))
+	}
 }

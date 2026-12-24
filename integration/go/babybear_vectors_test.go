@@ -60,7 +60,8 @@ func loadVectors(t *testing.T, filename string) vectorFile {
 // selectRepresentative picks a small subset of vectors that cover the
 // important cases: edge cases (wrap-around, identity, zero, p-1), one small
 // value, one power-of-2, and up to 5 random values. Full vector coverage
-// runs in codegen/script_correctness_test.go via go-sdk interpreter.
+// runs in compilers/go/codegen/script_correctness_test.go
+// (TestBBFieldAdd/Sub/Mul/Inv_Script) via the go-sdk interpreter.
 func selectRepresentative(vecs []testVector) []testVector {
 	var selected []testVector
 	seen := map[string]bool{}

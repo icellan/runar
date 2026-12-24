@@ -341,8 +341,27 @@ module RunarCompiler
     # NEWLINE tokens are emitted at the end of each significant line.
     # -----------------------------------------------------------------------
 
+    # F-0185: only whitespace or a `#` comment may follow a closing triple
+    # quote on its line. The tokenizer skips such lines whole, so any code
+    # there would otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
+    # `after_close` is the 0-based index just past the closing quotes.
+    # Whitespace here is ' ' and "\t" only (the same set in every tier); any
+    # other character, Unicode spaces included, is refused.
+    def self.refuse_code_after_close(line, after_close, lex, file_name, line_num)
+      col = after_close
+      col += 1 while col < line.length && (line[col] == " " || line[col] == "\t")
+      return if col >= line.length || line[col] == "#"
+
+      lex << Frontend.lex_error(PY_STATEMENT_LINE_BREAK, file_name, line_num, col)
+    end
+
     def self.tokenize_python(source, lex = [], file_name = "")
       tokens = []
+      # X-0006: a lone CR (not followed by LF) is a line break, as in CPython
+      # and the Go, Python, Zig and Java tiers. Splitting on "\n" alone let a
+      # lone CR extend a `#` comment over the next statement, which was then
+      # dropped. LF and CRLF sources are unchanged by this rewrite.
+      source = source.gsub(/\r(?!\n)/, "\n") if source.include?("\r")
       lines = source.split("\n", -1)
       indent_stack = [0]
       paren_depth = 0
@@ -355,7 +374,9 @@ module RunarCompiler
 
         # If inside a multi-line triple-quoted string, skip until closing
         if in_triple_quote
-          if line.include?(in_triple_quote)
+          close_at = line.index(in_triple_quote)
+          if close_at
+            refuse_code_after_close(line, close_at + 3, lex, file_name, line_num)
             in_triple_quote = nil
           end
           next
@@ -372,6 +393,8 @@ module RunarCompiler
           if close_idx.nil?
             in_triple_quote = quote
             triple_start = [line_num, line.length - stripped.length + 1]
+          else
+            refuse_code_after_close(line, line.length - stripped.length + close_idx + 3, lex, file_name, line_num)
           end
           next
         end
@@ -668,13 +691,26 @@ module RunarCompiler
         # binding's name. Snapshot/restored around if-branches and loop bodies
         # exactly as the Ruby parser's @declared_locals.
         @declared_locals = Set.new
+        # F-0035: the current method's parameters (AST names), and the
+        # statement-list nesting (1 is the method body itself).
+        @method_params = Set.new
+        # F-0428 (round 2): every `for` loop variable of the class (AST name,
+        # source spelling, location), checked against the property names once
+        # the whole class is parsed.
+        @loop_vars = []
+        @block_depth = 0
       end
 
       # N-046: `name = init` is an assignment when the method already bound
       # +name+, otherwise a declaration.
-      def bind_local(name, type, init, location)
+      def bind_local(name, raw_name, type, init, location)
         if @declared_locals.include?(name)
           return AssignmentStmt.new(target: Identifier.new(name: name), value: init, source_location: location)
+        end
+        # F-0035: a block-local declaration that shadows a parameter is refused.
+        if @block_depth > 1 && @method_params.include?(name)
+          @errors << Diagnostic.new(message: Frontend.parameter_rebind_in_block_message(raw_name),
+                                    severity: Severity::ERROR, loc: location)
         end
         @declared_locals.add(name)
         VariableDeclStmt.new(name: name, type: type, mutable: true, init: init, source_location: location)
@@ -888,6 +924,16 @@ module RunarCompiler
           @errors << Frontend.lex_error(Frontend.unexpected_token_after_class_message(text), @file_name, trailing.line, trailing.col)
         end
 
+        # F-0428 (round 2): a loop variable named like a property (a bare
+        # name that is not a local reads the property on this surface).
+        prop_names = properties.map(&:name)
+        @loop_vars.each do |name, raw, loc|
+          next unless prop_names.include?(name)
+
+          @errors << Diagnostic.new(message: Frontend.loop_variable_rebind_message(raw),
+                                    severity: Severity::ERROR, loc: loc)
+        end
+
         # Auto-generate constructor if not provided
         constructor ||= auto_generate_constructor(properties)
 
@@ -1047,6 +1093,7 @@ module RunarCompiler
         expect(TOK_LPAREN)
         params = parse_params
         expect(TOK_RPAREN)
+        @method_params = Set.new(params.map(&:name))
 
         # Optional return type: -> Type
         declared_ret = nil
@@ -1180,6 +1227,7 @@ module RunarCompiler
       def parse_statements
         stmts = []
 
+        @block_depth += 1
         while !check(TOK_DEDENT) && !check(TOK_EOF)
           skip_newlines
           break if check(TOK_DEDENT) || check(TOK_EOF)
@@ -1189,6 +1237,7 @@ module RunarCompiler
           expect_statement_end
           skip_newlines
         end
+        @block_depth -= 1
 
         stmts
       end
@@ -1385,6 +1434,16 @@ module RunarCompiler
 
         iter_tok = advance
         var_name = declare(iter_tok.value)
+        # F-0428: Python keeps the loop variable bound after the loop; Rúnar
+        # scopes it to the body. A loop variable that names an existing local
+        # or parameter would leave reads after the loop on the old value.
+        if @declared_locals.include?(var_name) || @method_params.include?(var_name)
+          @errors << Diagnostic.new(message: Frontend.loop_variable_rebind_message(iter_tok.value),
+                                    severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: iter_tok.line, column: iter_tok.col))
+        else
+          @loop_vars << [var_name, iter_tok.value, SourceLocation.new(file: @file_name, line: iter_tok.line, column: iter_tok.col)]
+        end
 
         expect_ident("in")
         expect_ident("range")
@@ -1546,10 +1605,16 @@ module RunarCompiler
           init = if match_tok(TOK_EQ)
                    parse_expression
                  else
+                   # F-0260: a bare annotation `fee: Bigint` binds nothing in
+                   # Python and is refused (spec/grammar.md requires an
+                   # initializer); the zero placeholder only keeps the AST
+                   # well-formed after the error.
+                   @errors << Diagnostic.new(message: Frontend.missing_initializer_message(raw_name),
+                                             severity: Severity::ERROR, loc: location)
                    BigIntLiteral.new(value: 0)
                  end
           # N-046: rebinding a local of this method is an assignment in Python.
-          return bind_local(declare(raw_name), type_node, init, location)
+          return bind_local(declare(raw_name), raw_name, type_node, init, location)
         end
 
         # Simple name = expr (variable declaration without type)
@@ -1558,7 +1623,7 @@ module RunarCompiler
           advance # '='
           value = parse_expression
           # N-046: rebinding a local of this method is an assignment in Python.
-          return bind_local(declare(raw_name), nil, value, location)
+          return bind_local(declare(raw_name), raw_name, nil, value, location)
         end
 
         # Parse as expression first
@@ -1895,8 +1960,11 @@ module RunarCompiler
           return BoolLiteral.new(value: false)
         end
 
-        # None -> 0
+        # X-0014: None as a value is refused (it used to read as 0); the zero
+        # placeholder only keeps the AST well-formed after the error.
         if tok.kind == TOK_IDENT && tok.value == "None"
+          @errors << Diagnostic.new(message: Frontend::PY_NONE_VALUE, severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
           advance
           return BigIntLiteral.new(value: 0)
         end
@@ -1934,9 +2002,20 @@ module RunarCompiler
             if check_ident("fromhex")
               advance # 'fromhex'
               expect(TOK_LPAREN)
-              str_tok = advance
+              str_tok = peek
+              str_loc = SourceLocation.new(file: @file_name, line: str_tok.line, column: str_tok.col)
+              # F-0432: only a str literal. An identifier's name, a number or
+              # a bytes literal used to be taken as hex text.
+              if str_tok.kind != TOK_STRING
+                @errors << Diagnostic.new(message: Frontend::PY_FROMHEX_STRING_LITERAL,
+                                          severity: Severity::ERROR, loc: str_loc)
+                advance unless str_tok.kind == TOK_RPAREN
+                expect(TOK_RPAREN)
+                return ByteStringLiteral.new(value: "", source_location: str_loc)
+              end
+              advance
               expect(TOK_RPAREN)
-              return ByteStringLiteral.new(value: str_tok.value, source_location: SourceLocation.new(file: @file_name, line: str_tok.line, column: str_tok.col))
+              return ByteStringLiteral.new(value: str_tok.value, source_location: str_loc)
             else
               @pos = saved_pos
             end
@@ -1997,6 +2076,11 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+      # allowed on this surface).
+      sep = RunarCompiler::Frontend::InputLimits.separator_guard_result(source)
+      return sep unless sep.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_python_tokens(source, file_name, lex) }, lex

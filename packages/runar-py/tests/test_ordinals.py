@@ -324,7 +324,7 @@ counter_artifact = RunarArtifact(
     script='aabbccdd',
     asm='OP_NOP',
     state_fields=[
-        StateField(name='count', type='bigint', index=0),
+        StateField(name='count', type='bigint', index=0, ctor_param_index=0),
     ],
 )
 

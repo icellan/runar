@@ -21,14 +21,36 @@ func TestMathDemo_Safediv_Truncates(t *testing.T) {
 	}
 }
 
+// panicOf runs fn and returns the value it panicked with (nil if it returned).
+func panicOf(fn func()) (recovered any) {
+	defer func() { recovered = recover() }()
+	fn()
+	return nil
+}
+
+// F-1262: a bare recover() == nil accepts any panic. runar.Safediv panics with
+// its own message for a zero divisor, so the test requires exactly that value
+// (an index error or nil dereference would carry another), and the refused
+// call must leave the stored value alone.
 func TestMathDemo_Safediv_RejectsDivByZero(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic on division by zero")
-		}
-	}()
 	c := &MathDemo{Value: 10}
-	c.DivideBy(0)
+	if got := panicOf(func() { c.DivideBy(0) }); got != "safediv: division by zero" {
+		t.Fatalf("expected the safediv zero-divisor panic, got %v", got)
+	}
+	if c.Value != 10 {
+		t.Fatalf("a refused division changed the value to %d", c.Value)
+	}
+}
+
+// The helper itself: it must report an unrelated panic as itself, so the check
+// above fails for it.
+func TestPanicOf_ReportsTheRecoveredValue(t *testing.T) {
+	if got := panicOf(func() { panic("index out of range") }); got != "index out of range" {
+		t.Fatalf("panicOf = %v, want the unrelated panic value", got)
+	}
+	if got := panicOf(func() {}); got != nil {
+		t.Fatalf("panicOf = %v for a normal return, want nil", got)
+	}
 }
 
 func TestMathDemo_PercentOf(t *testing.T) {

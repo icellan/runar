@@ -54,7 +54,7 @@ func pinFixtureArtifactJSON(script string) string {
   },
   "script": "` + script + `",
   "stateFields": [
-    { "name": "memo", "type": "ByteString", "index": 0, "encoding": "pushdata", "byteOffset": 0 }
+    { "name": "memo", "type": "ByteString", "index": 0, "ctorParamIndex": 0, "encoding": "pushdata", "byteOffset": 0 }
   ]
 }`
 }

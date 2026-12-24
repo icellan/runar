@@ -65,6 +65,21 @@ module RunarCompiler
         emit.call({ op: "roll", depth: d })
       end
 
+      # Assert the stack top is a canonical KoalaBear element, 0 <= x < p,
+      # leaving it in place (F-0046). Mirrors Go's
+      # EmitPoseidon2KBCanonicalLimbGate byte for byte: without it every integer
+      # congruent to a leaf/sibling limb yields the same root, so the limb value
+      # the contract holds is attacker-chosen within its residue class.
+      #
+      # @param emit [Proc] callback receiving a StackOp hash
+      def self.emit_poseidon2_kb_canonical_limb_gate(emit)
+        emit.call(make_stack_op(op: "opcode", code: "OP_DUP"))
+        emit.call(make_stack_op(op: "push", value: big_int_push(0)))
+        emit.call(make_stack_op(op: "push", value: big_int_push(KoalaBear::KB_P)))
+        emit.call(make_stack_op(op: "opcode", code: "OP_WITHIN"))
+        emit.call(make_stack_op(op: "opcode", code: "OP_VERIFY"))
+      end
+
       # Emit Poseidon2 Merkle root computation.
       #
       # Stack in:  [..., leaf(8 elems), proof(depth*8 elems), index]

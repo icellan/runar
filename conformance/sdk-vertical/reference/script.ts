@@ -101,11 +101,15 @@ export function walkScript(scriptHex: string): ScriptOp[] {
       ops.push({ offset: i, opcode, byteLength: 3 + len, headerBytes: 3, isPush: true, pushedHex: data });
       i += 3 + len;
     } else if (opcode === OP_PUSHDATA4) {
+      // `>>> 0`: the `|` makes the whole expression a SIGNED int32, so a top
+      // length byte >= 0x80 would read negative and walk the cursor backwards
+      // (F-0078). Read it unsigned so it is a push past the end and throws.
       const len =
-        byteAt(scriptHex, i + 1) |
-        (byteAt(scriptHex, i + 2) << 8) |
-        (byteAt(scriptHex, i + 3) << 16) |
-        (byteAt(scriptHex, i + 4) * 0x1000000);
+        (byteAt(scriptHex, i + 1) |
+          (byteAt(scriptHex, i + 2) << 8) |
+          (byteAt(scriptHex, i + 3) << 16) |
+          (byteAt(scriptHex, i + 4) * 0x1000000)) >>>
+        0;
       const data = sliceBytes(scriptHex, i + 5, len);
       ops.push({ offset: i, opcode, byteLength: 5 + len, headerBytes: 5, isPush: true, pushedHex: data });
       i += 5 + len;

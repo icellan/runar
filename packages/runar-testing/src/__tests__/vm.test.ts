@@ -8,6 +8,10 @@ import { ScriptVM, decodeScriptNumber, hexToBytes, bytesToHex } from '../vm/inde
 function stackTopNum(hex: string): bigint {
   const vm = new ScriptVM();
   const result = vm.executeHex(hex);
+  // F-0378: an aborted script leaves whatever was on the stack at the abort.
+  // Reading that as an answer lets an emitter that dies with a truthy item on
+  // top pass an "accepts" test, so an evaluation error is a hard failure here.
+  if (result.error !== undefined) throw new Error(`script aborted: ${result.error}`);
   if (result.stack.length === 0) {
     throw new Error(`Stack is empty after executing: ${hex}`);
   }

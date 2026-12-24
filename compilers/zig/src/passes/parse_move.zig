@@ -79,6 +79,10 @@ pub fn parseMove(allocator: Allocator, source: []const u8, file_name: []const u8
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
     var parser = Parser.init(allocator, source, file_name);
     const r = parser.parse();
     // F-213: an over-nested source is refused with the one shared diagnostic,
@@ -104,7 +108,8 @@ pub fn parseMove(allocator: Allocator, source: []const u8, file_name: []const u8
         const e1 = lex_diag.prepend(allocator, r.errors, file_name, quoted_msg, t.quoted);
         break :blk lex_diag.prepend(allocator, e1, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
     };
-    return .{ .contract = r.contract, .errors = lex_diag.prependUnexpected(allocator, errs, file_name, t.unexpected) };
+    const errs2 = lex_diag.prepend(allocator, errs, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment);
+    return .{ .contract = r.contract, .errors = lex_diag.prependUnexpected(allocator, errs2, file_name, t.unexpected) };
 }
 
 
@@ -186,6 +191,8 @@ const Tokenizer = struct {
     source: []const u8,
     /// F-011: the first unterminated quoted literal, if any.
     unterminated: ?lex_diag.Pos = null,
+    /// F-0183: the first block comment still open at end of file, if any.
+    unterminated_comment: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
     /// N-019: the first TERMINATED quoted literal (this surface has none) and
@@ -233,16 +240,30 @@ const Tokenizer = struct {
                 // Single-line comment
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
-                // Multi-line comment
+                // F-0183: block comments nest, as in the Move compiler: each `/*` opens a
+                // level and each `*/` closes one, so code commented out around an
+                // inner comment stays commented out. A comment still open at end
+                // of file is recorded and refused, never ended silently.
+                const open_line = self.line;
+                const open_col = self.col;
                 _ = self.advance();
                 _ = self.advance();
-                while (self.pos < self.source.len) {
-                    if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
+                var depth: usize = 1;
+                while (depth > 0 and self.pos < self.source.len) {
+                    if (self.source[self.pos] == '/' and self.peekAt(1) == '*') {
                         _ = self.advance();
                         _ = self.advance();
-                        break;
+                        depth += 1;
+                    } else if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
+                        _ = self.advance();
+                        _ = self.advance();
+                        depth -= 1;
+                    } else {
+                        _ = self.advance();
                     }
-                    _ = self.advance();
+                }
+                if (depth > 0 and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = open_line, .col = open_col };
                 }
             } else break;
         }
@@ -1090,6 +1111,7 @@ const Parser = struct {
                 .fixed_array_element = fa_elem,
                 .fixed_array_nested_length = fa_nested_len,
                 .fixed_array_leaf = fa_leaf,
+                .fixed_array_depth = types.fixedArrayDepth(type_node),
             }) catch {};
 
             _ = self.match(.comma);
@@ -1543,7 +1565,9 @@ const Parser = struct {
             _ = self.bump();
             val = self.parseExpression();
         } else {
-            // Default to 0 if no initializer
+            // F-0260: refused (spec/grammar.md requires an initializer); the
+            // zero placeholder only keeps the AST well-formed after the error.
+            types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
             val = Expression{ .literal_int = 0 };
         }
 
@@ -1861,7 +1885,10 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
-        _ = self;
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -1893,7 +1920,9 @@ const Parser = struct {
                 } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }

@@ -212,6 +212,7 @@
         "name": "balance",
         "type": "bigint",
         "index": 1,
+        "ctorParamIndex": 1,
         "encoding": "num2bin-le8",
         "byteLength": 8,
         "byteOffset": 0,

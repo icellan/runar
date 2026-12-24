@@ -7,6 +7,8 @@ Hand-written tokenizer with INDENT/DEDENT + recursive descent parser.
 from __future__ import annotations
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
+from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
+from runar_compiler.frontend.diagnostic import PY_NONE_VALUE  # X-0014
 
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
@@ -30,7 +32,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_method_message, unexpected_class_body_token_message, unexpected_token_after_class_message, unsupported_statement_message
+from runar_compiler.frontend.diagnostic import Diagnostic, PY_FROMHEX_STRING_LITERAL, Severity, loop_variable_rebind_message, parameter_rebind_in_block_message, reject_unknown_return_type, static_method_message, unexpected_class_body_token_message, unexpected_token_after_class_message, unsupported_statement_message
 from runar_compiler.frontend.identifier_collision import collision_diagnostics
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
@@ -671,14 +673,29 @@ class _PyParser:
         # binding's name. Snapshot/restored around if-branches and loop bodies
         # exactly as the Ruby parser's ``declared_locals``.
         self.declared_locals: set[str] = set()
+        # F-0035: the current method's parameters (AST names), and the
+        # statement-list nesting (1 is the method body itself).
+        self.method_params: set[str] = set()
+        # F-0428 (round 2): every ``for`` loop variable of the class (AST
+        # name, source spelling, location), checked against the property
+        # names once the whole class is parsed.
+        self.loop_vars: list[tuple[str, str, SourceLocation]] = []
+        self.block_depth = 0
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
 
-    def _bind_local(self, name: str, typ, init: Expression, loc: SourceLocation) -> Statement:
+    def _bind_local(self, name: str, raw_name: str, typ, init: Expression, loc: SourceLocation) -> Statement:
         """N-046: ``name = init`` is an assignment when the method already
         bound ``name``, otherwise a declaration."""
         if name in self.declared_locals:
             return AssignmentStmt(target=Identifier(name=name), value=init, source_location=loc)
+        # F-0035: a block-local declaration that shadows a parameter is refused.
+        if self.block_depth > 1 and name in self.method_params:
+            self.errors.append(Diagnostic(
+                message=parameter_rebind_in_block_message(raw_name),
+                severity=Severity.ERROR,
+                loc=loc,
+            ))
         self.declared_locals.add(name)
         return VariableDeclStmt(name=name, type=typ, mutable=True, init=init, source_location=loc)
 
@@ -951,6 +968,13 @@ class _PyParser:
                 source_location=ctor_loc,
             )
 
+        # F-0428 (round 2): a loop variable named like a property (a bare
+        # name that is not a local reads the property on this surface).
+        prop_names = {p.name for p in properties}
+        for name, raw, loc in self.loop_vars:
+            if name in prop_names:
+                self.errors.append(Diagnostic(message=loop_variable_rebind_message(raw), severity=Severity.ERROR, loc=loc))
+
         return ContractNode(
             name=contract_name,
             parent_class=parent_class,
@@ -1034,6 +1058,7 @@ class _PyParser:
         self.declared_locals = set()
 
         params = self.parse_params()
+        self.method_params = {p.name for p in params}
 
         if self.match(TOK_ARROW):
             self.advance()  # skip return type
@@ -1120,6 +1145,7 @@ class _PyParser:
         self.declared_locals = set()
 
         params = self.parse_params()
+        self.method_params = {p.name for p in params}
 
         declared_ret = None
         if self.match(TOK_ARROW):
@@ -1182,6 +1208,7 @@ class _PyParser:
         self.expect(TOK_INDENT)
 
         stmts: list[Statement] = []
+        self.block_depth += 1
         while not self.check(TOK_DEDENT) and not self.check(TOK_EOF):
             self.skip_newlines()
             if self.check(TOK_DEDENT) or self.check(TOK_EOF):
@@ -1190,6 +1217,7 @@ class _PyParser:
             if stmt is not None:
                 stmts.append(stmt)
             self._expect_statement_end()
+        self.block_depth -= 1
 
         self.match(TOK_DEDENT)
         return stmts
@@ -1326,6 +1354,17 @@ class _PyParser:
         self.expect_ident("for")
         var_tok = self.expect(TOK_IDENT)
         var_name = self.declare(var_tok.value)
+        # F-0428: Python keeps the loop variable bound after the loop; Rúnar
+        # scopes it to the body. A loop variable that names an existing local
+        # or parameter would leave reads after the loop on the old value.
+        if var_name in self.declared_locals or var_name in self.method_params:
+            self.errors.append(Diagnostic(
+                message=loop_variable_rebind_message(var_tok.value),
+                severity=Severity.ERROR,
+                loc=SourceLocation(file=self.file_name, line=var_tok.line, column=var_tok.col),
+            ))
+        else:
+            self.loop_vars.append((var_name, var_tok.value, SourceLocation(file=self.file_name, line=var_tok.line, column=var_tok.col)))
 
         self.expect_ident("in")
         self.expect_ident("range")
@@ -1428,10 +1467,17 @@ class _PyParser:
             if self.match(TOK_ASSIGN):
                 init = self.parse_expression()
             else:
+                # F-0260: a bare annotation `fee: Bigint` binds nothing in
+                # Python and is refused (spec/grammar.md requires an
+                # initializer); the zero placeholder only keeps the AST
+                # well-formed after the error.
+                self.errors.append(Diagnostic(
+                    message=missing_initializer_message(name_tok.value), severity=Severity.ERROR, loc=loc,
+                ))
                 init = BigIntLiteral(value=0)
             self.skip_newlines()
             # N-046: rebinding a local of this method is an assignment in Python.
-            return self._bind_local(var_name, typ_node, init, loc)
+            return self._bind_local(var_name, name_tok.value, typ_node, init, loc)
 
         target_tok = self.peek()
         expr = self.parse_expression()
@@ -1449,7 +1495,8 @@ class _PyParser:
                     self.declared.append((target_tok.value, expr.name))
                 # N-046: rebinding a local of this method is an assignment in
                 # Python (function-scoped).
-                return self._bind_local(expr.name, None, value, loc)
+                raw_name = target_tok.value if target_tok.kind == TOK_IDENT else expr.name
+                return self._bind_local(expr.name, raw_name, None, value, loc)
             return AssignmentStmt(target=expr, value=value, source_location=loc)
 
         # Compound assignments
@@ -1704,6 +1751,12 @@ class _PyParser:
             if name == "False" or name == "false":
                 return BoolLiteral(value=False)
             if name == "None":
+                # X-0014: None as a value is refused (it used to read as 0);
+                # the zero placeholder only keeps the AST well-formed.
+                self.errors.append(Diagnostic(
+                    message=PY_NONE_VALUE, severity=Severity.ERROR,
+                    loc=SourceLocation(file=self.file_name, line=tok.line, column=tok.col),
+                ))
                 return BigIntLiteral(value=0)
             if name == "self":
                 return Identifier(name="self")
@@ -1740,9 +1793,19 @@ class _PyParser:
         method_tok = self.expect(TOK_IDENT)
         if method_tok.value == "fromhex":
             self.expect(TOK_LPAREN)
-            str_tok = self.expect(TOK_STRING)
+            str_tok = self.peek()
+            str_loc = SourceLocation(file=self.file_name, line=str_tok.line, column=str_tok.col)
+            # F-0432: only a str literal. A bytes literal used to be taken as
+            # hex text (CPython raises TypeError); anything else is refused too.
+            if str_tok.kind != TOK_STRING or str_tok.is_bytes:
+                self.errors.append(Diagnostic(message=PY_FROMHEX_STRING_LITERAL, severity=Severity.ERROR, loc=str_loc))
+                if str_tok.kind != TOK_RPAREN:
+                    self.advance()
+                self.expect(TOK_RPAREN)
+                return ByteStringLiteral(value="", source_location=str_loc)
+            self.advance()
             self.expect(TOK_RPAREN)
-            return ByteStringLiteral(value=str_tok.value, source_location=SourceLocation(file=self.file_name, line=str_tok.line, column=str_tok.col))
+            return ByteStringLiteral(value=str_tok.value, source_location=str_loc)
         if self.check(TOK_LPAREN):
             args = self._parse_call_args()
             return CallExpr(
@@ -1816,6 +1879,12 @@ def parse_python(source: str, file_name: str) -> ParseResult:
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
+    # X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+    # allowed on this surface).
+    from runar_compiler.frontend.parser_dispatch import separator_guard_result
+    sep = separator_guard_result(source)
+    if sep is not None:
+        return sep
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_python_tokens(source, file_name, lex)), lex

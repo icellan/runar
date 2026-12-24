@@ -70,7 +70,8 @@
  * checker's own type families, in every tier, byte for byte — and `+` is
  * annotated in every tier.
  *
- * A missing toolchain FAILS this suite rather than skipping it.
+ * A missing toolchain FAILS this suite in CI (CI=true / RUNAR_REQUIRE_NATIVE_COMPILERS=1);
+ * on an unbuilt dev clone the native blocks are SKIPPED, visibly (F-0154).
  */
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -79,6 +80,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compile } from 'runar-compiler';
 import { ScriptVM } from '../index.js';
+import { ALL_NATIVE, itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n076-'));
@@ -362,7 +364,7 @@ describe('N-076 Rabin types are numeric in the ANF byte-ness annotation', () => 
   // The severe half: `+`.
   // -------------------------------------------------------------------------
   describe('`+` on Rabin values is ADDITION in all seven tiers', () => {
-    it('compiles to OP_ADD and never OP_CAT, byte-identically', () => {
+    itNative(ALL_NATIVE, 'compiles to OP_ADD and never OP_CAT, byte-identically', () => {
       const hex = compileEverywhere(RABIN_PLUS_SRC, 'N076RabinPlus.runar.ts');
       expect(hex).toBe('7b7b937c9c');
       const ops = opcodes(hex);
@@ -393,7 +395,7 @@ describe('N-076 Rabin types are numeric in the ANF byte-ness annotation', () => 
   // The reported half: `===` / `!==`.
   // -------------------------------------------------------------------------
   describe('`===` / `!==` on Rabin values compare as NUMBERS in all seven tiers', () => {
-    it('compiles to the OP_NUMEQUAL family, byte-identically', () => {
+    itNative(ALL_NATIVE, 'compiles to the OP_NUMEQUAL family, byte-identically', () => {
       const hex = compileEverywhere(RABIN_CMP_SRC, 'N076RabinCmp.runar.ts');
       expect(hex).toBe('537a537a9d9c91');
       const ops = opcodes(hex);
@@ -401,7 +403,7 @@ describe('N-076 Rabin types are numeric in the ANF byte-ness annotation', () => 
       expect(count(ops, [OP_EQUAL, OP_EQUALVERIFY]), `OP_EQUAL must not appear in ${hex}`).toBe(0);
     });
 
-    it('a Rabin PROPERTY compared against a local behaves the same', () => {
+    itNative(ALL_NATIVE, 'a Rabin PROPERTY compared against a local behaves the same', () => {
       const hex = compileEverywhere(RABIN_PROP_SRC, 'N076RabinProp.runar.ts');
       expect(hex).toBe('007c9c');
       const ops = opcodes(hex);
@@ -409,7 +411,7 @@ describe('N-076 Rabin types are numeric in the ANF byte-ness annotation', () => 
       expect(count(ops, [OP_EQUAL, OP_EQUALVERIFY]), `in ${hex}`).toBe(0);
     });
 
-    it('`&` `|` `^` `~` feed a NUMERIC comparison in all seven tiers', () => {
+    itNative(ALL_NATIVE, '`&` `|` `^` `~` feed a NUMERIC comparison in all seven tiers', () => {
       const hex = compileEverywhere(RABIN_BITS_SRC, 'N076RabinBits.runar.ts');
       expect(hex).toBe('6e84789d6e85789d6e86789d7c837c9c');
       const ops = opcodes(hex);
@@ -429,7 +431,7 @@ describe('N-076 Rabin types are numeric in the ANF byte-ness annotation', () => 
   // The second defect: Rust never annotated `+` at all.
   // -------------------------------------------------------------------------
   describe('`+` on ByteStrings is CONCATENATION in all seven tiers', () => {
-    it('compiles to OP_CAT and never OP_ADD, byte-identically', () => {
+    itNative(ALL_NATIVE, 'compiles to OP_CAT and never OP_ADD, byte-identically', () => {
       const hex = compileEverywhere(BYTES_PLUS_SRC, 'N076BytesPlus.runar.ts');
       expect(hex).toBe('7b7b7e7c87');
       const ops = opcodes(hex);
@@ -455,25 +457,25 @@ describe('N-076 Rabin types are numeric in the ANF byte-ness annotation', () => 
   // ByteString and Sig batteries too — see the block above.
   // -------------------------------------------------------------------------
   describe('controls', () => {
-    it('bigint battery is unchanged in all seven tiers', () => {
+    itNative(ALL_NATIVE, 'bigint battery is unchanged in all seven tiers', () => {
       expect(compileEverywhere(CTRL_BIGINT_SRC, 'N076CtrlBigint.runar.ts')).toBe(
         '527952799d5279789c916952795279937c9d6e84789d6e85789d6e86789d7c837c9c',
       );
     });
 
-    it('ByteString battery is unchanged in all seven tiers', () => {
+    itNative(ALL_NATIVE, 'ByteString battery is unchanged in all seven tiers', () => {
       expect(compileEverywhere(CTRL_BYTES_SRC, 'N076CtrlBytes.runar.ts')).toBe(
         '5279527988527978879169527952797e7c886e8478886e8578886e8678887c837c87',
       );
     });
 
-    it('Sig battery is unchanged in all seven tiers', () => {
+    itNative(ALL_NATIVE, 'Sig battery is unchanged in all seven tiers', () => {
       expect(compileEverywhere(CTRL_SIG_SRC, 'N076CtrlSig.runar.ts')).toBe(
         '5279527988527978879169527952797e7c886e8478886e8578886e8678887c837c87',
       );
     });
 
-    it('the Rabin probes land exactly on their bigint equivalents', () => {
+    itNative(ALL_NATIVE, 'the Rabin probes land exactly on their bigint equivalents', () => {
       // Same source, `RabinSig` swapped for `bigint`: identical bytes, which
       // is what "alias" has to mean.
       const rabin = compileEverywhere(RABIN_PLUS_SRC, 'N076RabinPlusAlias.runar.ts');

@@ -1,14 +1,19 @@
 // Package codegen BLAKE3 compression codegen for Bitcoin Script.
 //
-// EmitBlake3Compress: [chainingValue(32 BE), block(64 BE)] → [hash(32 BE)]
-// EmitBlake3Hash:     [message(≤64 BE)]                    → [hash(32 BE)]
+// EmitBlake3Compress: [chainingValue(32 LE), block(64 LE)] → [hash(32 LE)]
+// EmitBlake3Hash:     [message(≤64 bytes)]                 → [hash(32 LE)]
+//
+// BLAKE3 is little-endian: message and chaining value are loaded as
+// little-endian 32-bit words and the digest is output as little-endian bytes.
+// A 4-byte Bitcoin Script byte-string IS a little-endian value, so raw 4-byte
+// chunks are already the LE words — no per-word byte reversal at I/O.
 //
 // Architecture (same as sha256.go):
 //   - All 32-bit words stored as 4-byte little-endian during computation.
 //   - LE additions via BIN2NUM/NUM2BIN (13 ops per add32).
 //   - Byte-aligned rotations (16, 8) via SPLIT/SWAP/CAT on LE (4 ops).
 //   - Non-byte-aligned rotations (12, 7) via LE→BE→rotrBE→BE→LE (31 ops).
-//   - BE↔LE conversion only at input unpack and output pack.
+//   - BE↔LE conversion only inside the 12/7 rotations.
 //
 // Stack layout during rounds:
 //
@@ -16,7 +21,10 @@
 //	v15 at TOS (depth 0), v0 at depth 15, m15 at depth 16, m0 at depth 31.
 package codegen
 
-import "math/big"
+import (
+	"math/big"
+	"sync"
+)
 
 // =========================================================================
 // BLAKE3 constants
@@ -589,13 +597,17 @@ func generateBlake3CompressOps(blockLenFromAlt bool, guardOperands bool) []Stack
 	return em.ops
 }
 
-// Cache the ops since they're identical every time
-var blake3CompressOpsCache []StackOp
+// Cache the ops since they're identical every time. The once guard makes the
+// first fill safe when several compilations run concurrently (F-0326).
+var (
+	blake3CompressOpsCache []StackOp
+	blake3CompressOpsOnce  sync.Once
+)
 
 func getBlake3CompressOps() []StackOp {
-	if blake3CompressOpsCache == nil {
+	blake3CompressOpsOnce.Do(func() {
 		blake3CompressOpsCache = generateBlake3CompressOps(false, true)
-	}
+	})
 	return blake3CompressOpsCache
 }
 

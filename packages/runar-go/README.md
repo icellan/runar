@@ -134,7 +134,7 @@ These names are used consistently across all seven Rúnar SDKs (TypeScript, Go, 
 A few Go-specific notes that matter for the rest of this README:
 
 - The SDK is **synchronous**. Provider methods make blocking HTTP / RPC calls; signer methods are CPU-bound. Compose them with goroutines + channels if you need concurrency.
-- Errors are **Go errors**, never panics — except for a small set of programmer-error panics in `NewRunarContract`, `BuildUnlockingScript`, `InsertUnlockingScript`, and `BuildP2PKHScript`. See [Section 14](#14-error-handling).
+- Errors are **Go errors**, never panics — except for a set of programmer-error panics (for example in `NewRunarContract`, `BuildUnlockingScript`, `InsertUnlockingScript`, `BuildP2PKHScript`, `NewGroth16WAContract` and `SerializeState`) and in the mock contract-surface and crypto helpers. [Section 14](#14-error-handling) lists them.
 - State values are typed as `map[string]interface{}` because Go has no sum type. The conventional Go runtime encoding is `int64` for `bigint`, `bool` for `bool`, and a hex string for byte types (`PubKey`, `Addr`, `Sha256`, `Ripemd160`, `Point`, `ByteString`).
 
 ---
@@ -183,7 +183,7 @@ func TestCounter_Compile(t *testing.T) {
 }
 ```
 
-`CompileCheck` only verifies the contract is **valid Rúnar** (i.e. that it would compile). To produce a `RunarArtifact` for deployment, drive the full pipeline through `compilers/go`'s public packages — see [`compilers/go/compiler`](../../compilers/go/compiler) and the integration helper [`integration/go/helpers/compiler.go`](../../integration/go/helpers/compiler.go) for the canonical invocation. The conformance suite in [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all seven SDK implementations agree byte-for-byte on the deployed locking script for the same artifact + constructor args.
+`CompileCheck` only verifies the contract is **valid Rúnar** (i.e. that it would compile). To produce a `RunarArtifact` for deployment, call `compiler.CompileFromSource(path)` from [`compilers/go/compiler`](../../compilers/go/compiler), which runs the whole pipeline (parse, validate, typecheck, fixed-array expansion, ANF lowering, constant folding, stack lowering, emit). It returns the compiler's own `*compiler.Artifact`; serialize it with `compiler.ArtifactToJSON` and unmarshal into `runar.RunarArtifact` to hand it to the SDK, as [`integration/go/helpers/compiler.go`](../../integration/go/helpers/compiler.go) does. The conformance suite in [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all seven SDK implementations agree byte-for-byte on the deployed locking script for the same artifact + constructor args.
 
 ---
 
@@ -264,7 +264,7 @@ txid, _, err := contract.FinalizeCall(prepared, map[int]string{
 Important details:
 
 - `PrepareCall` already signs the **funding** P2PKH inputs and the **additional contract inputs** (when present) using the provided signer. Only the primary contract input's `Sig` parameters are left as 72-byte placeholders — those are the slots in `prepared.SigIndices`.
-- `Sighash` is `hash256(preimage)` — `sha256(sha256(preimage))`, the BIP-143 digest `OP_CHECKSIG` verifies against; `Preimage` is the full preimage. External signers ECDSA-sign `Sighash` **directly**, with no further hashing.
+- `Sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(Preimage)` only when the method's covenant preimage is itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty `Preimage` but still gets a `Sighash` (over the full locking script). `Sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. External signers ECDSA-sign `Sighash` **directly**, with no further hashing.
 - `PreparedCall` has no `OpPushTxSig` field: post-BUG-100 the OP_PUSH_TX signature over the preimage is derived ON-CHAIN (against the well-known `k=1` generator-point key), so there is no spender-supplied signature to inspect.
 - `FinalizeCall` re-injects the real signatures, broadcasts, and returns the same `(txid, *TransactionData, error)` tuple as `Call`.
 
@@ -565,8 +565,8 @@ What the package does for crypto in test mode (be honest about this):
 - `runar.CheckSig` performs **real ECDSA verification** against `runar.TestMessageDigest` (the SHA-256 of `runar-test-message-v1`). Pair it with `runar.SignTestMessage(privKeyHex)` to produce a sig that verifies under the corresponding pubkey.
 - `runar.CheckMultiSig` performs real ordered multi-sig verification using the same `TestMessageDigest`.
 - `runar.CheckPreimage` always returns `true`. Real preimage verification needs a full transaction context that the unit-test harness does not have.
-- `runar.VerifyRabinSig`, `runar.VerifyWOTS`, `runar.VerifySLHDSA_SHA2_*` perform **real** Rabin / WOTS+ / FIPS 205 SLH-DSA verification.
-- `runar.VerifySP1FRI` is the Go-only intrinsic for SP1 v6.0.2 STARK / FRI proof verification — it returns `true` in Go test mode (the heavy lifting lives in the compiled Bitcoin Script). See the doc comment on `VerifySP1FRI` in [`runar.go`](runar.go) for the signature and the docs at `docs/sp1-fri-verifier.md` for the on-chain protocol.
+- `runar.VerifyRabinSig`, `runar.VerifyWOTS`, `runar.VerifySLHDSA_SHA2_*` perform **real** Rabin / WOTS+ / SLH-DSA verification. The 128s/128f SLH-DSA sets are FIPS 205; the 192/256 sets are SHA-256-only, not FIPS 205 (FIPS 205 needs SHA-512 there and Bitcoin Script has none, #137), so a standard 192/256 signature will not verify.
+- `runar.VerifySP1FRI` is the Go-only intrinsic name for SP1 v6.0.2 STARK / FRI proof verification. It is **refused at compile time in v1** (F-007): the Go compiler rejects every contract that calls `verifySP1FRI`, with no override, because the verifier body is not implemented. In Go test mode the native function is a mock that returns `true` and verifies nothing. See the doc comment on `VerifySP1FRI` in [`runar.go`](runar.go) for the signature and `docs/sp1-fri-verifier.md` (§8.0) for what is missing.
 - The `Extract*` family of preimage helpers (`ExtractAmount`, `ExtractLocktime`, `ExtractOutputHash`, `ExtractVersion`, `ExtractSequence`, `ExtractHashPrevouts`, `ExtractOutpoint`) return deterministic test-mode values so business-logic assertions can be exercised without a real preimage.
 - Three deterministic test key pairs are exported as package-level vars: `runar.Alice`, `runar.Bob`, `runar.Charlie`. Use them when writing contracts that involve signatures.
 
@@ -584,7 +584,7 @@ The reference end-to-end test for `Counter` is [`integration/go/counter_test.go`
 
 The integration suite uses `RPCProvider` (or `NewRegtestRPCProvider` for auto-mining) and the helpers in [`integration/go/helpers/`](../../integration/go/helpers) to fund wallets and sign with the test SDK. The same harness ships in [`integration/`](../../integration) for all seven SDKs.
 
-The cross-SDK conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all 7 SDKs produce **byte-identical deployed locking scripts** for the same artifact + constructor args. The `stateful-counter` test case is one of 83 fixtures.
+The cross-SDK conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all 7 SDKs produce **byte-identical deployed locking scripts** for the same artifact + constructor args. The `stateful-counter` test case is one of 89 fixtures.
 
 ---
 
@@ -744,7 +744,7 @@ func Blake3Compress(chainingValue, block ByteString) ByteString
 func Blake3Hash(message ByteString) ByteString
 ```
 
-Real BLAKE3 helpers. `Blake3Compress` runs the BLAKE3 single-block compression with `blockLen=64`, `counter=0`, `flags=11` over a 32-byte chaining value and 64-byte block. `Blake3Hash` is `Blake3Compress(IV, zero-pad(message, 64))` for messages up to 64 bytes. Both produce a 32-byte big-endian digest that matches the on-chain codegen byte-for-byte. The compiled Script emits the equivalent ~10,000-opcode BLAKE3 verifier. [runar.go](runar.go).
+Real BLAKE3 helpers. `Blake3Compress` runs the BLAKE3 single-block compression with `blockLen=64`, `counter=0`, `flags=11` over a 32-byte chaining value and 64-byte block. `Blake3Hash` zero-pads a message of up to 64 bytes and uses the real message length as `blockLen` (with the BLAKE3 IV, `counter=0`, `flags=11`), so it matches standard BLAKE3 for those lengths and equals `Blake3Compress(IV, message)` only for a 64-byte message. Both produce a 32-byte little-endian digest that matches the on-chain codegen byte-for-byte. The compiled Script emits the equivalent ~10,000-opcode BLAKE3 verifier. [runar.go](runar.go).
 
 #### `Bn254FieldAdd` / `Sub` / `Mul` / `Inv` / `Neg` / `NegP` (and `*P` byte-array variants)
 
@@ -914,10 +914,10 @@ func ComputeNewStateAndDataOutputs(
 	currentState map[string]interface{},
 	args map[string]interface{},
 	constructorArgs []interface{},
-) (map[string]interface{}, []ContractOutput, error)
+) (map[string]interface{}, []ContractOutput, []ContractOutput, []OrderedOutput, error)
 ```
 
-Run the artifact's ANF IR interpreter to derive the post-call state (and any `addDataOutput` entries) without round-tripping through the chain. Used internally by `PrepareCall`; useful for off-chain dry-runs. Returns `error` if the method name is not found in the ANF. [anf_interpreter.go](anf_interpreter.go).
+Run the artifact's ANF IR interpreter to derive the post-call state without round-tripping through the chain. `ComputeNewStateAndDataOutputs` returns, in order: the new state, the `addDataOutput` entries, the `addRawOutput` entries, the ordered list of state-continuation and raw outputs in source order (`[]OrderedOutput`, which keeps how the two kinds interleave), and an error. Used internally by `PrepareCall`; useful for off-chain dry-runs. Returns `error` if the method name is not found in the ANF. [anf_interpreter.go](anf_interpreter.go).
 
 #### `ComputeOpPushTx` / `ComputeOpPushTxWithCodeSep`
 
@@ -1061,14 +1061,17 @@ func NewExternalSigner(pubKeyHex, address string, signFn SignFunc) *ExternalSign
 ```go
 func ExtractAmount(p SigHashPreimage) int64
 func ExtractHashPrevouts(p SigHashPreimage) Sha256Digest
+func ExtractHashSequence(p SigHashPreimage) Sha256Digest
 func ExtractLocktime(p SigHashPreimage) int64
 func ExtractOutpoint(p SigHashPreimage) ByteString
 func ExtractOutputHash(p SigHashPreimage) Sha256Digest
+func ExtractPrevOutputScript(inputIndex int64, expectedScriptHash ByteString, prefixLen ...int64) ByteString
+func ExtractScriptCode(p SigHashPreimage) ByteString
 func ExtractSequence(p SigHashPreimage) int64
 func ExtractVersion(p SigHashPreimage) int64
 ```
 
-Test-mode preimage accessors. Return deterministic mock values. The compiled Script implements the real BIP-143 substring extractions. [runar.go](runar.go).
+Test-mode preimage accessors. They ignore the preimage and return fixed mock values (`ExtractAmount` 10000, `ExtractVersion` 1, `ExtractLocktime` 0, `ExtractSequence` 0xfffffffe, `ExtractOutpoint` 36 zero bytes, `ExtractScriptCode` and `ExtractPrevOutputScript` empty, and fixed hashes for `ExtractHashPrevouts` / `ExtractHashSequence`), with one exception: `ExtractOutputHash` reads the 32-byte hashOutputs field from the end of the preimage you pass, and returns 32 zero bytes when the preimage is shorter than 40 bytes. The compiled Script implements the real BIP-143 substring extractions. [runar.go](runar.go).
 
 #### `ExtractConstructorArgs`
 
@@ -1347,7 +1350,7 @@ NIST P-256 helpers. [p256.go](p256.go).
 
 #### `P384Add` / `Mul` / `MulGen` / `Negate` / `OnCurve` / `EncodeCompressed` / `Keygen` / `Sign` / `VerifyECDSAP384` and the `P384Point` / `P384KeyPair` types
 
-NIST P-384 helpers. [p384.go](p384.go).
+NIST P-384 helpers. [p384.go](p384.go). `P384Sign` and `VerifyECDSAP384` hash the raw message with SHA-256, not SHA-384, matching the on-chain `verifyECDSA_P384`; a standard `SHA384withECDSA` signature never verifies.
 
 #### `Point`
 
@@ -1541,7 +1544,7 @@ type Signer interface {
 
 #### `SLHKeygen` / `SLHSign` / `SLHVerify` / `SLHParams` / `SLHKeyPair` / `AllSHA2Params`
 
-Real FIPS 205 SLH-DSA implementation (SPHINCS+) for the six SHA-2 parameter sets. [slh_dsa.go](slh_dsa.go).
+Real SLH-DSA implementation (SPHINCS+) for the six SHA-2 parameter sets. 128s/128f are FIPS 205; the 192/256 sets are SHA-256-only, not FIPS 205 (FIPS 205 needs SHA-512 there and Bitcoin Script has none, #137). [slh_dsa.go](slh_dsa.go).
 
 #### `SmartContract` / `StatefulSmartContract`
 
@@ -1618,7 +1621,7 @@ The SDK's wire-shape structs for transactions and UTXOs. See full definitions in
 
 #### `VerifyRabinSig` / `VerifyWOTS` / `VerifySLHDSA_SHA2_*` / `VerifySP1FRI`
 
-Real (`VerifyRabinSig`, `VerifyWOTS`, `VerifySLHDSA_SHA2_*`) or mocked (`VerifySP1FRI` returns `true`) verification helpers — see [Section 11.1](#111-off-chain-testing). All compile to full on-chain verifiers. `VerifySP1FRI` is the Go-only intrinsic delivered as part of the R10 milestone — it is the contract-side entry point for SP1 v6.0.2 STARK / FRI proof verification. [runar.go](runar.go).
+Real (`VerifyRabinSig`, `VerifyWOTS`, `VerifySLHDSA_SHA2_*`) or mocked (`VerifySP1FRI` returns `true`) verification helpers — see [Section 11.1](#111-off-chain-testing). `VerifyRabinSig`, `VerifyWOTS` and `VerifySLHDSA_SHA2_*` compile to on-chain verifiers. `VerifySP1FRI` does not: it is **refused at compile time in v1** (F-007), so a contract that calls it cannot be compiled, and the Go native function is only a test-mode mock. See `docs/sp1-fri-verifier.md` §8.0. [runar.go](runar.go).
 
 #### `WalletActionOutput` / `WalletActionResult` / `WalletOutput`
 
@@ -1716,7 +1719,7 @@ Common error messages you will see (all string-matched, no exported sentinel err
 
 ### Programmer-error panics
 
-Four functions panic instead of returning an error. These conditions only happen when calling code passes obviously-wrong arguments — they are not recoverable failure modes you should handle dynamically.
+Several functions panic instead of returning an error; the table lists the SDK entry points. These conditions only happen when calling code passes obviously-wrong arguments — they are not recoverable failure modes you should handle dynamically. The mock contract-surface helpers in [`runar.go`](runar.go) and the EC / BN254 / P-256 / P-384 helpers also panic on malformed operands. The ANF interpreter does not panic out of `ComputeNewState` / `ComputeNewStateAndDataOutputs`: script-level failures (a failed assertion, a division or modulo by zero, a rejected opcode operand) come back as errors (`*AssertionFailureError`, `*ScriptOpcodeError`, `*IntentIntrinsicError`), and only an unrecognised interpreter panic is re-raised. `RunarContract.BuildUnlockingScript` and the state encoder `SerializeState` panic as listed below.
 
 | Function | Panic condition | Panic message format |
 |---|---|---|
@@ -1724,8 +1727,10 @@ Four functions panic instead of returning an error. These conditions only happen
 | `RunarContract.BuildUnlockingScript` | method name is not a public method | `buildUnlockingScript: public method 'name' not found` |
 | `InsertUnlockingScript` | input index is out of range for the raw transaction | `insertUnlockingScript: input index N out of range (M inputs)` |
 | `BuildP2PKHScript` | address is not valid 40/66/130-char hex and not a valid Base58Check address | `BuildP2PKHScript: invalid address "...": ...` |
+| `NewGroth16WAContract` | nil artifact, or an artifact with no `Groth16WA` metadata | `NewGroth16WAContract: nil artifact` / `NewGroth16WAContract: artifact has no Groth16WA metadata ...` |
+| `SerializeState` | a state value that cannot be encoded for its field type (a non-boolean for a `bool` field, a bigint that does not fit a fixed-width field) | `runar: SerializeState: state field "..." ...` / `runar: SerializeState: bigint state field "..." = N does not fit ...` |
 
-`NewGroth16WAContract` and `Sha256Compress` / `Sha256Finalize` also panic on programmer errors — see their entries in the API reference.
+`NewRunarContract` also panics (with an `InvalidConstructorArgError`) when a constructor arg has the wrong type or shape for its ABI parameter. `Sha256Compress` / `Sha256Finalize` also panic on programmer errors — see their entries in the API reference.
 
 ---
 
@@ -1775,7 +1780,7 @@ Stability tiers (use as a guide for what to build production code on top of):
 |---|---|
 | Stable | `RunarContract` lifecycle (`Deploy`, `Call`, `PrepareCall`, `FinalizeCall`, `FromTxId`, `FromUtxo`, `GetState`, `GetLockingScript`), all `Provider` / `Signer` interfaces, `MockProvider`, `MockSignerImpl`, `LocalSigner`, `ExternalSigner`, `RPCProvider`, `WhatsOnChainProvider`, `GorillaPoolProvider`, `BuildP2PKHScript`, `EncodePushData`, `EncodeScriptInt`, `FindLastOpReturn`, `SerializeState`, `DeserializeState`, the type aliases (`Bigint`, `PubKey`, ...). |
 | Stable, surface still expanding | `WalletProvider` / `WalletSigner` (BRC-100), `Inscription` + BSV-20/21 helpers, `TokenWallet`, `GenerateGo`, `Groth16WAContract`. |
-| Experimental | `VerifySP1FRI` codegen (Go runtime returns `true`; on-chain verifier under R10 follow-up work), Mode-3 witness-assisted Groth16 (`AssertGroth16WitnessAssisted*`, `Groth16PublicInput`, `CallOptions.Groth16WAWitness`). |
+| Experimental | `VerifySP1FRI` (refused at compile time in v1, F-007; the Go runtime mock returns `true` and verifies nothing), Mode-3 witness-assisted Groth16 (`AssertGroth16WitnessAssisted*`, `Groth16PublicInput`, `CallOptions.Groth16WAWitness`). |
 
 The `MockSignerImpl` name (rather than `MockSigner` as in the other SDKs) is preserved because changing it would be a breaking import-name change for existing callers.
 
@@ -1796,8 +1801,8 @@ The `MockSignerImpl` name (rather than `MockSigner` as in the other SDKs) is pre
 > operated outside this git tree — no source for either is checked in, so their
 > behaviour cannot be verified against this repository and does not move with it.
 > The webapp under `examples/end2end-example/webapp/` is a DIFFERENT thing: a
-> PriceBet demo whose playground pane compiles a pasted snippet to script hex and
-> ASM. It has no gallery, no share links, no source-map view and no debugger.
+> PriceBet demo whose playground pane compiles a pasted snippet and shows the
+> script hex, the ASM and a collapsed ANF IR view. It has no gallery, no share links, no source-map view and no debugger.
 > (R-228)
 
 ---

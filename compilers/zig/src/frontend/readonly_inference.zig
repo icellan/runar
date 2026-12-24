@@ -109,7 +109,7 @@ fn collectInStmt(allocator: Allocator, stmt: Statement, out: *NameSet) Allocator
         // reason. Compound forms (`self.x += 1`) are already normalised by
         // the parser into this same node with a synthesised binary RHS.
         .assign => |a| {
-            if (a.target_is_property) try out.put(allocator, a.target, {});
+            if (a.target_is_property) try out.put(allocator, writtenProperty(a), {});
             try collectInExpr(allocator, a.value, out);
         },
         .const_decl => |d| try collectInExpr(allocator, d.value, out),
@@ -131,6 +131,21 @@ fn collectInStmt(allocator: Allocator, stmt: Statement, out: *NameSet) Allocator
             if (s.update) |u| try collectInStmt(allocator, u.*, out);
         },
     }
+}
+
+/// The property a property write assigns. `a.target` is the flat name the
+/// parser extracted, which is right for `self.p` and `self.p[i]` but is
+/// "unknown" for a nested index write `self.p[i][j]` (F-0132), so an indexed
+/// write is resolved from `index_target` instead: follow the indexed object
+/// (never the index, a read there is not a write) down to `self.p`.
+fn writtenProperty(a: types.Assign) []const u8 {
+    const it = a.index_target orelse return a.target;
+    var node = it.object;
+    while (node == .index_access) node = node.index_access.object;
+    return switch (node) {
+        .property_access => |pa| pa.property,
+        else => a.target,
+    };
 }
 
 fn collectInExpr(allocator: Allocator, expr: Expression, out: *NameSet) Allocator.Error!void {

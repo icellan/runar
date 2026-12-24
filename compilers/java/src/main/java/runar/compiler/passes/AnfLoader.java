@@ -230,6 +230,7 @@ public final class AnfLoader {
         // readonly / undeclared-property write rule.
         String effectiveClass = checkParentClassRules(parentClass, props, methods);
         checkNoIllegalPropertyWrites(props, methods);
+        checkNoInjectedParamBindings(effectiveClass, methods);
         // N-101: a StatefulSmartContract (declared or inferred) must carry
         // exactly the scaffolding the frontend injects. See StatefulScaffold.
         if ("StatefulSmartContract".equals(effectiveClass)) {
@@ -250,6 +251,9 @@ public final class AnfLoader {
         // D26: IR input skips typecheck's locktime-domain rule (stateless and
         // stateful programs alike; see LocktimeDomain).
         LocktimeDomain.checkIr(methods);
+        // F-0128: IR input skips the validator's @sighash field-usage rules
+        // (#123); see IrSighashUsage.
+        IrSighashUsage.check(methods, effectiveClass);
         // D25: a StatefulSmartContract's continuations must be bound to their
         // input (SINGLE, or the hidden spent-outpoint field); checked last
         // among the IR frontend rules so every earlier, more specific
@@ -492,6 +496,39 @@ public final class AnfLoader {
             }
         }
         return pc;
+    }
+
+    /**
+     * F-0171: a binding NAMED like a compiler-injected parameter is how a
+     * write to that parameter lowers ({@code txPreimage = fake} binds
+     * {@code txPreimage}), and every later load_param of it then reads the
+     * binding, the auto-injected continuation check included. No lowering
+     * mints one. Shared sentence with Validate.
+     */
+    private static void checkNoInjectedParamBindings(String parentClass, List<AnfMethod> methods) {
+        boolean stateful = "StatefulSmartContract".equals(parentClass);
+        for (AnfMethod m : methods) {
+            String hit = firstInjectedBinding(m.body(), stateful);
+            if (hit != null) {
+                throw new RuntimeException("IR validation: method '" + m.name()
+                    + "': cannot assign to compiler-injected parameter '" + hit + "'; it is read-only");
+            }
+        }
+    }
+
+    private static String firstInjectedBinding(List<AnfBinding> bindings, boolean stateful) {
+        for (AnfBinding b : bindings) {
+            if (b.name() != null && ReservedNames.isInjectedParamName(b.name(), stateful)) return b.name();
+            String hit = null;
+            if (b.value() instanceof If iff) {
+                hit = firstInjectedBinding(iff.thenBranch(), stateful);
+                if (hit == null) hit = firstInjectedBinding(iff.elseBranch(), stateful);
+            } else if (b.value() instanceof Loop loop) {
+                hit = firstInjectedBinding(loop.body(), stateful);
+            }
+            if (hit != null) return hit;
+        }
+        return null;
     }
 
     /**
@@ -914,6 +951,21 @@ public final class AnfLoader {
         return count;
     }
 
+    /**
+     * F-0415: a present {@code step} must be 1 or -1. Every other integer
+     * used to compile (0 to a constant iterator, 2 to a stride) although no
+     * frontend can produce a non-unit step, and Go and Zig compiled a
+     * different script from the same input. Same rule in all seven tiers. A
+     * JSON null keeps its existing refusal (by {@code asInt}).
+     */
+    private static int loopStep(Object v) {
+        int step = asInt(v, "loop step");
+        if (step != 1 && step != -1) {
+            throw new RuntimeException("loop step must be 1 or -1, got " + step);
+        }
+        return step;
+    }
+
     private static AnfMethod toMethod(Map<?, ?> obj, String path) {
         String name = reqString(obj, "name", path);
         boolean isPublic = reqBool(obj, "isPublic", path);
@@ -1148,7 +1200,7 @@ public final class AnfLoader {
                 // Iterator start / step (issue #121). Older payloads without
                 // these describe zero-start counting-up loops.
                 obj.containsKey("start") ? loopStart(obj.get("start")) : BigInteger.ZERO,
-                obj.containsKey("step") ? asInt(obj.get("step"), "loop step") : 1
+                obj.containsKey("step") ? loopStep(obj.get("step")) : 1
             );
             // N-208: a non-boolean `isAutoInjectedStateCheck` (e.g. the
             // string "true") used to satisfy neither branch of
@@ -1589,7 +1641,17 @@ public final class AnfLoader {
                         case 't' -> sb.append('\t');
                         case 'u' -> {
                             if (pos + 4 > src.length()) throw new RuntimeException("short \\u escape");
-                            int cp = Integer.parseInt(src.substring(pos, pos + 4), 16);
+                            // F-0528: exactly four ASCII hex digits. Integer.parseInt
+                            // also accepts a sign and non-ASCII digits (full-width),
+                            // which JSON does not.
+                            String digits = src.substring(pos, pos + 4);
+                            for (int k = 0; k < 4; k++) {
+                                char h = digits.charAt(k);
+                                if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F'))) {
+                                    throw new RuntimeException("invalid \\u escape at pos " + (pos - 2));
+                                }
+                            }
+                            int cp = Integer.parseInt(digits, 16);
                             sb.append((char) cp);
                             pos += 4;
                         }
@@ -1613,15 +1675,43 @@ public final class AnfLoader {
             throw new RuntimeException("invalid literal at pos " + pos);
         }
 
+        /**
+         * F-0528: the JSON number grammar, exactly:
+         * {@code -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?} with ASCII
+         * digits only. The reader used to accept a leading {@code +}, leading
+         * zeros ({@code 01}, {@code -01}) and any char Character.isDigit
+         * accepts, all of which the other tiers' JSON parsers refuse.
+         */
         Object parseNumber() {
             int start = pos;
-            if (pos < src.length() && (src.charAt(pos) == '-' || src.charAt(pos) == '+')) pos++;
+            if (pos < src.length() && src.charAt(pos) == '-') pos++;
+            int intStart = pos;
+            if (pos < src.length() && src.charAt(pos) == '0') {
+                pos++;
+            } else {
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) pos++;
+            }
+            if (pos == intStart) throw new RuntimeException("invalid JSON value at pos " + start);
             boolean isFloat = false;
-            while (pos < src.length()) {
-                char c = src.charAt(pos);
-                if (Character.isDigit(c)) { pos++; continue; }
-                if (c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') { isFloat = true; pos++; continue; }
-                break;
+            if (pos < src.length() && src.charAt(pos) == '.') {
+                isFloat = true;
+                pos++;
+                int fracStart = pos;
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) pos++;
+                if (pos == fracStart) throw new RuntimeException("invalid JSON number at pos " + start);
+            }
+            if (pos < src.length() && (src.charAt(pos) == 'e' || src.charAt(pos) == 'E')) {
+                isFloat = true;
+                pos++;
+                if (pos < src.length() && (src.charAt(pos) == '+' || src.charAt(pos) == '-')) pos++;
+                int expStart = pos;
+                while (pos < src.length() && isAsciiDigit(src.charAt(pos))) pos++;
+                if (pos == expStart) throw new RuntimeException("invalid JSON number at pos " + start);
+            }
+            // A digit straight after a leading 0 (01) or after a complete
+            // number is not JSON.
+            if (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
+                throw new RuntimeException("invalid JSON number at pos " + start);
             }
             String s = src.substring(start, pos);
             if (isFloat) return Double.parseDouble(s);
@@ -1629,6 +1719,10 @@ public final class AnfLoader {
             BigInteger bi = new BigInteger(s);
             if (bi.bitLength() < 63) return bi.longValueExact();
             return bi;
+        }
+
+        private static boolean isAsciiDigit(char c) {
+            return c >= '0' && c <= '9';
         }
 
         void skipWs() {

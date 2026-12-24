@@ -32,7 +32,9 @@ fn deployP2PKH(allocator: std.mem.Allocator, owner: *helpers.Wallet) !struct { c
     return .{ .contract = contract, .provider = rpc_provider, .signer = local_signer };
 }
 
-test "P2PKH_ValidUnlock" {
+// F-0012: this test was named "P2PKH_ValidUnlock" but stops at deploy; the
+// unlock is "P2PKH_Call_ValidUnlock" below. Renamed to what it does.
+test "P2PKH_Deploy" {
     const allocator = std.testing.allocator;
 
     helpers.requireNodeAvailable(allocator);
@@ -67,9 +69,7 @@ test "P2PKH_ValidUnlock" {
 
     try std.testing.expectEqual(@as(usize, 64), deploy_txid.len);
 
-    // The P2PKH contract is stateless and requires signature verification.
-    // For a full unlock, we would need to build a spending tx and compute
-    // the BIP-143 sighash. For now, verify the deployment succeeded.
+    // Deploy-only: verify the deployment succeeded and the UTXO is tracked.
     const utxo = contract.getCurrentUtxo();
     try std.testing.expect(utxo != null);
     try std.testing.expectEqual(@as(i64, 5000), utxo.?.satoshis);

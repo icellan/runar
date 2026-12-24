@@ -65,3 +65,8 @@ pub const FunctionPatterns = struct {
         return value - remainder;
     }
 };
+
+// normalize clamps the balance to [lo, hi] and rounds it toward zero to a multiple of
+// a positive step: -40, [-100, 100], step 16 gives -32 (pinned in
+// onchain-vectors.json). roundDown subtracts safemod(value, step), which keeps
+// the dividend's sign, so a negative value is rounded up, not down.

@@ -4,14 +4,14 @@
 // The buyer deposits funds by sending to this contract's locking script.
 // Two spending paths allow funds to move depending on the transaction outcome:
 //
-//   - release — seller + arbiter both sign to release funds to the seller
-//     (e.g., goods delivered successfully).
-//   - refund  — buyer + arbiter both sign to refund funds to the buyer
-//     (e.g., dispute resolved in buyer's favor).
+//   - release — seller + arbiter both sign to authorize a spend intended for the seller
+//     (e.g., goods delivered successfully); the contract does not enforce the seller as payee.
+//   - refund  — buyer + arbiter both sign to authorize a spend intended for the buyer
+//     (e.g., dispute resolved in buyer's favor); the contract does not enforce the buyer as payee.
 //
-// The arbiter serves as the trust anchor — no single party can act alone.
-// Both paths require two signatures (dual-sig), ensuring the arbiter must
-// co-sign every spend. This prevents unilateral action by either party.
+// The arbiter serves as the trust anchor: with three DISTINCT, independently controlled keys no single party can spend alone.
+// The constructor does not check that buyer, seller and arbiter differ; if one party controls two roles' keys the dual-sig no longer holds.
+// Verify distinctness and independent control of the three keys when deploying; nothing in the script or the compiler checks it.
 //
 // Script layout:
 //   Unlocking: <methodIndex> <sig1> <sig2>
@@ -30,15 +30,15 @@ module Escrow {
         arbiter: PubKey,
     }
 
-    // Release escrowed funds to the seller.
-    // Requires both the seller's and arbiter's signatures.
+    // Authorize a spend intended for the seller (payee not enforced by the contract).
+    // Requires both signatures; the signers build and verify the payout transaction.
     public fun release(contract: &Escrow, seller_sig: Sig, arbiter_sig: Sig) {
         assert!(check_sig(seller_sig, contract.seller), 0);
         assert!(check_sig(arbiter_sig, contract.arbiter), 0);
     }
 
-    // Refund escrowed funds to the buyer.
-    // Requires both the buyer's and arbiter's signatures.
+    // Authorize a spend intended for the buyer (payee not enforced by the contract).
+    // Requires both signatures; the signers build and verify the payout transaction.
     public fun refund(contract: &Escrow, buyer_sig: Sig, arbiter_sig: Sig) {
         assert!(check_sig(buyer_sig, contract.buyer), 0);
         assert!(check_sig(arbiter_sig, contract.arbiter), 0);

@@ -82,6 +82,27 @@ public final class ParserDispatch {
         if (filename == null || filename.isEmpty()) filename = "contract.runar.ts";
         String lower = filename.toLowerCase(java.util.Locale.ROOT);
 
+        // X-0007: a lone CR is refused before any tokenizer sees it (see
+        // loneCarriageReturnMessage). Not on .runar.py (X-0006 reads it as a
+        // line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+        // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+        // every surface, .runar.py and .runar.go included (same scan, same
+        // position rule; the lone-CR part stays off there).
+        if (source != null) {
+            boolean loneCrAllowed = false;
+            boolean guarded = false;
+            for (String ext : LONE_CR_EXEMPT_SURFACES) {
+                if (lower.endsWith(ext)) loneCrAllowed = guarded = true;
+            }
+            for (String ext : LONE_CR_SURFACES) {
+                if (lower.endsWith(ext)) guarded = true;
+            }
+            if (guarded) {
+                String lone = lineBreakGuardMessage(source, loneCrAllowed);
+                if (lone != null) throw new ParseException(lone);
+            }
+        }
+
         // Fail-closed guard on the 8 non-TypeScript surface formats: a
         // {@code @sighash} (#123) / {@code @embedAlways} (#109) COMMENT
         // directive would be silently dropped by those parsers (they ignore
@@ -156,6 +177,67 @@ public final class ParserDispatch {
             throw new ParseException(e.getMessage(), e);
         }
         throw new ParseException(unsupportedExtensionMessage(filename));
+    }
+
+    /**
+     * X-0007: the surfaces on which a lone carriage return ({@code \r} not
+     * followed by {@code \n}) is refused. Most of their tokenizers ended a
+     * {@code //} / {@code #} comment at {@code \n} only, so a lone CR after a
+     * comment hid the next statement (a checkSig assert vanished from the
+     * script) while an editor showed it on its own line; the seven tiers
+     * disagreed per format. {@code .runar.py} is absent (X-0006: a line break
+     * there) and so is {@code .runar.go} (N-439/N-440: discarded inside a
+     * backtick raw literal; open for a user decision). Same list and message
+     * in all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+     */
+    private static final String[] LONE_CR_SURFACES = {
+        ".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java",
+    };
+
+    /** X-0008: a lone CR is allowed on these two surfaces, the separators are not. */
+    private static final String[] LONE_CR_EXEMPT_SURFACES = {".runar.py", ".runar.go"};
+
+    /**
+     * The shared diagnostic for the first lone CR (X-0007) or line separator
+     * (X-0008) in {@code source}, or null (see {@link #lineBreakGuardMessage}).
+     */
+    public static String loneCarriageReturnMessage(String source) {
+        return lineBreakGuardMessage(source, false);
+    }
+
+    /**
+     * One scan for the first refused character in {@code source}: a lone CR
+     * ({@code \r} not followed by {@code \n}; skipped when
+     * {@code loneCrAllowed}, i.e. on .runar.py / .runar.go) or one of VT, FF,
+     * NEL, U+2028, U+2029 (X-0008). An editor may render these as line breaks
+     * while the surface tokenizers do not, which hid a statement after a
+     * comment. Line is 1 + the number of {@code \n} before it; column is 1 +
+     * the UTF-8 bytes between the last {@code \n} and it. Null when there is
+     * none.
+     */
+    public static String lineBreakGuardMessage(String source, boolean loneCrAllowed) {
+        int n = source.length();
+        int i = 0;
+        boolean lone = false;
+        for (; i < n; i++) {
+            char c = source.charAt(i);
+            if (c == '\r' && !loneCrAllowed && (i + 1 >= n || source.charAt(i + 1) != '\n')) {
+                lone = true;
+                break;
+            }
+            if (c == 0x0b || c == 0x0c || c == 0x85 || c == 0x2028 || c == 0x2029) break;
+        }
+        if (i >= n) return null;
+        int line = 1;
+        for (int j = source.indexOf('\n'); j >= 0 && j < i; j = source.indexOf('\n', j + 1)) line++;
+        int lineStart = source.lastIndexOf('\n', i) + 1;
+        int col = source.substring(lineStart, i).getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
+        if (lone) {
+            return "lone carriage return (\\r not followed by \\n) at line " + line + ", column " + col
+                + " is not allowed in a source file; use \\n or \\r\\n line endings";
+        }
+        return String.format(java.util.Locale.ROOT,
+            "line separator U+%04X at line %d, column %d is not allowed in a source file", (int) source.charAt(i), line, col);
     }
 
     /** GK-GAP-005: the diagnostic every tier gives an unrecognised suffix. */

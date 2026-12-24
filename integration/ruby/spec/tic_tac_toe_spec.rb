@@ -146,7 +146,7 @@ RSpec.describe 'TicTacToe' do # rubocop:disable RSpec/DescribeClass
 
     another = create_funded_wallet(provider)
     expect_node_rejected(provider) do
-      # Paid (N-027), so only the status guard can reject it.
+      # Paid (N-027); rejected by the status guard and by F-0097 (input 2 * bet != bet).
       contract.call('join', [another[:pub_key_hex], nil], provider, another[:signer],
                     Runar::SDK::CallOptions.new(satoshis: 15_000))
     end

@@ -134,3 +134,22 @@ fn groth16_public_input_names_bn254_groth16_family() {
 fn verify_sp1_fri_names_sp1_fri_family() {
     assert_go_only_diagnostic("verifySP1FRI", "SP1 FRI");
 }
+
+/// F-0923: the Go compiler refuses `verifySP1FRI` too (no override), so the
+/// Rust diagnostic must not send the author there.
+#[test]
+fn verify_sp1_fri_says_it_is_refused_in_every_tier() {
+    let msg = diagnostics_for_call("verifySP1FRI");
+    assert!(
+        !msg.contains("Compile this contract with the Go compiler"),
+        "verifySP1FRI diagnostic still points at the Go compiler: {msg}"
+    );
+    assert!(msg.contains("refused in every tier"), "got: {msg}");
+    assert!(msg.contains("docs/sp1-fri-verifier.md"), "got: {msg}");
+}
+
+#[test]
+fn the_other_go_only_builtins_still_point_at_the_go_compiler() {
+    let msg = diagnostics_for_call("merkleRootPoseidon2KB");
+    assert!(msg.contains("Compile this contract with the Go compiler"), "got: {msg}");
+}

@@ -142,6 +142,15 @@ def _family_of_literal(expr: Expression) -> Optional[str]:
         return "ByteString"
     if isinstance(expr, BigIntLiteral):
         return "bigint"
+    # F-0405: ``-<bigint literal>`` is a literal initializer too (validator's
+    # ``_is_literal_expression``); without this it had no family and a negated
+    # element in a boolean or ByteString slot was never judged.
+    if (
+        isinstance(expr, UnaryExpr)
+        and expr.op == "-"
+        and isinstance(expr.operand, BigIntLiteral)
+    ):
+        return "bigint"
     if isinstance(expr, BoolLiteral):
         return "boolean"
     if isinstance(expr, ByteStringLiteral):
@@ -229,6 +238,16 @@ class _ExpandContext:
     _order_effect: bool = False
     _order_read: bool = False
     _order_cond: int = 0
+
+    def _private_methods(self) -> frozenset[str]:
+        """Names of the contract's private methods. ANF lowering resolves a
+        bare-identifier call ``name(...)`` to the private method ``name`` when
+        one exists, so for the N-048 order guard it may write state. F-0412."""
+        return frozenset(
+            m.name
+            for m in self.contract.methods
+            if m.name != "constructor" and m.visibility != "public"
+        )
 
     def _reset_order(self) -> None:
         self._order_effect = False
@@ -412,6 +431,22 @@ class _ExpandContext:
                 # `FixedArray<bigint, 2> = [1n, true]` and emitted a DIFFERENT
                 # program (the boolean became the number 1, a hex literal
                 # became a byte string under OP_ADD).
+                # F-0406: an array literal has no literal family, so the check
+                # below never judged one in a scalar slot; the slot kept it as
+                # an initializer ANF lowering cannot read, and silently became
+                # a constructor parameter.
+                if isinstance(slot_init, ArrayLiteralExpr):
+                    declared = (
+                        meta.element_type.name
+                        if isinstance(meta.element_type, PrimitiveType)
+                        else "FixedArray"
+                    )
+                    self._add_error(
+                        f"Property '{meta.root_name}' initializer element {i} is an "
+                        f"array literal, but the FixedArray element type is '{declared}'",
+                        loc,
+                    )
+                    continue
                 if slot_init is not None:
                     want = _family_of_element_type(meta.element_type)
                     got = _family_of_literal(slot_init)
@@ -721,7 +756,7 @@ class _ExpandContext:
             callee = self._rewrite_expression(expr.callee, prelude)
             self._order_read = read_before_callee
             args = [self._rewrite_expression(a, prelude) for a in expr.args]
-            if _is_effectful_call(expr):
+            if _is_effectful_call(expr, self._private_methods()):
                 self._order_effect = True
             return replace(expr, callee=callee, args=args)
         if isinstance(expr, MemberExpr):
@@ -875,6 +910,10 @@ class _ExpandContext:
             fallback_init = PropertyAccessExpr(property=meta.slot_names[0])
             return prelude, fallback_init, []
 
+        # F-0168: only a dispatch compares the index, so the copy is made
+        # only past the length-1 return above.
+        index_ref = self._hoist_if_names_target(index_ref, target, prelude, loc)
+
         fallback_init = PropertyAccessExpr(property=meta.slot_names[n - 1])
 
         dispatch: list[Statement] = []
@@ -949,7 +988,7 @@ class _ExpandContext:
         # so hoisted names are allocated as before; for the N-048 order checks
         # the value's nested reads are judged as if the target index had
         # already been evaluated. The target index itself is evaluated first.
-        self._order_effect = _expr_has_effect(index_access.index)
+        self._order_effect = _expr_has_effect(index_access.index, self._private_methods())
         self._order_read = _expr_has_read(index_access.index)
         rewritten_value = self._rewrite_expression(stmt.value, prelude)
         self._reset_order()
@@ -990,7 +1029,9 @@ class _ExpandContext:
         # A side-effecting value is hoisted to ``__val_K`` in front of the
         # dispatch, which reads a pure (unhoisted) index only afterwards: that
         # would move the value's effect ahead of the index read (N-048).
-        if _is_pure_reference(rewritten_index) and _expr_has_effect(stmt.value):
+        if _is_pure_reference(rewritten_index) and _expr_has_effect(
+            stmt.value, self._private_methods()
+        ):
             self._add_error(HOIST_ORDER_DIAGNOSTIC, loc)
 
         index_ref = self._hoist_if_impure(rewritten_index, prelude, loc, "idx")
@@ -1100,6 +1141,44 @@ class _ExpandContext:
             return -index.operand.value
         return None
 
+    def _hoist_if_names_target(
+        self,
+        index_ref: Expression,
+        target: Expression,
+        prelude: list[Statement],
+        loc: SourceLocation,
+    ) -> Expression:
+        """F-0168: copy a bare identifier or property index into a fresh
+        ``__idx_K`` when it names the target of a statement-form read.
+
+        The fallback assignment writes the target before the dispatch compares
+        the index, so ``x = this.arr[x]`` and ``this.st = this.next[this.st]``
+        would compare the overwritten value, and a shadowing
+        ``const x = this.arr[x]`` the new binding. Mirrors the TS reference.
+        """
+        same = (
+            isinstance(index_ref, Identifier)
+            and isinstance(target, Identifier)
+            and index_ref.name == target.name
+        ) or (
+            isinstance(index_ref, PropertyAccessExpr)
+            and isinstance(target, PropertyAccessExpr)
+            and index_ref.property == target.property
+        )
+        if not same:
+            return index_ref
+        name = self.fresh_idx_name()
+        prelude.append(
+            VariableDeclStmt(
+                name=name,
+                type=None,
+                mutable=False,
+                init=index_ref,
+                source_location=loc,
+            )
+        )
+        return Identifier(name=name)
+
     def _hoist_if_impure(
         self,
         expr: Expression,
@@ -1138,32 +1217,38 @@ HOIST_ORDER_DIAGNOSTIC = (
 )
 
 
-def _is_effectful_call(expr: CallExpr) -> bool:
-    """A call is side-effecting unless its callee is a bare identifier (a
-    built-in function). Method calls — output intrinsics and inlined private
-    methods, which may write state — count as effects."""
-    return not isinstance(expr.callee, Identifier)
+def _is_effectful_call(expr: CallExpr, private_methods: frozenset[str]) -> bool:
+    """A call is side-effecting unless its callee is a bare identifier naming
+    a built-in function. Method calls — output intrinsics and inlined private
+    methods, which may write state — count as effects.
+
+    F-0412: a bare identifier that names a private method is such a method
+    call (ANF lowering resolves it to the method before any builtin), so it
+    counts as an effect too, exactly like ``this.name(...)``."""
+    if not isinstance(expr.callee, Identifier):
+        return True
+    return expr.callee.name in private_methods
 
 
-def _expr_has_effect(expr: Expression) -> bool:
+def _expr_has_effect(expr: Expression, private_methods: frozenset[str]) -> bool:
     """Syntactic: does evaluating ``expr`` perform a side effect?"""
     if isinstance(expr, (IncrementExpr, DecrementExpr)):
         return True
     if isinstance(expr, CallExpr):
-        return _is_effectful_call(expr) or any(_expr_has_effect(a) for a in expr.args)
+        return _is_effectful_call(expr, private_methods) or any(_expr_has_effect(a, private_methods) for a in expr.args)
     if isinstance(expr, BinaryExpr):
-        return _expr_has_effect(expr.left) or _expr_has_effect(expr.right)
+        return _expr_has_effect(expr.left, private_methods) or _expr_has_effect(expr.right, private_methods)
     if isinstance(expr, UnaryExpr):
-        return _expr_has_effect(expr.operand)
+        return _expr_has_effect(expr.operand, private_methods)
     if isinstance(expr, MemberExpr):
-        return _expr_has_effect(expr.object)
+        return _expr_has_effect(expr.object, private_methods)
     if isinstance(expr, TernaryExpr):
-        return (_expr_has_effect(expr.condition) or _expr_has_effect(expr.consequent)
-                or _expr_has_effect(expr.alternate))
+        return (_expr_has_effect(expr.condition, private_methods) or _expr_has_effect(expr.consequent, private_methods)
+                or _expr_has_effect(expr.alternate, private_methods))
     if isinstance(expr, IndexAccessExpr):
-        return _expr_has_effect(expr.object) or _expr_has_effect(expr.index)
+        return _expr_has_effect(expr.object, private_methods) or _expr_has_effect(expr.index, private_methods)
     if isinstance(expr, ArrayLiteralExpr):
-        return any(_expr_has_effect(e) for e in expr.elements)
+        return any(_expr_has_effect(e, private_methods) for e in expr.elements)
     return False
 
 

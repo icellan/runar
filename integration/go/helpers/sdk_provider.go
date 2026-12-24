@@ -113,7 +113,7 @@ func (p *RPCProvider) GetTransaction(txid string) (*runar.TransactionData, error
 		for _, o := range vout {
 			om, _ := o.(map[string]interface{})
 			valBTC, _ := om["value"].(float64)
-			sats := int64(valBTC * 1e8)
+			sats := btcToSats(valBTC)
 			scriptHex := ""
 			if sp, ok := om["scriptPubKey"].(map[string]interface{}); ok {
 				scriptHex, _ = sp["hex"].(string)

@@ -217,6 +217,16 @@ fn n046_shadowing_declaration_compiles_like_renamed_spelling() {
         for disable_fold in [true, false] {
             let shadow = hex_of(&template.replace("$L", outer), disable_fold);
             let control = hex_of(&template.replace("$L", "fresh"), disable_fold);
+            // F-0375: `Err(e) == Err(e)` is equal. If both spellings were
+            // refused with the same diagnostic this oracle used to pass without
+            // having compared any bytes, so require BOTH to compile first.
+            if shadow.is_err() || control.is_err() {
+                failures.push(format!(
+                    "{} (disable_fold={}): both spellings must compile; shadowing {:?}, renamed {:?}",
+                    name, disable_fold, shadow, control
+                ));
+                continue;
+            }
             if shadow != control {
                 failures.push(format!(
                     "{} (disable_fold={}): shadowing {:?} != renamed {:?}",

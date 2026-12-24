@@ -550,6 +550,10 @@ module RunarCompiler
           rebound = bound_names(value.body || [])
           body_env = env.dup
           rebound.each { |n| body_env.delete(n) }
+          # F-0092: the iteration variable shadows any outer binding of the
+          # same name inside the body (stack lowering resolves a body read of
+          # it to the per-iteration slot), so an outer constant must not fold it.
+          body_env.delete(value.iter_var)
           folded_body = fold_bindings(value.body || [], body_env)
           rebound.each { |n| env.delete(n) }
           new_v = IR::ANFValue.new(kind: "loop")

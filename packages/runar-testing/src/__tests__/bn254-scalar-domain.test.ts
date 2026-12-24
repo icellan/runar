@@ -118,7 +118,11 @@ function scalarMul(pointHexIn: string, k: bigint): string {
   ];
   emitBn254G1ScalarMul((o: StackOp) => ops.push(o));
   const { scriptHex } = emitMethod({ name: 't', ops } as never) as { scriptHex: string };
-  const res = new ScriptVM().executeHex(scriptHex) as never as { stack: Uint8Array[] };
+  const res = new ScriptVM().executeHex(scriptHex) as never as { stack: Uint8Array[]; error?: string };
+  // F-0378: an aborted script leaves whatever was on the stack at the abort.
+  // Reading that as an answer lets an emitter that dies with a truthy item on
+  // top pass an "accepts" test, so an evaluation error is a hard failure here.
+  if (res.error !== undefined) throw new Error(`script aborted: ${res.error}`);
   return res.stack.length
     ? Buffer.from(res.stack[res.stack.length - 1]!).toString('hex')
     : '(empty)';

@@ -67,6 +67,10 @@ from runar_compiler.frontend.side_effect_summary import (
 )
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT
 from runar_compiler.frontend.continuation_binding import TWIN_BINDING_FIELD
+from runar_compiler.frontend.loop_var_write import (
+    find_loop_variable_writes,
+    loop_variable_read_only_message,
+)
 from runar_compiler.ir.loader import MAX_LOOP_COUNT
 
 
@@ -104,7 +108,9 @@ def lower_to_anf(contract: ContractNode) -> ANFProgram:
     # stack entries in stack lowering for patterns like position dispatch,
     # where different properties get updated in different branches.
     for method in methods:
-        method.body = _lift_branch_update_props(method.body)
+        method.body = _lift_branch_update_props(
+            method.body, _lift_mutable_props(contract), not method.is_public
+        )
         if method.is_public:
             _drop_terminal_if_results(method.body)
 
@@ -338,6 +344,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
 
     # Lower constructor
     ctor_ctx = _LowerCtx(contract, side_effects)
+    ctor_ctx.lift_untrusted_inputs = True
     for p in contract.constructor.params:
         ctor_ctx.register_param_type(p.name, _type_node_to_string(p.type))
     ctor_ctx.lower_statements(contract.constructor.body)
@@ -351,6 +358,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
     # Lower each method
     for method in contract.methods:
         method_ctx = _LowerCtx(contract, side_effects)
+        method_ctx.lift_untrusted_inputs = method.visibility != "public"
         # Issue #123: non-default @sighash mode drives the OP_PUSH_TX binding
         # flag for any checkPreimage (auto-injected below, or a manual call) in
         # this method.
@@ -701,6 +709,18 @@ class _MethodScope:
         self.auto_injected_set: set[str] = set()
         # N-046 / N-047: the last ``<name>@<n>`` suffix handed out.
         self.shadow_seq: int = 0
+        # F-0167: the binding names declared by each inlined helper body being
+        # lowered (innermost last), and every binding name an inlined body that
+        # has already been left declared in this method. A helper that ends on a
+        # named local hands the caller that local's NAME as the call's value, and
+        # the helper's scope is gone by the time a second inline in the same
+        # expression declares the same name, so ``this.h(a) + this.h(b)`` read the
+        # second binding twice. A declaration in an inlined body is therefore
+        # renamed when a FINISHED inlined body already bound its name. A body's
+        # names join the set only when the body is left, so sibling scopes inside
+        # one body keep their names, and a helper inlined once keeps its IR.
+        self.inlined_bodies: list[set[str]] = []
+        self.inlined_binding_names: set[str] = set()
 
     def next_shadow_name(self, name: str) -> str:
         """N-046 / N-047: a method-unique ``<name>@<n>`` binding name, shared
@@ -763,6 +783,11 @@ class _LowerCtx:
         method_scope: _MethodScope | None = None,
     ) -> None:
         self.bindings: list[ANFBinding] = []
+        # F-0169: this context lowers a method that is not public (a private
+        # helper that stays a method_call, or the constructor). Its parameters
+        # and the properties it reads hold whatever its caller passed or
+        # stored, so the lift trusts none of them (see _lift_seed_written).
+        self.lift_untrusted_inputs: bool = False
         self._counter: int = 0
         self._contract: ContractNode = contract
         self._local_names: set[str] = set()
@@ -1022,12 +1047,20 @@ class _LowerCtx:
             or self.is_param(name)
             or self.get_param_alias(name) is not None
             or name in self._loop_vars
+            # F-0167: taken by an earlier inlined helper body in this method.
+            or (
+                len(self.method_scope.inlined_bodies) > 0
+                and self.local_name(name) in self.method_scope.inlined_binding_names
+            )
         )
         if not in_scope:
-            return self.local_name(name)
-        fresh = self.method_scope.next_shadow_name(name)
-        self._scope_renames[name] = fresh
-        return fresh
+            binding = self.local_name(name)
+        else:
+            binding = self.method_scope.next_shadow_name(name)
+            self._scope_renames[name] = binding
+        if self.method_scope.inlined_bodies:
+            self.method_scope.inlined_bodies[-1].add(binding)
+        return binding
 
     def enter_inlined_scope(self) -> tuple:
         """N-047: an inlined private helper's body is its own lexical scope:
@@ -1040,9 +1073,11 @@ class _LowerCtx:
             set(self._loop_vars),
         )
         self._scope_renames = {}
+        self.method_scope.inlined_bodies.append(set())
         return saved
 
     def leave_inlined_scope(self, saved: tuple) -> None:
+        self.method_scope.inlined_binding_names.update(self.method_scope.inlined_bodies.pop())
         (
             self._scope_renames,
             self._local_names,
@@ -1059,6 +1094,36 @@ class _LowerCtx:
             return local
         # N-360: a renamed parameter is read from its slot, so it is rebound there.
         return self.param_slot(name) if self.is_param(name) else name
+
+    def _is_bare_local_read(self, name: str) -> bool:
+        """F-0170: whether reading ``name`` lowers to the bare binding name a
+        ``++``/``--`` of it rebinds."""
+        renamed = self._scope_renames.get(name)
+        if renamed is not None:
+            local = renamed
+        elif self.get_param_alias(name) is not None or self.is_param(name):
+            return False
+        else:
+            local = self.local_name(name)
+        return self.is_local(local) and not self.get_local_alias(local) and local == self.local_target(name)
+
+    def _refuse_read_before_increment(self, operands: list[Expression]) -> None:
+        """F-0170: a bare read of a local is the local's own binding NAME, and
+        it is consumed only when its parent operation is emitted, after every
+        later sibling has been lowered. A later sibling that ``++``/``--``es
+        the same local rebinds that name first, so the earlier read would see
+        the new value (``x + x++``, ``x += x++``, ``x === x++``,
+        ``max(x, x++)``, ``x + ++x``). Such an expression is refused, the same
+        in every tier. A read AFTER the update in evaluation order
+        (``x++ + x``) is correct and is not affected; neither is a read through
+        a fresh temp (a parameter, a property, an if-merged alias)."""
+        for i in range(len(operands) - 1):
+            e = operands[i]
+            if not isinstance(e, Identifier) or not self._is_bare_local_read(e.name):
+                continue
+            for later in operands[i + 1:]:
+                if _expression_reassigns(later, e.name):
+                    raise ValueError(_read_before_increment_diagnostic(e.name))
 
     def is_param_slot(self, name: str) -> bool:
         """N-360: whether ``name`` is the ``load_param`` slot of one of this
@@ -1199,7 +1264,14 @@ class _LowerCtx:
         elif isinstance(stmt, ForStmt):
             self._lower_for_statement(stmt, reads_after)
         elif isinstance(stmt, ExpressionStmt):
-            self.lower_expr_to_ref(stmt.expr)
+            # F-0170: a statement `x++;` has no value, so it never needs the
+            # old-value copy a postfix expression makes.
+            if isinstance(stmt.expr, IncrementExpr):
+                self._lower_increment_expr(stmt.expr, value_discarded=True)
+            elif isinstance(stmt.expr, DecrementExpr):
+                self._lower_decrement_expr(stmt.expr, value_discarded=True)
+            else:
+                self.lower_expr_to_ref(stmt.expr)
         elif isinstance(stmt, ReturnStmt):
             if stmt.value is not None:
                 ref = self.lower_expr_to_ref(stmt.value)
@@ -1210,7 +1282,8 @@ class _LowerCtx:
                 # return count;`).  Without this, the last binding is the if, not
                 # `count`, so _inline_method_call in stack lowering can't find the
                 # return value.
-                if self.bindings and self.bindings[-1].name != ref:
+                # F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+                if not self.bindings or self.bindings[-1].name != ref:
                     self.emit(_make_load_const_string(f"@ref:{ref}"))
 
         self.current_source_loc = None
@@ -1378,7 +1451,12 @@ class _LowerCtx:
         # ``_collect_update_branches`` strips a declared block before matching
         # (``_strip_declared_results``).
         lifted = _collect_update_branches(
-            cond_ref, then_ctx.bindings, else_ctx.bindings
+            cond_ref, then_ctx.bindings, else_ctx.bindings,
+            _lift_written_names(
+                self.bindings,
+                _lift_mutable_props(self._contract),
+                _lift_seed_written(self.lift_untrusted_inputs, _lift_mutable_props(self._contract)),
+            ),
         )
         will_be_lifted = (
             not self.nested and lifted is not None and len(lifted) >= 2
@@ -1475,6 +1553,17 @@ class _LowerCtx:
                 f"enclosing loop of total count {self.enclosing_loop_count}, "
                 f"producing {total_loop_count} total iterations, exceeding the "
                 f"maximum loop count of {MAX_LOOP_COUNT}."
+            )
+
+        # F-0028 backstop. The trip count above comes from the header alone and
+        # the iterator is rebound on every lap, so a body write to it would be
+        # ignored and the source's skipped lap would still run. The validator
+        # refuses this with a location; ``lower_to_anf`` is public, so refuse
+        # here too.
+        if stmt.init is not None and find_loop_variable_writes(stmt.body, stmt.init.name):
+            raise ValueError(
+                f"{_at(stmt.source_location)}"
+                f"{loop_variable_read_only_message(stmt.init.name)}"
             )
 
         # Lower body into sub-context. The body repeats, so every read anywhere
@@ -1594,6 +1683,7 @@ class _LowerCtx:
                     alternate=expr.right if is_or else constant,
                 ))
 
+            self._refuse_read_before_increment([expr.left, expr.right])
             left_ref = self.lower_expr_to_ref(expr.left)
             right_ref = self.lower_expr_to_ref(expr.right)
 
@@ -1626,6 +1716,7 @@ class _LowerCtx:
             return self._lower_ternary_expr(expr)
 
         if isinstance(expr, IndexAccessExpr):
+            self._refuse_read_before_increment([expr.object, expr.index])
             obj_ref = self.lower_expr_to_ref(expr.object)
             index_ref = self.lower_expr_to_ref(expr.index)
             return self.emit(_make_call("__array_access", [obj_ref, index_ref]))
@@ -1637,6 +1728,7 @@ class _LowerCtx:
             return self._lower_decrement_expr(expr)
 
         if isinstance(expr, ArrayLiteralExpr):
+            self._refuse_read_before_increment(list(expr.elements))
             element_refs = [self.lower_expr_to_ref(elem) for elem in expr.elements]
             return self.emit(ANFValue(kind="array_literal", elements=element_refs))
 
@@ -1716,6 +1808,8 @@ class _LowerCtx:
 
     def _lower_call_expr(self, e: CallExpr) -> str:
         callee = e.callee
+        self._refuse_read_before_increment(list(e.args))
+        self._refuse_read_before_increment(_flatten_add_output_args(list(e.args)))
 
         # `toByteString('<hex>')` IS the ByteStringLiteral production — see
         # spec/grammar.md section 11:
@@ -2263,8 +2357,15 @@ class _LowerCtx:
             else_=else_ctx.bindings,
         ))
 
-    def _lower_increment_expr(self, e: IncrementExpr) -> str:
+    def _lower_increment_expr(self, e: IncrementExpr, value_discarded: bool = False) -> str:
         operand_ref = self.lower_expr_to_ref(e.operand)
+        # F-0170: for a local, the operand's ref is the local's own name, which
+        # the rebind below makes mean the NEW value. A postfix whose value is
+        # used copies the old value to a fresh temp first and yields that temp.
+        old_ref = operand_ref
+        if (not e.prefix and not value_discarded and isinstance(e.operand, Identifier)
+                and operand_ref == self.local_target(e.operand.name)):
+            old_ref = self.emit(_make_load_const_string("@ref:" + operand_ref))
         one_ref = self.emit(_make_load_const_int(1))
         result = self.emit(ANFValue(kind="bin_op", op="+", left=operand_ref, right=one_ref))
 
@@ -2276,10 +2377,17 @@ class _LowerCtx:
 
         if e.prefix:
             return result
-        return operand_ref
+        return old_ref
 
-    def _lower_decrement_expr(self, e: DecrementExpr) -> str:
+    def _lower_decrement_expr(self, e: DecrementExpr, value_discarded: bool = False) -> str:
         operand_ref = self.lower_expr_to_ref(e.operand)
+        # F-0170: for a local, the operand's ref is the local's own name, which
+        # the rebind below makes mean the NEW value. A postfix whose value is
+        # used copies the old value to a fresh temp first and yields that temp.
+        old_ref = operand_ref
+        if (not e.prefix and not value_discarded and isinstance(e.operand, Identifier)
+                and operand_ref == self.local_target(e.operand.name)):
+            old_ref = self.emit(_make_load_const_string("@ref:" + operand_ref))
         one_ref = self.emit(_make_load_const_int(1))
         result = self.emit(ANFValue(kind="bin_op", op="-", left=operand_ref, right=one_ref))
 
@@ -2291,7 +2399,7 @@ class _LowerCtx:
 
         if e.prefix:
             return result
-        return operand_ref
+        return old_ref
 
 
 # ---------------------------------------------------------------------------
@@ -2497,6 +2605,16 @@ def _statement_reassigns(stmt: Statement | None, name: str) -> bool:
     if isinstance(stmt, ExpressionStmt):
         return _expression_reassigns(stmt.expr, name)
     return False
+
+
+def _read_before_increment_diagnostic(name: str) -> str:
+    """F-0170: the one diagnostic every tier emits for a local read before a
+    later ``++``/``--`` of it in the same expression."""
+    return (
+        f"Local variable '{name}' is read and then changed by ++/-- later in the same expression; "
+        "the read would see the changed value, which is not source order. "
+        "Copy it into a separate local in an earlier statement first"
+    )
 
 
 def _expression_reassigns(expr: Expression | None, name: str) -> bool:
@@ -2950,8 +3068,21 @@ def _extract_loop_step(stmt: ForStmt) -> int:
             return 1
         if isinstance(e, DecrementExpr):
             return -1
-    # Fall back to the comparison direction for other unit-step spellings
-    # (e.g. ``i = i + 1n``): ``<``/``<=`` counts up, ``>``/``>=`` counts down.
+    # ``i += 1`` / ``i -= 1`` reach the AST as ``i = i + 1`` / ``i = i - 1``
+    # (zig, java and go surfaces). Read the direction off the operator rather
+    # than guessing it from the comparison: ``while (i < 3) : (i -= 1)`` never
+    # terminates in the source, and taking the sign from ``<`` compiled it as
+    # an upward three-lap loop. With the operator's sign the count computation
+    # refuses the mismatch, as it does for ``i--`` under ``<`` and as the Rust
+    # (R-029) and Zig tiers already did (F-0053).
+    if isinstance(update, AssignmentStmt) and isinstance(update.value, BinaryExpr):
+        if update.value.op == "+":
+            return 1
+        if update.value.op == "-":
+            return -1
+    # Fall back to the comparison direction for the effect-free no-op sentinel
+    # a while-shaped frontend synthesizes when the source carries no continue
+    # expression: ``<``/``<=`` counts up, ``>``/``>=`` counts down.
     if isinstance(stmt.condition, BinaryExpr):
         if stmt.condition.op in (">", ">="):
             return -1
@@ -3066,8 +3197,33 @@ def _is_side_effect_free(v: ANFValue) -> bool:
     return v.kind in ("load_prop", "load_param", "load_const", "bin_op", "unary_op")
 
 
+def _is_temp_name(name: str) -> bool:
+    """Whether *name* is a compiler temp, ``t<digits>`` — the family
+    reserved-names refuses as a source identifier."""
+    digits = name[1:]
+    return (
+        name[:1] == "t"
+        and digits != ""
+        and all("0" <= ch <= "9" for ch in digits)
+    )
+
+
 def _all_bindings_side_effect_free(bindings: list[ANFBinding]) -> bool:
-    return all(_is_side_effect_free(b.value) for b in bindings)
+    """Whether an arm prefix (or an else-if's condition setup) can be hoisted
+    out of its arm by ``_lift_branch_update_props``: every binding is a pure
+    computation AND is bound to a compiler temp.
+
+    The temp-name half is F-0027. The lift copies these bindings under FRESH
+    temp names, so a binding named after a local or a parameter slot — a
+    reassignment such as ``k = p + 5n`` inside the arm — stopped rebinding that
+    name, and the excluded ``if`` declared no results either: code after the
+    chain read the pre-branch value on every path (a guard bypass, or an
+    unspendable method). Such a chain is not lifted; its ``if`` declares
+    results like any other.
+    """
+    return all(
+        _is_temp_name(b.name) and _is_side_effect_free(b.value) for b in bindings
+    )
 
 
 def _extract_branch_update(
@@ -3123,10 +3279,116 @@ def _strip_declared_results(
     return bindings[: max(0, len(bindings) - 2 * n)]
 
 
+# Binary operators that cannot fail when both operands are minimally encoded
+# numbers (or, for ``===`` / ``!==`` with result_type "bytes", any byte
+# strings: OP_EQUAL never fails), and whose result is again minimal: OP_ADD /
+# OP_SUB / OP_MUL (the number size limit is out of reach of any practical
+# spend), the comparisons, OP_BOOLAND / OP_BOOLOR. ``+`` on bytes is OP_CAT and
+# is not admitted.
+_LIFT_SAFE_BIN_OPS = frozenset({"+", "-", "*", "===", "!==", "<", ">", "<=", ">=", "&&", "||"})
+
+# OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one.
+_LIFT_SAFE_UNARY_OPS = frozenset({"!", "-"})
+
+
+# A name no identifier can take: in ``written``, it marks EVERY parameter as
+# rebound, so _cond_setup_cannot_abort trusts no ``load_param``.
+_LIFT_ALL_PARAMS = "*params"
+
+
+def _lift_seed_written(untrusted: bool, mutable: list[str]) -> set[str]:
+    """The ``written`` set a method's prefix starts from.
+
+    A public method's parameters are the spender's own pushes and its
+    properties come from the deserialized state, so nothing is seeded. A
+    method that is not public (a private helper that stays a method_call, or
+    the constructor) receives its parameters and the mutable property values
+    from its caller, which may pass a non-minimal number
+    (``this.pick(sel, ~d)``, or ``this.b = ~d`` before the call): every
+    parameter and every mutable property counts as rebound. Readonly
+    properties and literals stay trusted.
+    """
+    return {_LIFT_ALL_PARAMS, *mutable} if untrusted else set()
+
+
+def _lift_mutable_props(contract: ContractNode) -> list[str]:
+    """The contract's mutable (non-readonly) property names, for _lift_written_names."""
+    return [p.name for p in contract.properties if not p.readonly]
+
+
+def _lift_written_names(bindings: list[ANFBinding], mutable: list[str], into: set[str]) -> set[str]:
+    """Add the names a method prefix may have rebound to *into*.
+
+    Every binding that is not a compiler temp (locals, reassigned parameters,
+    merge temps) and every property an ``update_prop`` writes, at any depth. A
+    ``load_param`` or ``load_prop`` of such a name reads whatever was stored
+    there, which need not be a minimal number (``d = ~d``, ``this.b = ~d``).
+    A ``method_call`` (a private helper that stays a call) can write any
+    mutable property, so it counts as writing all of *mutable*.
+    """
+    for b in bindings:
+        if not _is_temp_name(b.name):
+            into.add(b.name)
+        v = b.value
+        if v.kind == "update_prop":
+            into.add(v.name or "")
+        elif v.kind == "method_call":
+            into.update(mutable)
+        elif v.kind == "if":
+            _lift_written_names(v.then or [], mutable, into)
+            _lift_written_names(v.else_ or [], mutable, into)
+        elif v.kind == "loop":
+            _lift_written_names(v.body or [], mutable, into)
+    return into
+
+
+def _cond_setup_cannot_abort(bindings: list[ANFBinding], written: set[str]) -> bool:
+    """Whether an else-if's condition setup provably cannot abort (F-0169).
+
+    The lift hoists that setup in front of the whole chain, so it runs on
+    paths where an earlier condition held and the source never evaluates it:
+    ``if (d == 0) {...} else if (100 / d > 5) {...}`` divided by zero for
+    d = 0, and ``const x = ~d; ... else if (x > 5)`` fed a non-minimal number
+    to OP_GREATERTHAN. Fail-closed: every binding must be a literal, a read of
+    a parameter or property that *written* shows was not rebound before the
+    chain, or a _LIFT_SAFE operator over operands bound earlier in this same
+    setup. Anything else (``/``, ``%``, shifts, bitwise ops, ``~``, a ``@ref``
+    alias, a local, an outer temp, a call) keeps the chain un-lifted: it lowers
+    as a nested ``if`` with declared results, which keeps the condition inside
+    its arm.
+    """
+    own: set[str] = set()
+    for b in bindings:
+        v = b.value
+        if v.kind == "load_const":
+            raw = v.const_string if v.const_string is not None else v.raw_value
+            ok = not (isinstance(raw, str) and raw.startswith("@ref:"))
+        elif v.kind == "load_param":
+            ok = (v.name or "") not in written and _LIFT_ALL_PARAMS not in written
+        elif v.kind == "load_prop":
+            ok = (v.name or "") not in written
+        elif v.kind == "bin_op":
+            ok = (
+                v.op in _LIFT_SAFE_BIN_OPS
+                and not (v.op == "+" and v.result_type == "bytes")
+                and v.left in own
+                and v.right in own
+            )
+        elif v.kind == "unary_op":
+            ok = v.op in _LIFT_SAFE_UNARY_OPS and v.operand in own
+        else:
+            ok = False
+        if not ok:
+            return False
+        own.add(b.name)
+    return True
+
+
 def _collect_update_branches(
     if_cond: str,
     then_bindings: list[ANFBinding],
     else_bindings: list[ANFBinding],
+    written: set[str],
 ) -> list[_UpdateBranch] | None:
     """Recursively collect branches from a nested if-else chain where every
     branch ends with exactly one ``update_prop``."""
@@ -3153,13 +3415,14 @@ def _collect_update_branches(
     last_else = else_bindings[-1]
     if last_else.value.kind == "if":
         cond_setup = else_bindings[:-1]
-        if not _all_bindings_side_effect_free(cond_setup):
+        if not _all_bindings_side_effect_free(cond_setup) or not _cond_setup_cannot_abort(cond_setup, written):
             return None
 
         inner_branches = _collect_update_branches(
             last_else.value.cond or "",
             _strip_declared_results(last_else.value.then or [], last_else.value.results),
             _strip_declared_results(last_else.value.else_ or [], last_else.value.results),
+            written,
         )
         if inner_branches is None:
             return None
@@ -3302,7 +3565,9 @@ def _drop_terminal_if_results(bindings: list[ANFBinding]) -> None:
     _drop_terminal_if_results(else_arm)
 
 
-def _lift_branch_update_props(bindings: list[ANFBinding]) -> list[ANFBinding]:
+def _lift_branch_update_props(
+    bindings: list[ANFBinding], mutable: list[str], untrusted: bool
+) -> list[ANFBinding]:
     """Transform if-bindings whose branches all end with ``update_prop`` into
     flat conditional assignments."""
     next_idx = _max_temp_index(bindings) + 1
@@ -3314,10 +3579,13 @@ def _lift_branch_update_props(bindings: list[ANFBinding]) -> list[ANFBinding]:
         return name
 
     result: list[ANFBinding] = []
+    # F-0169: names rebound by the bindings before the current one.
+    written: set[str] = _lift_seed_written(untrusted, mutable)
 
     for binding in bindings:
         if binding.value.kind != "if":
             # Recurse into nested if-bindings (loops etc. are not transformed)
+            _lift_written_names([binding], mutable, written)
             result.append(binding)
             continue
 
@@ -3330,7 +3598,10 @@ def _lift_branch_update_props(bindings: list[ANFBinding]) -> list[ANFBinding]:
             if_val.cond or "",
             _strip_declared_results(if_val.then or [], if_val.results),
             _strip_declared_results(if_val.else_ or [], if_val.results),
+            written,
         )
+        # Only now: the chain's own names are not part of its prefix.
+        _lift_written_names([binding], mutable, written)
 
         if branches is None or len(branches) < 2:
             result.append(binding)

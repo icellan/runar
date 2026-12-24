@@ -25,9 +25,18 @@ import (
 	"github.com/icellan/runar/compilers/go/codegen"
 	"github.com/icellan/runar/compilers/go/frontend"
 	"github.com/icellan/runar/compilers/go/ir"
+	runar "github.com/icellan/runar/packages/runar-go"
 )
 
 const sep = "══════════════════════════════════════════════════════════════════════════════"
+
+// Constructor public keys baked into the compiled script for the walkthrough:
+// the runar.Alice / runar.Bob test keys that PriceBet_test.go uses, so both are
+// valid compressed secp256k1 points.
+var (
+	alicePubKeyHex = hex.EncodeToString([]byte(runar.Alice.PubKey))
+	bobPubKeyHex   = hex.EncodeToString([]byte(runar.Bob.PubKey))
+)
 
 func main() {
 	source, err := os.ReadFile("PriceBet.runar.go")
@@ -65,9 +74,9 @@ func main() {
 	for i := range program.Properties {
 		switch program.Properties[i].Name {
 		case "alicePubKey":
-			program.Properties[i].InitialValue = "02" + strings.Repeat("aa", 32)
+			program.Properties[i].InitialValue = alicePubKeyHex
 		case "bobPubKey":
-			program.Properties[i].InitialValue = "02" + strings.Repeat("bb", 32)
+			program.Properties[i].InitialValue = bobPubKeyHex
 		case "oraclePubKey":
 			program.Properties[i].InitialValue = float64(12345)
 		case "strikePrice":
@@ -202,28 +211,12 @@ func main() {
 	fmt.Println(sep)
 	fmt.Println("  6. ARTIFACT  (deployment JSON)  [Go compiler]")
 	fmt.Println(sep)
-	artifact := buildArtifact(program, emitResult)
-	fmt.Printf("  version:       %s\n", artifact.Version)
-	fmt.Printf("  compiler:      %s\n", artifact.CompilerVersion)
-	fmt.Printf("  contract:      %s\n", artifact.ContractName)
-	fmt.Printf("  script length: %d bytes\n", len(artifact.Script)/2)
-	fmt.Println("  ABI:")
-	ctorParams := make([]string, len(artifact.ABI.Constructor.Params))
-	for i, p := range artifact.ABI.Constructor.Params {
-		ctorParams[i] = fmt.Sprintf("%s: %s", p.Name, p.Type)
+	artifactJSON, err := json.MarshalIndent(buildArtifact(program, emitResult), "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Cannot serialize artifact: %v\n", err)
+		os.Exit(1)
 	}
-	fmt.Printf("    constructor(%s)\n", strings.Join(ctorParams, ", "))
-	for _, m := range artifact.ABI.Methods {
-		vis := "private"
-		if m.IsPublic {
-			vis = "public"
-		}
-		mParams := make([]string, len(m.Params))
-		for j, p := range m.Params {
-			mParams[j] = fmt.Sprintf("%s: %s", p.Name, p.Type)
-		}
-		fmt.Printf("    %s %s(%s)\n", vis, m.Name, strings.Join(mParams, ", "))
-	}
+	fmt.Println(string(artifactJSON))
 	fmt.Println()
 
 	// ═════════════════════════════════════════════════════════════════════════
@@ -427,8 +420,8 @@ selector pushed by the spending transaction:
   selector = 1  →  cancel()
 
 CONSTRUCTOR ARGS ARE BAKED IN:
-  alicePubKey  = 02aaaaaaaaaaaaaa...  (33-byte compressed pubkey)
-  bobPubKey    = 02bbbbbbbbbbbbbb...  (33-byte compressed pubkey)
+  alicePubKey  = 03a34b99f22c790c...  (runar.Alice.PubKey, 33-byte compressed pubkey)
+  bobPubKey    = 03d6bfe100d1600c...  (runar.Bob.PubKey, 33-byte compressed pubkey)
   oraclePubKey = 12345  (Rabin public key, integer)
   strikePrice  = 50000  (price threshold)
 
@@ -465,7 +458,7 @@ Inside cancel(aliceSig, bobSig):
 ┌─────────────────────────────────────────────────────────────────┐
 │  TX 2a: SETTLEMENT (oracle price, winner claims)                │
 ├─────────────────────────────────────────────────────────────────┤
-│  scriptSig: <bobSig> <aliceSig> <padding> <rabinSig> <price> 0 │
+│  scriptSig: <price> <rabinSig> <padding> <aliceSig> <bobSig> 0 │
 │  → verifyRabinSig, price > 0, branch on price vs strike,       │
 │    OP_CHECKSIG with winner's key                                │
 └─────────────────────────────────────────────────────────────────┘
@@ -473,7 +466,7 @@ Inside cancel(aliceSig, bobSig):
 ┌─────────────────────────────────────────────────────────────────┐
 │  TX 2b: CANCELLATION (mutual refund)                            │
 ├─────────────────────────────────────────────────────────────────┤
-│  scriptSig: <bobSig> <aliceSig> 1                               │
+│  scriptSig: <aliceSig> <bobSig> 1                               │
 │  → OP_CHECKSIGVERIFY(aliceSig, alicePK)                         │
 │    OP_CHECKSIG(bobSig, bobPK)                                   │
 └─────────────────────────────────────────────────────────────────┘
@@ -483,27 +476,37 @@ Inside cancel(aliceSig, bobSig):
 	fmt.Println("  9. OPCODE-BY-OPCODE STACK TRACE  (cancel path)  [Go compiler]")
 	fmt.Println(sep)
 	fmt.Print(`
-scriptSig pushes: <bobSig> <aliceSig> <1>
-Stack after scriptSig (top on right): [ bobSig, aliceSig, 1 ]
+scriptSig pushes: <aliceSig> <bobSig> <1>
+Stack after scriptSig (top on right): [ aliceSig, bobSig, 1 ]
+
+Parameters are pushed in declaration order (cancel(aliceSig, bobSig): aliceSig
+is deepest) and the method selector goes on top. Op numbers are the indices of
+section 4. CHECKSIG pops the public key first, then the signature below it.
 
  Op#  Opcode                Stack (top → right)
  ───  ─────────────────────  ─────────────────────────────────────────────
-  1   OP_DUP                [ bobSig, aliceSig, 1, 1 ]
-  2   OP_0                  [ bobSig, aliceSig, 1, 1, 0 ]
-  3   OP_NUMEQUAL           [ bobSig, aliceSig, 1, false ]
-  4   OP_IF                 [ bobSig, aliceSig, 1 ]
+  1   OP_DUP                [ aliceSig, bobSig, 1, 1 ]
+  2   OP_0                  [ aliceSig, bobSig, 1, 1, 0 ]
+  3   OP_NUMEQUAL           [ aliceSig, bobSig, 1, false ]
+  4   OP_IF                 [ aliceSig, bobSig, 1 ]
                             false → jump to OP_ELSE (cancel branch)
 
-       ── skips settle() body (ops 5-54) ──
+       ── skips settle() body (ops 5-85) ──
 
- 55   OP_ELSE               [ bobSig, aliceSig, 1 ]
- 56   OP_DROP               [ bobSig, aliceSig ]
- 57   OP_SWAP               [ aliceSig, bobSig ]
- 58   push <alicePK>        [ aliceSig, bobSig, alicePK ]
- 59   OP_CHECKSIGVERIFY     [ aliceSig ]
- 60   push <bobPK>          [ aliceSig, bobPK ]
- 61   OP_CHECKSIG           [ true ]
- 62   OP_ENDIF              [ true ]
+ 86   OP_ELSE               [ aliceSig, bobSig, 1 ]
+ 87   OP_1                  [ aliceSig, bobSig, 1, 1 ]
+ 88   OP_NUMEQUALVERIFY     [ aliceSig, bobSig ]
+ 89   OP_SWAP               [ bobSig, aliceSig ]
+ 90   push <alicePK>        [ bobSig, aliceSig, alicePK ]
+ 91   OP_SWAP               [ bobSig, alicePK, aliceSig ]
+ 92   OP_SWAP               [ bobSig, aliceSig, alicePK ]
+ 93   OP_CHECKSIG           [ bobSig, true ]
+ 94   OP_VERIFY             [ bobSig ]
+ 95   push <bobPK>          [ bobSig, bobPK ]
+ 96   OP_SWAP               [ bobPK, bobSig ]
+ 97   OP_SWAP               [ bobSig, bobPK ]
+ 98   OP_CHECKSIG           [ true ]
+ 99   OP_ENDIF              [ true ]
 
       Final stack: TRUE → script SUCCEEDS → TX is valid.
 `)

@@ -8,7 +8,7 @@ pragma runar ^0.1.0;
 /// opcodes for on-chain hash verification.
 ///
 /// BLAKE3 internals:
-///   - Uses a Merkle tree structure built from 64-byte blocks
+///   - Hashes 64-byte blocks, 16 per 1024-byte chunk, combined by a binary tree
 ///   - Each block is processed by the BLAKE3 compression function
 ///   - The compression function mixes a 32-byte chaining value with a 64-byte
 ///     block using 7 rounds of the BLAKE3 G mixing function
@@ -21,8 +21,8 @@ pragma runar ^0.1.0;
 ///   blake3Hash(message) — full hash for messages up to 64 bytes
 ///
 /// blake3Compress takes a 32-byte chaining value and a 64-byte block,
-/// returning the 32-byte compressed output. This is the core building block
-/// for constructing custom BLAKE3 Merkle trees on-chain.
+/// returning the 32-byte compressed output. Counter, block length and flags
+/// are fixed (0, 64, CHUNK_START|CHUNK_END|ROOT), so it cannot build trees.
 ///
 /// blake3Hash computes the full BLAKE3 hash of a message (up to 64 bytes),
 /// handling IV initialization, padding, and domain flags internally. This is
@@ -43,9 +43,9 @@ contract Blake3Test is SmartContract {
 
     /// @notice Verify a single BLAKE3 compression invocation.
     /// @dev Compresses a 64-byte block using the given 32-byte chaining value
-    /// and asserts the result matches the stored expected hash. This is useful
-    /// for verifying individual nodes in a BLAKE3 Merkle tree.
-    /// @param chainingValue The 32-byte chaining value (e.g., BLAKE3 IV for the first block)
+    /// and asserts the result matches the stored expected hash. Counter, block
+    /// length and flags are fixed (single-chunk root), so it cannot chain blocks.
+    /// @param chainingValue The 32-byte chaining value (e.g., the BLAKE3 IV)
     /// @param block The 64-byte data block to compress
     function verifyCompress(ByteString chainingValue, ByteString block) public {
         ByteString result = blake3Compress(chainingValue, block);

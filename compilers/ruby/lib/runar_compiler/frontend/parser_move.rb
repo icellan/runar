@@ -302,15 +302,28 @@ module RunarCompiler
           next
         end
 
-        # Multi-line comment /* ... */
+        # Multi-line comment /* ... */. F-0183: block comments nest, as in the
+        # Move compiler: each `/*` opens a level and each `*/` closes one, so a
+        # function commented out around an inner comment stays commented out.
+        # A comment still open at end of file is refused.
         if ch == "/" && i + 1 < n && source[i + 1] == "*"
+          open_line = line
+          open_col = col
           i += 2
           col += 2
-          while i + 1 < n
-            if source[i] == "*" && source[i + 1] == "/"
+          depth = 1
+          while depth > 0 && i < n
+            if i + 1 < n && source[i] == "/" && source[i + 1] == "*"
+              depth += 1
               i += 2
               col += 2
-              break
+              next
+            end
+            if i + 1 < n && source[i] == "*" && source[i + 1] == "/"
+              depth -= 1
+              i += 2
+              col += 2
+              next
             end
             if source[i] == "\n"
               line += 1
@@ -320,6 +333,7 @@ module RunarCompiler
             end
             i += 1
           end
+          lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col) if depth > 0
           next
         end
 
@@ -1615,9 +1629,14 @@ module RunarCompiler
           return Identifier.new(name: mapped, source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end
 
-        # Fallback
+        # F-0724: nothing in this surface can start an expression with this
+        # token. It used to become an Identifier named after it (`b := )`
+        # failed later as "Undefined variable ')'", and .runar.zig `_ = ;`
+        # compiled). Reported as the TS reference does.
+        @errors << Frontend.lex_error("Unexpected token in expression: '#{tok.value.to_s.empty? ? tok.kind : tok.value}'",
+                                      @file_name, tok.line, tok.col)
         advance
-        Identifier.new(name: tok.value)
+        BigIntLiteral.new(value: 0)
       end
     end
 
@@ -1635,6 +1654,10 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+      lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
+      return lone_cr unless lone_cr.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_move_tokens(source, file_name, lex) }, lex

@@ -402,16 +402,19 @@ func VerifySLHDSA_SHA2_256f(msg ByteString, sig ByteString, pubkey ByteString) b
 //     placeholder; do NOT treat a `true` return as evidence the proof
 //     is valid.
 //
-// ON-CHAIN SEMANTICS — Go tier only today:
-//   - In compiled Bitcoin Script, the intrinsic lowers to a full on-chain
-//     verifier that absorbs proofBlob + publicValues + sp1VKeyHash into the
-//     Fiat-Shamir transcript, replays the STARK argument, and fails
-//     OP_VERIFY on any mismatch.
-//   - Codegen ships in the Go reference compiler only
-//     (compilers/go/codegen/sp1_fri.go). The TS / Rust / Python / Zig /
-//     Ruby / Java tiers carry the parser surface but their codegen
-//     stages reject contracts that call verifySP1FRI with a clear panic
-//     pointing at docs/sp1-fri-verifier.md §8 + docs/fri-verifier-measurements.md.
+// ON-CHAIN SEMANTICS — REFUSED AT COMPILE TIME IN v1 (F-007):
+//   - The Go compiler's validator rejects every contract that calls
+//     verifySP1FRI (SP1FriNotImplementedError), and there is no override.
+//     The verifier body is not implemented: the per-query MMCS openings, the
+//     FRI fold/colinearity chain, the final-polynomial equality and the
+//     out-of-domain constraint check are not emitted, so a compiled body
+//     could never accept a spend. Do not rely on this function for
+//     verification of any kind.
+//   - The partial codegen kept in the Go reference compiler
+//     (compilers/go/codegen/sp1_fri.go) is not reachable through a normal
+//     compile. The TS / Rust / Python / Zig / Ruby / Java tiers carry the
+//     parser surface only. See docs/sp1-fri-verifier.md §8.0 and
+//     docs/fri-verifier-measurements.md.
 func VerifySP1FRI(proofBlob ByteString, publicValues ByteString, sp1VKeyHash ByteString) bool {
 	_ = proofBlob
 	_ = publicValues

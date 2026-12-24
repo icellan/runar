@@ -305,5 +305,5 @@ class TestLoopOuterRefs:
             ],
         }).encode("utf-8")
 
-        with pytest.raises(RuntimeError, match="Refusing to emit a silent OP_0"):
+        with pytest.raises(ValueError, match="reads 'ghost', which no earlier binding on its path defines"):
             compile_from_ir_bytes(ir)

@@ -114,6 +114,8 @@ pub const LocalSigner = struct {
         // Decode transaction
         const tx_bytes = bsvz.primitives.hex.decode(allocator, tx_hex) catch return error.InvalidTransaction;
         defer allocator.free(tx_bytes);
+        // F-0328: refuse declared lengths that do not fit before bsvz parses.
+        if (!@import("sdk_oppushtx.zig").rawTxFits(tx_bytes)) return error.InvalidTransaction;
         var tx = bsvz.transaction.Transaction.parse(allocator, tx_bytes) catch return error.InvalidTransaction;
         defer tx.deinit(allocator);
 

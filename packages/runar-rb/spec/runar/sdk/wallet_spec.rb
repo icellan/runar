@@ -149,17 +149,20 @@ RSpec.describe Runar::SDK::WalletProvider do
     expect(wp.get_contract_utxo('deadbeef')).to be_nil
   end
 
+  # F-0150: a cache hit must hash to its txid, so each key is the raw hex's txid.
   it 'returns a cached tx from get_raw_transaction after cache_tx' do
     wp = described_class.new(wallet: wallet, signer: signer, basket: 'b')
-    wp.cache_tx('abc', '01000000deadbeef')
-    expect(wp.get_raw_transaction('abc')).to eq('01000000deadbeef')
+    txid = Digest::SHA256.digest(Digest::SHA256.digest(['01000000deadbeef'].pack('H*'))).reverse.unpack1('H*')
+    wp.cache_tx(txid, '01000000deadbeef')
+    expect(wp.get_raw_transaction(txid)).to eq('01000000deadbeef')
   end
 
   it 'caches a raw transaction via cache_tx + get_raw_transaction roundtrip' do
     wp = described_class.new(wallet: wallet, signer: signer, basket: 'b')
     raw = '01000000' + '00' * 20
-    wp.cache_tx('abc123', raw)
-    expect(wp.get_raw_transaction('abc123')).to eq(raw)
+    txid = Digest::SHA256.digest(Digest::SHA256.digest([raw].pack('H*'))).reverse.unpack1('H*')
+    wp.cache_tx(txid, raw)
+    expect(wp.get_raw_transaction(txid)).to eq(raw)
   end
 end
 

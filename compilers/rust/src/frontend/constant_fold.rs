@@ -561,6 +561,10 @@ fn fold_value(value: &ANFValue, env: &mut ConstEnv) -> ANFValue {
             for n in &rebound {
                 body_env.remove(n);
             }
+            // F-0092: the iteration variable shadows any outer binding of the
+            // same name inside the body (stack lowering resolves a body read of
+            // it to the per-iteration slot), so an outer constant must not fold it.
+            body_env.remove(iter_var);
             let folded_body = fold_bindings(body, &mut body_env);
             for n in &rebound {
                 env.remove(n);
@@ -1211,6 +1215,36 @@ mod tests {
         let r = fold_constants_only(&p);
         if let ANFValue::Loop { body, .. } = &r.methods[0].body[2].value {
             assert_load_const_int(&body[0].value, 30);
+        } else {
+            panic!("expected Loop");
+        }
+    }
+
+    /// F-0092: the loop's iteration variable shadows an outer binding of the
+    /// same name inside the body (stack lowering resolves a body read of `i`
+    /// to the per-iteration slot), so the outer constant 99 must not fold it.
+    /// Proves the fold leaves the read alone; source cannot reach the shape
+    /// (the ANF lowerer alpha-renames a colliding loop variable).
+    #[test]
+    fn test_loop_iter_var_shadows_outer_constant() {
+        let p = make_program(vec![make_method("m", vec![
+            b("one", mk_int(1)),
+            b("i", mk_int(99)),
+            b("t0", ANFValue::Loop {
+                count: 3,
+                body: vec![b("t1", bin_op("*", "i", "one"))],
+                iter_var: "i".to_string(),
+                start: serde_json::json!(0),
+                step: 1,
+            }),
+        ])]);
+        let r = fold_constants_only(&p);
+        if let ANFValue::Loop { body, .. } = &r.methods[0].body[2].value {
+            assert!(
+                matches!(body[0].value, ANFValue::BinOp { .. }),
+                "iterVar read was folded: {:?}",
+                body[0].value
+            );
         } else {
             panic!("expected Loop");
         }

@@ -111,6 +111,10 @@ export function rabinVerify(
   if (padBN >= RABIN_PADDING_LIMIT) return false;
   // Signature range — mirrors the on-chain `sig < n` gate (F-368). Without it
   // `sig + k*n` verifies here but aborts in the deployed script.
+  // Negative sig (F-0045): the SDK pushes a RabinSig bigint as a Script
+  // number and the script's F-144 normalization reads those sign-magnitude
+  // bytes as UNSIGNED, so -s means a different value on chain (not s).
+  sig = scriptNumberBytesAsUnsigned(sig);
   if (sig >= pubkey) return false;
   const hash = createHash('sha256').update(msg).digest();
   const hashBN = bytesToUnsignedLE(hash);
@@ -135,6 +139,21 @@ export function rabinVerifyHex(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The unsigned little-endian value of `v`'s minimal Script-number bytes —
+ * what `<0x00> OP_CAT OP_BIN2NUM` yields on chain. Identity for v >= 0; for
+ * v < 0 the sign bit lands in the top byte (or in an extra 0x80 byte when the
+ * magnitude's top byte already uses its high bit).
+ */
+function scriptNumberBytesAsUnsigned(v: bigint): bigint {
+  if (v >= 0n) return v;
+  const m = -v;
+  const bits = BigInt(m.toString(2).length);
+  const len = (bits + 7n) / 8n;
+  // Top magnitude byte has its high bit set: the sign goes in an extra byte.
+  return bits % 8n === 0n ? m + (0x80n << (8n * len)) : m + (1n << (8n * len - 1n));
+}
 
 function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
   let result = 1n;

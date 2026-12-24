@@ -66,14 +66,43 @@ class ABI:
     methods: list[ABIMethod] = field(default_factory=list)
 
 
+def _ctor_param_index_of(props, index: int) -> int:
+    """F-0182: the ``abi.constructor.params`` position of the argument that
+    seeds the property at ``index``: the deploy-time properties (no
+    ``initial_value``) declared before it, counting the expanded leaves of one
+    FixedArray (consecutive properties whose outermost chain level names the
+    same base) as ONE grouped parameter. No source frontend makes a FixedArray
+    deploy-time, so the grouping only matters for a hand-built IR.
+    """
+    def base(j):
+        chain = getattr(props[j], "synthetic_array_chain", None) or []
+        return chain[0].get("base") if chain else None
+
+    n = 0
+    for j in range(min(index, len(props))):
+        if props[j].initial_value is not None:
+            continue
+        b = base(j)
+        if b is not None and j > 0 and props[j - 1].initial_value is None and base(j - 1) == b:
+            continue
+        n += 1
+    return n
+
+
 @dataclass
 class StateField:
     """A stateful contract field."""
 
     name: str = ""
     type: str = ""
+    # Declaration position among ALL (expanded) properties, initialized ones
+    # included. Ordering only: not a constructor-argument position (F-0182).
     index: int = 0
     initial_value: Any = None
+    # F-0182: position in abi.constructor.params of the argument that seeds
+    # this field at deploy (its position among the deploy-time properties,
+    # those with no initial_value). Set exactly when initial_value is absent.
+    ctor_param_index: int | None = None
     # Present for grouped FixedArray state fields. Holds
     # ``{"elementType", "length", "syntheticNames"}`` so the SDK can
     # flatten/unflatten array values on state read/write.
@@ -623,8 +652,8 @@ def compile_from_ir(
 ) -> Artifact:
     """Read an ANF IR JSON file and compile it to a Runar artifact."""
     program = _load_ir(ir_path)
-    return compile_from_program(
-        program, disable_constant_folding=True, constructor_args=constructor_args)
+    return _compile_from_program(
+        program, disable_constant_folding=True, constructor_args=constructor_args, ir_input=True)
 
 
 def compile_from_ir_bytes(
@@ -634,8 +663,8 @@ def compile_from_ir_bytes(
 ) -> Artifact:
     """Compile from raw ANF IR JSON bytes."""
     program = _load_ir_from_bytes(data)
-    return compile_from_program(
-        program, disable_constant_folding=True, constructor_args=constructor_args)
+    return _compile_from_program(
+        program, disable_constant_folding=True, constructor_args=constructor_args, ir_input=True)
 
 
 def compile_from_program(
@@ -648,7 +677,31 @@ def compile_from_program(
     N-095: ``constructor_args`` is validated and baked exactly as the source
     pipeline does (and as TS ``compileFromANF`` / Rust F-103 do), before
     folding and the EC optimizer. The caller's program is not mutated.
+
+    F-0090: the program is first held to the IR loader's rules
+    (``validate_program``), so a caller-built program is refused exactly as
+    the same program read from an IR file is. The IR-file and source entry
+    points call ``_compile_from_program`` directly: the loader has already
+    run these rules, and the source path's ANF comes from this tier's own
+    frontend.
     """
+    from runar_compiler.ir.loader import validate_program
+
+    validate_program(program)
+    return _compile_from_program(
+        program,
+        disable_constant_folding=disable_constant_folding,
+        constructor_args=constructor_args,
+        ir_input=True,
+    )
+
+
+def _compile_from_program(
+    program: ANFProgram,
+    disable_constant_folding: bool = False,
+    constructor_args: dict[str, object] | None = None,
+    ir_input: bool = False,
+) -> Artifact:
     if constructor_args:
         program = copy.copy(program)
         program.properties = [copy.copy(p) for p in program.properties]
@@ -664,6 +717,13 @@ def compile_from_program(
 
     # Pass 5: Stack lowering
     stack_methods = _lower_to_stack(program)
+
+    # F-0164 S1 (IR input only): unique property names, after lowering so a
+    # refusal lowering raises (an unknown builtin such as bn254MultiPairing3)
+    # keeps its own message. S2 runs in the IR loader.
+    if ir_input:
+        from runar_compiler.ir.ref_scope import assert_ir_unique_property_names
+        assert_ir_unique_property_names(program)
 
     # Peephole optimization -- runs on Stack IR before emission.
     for sm in stack_methods:
@@ -758,7 +818,7 @@ def compile_from_source_collecting_warnings(
     _apply_constructor_args(program, constructor_args)
 
     # Feed into existing compilation pipeline (passes 4.25-6)
-    artifact = compile_from_program(program, disable_constant_folding=disable_constant_folding)
+    artifact = _compile_from_program(program, disable_constant_folding=disable_constant_folding)
 
     # R-237: the issue-#109 notice for a readonly field DCE drops. This tier
     # HAS the check — `_warn_dropped_readonly_fields`, called from
@@ -1053,6 +1113,8 @@ def _assemble_artifact(
         )
         if "initial_value" in e and e["initial_value"] is not None:
             sf.initial_value = e["initial_value"]
+        else:
+            sf.ctor_param_index = _ctor_param_index_of(program.properties, sf.index)
         if e.get("fixed_array"):
             sf.fixed_array = {
                 "elementType": e["fixed_array"]["elementType"],
@@ -1250,6 +1312,8 @@ def artifact_to_json(artifact: Artifact) -> str:
             sf_dict: dict[str, Any] = {
                 "name": sf.name, "type": sf.type, "index": sf.index,
             }
+            if sf.ctor_param_index is not None:
+                sf_dict["ctorParamIndex"] = sf.ctor_param_index
             if sf.initial_value is not None:
                 sf_dict["initialValue"] = sf.initial_value
             if sf.fixed_array:

@@ -40,12 +40,14 @@ fn counter_artifact() -> RunarArtifact {
                 sig_hash_type: None,
             }],
         },
-        script: "51".to_string(),
+        // X-0043: code_separator_index 0 must point at a real OP_CODESEPARATOR (0xab).
+        script: "ab51".to_string(),
         asm: None,
         state_fields: Some(vec![StateField {
             name: "count".into(),
             field_type: "bigint".into(),
             index: 0,
+            ctor_param_index: Some(0),
             initial_value: None,
             fixed_array: None,
         }]),

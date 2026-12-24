@@ -41,6 +41,10 @@ def _decompress_pubkey(pk_bytes: bytes) -> tuple[int, int]:
         raise ValueError(f"Invalid compressed pubkey prefix: 0x{prefix:02x}")
 
     x = int.from_bytes(pk_bytes[1:], 'big')
+    # F-0137: x >= p is not a SEC1 encoding. Refuse it rather than reduce it
+    # mod p, as libsecp256k1 (and the Rust, Zig and Java tiers) do.
+    if x >= EC_P:
+        raise ValueError("Public key x coordinate is not less than p")
 
     # y^2 = x^3 + 7 (mod p)
     y_sq = (pow(x, 3, EC_P) + 7) % EC_P

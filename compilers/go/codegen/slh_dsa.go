@@ -1,5 +1,11 @@
 // SLH-DSA (FIPS 205) Bitcoin Script codegen for the Runar Go stack lowerer.
 //
+// FIPS 205 conformance applies to the 128s/128f sets only. The 192s/192f/256s/256f
+// sets are a SHA-256-only variant, not FIPS 205: FIPS 205 hashes those sets with
+// SHA-512, Bitcoin Script has no OP_SHA512 (#137), so every hash here is SHA-256 and
+// a standard SLH-DSA-SHA2-192/256 signature will not verify. See
+// docs/language-reference.md.
+//
 // Splice into LoweringContext in stack.go. All helpers self-contained.
 // Entry: lowerVerifySLHDSA() -> calls EmitVerifySLHDSA().
 //
@@ -1075,10 +1081,15 @@ func emitSLHFors(emit func(StackOp), p SLHCodegenParams) {
 // ===========================================================================
 // 8. Hmsg -- Message Digest (MGF1-SHA-256)
 // ===========================================================================
-// FIPS 205 Section 11.2.1:
+// FIPS 205 Section 11.2.1 (the 128s/128f sets only):
 //
 //	H_msg(R, PK.seed, PK.root, M) =
 //	  MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M), m)
+//
+// For the 192/256 sets FIPS 205 Section 11.2.2 uses MGF1-SHA-512 and SHA-512
+// here. This emitter uses the SHA-256 formula for them too (SHA-256-only
+// variant, not FIPS 205, #137: Bitcoin Script has no OP_SHA512), so a standard
+// 192/256 signature will not verify. See docs/language-reference.md.
 //
 // The `R || PK.seed` prefix on the MGF1 seed is mandatory -- it mitigates
 // multi-target long-message second-preimage attacks. Omitting it was half of

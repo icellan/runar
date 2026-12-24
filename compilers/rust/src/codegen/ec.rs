@@ -1213,7 +1213,7 @@ fn emit_scalar_reduce(t: &mut ECTracker, k_name: &str, result_name: &str) {
 /// Stack in: [point, scalar] (scalar on top)
 /// Stack out: [result_point]
 ///
-/// Uses 256-iteration double-and-add with Jacobian coordinates.
+/// Uses a 257-iteration double-and-add ladder with Jacobian coordinates.
 /// R-157 -- gate a Point operand of the scalar ladder: it must be ON the curve, or
 /// be the point at infinity. ABORTS otherwise. Raw ops, straight-line, run before
 /// the ladder's tracker exists.

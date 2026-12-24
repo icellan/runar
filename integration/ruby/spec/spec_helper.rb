@@ -16,6 +16,7 @@ require 'net/http'
 require 'open3'
 require 'openssl'
 require 'securerandom'
+require 'tmpdir'
 require 'uri'
 
 require 'runar/sdk'
@@ -246,6 +247,36 @@ module IntegrationHelpers
     raise "Compilation failed for #{rel_path}:\n#{stderr}" unless status.success?
 
     Runar::SDK::RunarArtifact.from_json(stdout)
+  end
+
+  # Compile an inline contract source string with the native Ruby compiler.
+  #
+  # F-0107: specs that test a builtin in isolation (BLAKE3, SHA-256, WOTS+,
+  # SLH-DSA, EC, BabyBear, Merkle, ...) compile a small inline contract. Each
+  # used to carry its own helper that shelled out to the TypeScript reference
+  # compiler via Node.js, so Ruby-compiled bytes for those primitives never
+  # reached a node. The source is written to a temp directory under
+  # +file_name+ (its extension selects the parser, as in compile_contract) and
+  # compiled through the same `runar-compiler-ruby --source` path.
+  # tests/f0107-integration-native-compile.test.ts proves, offline, that the
+  # Ruby and TS compilers agree on every inline source these specs compile.
+  #
+  # @param source    [String] contract source
+  # @param file_name [String] e.g. "MyContract.runar.ts"
+  # @return [Runar::SDK::RunarArtifact]
+  # @raise [RuntimeError] if compilation fails
+  def compile_inline_source(source, file_name)
+    compiler_bin = File.join(PROJECT_ROOT, 'compilers', 'ruby', 'bin', 'runar-compiler-ruby')
+    Dir.mktmpdir('runar-inline-') do |dir|
+      path = File.join(dir, file_name)
+      File.write(path, source)
+      # stdout and stderr captured separately for the reason given in
+      # compile_contract.
+      stdout, stderr, status = Open3.capture3('ruby', compiler_bin, '--source', path)
+      raise "Compilation failed for #{file_name}:\n#{stderr}" unless status.success?
+
+      Runar::SDK::RunarArtifact.from_json(stdout)
+    end
   end
 
   # ---------------------------------------------------------------------------

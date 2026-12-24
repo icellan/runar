@@ -876,6 +876,11 @@ interface MethodConsumption {
   props: string[];
 }
 
+/** F-0034: the one diagnostic every tier emits for a write to a non-lvalue. */
+const INVALID_ASSIGNMENT_TARGET =
+  'Invalid assignment target: only a local variable, a parameter, a contract property ' +
+  'or an element of a FixedArray property can be assigned.';
+
 // ---------------------------------------------------------------------------
 // Type checker
 // ---------------------------------------------------------------------------
@@ -899,11 +904,14 @@ class TypeChecker {
   private consumedValues: Set<string> = new Set();
 
   /**
-   * Maps a local variable name to the affine origin key it aliases.
+   * Maps a local variable name to the affine origin keys it aliases.
    * Populated when a `variable_decl` of an affine-typed identifier or
-   * property access is encountered.
+   * property access is encountered, and (F-0129) when any local's
+   * initializer carries affine origins: `const b: ByteString = sig`,
+   * `const s = c ? sig : sig2`, `const sigs = [sig, sig2]`. A key may
+   * repeat (an array literal naming one Sig twice).
    */
-  private affineAliases: Map<string, string> = new Map();
+  private affineAliases: Map<string, string[]> = new Map();
 
   /**
    * F-110: for every enclosing loop that may run two or more times, the env
@@ -1116,6 +1124,17 @@ class TypeChecker {
       }
     }
 
+    // F-0040: in a private method, a `return` must be in tail position.
+    if (method.visibility === 'private') {
+      for (const ret of nonTailReturns(method.body)) {
+        this.errors.push(makeDiagnostic(
+          nonTailReturnMessage(method.name),
+          'error',
+          ret.sourceLocation ?? method.sourceLocation,
+        ));
+      }
+    }
+
     // F-075: every guard below reads the method's effects from the shared
     // side-effect summary, which follows the private-helper call graph. That is
     // the same analysis ANF lowering uses to inject the continuation, and ANF
@@ -1295,6 +1314,64 @@ class TypeChecker {
     }
   }
 
+  /**
+   * F-0030: a write whose target is a bare identifier that names no local and
+   * no parameter but does name a contract property (`count = this.count + 1n`,
+   * a forgotten `this.`). Reading such a name resolves to the property, so the
+   * statement used to type as a property write, while ANF lowering bound a
+   * fresh local and emitted no `update_prop`: the write and, when it was the
+   * method's only one, the whole state continuation were dropped. A name that
+   * is not a property either is refused by the identifier arm ("Undefined
+   * variable"). `_` is the discard target of the Go / Rust / Zig surfaces.
+   */
+  private refuseBarePropertyWrite(target: Expression, env: TypeEnv, loc: SourceLocation | undefined): void {
+    if (target.kind !== 'identifier' || target.name === '_') return;
+    if (env.lookup(target.name) !== undefined || !this.propTypes.has(target.name)) return;
+    this.errors.push(makeDiagnostic(
+      `Assignment to undeclared variable '${target.name}': it is a contract property, not a local variable or parameter. ` +
+        `Write the property with its qualified name (this.${target.name}).`,
+      'error',
+      loc,
+    ));
+  }
+
+  /**
+   * F-0034: a write (`=`, `op=`, `++`, `--`) whose target is not something
+   * that can be written. ANF lowering writes exactly three target kinds: a
+   * local or parameter (`identifier`), a contract property
+   * (`property_access`) and a FixedArray property element (`index_access`,
+   * whose root is checked by the validator). Every other target -- a ternary
+   * (`(c ? this.a : this.b) = 5n`), an array pattern
+   * (`[this.a, this.b] = [this.b, this.a]`), a call, an arithmetic
+   * expression, a literal, a member chain -- was lowered as a READ of the
+   * target, so the write and, when it was the method's only one, the whole
+   * state continuation were dropped. `continuationAmount() = e` keeps its own
+   * F-024 diagnostic.
+   *
+   * An index chain is an element only while it stays inside the root
+   * property's declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D
+   * `arr` indexes a bigint, which is not an lvalue, and was lowered as a read
+   * the same way. Refused here when the root is a FixedArray property; any
+   * other index root keeps the validator's N-002 diagnostic.
+   */
+  private refuseNonLvalueWrite(target: Expression, loc: SourceLocation | undefined): void {
+    if (target.kind === 'index_access') {
+      let depth = 0;
+      let root: Expression = target;
+      while (root.kind === 'index_access') { depth++; root = root.object; }
+      if (root.kind !== 'property_access') return;
+      let type = this.propTypes.get(root.property) ?? '';
+      let nesting = 0;
+      while (type.endsWith('[]')) { nesting++; type = type.slice(0, -2); }
+      if (nesting === 0 || depth <= nesting) return;
+      this.errors.push(makeDiagnostic(INVALID_ASSIGNMENT_TARGET, 'error', loc));
+      return;
+    }
+    if (target.kind === 'identifier' || target.kind === 'property_access') return;
+    if (target.kind === 'call_expr' && target.callee.kind === 'identifier' && target.callee.name === 'continuationAmount') return;
+    this.errors.push(makeDiagnostic(INVALID_ASSIGNMENT_TARGET, 'error', loc));
+  }
+
   private checkStatement(stmt: Statement, env: TypeEnv): void {
     this.currentStmtLoc = stmt.sourceLocation ?? this.currentStmtLoc;
     switch (stmt.kind) {
@@ -1318,18 +1395,30 @@ class TypeChecker {
         // contract property), bind the local name to that origin so
         // a subsequent consume of either the local or the origin is
         // detected as a double-consume.
+        // F-0129: also when the local is NOT affine-typed but its
+        // initializer carries affine origins (an upcast to ByteString, a
+        // ternary, an array literal), so the lineage survives the binding.
         const declType = stmt.type ? typeNodeToTType(stmt.type) : initType;
-        if (AFFINE_TYPES.has(declType)) {
+        let origins = this.affineOriginsOfExpr(stmt.init, env);
+        if (origins.length === 0 && AFFINE_TYPES.has(declType)) {
           const origin = this.affineOriginOfExpr(stmt.init);
-          if (origin) {
-            this.affineAliases.set(stmt.name, origin);
-          }
+          if (origin) origins = [origin];
+        }
+        // A local with no origins shadows any alias of the same name for
+        // the rest of its scope; the enclosing scope's alias comes back
+        // when the scope ends (see withScopedAliases).
+        if (origins.length > 0) {
+          this.affineAliases.set(stmt.name, origins);
+        } else {
+          this.affineAliases.delete(stmt.name);
         }
         break;
       }
 
       case 'assignment': {
         this.refuseContinuationAmountWrite(stmt.target, stmt.sourceLocation);
+        this.refuseBarePropertyWrite(stmt.target, env, stmt.sourceLocation);
+        this.refuseNonLvalueWrite(stmt.target, stmt.sourceLocation);
         const targetType = this.inferExprType(stmt.target, env);
         const valueType = this.inferExprType(stmt.value, env);
         if (!isSubtype(valueType, targetType)) {
@@ -1356,13 +1445,13 @@ class TypeChecker {
         // consumed in either arm counts as consumed.
         const consumedBefore = new Set(this.consumedValues);
         env.pushScope();
-        this.checkStatements(stmt.then, env, stmt.sourceLocation);
+        this.withScopedAliases(() => this.checkStatements(stmt.then, env, stmt.sourceLocation));
         env.popScope();
         const consumedAfterThen = this.consumedValues;
         this.consumedValues = consumedBefore;
         if (stmt.else) {
           env.pushScope();
-          this.checkStatements(stmt.else, env, stmt.sourceLocation);
+          this.withScopedAliases(() => this.checkStatements(stmt.else!, env, stmt.sourceLocation));
           env.popScope();
         }
         for (const origin of consumedAfterThen) this.consumedValues.add(origin);
@@ -1373,6 +1462,7 @@ class TypeChecker {
         const loopScope = env.depth;
         const repeats = loopMayRunTwice(stmt);
         env.pushScope();
+        const aliasesBeforeLoop = new Map(this.affineAliases);
         // Check init
         this.checkStatement(stmt.init, env);
         // Check condition
@@ -1396,6 +1486,7 @@ class TypeChecker {
         if (repeats) this.repeatingLoopScopes.push(loopScope);
         this.checkStatements(stmt.body, env, stmt.sourceLocation);
         if (repeats) this.repeatingLoopScopes.pop();
+        this.affineAliases = aliasesBeforeLoop;
         env.popScope();
         break;
       }
@@ -1608,6 +1699,8 @@ class TypeChecker {
       case 'increment_expr':
       case 'decrement_expr': {
         this.refuseContinuationAmountWrite(expr.operand, expr.sourceLocation);
+        this.refuseBarePropertyWrite(expr.operand, env, expr.sourceLocation ?? this.currentStmtLoc);
+        this.refuseNonLvalueWrite(expr.operand, expr.sourceLocation ?? this.currentStmtLoc);
         const operandType = this.inferExprType(expr.operand, env);
         if (!isBigintFamily(operandType)) {
           this.errors.push(makeDiagnostic(
@@ -1908,8 +2001,14 @@ class TypeChecker {
         // lists it) scoped to the Go tier by project policy. "Unknown function"
         // would send the author hunting for a typo. Same sentence as Python's
         // GO_ONLY_BUILTINS (R-258/R-259) and Rust's go_only_builtin_family (N-238).
+        // F-0923: verifySP1FRI is refused by the Go compiler too (F-007), so
+        // "compile this contract with the Go compiler" would send the author
+        // to a compiler that refuses it.
+        const whereTo = callee.name === 'verifySP1FRI'
+          ? `It is refused in every tier in v1 (F-007): the SP1 FRI verifier is not implemented and the Go compiler refuses it too, so there is no tier to compile this contract with. See docs/sp1-fri-verifier.md section 8.0.`
+          : `Compile this contract with the Go compiler, or opt the fixture out of the TypeScript tier via source.json's "compilers" allowlist.`;
         this.errors.push(makeDiagnostic(
-          `builtin '${callee.name}' belongs to the ${goOnlyFamily} family, which is scoped to the Go tier by project policy -- see CLAUDE.md ("EVM/STARK proof-system primitives") and conformance/README.md ("Per-fixture compiler allowlist"). Compile this contract with the Go compiler, or opt the fixture out of the TypeScript tier via source.json's "compilers" allowlist.`,
+          `builtin '${callee.name}' belongs to the ${goOnlyFamily} family, which is scoped to the Go tier by project policy -- see CLAUDE.md ("EVM/STARK proof-system primitives") and conformance/README.md ("Per-fixture compiler allowlist"). ${whereTo}`,
           'error',
           expr.sourceLocation,
         ));
@@ -2238,6 +2337,19 @@ class TypeChecker {
         const methodName = callee.property;
 
         if (methodName === 'getStateScript') {
+          // F-0532: the same rule as the property_access branch above, and the
+          // arguments are inferred so an unknown function among them is
+          // refused rather than silently dropped by ANF lowering.
+          if (args.length !== 0) {
+            this.errors.push(makeDiagnostic(
+              `getStateScript() takes no arguments`,
+              'error',
+              expr.sourceLocation ?? this.currentStmtLoc,
+            ));
+            for (const arg of args) {
+              this.inferExprType(arg, env);
+            }
+          }
           return BYTESTRING;
         }
 
@@ -2692,38 +2804,42 @@ class TypeChecker {
   ): void {
     // N-109: a call to a contract method consumes the arguments at the
     // parameter positions that method consumes.
-    const methodConsumption = CONSUMING_FUNCTIONS[funcName] || BUILTIN_FUNCTIONS.has(funcName)
+    // F-0738: own entries only. A plain-object index also finds inherited
+    // members, so a helper named `toString` read Object.prototype.toString
+    // here and the compile died with "consumedIndices is not iterable".
+    const builtinConsumption = Object.hasOwn(CONSUMING_FUNCTIONS, funcName) ? CONSUMING_FUNCTIONS[funcName] : undefined;
+    const methodConsumption = builtinConsumption || BUILTIN_FUNCTIONS.has(funcName)
       ? undefined
       : this.methodConsumedParams(funcName);
-    const consumedIndices = CONSUMING_FUNCTIONS[funcName] ?? methodConsumption?.params;
+    const consumedIndices = builtinConsumption ?? methodConsumption?.params;
     if (!consumedIndices) return;
 
     for (const paramIndex of consumedIndices) {
       if (paramIndex >= args.length) continue;
 
       const arg = args[paramIndex]!;
-      const argType = this.affineExprType(arg, env);
-      if (!argType || !AFFINE_TYPES.has(argType)) continue;
+      // F-0129: every affine origin the argument carries is consumed --
+      // each element of an array literal (`checkMultiSig([sig, sig], ..)`),
+      // an upcast alias, `toByteString(sig)`, either arm of a ternary.
+      for (const origin of this.affineOriginsOfExpr(arg, env)) {
+        // Render a short label for the diagnostic — local name,
+        // alias, or `this.<prop>` form. We print the source label
+        // (not the canonical origin) so the error message points
+        // back at the call-site expression.
+        const label = arg.kind === 'identifier' ? arg.name
+          : arg.kind === 'property_access' ? `this.${arg.property}`
+          : origin.startsWith('prop:') ? `this.${origin.slice('prop:'.length)}`
+          : origin;
 
-      const origin = this.affineOriginOfExpr(arg);
-      if (!origin) continue;
-
-      // Render a short label for the diagnostic — local name,
-      // alias, or `this.<prop>` form. We print the source label
-      // (not the canonical origin) so the error message points
-      // back at the call-site expression.
-      const label = arg.kind === 'identifier' ? arg.name
-        : arg.kind === 'property_access' ? `this.${arg.property}`
-        : origin;
-
-      if (this.consumedValues.has(origin) || this.consumedPerLoopIteration(origin, env)) {
-        this.errors.push(makeDiagnostic(
-          `affine value '${label}' has already been consumed`,
-          'error',
-          arg.sourceLocation,
-        ));
-      } else {
-        this.consumedValues.add(origin);
+        if (this.consumedValues.has(origin) || this.consumedPerLoopIteration(origin, env)) {
+          this.errors.push(makeDiagnostic(
+            `affine value '${label}' has already been consumed`,
+            'error',
+            arg.sourceLocation,
+          ));
+        } else {
+          this.consumedValues.add(origin);
+        }
       }
     }
 
@@ -2821,8 +2937,9 @@ class TypeChecker {
    */
   private affineOriginOfExpr(expr: Expression): string | undefined {
     if (expr.kind === 'identifier') {
-      const aliased = this.affineAliases.get(expr.name);
-      return aliased ?? expr.name;
+      // Reached only for an identifier with no recorded alias (F-0129:
+      // aliased identifiers resolve through affineOriginsOfExpr first).
+      return this.affineAliases.has(expr.name) ? undefined : expr.name;
     }
     if (expr.kind === 'property_access') {
       return `prop:${expr.property}`;
@@ -2831,18 +2948,61 @@ class TypeChecker {
   }
 
   /**
-   * Type-check helper: returns the inferred type of an expression
-   * for affine purposes, defaulting to env lookup for identifiers
-   * and the property-type map for `this.x`.
+   * F-0129: aliases follow lexical scope. Aliases recorded (or shadowed) by
+   * declarations inside a block are dropped when the block ends, so a
+   * same-named local in a sibling arm, or after the block, does not inherit
+   * them, and an enclosing alias is honoured again after an inner shadow.
    */
-  private affineExprType(expr: Expression, env: TypeEnv): TType | undefined {
-    if (expr.kind === 'identifier') {
-      return env.lookup(expr.name) ?? undefined;
+  private withScopedAliases(body: () => void): void {
+    const saved = new Map(this.affineAliases);
+    body();
+    this.affineAliases = saved;
+  }
+
+  /**
+   * F-0129: the affine origin keys an expression carries, one entry per
+   * affine value it can evaluate to (so a key may repeat):
+   *   - an aliased local: its recorded origins;
+   *   - an affine-typed identifier or property: its own origin;
+   *   - an array literal: its elements' origins, concatenated;
+   *   - a ternary: each origin at the larger of its counts in the two arms
+   *     (one arm runs, so `c ? sig : sig` carries `sig` once);
+   *   - `toByteString(x)`, an identity cast: x's origins.
+   * Anything else carries none.
+   */
+  private affineOriginsOfExpr(expr: Expression, env: TypeEnv): string[] {
+    switch (expr.kind) {
+      case 'identifier': {
+        // A copy: callers (the ternary case) append to the result.
+        const aliased = this.affineAliases.get(expr.name);
+        if (aliased) return [...aliased];
+        const t = env.lookup(expr.name);
+        return t && AFFINE_TYPES.has(t) ? [expr.name] : [];
+      }
+      case 'property_access': {
+        const t = this.propTypes.get(expr.property);
+        return t && AFFINE_TYPES.has(t) ? [`prop:${expr.property}`] : [];
+      }
+      case 'array_literal':
+        return expr.elements.flatMap(e => this.affineOriginsOfExpr(e, env));
+      case 'ternary_expr': {
+        const result = this.affineOriginsOfExpr(expr.consequent, env);
+        const alternate = this.affineOriginsOfExpr(expr.alternate, env);
+        for (const origin of new Set(alternate)) {
+          const extra = alternate.filter(o => o === origin).length
+            - result.filter(o => o === origin).length;
+          for (let i = 0; i < extra; i++) result.push(origin);
+        }
+        return result;
+      }
+      case 'call_expr':
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'toByteString' && expr.args.length === 1) {
+          return this.affineOriginsOfExpr(expr.args[0]!, env);
+        }
+        return [];
+      default:
+        return [];
     }
-    if (expr.kind === 'property_access') {
-      return this.propTypes.get(expr.property);
-    }
-    return undefined;
   }
 }
 
@@ -2940,6 +3100,86 @@ export function missingReturnMessage(method: string, declared: string): string {
 /** N-511: the one wording every tier emits for a helper with no declared type. */
 export function undeclaredMissingReturnMessage(method: string): string {
   return `Method '${method}' returns a value on some paths but not on every path`;
+}
+
+/** F-0040: the one wording every tier emits. */
+export function nonTailReturnMessage(method: string): string {
+  return `Method '${method}': this \`return\` is not the last statement executed on its path. ` +
+    'Rúnar has no early exit, so the statements after it would still run and a later ' +
+    '`return` would replace its value. A `return` may only end the method, end an arm ' +
+    'of a trailing if/else, or end the then-arm of a guard `if (c) { ... return x; }` ' +
+    'with no else that is itself in such a position. It may not appear in a loop body. ' +
+    'Restructure the helper as an if/else.';
+}
+
+type ReturnStatementNode = Extract<Statement, { kind: 'return_statement' }>;
+
+/**
+ * F-0040: every `return` in `stmts` that is not the last statement executed on
+ * its path.
+ *
+ * The ANF lowerer gives a helper the value of its LAST lowered binding. It
+ * rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+ * ends in a `return`, followed by more statements (the rest becomes the
+ * else-arm; see `lowerStatements` in 04-anf-lower.ts). Any other `return` that
+ * is not last on its path is not an exit: the statements after it still run
+ * and a later `return` replaces its value. So
+ *
+ *   private ok(a: bigint, b: bigint): boolean {
+ *     if (a > 0n) { if (b !== this.secret) { return false; } }
+ *     return true;
+ *   }
+ *
+ * compiled to a helper that is always true, and the public method asserting
+ * it was spendable by anyone, while TestContract (which exits at the first
+ * `return`) rejected the same input.
+ *
+ * This walk mirrors `lowerStatements` and reports every `return` the rewrite
+ * does not cover. No early exit is implemented; the author has to restructure.
+ * It lives beside N-511 (not in the validator) so that it is reported together
+ * with the other per-method type errors.
+ */
+function nonTailReturns(stmts: Statement[]): ReturnStatementNode[] {
+  const found: ReturnStatementNode[] = [];
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i]!;
+    const last = i === stmts.length - 1;
+    // The one early-exit shape the lowerer rewrites: the rest of the list
+    // becomes the else-arm, so both are in tail position. `!stmt.else` is the
+    // lowerer's own test: an explicit empty `else {}` is NOT rewritten by this
+    // tier, so a return before it is not in tail position here.
+    if (stmt.kind === 'if_statement' && !stmt.else && !last && endsWithReturn(stmt.then)) {
+      found.push(...nonTailReturns(stmt.then), ...nonTailReturns(stmts.slice(i + 1)));
+      return found;
+    }
+    if (!last) {
+      found.push(...allReturns([stmt]));
+    } else if (stmt.kind === 'if_statement') {
+      found.push(...nonTailReturns(stmt.then), ...nonTailReturns(stmt.else ?? []));
+    } else if (stmt.kind === 'for_statement') {
+      found.push(...allReturns(stmt.body));
+    }
+  }
+  return found;
+}
+
+/** F-0040: every `return` in `stmts`, at any nesting depth. */
+function allReturns(stmts: Statement[]): ReturnStatementNode[] {
+  return stmts.flatMap((s): ReturnStatementNode[] => {
+    if (s.kind === 'return_statement') return [s];
+    if (s.kind === 'if_statement') return [...allReturns(s.then), ...allReturns(s.else ?? [])];
+    if (s.kind === 'for_statement') return allReturns(s.body);
+    return [];
+  });
+}
+
+/** F-0040: the lowerer's `branchEndsWithReturn`: ends in a `return`, or in an if/else whose arms both do. */
+function endsWithReturn(stmts: Statement[]): boolean {
+  const last = stmts[stmts.length - 1];
+  if (!last) return false;
+  if (last.kind === 'return_statement') return true;
+  if (last.kind === 'if_statement' && last.else) return endsWithReturn(last.then) && endsWithReturn(last.else);
+  return false;
 }
 
 /**

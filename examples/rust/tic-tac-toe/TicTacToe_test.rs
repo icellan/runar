@@ -52,7 +52,7 @@ fn wrap_hash_outputs_n246(hash: Sha256) -> SigHashPreimage {
 fn new_game() -> TicTacToe {
     let mut g = TicTacToe {
         player_x: player_x(),
-        bet_amount: 1000,
+        bet_amount: 10000, // F-0097: join requires the input (mock extract_amount = 10000) to equal the bet
         // Every field below is overwritten by `init()`; these are placeholders
         // that the struct literal requires, deliberately NOT the real defaults
         // so that a missing `init()` call fails loudly rather than passing.

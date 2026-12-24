@@ -580,6 +580,10 @@ def _fold_value(value: ANFValue, env: ConstEnv) -> ANFValue:
         # inside the body, nor after the loop.
         rebound = _bound_names(value.body or [], set())
         body_env = {k: v for k, v in env.items() if k not in rebound}
+        # F-0092: the iteration variable shadows any outer binding of the same
+        # name inside the body (stack lowering resolves a body read of it to the
+        # per-iteration slot), so an outer constant must not fold it.
+        body_env.pop(value.iter_var, None)
         folded_body = _fold_bindings(value.body or [], body_env)
         for n in rebound:
             env.pop(n, None)

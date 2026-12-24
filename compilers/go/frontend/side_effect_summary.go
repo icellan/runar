@@ -186,10 +186,14 @@ func ComputeSideEffectSummary(contract *ContractNode) SideEffectSummary {
 			if writesMutableProperty(e.Operand) {
 				into.MutatesState = true
 			}
+			// F-0177: the operand may still hold a call
+			// (`this.arr[this.h()]++`), whose helper's effects must surface.
+			collectExpr(e.Operand, into)
 		case DecrementExpr:
 			if writesMutableProperty(e.Operand) {
 				into.MutatesState = true
 			}
+			collectExpr(e.Operand, into)
 		case CallExpr:
 			// this.X(...) or member.X(...) — output intrinsics or
 			// private method calls.

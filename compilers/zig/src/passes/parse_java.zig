@@ -21,6 +21,24 @@
 //!   - Types: `boolean`/`Boolean`, `BigInteger`/`Bigint`, Rúnar domain types, `FixedArray<T, N>`.
 
 const std = @import("std");
+
+/// F-0363: the Rúnar byte-string types that carry a static `fromHex` in the
+/// Java surface (runar.lang.types.*).
+const JAVA_BYTESTRING_FACTORY_TYPES = [_][]const u8{
+    "ByteString", "PubKey",      "Sig",       "Addr",            "Sha256",   "Sha256Digest", "Ripemd160",
+    "Point",      "P256Point",   "P384Point", "SigHashPreimage", "RabinSig", "RabinPubKey",  "OpCodeType",
+};
+
+/// F-0363: marker identifier for the collapsed `runar.lang.types` package
+/// prefix (not a valid Java identifier, so it cannot collide with a name).
+const RUNAR_LANG_TYPES = "runar.lang.types";
+
+fn isByteStringFactoryType(name: []const u8) bool {
+    for (JAVA_BYTESTRING_FACTORY_TYPES) |t| {
+        if (std.mem.eql(u8, t, name)) return true;
+    }
+    return false;
+}
 const lex_diag = @import("lex_diag.zig");
 const int_literal = @import("int_literal.zig");
 const types = @import("../ir/types.zig");
@@ -75,6 +93,10 @@ pub fn parseJava(allocator: Allocator, source: []const u8, file_name: []const u8
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
     var parser = Parser.init(allocator, source, file_name);
     const r = parser.parse();
     // F-213: an over-nested source is refused with the one shared diagnostic,
@@ -90,7 +112,9 @@ pub fn parseJava(allocator: Allocator, source: []const u8, file_name: []const u8
         if (t.next().kind == .eof) break;
     }
     const errs = lex_diag.prepend(allocator, lex_diag.prependUnexpected(allocator, r.errors, file_name, t.unexpected), file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
-    return .{ .contract = r.contract, .errors = lex_diag.prepend(allocator, errs, file_name, lex_diag.JAVA_CHAR_LITERAL, t.char_literal) };
+    const errs2 = lex_diag.prepend(allocator, errs, file_name, lex_diag.JAVA_CHAR_LITERAL, t.char_literal);
+    // F-0386: an unclosed block comment used to end the file silently.
+    return .{ .contract = r.contract, .errors = lex_diag.prepend(allocator, errs2, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment) };
 }
 
 // ============================================================================
@@ -172,6 +196,8 @@ const Tokenizer = struct {
     unexpected: ?lex_diag.Unexpected = null,
     /// F-011: the first Java char literal, if any (refused like the TS reference).
     char_literal: ?lex_diag.Pos = null,
+    /// F-0386: the opening `/*` of the first unclosed block comment, if any.
+    unterminated_comment: ?lex_diag.Pos = null,
     pos: usize,
     line: u32,
     col: u32,
@@ -214,15 +240,23 @@ const Tokenizer = struct {
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
                 // Block comment (includes /** ... */ Javadoc)
+                const cl = self.line;
+                const cc = self.col;
                 _ = self.advance();
                 _ = self.advance();
+                var closed = false;
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
                         _ = self.advance();
                         _ = self.advance();
+                        closed = true;
                         break;
                     }
                     _ = self.advance();
+                }
+                // F-0386: an unclosed comment is reported at its opening `/*`.
+                if (!closed and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = cl, .col = cc };
                 }
             } else break;
         }
@@ -448,6 +482,9 @@ const Parser = struct {
     errors: std.ArrayListUnmanaged([]const u8),
     nest: input_limits.NestingCounter = .{},
     nest_error: ?[]const u8 = null,
+    /// F-0360 round 2: `>` tokens still owed by a `>>` that closed two
+    /// header type-argument lists.
+    pending_type_arg_closers: u32 = 0,
     /// F-026: the text of the one number token a unary minus has just
     /// licensed to be its negation-only minimum (`2147483648`, `128i8`).
     neg_allowed: ?[]const u8 = null,
@@ -561,6 +598,100 @@ const Parser = struct {
         return null;
     }
 
+    /// F-0360: consume a declaration-header type list (`implements` /
+    /// `throws`): one or more comma-separated, optionally dot-qualified type
+    /// names, with a type-argument list when `generics` is set.
+    fn skipTypeNameList(self: *Parser, generics: bool) void {
+        self.pending_type_arg_closers = 0;
+        while (true) {
+            if (!self.skipHeaderType(generics, false)) return;
+            if (self.pending_type_arg_closers > 0) {
+                // `Foo<Bar>>`: a closer with no type-argument list to close.
+                self.pending_type_arg_closers = 0;
+                self.addErrorFmt("unexpected '>' after a type-argument list", .{});
+                return;
+            }
+            if (!self.match(.comma)) return;
+        }
+    }
+
+    /// F-0360 round 2: one header type, `Name(.Name)*` with an optional
+    /// type-argument list and, inside type arguments, `[]` suffixes.
+    fn skipHeaderType(self: *Parser, generics: bool, in_args: bool) bool {
+        if (self.current.kind != .ident) {
+            self.addErrorFmt("expected a type name, got '{s}'", .{self.current.text});
+            return false;
+        }
+        _ = self.bump();
+        while (self.current.kind == .dot) {
+            _ = self.bump();
+            if (self.current.kind != .ident) {
+                self.addErrorFmt("expected a type name, got '{s}'", .{self.current.text});
+                return false;
+            }
+            _ = self.bump();
+        }
+        if (generics and self.current.kind == .lt) {
+            // F-213: one counted nesting level per type-argument list
+            // (security review: `implements A<A<A<...` recursed unbounded).
+            if (!self.enterNest()) return false;
+            defer self.nest.exit();
+            if (!self.skipHeaderTypeArgs()) return false;
+        }
+        while (in_args and self.pending_type_arg_closers == 0 and self.current.kind == .lbracket) {
+            _ = self.bump();
+            if (self.expect(.rbracket) == null) return false;
+        }
+        return true;
+    }
+
+    /// F-0360 round 2: a type-argument list `<A, ? extends B, C<D>[]>`. The
+    /// first-round version counted angle brackets and stepped over every
+    /// other token, braces included. `>>` closes two lists (one is owed).
+    fn skipHeaderTypeArgs(self: *Parser) bool {
+        _ = self.bump(); // '<'
+        while (true) {
+            if (self.current.kind == .question) {
+                _ = self.bump();
+                if (self.checkIdent("extends") or self.checkIdent("super")) {
+                    _ = self.bump();
+                    if (!self.skipHeaderType(true, true)) return false;
+                }
+            } else if (!self.skipHeaderType(true, true)) {
+                return false;
+            }
+            if (self.pending_type_arg_closers > 0 or !self.match(.comma)) break;
+        }
+        if (self.pending_type_arg_closers > 0) {
+            self.pending_type_arg_closers -= 1;
+            return true;
+        }
+        switch (self.current.kind) {
+            .gt => {
+                _ = self.bump();
+                return true;
+            },
+            .rshift => {
+                _ = self.bump();
+                self.pending_type_arg_closers = 1;
+                return true;
+            },
+            else => {
+                self.addErrorFmt("expected '>' to close a type-argument list, got '{s}'", .{self.current.text});
+                return false;
+            },
+        }
+    }
+
+    /// F-0363: `T` or `runar.lang.types.T` with `T` a byte-string type.
+    fn isByteStringFactoryReceiver(expr: Expression) bool {
+        switch (expr) {
+            .identifier => |id| return isByteStringFactoryType(id),
+            .property_access => |pa| return std.mem.eql(u8, pa.object, RUNAR_LANG_TYPES) and isByteStringFactoryType(pa.property),
+            else => return false,
+        }
+    }
+
     fn checkIdent(self: *const Parser, text: []const u8) bool {
         return self.current.kind == .ident and std.mem.eql(u8, self.current.text, text);
     }
@@ -635,12 +766,12 @@ const Parser = struct {
                     return .{ .contract = null, .errors = self.errors.items };
                 }
 
-                // Optional `implements ...` — ignored
+                // Optional `implements T, U` — ignored. F-0360: the list is
+                // parsed, not skipped to the next `{`, so stray tokens are
+                // refused.
                 if (self.checkIdent("implements")) {
                     _ = self.bump();
-                    while (self.current.kind != .lbrace and self.current.kind != .eof) {
-                        _ = self.bump();
-                    }
+                    self.skipTypeNameList(true);
                 }
 
                 if (self.expect(.lbrace) == null) return .{ .contract = null, .errors = self.errors.items };
@@ -650,12 +781,19 @@ const Parser = struct {
                     self.parseMember(contract_name, &properties, &constructor_method, &methods) catch break;
                 }
                 _ = self.expect(.rbrace);
+                // F-0758: one class per file. A stray `;` declares nothing (as in javac).
+                while (self.current.kind == .semicolon) _ = self.bump();
+                if (self.current.kind != .eof) self.addError(lex_diag.JAVA_EXTRA_TOP_LEVEL_DECLARATION);
                 found_class = true;
                 break;
             } else if (self.current.kind == .eof) {
                 break;
             } else {
-                _ = self.bump();
+                // F-0758 (review fixes): anything else ahead of the contract
+                // class (`interface H {}`, `enum M { A }`, a stray token) used
+                // to be skipped token by token and silently discarded.
+                self.addErrorFmt("expected class declaration, got '{s}'", .{self.current.text});
+                return .{ .contract = null, .errors = self.errors.items };
             }
         }
 
@@ -856,12 +994,16 @@ const Parser = struct {
     fn skipClassHeaderCruft(self: *Parser) void {
         while (true) {
             if (self.current.kind == .at) {
-                _ = self.bump();
+                const at_tok = self.bump();
                 // Annotation name (may be qualified: A.B.C)
+                var ann_name: []const u8 = "";
                 while (self.current.kind == .ident) {
-                    _ = self.bump();
+                    ann_name = self.bump().text;
                     if (self.current.kind == .dot) _ = self.bump() else break;
                 }
+                // F-0763: the class carries no sighash metadata; a `@Sighash`
+                // here annotates no method.
+                if (std.mem.eql(u8, ann_name, "Sighash")) self.addErrorAtLoc(self.tokenSourceLoc(at_tok), sighash_directive.LOST_SIGHASH_ERROR);
                 // Optional (args)
                 if (self.current.kind == .lparen) self.skipBalancedParens();
                 continue;
@@ -1061,6 +1203,8 @@ const Parser = struct {
             // N-050: a static method is not a contract method (`@Public static`
             // used to become a spending entry point).
             if (is_static) self.addErrorFmt(lex_diag.STATIC_METHOD_FMT, .{member_name});
+            // F-0358: `constructor` is the AST name of the real constructor.
+            if (std.mem.eql(u8, member_name, "constructor")) self.addErrorFmtAt(name_tok, "{s}", .{lex_diag.JAVA_METHOD_NAMED_CONSTRUCTOR});
             // N-331 refuses an unknown name; D12 FE-F4 keeps the declared type.
             const ret_ti = types.typeNodeToRunarType(type_node);
             const ret_unknown = types.spelledIfUnknown(ret_ti, types.typeNodeName(type_node));
@@ -1083,13 +1227,16 @@ const Parser = struct {
         }
         if (sighash_loc) |l| self.addErrorAtLoc(l, sighash_directive.LOST_SIGHASH_ERROR);
 
+        // F-0359: a static field is not a contract property.
+        if (is_static) self.addErrorFmtAt(name_tok, lex_diag.STATIC_FIELD_FMT, .{member_name});
+
         // Field: `Type name [= init] ;`  (support `=` initializer and comma-separated declarators, though the latter is rare)
         var initializer: ?Expression = null;
         if (self.current.kind == .assign) {
             _ = self.bump();
             initializer = self.parseExpression();
         }
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon); // F-0361: required, as in javac
 
         const type_info = types.typeNodeToRunarType(type_node);
         var fixed_length: u32 = 0;
@@ -1111,6 +1258,7 @@ const Parser = struct {
             .source_loc = self.tokenSourceLoc(name_tok),
             .fixed_array_length = fixed_length,
             .fixed_array_element = fixed_element,
+            .fixed_array_depth = types.fixedArrayDepth(type_node),
         }) catch {};
     }
 
@@ -1149,11 +1297,15 @@ const Parser = struct {
             // Skip param annotations / `final`
             while (true) {
                 if (self.current.kind == .at) {
-                    _ = self.bump();
+                    const at_tok = self.bump();
+                    var ann_name: []const u8 = "";
                     while (self.current.kind == .ident) {
-                        _ = self.bump();
+                        ann_name = self.bump().text;
                         if (self.current.kind == .dot) _ = self.bump() else break;
                     }
+                    // F-0763: a parameter carries no sighash metadata; a
+                    // `@Sighash` here annotates no method.
+                    if (std.mem.eql(u8, ann_name, "Sighash")) self.addErrorAtLoc(self.tokenSourceLoc(at_tok), sighash_directive.LOST_SIGHASH_ERROR);
                     if (self.current.kind == .lparen) self.skipBalancedParens();
                     continue;
                 }
@@ -1181,16 +1333,18 @@ const Parser = struct {
         }
         _ = self.expect(.rparen);
 
-        // Optional `throws ...` — not used in the Runar subset, but tolerated.
+        // Optional `throws X, Y` — not used in the Runar subset, but
+        // tolerated. F-0360: parsed as a type-name list, not skipped.
         if (self.checkIdent("throws")) {
             _ = self.bump();
-            while (self.current.kind != .lbrace and self.current.kind != .semicolon and self.current.kind != .eof) {
-                _ = self.bump();
-            }
+            self.skipTypeNameList(false);
         }
 
-        // Abstract / interface methods: `Type name(params);` with no body
-        if (self.match(.semicolon)) {
+        // F-0760: a method must have a body (`Type name(params);` used to
+        // compile as an empty implementation).
+        if (self.current.kind == .semicolon) {
+            self.addErrorFmt(lex_diag.JAVA_METHOD_WITHOUT_BODY_FMT, .{name});
+            _ = self.bump();
             return .{ .name = name, .is_public = is_public, .params = params.items, .body = &.{}, .source_loc = loc };
         }
 
@@ -1356,7 +1510,7 @@ const Parser = struct {
             self.current = save_current;
         }
 
-        return self.parseExpressionStatement();
+        return self.parseExpressionStatement(true);
     }
 
     /// Peek ahead to decide if the upcoming tokens form a variable declaration
@@ -1408,7 +1562,7 @@ const Parser = struct {
         if (self.match(.assign)) {
             value = self.parseExpression();
         }
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon); // F-0361: required, as in javac
 
         if (value) |v| {
             return .{ .const_decl = .{ .name = var_name, .type_info = ti, .value = v, .source_loc = loc, .type_name = spelled } };
@@ -1475,6 +1629,7 @@ const Parser = struct {
         // N-137: a start that is not a compile-time literal cannot be unrolled.
         var init_is_const: bool = true;
         var bound: i64 = 0;
+        var cond_op: ?types.BinOperator = null;
         var descending: bool = false;
         var inclusive: bool = false;
         // W4: whether the condition's left-hand side is the iterator itself.
@@ -1502,6 +1657,11 @@ const Parser = struct {
                 if (self.current.kind == .ident) {
                     var_name = self.bump().text;
                 }
+                // F-0260: `for (Bigint i; ...)` is refused with this surface's
+                // statement-position text; it used to unroll from 0 silently.
+                if (self.current.kind != .assign) {
+                    self.addErrorFmt("local variable '{s}' must have an initializer", .{var_name});
+                }
                 if (self.match(.assign)) {
                     // N-129: the non-`number` arm used to DISCARD the parsed
                     // expression, so `for (Bigint i = Bigint.of(3); ...)` — the
@@ -1510,7 +1670,21 @@ const Parser = struct {
                     // the wrong iterations. `parseExpression` already folds
                     // `Bigint.of(<literal>)` to a literal; use what it returns.
                     if (self.current.kind == .number) {
-                        init_value = parseNumberLiteral(self.bump().text);
+                        // F-0189: through `numberLiteral`, as every other
+                        // integer literal on this surface. `parseNumberLiteral`
+                        // ends in `catch 0`, and the negative-only literal
+                        // `9223372036854775808L` reached it without its minus,
+                        // so the loop started at 0, unrolled zero times and
+                        // lost its asserts. `numberLiteral` refuses that
+                        // literal with the six tiers' sentence ("invalid Java
+                        // integer literal '...'") and keeps every other value.
+                        if (self.numberLiteral(self.bump())) |e| {
+                            if (loopStartLiteral(e)) |v| init_value = v else {
+                                init_is_const = false;
+                            }
+                        } else {
+                            init_is_const = false;
+                        }
                     } else {
                         const init_expr = self.parseExpression();
                         if (init_expr) |e| {
@@ -1541,6 +1715,8 @@ const Parser = struct {
                 loop_condition.normalize(expr, var_name);
                 switch (expr) {
                     .binary_op => |bop| {
+                        // F-0257: the operator itself, for the validator.
+                        cond_op = bop.op;
                         descending = bop.op == .gt or bop.op == .gte;
                         // Issue #121: record inclusivity (`<=`/`>=`).
                         inclusive = bop.op == .lte or bop.op == .gte;
@@ -1613,7 +1789,7 @@ const Parser = struct {
         // as the TS reference does, so the validator can judge it. An empty
         // slot stays null and is refused via `header_requires_update`.
         if (update == null and self.current.kind != .rparen) {
-            if (self.parseExpressionStatement()) |s| update = self.storeUpdateStmt(s);
+            if (self.parseExpressionStatement(false)) |s| update = self.storeUpdateStmt(s);
         }
         // N-128: the update slot holds exactly one statement. Trailing tokens
         // (`i++, j++`) used to be swallowed by the recovery loop below.
@@ -1637,7 +1813,7 @@ const Parser = struct {
         _ = self.expect(.rparen);
 
         const body = self.parseStmtOrBlock();
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .header_requires_update = true, .body = body, .source_loc = loc } };
+        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .header_requires_update = true, .body = body, .source_loc = loc, .cond_op = cond_op } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {
@@ -1648,11 +1824,13 @@ const Parser = struct {
             return .{ .return_stmt = .{ .value = null, .source_loc = loc } };
         }
         const expr = self.parseExpression();
-        _ = self.match(.semicolon);
+        _ = self.expect(.semicolon); // F-0361: required, as in javac
         return .{ .return_stmt = .{ .value = expr, .source_loc = loc } };
     }
 
-    fn parseExpressionStatement(self: *Parser) ?Statement {
+    /// `terminated` is false only for a for-loop update slot, which ends at
+    /// the header's `)` rather than at a `;` (F-0361 must not reach it).
+    fn parseExpressionStatement(self: *Parser, terminated: bool) ?Statement {
         const loc = self.currentSourceLoc();
         const expr = self.parseExpression() orelse {
             _ = self.bump();
@@ -1663,7 +1841,7 @@ const Parser = struct {
         if (self.current.kind == .assign) {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.match(.semicolon);
+            if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
             return self.buildAssignment(expr, rhs, loc);
         }
 
@@ -1672,7 +1850,7 @@ const Parser = struct {
             const op_kind = self.current.kind;
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
-            _ = self.match(.semicolon);
+            if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
@@ -1681,25 +1859,28 @@ const Parser = struct {
         // Postfix ++/-- as a statement
         if (self.current.kind == .plus_plus) {
             _ = self.bump();
-            _ = self.match(.semicolon);
+            if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
             const inc = self.allocator.create(IncrementExpr) catch return null;
             inc.* = .{ .operand = expr, .prefix = false };
             return .{ .expr_stmt = .{ .expr = .{ .increment = inc }, .source_loc = loc } };
         }
         if (self.current.kind == .minus_minus) {
             _ = self.bump();
-            _ = self.match(.semicolon);
+            if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
             const dec = self.allocator.create(DecrementExpr) catch return null;
             dec.* = .{ .operand = expr, .prefix = false };
             return .{ .expr_stmt = .{ .expr = .{ .decrement = dec }, .source_loc = loc } };
         }
 
-        _ = self.match(.semicolon);
+        if (terminated) _ = self.expect(.semicolon); // F-0361: required, as in javac
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
-        _ = self;
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -1717,7 +1898,9 @@ const Parser = struct {
                 return .{ .assign = .{ .target = base, .value = value, .index_target = ia, .source_loc = loc, .target_is_property = is_prop } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }
@@ -2003,6 +2186,9 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        // F-0363 (round 3): true while the expression so far is written with
+        // identifiers and dots alone (no parentheses, call or index anywhere).
+        var name_chain = self.current.kind == .ident;
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -2015,6 +2201,8 @@ const Parser = struct {
                 const member = member_tok.text;
 
                 if (self.current.kind == .lparen) {
+                    const callee_is_name_chain = name_chain;
+                    name_chain = false;
                     _ = self.bump();
                     const args = self.parseArgList();
                     const arg_locs = self.last_arg_locs;
@@ -2023,6 +2211,15 @@ const Parser = struct {
                     if (std.mem.eql(u8, member, "fromHex") and args.len == 1) {
                         switch (args[0]) {
                             .literal_bytes => |raw| {
+                                // F-0363: only a Rúnar byte-string type may be
+                                // the receiver; the fold used to erase any
+                                // receiver (`pk.fromHex`, `Foo.fromHex`).
+                                // Round 3: the receiver must also be written
+                                // with identifiers and dots alone, so a
+                                // parenthesis anywhere in it is not dropped.
+                                if (!callee_is_name_chain or !isByteStringFactoryReceiver(expr)) {
+                                    self.addErrorFmtAt(member_tok, "{s}", .{lex_diag.JAVA_FROM_HEX_RECEIVER});
+                                }
                                 expr = .{ .literal_bytes = raw };
                                 continue;
                             },
@@ -2195,6 +2392,15 @@ const Parser = struct {
                                 expr = .{ .identifier = "BigInteger" };
                                 continue;
                             }
+                            // F-0363: keep `runar.lang.types` recognisable so
+                            // `runar.lang.types.T.fromHex(...)` still folds.
+                            if (std.mem.eql(u8, pa.object, "runar")
+                                and std.mem.eql(u8, pa.property, "lang")
+                                and std.mem.eql(u8, member, "types"))
+                            {
+                                expr = .{ .identifier = RUNAR_LANG_TYPES };
+                                continue;
+                            }
                             expr = .{ .property_access = .{ .object = "unknown", .property = member } };
                         },
                         else => {
@@ -2203,6 +2409,7 @@ const Parser = struct {
                     }
                 }
             } else if (self.current.kind == .lbracket) {
+                name_chain = false;
                 _ = self.bump();
                 const idx = self.parseExpression() orelse return null;
                 _ = self.expect(.rbracket);
@@ -2210,6 +2417,7 @@ const Parser = struct {
                 ia.* = .{ .object = expr, .index = idx };
                 expr = .{ .index_access = ia };
             } else if (self.current.kind == .lparen) {
+                name_chain = false;
                 // Direct call: f(args)
                 switch (expr) {
                     .identifier => |id| {
@@ -2233,11 +2441,13 @@ const Parser = struct {
                     else => break,
                 }
             } else if (self.current.kind == .plus_plus) {
+                name_chain = false;
                 _ = self.bump();
                 const inc = self.allocator.create(IncrementExpr) catch return null;
                 inc.* = .{ .operand = expr, .prefix = false };
                 expr = .{ .increment = inc };
             } else if (self.current.kind == .minus_minus) {
+                name_chain = false;
                 _ = self.bump();
                 const dec = self.allocator.create(DecrementExpr) catch return null;
                 dec.* = .{ .operand = expr, .prefix = false };
@@ -2322,8 +2532,14 @@ const Parser = struct {
                 _ = self.bump();
             } else break;
         }
-        // Optional generic args on the element type: `Foo<...>`
-        if (self.current.kind == .lt) self.skipTypeArgs();
+        // F-0362 (round 2): `new T<...>` is generic array creation, which
+        // javac refuses; the arguments used to be skipped, so the verdict
+        // depended on the spelling of a nested `>>` closer. Refused here (the
+        // skip is recovery only).
+        if (self.current.kind == .lt) {
+            self.addErrorFmt("{s}", .{lex_diag.JAVA_GENERIC_NEW});
+            self.skipTypeArgs();
+        }
 
         // `new BigInteger("decimal" [, radix])` — fold to a literal whose
         // precision matches the source text. Small values keep `literal_int`
@@ -2334,12 +2550,36 @@ const Parser = struct {
             _ = self.bump();
             if (self.current.kind == .string_literal) {
                 const str_tok = self.bump();
+                // F-0190: the radix argument used to be consumed and
+                // ignored, so `new BigInteger("10", 16)` folded to 10 where
+                // Java (and the other six tiers) read 16.
+                var radix: ?u8 = 10;
+                var radix_text: []const u8 = "10";
                 if (self.current.kind == .comma) {
                     _ = self.bump();
-                    if (self.current.kind == .number) _ = self.bump();
+                    // F-0757: the radix is an integer literal from 2 to 36. A
+                    // number token's text is already its canonical decimal
+                    // value (normalizeNumber), so `16L` and `0x10` arrive as
+                    // "16". A bare comma or a non-literal radix used to keep
+                    // radix 10; it is refused now.
+                    radix_text = self.current.text;
+                    radix = null;
+                    if (self.current.kind == .number) {
+                        _ = self.bump();
+                        if (std.fmt.parseInt(u64, radix_text, 10)) |v| {
+                            if (v >= 2 and v <= 36) radix = @intCast(v);
+                        } else |_| {}
+                    }
                 }
                 _ = self.expect(.rparen);
-                if (self.parseNumberExpr(str_tok.text)) |expr| return expr;
+                if (radix != null and radix.? == 10) {
+                    if (self.parseNumberExpr(str_tok.text)) |expr| return expr;
+                    return Expression{ .literal_int = 0 };
+                }
+                if (radix) |r| {
+                    if (self.radixStringLiteral(str_tok.text, r)) |expr| return expr;
+                }
+                self.addErrorFmt("cannot parse 'new BigInteger(\"{s}\", {s})'", .{ str_tok.text, radix_text });
                 return Expression{ .literal_int = 0 };
             }
             // Unknown shape — consume balanced parens for tolerance.
@@ -2488,16 +2728,18 @@ const Parser = struct {
     /// (overflows). Used by parsePrimary's `.number` arm so the 256-bit
     /// secp256k1 group order survives the Java surface parser intact.
     fn parseNumberExpr(self: *Parser, text: []const u8) ?Expression {
-        var buf: [128]u8 = undefined;
-        var len: usize = 0;
+        // F-0190: the digits used to be copied into a fixed 128-byte buffer
+        // and the rest dropped, so `new BigInteger("<200 digits>")` folded to
+        // its first 128 digits. Nothing is cut now.
+        var buf: std.ArrayListUnmanaged(u8) = .empty;
         for (text) |ch| {
             if (ch == 'L' or ch == 'l') break;
-            if (ch != '_' and len < buf.len) {
-                buf[len] = ch;
-                len += 1;
-            }
+            if (ch != '_') buf.append(self.allocator, ch) catch {
+                self.addErrorFmt("invalid integer: '{s}'", .{text});
+                return null;
+            };
         }
-        const stripped = buf[0..len];
+        const stripped = buf.items;
         if (std.fmt.parseInt(i64, stripped, 0)) |val| {
             return Expression{ .literal_int = val };
         } else |_| {
@@ -2511,6 +2753,38 @@ const Parser = struct {
             self.addErrorFmt("invalid integer: '{s}'", .{text});
             return null;
         }
+    }
+
+    /// F-0190: the value of `new BigInteger(digits, radix)` for a radix other
+    /// than 10, as `java.math.BigInteger` reads it: an optional `+` or `-`,
+    /// then one or more digits of `radix` (2..36, either case), with `_`
+    /// separators dropped as the other tiers drop them. Null (the caller
+    /// refuses) for any other string or radix. A value that fits an i64 is a
+    /// `literal_int`; a larger one the canonical decimal `literal_bigint`.
+    fn radixStringLiteral(self: *Parser, text: []const u8, radix: u8) ?Expression {
+        if (radix < 2 or radix > 36) return null;
+        var digits = text;
+        var negative = false;
+        if (digits.len > 0 and (digits[0] == '+' or digits[0] == '-')) {
+            negative = digits[0] == '-';
+            digits = digits[1..];
+        }
+        var clean: std.ArrayListUnmanaged(u8) = .empty;
+        for (digits) |ch| {
+            if (ch == '_') continue;
+            _ = std.fmt.charToDigit(ch, radix) catch return null;
+            clean.append(self.allocator, ch) catch return null;
+        }
+        if (clean.items.len == 0) return null;
+        var v = std.math.big.int.Managed.init(self.allocator) catch return null;
+        defer v.deinit();
+        v.setString(radix, clean.items) catch return null;
+        if (negative) v.negate();
+        if (v.toConst().toInt(i64)) |small| {
+            return Expression{ .literal_int = small };
+        } else |_| {}
+        const decimal = v.toString(self.allocator, 10, .lower) catch return null;
+        return Expression{ .literal_bigint = decimal };
     }
 
     /// F-026: a number token's `text` becomes the canonical decimal value of
@@ -2558,20 +2832,6 @@ const Parser = struct {
 // Helpers
 // ============================================================================
 
-
-fn parseNumberLiteral(text: []const u8) i64 {
-    var buf: [64]u8 = undefined;
-    var len: usize = 0;
-    for (text) |ch| {
-        // Drop Java long-suffix and digit separators
-        if (ch == 'L' or ch == 'l') break;
-        if (ch != '_' and len < buf.len) {
-            buf[len] = ch;
-            len += 1;
-        }
-    }
-    return std.fmt.parseInt(i64, buf[0..len], 0) catch 0;
-}
 
 fn parseFixedArrayLen(text: []const u8) u32 {
     var buf: [64]u8 = undefined;

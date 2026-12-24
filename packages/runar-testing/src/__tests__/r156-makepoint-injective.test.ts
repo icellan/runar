@@ -62,6 +62,10 @@ function roundTrip(point: string, which: 'x' | 'y') {
   (which === 'x' ? emitEcPointX : emitEcPointY)((op) => ops.push(op));
   const { scriptHex } = emitMethod({ name: 't', ops } as never) as { scriptHex: string };
   const r = new ScriptVM().executeHex(scriptHex);
+  // F-0378: an aborted script leaves whatever was on the stack at the abort.
+  // Reading that as an answer lets an emitter that dies with a truthy item on
+  // top pass an "accepts" test, so an evaluation error is a hard failure here.
+  if (r.error !== undefined) throw new Error(`script aborted: ${r.error}`);
   const top = r.stack[r.stack.length - 1]!;
   // Script numbers are little-endian sign-magnitude; these are all unsigned.
   return BigInt('0x' + (hex(top).match(/../g) ?? []).reverse().join('') || '0');

@@ -15,7 +15,7 @@ is present in the body. That gives no protection against:
 
   * A wrong opcode emitted by ``_emit_wots_one_chain`` (e.g. swapping
     SHA256 for HASH160).
-  * A drift in the unrolled chain count (96 chains × W steps).
+  * A drift in the unrolled chain count (67 chains × W steps).
   * A wrong literal pushed for the W parameter.
 
 This test catches all three by comparing against the fixture goldens.
@@ -81,7 +81,7 @@ def _spend_method_ops() -> list[StackOp]:
 # ---------------------------------------------------------------------------
 
 # Captured from the current Python implementation. The WOTS+ verification
-# unrolls all 96 chains (64 message + 32 checksum) so the Stack-IR is dense.
+# unrolls all 67 chains (64 message + 3 checksum) so the Stack-IR is dense.
 # Pinned baseline; any drift in the WOTS emitter will fail this immediately.
 # R-135: +3 ops for the exact-signature-length gate (OP_SIZE, push 2144,
 # OP_EQUALVERIFY). 15494 -> 15497.

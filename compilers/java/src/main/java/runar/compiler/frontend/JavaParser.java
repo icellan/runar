@@ -123,6 +123,11 @@ public final class JavaParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         // F-213: measure (A) is recomputed over javac's tree (javac's parser
         // cannot be instrumented) BEFORE the converter recurses into it;
         // measure (B) runs on the converted contract. A StackOverflowError
@@ -132,6 +137,7 @@ public final class JavaParser {
             Unit unit = parseToTree(source, filename);
             if (parseNestingViolation(unit.cu()) != null) throw new SourceNesting.LimitExceeded();
             ClassTree classTree = firstTopLevelClass(unit.cu(), filename);
+            refuseExtraTopLevelDeclarations(classTree, filename, unit);
             return convertClass(classTree, filename, unit);
         }, ParseException::new);
     }
@@ -257,12 +263,32 @@ public final class JavaParser {
         throw new ParseException("no class declaration found in " + filename);
     }
 
+    /**
+     * F-0758: a .runar.java file declares exactly one class. Every top-level
+     * declaration after the contract class (a second class, an interface, an
+     * enum) used to be silently discarded. javac's empty declaration {@code ;}
+     * declares nothing and stays allowed.
+     */
+    private static void refuseExtraTopLevelDeclarations(ClassTree contract, String filename, Unit cu) {
+        boolean seen = false;
+        for (Tree decl : cu.cu().getTypeDecls()) {
+            if (decl instanceof EmptyStatementTree) continue;
+            if (seen) {
+                SourceLocation loc = locationOf(decl, cu, filename);
+                throw new ParseException(filename + ":" + loc.line() + ":" + loc.column() + ": "
+                    + LexDiag.JAVA_EXTRA_TOP_LEVEL_DECLARATION);
+            }
+            if (decl == contract) seen = true;
+        }
+    }
+
     // ---------------------------------------------------------------
     // Class conversion
     // ---------------------------------------------------------------
 
     private static ContractNode convertClass(ClassTree cls, String filename, Unit cu) {
-        ParentClass parentClass = determineParentClass(cls, filename);
+        refuseLostSighash(cls.getModifiers()); // F-0763
+        ParentClass parentClass = determineParentClass(cls, filename, cu);
 
         List<PropertyNode> properties = new ArrayList<>();
         MethodTree constructorTree = null;
@@ -272,9 +298,18 @@ public final class JavaParser {
 
         for (Tree member : cls.getMembers()) {
             if (member instanceof VariableTree v) {
+                // F-0340: a static field lives on the class, not the instance;
+                // it used to become an ordinary property (a synthesized
+                // constructor parameter, or mutable state when stateful).
+                if (v.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.STATIC)) {
+                    throw new ParseException(LexDiag.staticField(v.getName().toString()));
+                }
                 properties.add(convertField(v, filename, cu));
             } else if (member instanceof MethodTree m) {
-                if (m.getName().contentEquals("<init>") || m.getName().contentEquals(className)) {
+                // F-0759: javac names a constructor `<init>`. A member spelled
+                // with the class name has a return type and is an ordinary
+                // method (it used to be taken as the constructor).
+                if (m.getName().contentEquals("<init>")) {
                     if (constructorTree != null) {
                         throw new ParseException(className + " has more than one constructor");
                     }
@@ -284,6 +319,12 @@ public final class JavaParser {
                     // (`@Public static` used to become a spending entry point).
                     if (m.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.STATIC)) {
                         throw new ParseException(LexDiag.staticMethod(m.getName().toString()));
+                    }
+                    // F-0358: `constructor` is the AST name of the real
+                    // constructor; an ordinary method spelled that way was
+                    // dropped or installed as the constructor downstream.
+                    if (m.getName().contentEquals("constructor")) {
+                        throw new ParseException(LexDiag.JAVA_METHOD_NAMED_CONSTRUCTOR);
                     }
                     methodTrees.add(m);
                 }
@@ -410,13 +451,33 @@ public final class JavaParser {
         }
     }
 
-    private static ParentClass determineParentClass(ClassTree cls, String filename) {
+    private static ParentClass determineParentClass(ClassTree cls, String filename, Unit cu) {
         Tree parent = cls.getExtendsClause();
         if (parent == null) {
             throw new ParseException(
                 "contract class in " + filename
                     + " must extend SmartContract, StatefulSmartContract, or UnsafeSmartContract"
             );
+        }
+        // F-0811: typeSimpleName drops type arguments, so `extends
+        // SmartContract<X>` used to resolve to a plain SmartContract. The
+        // other six tiers refuse it at the `<` with this sentence.
+        if (parent instanceof ParameterizedTypeTree pt) {
+            SourceLocation at = angleAfter(pt.getType(), cu, filename);
+            throw new ParseException(filename + ":" + at.line() + ":" + at.column() + ": expected '{', got '<'");
+        }
+        // F-0811 round 2: a parameterized type nested under a member select
+        // (`extends Outer<X>.SmartContract`) was erased the same way. TS, Go
+        // and Ruby refuse it at the `<` naming the identifier before it.
+        // Iterative walk down the qualifier chain (no recursion).
+        for (Tree t = parent; t instanceof MemberSelectTree ms; ) {
+            t = ms.getExpression();
+            if (t instanceof ParameterizedTypeTree inner) {
+                SourceLocation at = angleAfter(inner.getType(), cu, filename);
+                throw new ParseException(filename + ":" + at.line() + ":" + at.column()
+                    + ": unknown parent class: '" + typeSimpleName(inner.getType())
+                    + "', expected SmartContract, StatefulSmartContract, or UnsafeSmartContract");
+            }
         }
         String name = typeSimpleName(parent);
         return switch (name) {
@@ -462,7 +523,7 @@ public final class JavaParser {
 
     private static MethodNode convertMethod(MethodTree m, String filename, Unit cu, String className) {
         validateAnnotations(m.getModifiers());
-        boolean isConstructor = m.getName().contentEquals("<init>") || m.getName().contentEquals(className);
+        boolean isConstructor = m.getName().contentEquals("<init>"); // F-0759
 
         // N-093: `@EmbedAlways` / `@Sighash("FLAGS")`, the native spellings of
         // the `@embedAlways` / `@sighash` directives. Neither applies to the
@@ -488,6 +549,7 @@ public final class JavaParser {
 
         List<ParamNode> params = new ArrayList<>(m.getParameters().size());
         for (VariableTree p : m.getParameters()) {
+            refuseLostSighash(p.getModifiers()); // F-0763
             params.add(new ParamNode(p.getName().toString(), convertType(p.getType(), filename)));
         }
 
@@ -506,6 +568,15 @@ public final class JavaParser {
                 } else if (ptt.getPrimitiveTypeKind() == javax.lang.model.type.TypeKind.VOID) {
                     // This tier carries `void` as a custom name (no VOID primitive).
                     declaredReturn = new runar.compiler.ir.ast.CustomType("void");
+                } else {
+                    // F-0761: every other primitive (int, long, byte, short,
+                    // char, float, double) used to leave the declared type
+                    // unset, so the helper compiled as if it declared none.
+                    String kw = ptt.getPrimitiveTypeKind().name().toLowerCase(java.util.Locale.ROOT);
+                    SourceLocation at = locationOf(ptt, cu, filename);
+                    throw new ParseException(filename + ":" + at.line() + ":" + at.column() + ": "
+                        + LexDiag.unknownReturnType(
+                            new runar.compiler.ir.ast.CustomType(kw), m.getName().toString(), false));
                 }
             } else {
                 TypeNode returnType = convertType(m.getReturnType(), filename);
@@ -518,9 +589,14 @@ public final class JavaParser {
             }
         }
 
-        List<Statement> body = m.getBody() == null
-            ? List.of()
-            : convertStatements(m.getBody().getStatements(), filename, cu);
+        // F-0760: a semicolon-only declaration has no javac body; it used to
+        // become an empty implementation.
+        if (m.getBody() == null) {
+            SourceLocation loc = locationOf(m, cu, filename);
+            throw new ParseException(filename + ":" + loc.line() + ":" + loc.column() + ": "
+                + LexDiag.javaMethodWithoutBody(m.getName().toString()));
+        }
+        List<Statement> body = convertStatements(m.getBody().getStatements(), filename, cu);
 
         String name = isConstructor ? "constructor" : m.getName().toString();
         SighashDirective.Result sighash = isConstructor
@@ -531,6 +607,17 @@ public final class JavaParser {
         }
         return new MethodNode(name, params, body, vis, locationOf(m, cu, filename),
             sighash == null ? null : sighash.value(), null, declaredReturn);
+    }
+
+    /**
+     * F-0763: a {@code @Sighash} on a declaration that carries no sighash
+     * metadata (the class, a parameter, a local) annotates no method. Only the
+     * field and constructor paths used to check it; elsewhere it vanished.
+     */
+    private static void refuseLostSighash(com.sun.source.tree.ModifiersTree mods) {
+        if (mods != null && hasAnnotation(mods, "Sighash")) {
+            throw new ParseException(SighashDirective.lostDirectiveMessage("@sighash"));
+        }
     }
 
     private static MethodNode syntheticConstructor(List<PropertyNode> properties, String filename) {
@@ -654,7 +741,13 @@ public final class JavaParser {
     private static Statement convertStatement(StatementTree s, String filename, Unit cu) {
         SourceLocation loc = locationOf(s, cu, filename);
         if (s instanceof VariableTree v) {
-            TypeNode type = convertType(v.getType(), filename);
+            refuseLostSighash(v.getModifiers()); // F-0763
+            // F-0791: javac leaves a `var` local's type null (it is inferred
+            // at attribution, which this tier never runs). Read it as the
+            // named type `var`, as TS, Go, Rust, Python, Ruby and Zig do, so
+            // type check refuses it at the declaration instead of a null
+            // dereference here.
+            TypeNode type = v.getType() == null ? resolveNamedType("var") : convertType(v.getType(), filename);
             Expression init = v.getInitializer() != null ? convertExpression(v.getInitializer(), filename, cu) : null;
             if (init == null) {
                 throw new ParseException("local variable " + v.getName() + " must have an initializer in " + filename);
@@ -697,6 +790,12 @@ public final class JavaParser {
             }
             if (fl.getUpdate().size() != 1) {
                 throw new ParseException("for-loop must have a single update expression in " + filename);
+            }
+            // F-0762: `for (init; ; update)` has no javac condition; it used
+            // to reach convertExpression as null and dereference it.
+            if (fl.getCondition() == null) {
+                throw new ParseException(filename + ":" + loc.line() + ":" + loc.column()
+                    + ": for-loop must have a condition");
             }
             VariableDeclStatement init = (VariableDeclStatement) convertStatement(initVar, filename, cu);
             Expression cond = convertExpression(fl.getCondition(), filename, cu);
@@ -753,9 +852,15 @@ public final class JavaParser {
                     );
                 };
             }
-            // this.foo → PropertyAccessExpr("foo")
-            if (ms.getExpression().getKind() == Tree.Kind.IDENTIFIER &&
-                ((IdentifierTree) ms.getExpression()).getName().contentEquals("this")) {
+            // this.foo → PropertyAccessExpr("foo"). F-0039: so is `(this).foo`;
+            // parentheses are erased everywhere else, and left as a MemberExpr
+            // a write through it was not a property write.
+            ExpressionTree receiver = ms.getExpression();
+            while (receiver instanceof ParenthesizedTree paren) {
+                receiver = paren.getExpression();
+            }
+            if (receiver.getKind() == Tree.Kind.IDENTIFIER &&
+                ((IdentifierTree) receiver).getName().contentEquals("this")) {
                 return new PropertyAccessExpr(ms.getIdentifier().toString());
             }
             return new MemberExpr(convertExpression(ms.getExpression(), filename, cu), ms.getIdentifier().toString());
@@ -777,8 +882,7 @@ public final class JavaParser {
             // will reject loudly).
             if (isComparisonOp(op)
                 && bt.getRightOperand() instanceof LiteralTree zeroLit
-                && zeroLit.getValue() instanceof Number zn
-                && zn.longValue() == 0L
+                && isIntegerZero(zeroLit.getValue())
                 && bt.getLeftOperand() instanceof MethodInvocationTree leftMi
                 && leftMi.getMethodSelect() instanceof MemberSelectTree leftMs
                 && leftMs.getIdentifier().contentEquals("compareTo")
@@ -790,8 +894,7 @@ public final class JavaParser {
             // Symmetric: `0 <cmp> <a>.compareTo(<b>)` → `<b> <cmp> <a>`.
             if (isComparisonOp(op)
                 && bt.getLeftOperand() instanceof LiteralTree zeroLit2
-                && zeroLit2.getValue() instanceof Number zn2
-                && zn2.longValue() == 0L
+                && isIntegerZero(zeroLit2.getValue())
                 && bt.getRightOperand() instanceof MethodInvocationTree rightMi
                 && rightMi.getMethodSelect() instanceof MemberSelectTree rightMs
                 && rightMs.getIdentifier().contentEquals("compareTo")
@@ -823,6 +926,12 @@ public final class JavaParser {
             );
         }
         if (e instanceof NewArrayTree na) {
+            // F-0362 (round 2): generic array creation (javac's attribution
+            // refuses it; this parse-only tier used to accept and ignore the
+            // type arguments).
+            if (na.getType() instanceof com.sun.source.tree.ParameterizedTypeTree) {
+                throw new ParseException(LexDiag.JAVA_GENERIC_NEW);
+            }
             if (na.getInitializers() == null) {
                 throw new ParseException("new-array expressions must have an initializer list in " + filename);
             }
@@ -831,6 +940,12 @@ public final class JavaParser {
                 elements.add(convertExpression(el, filename, cu));
             }
             return new ArrayLiteralExpr(elements);
+        }
+        if (e instanceof NewClassTree nc
+            && nc.getIdentifier() instanceof com.sun.source.tree.ParameterizedTypeTree) {
+            // F-0362 (round 2): the hand-written tiers refuse any type
+            // arguments after `new`; keep the same verdict here.
+            throw new ParseException(LexDiag.JAVA_GENERIC_NEW);
         }
         if (e instanceof NewClassTree nc) {
             // `new BigInteger("decimalstring")` / `new BigInteger("hex", 16)` —
@@ -851,11 +966,25 @@ public final class JavaParser {
             if ("BigInteger".equals(typeName) && !nc.getArguments().isEmpty()
                 && nc.getArguments().get(0) instanceof LiteralTree litTree
                 && litTree.getValue() instanceof String decStr) {
+                // F-0764: only `new BigInteger(s)` and `new BigInteger(s, radix)`
+                // with an integer-literal radix from 2 to 36 fold. The radix used
+                // to stay 10 unless the second argument was a numeric literal
+                // (so a variable or parenthesised radix folded as decimal), was
+                // narrowed through intValue(), and a third argument was ignored.
                 int radix = 10;
-                if (nc.getArguments().size() >= 2
-                    && nc.getArguments().get(1) instanceof LiteralTree radixLit
-                    && radixLit.getValue() instanceof Number radixNum) {
-                    radix = radixNum.intValue();
+                if (nc.getArguments().size() > 2) {
+                    throw new ParseException("cannot parse `new BigInteger(\"" + decStr + "\", ...)` in " + filename
+                        + ": new BigInteger takes a string and an optional radix");
+                }
+                if (nc.getArguments().size() == 2) {
+                    if (!(nc.getArguments().get(1) instanceof LiteralTree radixLit)
+                        || !(radixLit.getValue() instanceof Integer || radixLit.getValue() instanceof Long)
+                        || ((Number) radixLit.getValue()).longValue() < Character.MIN_RADIX
+                        || ((Number) radixLit.getValue()).longValue() > Character.MAX_RADIX) {
+                        throw new ParseException("cannot parse `new BigInteger(\"" + decStr + "\", "
+                            + nc.getArguments().get(1) + ")` in " + filename + ": " + LexDiag.JAVA_BIGINTEGER_RADIX);
+                    }
+                    radix = (int) ((Number) radixLit.getValue()).longValue();
                 }
                 try {
                     return new BigIntLiteral(new BigInteger(decStr, radix));
@@ -876,6 +1005,16 @@ public final class JavaParser {
             );
         }
         throw new ParseException("unsupported expression kind " + e.getKind() + " in " + filename);
+    }
+
+    /**
+     * F-0765: the compareTo fold's zero is an int or long literal equal to 0.
+     * It used to test {@code Number.longValue() == 0}, which a fractional
+     * literal such as {@code 0.5} also satisfies, bypassing the
+     * floating-point refusal.
+     */
+    private static boolean isIntegerZero(Object v) {
+        return (v instanceof Integer || v instanceof Long) && ((Number) v).longValue() == 0L;
     }
 
     /**
@@ -929,6 +1068,26 @@ public final class JavaParser {
         throw new ParseException("unsupported literal type " + value.getClass().getSimpleName() + " in " + filename);
     }
 
+    /** F-0363: the Rúnar byte-string types with a static {@code fromHex} (runar.lang.types.*). */
+    private static final java.util.Set<String> BYTESTRING_FACTORY_TYPES = java.util.Set.of(
+        "ByteString", "PubKey", "Sig", "Addr", "Sha256", "Sha256Digest", "Ripemd160",
+        "Point", "P256Point", "P384Point", "SigHashPreimage", "RabinSig", "RabinPubKey", "OpCodeType");
+
+    /** F-0363: {@code T} or {@code runar.lang.types.T} with {@code T} a byte-string type. */
+    private static boolean isByteStringFactoryReceiver(ExpressionTree obj) {
+        if (obj instanceof IdentifierTree id) {
+            return BYTESTRING_FACTORY_TYPES.contains(id.getName().toString());
+        }
+        return obj instanceof MemberSelectTree t
+            && BYTESTRING_FACTORY_TYPES.contains(t.getIdentifier().toString())
+            && t.getExpression() instanceof MemberSelectTree types
+            && types.getIdentifier().contentEquals("types")
+            && types.getExpression() instanceof MemberSelectTree lang
+            && lang.getIdentifier().contentEquals("lang")
+            && lang.getExpression() instanceof IdentifierTree base
+            && base.getName().contentEquals("runar");
+    }
+
     private static Expression convertCall(MethodInvocationTree mi, String filename, Unit cu) {
         ExpressionTree callee = mi.getMethodSelect();
         // Recognise xxx.fromHex("deadbeef") → ByteStringLiteral.
@@ -937,6 +1096,11 @@ public final class JavaParser {
             && mi.getArguments().size() == 1
             && mi.getArguments().get(0) instanceof LiteralTree hex
             && hex.getValue() instanceof String hs) {
+            // F-0363: only a Rúnar byte-string type may be the receiver; the
+            // fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+            if (!isByteStringFactoryReceiver(ms.getExpression())) {
+                throw new ParseException(LexDiag.JAVA_FROM_HEX_RECEIVER);
+            }
             return new ByteStringLiteral(hs, locationOf(hex, cu, filename));
         }
         // Recognise asm("<hex>", in_arity, out_arity) — the asm() intrinsic
@@ -1396,6 +1560,40 @@ public final class JavaParser {
         return new SourceLocation(filename, (int) line, (int) Math.max(0, start - lineStart));
     }
 
+    /**
+     * The location of the {@code <} that follows {@code t}: the first
+     * character after {@code t}'s end that is not whitespace or inside a
+     * comment (F-0811 round 2: `SmartContract <X>`, a newline or a comment
+     * before the `<` used to be reported at the end of the raw type).
+     */
+    private static SourceLocation angleAfter(Tree t, Unit cu, String filename) {
+        long end = cu.positions().getEndPosition(cu.cu(), t);
+        LineMap lineMap = cu.cu().getLineMap();
+        if (end == Diagnostic.NOPOS || end < 0 || lineMap == null) return new SourceLocation(filename, 0, 0);
+        CharSequence text;
+        try {
+            text = cu.cu().getSourceFile().getCharContent(true);
+        } catch (IOException e) {
+            text = "";
+        }
+        int i = (int) end;
+        while (i < text.length() && text.charAt(i) != '<') {
+            char c = text.charAt(i);
+            if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '*') {
+                int close = text.toString().indexOf("*/", i + 2);
+                i = close < 0 ? text.length() : close + 2;
+            } else if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '/') {
+                while (i < text.length() && text.charAt(i) != '\n') i++;
+            } else if (Character.isWhitespace(c)) {
+                i++;
+            } else {
+                break;
+            }
+        }
+        long line = lineMap.getLineNumber(i);
+        return new SourceLocation(filename, (int) line, (int) (i - lineMap.getStartPosition(line)));
+    }
+
     // ---------------------------------------------------------------
     // javax.tools adapters
     // ---------------------------------------------------------------
@@ -1404,8 +1602,24 @@ public final class JavaParser {
         private final String content;
 
         StringSource(String name, String content) {
-            super(URI.create("mem:///" + name), Kind.SOURCE);
+            super(memUri(name), Kind.SOURCE);
             this.content = content;
+        }
+
+        /**
+         * F-0813: the URI is built from the file's base name, quoted by the
+         * multi-argument URI constructor. Concatenating the caller's path
+         * unescaped threw IllegalArgumentException for a legal path with a
+         * space (or {@code %}, {@code #}). javac reads only the base name
+         * (the public-class check); diagnostics name the caller's path.
+         */
+        private static URI memUri(String name) {
+            String base = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
+            try {
+                return new URI("mem", null, "/" + base, null);
+            } catch (java.net.URISyntaxException e) {
+                throw new ParseException("cannot represent source file name " + name + ": " + e.getMessage());
+            }
         }
 
         @Override

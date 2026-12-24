@@ -324,15 +324,21 @@ func gk005RandomE12(seed string) bn254.E12 {
 	return gk005FlatToE12(flat)
 }
 
-func gk005Case(t *testing.T, msm, optimized bool) {
+func gk005Case(t *testing.T, msm, optimized bool) { gk005CaseThr(t, msm, optimized, 0) }
+
+// gk005CaseThr runs the same forgeries against a verifier built with the
+// given ModuloThreshold (F-0050 runs them at 2048).
+func gk005CaseThr(t *testing.T, msm, optimized bool, thr int) {
 	if testing.Short() {
 		t.Skip("minutes-long interpreter runs")
 	}
 	P := gk005Derive(t)
 	vk, proof, honestPubs := gk005LoadSP1(t)
-	verifier := gk005Verifier(msm, gk005MSMConfig(t, vk))
+	cfg := gk005MSMConfig(t, vk)
+	cfg.ModuloThreshold = thr
+	verifier := gk005Verifier(msm, cfg)
 	if optimized {
-		verifier = gk005OptimizedVerifier(gk005MSMConfig(t, vk))
+		verifier = gk005OptimizedVerifier(cfg)
 	}
 	attacker := gk005AttackerPubs(honestPubs)
 

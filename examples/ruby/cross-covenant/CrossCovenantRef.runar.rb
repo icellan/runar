@@ -7,16 +7,16 @@ require 'runar'
 #
 # How it works:
 # 1. The unlocking script passes the referenced output data as a parameter
-# 2. The covenant hashes it and compares against a known script hash
-# 3. If the hash matches, the data is authentic -- extract fields from it
+# 2. The covenant hashes it and compares against a digest fixed at construction
+# 3. A match is byte authentication against that digest only; it does not show where the bytes came from
 #
-# Use cases:
+# Use cases (each also needs the digest bound to a real output, which this contract cannot check):
 # - Bridge covenant reading state covenant's state root
 # - Side-chain anchor verifying main-chain commitments
 # - Oracle covenant referencing price feed covenant's data
 
 class CrossCovenantRef < Runar::SmartContract
-  # Hash of the expected source covenant's locking script.
+  # hash256 digest of the complete referenced-output bytes (not of the locking script alone).
   prop :source_script_hash, Sha256
 
   def initialize(source_script_hash)
@@ -26,12 +26,12 @@ class CrossCovenantRef < Runar::SmartContract
 
   # Verify a referenced output and extract a 32-byte state root from it.
   #
-  # referenced_output: The full serialized output from the source covenant
+  # referenced_output: The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
   # expected_state_root: The state root we expect to find in the referenced output
-  # state_root_offset: Byte offset within the script where the state root starts
+  # state_root_offset: Byte offset from byte 0 of the hashed bytes (not script-relative) where the state root starts
   runar_public referenced_output: ByteString, expected_state_root: ByteString, state_root_offset: Bigint
   def verify_and_extract(referenced_output, expected_state_root, state_root_offset)
-    # Step 1: Hash the referenced output and verify it matches the known script hash.
+    # Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
     output_hash = hash256(referenced_output)
     assert output_hash == @source_script_hash
 
@@ -44,9 +44,9 @@ class CrossCovenantRef < Runar::SmartContract
 
   # Verify a referenced output and extract a numeric value from it.
   #
-  # referenced_output: The full serialized output from the source covenant
+  # referenced_output: The exact bytes hashed against the digest. Opaque: no output framing is parsed or checked
   # expected_value: The numeric value we expect to find
-  # value_offset: Byte offset within the script
+  # value_offset: Byte offset from byte 0 of the hashed bytes (not script-relative)
   # value_len: Length in bytes of the numeric value
   runar_public referenced_output: ByteString, expected_value: Bigint, value_offset: Bigint, value_len: Bigint
   def verify_and_extract_numeric(referenced_output, expected_value, value_offset, value_len)

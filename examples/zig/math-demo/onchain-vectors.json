@@ -30,6 +30,8 @@
     { "init": -4, "method": "squareRoot", "args": [], "expect": "abort" },
     { "init": 1000, "method": "withdrawWithFee", "args": [980, 500], "expect": "abort" },
     { "init": 10, "method": "assertWithin", "args": [1, 10], "expect": "abort" },
-    { "init": 0, "method": "assertNonZero", "args": [], "expect": "abort" }
+    { "init": 0, "method": "assertNonZero", "args": [], "expect": "abort" },
+    { "init": 0, "method": "computeLog2", "args": [], "expect": "abort" },
+    { "init": -5, "method": "computeLog2", "args": [], "expect": "abort" }
   ]
 }

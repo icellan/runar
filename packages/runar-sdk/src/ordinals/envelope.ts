@@ -105,7 +105,18 @@ function readPushData(
   if (offset + 2 > scriptHex.length) return null;
   const opcode = parseInt(scriptHex.slice(offset, offset + 2), 16);
 
-  if (opcode >= 0x01 && opcode <= 0x4b) {
+  // Compare the exact two hex chars: parseInt('0z', 16) is also 0.
+  if (scriptHex.slice(offset, offset + 2) === '00') {
+    // OP_0 pushes the empty value; buildInscriptionEnvelope emits it for an
+    // empty content type or empty data (F-0059).
+    return { data: '', bytesRead: 2 };
+  } else if ((opcode >= 0x51 && opcode <= 0x60) || opcode === 0x4f) {
+    // OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81. The
+    // Go, Java and Zig builders emit this MINIMALDATA form for those values
+    // (F-0060), so every reader must accept it.
+    const b = opcode === 0x4f ? 0x81 : opcode - 0x50;
+    return { data: b.toString(16).padStart(2, '0'), bytesRead: 2 };
+  } else if (opcode >= 0x01 && opcode <= 0x4b) {
     const dataLen = opcode * 2;
     if (offset + 2 + dataLen > scriptHex.length) return null;
     return { data: scriptHex.slice(offset + 2, offset + 2 + dataLen), bytesRead: 2 + dataLen };

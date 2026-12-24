@@ -2,8 +2,9 @@
 // runar-sdk/providers/mock.ts — Mock provider for testing
 // ---------------------------------------------------------------------------
 
-import { Spend, LockingScript, type Transaction } from '@bsv/sdk';
+import { LockingScript, type Transaction } from '@bsv/sdk';
 import { detachUnlockingScript } from '../spend-safety.js';
+import { NullFailSpend } from '../nullfail-spend.js';
 import type { Provider } from './provider.js';
 import { txToTransactionData } from './provider.js';
 import type { TransactionData, UTXO } from '../types.js';
@@ -83,7 +84,8 @@ function validateBroadcastTx(
 
     const otherInputs = tx.inputs.filter((_, j) => j !== i);
     try {
-      const spend = new Spend({
+      // F-0148: plus NULLFAIL, which plain `Spend` skips (see nullfail-spend.ts).
+      const spend = new NullFailSpend({
         sourceTXID: input.sourceTXID!,
         sourceOutputIndex: input.sourceOutputIndex,
         sourceSatoshis: known.satoshis,

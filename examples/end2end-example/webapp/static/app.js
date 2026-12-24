@@ -153,9 +153,15 @@ function setStatus(msg) {
   document.getElementById('status').textContent = msg;
 }
 
+// F-0242: messages, log entries and bet choices are shown as text, never
+// parsed as markup.
 function setLoading(msg) {
-  document.getElementById('status').innerHTML =
-    '<span class="loading"></span>' + msg;
+  const status = document.getElementById('status');
+  status.textContent = '';
+  const spinner = document.createElement('span');
+  spinner.className = 'loading';
+  status.appendChild(spinner);
+  status.appendChild(document.createTextNode(msg));
 }
 
 function satsToDisplay(sats) {
@@ -177,7 +183,7 @@ function updateBalances() {
 function renderLog() {
   if (!state || !state.log) return;
   const container = document.getElementById('tx-log-entries');
-  container.innerHTML = '';
+  container.textContent = '';
 
   for (const entry of state.log) {
     const div = document.createElement('div');
@@ -186,15 +192,22 @@ function renderLog() {
     const icons = { fund: '\u2713', deploy: '\u25C6', reveal: '\u2605', round: '\u25CB' };
     const icon = icons[entry.type] || '\u00B7';
 
-    let txHtml = '';
-    if (entry.txid) {
-      txHtml = '<span class="txid">txid: ' + entry.txid + '</span>';
-    }
+    const iconEl = document.createElement('span');
+    iconEl.className = 'icon ' + entry.type;
+    iconEl.textContent = icon;
+    div.appendChild(iconEl);
 
-    div.innerHTML =
-      '<span class="icon ' + entry.type + '">' + icon + '</span>' +
-      '<span class="msg">' + entry.message + '</span>' +
-      txHtml;
+    const msgEl = document.createElement('span');
+    msgEl.className = 'msg';
+    msgEl.textContent = entry.message;
+    div.appendChild(msgEl);
+
+    if (entry.txid) {
+      const txEl = document.createElement('span');
+      txEl.className = 'txid';
+      txEl.textContent = 'txid: ' + entry.txid;
+      div.appendChild(txEl);
+    }
 
     container.appendChild(div);
   }
@@ -206,7 +219,11 @@ function showBetChoice(player, choice) {
   const el = document.getElementById(player + '-choice');
   el.className = '';
   el.classList.remove('hidden');
-  el.innerHTML = '<span class="bet-choice ' + choice + '">' + choice.toUpperCase() + '</span>';
+  const chip = document.createElement('span');
+  chip.className = 'bet-choice ' + choice;
+  chip.textContent = choice.toUpperCase();
+  el.textContent = '';
+  el.appendChild(chip);
 }
 
 async function api(method, path, body) {
@@ -395,7 +412,86 @@ async function revealOracle() {
     oracleBox.classList.remove('rolling');
     oracleBox.textContent = 'ERR';
     setStatus('Error: ' + e.message);
+    // F-0127: the server keeps a committed settlement and asks for another
+    // reveal to finish it, so the button has to come back.
+    document.getElementById('reveal-area').classList.remove('hidden');
   } finally {
     busy = false;
   }
 }
+
+// F-0283: the server keeps the round in the visitor's session, so a reload
+// must pick it up instead of showing "Initialize Game" over a live round
+// (whose Initialize press the server refuses mid-round). Read the session on
+// load and render the controls for its phase. A visitor with no session, or a
+// failed read, keeps the Initialize screen.
+function showResumedRound(s) {
+  document.getElementById('round-number').textContent = s.round;
+  document.getElementById('threshold-area').classList.remove('hidden');
+  document.getElementById('oracle-area').classList.remove('hidden');
+  document.getElementById('threshold-value').textContent = s.threshold;
+  if (s.aliceBet) showBetChoice('alice', s.aliceBet);
+  if (s.bobBet) showBetChoice('bob', s.bobBet);
+}
+
+function resumeSession(s) {
+  state = s;
+  document.getElementById('init-screen').classList.add('hidden');
+  document.getElementById('game-screen').classList.remove('hidden');
+  updateBalances();
+  renderLog();
+  resetRoundUI();
+
+  switch (s.phase) {
+    case 'betting':
+      showResumedRound(s);
+      if (s.aliceBet && s.bobBet) {
+        // Both bets recorded: an earlier deploy failed. The server retries it
+        // when the recorded bet is restated.
+        document.getElementById('alice-buttons').classList.remove('hidden');
+        setStatus('Deploy failed earlier: pick Alice\'s bet again (' + s.aliceBet.toUpperCase() + ') to retry');
+      } else {
+        document.getElementById('alice-buttons').classList.remove('hidden');
+        setStatus('Alice: pick OVER or UNDER');
+      }
+      break;
+    case 'deployed':
+      showResumedRound(s);
+      setStatus('Contract deployed! Ready to reveal.');
+      document.getElementById('reveal-area').classList.remove('hidden');
+      break;
+    case 'complete': {
+      showResumedRound(s);
+      const last = s.history && s.history[s.history.length - 1];
+      if (last) {
+        const oracleBox = document.getElementById('oracle-box');
+        oracleBox.textContent = last.oracle;
+        oracleBox.classList.add(last.oracle > last.threshold ? 'winner-over' : 'winner-under');
+        const winnerName = last.winner.charAt(0).toUpperCase() + last.winner.slice(1);
+        const banner = document.getElementById('result-banner');
+        banner.textContent = winnerName + ' wins 20,000 sats!';
+        banner.className = 'result-banner win';
+        const loser = last.winner === 'alice' ? 'bob' : 'alice';
+        document.getElementById(last.winner + '-panel').classList.add('winner');
+        document.getElementById(loser + '-panel').classList.add('loser');
+      }
+      document.getElementById('result-area').classList.remove('hidden');
+      setStatus('Round complete!');
+      break;
+    }
+    default:
+      // "ready": initialized but no round started yet.
+      newRound();
+  }
+}
+
+async function restoreSession() {
+  try {
+    const s = await api('GET', '/api/state');
+    if (s && s.inited) resumeSession(s);
+  } catch (e) {
+    // No readable session: stay on the Initialize screen.
+  }
+}
+
+restoreSession();

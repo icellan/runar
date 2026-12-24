@@ -38,10 +38,13 @@ pub fn validate(contract: &ContractNode) -> ValidationResult {
     validate_properties(contract, &mut errors, &mut warnings);
     validate_constructor(contract, &mut errors);
     validate_methods(contract, &mut errors, &mut warnings);
+    check_injected_param_writes(contract, &mut errors);
     let call_depth_exceeded = check_no_recursion(contract, &mut errors);
     check_reserved_names(contract, &mut errors);
     check_redeclarations(contract, &mut errors);
     check_duplicate_methods(contract, &mut errors);
+    check_duplicate_properties_and_params(contract, &mut errors);
+    check_builtin_captured_by_private_method(contract, &mut errors);
     // N-180: the Rabin-provenance and sighash passes walk the private-method
     // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
     // refuses, so stop here.
@@ -104,6 +107,179 @@ fn check_duplicate_methods(contract: &ContractNode, errors: &mut Vec<Diagnostic>
                 Some(m.source_location.clone()),
             ));
         }
+    }
+}
+
+/// F-0176: a contract cannot declare two properties with the same name, and a
+/// method (constructor and private helpers included) cannot declare two
+/// parameters with the same name. Both are resolved by name after the parser,
+/// so the second declaration silently stood in for the first. Anchored on each
+/// repeat (a parameter on its method).
+fn check_duplicate_properties_and_params(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
+    let mut props: HashSet<&str> = HashSet::new();
+    for p in &contract.properties {
+        if !props.insert(p.name.as_str()) {
+            errors.push(Diagnostic::error(
+                format!(
+                    "property '{}' is already declared in this contract and cannot be re-declared",
+                    p.name
+                ),
+                Some(p.source_location.clone()),
+            ));
+        }
+    }
+    for m in std::iter::once(&contract.constructor).chain(contract.methods.iter()) {
+        let mut params: HashSet<&str> = HashSet::new();
+        for p in &m.params {
+            if !params.insert(p.name.as_str()) {
+                errors.push(Diagnostic::error(
+                    format!(
+                        "parameter '{}' is already declared in method '{}' and cannot be re-declared",
+                        p.name, m.name
+                    ),
+                    Some(m.source_location.clone()),
+                ));
+            }
+        }
+    }
+}
+
+/// A name's case- and underscore-insensitive spelling.
+pub(crate) fn builtin_lookalike_key(name: &str) -> String {
+    name.chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase()
+}
+
+/// The keys of every built-in function name. A method name whose key is in
+/// this set is spelled like a builtin, ignoring case and underscores. The
+/// comparison is loose because the snake_case surfaces spell builtins
+/// differently (`safe_div`, `verify_wots`) and the tiers do not agree on the
+/// AST name such a spelling gets as a METHOD name (`safediv` in some,
+/// `safeDiv` in others); folding both onto one key is what makes the seven
+/// verdicts agree. `int_to_str` is the one spelling of a builtin (`int2str`)
+/// the key does not fold.
+pub(crate) fn builtin_lookalike_keys() -> HashSet<String> {
+    let mut keys: HashSet<String> = super::typecheck::builtin_function_names()
+        .iter()
+        .map(|b| builtin_lookalike_key(b))
+        .collect();
+    keys.insert("inttostr".to_string());
+    keys
+}
+
+/// F-0187: builtin aliases that a surface parser resolves at a call site but
+/// that `builtin_lookalike_key` does not fold onto their built-in, as
+/// (lookalike key, built-in key) pairs per source format. A helper declared
+/// with one of these spellings (`fun reverse_byte_string`) is declared under
+/// the generic snake->camel name (`reverseByteString`) in some tiers while a
+/// bare call of it resolves to the built-in (`reverseBytes`) in others. Only
+/// the call-site formats carry entries: on `.runar.rb` / `.zig` / `.sol` /
+/// `.java` these spellings are not aliases and every tier compiles the helper.
+fn surface_builtin_alias_keys(format: &str) -> &'static [(&'static str, &'static str)] {
+    match format {
+        "py" => &[("inttostr", "int2str")],
+        "rs" => &[
+            ("reversebytestring", "reversebytes"),
+            ("boolcast", "bool"),
+            ("bin2numbig", "bin2num"),
+            ("num2binbig", "num2bin"),
+        ],
+        "move" => &[("reversebytestring", "reversebytes"), ("boolcast", "bool")],
+        _ => &[],
+    }
+}
+
+/// F-0187: the lookalike key of `name` on a `.runar.<format>` source, with
+/// that format's alias spellings folded onto their built-in.
+fn surface_builtin_lookalike_key(name: &str, format: &str) -> String {
+    let key = builtin_lookalike_key(name);
+    for (alias, builtin) in surface_builtin_alias_keys(format) {
+        if key == *alias {
+            return builtin.to_string();
+        }
+    }
+    key
+}
+
+/// F-0033: a private method cannot capture a call the source spells as a
+/// built-in. The type checker resolves a bare call `f(...)` to the builtin;
+/// ANF lowering resolves the same name to a private method when one exists.
+/// Surface parsers make the two names collide where the author wrote them
+/// differently (`def _check_sig` vs `check_sig(...)`, a method `checkSig` vs
+/// `runar.CheckSig(...)`), and the contract compiled to the helper's body with
+/// no OP_CHECKSIG. Two rules, keyed on the source format:
+///
+///   - `.runar.py` / `.runar.rs` / `.runar.go` / `.runar.move`: a method is
+///     called through its receiver there, so a bare callee is the built-in.
+///     Refuse the bare call when a private method is spelled the same way.
+///     The helper stays legal while it is only called through the receiver.
+///   - `.runar.zig` / `.runar.rb` / `.runar.sol` / `.runar.java`: a bare name
+///     there can also call an own method, and several parsers rewrite it into
+///     a receiver call before this pass, so the call cannot be told apart
+///     here. Refuse the private method at its declaration.
+///
+/// F-0187: on the call-site formats a surface's builtin alias spellings
+/// (`reverse_byte_string`, `bool_cast`, `int_to_str`, ...) are folded onto
+/// their built-in before comparing (see `surface_builtin_lookalike_key`), so a
+/// helper spelled like an alias is refused the same way in every tier.
+///
+/// `.runar.ts` is not covered: a private method named exactly like a built-in
+/// there is F-0029.
+fn check_builtin_captured_by_private_method(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
+    // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+    let source_file = contract.source_file.to_ascii_lowercase();
+    let format = match source_file.rfind(".runar.") {
+        Some(i) => &source_file[i + ".runar.".len()..],
+        None => "",
+    };
+    let at_call = matches!(format, "py" | "rs" | "go" | "move");
+    let at_declaration = matches!(format, "zig" | "rb" | "sol" | "java");
+    if !at_call && !at_declaration {
+        return;
+    }
+    if !contract.methods.iter().any(|m| m.visibility == Visibility::Private) {
+        return;
+    }
+
+    let keys = builtin_lookalike_keys();
+    let mut lookalikes: HashMap<String, String> = HashMap::new();
+    for m in &contract.methods {
+        let key = surface_builtin_lookalike_key(&m.name, format);
+        if m.visibility != Visibility::Private || !keys.contains(&key) {
+            continue;
+        }
+        lookalikes.entry(key).or_insert_with(|| m.name.clone());
+        if at_declaration {
+            errors.push(Diagnostic::error(
+                format!(
+                    "Private method '{}' is named like a built-in function (ignoring case and underscores), which a .runar.{} source cannot tell apart from the built-in; rename the method.",
+                    m.name, format
+                ),
+                Some(m.source_location.clone()),
+            ));
+        }
+    }
+    if !at_call || lookalikes.is_empty() {
+        return;
+    }
+
+    let mut reported: HashSet<String> = HashSet::new();
+    for m in &contract.methods {
+        walk_expressions_in_body(&m.body, &mut |expr: &Expression| {
+            let Expression::CallExpr { callee, .. } = expr else { return };
+            let Expression::Identifier { name, source_location } = callee.as_ref() else { return };
+            let key = surface_builtin_lookalike_key(name, format);
+            let Some(shadow) = lookalikes.get(&key) else { return };
+            if !reported.insert(key) {
+                return;
+            }
+            errors.push(Diagnostic::error(
+                format!(
+                    "Private method '{}' is named like a built-in function (ignoring case and underscores), so the call to '{}' is ambiguous; rename the method.",
+                    shadow, name
+                ),
+                Some(source_location.clone().unwrap_or_else(|| m.source_location.clone())),
+            ));
+        });
     }
 }
 
@@ -936,6 +1112,156 @@ fn check_readonly_writes(
 }
 
 
+// ---------------------------------------------------------------------------
+// Writes to compiler-injected parameters
+// ---------------------------------------------------------------------------
+
+/// F-0171: `name` is a parameter a compiler pass injects into a method and
+/// reads back itself. `txPreimage` is one only in a StatefulSmartContract: a
+/// stateless contract declares its own.
+pub(crate) fn is_injected_param_name(name: &str, stateful: bool) -> bool {
+    match name {
+        "_changePKH" | "_changeAmount" | "_newAmount" | "_serialisedOutputs" => true,
+        "txPreimage" => stateful,
+        _ => match name.strip_prefix("_prevOutScript_") {
+            Some(rest) => !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()),
+            None => false,
+        },
+    }
+}
+
+/// F-0171 (CL-BUG-059): refuse a write (`=`, `op=`, `++`, `--`) to a
+/// parameter the compiler injects into a method, in the constructor and in
+/// every method.
+///
+/// The readonly rule only knows DECLARED properties, and `txPreimage` is not
+/// one, so `this.txPreimage = fake` lowered to `update_prop txPreimage` and
+/// every later read of the parameter saw `fake` -- including the
+/// auto-injected state-continuation check, which then compared the outputs
+/// against a preimage the spender chose rather than the one checkPreimage
+/// verified.
+///
+/// The target is resolved through any `IndexAccess` chain to an `Identifier`
+/// (a bare write) or a `PropertyAccess` (`this.<name>`). A name the contract
+/// declares as a property is left to the rules that refuse declaring it.
+fn check_injected_param_writes(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
+    struct Ctx<'a> {
+        stateful: bool,
+        declared: HashSet<&'a str>,
+        hits: Vec<(String, SourceLocation)>,
+    }
+
+    fn injected_target(ctx: &Ctx, target: &Expression) -> Option<String> {
+        let mut node = target;
+        while let Expression::IndexAccess { object, .. } = node {
+            node = object.as_ref();
+        }
+        let name = match node {
+            Expression::Identifier { name, .. } => name.as_str(),
+            Expression::PropertyAccess { property, .. } => property.as_str(),
+            _ => return None,
+        };
+        if ctx.declared.contains(name) || !is_injected_param_name(name, ctx.stateful) {
+            return None;
+        }
+        Some(name.to_string())
+    }
+
+    fn visit_expr(ctx: &mut Ctx, expr: &Expression, loc: &SourceLocation) {
+        let mut found: Vec<String> = Vec::new();
+        walk_expression(expr, &mut |e| {
+            let operand = match e {
+                Expression::IncrementExpr { operand, .. } => operand.as_ref(),
+                Expression::DecrementExpr { operand, .. } => operand.as_ref(),
+                _ => return,
+            };
+            if let Some(name) = injected_target(ctx, operand) {
+                found.push(name);
+            }
+        });
+        for name in found {
+            ctx.hits.push((name, loc.clone()));
+        }
+    }
+
+    fn visit_statements(ctx: &mut Ctx, stmts: &[Statement]) {
+        for stmt in stmts {
+            match stmt {
+                Statement::Assignment {
+                    target,
+                    value,
+                    source_location,
+                } => {
+                    if let Some(name) = injected_target(ctx, target) {
+                        ctx.hits.push((name, source_location.clone()));
+                    }
+                    visit_expr(ctx, target, source_location);
+                    visit_expr(ctx, value, source_location);
+                }
+                Statement::VariableDecl {
+                    init,
+                    source_location,
+                    ..
+                } => visit_expr(ctx, init, source_location),
+                Statement::ExpressionStatement {
+                    expression,
+                    source_location,
+                } => visit_expr(ctx, expression, source_location),
+                Statement::ReturnStatement {
+                    value,
+                    source_location,
+                } => {
+                    if let Some(v) = value {
+                        visit_expr(ctx, v, source_location);
+                    }
+                }
+                Statement::IfStatement {
+                    condition,
+                    then_branch,
+                    else_branch,
+                    source_location,
+                } => {
+                    visit_expr(ctx, condition, source_location);
+                    visit_statements(ctx, then_branch);
+                    if let Some(else_body) = else_branch {
+                        visit_statements(ctx, else_body);
+                    }
+                }
+                Statement::ForStatement {
+                    init,
+                    condition,
+                    update,
+                    body,
+                    source_location,
+                } => {
+                    visit_statements(ctx, std::slice::from_ref(init.as_ref()));
+                    visit_statements(ctx, std::slice::from_ref(update.as_ref()));
+                    visit_expr(ctx, condition, source_location);
+                    visit_statements(ctx, body);
+                }
+            }
+        }
+    }
+
+    let mut ctx = Ctx {
+        stateful: contract.parent_class == "StatefulSmartContract",
+        declared: contract.properties.iter().map(|p| p.name.as_str()).collect(),
+        hits: Vec::new(),
+    };
+    visit_statements(&mut ctx, &contract.constructor.body);
+    for method in &contract.methods {
+        visit_statements(&mut ctx, &method.body);
+    }
+
+    for (name, loc) in ctx.hits {
+        // One sentence, shared verbatim by all seven tiers.
+        errors.push(Diagnostic::error(
+            format!("cannot assign to compiler-injected parameter '{}'; it is read-only", name),
+            Some(loc),
+        ));
+    }
+}
+
 /// Enforces `spec/grammar.md:161` ("Public methods MUST return `void`") and
 /// `:162` ("Public methods MUST end with an `assert(...)` call as their final
 /// statement").
@@ -1455,7 +1781,10 @@ fn sub_expressions(expr: &Expression) -> Vec<&Expression> {
     match expr {
         Expression::CallExpr { args, .. } => args.iter().collect(),
         Expression::BinaryExpr { left, right, .. } => vec![left.as_ref(), right.as_ref()],
-        Expression::UnaryExpr { operand, .. } => vec![operand.as_ref()],
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        Expression::UnaryExpr { operand, .. }
+        | Expression::IncrementExpr { operand, .. }
+        | Expression::DecrementExpr { operand, .. } => vec![operand.as_ref()],
         Expression::TernaryExpr { condition, consequent, alternate } => {
             vec![condition.as_ref(), consequent.as_ref(), alternate.as_ref()]
         }
@@ -1573,6 +1902,17 @@ fn validate_statement(stmt: &Statement, contract: &ContractNode, errors: &mut Ve
             // Validate init
             if let Statement::VariableDecl { init: init_expr, .. } = init.as_ref() {
                 validate_expression(init_expr, errors);
+            }
+
+            // F-0028: the loop variable is read-only in the body (see
+            // loop_var_write.rs).
+            if let Statement::VariableDecl { name, .. } = init.as_ref() {
+                for loc in super::loop_var_write::find_loop_variable_writes(body, name) {
+                    errors.push(Diagnostic::error(
+                        super::loop_var_write::loop_variable_read_only_message(name),
+                        Some(loc),
+                    ));
+                }
             }
 
             // Validate body
@@ -1819,47 +2159,65 @@ fn is_compile_time_constant(expr: &Expression) -> bool {
 // ---------------------------------------------------------------------------
 
 fn validate_expression(expr: &Expression, errors: &mut Vec<Diagnostic>) {
+    validate_expression_in(expr, errors, 0);
+}
+
+/// `arm_depth` counts the conditional-expression arms (a ternary's consequent
+/// or alternate, the right operand of `&&` / `||`) that enclose `expr`
+/// (F-0172).
+fn validate_expression_in(expr: &Expression, errors: &mut Vec<Diagnostic>, arm_depth: usize) {
     match expr {
-        Expression::BinaryExpr { left, right, .. } => {
-            validate_expression(left, errors);
-            validate_expression(right, errors);
+        Expression::BinaryExpr { op, left, right, .. } => {
+            validate_expression_in(left, errors, arm_depth);
+            // F-0172: the right operand of && / || is only evaluated
+            // conditionally; the ANF lowering lowers it as a ternary arm.
+            let right_depth = if matches!(op, BinaryOp::And | BinaryOp::Or) { arm_depth + 1 } else { arm_depth };
+            validate_expression_in(right, errors, right_depth);
         }
         Expression::UnaryExpr { operand, .. } => {
-            validate_expression(operand, errors);
+            validate_expression_in(operand, errors, arm_depth);
         }
         Expression::CallExpr { callee, args, .. } => {
-            validate_expression(callee, errors);
+            validate_expression_in(callee, errors, arm_depth);
             // assert() message (2nd arg) is a human-readable string, not hex — skip validation
             let is_assert = matches!(callee.as_ref(), Expression::Identifier { name, .. } if name == "assert");
             for (i, arg) in args.iter().enumerate() {
                 if is_assert && i >= 1 {
                     continue;
                 }
-                validate_expression(arg, errors);
+                validate_expression_in(arg, errors, arm_depth);
             }
         }
         Expression::MemberExpr { object, .. } => {
-            validate_expression(object, errors);
+            validate_expression_in(object, errors, arm_depth);
         }
         Expression::TernaryExpr {
             condition,
             consequent,
             alternate,
         } => {
-            validate_expression(condition, errors);
-            validate_expression(consequent, errors);
-            validate_expression(alternate, errors);
+            validate_expression_in(condition, errors, arm_depth);
+            validate_expression_in(consequent, errors, arm_depth + 1);
+            validate_expression_in(alternate, errors, arm_depth + 1);
         }
         Expression::IndexAccess { object, index } => {
-            validate_expression(object, errors);
-            validate_expression(index, errors);
+            validate_expression_in(object, errors, arm_depth);
+            validate_expression_in(index, errors, arm_depth);
         }
         Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => {
-            validate_expression(operand, errors);
+            if arm_depth > 0 {
+                if let Some(name) = written_local_name(operand) {
+                    errors.push(Diagnostic::error(
+                        local_write_in_conditional_arm_msg(name),
+                        super::typecheck::expr_loc(operand).cloned(),
+                    ));
+                }
+            }
+            validate_expression_in(operand, errors, arm_depth);
         }
         Expression::ArrayLiteral { elements } => {
             for elem in elements {
-                validate_expression(elem, errors);
+                validate_expression_in(elem, errors, arm_depth);
             }
         }
         // Leaf nodes -- nothing to validate (except ByteStringLiteral)
@@ -1887,6 +2245,35 @@ fn validate_expression(expr: &Expression, errors: &mut Vec<Diagnostic>) {
             }
         }
     }
+}
+
+/// The local (or parameter) a `++` / `--` operand writes: a bare identifier,
+/// or the identifier at the root of an index chain. A property operand
+/// (`this.x`, `this.arr[i]`) is not a local write (F-0172).
+fn written_local_name(operand: &Expression) -> Option<&str> {
+    let mut e = operand;
+    while let Expression::IndexAccess { object, .. } = e {
+        e = object;
+    }
+    match e {
+        Expression::Identifier { name, .. } => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// The F-0172 rejection, shared verbatim with the other six tiers. The ANF
+/// lowering lowers a ternary arm (and the right operand of && / ||, which
+/// desugars to one) into its own sub-scope and, unlike the if-statement
+/// lowering, does not merge a local rebound there back into the enclosing
+/// scope. TS reference: `localWriteInConditionalArmDiagnostic` in
+/// packages/runar-compiler/src/passes/02-validate.ts.
+pub(crate) fn local_write_in_conditional_arm_msg(name: &str) -> String {
+    format!(
+        "Local variable '{}' cannot be changed by ++/-- inside a conditional (ternary) expression arm \
+         or the right operand of && / ||: a write there is not merged back into the enclosing scope, \
+         so the code after the expression would not see it. Use an if/else statement instead",
+        name
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2292,8 +2679,10 @@ fn warn_locktime_without_sequence_guard(
         // Follow calls into private helpers so a guard (or locktime read)
         // supplied by an inlined helper is seen by the public entry point.
         // Reuses the shared `collect_method_calls` recursion-detection helper.
+        // Bare `h(...)` calls too (F-0175); only private-method names are
+        // followed below.
         let mut calls = HashSet::new();
-        collect_method_calls(&current.body, &mut calls, false);
+        collect_method_calls(&current.body, &mut calls, true);
         for callee in calls {
             if !visited.contains(&callee) {
                 if let Some(m) = private_methods.get(callee.as_str()) {
@@ -2420,6 +2809,9 @@ fn rabin_private_callee<'a>(expr: &'a Expression, private: &HashMap<String, &Met
                 Expression::Identifier { name, .. } if name == "this" => Some(property.as_str()),
                 _ => None,
             },
+            // F-0025: ANF lowering resolves a bare `f(...)` naming a private
+            // method to that method, so a bare site is a call site too.
+            Expression::Identifier { name, .. } => Some(name.as_str()),
             _ => None,
         };
         if let Some(n) = name {
@@ -2675,6 +3067,24 @@ fn check_rabin_pubkey_provenance(contract: &ContractNode, errors: &mut Vec<Diagn
     // index). `None` is ++/--, which no value makes trusted.
     let mutable_props: Vec<&str> =
         contract.properties.iter().filter(|p| !p.readonly).map(|p| p.name.as_str()).collect();
+    // F-0075: addOutput values are positional over the EXPANDED state slots
+    // (pass 3b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+    // each slot carries the name of the declared property it belongs to.
+    fn push_slots<'a>(name: &'a str, t: &TypeNode, out: &mut Vec<&'a str>) {
+        if let TypeNode::FixedArray { element, length } = t {
+            if *length > 0 {
+                for _ in 0..*length {
+                    push_slots(name, element, out);
+                }
+                return;
+            }
+        }
+        out.push(name);
+    }
+    let mut add_output_slots: Vec<&str> = Vec::new();
+    for p in contract.properties.iter().filter(|p| !p.readonly) {
+        push_slots(p.name.as_str(), &p.prop_type, &mut add_output_slots);
+    }
     let mut writes: Vec<(String, Option<Expression>, usize)> = Vec::new();
     for (si, scope) in scopes.iter().enumerate() {
         if scope.is_constructor {
@@ -2696,12 +3106,12 @@ fn check_rabin_pubkey_provenance(contract: &ContractNode, errors: &mut Vec<Diagn
                 };
                 if is_add_output {
                     // addOutput(satoshis, ...values): positional over the
-                    // mutable properties in declaration order. A single
+                    // expanded mutable state slots in declaration order. A single
                     // array-literal value list (the Zig tuple form) is
                     // unpacked, as ANF lowering's flatten_add_output_args does.
                     let flat = crate::frontend::anf_lower::flatten_add_output_args(args);
                     for (i, value) in flat.iter().skip(1).enumerate() {
-                        if let Some(prop) = mutable_props.get(i) {
+                        if let Some(prop) = add_output_slots.get(i) {
                             writes.push((prop.to_string(), Some(value.clone()), si));
                         }
                     }

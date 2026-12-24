@@ -10,8 +10,8 @@ import static runar.lang.Builtins.currentBlockHeight;
 
 /**
  * IntentCurrentBlockHeight -- exercises the {@code currentBlockHeight}
- * shorthand, which is pure source-level sugar for
- * {@code extractLocktime(this.txPreimage)}.
+ * shorthand: {@code extractLocktime(this.txPreimage)} plus an asserted
+ * {@code < 500000000} height-domain pin.
  */
 class IntentCurrentBlockHeight extends StatefulSmartContract {
 

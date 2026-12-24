@@ -44,7 +44,7 @@ pub const FungibleToken = struct {
     }
 
     // Companion-parent merge (W8 / SoloMerge): authenticates the companion
-    // via otherParentTx. Input count is not identity. Pin:
+    // via otherParentTx (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk). Input count is not identity. Pin:
     // packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts.
     pub fn merge(
         self: *FungibleToken,

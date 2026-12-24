@@ -30,7 +30,8 @@ test "tic tac toe join and move update the real contract state" {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    // F-0097: join asserts extractAmount (10000 off-chain) == betAmount.
+    var game = TicTacToe.init(runar.ALICE.pubKey, 10000);
 
     joinPaying(&game, ctx);
     try std.testing.expectEqual(@as(i64, 1), game.status);
@@ -77,15 +78,16 @@ test "tic tac toe cancelBeforeJoin rejects invalid output or signature" {
 test "tic tac toe cancel validates the real dual-payout output" {
     var runtime = runar.StatefulSmartContract.init(std.testing.allocator);
     defer runtime.deinit();
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    // F-0097: join asserts extractAmount (10000 off-chain) == betAmount.
+    var game = TicTacToe.init(runar.ALICE.pubKey, 10000);
     {
         var join_runtime = runar.StatefulSmartContract.init(std.testing.allocator);
         defer join_runtime.deinit();
         joinPaying(&game, try runar.StatefulContext.init(&join_runtime, runar.mockPreimage(.{})));
     }
 
-    const out1 = runar.testing.buildP2pkhOutput(runar.hash160(runar.ALICE.pubKey), 100);
-    const out2 = runar.testing.buildP2pkhOutput(runar.hash160(runar.BOB.pubKey), 100);
+    const out1 = runar.testing.buildP2pkhOutput(runar.hash160(runar.ALICE.pubKey), 10000);
+    const out2 = runar.testing.buildP2pkhOutput(runar.hash160(runar.BOB.pubKey), 10000);
     defer std.heap.page_allocator.free(out1);
     defer std.heap.page_allocator.free(out2);
     const preimage = runar.testing.mockPreimageForOutputs(&.{ out1, out2 });

@@ -95,7 +95,7 @@ export async function signEnvelope(opts: SignEnvelopeOpts): Promise<SignedEnvelo
  *
  * 100 is Ruby's native JSON.parse default EXACTLY and sits 27 below rust's 127,
  * so no tier has to hand-roll or reconfigure its parser to stay inside it. It is
- * also far above what the wire needs: the deepest of the 207 checked-in
+ * also far above what the wire needs: the deepest of the 209 checked-in
  * conformance artifacts is depth 15 and conformance/sdk-envelope/fixtures.json
  * tops out at 6. The number is deliberately the SAME as canonicalJson's emit-side
  * bound: if parse were the smaller of the two, a tier could emit a legal,
@@ -319,7 +319,7 @@ export function verifyEnvelope(opts: VerifyEnvelopeOpts): VerifyEnvelopeResult {
   //    to the field-presence check below.
   if (env && typeof env === 'object') {
     if (typeof env.payload === 'string') {
-      const payloadBytes = Buffer.byteLength(env.payload, 'utf8');
+      const payloadBytes = new TextEncoder().encode(env.payload).length;
       if (payloadBytes > InputLimits.MAX_IR_BYTES) {
         return { ok: false, reason: 'too-large' };
       }

@@ -35,6 +35,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { compile } from '../packages/runar-compiler/src/index.js';
+import { findVersionedJar } from '../conformance/find-jar.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -107,8 +108,11 @@ function availableTiers(): Tier[] {
     // No Go toolchain — the tier drops out rather than failing the suite.
   }
 
-  const javaJar = join(repoRoot, 'compilers/java/build/libs/runar-java-compiler-1.0.0-rc.1.jar');
-  if (existsSync(javaJar)) {
+  // Resolved from disk, not spelled with the release version (F-0231): a
+  // version bump must not silently drop this tier.
+  const javaJar = findVersionedJar(
+    join(repoRoot, 'compilers/java/build/libs'), 'runar-java-compiler-', '.jar');
+  if (javaJar) {
     try {
       execFileSync('java', ['-version'], { stdio: 'ignore' });
       tiers.push({

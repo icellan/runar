@@ -26,3 +26,5 @@ pub const OraclePriceFeed = struct {
         runar.assert(runar.checkSig(sig, self.receiver));
     }
 };
+// Signed message schema: the 8-byte price ONLY; no timestamp, expiry, asset/market id, denomination or settlement context.
+// Freshness, market identity and denomination are NOT signed: the application must supply them (per-market oracle key, enforced expiry).

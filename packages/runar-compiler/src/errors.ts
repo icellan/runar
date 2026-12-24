@@ -72,6 +72,13 @@ export class TypeError extends CompilerError {
 export const UNTERMINATED_STRING_LITERAL = 'unterminated string literal';
 
 /**
+ * F-0183: a `.runar.rs` or `.runar.move` block comment still open at end of
+ * file (those block comments nest, as in rustc and the Move compiler),
+ * reported at the outermost opener.
+ */
+export const UNTERMINATED_BLOCK_COMMENT = 'unterminated block comment';
+
+/**
  * N-121 (user decision R85): optional chaining is disallowed (spec/grammar.md).
  * Every tier refuses a `.runar.ts` `?.` with this diagnostic, at the `?`.
  * Only the first `?.` in a file is reported.
@@ -140,6 +147,154 @@ export function unexpectedTokenAfterClassMessage(token: string): string {
  */
 export function staticMethodMessage(name: string): string {
   return `static methods are not allowed in Rúnar contracts; method '${name}' is declared static`;
+}
+
+/**
+ * F-0340 / F-0359: a `static` field on .runar.java. A static field lives on
+ * the class, not the instance, so it is not a contract property; it used to
+ * become an ordinary property (a synthesized constructor parameter, or
+ * mutable state when stateful). `name` is the field name as written in the
+ * source. (.runar.ts drops a static property instead, F-0176.)
+ */
+/**
+ * F-0358: an ordinary .runar.java method named `constructor`. `constructor`
+ * is the AST name of the real constructor, so such a method was installed as
+ * the constructor (Go, Python) or dropped from the method list (TS, Rust,
+ * Ruby, Java) while Zig kept it. The constructor is declared with the class
+ * name.
+ */
+/**
+ * F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
+ * byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
+ * erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")` compiled as
+ * the bare literal.
+ */
+/**
+ * F-0362 (round 2): type arguments after `new` in .runar.java. Generic array
+ * creation is not legal Java (javac: "generic array creation"), and the
+ * arguments used to be skipped, so the verdict depended on whether a nested
+ * `>>` closer was spelled adjacent or spaced.
+ */
+export const JAVA_GENERIC_NEW =
+  "type arguments are not supported after 'new' (generic array creation is not legal Java)";
+
+export const JAVA_FROM_HEX_RECEIVER =
+  'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")';
+
+/**
+ * F-0758: a top-level declaration after the .runar.java contract class. A
+ * .runar.java file declares exactly one class; anything after the contract
+ * class's closing brace used to be silently discarded.
+ */
+/** F-0760: a .runar.java method declared without a body (`void f(...);`,
+ * abstract or not). It used to be given an empty body by TS, Go, Zig and Java. */
+export function javaMethodWithoutBody(name: string): string {
+  return `method '${name}' has no body; a .runar.java method must be declared with a body`;
+}
+
+export const JAVA_EXTRA_TOP_LEVEL_DECLARATION =
+  'only one class declaration is allowed in a .runar.java file; nothing may follow the contract class';
+
+export const JAVA_METHOD_NAMED_CONSTRUCTOR =
+  "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
+
+export function staticFieldMessage(name: string): string {
+  return `static fields are not allowed in Rúnar contracts; field '${name}' is declared static`;
+}
+
+/**
+ * F-0176: a .runar.ts property whose name is not an identifier (a quoted,
+ * numeric or computed name). The TS and Go tiers used to take `'count'` for a
+ * second state field (TS) or drop it (Go); the other five refused it, each in
+ * its own words. Shared wording, all seven tiers.
+ */
+export const NON_IDENTIFIER_MEMBER_NAME =
+  'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
+
+/**
+ * F-0255: a `public` get/set accessor on .runar.ts. An accessor is never a
+ * contract method (ts-morph's getMethods() returns none, so it is ignored);
+ * a `public` one reads as a spending path that would silently not exist.
+ * Shared wording with the six other tiers.
+ */
+export function publicAccessorMessage(name: string): string {
+  return `accessor '${name}' is declared public: a get/set accessor is not a contract method and never a spending entry point; declare a public method instead`;
+}
+
+/**
+ * F-0035: `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
+ * `name = expr` whose name is not yet a local of the method DECLARES one. When
+ * the name is a parameter and the statement sits in an if branch or a loop
+ * body, that declaration is block-local: reads after the block see the
+ * caller's argument, not the value just written. Every tier's Python and Ruby
+ * parser refuses it with this diagnostic. `name` is the parameter as written
+ * in the source. (The same statement at the top level of a method is refused
+ * by the validator's re-declaration rule.)
+ */
+/**
+ * F-0260: a local declaration with no initializer is refused. spec/grammar.md's
+ * VariableDeclaration production requires `= Expression`. This is the text the
+ * .runar.ts parser (01-parse.ts) has always used; the other surfaces that can
+ * spell an uninitialised local share it. Defaulting the local to 0 instead
+ * turned `assert(paid >= fee)` into `paid >= 0`. `name` is the variable name
+ * as written in the source.
+ */
+export function missingInitializerMessage(name: string): string {
+  return `Variable '${name}' must have an initializer`;
+}
+
+/**
+ * X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
+ * `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
+ * null value, and mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
+ * into `paid >= 0`. The `-> None` return annotation is not a value and stays
+ * legal.
+ */
+export const PY_NONE_VALUE = 'None is not supported: Rúnar has no null value; initialise with an explicit value';
+
+/**
+ * F-0428: a `.runar.py` / `.runar.rb` `for` loop whose variable already names
+ * a parameter or a local of the method. Python and Ruby leave the last
+ * iterated value bound after the loop; Rúnar scopes the loop variable to the
+ * unrolled body, so a read after the loop saw the pre-loop value (or the
+ * caller's argument). Refused rather than lowered. `name` is the loop variable
+ * as written in the source.
+ */
+export function loopVariableRebindMessage(name: string): string {
+  return `for-loop variable '${name}' already names a parameter or local variable of this method, or a property of the contract: `
+    + 'Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable '
+    + 'to the loop body, so a read after the loop would see the old value. '
+    + 'Give the loop variable a name of its own.';
+}
+
+/**
+ * F-0429: a `.runar.rb` `runar_public` or `params` line that is not followed
+ * by the `def` it describes. The parsers kept it pending across a `prop`, a
+ * bare `private` / `public` marker or the end of the class, so a later helper
+ * became a public spending path (the native DSL attaches it to the `prop`'s
+ * reader, or to nothing). `directive` is `runar_public` or `params`.
+ */
+export function danglingRubyMethodDirectiveMessage(directive: string): string {
+  return `'${directive}' must be followed directly by the 'def' of the method it describes `
+    + "(only 'runar_public', 'params' or 'runar_sighash' may come between); "
+    + "a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. "
+    + 'Move it to the line above the method it describes.';
+}
+
+/**
+ * F-0432: `.runar.py` `bytes.fromhex(...)` takes exactly one str literal. Any
+ * other argument used to be read as text: an identifier's NAME became the hex
+ * (`bytes.fromhex(ab)` pushed 0xab and ignored the parameter `ab`), a bytes
+ * literal's bytes became the hex (CPython raises TypeError), and an empty call
+ * became an empty ByteString.
+ */
+export const PY_FROMHEX_STRING_LITERAL = 'expected a string literal in bytes.fromhex()';
+
+export function parameterRebindInBlockMessage(name: string): string {
+  return `'${name}' is a method parameter, and this format has no declaration keyword: `
+    + 'assigning to it inside an if branch or loop body would declare a new block-local variable '
+    + 'and leave the parameter unchanged after the block. '
+    + 'Copy the parameter into a local variable before the block and assign to that instead.';
 }
 
 /**

@@ -114,18 +114,57 @@ const EXECUTING: Record<string, Coverage> = {
 const REMAINING_REASON =
   'Go-only by project policy; no spend-oracle executing coverage yet. Listed so dropping the name is loud.';
 
+/**
+ * The reviewed set of Go-only builtins that still have NO executing coverage,
+ * declared by hand and independent of EXECUTING. It used to be computed as
+ * GO_ONLY minus EXECUTING and compared with `21 - |EXECUTING|`, which holds by
+ * construction: deleting an EXECUTING mapping silently moved the name into the
+ * "leftover" set and the count assertion still passed (F-0862). Now the two
+ * sides are declared separately and must partition GO_ONLY exactly, so
+ * removing a mapping fails with that builtin's name, and promoting a name to
+ * EXECUTING without removing it from here fails too.
+ *
+ * Promoting a name: add its EXECUTING entry (with a registered test marker) and
+ * delete it from this list in the same change.
+ */
+const REMAINING = [
+  'kbExt4Mul1', 'kbExt4Mul2', 'kbExt4Mul3',
+  'kbExt4Inv1', 'kbExt4Inv2', 'kbExt4Inv3',
+  'bn254G1ScalarMul',
+] as const;
+
+const dupes = (xs: readonly string[]) => xs.filter((x, i) => xs.indexOf(x) !== i);
+
 describe('Go-only builtin executing-coverage ratchet', () => {
   it('lists exactly 21 names', () => {
     expect(GO_ONLY.length).toBe(21);
+    expect(dupes(GO_ONLY), 'GO_ONLY has duplicates').toEqual([]);
   });
 
-  it('every name is either executing or remaining — no silent third state', () => {
-    const leftover: string[] = [];
-    for (const name of GO_ONLY) {
-      if (!(name in EXECUTING)) leftover.push(name);
-    }
-    expect(leftover.length, leftover.join(', ')).toBe(21 - Object.keys(EXECUTING).length);
-    for (const name of leftover) {
+  it('every name is either executing or remaining, in exactly one of them', () => {
+    const executing = Object.keys(EXECUTING);
+    expect(dupes(REMAINING), 'REMAINING has duplicates').toEqual([]);
+    // No name may be claimed both ways.
+    expect(
+      REMAINING.filter((n) => n in EXECUTING),
+      'in both EXECUTING and REMAINING: promote by deleting from REMAINING',
+    ).toEqual([]);
+    // Neither side may name a builtin outside the 21-name policy list.
+    expect(
+      executing.filter((n) => !(GO_ONLY as readonly string[]).includes(n)),
+      'EXECUTING names a builtin that is not in GO_ONLY',
+    ).toEqual([]);
+    expect(
+      REMAINING.filter((n) => !(GO_ONLY as readonly string[]).includes(n)),
+      'REMAINING names a builtin that is not in GO_ONLY',
+    ).toEqual([]);
+    // Nothing in GO_ONLY is in neither: a dropped EXECUTING mapping lands here by name.
+    expect(
+      GO_ONLY.filter((n) => !(n in EXECUTING) && !(REMAINING as readonly string[]).includes(n)),
+      'in GO_ONLY but neither EXECUTING nor REMAINING (did an execution mapping get dropped?)',
+    ).toEqual([]);
+    expect(executing.length + REMAINING.length).toBe(GO_ONLY.length);
+    for (const name of REMAINING) {
       expect(REMAINING_REASON.length).toBeGreaterThan(10);
       expect(name.startsWith('kb') || name.startsWith('bn254')).toBe(true);
     }

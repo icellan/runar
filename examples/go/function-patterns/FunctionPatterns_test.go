@@ -14,6 +14,61 @@ func newContract() *FunctionPatterns {
 	}
 }
 
+// assertionFailed is the panic value runar.Assert raises on a false condition.
+const assertionFailed = "runar: assertion failed"
+
+// refusalOf runs fn and classifies how it ended: refused is true only for the
+// contract assertion, unrelated carries any other panic value (F-1258).
+func refusalOf(fn func()) (refused bool, unrelated any) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r == assertionFailed {
+				refused = true
+			} else {
+				unrelated = r
+			}
+		}
+	}()
+	fn()
+	return false, nil
+}
+
+// mustRefuse requires fn to be refused by the contract's own assertion; an
+// unrelated panic (index error, nil dereference, a fixture helper) fails the test.
+func mustRefuse(t *testing.T, what string, fn func()) {
+	t.Helper()
+	refused, unrelated := refusalOf(fn)
+	if unrelated != nil {
+		t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", what, unrelated)
+	}
+	if !refused {
+		t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+	}
+}
+
+// The helper itself: an unrelated panic must not be classed as a refusal.
+func TestRefusalOf_ClassifiesPanics(t *testing.T) {
+	if refused, unrelated := refusalOf(func() { panic("index out of range") }); refused || unrelated != "index out of range" {
+		t.Fatalf("an unrelated panic must not count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() { runar.Assert(false) }); !refused || unrelated != nil {
+		t.Fatalf("runar.Assert(false) must count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() {}); refused || unrelated != nil {
+		t.Fatalf("a normal return is neither: refused=%v unrelated=%v", refused, unrelated)
+	}
+}
+
+// requireOwnerSigValid proves, OUTSIDE the refusal boundary, that the owner
+// check inside requireOwner passes, so the only assertions left that can fire
+// in Deposit/Withdraw are the amount and balance guards (F-1258).
+func requireOwnerSigValid(t *testing.T, c *FunctionPatterns, sig runar.Sig) {
+	t.Helper()
+	if !runar.CheckSig(sig, c.Owner) {
+		t.Fatal("fixture error: the owner signature does not verify")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Public method: Deposit
 // ---------------------------------------------------------------------------
@@ -36,22 +91,33 @@ func TestDeposit_Multiple(t *testing.T) {
 	}
 }
 
+// F-1258: with a valid owner signature the only assertion that can refuse a
+// non-positive deposit is amount > 0, and a refused call leaves the balance
+// untouched. A neighbouring valid deposit through the same contract is accepted.
 func TestDeposit_RejectsZero(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic for zero deposit")
-		}
-	}()
-	newContract().Deposit(ownerSig(), 0)
+	c, sig := newContract(), ownerSig()
+	requireOwnerSigValid(t, c, sig)
+	mustRefuse(t, "zero deposit", func() { c.Deposit(sig, 0) })
+	if c.Balance != 10000 {
+		t.Fatalf("a refused deposit changed the balance to %d", c.Balance)
+	}
+	c.Deposit(sig, 1)
+	if c.Balance != 10001 {
+		t.Fatalf("the neighbouring valid deposit gave %d, want 10001", c.Balance)
+	}
 }
 
 func TestDeposit_RejectsNegative(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic for negative deposit")
-		}
-	}()
-	newContract().Deposit(ownerSig(), -100)
+	c, sig := newContract(), ownerSig()
+	requireOwnerSigValid(t, c, sig)
+	mustRefuse(t, "negative deposit", func() { c.Deposit(sig, -100) })
+	if c.Balance != 10000 {
+		t.Fatalf("a refused deposit changed the balance to %d", c.Balance)
+	}
+	c.Deposit(sig, 1)
+	if c.Balance != 10001 {
+		t.Fatalf("the neighbouring valid deposit gave %d, want 10001", c.Balance)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -83,23 +149,38 @@ func TestWithdraw_FullBalance(t *testing.T) {
 	}
 }
 
+// F-1258: amount > 0 holds and the owner signature verifies, so the
+// total <= balance guard is the one that refuses; the balance is unchanged.
 func TestWithdraw_InsufficientBalance(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic for insufficient balance")
-		}
-	}()
-	newContract().Withdraw(ownerSig(), 20000, 0)
+	c, sig := newContract(), ownerSig()
+	requireOwnerSigValid(t, c, sig)
+	mustRefuse(t, "withdraw 20000 from 10000", func() { c.Withdraw(sig, 20000, 0) })
+	if c.Balance != 10000 {
+		t.Fatalf("a refused withdrawal changed the balance to %d", c.Balance)
+	}
+	c.Withdraw(sig, 10000, 0) // the neighbouring valid call: the full balance
+	if c.Balance != 0 {
+		t.Fatalf("the neighbouring valid withdrawal gave %d, want 0", c.Balance)
+	}
 }
 
 func TestWithdraw_FeeExceedsBalance(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic when amount+fee exceeds balance")
-		}
-	}()
-	// 10000 balance, withdraw 10000 with 100 bps fee = 100 -> total 10100 > 10000
-	newContract().Withdraw(ownerSig(), 10000, 100)
+	c, sig := newContract(), ownerSig()
+	requireOwnerSigValid(t, c, sig)
+	// 10000 balance, withdraw 10000 with 100 bps fee = 100 -> total 10100 > 10000.
+	// The amount alone fits the balance (10000 <= 10000), so only the fee can
+	// push the total over: this is the fee-sensitive overdraft.
+	if fee := runar.PercentOf(10000, 100); fee != 100 || 10000+fee <= c.Balance {
+		t.Fatalf("fixture error: fee %d does not push the total over the balance", fee)
+	}
+	mustRefuse(t, "withdraw 10000 at 100 bps from 10000", func() { c.Withdraw(sig, 10000, 100) })
+	if c.Balance != 10000 {
+		t.Fatalf("a refused withdrawal changed the balance to %d", c.Balance)
+	}
+	c.Withdraw(sig, 9900, 100) // neighbouring valid call: 9900 + 99 = 9999 <= 10000
+	if c.Balance != 1 {
+		t.Fatalf("the neighbouring valid withdrawal gave %d, want 1", c.Balance)
+	}
 }
 
 // ---------------------------------------------------------------------------

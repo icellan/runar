@@ -379,6 +379,40 @@ early** — see §4.7, whose premises are unconditional. `return` is therefore a
 private-helper construct: a `return` in a public method is a compile error
 (`spec/grammar.md` §6).
 
+Because nothing terminates a sequence early, a `return` is only meaningful when
+no statement can run after it. The compiler enforces that: in a private method
+a `return` MUST be in **tail position**, and any other `return` is a compile
+error (`conformance/negatives/f0040-non-tail-return.test.ts`). A `return` is in
+tail position when it is
+
+- the last statement of the method body; or
+- the last statement of an arm of an `if` that is itself in tail position
+  (the last statement of the body, or of such an arm); or
+- the last statement of the then-arm of a **guard**: an `if` with no `else`,
+  followed by more statements, whose then-arm ends in a `return` (or in an
+  `if`/`else` whose arms both end in one). The compiler reads
+  `if (c) { ...; return x; } rest` as `if (c) { ...; return x; } else { rest }`,
+  so `rest` is in tail position too. This is the one early-exit shape the
+  language has, and it is a rewrite, not a jump.
+
+A `return` inside a loop body, inside an `if` that is neither of the above, or
+followed by another statement is refused. Before this rule such a `return` was
+accepted and did not exit: the statements after it still ran and the last
+`return` reached supplied the value, so
+
+```typescript
+private ok(a: bigint, b: bigint): boolean {
+  if (a > 0n) {
+    if (b !== this.secret) { return false; }   // refused: not in tail position
+  }
+  return true;
+}
+```
+
+compiled to a helper that is always `true`. Write it as an `if`/`else`, or as
+guards at the top level of the helper (`if (a <= 0n) { return true; }
+return b === this.secret;`).
+
 ### 4.7 Statement Sequences
 
 ```
@@ -389,13 +423,15 @@ private-helper construct: a `return` in a public method is a compile error
 ```
 
 `S2` is evaluated unconditionally: nothing in `S1` can skip it. Rúnar has no
-early exit, no `break` and no `continue` (`spec/grammar.md` §9).
+early exit, no `break` and no `continue` (`spec/grammar.md` §9). The guard form
+of §4.6 is not an exception: there `S2` is moved into the `else` arm before
+this rule applies.
 
 ---
 
 ## 5. Assert Semantics
 
-The `assert` built-in is central to Rúnar. Every public method must end with an `assert` call (or a sequence of asserts).
+The `assert` built-in is central to Rúnar. Every public method of a `SmartContract` must end with an `assert` call (or a sequence of asserts). An `UnsafeSmartContract` method may instead end with a terminal `asm({...})` whose `out_arity` is 1; a `StatefulSmartContract` method that changes state or emits an output has no such requirement, because the compiler appends the state-continuation check after its body; a terminal stateful method (no state change, no output) must still end with an `assert` (see `spec/grammar.md` §6).
 
 ### 5.1 Basic Assert
 
@@ -439,9 +475,11 @@ If `assert` is the **final** statement in the public method, `OP_VERIFY` may be 
 When a contract has a single public method, the locking script is simply the compiled body of that method. The unlocking script pushes the method's parameters onto the stack.
 
 ```
-Unlocking Script: <param_n> ... <param_2> <param_1>
+Unlocking Script: <param_1> <param_2> ... <param_n>
 Locking Script:   <compiled_method_body>
 ```
+
+Parameters are pushed in declaration order: the first parameter ends up deepest on the stack and the last parameter on top. For `unlock(sig, pubKey)` the unlocking script is `<sig> <pubKey>`, and `pubKey` is the top element that the P2PKH locking script's `OP_DUP OP_HASH160` hashes.
 
 ### 6.2 Multiple Public Methods
 

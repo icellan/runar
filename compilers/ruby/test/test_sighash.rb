@@ -75,6 +75,9 @@ class TestSighash < Minitest::Test
 
   def test_rejects_two_base_types
     assert SD.parse_sighash_flags('SINGLE|ALL')[:error]
+    # F-0372: FORKID is present, so the only thing wrong is the two base types;
+    # the refusal must name that, not an unrelated rule.
+    assert_match(/cannot combine base types \(SINGLE\|ALL\)/, SD.parse_sighash_flags('SINGLE|ALL|FORKID')[:error])
   end
 
   def test_rejects_no_base_type
@@ -88,6 +91,8 @@ class TestSighash < Minitest::Test
   def test_rejects_empty
     assert SD.parse_sighash_flags('')[:error]
     assert SD.parse_sighash_flags('   ')[:error]
+    assert_match(/requires at least one flag/, SD.parse_sighash_flags('')[:error])
+    assert_match(/requires at least one flag/, SD.parse_sighash_flags('   ')[:error])
   end
 
   def test_rejects_missing_forkid

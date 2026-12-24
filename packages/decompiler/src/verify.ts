@@ -41,12 +41,20 @@ export function verifyDecompilation(
   opts: VerifyOptions = {},
 ): VerifyResult {
   const fileName = opts.fileName ?? '_Recovered.runar.ts';
-  const result = compile(candidate, {
-    fileName,
-    disableConstantFolding: opts.disableConstantFolding ?? opts.strict ?? false,
-    disablePeephole: opts.strict ?? false,
-    disableEcOptimizer: opts.strict ?? false,
-  });
+  // A compiler throw is a verdict, not an escape: callers (decompile(), the
+  // refinement loop) treat the result as data. Mirrors verifyDecompilationAnf.
+  let result: ReturnType<typeof compile>;
+  try {
+    result = compile(candidate, {
+      fileName,
+      disableConstantFolding: opts.disableConstantFolding ?? opts.strict ?? false,
+      disablePeephole: opts.strict ?? false,
+      disableEcOptimizer: opts.strict ?? false,
+    });
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { ok: false, kind: 'compile-error', message };
+  }
 
   if (!result.success || !result.scriptHex) {
     const errors = result.diagnostics.filter(d => d.severity === 'error');

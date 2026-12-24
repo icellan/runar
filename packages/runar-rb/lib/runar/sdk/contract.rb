@@ -86,6 +86,15 @@ module Runar
 
         unless restoring
           check_byte_string_ctor_args(artifact, constructor_args)
+          # F-0162: numeric / boolean params take native values; nil is refused for every type.
+          artifact.abi.constructor_params.zip(constructor_args).each do |param, arg|
+            problem = RunarContract.typed_arg_problem(param.type, arg, true)
+            next if problem.nil?
+
+            raise InvalidConstructorArgError,
+                  "RunarContract: constructor arg '#{param.name}' (#{param.type}) " \
+                  "of #{artifact.contract_name} #{problem}"
+          end
           check_pq_pubkey_ctor_args(artifact, constructor_args)
         end
 
@@ -107,7 +116,7 @@ module Runar
         @prev_out_scripts   = {}
         @serialised_outputs = nil
 
-        init_state_from_constructor_args
+        init_state_from_constructor_args(restoring)
       end
 
       # Supply the prev-output locking-script witness for input +input_index+.
@@ -308,8 +317,13 @@ module Runar
         raw_tx = result[:raw_tx] || result['raw_tx']
         output_index = 0
 
-        # Cache the raw tx if available.
-        @provider.cache_tx(txid, raw_tx) if raw_tx && !raw_tx.empty?
+        # Cache the raw tx if available. F-0150: the wallet's raw_tx must hash
+        # to the txid it reported, or the cache would hold another
+        # transaction's bytes under this txid.
+        if raw_tx && !raw_tx.empty?
+          WalletProvider.verify_raw_tx_txid(txid, raw_tx)
+          @provider.cache_tx(txid, raw_tx)
+        end
 
         @current_utxo = Utxo.new(
           txid: txid,
@@ -472,6 +486,16 @@ module Runar
         estimated_inputs  = 1 + extra_input_count + 1
         resolved_args, sig_indices, preimage_index, prevouts_indices =
           resolve_method_args(args, user_params, signer, estimated_inputs: estimated_inputs)
+
+        # F-0162: numeric / boolean args take native values, and no nil
+        # survives auto-resolution (it would be encoded as an empty push).
+        user_params.each_with_index do |param, i|
+          problem = RunarContract.typed_arg_problem(param.type, resolved_args[i], true)
+          next if problem.nil?
+
+          raise ArgumentError,
+                "RunarContract.prepare_call: method '#{method_name}' arg '#{param.name}' (#{param.type}) #{problem}"
+        end
 
         # N-045 (defence in depth): a fixed-width method arg must have its
         # declared width -- a covenant may copy it straight into its state.
@@ -756,6 +780,15 @@ module Runar
             when 'Sig'    then input_args[j] = '00' * 72 if input_args[j].nil?
             when 'PubKey' then input_args[j] = signer.get_public_key if input_args[j].nil?
             end
+            # F-0162: numeric / boolean args take native values, and no nil
+            # survives except the slots filled later (the preimage, allPrevouts).
+            refuse_nil = param.type != 'SigHashPreimage' && !auto_prevouts_param?(param)
+            problem = RunarContract.typed_arg_problem(param.type, input_args[j], refuse_nil)
+            unless problem.nil?
+              raise ArgumentError,
+                    "RunarContract.prepare_call (additional contract input): method '#{method_name}' " \
+                    "arg '#{param.name}' (#{param.type}) #{problem}"
+            end
           end
           input_args
         end
@@ -939,6 +972,9 @@ module Runar
 
         # D25: the ALL|FORKID digest when the covenant mode differs.
         sighash = user_sig_digest(final_preimage, signed_tx, contract_utxo, code_sep_idx, method_name)
+        if (final_preimage.nil? || final_preimage.empty?) && !sig_indices.empty?
+          sighash = no_covenant_user_sig_digest(method_name, signed_tx, contract_utxo, code_sep_idx, parent_stateful)
+        end
 
         prepared = build_prepared_call(
           sighash, final_preimage, signed_tx,
@@ -1208,6 +1244,37 @@ module Runar
         contract
       end
 
+      # F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
+      NUMERIC_ARG_TYPES = %w[bigint int RabinSig RabinPubKey].freeze
+      BOOLEAN_ARG_TYPES = %w[boolean bool].freeze
+
+      # F-0162: check a constructor / method arg against its numeric or boolean
+      # ABI type. +encode_arg+ dispatches on the value, not the type, and treats
+      # every String as hex: the decimal string "800001" for a bigint deadline
+      # was baked as 03 80 00 01 (65664), a decimal Rabin modulus string became
+      # raw bytes, and nil became an empty push. A numeric param takes an
+      # Integer, a boolean param true / false (bool/int cross-typing is
+      # byte-identical and left alone); String, nil, Float and everything else
+      # is refused, never parsed. With +refuse_nil_all+, nil is refused for every
+      # type (callers that auto-resolve nil slots run this after resolving
+      # them). FixedArray leaves are checked one by one. Returns the problem, or
+      # nil. Same rule in all seven SDKs.
+      def self.typed_arg_problem(type, value, refuse_nil_all)
+        leaf = State.unwrap_fixed_array_leaf(type)
+        leaves = type.to_s.strip.start_with?('FixedArray<') && value.is_a?(Array) ? value.flatten : [value]
+        native = ->(v) { v.is_a?(Integer) || v == true || v == false }
+        leaves.each do |v|
+          if NUMERIC_ARG_TYPES.include?(leaf)
+            return 'must be an integer (Integer), not a string or other value' unless native.call(v)
+          elsif BOOLEAN_ARG_TYPES.include?(leaf)
+            return 'must be a boolean, not a string or other value' unless native.call(v)
+          elsif refuse_nil_all && v.nil?
+            return 'must not be nil'
+          end
+        end
+        nil
+      end
+
       # Normalize a UTXO argument to a Utxo struct.
       # @api private
       def self.normalize_utxo(utxo)
@@ -1332,7 +1399,10 @@ module Runar
           end
         end
 
-        if substitutions.any?
+        # F-0141: a code_part_len_slots-only artifact still needs its length
+        # pins patched; skipping this block deployed the template placeholder
+        # and made every spend fail (matches Java ContractScript.buildCodeScript).
+        if substitutions.any? || @artifact.code_part_len_slots.any?
           substitutions.sort_by! { |s| -s[:byte_offset] }
           substitutions.each do |sub|
             hex_offset = sub[:byte_offset] * 2
@@ -1470,23 +1540,179 @@ module Runar
         )
       end
 
+      # F-0083/F1: may public method +method_index+ execute an OP_CODESEPARATOR
+      # of +script_hex+? False only when every separator provably sits inside
+      # ANOTHER public method's dispatch branch (OP_DUP <k> OP_NUMEQUAL OP_IF
+      # OP_DROP .. OP_ELSE for k < n-1, <n-1> OP_NUMEQUALVERIFY .. OP_ENDIF for
+      # the last). Separators outside every branch (e.g. a prologue), a
+      # single-method script, a malformed push or an unrecognised dispatch shape
+      # all answer true, so the caller fails closed.
+      def method_may_execute_code_separator?(script_hex, num_public, method_index)
+        return true unless script_hex.length.even? && script_hex.match?(/\A\h*\z/)
+
+        b = [script_hex].pack('H*').bytes
+        ops = []
+        i = 0
+        while i < b.length
+          o = b[i]
+          hdr = 1
+          n = 0
+          if o.between?(0x01, 0x4b)
+            n = o
+          elsif o == 0x4c && i + 1 < b.length
+            hdr = 2
+            n = b[i + 1]
+          elsif o == 0x4d && i + 2 < b.length
+            hdr = 3
+            n = b[i + 1] | (b[i + 2] << 8)
+          elsif o == 0x4e && i + 4 < b.length
+            hdr = 5
+            n = b[i + 1] | (b[i + 2] << 8) | (b[i + 3] << 16) | (b[i + 4] << 24)
+          elsif [0x4c, 0x4d, 0x4e, 0x65, 0x66].include?(o) # truncated push / OP_VERIF / OP_VERNOTIF
+            return true
+          end
+          e = i + hdr + n
+          return true if e > b.length
+
+          ops << [o, i, e]
+          i = e
+        end
+        seps = ops.each_index.select { |j| ops[j][0] == 0xab }
+        return false if seps.empty?
+        return true if num_public <= 1
+
+        eq = ->(j, h) { j < ops.length && script_hex[ops[j][1] * 2...ops[j][2] * 2] == h }
+        body_end = lambda do |from|
+          depth = 0
+          (from...ops.length).each do |j|
+            case ops[j][0]
+            when 0x63, 0x64 then depth += 1
+            when 0x68
+              return j if depth.zero?
+
+              depth -= 1
+            when 0x67
+              return j if depth.zero?
+            end
+          end
+          -1
+        end
+        others = []
+        p = 0
+        p += 1 while p < ops.length && [0x61, 0xab].include?(ops[p][0]) # OP_NOP / OP_CODESEPARATOR prologue
+        (0...(num_public - 1)).each do |k|
+          return true unless eq.call(p, '76') && eq.call(p + 1, State.encode_script_int(k)) &&
+                             eq.call(p + 2, '9c') && eq.call(p + 3, '63') && eq.call(p + 4, '75')
+
+          finish = body_end.call(p + 5)
+          return true if finish.negative? || ops[finish][0] != 0x67
+
+          others << [p + 5, finish] if k != method_index
+          p = finish + 1
+        end
+        return true unless eq.call(p, State.encode_script_int(num_public - 1)) && eq.call(p + 1, '9d')
+
+        finish = body_end.call(p + 2)
+        return true if finish.negative? || ops[finish][0] != 0x68
+
+        others << [p + 2, finish] if num_public - 1 != method_index
+        seps.any? { |j| others.none? { |a, z| j >= a && j < z } }
+      end
+
+      # F-0083: a stateless Sig method with no checkPreimage has no covenant
+      # preimage, but its user Sigs still need a digest to sign: BIP-143
+      # ALL|FORKID of input 0 over the subscript +call+ signs with (full locking
+      # script unless the contract is parent_stateful).
+      # The parent_stateful arm is not reached by any test: a stateful method
+      # always carries a covenant preimage, so it never gets here.
+      # F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig needs
+      # a post-separator subscript the SDK cannot determine without a covenant
+      # preimage -- fail closed with no digest.
+      def no_covenant_user_sig_digest(method_name, tx_hex, utxo, code_sep_idx, parent_stateful)
+        unless parent_stateful
+          names = get_public_methods.map(&:name)
+          idx = names.index(method_name)
+          return '' if idx.nil? || method_may_execute_code_separator?(utxo.script, names.length, idx)
+        end
+        compute_bip143_sighash(
+          SDK.compute_op_push_tx_preimage(tx_hex, 0, utxo.script, utxo.satoshis,
+                                          parent_stateful ? code_sep_idx : -1, SDK::SIGHASH_ALL_FORKID)
+        )
+      end
+
       # ---------------------------------------------------------------------------
       # Initialisation helpers
       # ---------------------------------------------------------------------------
 
       # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-      def init_state_from_constructor_args
+      # F-0182: a field with initial_value takes its compile-time default; any
+      # other field is seeded from constructor_args[ctor_param_index], the
+      # compiler-declared argument position. Neither +index+ (a declaration
+      # position that counts initialized properties) nor a name match (the
+      # constructor parameter may be named differently, or cross another
+      # property) identifies the argument, so a field carrying neither is
+      # refused rather than guessed. A restore (from_utxo / from_txid) replaces
+      # the whole state with what it decodes from the chain, so it seeds what
+      # it can and refuses nothing.
+      def init_state_from_constructor_args(restoring)
         return if @artifact.state_fields.empty?
 
         @artifact.state_fields.each do |field|
-          if !field.initial_value.nil?
+          # "Both" is checked before the FixedArray branch so the rule is the
+          # same for every field shape (and in every tier).
+          cpi = field.respond_to?(:ctor_param_index) ? field.ctor_param_index : nil
+          if !field.initial_value.nil? && !cpi.nil?
+            next if restoring
+
+            raise ArgumentError,
+                  "RunarContract: state field '#{field.name}' of #{@artifact.contract_name} " \
+                  'carries both initialValue and ctorParamIndex; the artifact is malformed'
+          end
+          if field.respond_to?(:fixed_array) && field.fixed_array
+            if !field.initial_value.nil?
+              @state[field.name] = revive_state_value(field.initial_value, field)
+            elsif !restoring
+              # A constructor parameter can never be a FixedArray, so no
+              # constructor argument can seed one.
+              raise ArgumentError,
+                    "RunarContract: FixedArray state field '#{field.name}' of #{@artifact.contract_name} " \
+                    'has no array initialValue; a constructor parameter cannot be a FixedArray, ' \
+                    'so no constructor argument can seed it'
+            end
+            next
+          end
+          arg_idx, problem = state_field_seed_index(field, @constructor_args.length)
+          if problem
+            next if restoring
+
+            raise ArgumentError, "RunarContract: state field '#{field.name}' of #{@artifact.contract_name} #{problem}"
+          elsif arg_idx.negative?
             @state[field.name] = revive_state_value(field.initial_value, field)
           else
-            param_idx = @artifact.abi.constructor_params.index { |p| p.name == field.name }
-            param_idx = field.index if param_idx.nil? && field.index < @constructor_args.length
-            @state[field.name] = @constructor_args[param_idx] if param_idx && param_idx < @constructor_args.length
+            @state[field.name] = @constructor_args[arg_idx]
           end
         end
+      end
+
+      # F-0182: [-1, nil] for the field's initial_value, [i, nil] for
+      # constructor argument i, or [0, problem] when the field carries both,
+      # neither, or a ctor_param_index that is not an argument position.
+      def state_field_seed_index(field, arg_count)
+        has_init = !field.initial_value.nil?
+        cpi = field.respond_to?(:ctor_param_index) ? field.ctor_param_index : nil
+        return [0, 'carries both initialValue and ctorParamIndex; the artifact is malformed'] if has_init && !cpi.nil?
+        return [-1, nil] if has_init
+
+        if cpi.nil?
+          return [0, 'has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it ' \
+                     'is unknown (artifact predates ctorParamIndex: recompile the contract)']
+        end
+        unless cpi.is_a?(Integer) && cpi >= 0 && cpi < arg_count
+          return [0, "has ctorParamIndex #{cpi.inspect}, which is not a constructor argument position " \
+                     "(0..#{arg_count - 1})"]
+        end
+
+        [cpi, nil]
       end
       # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
 
@@ -1680,6 +1906,9 @@ module Runar
 
         # D25: the ALL|FORKID digest when the covenant mode differs.
         sighash = user_sig_digest(final_preimage, term_tx, contract_utxo, code_sep_idx, method_name)
+        if (final_preimage.nil? || final_preimage.empty?) && !sig_indices.empty?
+          sighash = no_covenant_user_sig_digest(method_name, term_tx, contract_utxo, code_sep_idx, parent_stateful)
+        end
 
         PreparedCall.new(
           sighash: sighash,
@@ -2622,46 +2851,9 @@ module Runar
       # baked into the locking script (e.g. after from_txid populates dummy
       # placeholders).
       def find_codesep_offsets(script_hex)
-        out = []
-        off = 0
-        n = script_hex.length
-        byte_at = lambda do |i|
-          (script_hex[i, 2] || '').to_i(16)
-        end
-        while off + 2 <= n
-          op = byte_at.call(off)
-          byte_pos = off / 2
-          if op == 0xAB
-            out << byte_pos
-            off += 2
-          elsif op >= 0x01 && op <= 0x4B
-            off += 2 + op * 2
-          elsif op == 0x4C
-            break if off + 4 > n
-
-            push_len = byte_at.call(off + 2)
-            off += 4 + push_len * 2
-          elsif op == 0x4D
-            break if off + 6 > n
-
-            lo = byte_at.call(off + 2)
-            hi = byte_at.call(off + 4)
-            push_len = lo | (hi << 8)
-            off += 6 + push_len * 2
-          elsif op == 0x4E
-            break if off + 10 > n
-
-            b0 = byte_at.call(off + 2)
-            b1 = byte_at.call(off + 4)
-            b2 = byte_at.call(off + 6)
-            b3 = byte_at.call(off + 8)
-            push_len = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
-            off += 10 + push_len * 2
-          else
-            off += 2
-          end
-        end
-        out
+        # X-0043: the walker lives in oppushtx.rb so compute_op_push_tx can
+        # check a code_separator_index against the same offsets.
+        SDK.find_codesep_offsets(script_hex)
       end
 
       def has_code_separator?

@@ -472,8 +472,12 @@ export class WalletProvider<W extends WalletInterface = WalletClient> implements
       const txid = result.txid || '';
       if (txid) this.txCache.set(txid, rawHex);
 
+      // F-0156: broadcast the BEEF-parsed tx itself. fromAtomicBEEF linked
+      // each input to its parent from the wallet's BEEF; re-parsing rawHex
+      // dropped those links, so broadcastTx had to re-fetch parents this
+      // provider has never seen (the wallet's own UTXOs) and failed.
       try {
-        await this.broadcastTx(Transaction.fromHex(rawHex));
+        await this.broadcastTx(tx);
       } catch (e) {
         throw new Error(
           `WalletProvider.ensureFunding: funding tx broadcast failed, the funding UTXO ` +

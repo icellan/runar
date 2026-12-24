@@ -1728,8 +1728,14 @@ module RunarCompiler
           return Identifier.new(name: tok.value, source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end
 
+        # F-0724: nothing in this surface can start an expression with this
+        # token. It used to become an Identifier named after it (`b := )`
+        # failed later as "Undefined variable ')'", and .runar.zig `_ = ;`
+        # compiled). Reported as the TS reference does.
+        @errors << Frontend.lex_error("Unexpected token in expression: '#{tok.value.to_s.empty? ? tok.kind : tok.value}'",
+                                      @file_name, tok.line, tok.col)
         advance
-        Identifier.new(name: tok.value || "unknown")
+        BigIntLiteral.new(value: 0)
       end
 
       # -- Postfix chain (. [] ()) ------------------------------------------
@@ -1991,12 +1997,21 @@ module RunarCompiler
         (body || []).each { |stmt| _collect_mutated_in_stmt(stmt, out) }
       end
 
+      # The property an assignment target writes: `self.p` and also an
+      # indexed write into it, `self.p[i]` or `self.p[i][j]` (F-0132). Only
+      # the indexed object is followed; a property read inside an index
+      # expression is not a write. nil when the target is no property.
+      def _written_property(target)
+        node = target
+        node = node.object while node.is_a?(IndexAccessExpr)
+        node.is_a?(PropertyAccessExpr) ? node.property : nil
+      end
+
       def _collect_mutated_in_stmt(stmt, out)
         case stmt
         when AssignmentStmt
-          if stmt.target.is_a?(PropertyAccessExpr)
-            out.add(stmt.target.property)
-          end
+          written = _written_property(stmt.target)
+          out.add(written) if written
           _collect_mutated_in_expr(stmt.target, out)
           _collect_mutated_in_expr(stmt.value, out)
         when VariableDeclStmt
@@ -2062,6 +2077,10 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+      lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
+      return lone_cr unless lone_cr.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_zig_tokens(source, file_name, lex) }, lex

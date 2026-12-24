@@ -285,12 +285,14 @@ State fields are described separately from the ABI but are included in the artif
         {
             "name": "counter",
             "type": "bigint",
-            "index": 0
+            "index": 0,
+            "ctorParamIndex": 0
         },
         {
             "name": "owner",
             "type": "PubKey",
-            "index": 1
+            "index": 1,
+            "ctorParamIndex": 1
         }
     ]
 }
@@ -302,7 +304,9 @@ State fields are described separately from the ABI but are included in the artif
 |---|---|---|
 | `name` | `string` | Property name |
 | `type` | `string` | Rúnar type (same encoding as ABI types) |
-| `index` | `number` | Position in state serialization (0-based) |
+| `index` | `number` | Declaration position of the property among ALL contract properties (after `FixedArray` expansion), initialized and readonly properties included. Use it only to order state fields: it is monotonic but neither 0-based-contiguous nor a constructor-argument position |
+| `ctorParamIndex` | `number` (optional) | Position in `abi.constructor.params` of the constructor argument that seeds this field at deploy, i.e. its position among the properties that have no `initialValue`, the expanded leaves of one `FixedArray` counted once (for any source-compiled contract this is also the position `constructorSlots[].paramIndex` uses, since no constructor parameter can be a `FixedArray`). Present exactly when `initialValue` is absent. SDKs seed the field from `constructorArgs[ctorParamIndex]` and refuse a field that carries neither `initialValue` nor `ctorParamIndex` (an artifact that predates the field must be recompiled) |
+| `initialValue` | (optional) | Compile-time default of an initialized property; the field is not a constructor argument |
 
 ### 6.3 State Serialization Format
 

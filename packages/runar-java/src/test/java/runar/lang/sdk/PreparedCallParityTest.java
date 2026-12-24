@@ -170,7 +170,10 @@ class PreparedCallParityTest {
             ScriptUtils.bytesToHex(s.pubKey()), BigInteger.valueOf(100), BigInteger.ZERO, "abcd");
         Fixture a = fixture("artifacts/token-ft.runar.json", null, ctor);
         Fixture b = fixture("artifacts/token-ft.runar.json", null, ctor);
-        String to = ScriptUtils.bytesToHex(a.signer().pubKey());
+        // F-0899: the recipient is a key DIFFERENT from the sender's, so a
+        // path that confuses sender and recipient cannot agree with call().
+        String to = ScriptUtils.bytesToHex(new LocalSigner(
+            "0000000000000000000000000000000000000000000000000000000000000002").pubKey());
         List<Object> args = java.util.Arrays.asList(null, to, BigInteger.valueOf(1_000));
 
         RunarContract.CallOutcome called = a.contract().call("send", args, null, a.provider(), a.signer());

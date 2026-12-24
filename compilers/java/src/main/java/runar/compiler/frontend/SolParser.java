@@ -83,6 +83,11 @@ public final class SolParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         Parser p = new Parser(filename);
         List<String> lex = new ArrayList<>();
         p.tokens = tokenize(source, filename, lex);
@@ -1113,6 +1118,9 @@ public final class SolParser {
             if (match(TOK_ASSIGN)) {
                 init = parseExpression();
             } else {
+                // F-0260: refused (spec/grammar.md requires an initializer); the
+                // zero placeholder only keeps the AST well-formed after the error.
+                addError(LexDiag.missingInitializer(loc, varName));
                 init = new BigIntLiteral(BigInteger.ZERO);
             }
 

@@ -48,21 +48,24 @@ var fpModulus = fp.Modulus()
 //     implies subgroup membership and gnark's G1 IsInSubGroup is literally
 //     IsOnCurve — no separate call is made.
 //
+//   - IC entries are not the identity (F-0085). The on-chain MSM-binding verifier
+//     bakes each IC point in as an affine constant and has no identity
+//     handling for it: IC[0] = (0,0) makes the compiler's folded starting
+//     accumulator the identity (it panicked while emitting the script), and
+//     IC[i+1] = (0,0) is fed to a scalar ladder that assumes an on-curve base,
+//     so the on-chain accumulator stops matching the off-chain one and that
+//     slot's scalar is no longer bound. A pin on such a slot also binds
+//     nothing while still counting as a pin. A circuit with an unused
+//     public-input wire can legitimately have an identity column; such a key
+//     is refused here anyway, because this verifier cannot bind it. Real SP1
+//     keys have no identity IC entry.
+//
 // WHAT IS DELIBERATELY NOT ENFORCED
 //
 //   - That α, β, γ, δ are the discrete logs produced by the circuit's trusted
 //     setup, or that IC corresponds to this circuit. No local check can decide
 //     that; it is a property of the setup ceremony and of whoever hands you the
 //     file. Everything here rules out malformed keys, not wrong ones.
-//
-//   - IC entries at infinity. An IC column of (0,0) means that public input has
-//     no effect on the verification equation. That is a red flag, but it is
-//     mathematically legal for a circuit whose public-input wire is unused, so
-//     rejecting it would refuse a valid production key. IC entries are held to
-//     canonical-coordinate and on-curve only. (Separately, the compiler-side
-//     config builder pads IC to six entries with (0,0) of its own accord —
-//     compilers/go/compiler/groth16_wa.go — which is why forbidding it here
-//     would buy nothing anyway.)
 //
 //   - Any relation BETWEEN points (γ ≠ δ, α ≠ O, distinctness of IC entries).
 //     A correct setup makes collisions negligible and none of them is a
@@ -113,9 +116,10 @@ func validateVKCoord(v *big.Int, field, coord string) error {
 	return nil
 }
 
-// validateVKG1 checks one G1 point. allowInfinity permits the (0,0) encoding
-// of the identity — true only for IC entries, see Validate's doc comment.
-func validateVKG1(p [2]*big.Int, field string, allowInfinity bool) error {
+// validateVKG1 checks one G1 point. The (0,0) encoding of the identity is
+// refused for every G1 point; isIC only selects the diagnostic, see Validate's
+// doc comment.
+func validateVKG1(p [2]*big.Int, field string, isIC bool) error {
 	if err := validateVKCoord(p[0], field, "x"); err != nil {
 		return err
 	}
@@ -130,8 +134,11 @@ func validateVKG1(p [2]*big.Int, field string, allowInfinity bool) error {
 	// gnark maps the (0,0) encoding to Z=0 in Jacobian coordinates, for which
 	// IsOnCurve is vacuously true — so infinity must be tested separately.
 	if g.IsInfinity() {
-		if allowInfinity {
-			return nil
+		if isIC {
+			return fmt.Errorf(
+				"%s: point at infinity (0,0); the MSM-binding verifier has no identity "+
+					"handling for IC points, so this public-input column would not be bound "+
+					"(or, for ic[0], the verifier cannot be emitted)", field)
 		}
 		return fmt.Errorf(
 			"%s: point at infinity (0,0); its pairing factor is the identity, "+

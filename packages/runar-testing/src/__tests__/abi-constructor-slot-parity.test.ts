@@ -71,7 +71,8 @@
  * The negative control (arguments deliberately swapped by the caller) pins that
  * the check can actually fail.
  *
- * A missing toolchain FAILS this suite rather than skipping it.
+ * A missing toolchain FAILS this suite in CI (CI=true / RUNAR_REQUIRE_NATIVE_COMPILERS=1);
+ * on an unbuilt dev clone the native blocks are SKIPPED, visibly (F-0154).
  */
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -82,6 +83,7 @@ import { compile } from 'runar-compiler';
 import { RunarContract, MockProvider, LocalSigner } from 'runar-sdk';
 import { PrivateKey } from '@bsv/sdk';
 import { ScriptVM } from '../index.js';
+import { describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-abi-slot-'));
@@ -441,7 +443,7 @@ describe('NEW-002: every constructor parameter owns exactly one constructor slot
   });
 
   for (const tier of NATIVE_TIERS) {
-    describe(tier.name, () => {
+    describeNative([tier.name], tier.name, () => {
       for (const c of REJECT) {
         it(`rejects: ${c.label}`, () => {
           const r = tier.run(write(`${tier.name}-${c.file}`, c.src));

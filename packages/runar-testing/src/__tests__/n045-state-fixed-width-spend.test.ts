@@ -62,6 +62,7 @@ import { STATE_FIELD_WIDTHS } from 'runar-ir-schema';
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { itNative, describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n045-'));
@@ -251,7 +252,7 @@ const HIJACK_ROOT = '22'.repeat(32) + STRANGER.pubKey + '22';
 for (const tier of TIERS) {
   for (const disableFold of [true, false]) {
     for (const c of CONTRACTS) {
-      describe(`N-045 [${tier}, fold ${disableFold ? 'off' : 'on'}, ${c.label}] — fixed-width state is width-checked`, () => {
+      describeNative([tier], `N-045 [${tier}, fold ${disableFold ? 'off' : 'on'}, ${c.label}] — fixed-width state is width-checked`, () => {
         const artifact = artifactFor(tier, c.src, FILE, disableFold);
 
         it('ATTACK: a stranger\'s 66-byte root (R || strangerPK || 22) -> updateRoot REJECTED', async () => {
@@ -328,7 +329,7 @@ class WidthProbe extends StatefulSmartContract {
 describe('N-045 — every tier width-checks every fixed-width mutable field', () => {
   for (const tier of TIERS) {
     for (const [type, width] of FIXED_WIDTH_TYPES) {
-      it(`[${tier}] ${type}: OP_SIZE ${width} OP_NUMEQUALVERIFY before the continuation`, () => {
+      itNative([tier], `[${tier}] ${type}: OP_SIZE ${width} OP_NUMEQUALVERIFY before the continuation`, () => {
         const a = artifactFor(tier, widthProbeSource(type), 'WidthProbe.runar.ts', true);
         const pattern = '8201' + width.toString(16).padStart(2, '0') + '9d';
         // Byte-aligned occurrences only (an odd hex offset is not an opcode).

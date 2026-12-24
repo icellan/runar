@@ -47,11 +47,18 @@ import {
   checkReturnType,
   declaredReturnType,
   makeDiagnostic,
+  staticFieldMessage,
+  JAVA_METHOD_NAMED_CONSTRUCTOR,
+  JAVA_EXTRA_TOP_LEVEL_DECLARATION,
+  javaMethodWithoutBody,
+  JAVA_FROM_HEX_RECEIVER,
+  JAVA_GENERIC_NEW,
   staticMethodMessage,
+  UNTERMINATED_BLOCK_COMMENT,
   UNTERMINATED_STRING_LITERAL,
 } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
-import { assertSourceWithinLimits, NestingCounter, withNestingLimit } from './source-limits.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 
 // ---------------------------------------------------------------------------
@@ -138,10 +145,14 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
     // Block comments (includes Javadoc /** ... */)
     if (ch === '/' && peekN(1) === '*') {
       advance(); advance();
+      let closed = false;
       while (pos < source.length) {
-        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); break; }
+        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); closed = true; break; }
         advance();
       }
+      // F-0386: an unclosed comment is reported at its opening `/*` (it used
+      // to swallow the rest of the file silently).
+      if (!closed) errors.push(makeDiagnostic(UNTERMINATED_BLOCK_COMMENT, 'error', { file, line: l, column: c }));
       continue;
     }
 
@@ -359,6 +370,101 @@ class JavaParser {
     const t = this.current();
     return { file: this.file, line: t.line, column: t.column };
   }
+  /**
+   * F-0360: consume a declaration-header type list (`implements` / `throws`):
+   * one or more comma-separated, optionally dot-qualified type names, with a
+   * type-argument list when `generics` is set. Anything else is reported at
+   * the offending token; the caller then expects the body.
+   */
+  private skipTypeNameList(generics: boolean): void {
+    this.pendingTypeArgClosers = 0;
+    for (;;) {
+      if (!this.skipHeaderType(generics, false)) return;
+      if (this.pendingTypeArgClosers > 0) {
+        // `Foo<Bar>>`: a closer with no type-argument list left to close.
+        this.pendingTypeArgClosers = 0;
+        this.errorAt(this.current(), `unexpected '>' after a type-argument list`);
+        return;
+      }
+      if (!this.match(',')) return;
+    }
+  }
+
+  /**
+   * F-0360 (round 2): `>` tokens still owed by a `>>` / `>>>` that closed
+   * more than one type-argument list.
+   */
+  private pendingTypeArgClosers = 0;
+
+  /**
+   * F-0363 (round 3): whether the callee of the call `buildCallExpr` is
+   * building was written with identifiers and dots alone. Set by
+   * `parsePostfix` immediately before each call it builds.
+   */
+  private calleeIsNameChain = false;
+
+  /**
+   * F-0360 (round 2): one header type, `Name(.Name)*` with an optional
+   * type-argument list and, inside type arguments, `[]` suffixes. Returns
+   * false after reporting when the type is malformed.
+   */
+  private skipHeaderType(generics: boolean, inArgs: boolean): boolean {
+    const t = this.current();
+    if (t.type !== 'ident') {
+      this.errorAt(t, `expected a type name, got '${t.value || t.type}'`);
+      return false;
+    }
+    this.advance();
+    while (this.current().type === '.' && this.lookahead(1).type === 'ident') {
+      this.advance();
+      this.advance();
+    }
+    if (generics && this.current().type === '<') {
+      // F-213: one counted nesting level per type-argument list (security
+      // review: `implements A<A<A<...` used to recurse unbounded).
+      if (!this.nest.nested(this.loc(), () => this.skipTypeArgs())) return false;
+    }
+    while (inArgs && this.pendingTypeArgClosers === 0
+        && this.current().type === '[' && this.lookahead(1).type === ']') {
+      this.advance();
+      this.advance();
+    }
+    return true;
+  }
+
+  /**
+   * F-0360 (round 2): a type-argument list `<A, ? extends B, C<D>[]>`. The
+   * first-round version counted angle brackets and stepped over every other
+   * token (braces included); now each argument must be a type or a wildcard.
+   */
+  private skipTypeArgs(): boolean {
+    this.advance(); // '<'
+    for (;;) {
+      if (this.current().type === '?') {
+        this.advance();
+        if (this.current().type === 'extends' || this.current().type === 'super') {
+          this.advance();
+          if (!this.skipHeaderType(true, true)) return false;
+        }
+      } else if (!this.skipHeaderType(true, true)) {
+        return false;
+      }
+      if (this.pendingTypeArgClosers > 0 || !this.match(',')) break;
+    }
+    if (this.pendingTypeArgClosers > 0) {
+      this.pendingTypeArgClosers--;
+      return true;
+    }
+    const k = this.current().type;
+    if (k === '>' || k === '>>' || k === '>>>') {
+      this.advance();
+      this.pendingTypeArgClosers = k === '>' ? 0 : k === '>>' ? 1 : 2;
+      return true;
+    }
+    this.errorAt(this.current(), `expected '>' to close a type-argument list, got '${this.current().value || this.current().type}'`);
+    return false;
+  }
+
   private errorAt(tok: Token, msg: string): void {
     this.errors.push(makeDiagnostic(msg, 'error', { file: this.file, line: tok.line, column: tok.column }));
   }
@@ -414,11 +520,11 @@ class JavaParser {
       return { contract: null, errors: this.errors };
     }
 
-    // Optional `implements ...` (consume, ignore)
+    // Optional `implements T, U` (consume, ignore). F-0360: the list is
+    // parsed, not skipped to the next `{`, so stray tokens are refused.
     if (this.current().type === 'implements') {
       this.advance();
-      // eat comma-separated type list up to '{'
-      while (this.current().type !== '{' && this.current().type !== 'eof') this.advance();
+      this.skipTypeNameList(true);
     }
 
     this.expect('{');
@@ -443,6 +549,12 @@ class JavaParser {
       }
     }
     this.expect('}');
+
+    // F-0758: one class per file. A stray `;` declares nothing (as in javac).
+    while (this.current().type === ';') this.advance();
+    if (this.current().type !== 'eof') {
+      this.errorAt(this.current(), JAVA_EXTRA_TOP_LEVEL_DECLARATION);
+    }
 
     if (!constructor) {
       constructor = syntheticConstructor(properties, this.file);
@@ -479,11 +591,18 @@ class JavaParser {
 
   // Skip an annotation: `@Name` with optional `(...)` argument list.
   private skipAnnotation(): void {
-    this.expect('@');
+    const at = this.expect('@');
     // annotation name may be qualified: @runar.lang.Public
-    if (this.current().type === 'ident') this.advance();
+    let name = '';
+    if (this.current().type === 'ident') name = this.advance().value;
     while (this.current().type === '.' && this.lookahead(1).type === 'ident') {
-      this.advance(); this.advance();
+      this.advance(); name = this.advance().value;
+    }
+    // F-0763: this skips class-level and parameter annotations, which carry
+    // no sighash metadata; a `@Sighash` there annotates no method.
+    if (name === 'Sighash') {
+      this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error',
+        { file: this.file, line: at.line, column: at.column }));
     }
     if (this.current().type === '(') {
       // consume balanced parentheses
@@ -601,6 +720,10 @@ class JavaParser {
       if (isStatic) {
         this.errors.push(makeDiagnostic(staticMethodMessage(memberName), 'error', loc));
       }
+      // F-0358: `constructor` is the AST name of the real constructor.
+      if (memberName === 'constructor') {
+        this.errors.push(makeDiagnostic(JAVA_METHOD_NAMED_CONSTRUCTOR, 'error', loc));
+      }
       const method = this.parseMethodBody(memberName, type, publicAnn, loc);
       if (embedAlways) this.errors.push(makeDiagnostic(lostDirectiveMessage('@embedAlways'), 'error', embedAlways));
       const sighash = resolveNativeSighash(memberName, publicAnn, sighashSpecs);
@@ -612,6 +735,11 @@ class JavaParser {
       return { kind: 'method', method, isConstructor: false };
     }
     if (sighashLoc) this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', sighashLoc));
+
+    // F-0359: a static field is not a contract property.
+    if (isStatic) {
+      this.errors.push(makeDiagnostic(staticFieldMessage(memberName), 'error', loc));
+    }
 
     // Field declaration
     let initializer: Expression | undefined;
@@ -639,10 +767,11 @@ class JavaParser {
   private parseConstructor(className: string, loc: SourceLocation): MethodNode {
     this.expect('ident'); // class name as constructor
     const params = this.parseParamList();
-    // optional `throws ...` clause (consume)
+    // optional `throws X, Y` clause (consume). F-0360: parsed as a type-name
+    // list, not skipped to the next `{`.
     if (this.current().type === 'ident' && this.current().value === 'throws') {
       this.advance();
-      while (this.current().type !== '{' && this.current().type !== 'eof') this.advance();
+      this.skipTypeNameList(false);
     }
     this.expect('{');
     const body: Statement[] = [];
@@ -672,15 +801,16 @@ class JavaParser {
     checkReturnType(returnType, name, loc, this.errors, isPublic);
     const declared = declaredReturnType(returnType);
     const params = this.parseParamList();
-    // optional throws clause
+    // optional `throws X, Y` clause. F-0360: parsed as a type-name list, not
+    // skipped to the next `{`.
     if (this.current().type === 'ident' && this.current().value === 'throws') {
       this.advance();
-      while (this.current().type !== '{' && this.current().type !== ';' && this.current().type !== 'eof') {
-        this.advance();
-      }
+      this.skipTypeNameList(false);
     }
     const body: Statement[] = [];
     if (this.current().type === ';') {
+      // F-0760: a method must have a body.
+      this.errorAt(this.current(), javaMethodWithoutBody(name));
       this.advance();
     } else {
       this.expect('{');
@@ -1183,6 +1313,10 @@ class JavaParser {
   }
 
   private parsePostfix(): Expression {
+    // F-0363 (round 3): true while the expression so far is written with
+    // identifiers and dots alone (no parentheses, call or index anywhere).
+    // The `fromHex` literal fold is decided on this, with the parsed receiver.
+    let nameChain = this.current().type === 'ident';
     let expr = this.parsePrimary();
     while (true) {
       const t = this.current().type;
@@ -1196,6 +1330,8 @@ class JavaParser {
           else break;
         }
         this.expect(')');
+        this.calleeIsNameChain = nameChain;
+        nameChain = false;
         expr = this.buildCallExpr(expr, args);
       } else if (t === '.') {
         this.advance();
@@ -1219,14 +1355,17 @@ class JavaParser {
           expr = { kind: 'member_expr', object: expr, property: propName };
         }
       } else if (t === '[') {
+        nameChain = false;
         this.advance();
         const index = this.parseExpression();
         this.expect(']');
         expr = { kind: 'index_access', object: expr, index };
       } else if (t === '++') {
+        nameChain = false;
         this.advance();
         expr = { kind: 'increment_expr', operand: expr, prefix: false };
       } else if (t === '--') {
+        nameChain = false;
         this.advance();
         expr = { kind: 'decrement_expr', operand: expr, prefix: false };
       } else {
@@ -1256,6 +1395,15 @@ class JavaParser {
         && callee.property === 'fromHex'
         && args.length === 1
         && args[0]!.kind === 'bytestring_literal') {
+      // F-0363: only a Rúnar byte-string type may be the receiver; the fold
+      // used to erase any receiver (`pk.fromHex`, `Foo.fromHex`). Round 3: the
+      // receiver must also be written with identifiers and dots alone, so a
+      // parenthesis anywhere in it (`(runar.lang.types).ByteString`) is not
+      // dropped.
+      if (!this.calleeIsNameChain || !isByteStringFactoryReceiver(callee.object)) {
+        this.errors.push(makeDiagnostic(JAVA_FROM_HEX_RECEIVER, 'error', args[0]!.sourceLocation));
+        return { kind: 'call_expr', callee, args };
+      }
       // Already mapped below: we treat string literals as bytestring_literal
       // when they appear as the sole argument to fromHex. See parsePrimary
       // below — string literals produce a bytestring_literal whose value is
@@ -1413,7 +1561,13 @@ class JavaParser {
       this.advance();
       finalType = this.advance().value;
     }
-    if (this.current().type === '<') this.skipBalanced('<', '>');
+    if (this.current().type === '<') {
+      // F-0362 (round 2): `new T<...>` is generic array creation (javac
+      // refuses it); the arguments used to be skipped, so the verdict
+      // depended on whether `>>` was spelled adjacent or spaced.
+      this.errorAt(this.current(), JAVA_GENERIC_NEW);
+      this.skipBalanced('<', '>');
+    }
 
     if (this.current().type === '[' && this.lookahead(1).type === ']') {
       this.advance(); this.advance();
@@ -1444,13 +1598,23 @@ class JavaParser {
         let radix = 10;
         if (this.current().type === ',') {
           this.advance();
+          // F-0757: the radix is an integer literal from 2 to 36
+          // (java.math.BigInteger's Character.MIN_RADIX..MAX_RADIX). A radix
+          // past 36 used to fold with a digit alphabet Java does not have, and
+          // a bare comma kept radix 10.
           const radixTok = this.current();
-          if (radixTok.type === 'number') {
-            this.advance();
-            radix = Number(radixTok.value);
+          const r = radixTok.type === 'number' ? Number(radixTok.value) : NaN;
+          if (!Number.isInteger(r) || r < 2 || r > 36) {
+            this.errorAt(radixTok, `cannot parse 'new BigInteger("${arg0Tok.value}", ${radixTok.value || radixTok.type})': the radix must be an integer literal from 2 to 36`);
+            if (radixTok.type === 'number') this.advance();
+            this.expect(')');
+            return { kind: 'bigint_literal', value: 0n };
           }
+          this.advance();
+          radix = r;
         }
-        if (this.current().type === ')') this.advance();
+        // F-0757: the argument list must close here.
+        this.expect(')');
         try {
           // Strip a possible '+' sign and parse radix-N decimal/hex.
           const raw = arg0Tok.value.replace(/_/g, '');
@@ -1672,6 +1836,28 @@ function isBigIntegerValueOfCallee(callee: Expression): boolean {
   return false;
 }
 
+/**
+ * F-0363: the Rúnar byte-string types that carry a static `fromHex` in the
+ * Java surface (runar.lang.types.*).
+ */
+const JAVA_BYTESTRING_FACTORY_TYPES = new Set([
+  'ByteString', 'PubKey', 'Sig', 'Addr', 'Sha256', 'Sha256Digest', 'Ripemd160',
+  'Point', 'P256Point', 'P384Point', 'SigHashPreimage', 'RabinSig', 'RabinPubKey', 'OpCodeType',
+]);
+
+/** F-0363: `T` or `runar.lang.types.T` with `T` a byte-string type. */
+function isByteStringFactoryReceiver(obj: Expression): boolean {
+  if (obj.kind === 'identifier') return JAVA_BYTESTRING_FACTORY_TYPES.has(obj.name);
+  return obj.kind === 'member_expr'
+    && JAVA_BYTESTRING_FACTORY_TYPES.has(obj.property)
+    && obj.object.kind === 'member_expr'
+    && obj.object.property === 'types'
+    && obj.object.object.kind === 'member_expr'
+    && obj.object.object.property === 'lang'
+    && obj.object.object.object.kind === 'identifier'
+    && obj.object.object.object.name === 'runar';
+}
+
 /** True if `callee` is `Bigint.of(...)`. */
 function isBigintOfCallee(callee: Expression): boolean {
   return callee.kind === 'member_expr'
@@ -1831,6 +2017,9 @@ export function parseJavaSource(source: string, fileName?: string): ParseResult 
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseJavaSource');
   const file = fileName ?? 'contract.runar.java';
+  // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+  const loneCr = loneCarriageReturnResult(source, file);
+  if (loneCr) return loneCr;
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, file, errors);
   const parser = new JavaParser(tokens, file, errors);

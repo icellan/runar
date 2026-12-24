@@ -296,6 +296,9 @@ function scanMethod(method: MethodNode, privateByName: Map<string, MethodNode>):
         walkExpr(expr.right);
         return;
       case 'unary_expr':
+      // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+      case 'increment_expr':
+      case 'decrement_expr':
         walkExpr(expr.operand);
         return;
       case 'ternary_expr':

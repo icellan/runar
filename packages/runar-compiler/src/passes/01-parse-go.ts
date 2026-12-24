@@ -32,9 +32,10 @@ import type { ParseResult } from './01-parse.js';
 import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { identifierCollisionMessage } from './snake-to-camel.js';
-import { assertSourceWithinLimits, withNestingLimit } from './source-limits.js';
+import { builtinLookalikeKey, isBuiltinLookalikeName } from '../ir/builtin-arity.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash, unknownGoDirectiveMessage } from './sighash-directive.js';
 
@@ -197,10 +198,14 @@ function tokenize(
     // Block comments
     if (ch === '/' && peekN(1) === '*') {
       advance(); advance();
-      while (pos < source.length - 1) {
-        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); break; }
+      let closed = false;
+      while (pos < source.length) {
+        if (peek() === '*' && peekN(1) === '/') { advance(); advance(); closed = true; break; }
         advance();
       }
+      // F-0741: an unclosed comment is reported at its opening `/*`, as Go
+      // does ("comment not terminated"). Go block comments do not nest.
+      if (!closed) errors.push(makeDiagnostic(UNTERMINATED_BLOCK_COMMENT, 'error', { file, line: l, column: c }));
       continue;
     }
 
@@ -346,7 +351,9 @@ const GO_TYPE_MAP: Record<string, string> = {
 };
 
 function mapGoType(name: string): string {
-  return GO_TYPE_MAP[name] || name;
+  // F-0738: own entries only; a plain-object index also finds inherited members
+  // (`constructor`, `toString`, ...) and returned a function as a name.
+  return (Object.hasOwn(GO_TYPE_MAP, name) ? GO_TYPE_MAP[name] : undefined) || name;
 }
 
 const PRIMITIVE_TYPES = new Set([
@@ -503,7 +510,9 @@ export const GO_BIGINTBIG_OPS: Record<string, string> = {
 };
 
 function mapGoBuiltin(name: string): string {
-  if (GO_BUILTIN_MAP[name]) return GO_BUILTIN_MAP[name]!;
+  // F-0738: own entries only; a plain-object index also finds inherited members
+  // (`constructor`, `toString`, ...) and returned a function as a name.
+  if (Object.hasOwn(GO_BUILTIN_MAP, name) && GO_BUILTIN_MAP[name]) return GO_BUILTIN_MAP[name]!;
   // Default: lowercase first letter
   if (name.length === 0) return name;
   return name[0]!.toLowerCase() + name.slice(1);
@@ -512,6 +521,14 @@ function mapGoBuiltin(name: string): string {
 // ---------------------------------------------------------------------------
 // Parser
 // ---------------------------------------------------------------------------
+
+/**
+ * F-0187: the refusal for a contract function spelled like a `runar.`-qualified
+ * call. The same sentence in all seven tiers.
+ */
+export function runarQualifiedCaptureMessage(fn: string, member: string): string {
+  return `Contract function '${fn}' is spelled like 'runar.${member}' (ignoring case and underscores); a runar.-qualified call always names the runar package, never a contract function, so the call is ambiguous; rename the function.`;
+}
 
 class GoParser extends ParserCore<GoToken> {
   /**
@@ -535,6 +552,39 @@ class GoParser extends ParserCore<GoToken> {
     this.declared.push([raw, name]);
     return name;
   }
+
+  /** F-0272: source spelling of the current method's receiver ('' if none). */
+  private receiverName = '';
+
+  /**
+   * F-0272: declare a parameter or local of the current method. A binding
+   * whose Rúnar name equals the receiver's is refused at the binding: the
+   * receiver set has no lexical scope, so a selector on that binding would
+   * otherwise be read as a contract property.
+   */
+  private declareLocal(tok: GoToken): string {
+    // F-0274: `true` / `false` are predeclared constants, not keywords, in Go;
+    // a binding that shadows one would still be read as the literal.
+    if (tok.value === 'true' || tok.value === 'false') {
+      this.errors.push(makeDiagnostic(goPredeclaredShadowMessage(tok.value), 'error',
+        { file: this.file, line: tok.line, column: tok.column }));
+    }
+    if (this.receiverName !== '' && tok.value !== '_' && goToCamel(tok.value) === goToCamel(this.receiverName)) {
+      this.errors.push(makeDiagnostic(goReceiverShadowMessage(tok.value, this.receiverName), 'error',
+        { file: this.file, line: tok.line, column: tok.column }));
+    }
+    return this.declare(tok.value);
+  }
+
+  /** F-0274: the name token of a binding; `true` / `false` are lexed as keywords. */
+  private bindingName(): GoToken {
+    const t = this.current();
+    if (t.type === 'true' || t.type === 'false') return this.advance();
+    return this.expect('ident');
+  }
+
+  /** F-0187: every `runar.<member>` expression reference, in source order. */
+  private runarRefs: Array<{ member: string; loc: SourceLocation }> = [];
 
   /** N-093: every `//runar:` directive in the file, in source order. */
   directives: GoDirective[] = [];
@@ -564,7 +614,68 @@ class GoParser extends ParserCore<GoToken> {
     }
   }
 
+  /**
+   * F-0274 round 2: a package-scope `const` / `var` / `type` / `func` whose
+   * name is `true` or `false` shadows the predeclared constant for the whole
+   * file, and every later `true` / `false` would still be read as the
+   * literal. The parser skips package-scope `const` / `var`, so they are found
+   * here by a token scan at brace depth 0. Inside a `( ... )` group a spec
+   * starts at the group's first token, after `;`, and at the first token of a
+   * line when Go would have inserted a semicolon there (the previous token is
+   * an identifier, literal, `)`, `]` or `}`).
+   */
+  private checkPackageScopePredeclared(): void {
+    const toks = this.tokens;
+    const isName = (t: GoToken | undefined) => t !== undefined && (t.type === 'ident' || t.type === 'true' || t.type === 'false');
+    const check = (t: GoToken | undefined) => {
+      if (t !== undefined && (t.type === 'true' || t.type === 'false')) {
+        this.errors.push(makeDiagnostic(goPredeclaredShadowMessage(t.value), 'error',
+          { file: this.file, line: t.line, column: t.column }));
+      }
+    };
+    const checkNames = (j: number) => {
+      if (!isName(toks[j])) return;
+      check(toks[j]);
+      while (toks[j + 1]?.type === ',' && isName(toks[j + 2])) {
+        j += 2;
+        check(toks[j]);
+      }
+    };
+    const endsStatement = (t: GoToken) =>
+      ['ident', 'number', 'hexstring', 'string', 'backtick', 'true', 'false', ')', ']', '}'].includes(t.type);
+    let depth = 0;
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i]!;
+      if (t.type === '{') depth++;
+      else if (t.type === '}') depth--;
+      if (depth !== 0) continue;
+      if (t.type === 'func' && isName(toks[i + 1])) {
+        check(toks[i + 1]);
+        continue;
+      }
+      const isDecl = t.type === 'var' || t.type === 'type' || (t.type === 'ident' && t.value === 'const');
+      if (!isDecl) continue;
+      if (toks[i + 1]?.type !== '(') {
+        checkNames(i + 1);
+        continue;
+      }
+      let pd = 1;
+      let specStart = true;
+      for (let j = i + 2; j < toks.length && pd > 0; j++) {
+        const u = toks[j]!;
+        const prev = toks[j - 1]!;
+        if (pd === 1 && (specStart || (u.line > prev.line && endsStatement(prev)))) checkNames(j);
+        specStart = false;
+        if (u.type === '(') pd++;
+        else if (u.type === ')') pd--;
+        else if (u.type === ';' && pd === 1) specStart = true;
+        i = j;
+      }
+    }
+  }
+
   parse(): ParseResult {
+    this.checkPackageScopePredeclared();
     // Skip `package contract`
     if (this.current().type === 'package') {
       this.advance();
@@ -683,12 +794,39 @@ class GoParser extends ParserCore<GoToken> {
       sourceFile: this.file,
     };
 
+    this.checkRunarQualifiedCapture(funcs.map((f) => f.goName));
+
     const collision = identifierCollisionMessage(this.declared);
     if (collision !== null) {
       this.errors.push(makeDiagnostic(collision, 'error'));
     }
 
     return { contract, errors: this.errors };
+  }
+
+  /**
+   * F-0187: a `runar.`-qualified call never binds a contract function. In Go,
+   * `runar.X` can only be the runar package's `X`, but the parsers drop the
+   * qualifier, so a contract function spelled `X` captured the call in some
+   * tiers (`runar.PubKey(a)` next to `func PubKey`, `runar.Bn254FieldNegP`
+   * next to `func Bn254FieldNegP`) and not in others. Refuse every such pair,
+   * comparing names ignoring case and underscores. A name spelled like a
+   * built-in is left to F-0033's validator rule, which already refuses it.
+   */
+  private checkRunarQualifiedCapture(funcNames: string[]): void {
+    const funcs = new Map<string, string>();
+    for (const name of funcNames) {
+      const key = builtinLookalikeKey(name);
+      if (!funcs.has(key)) funcs.set(key, name);
+    }
+    const reported = new Set<string>();
+    for (const ref of this.runarRefs) {
+      const key = builtinLookalikeKey(ref.member);
+      const fn = funcs.get(key);
+      if (fn === undefined || reported.has(key) || isBuiltinLookalikeName(ref.member)) continue;
+      reported.add(key);
+      this.errors.push(makeDiagnostic(runarQualifiedCaptureMessage(fn, ref.member), 'error', ref.loc));
+    }
   }
 
   // -----------------------------------------------------------------------
@@ -739,6 +877,8 @@ class GoParser extends ParserCore<GoToken> {
 
     let parentClass: 'SmartContract' | 'StatefulSmartContract' | 'UnsafeSmartContract' = 'SmartContract';
     let embedsBase = false;
+    // F-0742: the first recognized base embedding, to refuse a second one.
+    let firstBase: string | null = null;
     const properties: PropertyNode[] = [];
 
     while (this.current().type !== '}' && this.current().type !== 'eof') {
@@ -759,6 +899,11 @@ class GoParser extends ParserCore<GoToken> {
         if (embedName === 'SmartContract' || embedName === 'StatefulSmartContract' ||
             embedName === 'UnsafeSmartContract') {
           embedsBase = true;
+          if (firstBase !== null) {
+            this.errors.push(makeDiagnostic(goSecondBaseMessage(firstBase, embedName), 'error', propLoc));
+          } else {
+            firstBase = embedName;
+          }
         }
         continue;
       }
@@ -831,10 +976,22 @@ class GoParser extends ParserCore<GoToken> {
     // Handle array types: [N]Type
     if (this.current().type === '[') {
       this.advance();
-      const length = parseInt(this.expect('number').value, 10);
+      // F-0740: range-check the exact value before it becomes a number. The
+      // token holds the exact decimal value, but parseInt rounded anything
+      // beyond 2^53, and an oversized length reached the fixed-array
+      // expansion. The bound is the Go tier's (math.MaxInt32, F-0277).
+      const dim = this.expect('number');
       this.expect(']');
       const element = this.nest.nested(this.loc(), () => this.parseGoType());
-      return { kind: 'fixed_array_type', element, length };
+      if (dim.type === 'number' && BigInt(dim.value) > 2147483647n) {
+        this.errors.push(makeDiagnostic(
+          `array length ${dim.value} is out of range for a compile-time integer (maximum 2147483647)`,
+          'error',
+          { file: this.file, line: dim.line, column: dim.column },
+        ));
+        return { kind: 'custom_type', name: 'unknown' };
+      }
+      return { kind: 'fixed_array_type', element, length: parseInt(dim.value, 10) };
     }
 
     // Fallback
@@ -889,14 +1046,15 @@ class GoParser extends ParserCore<GoToken> {
     } else {
       this.selfNames = new Set();
     }
+    this.receiverName = recvName;
 
     // Parameters
     this.expect('(');
     const params: ParamNode[] = [];
     while (this.current().type !== ')' && this.current().type !== 'eof') {
       // Handle grouped params: x, y runar.Bigint
-      const paramNames: string[] = [];
-      paramNames.push(this.expect('ident').value);
+      const paramNames: GoToken[] = [];
+      paramNames.push(this.bindingName());
 
       while (this.current().type === ',') {
         // Peek ahead: is this another param name followed by a type, or a new param group?
@@ -918,16 +1076,16 @@ class GoParser extends ParserCore<GoToken> {
               break;
             }
             // Otherwise it's another param name
-            paramNames.push(this.expect('ident').value);
+            paramNames.push(this.expect('ident'));
           } else if (lookahead1 && (lookahead1.type === ',' || lookahead1.type === ')')) {
             // identifier followed by comma or ) — could be more names without type yet
             // but in Go, this means it's another name in the same group
-            paramNames.push(this.expect('ident').value);
+            paramNames.push(this.expect('ident'));
           } else {
             // identifier followed by something else — could be a name with a following type
             // Check if after this ident, the next token is runar/type-ish or comma
             // Since we're looking at simple patterns, assume it's another name if followed by a known Go keyword type
-            paramNames.push(this.expect('ident').value);
+            paramNames.push(this.expect('ident'));
           }
         } else {
           // Not an ident after comma — restore and break
@@ -939,8 +1097,8 @@ class GoParser extends ParserCore<GoToken> {
       // Parse type
       const pType = this.parseGoType();
 
-      for (const pName of paramNames) {
-        params.push({ kind: 'param', name: this.declare(pName), type: pType });
+      for (const pTok of paramNames) {
+        params.push({ kind: 'param', name: this.declareLocal(pTok), type: pType });
       }
 
       if (this.current().type === ',') this.advance();
@@ -1072,7 +1230,7 @@ class GoParser extends ParserCore<GoToken> {
     // var declaration: var name Type = expr
     if (this.current().type === 'var') {
       this.advance();
-      const varName = this.declare(this.expect('ident').value);
+      const varName = this.declareLocal(this.bindingName());
       const varType = this.parseGoType();
       this.expect('=');
       const init = this.parseExpression();
@@ -1088,8 +1246,9 @@ class GoParser extends ParserCore<GoToken> {
 
     // Short variable declaration: name := expr
     // We need to distinguish: ident := expr  vs  expr (which starts with ident)
-    if (this.current().type === 'ident' && this.tokens[this.pos + 1]?.type === ':=') {
-      const varName = this.declare(this.advance().value);
+    const declType = this.current().type;
+    if ((declType === 'ident' || declType === 'true' || declType === 'false') && this.tokens[this.pos + 1]?.type === ':=') {
+      const varName = this.declareLocal(this.advance());
       this.advance(); // skip ':='
       const init = this.parseExpression();
       return {
@@ -1196,10 +1355,16 @@ class GoParser extends ParserCore<GoToken> {
       thenBranch.push(this.parseStatement());
       this.skipStatementSeparators();
     }
-    this.expect('}');
+    const thenClose = this.expect('}');
 
     let elseBranch: Statement[] | undefined;
     if (this.current().type === 'else') {
+      // F-0743: Go ends the if statement at a line break after `}`.
+      const elseTok = this.current();
+      if (elseTok.line !== thenClose.line) {
+        this.errors.push(makeDiagnostic(goElseNewlineMessage(), 'error',
+          { file: this.file, line: elseTok.line, column: elseTok.column }));
+      }
       this.advance();
       if (this.current().type === 'if') {
         // else if — parse as nested if_statement in the else branch
@@ -1228,7 +1393,7 @@ class GoParser extends ParserCore<GoToken> {
       initStmt = this.parseStatement();
     } else {
       // Short variable declaration: name := expr
-      const initName = this.declare(this.expect('ident').value);
+      const initName = this.declareLocal(this.bindingName());
       this.expect(':=');
       const initValue = this.parseExpression();
       initStmt = {
@@ -1349,17 +1514,44 @@ class GoParser extends ParserCore<GoToken> {
    * Rúnar AST convention (e.g., c.PubKeyHash → this.pubKeyHash).
    * Non-self member accesses also get camelCase conversion.
    */
+  /**
+   * F-0749: one call-argument list, from `(` through `)`, for every call form
+   * (ordinary calls, type conversions and the BigintBig helpers). Arguments
+   * are separated by one `,`; a single trailing `,` is Go; a `)` on a later
+   * line than the last argument needs that trailing `,`, because Go inserts a
+   * `;` at the line break.
+   */
+  private parseGoCallArgs(): Expression[] {
+    this.expect('(');
+    const args: Expression[] = [];
+    while (this.current().type !== ')' && this.current().type !== 'eof') {
+      args.push(this.parseExpression());
+      if (this.current().type === ',') {
+        this.advance();
+      } else if (this.current().type === ')' && this.current().line !== this.tokens[this.pos - 1]!.line) {
+        // Go inserts a `;` after the last argument when `)` is on a later
+        // line, so that argument needs a trailing `,`.
+        const t = this.current();
+        this.errors.push(makeDiagnostic("missing ',' before newline in argument list", 'error',
+          { file: this.file, line: t.line, column: t.column }));
+      } else if (this.current().type !== ')' && this.current().type !== 'eof') {
+        // Arguments need a `,` between them, as in Go. `f(x x)` used to
+        // parse as a two-argument call.
+        const t = this.current();
+        this.errors.push(makeDiagnostic("missing ',' in argument list", 'error',
+          { file: this.file, line: t.line, column: t.column }));
+        break;
+      }
+    }
+    this.expect(')');
+    return args;
+  }
+
   protected parsePostfixChain(expr: Expression, selfNames: Set<string>): Expression {
     while (true) {
       if (this.current().type === '(') {
         // Function call
-        this.advance();
-        const args: Expression[] = [];
-        while (this.current().type !== ')' && this.current().type !== 'eof') {
-          args.push(this.parseExpression());
-          if (this.current().type === ',') this.advance();
-        }
-        this.expect(')');
+        const args = this.parseGoCallArgs();
         expr = { kind: 'call_expr', callee: expr, args };
       } else if (this.current().type === '.') {
         this.advance();
@@ -1523,6 +1715,7 @@ class GoParser extends ParserCore<GoToken> {
       if (t.value === 'runar' && this.current().type === '.') {
         this.advance(); // skip '.'
         const memberName = this.expect('ident').value;
+        this.runarRefs.push({ member: memberName, loc: { file: this.file, line: t.line, column: t.column } });
 
         // Special-case: runar.ByteString("literal") — hex-encode the raw bytes
         // of the string literal and emit a ByteString literal node directly.
@@ -1576,22 +1769,32 @@ class GoParser extends ParserCore<GoToken> {
 
         // Check for type cast: runar.Bigint(expr), runar.Bool(expr), etc.
         if (GO_CAST_TYPES.has(memberName) && this.current().type === '(') {
-          this.advance(); // '('
-          const inner = this.parseExpression();
-          this.expect(')');
-          return inner; // unwrap type cast
+          // F-0749: the shared argument loop, then the count, as the other
+          // tiers do. A hand-written `(` expr `)` here skipped the newline
+          // rule and refused a valid trailing comma.
+          const args = this.parseGoCallArgs();
+          if (args.length !== 1) {
+            this.errors.push(makeDiagnostic(`runar.${memberName}() expects exactly 1 argument, got ${args.length}`,
+              'error', { file: this.file, line: t.line, column: t.column }));
+            return { kind: 'bigint_literal', value: 0n };
+          }
+          return args[0]!; // unwrap type cast
         }
 
         // BigintBig operator helper: runar.BigintBigEqual(a, b) === a === b.
         // See GO_BIGINTBIG_OPS for why contract source needs the spelling.
-        const bigOp = GO_BIGINTBIG_OPS[memberName];
+        // F-0738: own entries only (`runar.toString(...)` used to find the
+        // inherited Object.prototype.toString and emit it as the operator).
+        const bigOp = Object.hasOwn(GO_BIGINTBIG_OPS, memberName) ? GO_BIGINTBIG_OPS[memberName] : undefined;
         if (bigOp !== undefined && this.current().type === '(') {
-          this.advance(); // '('
-          const left = this.parseExpression();
-          this.expect(',');
-          const right = this.parseExpression();
-          this.expect(')');
-          return { kind: 'binary_expr', op: bigOp, left, right } as Expression;
+          // F-0749: the shared argument loop, then the count.
+          const args = this.parseGoCallArgs();
+          if (args.length !== 2) {
+            this.errors.push(makeDiagnostic(`runar.${memberName}() expects exactly 2 arguments, got ${args.length}`,
+              'error', { file: this.file, line: t.line, column: t.column }));
+            return { kind: 'bigint_literal', value: 0n };
+          }
+          return { kind: 'binary_expr', op: bigOp, left: args[0]!, right: args[1]! } as Expression;
         }
 
         // Map to builtin name
@@ -1643,6 +1846,41 @@ class GoParser extends ParserCore<GoToken> {
 // ---------------------------------------------------------------------------
 // F-010 diagnostics — every tier's .runar.go parser emits these verbatim.
 // ---------------------------------------------------------------------------
+
+/** F-0274 — every tier's .runar.go parser emits this verbatim. */
+export function goPredeclaredShadowMessage(name: string): string {
+  return `'${name}' shadows the predeclared constant '${name}'; ` +
+    'shadowing true or false is not supported in .runar.go source, rename it';
+}
+
+/** F-0272 — every tier's .runar.go parser emits this verbatim. */
+export function goReceiverShadowMessage(name: string, receiver: string): string {
+  return `'${name}' shadows the method receiver '${receiver}' (names are compared after camelCase conversion); ` +
+    'shadowing the receiver is not supported in .runar.go source, rename it';
+}
+
+/**
+ * F-0743 — every tier's .runar.go parser emits this verbatim. Go inserts a
+ * semicolon after a `}` that ends a line, so an `else` on a later line is a
+ * stray statement there ("expected statement, found 'else'"), never the else
+ * branch of the preceding `if`.
+ */
+export function goElseNewlineMessage(): string {
+  return "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source " +
+    "(Go ends the if statement at a line break or ';')";
+}
+
+/**
+ * F-0742 — every tier's .runar.go parser emits this verbatim, at the second
+ * recognized base embedding of a struct. Which base wins used to depend on
+ * the tier: TS and Ruby kept StatefulSmartContract once seen, the other five
+ * took the last one, so one source compiled to a stateful contract in two
+ * tiers and a stateless one in five.
+ */
+export function goSecondBaseMessage(first: string, second: string): string {
+  return `a second Rúnar base embedding 'runar.${second}' (after 'runar.${first}'); ` +
+    'a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract';
+}
 
 /** N-448 — every tier's .runar.go parser emits this verbatim. */
 export function goBareStringLiteralMessage(lit: string): string {
@@ -1717,6 +1955,10 @@ export function parseGoSource(source: string, fileName?: string): ParseResult {
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseGoSource');
   const file = fileName ?? 'contract.runar.go';
+  // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+  // allowed on .runar.go: N-439/N-440).
+  const sep = loneCarriageReturnResult(source, file, true);
+  if (sep) return sep;
   const errors: CompilerDiagnostic[] = [];
   const directives: GoDirective[] = [];
   const tokens = tokenize(source, file, errors, directives);

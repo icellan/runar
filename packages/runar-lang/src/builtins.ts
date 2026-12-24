@@ -415,7 +415,11 @@ export function bool(_value: bigint): boolean {
  * Verify a Rabin signature.
  *
  * This is NOT a single opcode — the compiler emits an inlined Rabin
- * verification script (modular exponentiation via OP_MUL / OP_MOD).
+ * verification script that checks
+ * `(sig^2 + padding) mod pubkey == SHA-256(msg) mod pubkey`: one squaring
+ * (OP_MUL), OP_ADD, OP_MOD and a numeric comparison (OP_NUMEQUAL). Operands
+ * and digest are read as unsigned little-endian integers; the script aborts
+ * unless 0 <= padding < 65536 and sig < pubkey. See `oracle/rabin.ts`.
  */
 export function verifyRabinSig(
   _msg: ByteString,
@@ -582,7 +586,7 @@ export function ecAdd(_a: Point, _b: Point): Point {
 
 /**
  * Scalar multiplication of a point by an integer.
- * Compiled to 256-iteration double-and-add using Jacobian coordinates.
+ * Compiled to a 257-iteration double-and-add ladder using Jacobian coordinates.
  */
 export function ecMul(_p: Point, _k: bigint): Point {
   return compilerStub('ecMul');
@@ -1092,8 +1096,19 @@ export function bn254Pairing(
 }
 
 /**
- * BN254 multi-pairing check over three (G1, G2) pairs plus six precomputed
- * Fp limbs; true when the pairing product is the identity in GT.
+ * BN254 multi-pairing check over three (G1, G2) pairs plus a precomputed
+ * Fp12 factor passed as twelve Fp limbs (`_pre0`..`_pre11`, in gnark order
+ * C0.B0.A0 .. C1.B2.A1). True when
+ * finalExp(MillerLoop(p1,q1) * MillerLoop(p2,q2) * MillerLoop(p3,q3) * pre) == 1,
+ * so `pre` is a Miller-loop output (e.g. MillerLoop(alpha, -beta) of a Groth16
+ * verification key), not a GT element.
+ *
+ * The script checks nothing else about `pre`: whoever chooses it can cancel
+ * the Miller loop of any three points. The Go compiler cannot yet enforce
+ * that the twelve limbs are deploy-time constants, so it REFUSES every call
+ * to this builtin, from source and from IR (F-0160); the other compilers do
+ * not provide it at all. Use bn254MultiPairing4 with the fixed pair (e.g.
+ * alpha, -beta) passed as readonly properties instead.
  */
 export function bn254MultiPairing3(
   _p1: Point, _q1x0: bigint, _q1x1: bigint, _q1y0: bigint, _q1y1: bigint,

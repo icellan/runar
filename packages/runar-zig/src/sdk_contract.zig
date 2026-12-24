@@ -218,11 +218,21 @@ fn decodeExactCodePartLenPins(
 
 pub const ContractError = error{
     NotDeployed,
+    /// F-0182: a state field's deploy-time value has no declared source: it
+    /// carries neither an initial value nor `ctorParamIndex` (an artifact that
+    /// predates the field: recompile), carries both, names a
+    /// `ctorParamIndex` outside the constructor args, or is a FixedArray
+    /// with no initial value (a constructor parameter cannot be a FixedArray).
+    UnseedableStateField,
     MethodNotFound,
     ArgCountMismatch,
     /// N-329: a ByteString-family constructor arg is not an even-length hex
     /// string (it would be spliced into the locking script as raw text).
     InvalidConstructorArg,
+    /// F-0162: a method arg for a numeric (bigint / int / RabinSig /
+    /// RabinPubKey) or boolean param is not a native value (e.g. `.bytes`),
+    /// so it would be pushed as hex bytes instead of the number asked for.
+    InvalidMethodArg,
     NoProviderOrSigner,
     DeployFailed,
     CallFailed,
@@ -309,6 +319,58 @@ fn checkFixedWidthArgs(params: []const types.ABIParam, args: []const types.State
         }
         try state_mod.checkFixedWidthValue(a, p.type_name);
     }
+}
+
+/// F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
+const NUMERIC_ARG_TYPES = [_][]const u8{ "bigint", "int", "RabinSig", "RabinPubKey" };
+const BOOLEAN_ARG_TYPES = [_][]const u8{ "boolean", "bool" };
+
+fn inTypeList(list: []const []const u8, t: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, t)) return true;
+    return false;
+}
+
+/// F-0162: is `v` a native value for a numeric / boolean param whose leaf
+/// type is `leaf`? `encodeArg` dispatches on the value, not the type, and
+/// pushes every `.bytes` as hex: `.bytes = "800001"` for a bigint deadline was
+/// baked as 03 80 00 01 (65664), and a Rabin modulus passed as `.bytes`
+/// became raw bytes. A numeric param takes `.int` or a `.big_int` of decimal
+/// digits (optional leading '-'; `encodeBigScriptNumber` subtracts '0' from
+/// every byte unchecked), a boolean param `.boolean` (bool/int cross-typing is
+/// byte-identical and left alone); `.bytes`, `.empty_sig` and a non-FixedArray
+/// `.array_value` are refused, never parsed. Other leaf types are not checked
+/// here. FixedArray leaves are checked one by one. Same rule in all seven
+/// SDKs (this tier has no null; `.int = 0` is a plain zero for these types).
+fn typedArgOk(v: types.StateValue, leaf: []const u8, fixed_array: bool) bool {
+    const numeric = inTypeList(&NUMERIC_ARG_TYPES, leaf);
+    const boolean = inTypeList(&BOOLEAN_ARG_TYPES, leaf);
+    if (!numeric and !boolean) return true;
+    return switch (v) {
+        .int, .boolean => true,
+        .big_int => |d| blk: {
+            const digits = if (d.len > 0 and d[0] == '-') d[1..] else d;
+            if (digits.len == 0) break :blk false;
+            for (digits) |c| if (c < '0' or c > '9') break :blk false;
+            break :blk true;
+        },
+        .array_value => |items| blk: {
+            if (!fixed_array) break :blk false;
+            for (items) |i| if (!typedArgOk(i, leaf, true)) break :blk false;
+            break :blk true;
+        },
+        .bytes, .empty_sig => false,
+    };
+}
+
+/// F-0162: `typedArgOk` over every (param, arg) pair.
+fn typedArgsOk(params: []const types.ABIParam, args: []const types.StateValue) bool {
+    const n = @min(params.len, args.len);
+    for (params[0..n], args[0..n]) |p, a| {
+        const leaf = state_mod.unwrapFixedArrayLeaf(p.type_name);
+        const fixed_array = std.mem.startsWith(u8, std.mem.trim(u8, p.type_name, " "), "FixedArray<");
+        if (!typedArgOk(a, leaf, fixed_array)) return false;
+    }
+    return true;
 }
 
 /// Constructor param types whose arg is spliced into the locking script as a
@@ -543,6 +605,8 @@ pub const RunarContract = struct {
         const expected = artifact.abi.constructor.params.len;
         if (constructor_args.len != expected) return ContractError.ArgCountMismatch;
         try checkByteStringCtorArgs(artifact.abi.constructor.params, constructor_args);
+        // F-0162: numeric / boolean params take native values.
+        if (!typedArgsOk(artifact.abi.constructor.params, constructor_args)) return ContractError.InvalidConstructorArg;
         try checkPqPubkeyCtorArgs(allocator, artifact, constructor_args);
 
         // Clone constructor args
@@ -551,11 +615,31 @@ pub const RunarContract = struct {
             args[i] = try arg.clone(allocator);
         }
 
-        // Initialize state from constructor args for stateful contracts
+        errdefer {
+            for (args) |*a| a.deinit(allocator);
+            if (args.len > 0) allocator.free(args);
+        }
+
+        // Initialize state from constructor args for stateful contracts.
+        // F-0182: a field with an initial value takes its compile-time
+        // default; any other field is seeded from
+        // constructor_args[ctor_param_index], the compiler-declared argument
+        // position. Neither `index` (a declaration position that counts
+        // initialized properties) nor a name match identifies the argument,
+        // so a field carrying neither is refused, as is an initial value that
+        // does not parse (it used to deploy as 0). fromUtxo builds its state
+        // from the chain without this path, so a restore is unaffected.
         var state_vals: []types.StateValue = &.{};
+        var filled: usize = 0;
+        errdefer {
+            for (state_vals[0..filled]) |*v| v.deinit(allocator);
+            if (state_vals.len > 0) allocator.free(state_vals);
+        }
         if (artifact.state_fields.len > 0) {
             state_vals = try allocator.alloc(types.StateValue, artifact.state_fields.len);
             for (artifact.state_fields, 0..) |field, i| {
+                const has_init = field.initial_array != null or field.initial_value != null;
+                if (has_init and field.ctor_param_index != null) return ContractError.UnseedableStateField;
                 if (field.initial_array) |leaves| {
                     // A FixedArray field's compile-time default. Parse each
                     // leaf against the array's LEAF type and regroup into the
@@ -564,15 +648,22 @@ pub const RunarContract = struct {
                     // the array was dropped on parse — and the field fell
                     // through to `.int = 0`, deploying N zero words whatever
                     // the source said.
-                    state_vals[i] = buildInitialArrayValue(allocator, field, leaves) catch .{ .int = 0 };
+                    state_vals[i] = try buildInitialArrayValue(allocator, field, leaves);
+                } else if (field.fixed_array != null) {
+                    // A constructor parameter can never be a FixedArray, so no
+                    // constructor argument can seed one.
+                    return ContractError.UnseedableStateField;
                 } else if (field.initial_value) |init_val| {
                     // Parse initial value string based on type
-                    state_vals[i] = parseInitialValue(allocator, init_val, field.type_name) catch .{ .int = 0 };
-                } else if (field.index >= 0 and @as(usize, @intCast(field.index)) < constructor_args.len) {
-                    state_vals[i] = try constructor_args[@intCast(field.index)].clone(allocator);
+                    state_vals[i] = try parseInitialValue(allocator, init_val, field.type_name);
+                } else if (field.ctor_param_index) |cpi| {
+                    if (cpi < 0 or cpi >= constructor_args.len) return ContractError.UnseedableStateField;
+                    state_vals[i] = try constructor_args[@intCast(cpi)].clone(allocator);
                 } else {
-                    state_vals[i] = .{ .int = 0 };
+                    // Legacy artifact: no initial value and no ctorParamIndex.
+                    return ContractError.UnseedableStateField;
                 }
+                filled = i + 1;
             }
         }
 
@@ -667,6 +758,36 @@ pub const RunarContract = struct {
             }
         }
         return out.toOwnedSlice(self.allocator);
+    }
+
+    /// F-0470: bind the intent witnesses stored on this contract
+    /// (`setPrevOutScript` / `setSerialisedOutputs`) into the MockEnv the
+    /// off-chain state derivation runs under, so `load_param
+    /// _prevOutScript_<i>` / `_serialisedOutputs` read the bytes the
+    /// unlocking script will carry. Before this the call path built a MockEnv
+    /// with no witnesses, the interpreter returned `error.MissingWitness`, and
+    /// both callers mapped that to `unreachable`. An ABI witness param the
+    /// caller never set is refused here with the same diagnostic
+    /// `buildIntentWitnessHex` records. The MockEnv borrows the bytes, which
+    /// `self` owns and outlives it.
+    fn bindIntentWitnesses(self: *const RunarContract, mock_env: *anf_interp.MockEnv, method_name: []const u8) !void {
+        const method = self.findMethod(method_name) orelse return;
+        for (method.params) |p| {
+            if (std.mem.startsWith(u8, p.name, "_prevOutScript_")) {
+                const idx = std.fmt.parseInt(usize, p.name["_prevOutScript_".len..], 10) catch {
+                    return error.WitnessValueMissing;
+                };
+                const val = self.prev_out_scripts.get(idx) orelse {
+                    return errors_mod.raiseWitnessValueMissing(p.name, method.name, self.artifact.contract_name);
+                };
+                try mock_env.setPrevOutScript(@intCast(idx), val);
+            } else if (std.mem.eql(u8, p.name, "_serialisedOutputs")) {
+                const val = self.serialised_outputs orelse {
+                    return errors_mod.raiseWitnessValueMissing(p.name, method.name, self.artifact.contract_name);
+                };
+                try mock_env.setSerialisedOutputs(val);
+            }
+        }
     }
 
     /// Connect stores a provider and signer on this contract.
@@ -780,7 +901,9 @@ pub const RunarContract = struct {
         }
 
         // Fetch fee rate and funding UTXOs
-        const fee_rate = prov.getFeeRate() catch 100;
+        // F-0641: a provider failure is an error, not a silent 100 sat/kB
+        // (0.1 sat/byte); the TS, Go and Rust SDKs propagate it too.
+        const fee_rate = try prov.getFeeRate();
         const all_utxos = prov.getUtxos(self.allocator, address) catch return ContractError.DeployFailed;
         defer {
             for (all_utxos) |*u| u.deinit(self.allocator);
@@ -838,16 +961,12 @@ pub const RunarContract = struct {
         errdefer self.allocator.free(txid);
 
         // Track the deployed UTXO
-        if (self.current_utxo) |*old| {
-            var mu = old.*;
-            mu.deinit(self.allocator);
-        }
-        self.current_utxo = .{
-            .txid = try self.allocator.dupe(u8, txid),
+        try self.replaceCurrentUtxo(.{
+            .txid = txid,
             .output_index = 0,
             .satoshis = options.satoshis,
-            .script = try self.allocator.dupe(u8, locking_script),
-        };
+            .script = locking_script,
+        });
 
         self.allocator.free(signed_tx);
         return txid;
@@ -1007,6 +1126,8 @@ pub const RunarContract = struct {
 
         // N-045 (defence in depth): a fixed-width arg must have its declared width.
         try checkFixedWidthArgs(user_params, args);
+        // F-0162: numeric / boolean args take native values.
+        if (!typedArgsOk(user_params, args)) return ContractError.InvalidMethodArg;
 
         var sig_indices: std.ArrayListUnmanaged(usize) = .empty;
         defer sig_indices.deinit(self.allocator);
@@ -1117,7 +1238,9 @@ pub const RunarContract = struct {
 
         // Fetch fee rate and funding UTXOs (skip provider lookup when
         // terminal — funding is caller-provided).
-        const fee_rate = prov.getFeeRate() catch 100;
+        // F-0641: a provider failure is an error, not a silent 100 sat/kB
+        // (0.1 sat/byte); the TS, Go and Rust SDKs propagate it too.
+        const fee_rate = try prov.getFeeRate();
         const all_utxos: []types.UTXO = if (is_terminal_call)
             &.{}
         else
@@ -1442,12 +1565,20 @@ pub const RunarContract = struct {
                 }
                 break :blk null;
             };
+            // F-0162: numeric / boolean args take native values.
+            if (per_input_args) |pia| {
+                if (!typedArgsOk(user_params, pia)) return ContractError.InvalidMethodArg;
+            }
 
             // If the caller did not supply per-input args, reuse the primary
             // resolved_args wholesale (same as Go's `extraResolvedArgs[i] =
             // resolvedArgs` fallback at sdk_contract.go:584).
             if (per_input_args == null) {
                 var clone_slice = try self.allocator.alloc(types.StateValue, resolved_args.len);
+                // F-0021: the errdefer below walks the WHOLE slice, so every
+                // slot must hold a value that is safe to deinit before the
+                // first fallible clone; the slice is allocated undefined.
+                @memset(clone_slice, .{ .int = 0 });
                 errdefer {
                     for (clone_slice) |*sv| sv.deinit(self.allocator);
                     self.allocator.free(clone_slice);
@@ -1463,6 +1594,10 @@ pub const RunarContract = struct {
             // auto-resolved exactly like the primary call.
             const per = per_input_args.?;
             var slice = try self.allocator.alloc(types.StateValue, per.len);
+            // F-0021: the errdefer below walks the WHOLE slice, so every
+            // slot must hold a value that is safe to deinit before the
+            // first fallible clone; the slice is allocated undefined.
+            @memset(slice, .{ .int = 0 });
             errdefer {
                 for (slice) |*sv| sv.deinit(self.allocator);
                 self.allocator.free(slice);
@@ -1535,17 +1670,17 @@ pub const RunarContract = struct {
         {
             var contract_output_sats: i64 = 0;
             if (has_multi_output) {
-                for (multi_outputs_hex.items) |co| contract_output_sats += co.satoshis;
+                for (multi_outputs_hex.items) |co| contract_output_sats = try addSats(contract_output_sats, co.satoshis);
             } else if (has_raw_ordered) {
                 // Raw + state continuation in source order (finding G1): sum
                 // every ordered contract output (raw sats + continuation sats).
-                for (raw_ordered_hex.items) |co| contract_output_sats += co.satoshis;
+                for (raw_ordered_hex.items) |co| contract_output_sats = try addSats(contract_output_sats, co.satoshis);
             } else if (new_locking_script.len > 0) {
-                contract_output_sats += new_satoshis;
+                contract_output_sats = try addSats(contract_output_sats, new_satoshis);
             }
-            for (data_outputs_hex.items) |do_| contract_output_sats += do_.satoshis;
+            for (data_outputs_hex.items) |do_| contract_output_sats = try addSats(contract_output_sats, do_.satoshis);
             var contract_input_sats: i64 = contract_utxo.satoshis;
-            for (extra_contract_utxos) |u| contract_input_sats += u.satoshis;
+            for (extra_contract_utxos) |u| contract_input_sats = try addSats(contract_input_sats, u.satoshis);
             const funding_lock_len: usize = if (new_locking_script.len > 0)
                 new_locking_script.len / 2
             else if (has_multi_output and multi_outputs_hex.items.len > 0)
@@ -1617,6 +1752,23 @@ pub const RunarContract = struct {
             );
         }
 
+        // F-0642: the allPrevouts placeholder above was sized for exactly ONE
+        // funding input, before coin selection chose how many. The real
+        // prevouts substituted after convergence cover every input, so with
+        // k > 1 funding inputs the broadcast tx was 36*(k-1) bytes larger than
+        // the tx the fee was computed for (an underpaid fee). Resize the
+        // placeholder now that k is known. k <= 1 keeps the old size, so those
+        // calls build exactly the bytes they did before.
+        if (prevouts_indices.items.len > 0 and additional_utxos.items.len > 1) {
+            const hex_len: usize = 36 * 2 * (1 + n_extra_contract_inputs + additional_utxos.items.len);
+            for (prevouts_indices.items) |idx| {
+                const buf = try self.allocator.alloc(u8, hex_len);
+                @memset(buf, '0');
+                resolved_args[idx].deinit(self.allocator);
+                resolved_args[idx] = .{ .bytes = buf };
+            }
+        }
+
         // ---------------------------------------------------------------
         // Stateless path
         // ---------------------------------------------------------------
@@ -1625,6 +1777,11 @@ pub const RunarContract = struct {
         // below so its auto-injected checkPreimage gets a preimage AND its user
         // checkSig is signed over the trimmed subscript (issue #44).
         if (!parent_stateful) {
+            // F-0642: this path never substitutes the real prevouts, so an
+            // auto-resolved `allPrevouts` would be broadcast as its zero
+            // placeholder. Refuse it rather than send bytes that cannot be the
+            // spend's real outpoints.
+            if (prevouts_indices.items.len > 0) return ContractError.InvalidMethodArg;
             // Build unlocking script: args + intent witness + method selector (N-412)
             const unlock = try self.buildUnlockingScriptWithWitness(method_name, resolved_args, witness_hex);
             defer self.allocator.free(unlock);
@@ -1687,8 +1844,12 @@ pub const RunarContract = struct {
             for (sig_indices.items) |idx| {
                 const real_sig = try sign.sign(self.allocator, signed_tx, 0, contract_utxo.script, contract_utxo.satoshis, null);
                 defer self.allocator.free(real_sig);
+                // F-0021: allocate the replacement BEFORE releasing the old value; a
+                // failed allocation after the release left a freed pointer in the
+                // slot for the cleanup to free again.
+                const sig_owned = try self.allocator.dupe(u8, real_sig);
                 resolved_args[idx].deinit(self.allocator);
-                resolved_args[idx] = .{ .bytes = try self.allocator.dupe(u8, real_sig) };
+                resolved_args[idx] = .{ .bytes = sig_owned };
             }
 
             // Rebuild the unlocking script with real signatures
@@ -1935,8 +2096,15 @@ pub const RunarContract = struct {
             };
             change_amount = rebuild_result.change_amount;
 
+            // F-0021: copy BEFORE releasing the old tx. Freeing first left the
+            // `errdefer free(signed_tx)` holding a dangling pointer, so a
+            // failed dupe freed the old tx a second time.
+            const rebuilt_tx = self.allocator.dupe(u8, rebuild_result.tx_hex) catch |err| {
+                rebuild_result.deinit(self.allocator);
+                return err;
+            };
             self.allocator.free(signed_tx);
-            signed_tx = try self.allocator.dupe(u8, rebuild_result.tx_hex);
+            signed_tx = rebuilt_tx;
             rebuild_result.deinit(self.allocator);
         }
 
@@ -2010,8 +2178,12 @@ pub const RunarContract = struct {
             const real_prevouts = try extractAllPrevoutsHex(self.allocator, signed_tx);
             defer self.allocator.free(real_prevouts);
             for (prevouts_indices.items) |idx| {
+                // F-0021: allocate the replacement BEFORE releasing the old value; a
+                // failed allocation after the release left a freed pointer in the
+                // slot for the cleanup to free again.
+                const prevouts_owned = try self.allocator.dupe(u8, real_prevouts);
                 resolved_args[idx].deinit(self.allocator);
-                resolved_args[idx] = .{ .bytes = try self.allocator.dupe(u8, real_prevouts) };
+                resolved_args[idx] = .{ .bytes = prevouts_owned };
             }
         }
 
@@ -2079,13 +2251,13 @@ pub const RunarContract = struct {
         // fully spent (no continuation) — drop the current UTXO. For
         // non-terminal stateful calls, the continuation lives at output 0
         // of the broadcast tx.
-        if (self.current_utxo) |*old| {
-            var mu = old.*;
-            mu.deinit(self.allocator);
-        }
         if (suppress_continuation) {
             // Terminal call or zero-mutable stateful spend: fully spent, no
             // continuation UTXO to track.
+            if (self.current_utxo) |*old| {
+                var mu = old.*;
+                mu.deinit(self.allocator);
+            }
             self.current_utxo = null;
         } else if (has_raw_ordered) {
             // Finding G1: raw outputs pushed ahead of the state continuation, so
@@ -2101,19 +2273,19 @@ pub const RunarContract = struct {
                     break;
                 }
             }
-            self.current_utxo = .{
-                .txid = try self.allocator.dupe(u8, txid),
+            try self.replaceCurrentUtxo(.{
+                .txid = txid,
                 .output_index = cont_idx,
                 .satoshis = cont_sats,
-                .script = try self.allocator.dupe(u8, new_locking_script),
-            };
+                .script = new_locking_script,
+            });
         } else {
-            self.current_utxo = .{
-                .txid = try self.allocator.dupe(u8, txid),
+            try self.replaceCurrentUtxo(.{
+                .txid = txid,
                 .output_index = 0,
                 .satoshis = new_satoshis,
-                .script = try self.allocator.dupe(u8, new_locking_script),
-            };
+                .script = new_locking_script,
+            });
         }
 
         self.allocator.free(signed_tx);
@@ -2203,6 +2375,8 @@ pub const RunarContract = struct {
         }
         // N-045 (defence in depth): a fixed-width arg must have its declared width.
         try checkFixedWidthArgs(stateless_user_params, args);
+        // F-0162: numeric / boolean args take native values.
+        if (!typedArgsOk(stateless_user_params, args)) return ContractError.InvalidMethodArg;
 
         // ---- Resolve user args ------------------------------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);
@@ -2267,7 +2441,9 @@ pub const RunarContract = struct {
         const terminal_funding: []const types.UTXO =
             if (is_terminal_call) (if (options.?.funding_utxos) |fu| fu else &.{}) else &.{};
 
-        const fee_rate = prov.getFeeRate() catch 100;
+        // F-0641: a provider failure is an error, not a silent 100 sat/kB
+        // (0.1 sat/byte); the TS, Go and Rust SDKs propagate it too.
+        const fee_rate = try prov.getFeeRate();
         const all_utxos: []types.UTXO = if (is_terminal_call)
             &.{}
         else
@@ -2486,6 +2662,8 @@ pub const RunarContract = struct {
 
         // N-045 (defence in depth): a fixed-width arg must have its declared width.
         try checkFixedWidthArgs(user_params, args);
+        // F-0162: numeric / boolean args take native values.
+        if (!typedArgsOk(user_params, args)) return ContractError.InvalidMethodArg;
 
         // ---- Resolve args (Sig → 72-byte placeholder) --------------------
         var resolved_args = try self.allocator.alloc(types.StateValue, args.len);
@@ -2557,7 +2735,9 @@ pub const RunarContract = struct {
         const terminal_funding: []const types.UTXO =
             if (is_terminal_call) (if (options.?.funding_utxos) |fu| fu else &.{}) else &.{};
 
-        const fee_rate = prov.getFeeRate() catch 100;
+        // F-0641: a provider failure is an error, not a silent 100 sat/kB
+        // (0.1 sat/byte); the TS, Go and Rust SDKs propagate it too.
+        const fee_rate = try prov.getFeeRate();
         const all_utxos: []types.UTXO = if (is_terminal_call)
             &.{}
         else
@@ -2745,7 +2925,7 @@ pub const RunarContract = struct {
             var contract_input_sats: i64 = contract_utxo.satoshis;
             for (extra_contract_utxos, 0..) |u, ei| {
                 contract_input_bytes += contractInputSerializedBytes(extra_placeholder_unlocks.items[ei].len) + per_contract_input_overhead;
-                contract_input_sats += u.satoshis;
+                contract_input_sats = try addSats(contract_input_sats, u.satoshis);
             }
             try self.selectCallFunding(
                 &additional_utxos,
@@ -2829,14 +3009,22 @@ pub const RunarContract = struct {
                 new_locking_script, stateful_new_satoshis, stateful_change_address,
                 additional_utxos.items, fee_rate, stateful_build_opts_ptr,
             ) catch {
-                self.allocator.free(first_unlock);
+                // F-0021: `first_unlock` is owned by the errdefer above, which
+                // this error return runs; freeing it here too freed it twice.
                 ptx_result.deinit(self.allocator);
                 return ContractError.CallFailed;
             };
             change_amount = rebuild_result.change_amount;
 
+            // F-0021: copy BEFORE releasing the old tx. Freeing first left the
+            // `errdefer free(signed_tx)` holding a dangling pointer, so a
+            // failed dupe freed the old tx a second time.
+            const rebuilt_tx = self.allocator.dupe(u8, rebuild_result.tx_hex) catch |err| {
+                rebuild_result.deinit(self.allocator);
+                return err;
+            };
             self.allocator.free(signed_tx);
-            signed_tx = try self.allocator.dupe(u8, rebuild_result.tx_hex);
+            signed_tx = rebuilt_tx;
             rebuild_result.deinit(self.allocator);
             self.allocator.free(first_unlock);
         }
@@ -2977,7 +3165,7 @@ pub const RunarContract = struct {
     ) !void {
         if (is_terminal_call or additional_utxos.items.len == 0) return;
 
-        var funding_target: i64 = contract_output_sats - contract_input_sats;
+        var funding_target: i64 = std.math.sub(i64, contract_output_sats, contract_input_sats) catch return error.InvalidSatoshis; // F-0639
         if (funding_target < 0) funding_target = 0;
 
         const selected = try deploy_mod.selectUtxos(
@@ -3104,8 +3292,12 @@ pub const RunarContract = struct {
         // recorded sig index (replacing the 72-byte zero placeholder).
         for (signatures, 0..) |sig_hex, i| {
             const idx = prepared.sig_indices[i];
+            // F-0021: allocate the replacement BEFORE releasing the old value; a
+            // failed allocation after the release left a freed pointer in the
+            // slot for the cleanup to free again.
+            const sig_owned = try self.allocator.dupe(u8, sig_hex);
             prepared.resolved_args[idx].deinit(self.allocator);
-            prepared.resolved_args[idx] = .{ .bytes = try self.allocator.dupe(u8, sig_hex) };
+            prepared.resolved_args[idx] = .{ .bytes = sig_owned };
         }
         // Then the late arguments (validated above) over their placeholders.
         for (late_args) |la| {
@@ -3155,16 +3347,12 @@ pub const RunarContract = struct {
         const is_terminal_prepared = prepared.new_locking_script.len == 0;
         if (prepared.is_stateful and !is_terminal_prepared) {
             // Stateful non-terminal: track the new contract continuation UTXO.
-            if (self.current_utxo) |*old| {
-                var mu = old.*;
-                mu.deinit(self.allocator);
-            }
-            self.current_utxo = .{
-                .txid = try self.allocator.dupe(u8, txid),
+            try self.replaceCurrentUtxo(.{
+                .txid = txid,
                 .output_index = 0,
                 .satoshis = prepared.new_satoshis,
-                .script = try self.allocator.dupe(u8, prepared.new_locking_script),
-            };
+                .script = prepared.new_locking_script,
+            });
         } else {
             // Stateless or stateful-terminal: contract UTXO consumed.
             if (self.current_utxo) |*old| {
@@ -3220,6 +3408,8 @@ pub const RunarContract = struct {
     /// reverse of the display hex) followed by the vout as u32 LE.
     fn outpointHex(allocator: std.mem.Allocator, utxo: types.UTXO) ![]u8 {
         if (utxo.txid.len != 64) return ContractError.CallFailed;
+        // F-0639: a negative output_index was an unchecked cast to u32.
+        const vout: u32 = std.math.cast(u32, utxo.output_index) orelse return ContractError.CallFailed;
         const out = try allocator.alloc(u8, 72);
         var i: usize = 0;
         while (i < 32) : (i += 1) {
@@ -3227,7 +3417,6 @@ pub const RunarContract = struct {
             out[i * 2] = utxo.txid[src];
             out[i * 2 + 1] = utxo.txid[src + 1];
         }
-        const vout: u32 = @intCast(utxo.output_index);
         const hex_chars = "0123456789abcdef";
         var b: usize = 0;
         while (b < 4) : (b += 1) {
@@ -3371,8 +3560,12 @@ pub const RunarContract = struct {
                                 continue;
                             }
                         }
+                        // F-0021: allocate the replacement BEFORE releasing the old value; a
+                        // failed allocation after the release left a freed pointer in the
+                        // slot for the cleanup to free again.
+                        const ov_owned = try ov.clone(self.allocator);
                         per_input_args[oi].deinit(self.allocator);
-                        per_input_args[oi] = try ov.clone(self.allocator);
+                        per_input_args[oi] = ov_owned;
                     }
                 }
             }
@@ -3601,12 +3794,21 @@ pub const RunarContract = struct {
 
     /// Set state values directly.
     pub fn setState(self: *RunarContract, new_state: []const types.StateValue) !void {
-        for (self.state) |*s| s.deinit(self.allocator);
-        if (self.state.len > 0) self.allocator.free(self.state);
+        // F-0021: build the copy BEFORE releasing the old state. Releasing
+        // first and then failing to allocate left `self.state` pointing at
+        // freed memory (read by the next call, freed again by `deinit`).
         var vals = try self.allocator.alloc(types.StateValue, new_state.len);
+        var filled: usize = 0;
+        errdefer {
+            for (vals[0..filled]) |*s| s.deinit(self.allocator);
+            self.allocator.free(vals);
+        }
         for (new_state, 0..) |s, i| {
             vals[i] = try s.clone(self.allocator);
+            filled = i + 1;
         }
+        for (self.state) |*s| s.deinit(self.allocator);
+        if (self.state.len > 0) self.allocator.free(self.state);
         self.state = vals;
     }
 
@@ -3615,20 +3817,35 @@ pub const RunarContract = struct {
         return self.current_utxo;
     }
 
-    /// Set the current UTXO.
-    pub fn setCurrentUtxo(self: *RunarContract, utxo: ?types.UTXO) !void {
+    /// Replace the tracked UTXO with a copy of `utxo`. F-0021: the copy is
+    /// made BEFORE the old one is released. Releasing first and then failing
+    /// to allocate left `current_utxo` pointing at freed memory, which the
+    /// next read used and `deinit` freed a second time.
+    fn replaceCurrentUtxo(self: *RunarContract, utxo: types.UTXO) !void {
+        const txid = try self.allocator.dupe(u8, utxo.txid);
+        errdefer self.allocator.free(txid);
+        const script = try self.allocator.dupe(u8, utxo.script);
         if (self.current_utxo) |*old| {
             var mu = old.*;
             mu.deinit(self.allocator);
         }
+        self.current_utxo = .{
+            .txid = txid,
+            .output_index = utxo.output_index,
+            .satoshis = utxo.satoshis,
+            .script = script,
+        };
+    }
+
+    /// Set the current UTXO.
+    pub fn setCurrentUtxo(self: *RunarContract, utxo: ?types.UTXO) !void {
         if (utxo) |u| {
-            self.current_utxo = .{
-                .txid = try self.allocator.dupe(u8, u.txid),
-                .output_index = u.output_index,
-                .satoshis = u.satoshis,
-                .script = try self.allocator.dupe(u8, u.script),
-            };
+            try self.replaceCurrentUtxo(u);
         } else {
+            if (self.current_utxo) |*old| {
+                var mu = old.*;
+                mu.deinit(self.allocator);
+            }
             self.current_utxo = null;
         }
     }
@@ -3769,7 +3986,7 @@ pub const RunarContract = struct {
     fn putCurrentState(
         self: *RunarContract,
         map: *std.StringHashMap(anf_interp.ANFValue),
-    ) void {
+    ) !void {
         for (self.artifact.state_fields, 0..) |field, i| {
             if (i >= self.state.len) continue;
             if (field.fixed_array) |fa| {
@@ -3777,9 +3994,11 @@ pub const RunarContract = struct {
                 // leaves absent rather than guess, as the TS/Python tiers do.
                 if (self.state[i] != .array_value) continue;
                 var next: usize = 0;
-                putSyntheticLeaves(map, fa.synthetic_names, self.state[i], &next);
+                try putSyntheticLeaves(map, fa.synthetic_names, self.state[i], &next);
             } else {
-                map.put(field.name, stateValueToAnf(self.state[i])) catch continue;
+                // F-0641: an allocation failure used to drop the property
+                // (`catch continue`), so the interpreter ran without it.
+                try map.put(field.name, stateValueToAnf(self.state[i]));
             }
         }
     }
@@ -3828,13 +4047,13 @@ pub const RunarContract = struct {
         // field is keyed by its SYNTHETIC leaf names, not its grouped one —
         // see `putCurrentState`.
         var current_state = std.StringHashMap(anf_interp.ANFValue).init(work);
-        self.putCurrentState(&current_state);
+        try self.putCurrentState(&current_state);
 
         // Build named args map: param name -> ANFValue
         var named_args = std.StringHashMap(anf_interp.ANFValue).init(work);
         for (user_params, 0..) |param, i| {
             if (i < resolved_args.len) {
-                named_args.put(param.name, stateValueToAnf(resolved_args[i])) catch continue;
+                try named_args.put(param.name, stateValueToAnf(resolved_args[i])); // F-0641
             }
         }
         // F-024 (R14): a default single-output continuation reads both amounts,
@@ -3882,6 +4101,8 @@ pub const RunarContract = struct {
         mock_env.locktime = continuation.locktime;
         mock_env.sequence = call_mod.resolveInputSequence(continuation.locktime, continuation.sequence);
         mock_env.outpoint_hex = try outpointHex(work, self.current_utxo.?);
+        // F-0470: the intent witnesses the unlocking script will carry.
+        try self.bindIntentWitnesses(&mock_env, method_name);
 
         // Convert constructor_args to ANFValue slice for the interpreter
         var ctor_anf_args = try work.alloc(anf_interp.ANFValue, self.constructor_args.len);
@@ -3899,7 +4120,7 @@ pub const RunarContract = struct {
         // the cleanup frees memory `self.state` still owns.
         var borrowed_ptrs: std.ArrayListUnmanaged([*]const u8) = .empty;
         defer borrowed_ptrs.deinit(self.allocator);
-        for (self.state) |sv| collectBorrowedPtrs(&borrowed_ptrs, self.allocator, sv);
+        for (self.state) |sv| try collectBorrowedPtrs(&borrowed_ptrs, self.allocator, sv);
 
         // Compute new state AND data outputs.
         //
@@ -3914,11 +4135,15 @@ pub const RunarContract = struct {
             self.allocator, &anf_program, method_name, current_state, named_args, ctor_anf_args, &mock_env,
         ) catch |err| switch (err) {
             // Lenient mode (strict=false, passed internally by
-            // computeNewStateWithMockEnv) never reports AssertionFailure or
-            // MissingWitness -- mirrors computeNewStateAndDataOutputs's own
-            // coercion.
+            // computeNewStateWithMockEnv) never reports AssertionFailure.
             error.AssertionFailure => unreachable,
-            error.MissingWitness => unreachable,
+            // F-0470: it DOES report MissingWitness whenever the method loads
+            // an intent witness the MockEnv lacks. `bindIntentWitnesses` has
+            // already refused every ABI witness param the contract was not
+            // given, so this is an ANF that loads a witness its ABI does not
+            // declare: a typed error, never `unreachable` (a panic, or
+            // undefined behaviour in ReleaseFast).
+            error.MissingWitness => return error.WitnessValueMissing,
             else => |e| return e,
         };
         var state_map = result.state;
@@ -3963,7 +4188,10 @@ pub const RunarContract = struct {
                         self.state[i] = regrouped;
                     }
                 } else if (state_map.get(field.name)) |anf_val| {
-                    const new_val = anfToStateValue(self.allocator, anf_val) catch types.StateValue{ .int = 0 };
+                    // F-0641: a failed conversion used to become `.int = 0`,
+                    // which a bigint field then serialises as 0 and a
+                    // ByteString field as an empty push.
+                    const new_val = try anfToStateValue(self.allocator, anf_val);
                     self.state[i].deinit(self.allocator);
                     self.state[i] = new_val;
                 }
@@ -4015,12 +4243,12 @@ pub const RunarContract = struct {
         const anf_program = try anf_interp.parseANFFromJson(work, anf_json);
 
         var current_state = std.StringHashMap(anf_interp.ANFValue).init(work);
-        self.putCurrentState(&current_state);
+        try self.putCurrentState(&current_state);
 
         var named_args = std.StringHashMap(anf_interp.ANFValue).init(work);
         for (user_params, 0..) |param, i| {
             if (i < resolved_args.len) {
-                named_args.put(param.name, stateValueToAnf(resolved_args[i])) catch continue;
+                try named_args.put(param.name, stateValueToAnf(resolved_args[i])); // F-0641
             }
         }
 
@@ -4035,7 +4263,7 @@ pub const RunarContract = struct {
         var borrowed_ptrs: std.ArrayListUnmanaged([*]const u8) = .empty;
         defer borrowed_ptrs.deinit(self.allocator);
         for (self.state) |sv| {
-            collectBorrowedPtrs(&borrowed_ptrs, self.allocator, sv);
+            try collectBorrowedPtrs(&borrowed_ptrs, self.allocator, sv);
         }
 
         // R67: extractScriptCode(txPreimage) gets the contract's OWN real
@@ -4068,13 +4296,16 @@ pub const RunarContract = struct {
         // `_spentOutpointHash = sha256(extractOutpoint(txPreimage))` state
         // value is the one the covenant computes (36 zero bytes otherwise).
         mock_env.outpoint_hex = try outpointHex(work, self.current_utxo.?);
+        // F-0470: see autoComputeState.
+        try self.bindIntentWitnesses(&mock_env, method_name);
 
         // FAIL CLOSED (NEW-006) — see the matching note in autoComputeState.
         const result = anf_interp.computeNewStateWithMockEnv(
             self.allocator, &anf_program, method_name, current_state, named_args, ctor_anf_args, &mock_env,
         ) catch |err| switch (err) {
             error.AssertionFailure => unreachable,
-            error.MissingWitness => unreachable,
+            // F-0470: a typed error, see autoComputeState.
+            error.MissingWitness => return error.WitnessValueMissing,
             else => |e| return e,
         };
         var state_map = result.state;
@@ -4138,8 +4369,12 @@ pub const RunarContract = struct {
 
         const has_constructor_slots = self.artifact.constructor_slots.len > 0;
         const has_code_sep_slots = self.artifact.code_sep_index_slots.len > 0;
+        // F-0141: a codePartLenSlots-only artifact still needs its length pins
+        // patched; skipping this block deployed the template placeholder and
+        // made every spend fail (matches Java ContractScript.buildCodeScript).
+        const has_code_part_len_slots = self.artifact.code_part_len_slots.len > 0;
 
-        if (has_constructor_slots or has_code_sep_slots) {
+        if (has_constructor_slots or has_code_sep_slots or has_code_part_len_slots) {
             // Build a unified list of all template slot substitutions, then process
             // them in descending byte-offset order so each splice doesn't invalidate
             // the positions of earlier (higher-offset) entries.
@@ -4426,19 +4661,27 @@ fn putSyntheticLeaves(
     names: []const []const u8,
     value: types.StateValue,
     next: *usize,
-) void {
+) error{OutOfMemory}!void {
     switch (value) {
         .array_value => |items| {
-            for (items) |it| putSyntheticLeaves(map, names, it, next);
+            for (items) |it| try putSyntheticLeaves(map, names, it, next);
         },
         else => {
             if (next.* >= names.len) return;
             const name = names[next.*];
             next.* += 1;
             if (map.contains(name)) return;
-            map.put(name, stateValueToAnf(value)) catch {};
+            try map.put(name, stateValueToAnf(value)); // F-0641: was `catch {}`
         },
     }
+}
+
+/// F-0639: sum two satoshi amounts taken from the caller or a provider. An
+/// unchecked `+=` panicked (Debug, ReleaseSafe) or was undefined behaviour
+/// (ReleaseFast) for amounts near 2^63; this refuses instead, with the error
+/// `buildCallTransaction` returns for the same overflow.
+fn addSats(a: i64, b: i64) error{InvalidSatoshis}!i64 {
+    return std.math.add(i64, a, b) catch error.InvalidSatoshis;
 }
 
 /// Collect the `.bytes` pointers a state value lends to the interpreter,
@@ -4450,11 +4693,15 @@ fn collectBorrowedPtrs(
     out: *std.ArrayListUnmanaged([*]const u8),
     allocator: std.mem.Allocator,
     sv: types.StateValue,
-) void {
+) error{OutOfMemory}!void {
     switch (sv) {
-        .bytes => |b| out.append(allocator, b.ptr) catch {},
+        // F-0641: this used to swallow an allocation failure (`catch {}`). A
+        // pointer missing from the set makes the cleanup free bytes that
+        // `self.state` still owns (a use-after-free, then a double free), so
+        // the failure is returned before any cleanup can run.
+        .bytes => |b| try out.append(allocator, b.ptr),
         .array_value => |items| {
-            for (items) |it| collectBorrowedPtrs(out, allocator, it);
+            for (items) |it| try collectBorrowedPtrs(out, allocator, it);
         },
         else => {},
     }
@@ -4579,7 +4826,7 @@ fn stateValueArrayToAnf(items: []const types.StateValue) anf_interp.ANFValue {
     return .{ .array = out };
 }
 
-fn anfToStateValue(allocator: std.mem.Allocator, av: anf_interp.ANFValue) !types.StateValue {
+fn anfToStateValue(allocator: std.mem.Allocator, av: anf_interp.ANFValue) error{ OutOfMemory, UnresolvedStateValue }!types.StateValue {
     return switch (av) {
         .int => |n| .{ .int = n },
         .boolean => |b| .{ .boolean = b },
@@ -4587,13 +4834,23 @@ fn anfToStateValue(allocator: std.mem.Allocator, av: anf_interp.ANFValue) !types
         .wide => |s| .{ .big_int = try allocator.dupe(u8, s) },
         .array => |items| {
             const out = try allocator.alloc(types.StateValue, items.len);
-            errdefer allocator.free(out);
-            for (items, 0..) |it, i| {
-                out[i] = try anfToStateValue(allocator, it);
+            var filled: usize = 0;
+            errdefer {
+                for (out[0..filled]) |v| v.deinit(allocator);
+                allocator.free(out);
+            }
+            for (items) |it| {
+                out[filled] = try anfToStateValue(allocator, it);
+                filled += 1;
             }
             return .{ .array_value = out };
         },
-        .none => .{ .int = 0 },
+        // F-0641: the interpreter yields `.none` when the post-state value is
+        // unknown (an unbound `update_prop` ref, an unsupplied param, an
+        // initial value of an unsupported kind). Writing 0 there invented a
+        // state the covenant then rejects; the TS and Go serializers refuse an
+        // undefined / nil value, so refuse it here too.
+        .none => error.UnresolvedStateValue,
     };
 }
 
@@ -4617,7 +4874,8 @@ fn buildInitialArrayValue(
         allocator.free(flat);
     }
     for (leaves) |leaf| {
-        flat[filled] = parseInitialValue(allocator, leaf, leaf_type) catch types.StateValue{ .int = 0 };
+        // F-0473: a leaf that does not parse is refused, not seeded as 0.
+        flat[filled] = try parseInitialValue(allocator, leaf, leaf_type);
         filled += 1;
     }
 
@@ -4643,8 +4901,15 @@ fn parseInitialValue(allocator: std.mem.Allocator, init_str: []const u8, type_na
             // Value exceeds i64 range; store as big_int decimal string
             return .{ .big_int = try allocator.dupe(u8, s) };
         }
-    } else if (std.mem.eql(u8, type_name, "bool")) {
-        return .{ .boolean = std.mem.eql(u8, init_str, "true") };
+    } else if (std.mem.eql(u8, type_name, "boolean") or std.mem.eql(u8, type_name, "bool")) {
+        // F-0473: the compiler spells the type `boolean`; matching only the
+        // `bool` alias seeded `flag: boolean = true` as `.bytes = "true"`,
+        // which the state encoder refuses (NotABoolean), so no such contract
+        // could deploy. A value that is neither literal is a malformed
+        // artifact: refused, never read as false.
+        if (std.mem.eql(u8, init_str, "true")) return .{ .boolean = true };
+        if (std.mem.eql(u8, init_str, "false")) return .{ .boolean = false };
+        return error.InvalidArtifact;
     } else {
         return .{ .bytes = try allocator.dupe(u8, init_str) };
     }
@@ -4991,7 +5256,7 @@ test "getCodeSepIndex byte-walks the real code script, independent of placeholde
     const json =
         \\{"contractName":"Cov","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"spend","params":[],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[],"codeSeparatorIndex":5,"buildTimestamp":"2024-01-01"}
     ;
     var artifact = try types.RunarArtifact.fromJson(allocator, json);
@@ -5019,7 +5284,7 @@ test "RunarContract.init and getLockingScript for stateful contract" {
     const json =
         \\{"contractName":"Counter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":2,"buildTimestamp":"2024-01-01"}
     ;
@@ -5106,7 +5371,7 @@ test "RunarContract.withInscription on stateful contract injects between code an
     const json =
         \\{"contractName":"Counter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":2,"buildTimestamp":"2024-01-01"}
     ;
@@ -5158,7 +5423,7 @@ fn pinFixtureArtifactJson(comptime script: []const u8) []const u8 {
         "\"parentClass\":\"StatefulSmartContract\",\"script\":\"" ++ script ++ "\",\"asm\":\"\"," ++
         "\"abi\":{\"constructor\":{\"params\":[{\"name\":\"memo\",\"type\":\"ByteString\"}]}," ++
         "\"methods\":[{\"name\":\"post\",\"params\":[{\"name\":\"newMemo\",\"type\":\"ByteString\"}],\"isPublic\":true}]}," ++
-        "\"stateFields\":[{\"name\":\"memo\",\"type\":\"ByteString\",\"index\":0}],\"constructorSlots\":[]," ++
+        "\"stateFields\":[{\"name\":\"memo\",\"type\":\"ByteString\",\"index\":0,\"ctorParamIndex\":0}],\"constructorSlots\":[]," ++
         "\"buildTimestamp\":\"2024-01-01\"}";
 }
 
@@ -5179,7 +5444,7 @@ const pin_fixture_deploy_time_json =
     "\"parentClass\":\"StatefulSmartContract\",\"script\":\"0076040a000000819c69\",\"asm\":\"\"," ++
     "\"abi\":{\"constructor\":{\"params\":[{\"name\":\"memo\",\"type\":\"ByteString\"},{\"name\":\"tag\",\"type\":\"ByteString\"}]}," ++
     "\"methods\":[{\"name\":\"post\",\"params\":[{\"name\":\"newMemo\",\"type\":\"ByteString\"}],\"isPublic\":true}]}," ++
-    "\"stateFields\":[{\"name\":\"memo\",\"type\":\"ByteString\",\"index\":0}]," ++
+    "\"stateFields\":[{\"name\":\"memo\",\"type\":\"ByteString\",\"index\":0,\"ctorParamIndex\":0}]," ++
     "\"constructorSlots\":[{\"paramIndex\":1,\"byteOffset\":0}],\"codePartLenSlots\":[{\"byteOffset\":3}]," ++
     "\"buildTimestamp\":\"2024-01-01\"}";
 /// No pin at all (a bare P2PKH template). Accept.
@@ -5326,12 +5591,15 @@ test "prepareCall handles stateful contract with Sig param (full OP_PUSH_TX conv
     // path runs end-to-end and returns one BIP-143 sighash.
     //
     // N-155: codeSeparatorIndex 1 (not 2 -- the last byte of the 3-byte
-    // "005100" script) so the OP_PUSH_TX scriptCode trim leaves a non-empty
+    // "00ab00" script) so the OP_PUSH_TX scriptCode trim leaves a non-empty
     // tail ("00"); index 2 now computes OpPushTxError.EmptySubscript.
+    // X-0043: byte 1 is OP_CODESEPARATOR (0xab), since the OP_PUSH_TX builder
+    // now refuses an index that is not a real separator. The same setup-only
+    // change is applied to the other synthetic stateful fixtures below.
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -5349,7 +5617,7 @@ test "prepareCall handles stateful contract with Sig param (full OP_PUSH_TX conv
         .txid = "cd" ** 32,
         .output_index = 0,
         .satoshis = 1_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     // Pass new_state explicitly: this fixture has no anfJson, so prepareCall
@@ -5377,9 +5645,9 @@ test "prepareCall handles stateful contract with Sig param (full OP_PUSH_TX conv
 test "prepareCall → finalizeCall round-trip on stateful Sig-bearing contract" {
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -5395,12 +5663,12 @@ test "prepareCall → finalizeCall round-trip on stateful Sig-bearing contract" 
 
     // The fail-closed MockProvider must also know the outpoint the call
     // spends, or it would have nothing to check (Phase A5 non-vacuity).
-    try prov.addKnownOutpoint("ee" ** 32, 0, "005100", 2_000);
+    try prov.addKnownOutpoint("ee" ** 32, 0, "00ab00", 2_000);
     try contract.setCurrentUtxo(.{
         .txid = "ee" ** 32,
         .output_index = 0,
         .satoshis = 2_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     const new_state = [_]types.StateValue{.{ .int = 1 }};
@@ -5455,9 +5723,9 @@ test "PreparedCall has no op_push_tx_sig field (N-213)" {
 
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -5471,12 +5739,12 @@ test "PreparedCall has no op_push_tx_sig field (N-213)" {
     defer prov.deinit();
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
-    try prov.addKnownOutpoint("ee" ** 32, 0, "005100", 2_000);
+    try prov.addKnownOutpoint("ee" ** 32, 0, "00ab00", 2_000);
     try contract.setCurrentUtxo(.{
         .txid = "ee" ** 32,
         .output_index = 0,
         .satoshis = 2_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     const new_state = [_]types.StateValue{.{ .int = 1 }};
@@ -5965,9 +6233,9 @@ test "prepareCall on a plain SmartContract with additional_contract_inputs fails
 test "prepareCallStateful with additional_contract_inputs spends them, never drops them (N-277, N-286)" {
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -5984,16 +6252,16 @@ test "prepareCallStateful with additional_contract_inputs spends them, never dro
     // Same artifact and UTXO as the "prepareCall → finalizeCall round-trip on
     // stateful Sig-bearing contract" fixture (codeSeparatorIndex 1; index 2
     // would leave an empty OP_PUSH_TX subscript).
-    try prov.addKnownOutpoint("ee" ** 32, 0, "005100", 2_000);
+    try prov.addKnownOutpoint("ee" ** 32, 0, "00ab00", 2_000);
     try contract.setCurrentUtxo(.{
         .txid = "ee" ** 32,
         .output_index = 0,
         .satoshis = 2_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     const new_state = [_]types.StateValue{.{ .int = 1 }};
-    const extra_utxos = [_]types.UTXO{.{ .txid = "ff" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100" }};
+    const extra_utxos = [_]types.UTXO{.{ .txid = "ff" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00" }};
     const opts = types.CallOptions{ .new_state = &new_state, .additional_contract_inputs = &extra_utxos };
 
     const args = [_]types.StateValue{.{ .int = 0 }};
@@ -6013,9 +6281,9 @@ test "prepareCallStateful with additional_contract_inputs spends them, never dro
 test "prepareCallStateful refuses additional_contract_input_args (N-286)" {
     const allocator = std.testing.allocator;
     const json =
-        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"005100","asm":"OP_0 OP_1 OP_0",
+        \\{"contractName":"SignedCounter","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"OP_0 OP_1 OP_0",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"increment","params":[{"name":"sig","type":"Sig"},{"name":"txPreimage","type":"SigHashPreimage"}],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -6033,11 +6301,11 @@ test "prepareCallStateful refuses additional_contract_input_args (N-286)" {
         .txid = "ee" ** 32,
         .output_index = 0,
         .satoshis = 2_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     const new_state = [_]types.StateValue{.{ .int = 1 }};
-    const extra_utxos = [_]types.UTXO{.{ .txid = "ff" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100" }};
+    const extra_utxos = [_]types.UTXO{.{ .txid = "ff" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00" }};
     const override = [_]types.StateValue{.{ .int = 0 }};
     const per_input = [_][]const types.StateValue{&override};
     const opts = types.CallOptions{
@@ -6177,7 +6445,7 @@ test "fromUtxo recovers real constructor args from the deployed script (#119)" {
     const json =
         \\{"contractName":"Vault","version":"1","compilerVersion":"1.0","script":"0087","asm":"OP_0 OP_EQUAL",
         \\"abi":{"constructor":{"params":[{"name":"owner","type":"int"}]},"methods":[{"name":"spend","params":[],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],"buildTimestamp":"2024-01-01"}
     ;
     var artifact = try types.RunarArtifact.fromJson(allocator, json);
@@ -6409,12 +6677,12 @@ fn makeIntentWitnessArtifact(
     const params_json = params_buf.items;
 
     const head =
-        \\{"contractName":"IntentWitnessTest","version":"1","compilerVersion":"1.0","script":"005100","asm":"",
+        \\{"contractName":"IntentWitnessTest","version":"1","compilerVersion":"1.0","script":"00ab00","asm":"",
         \\"abi":{"constructor":{"params":[{"name":"count","type":"int"}]},"methods":[{"name":"move","params":[
     ;
     const tail =
         \\],"isPublic":true}]},
-        \\"stateFields":[{"name":"count","type":"int","index":0}],
+        \\"stateFields":[{"name":"count","type":"int","index":0,"ctorParamIndex":0}],
         \\"constructorSlots":[{"paramIndex":0,"byteOffset":0}],
         \\"codeSeparatorIndex":1,"buildTimestamp":"2024-01-01"}
     ;
@@ -6439,7 +6707,7 @@ test "R-6 — filter excludes auto-injected intent witness params from arg count
         .txid = "cd" ** 32,
         .output_index = 0,
         .satoshis = 1_000,
-        .script = "005100",
+        .script = "00ab00",
     });
 
     try contract.setPrevOutScript(0, "aa");
@@ -6470,7 +6738,7 @@ test "R-6 — filter still rejects real arg count mismatches" {
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     // 2 args when only `amount` is user-facing
@@ -6492,7 +6760,7 @@ test "R-6 — missing `_prevOutScript_<i>` raises WitnessValueMissing" {
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     const args = [_]types.StateValue{.{ .int = 1 }};
@@ -6520,7 +6788,7 @@ test "R-6 — missing `_serialisedOutputs` raises WitnessValueMissing" {
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     const args = [_]types.StateValue{.{ .int = 1 }};
@@ -6546,7 +6814,7 @@ test "R-6 — appends multiple `_prevOutScript_*` pushes in ABI order" {
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     try contract.setPrevOutScript(0, "deadbeef");
@@ -6579,7 +6847,7 @@ test "R-6 — appends `_prevOutScript_*` then `_serialisedOutputs` in ABI order"
     var signer = try signer_mod.LocalSigner.fromHex("18e14a7b6a307f426a94f8114701e7c8e774e7f9a47e2c2035db29a206321725");
 
     try contract.setCurrentUtxo(.{
-        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "005100",
+        .txid = "cd" ** 32, .output_index = 0, .satoshis = 1_000, .script = "00ab00",
     });
 
     try contract.setPrevOutScript(0, "11223344");
@@ -6801,4 +7069,96 @@ test "N-163: a wide value used in arithmetic is refused, never computed as 0" {
         .{ .name = "sc", .value = .{ .load_const = .{ .value = .{ .bytes = "6a" } } } },
         .{ .name = "o", .value = .{ .add_data_output = .{ .satoshis = "w0", .script_bytes = "sc" } } },
     });
+}
+
+// ---------------------------------------------------------------------------
+// F-0641 -- collectBorrowedPtrs swallowed an allocation failure (`catch {}`).
+//
+// autoComputeState snapshots the `.bytes` pointers `self.state` lends to the
+// interpreter, then frees every result-map `.bytes` NOT in that snapshot. A
+// pointer dropped on OOM made that cleanup free bytes `self.state` still owns:
+// a use-after-free on the next read, a double free at deinit. The function is
+// now fallible and both callers `try` it before the interpreter runs.
+//
+// Proves: with the list's growth failing while walking a FixedArray value of
+// two ByteString leaves, the walk returns OutOfMemory instead of returning a
+// short set, and with room it records both leaf pointers; nothing leaks. Does not prove: the end-to-end
+// autoComputeState sweep (no stateful ByteString fixture with ANF is wired into
+// an allocation-failure harness in this tier yet), nor the other F-0641 sites
+// (they are straight `try` conversions, checked by reading).
+// ---------------------------------------------------------------------------
+
+test "F-0641: collectBorrowedPtrs reports an allocation failure instead of dropping a pointer" {
+    var leaves = [_]types.StateValue{ .{ .bytes = "aa" }, .{ .bytes = "bb" } };
+    const sv = types.StateValue{ .array_value = &leaves };
+
+    // Allocation 0 is the list's first growth (room for several pointers), so
+    // fail it: the first `.bytes` leaf cannot be recorded.
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var out: std.ArrayListUnmanaged([*]const u8) = .empty;
+    defer out.deinit(failing.allocator());
+    try std.testing.expectError(error.OutOfMemory, collectBorrowedPtrs(&out, failing.allocator(), sv));
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
+
+    // With room, every leaf pointer is recorded (descends into the array).
+    var ok_out: std.ArrayListUnmanaged([*]const u8) = .empty;
+    defer ok_out.deinit(std.testing.allocator);
+    try collectBorrowedPtrs(&ok_out, std.testing.allocator, sv);
+    try std.testing.expectEqual(@as(usize, 2), ok_out.items.len);
+    try std.testing.expectEqual(leaves[0].bytes.ptr, ok_out.items[0]);
+    try std.testing.expectEqual(leaves[1].bytes.ptr, ok_out.items[1]);
+}
+
+// F-0639: the funding bookkeeping in call() / prepareCallStateful summed
+// caller- and provider-supplied satoshis with unchecked `+=`, and
+// selectCallFunding subtracted them unchecked, so amounts near 2^63 panicked
+// (Debug, ReleaseSafe) before buildCallTransaction's checked sums could refuse.
+// Proves: addSats and selectCallFunding refuse the overflow with
+// error.InvalidSatoshis and leave in-range sums alone. Does not prove: the
+// call() sites themselves, which use addSats exactly as tested here (checked
+// by reading).
+test "F-0639: funding bookkeeping refuses satoshi overflow instead of panicking" {
+    const max = std.math.maxInt(i64);
+    try std.testing.expectEqual(@as(i64, 3), try addSats(1, 2));
+    try std.testing.expectError(error.InvalidSatoshis, addSats(max, 1));
+    try std.testing.expectError(error.InvalidSatoshis, addSats(std.math.minInt(i64), -1));
+
+    const allocator = std.testing.allocator;
+    const json =
+        \\{"contractName":"Trivial","version":"1","compilerVersion":"1.0","script":"51","asm":"OP_1",
+        \\"abi":{"constructor":{"params":[]},"methods":[{"name":"unlock","params":[],"isPublic":true}]},
+        \\"stateFields":[],"constructorSlots":[],"buildTimestamp":"2024-01-01"}
+    ;
+    var artifact = try types.RunarArtifact.fromJson(allocator, json);
+    defer artifact.deinit();
+    var contract = try RunarContract.init(allocator, &artifact, &.{});
+    defer contract.deinit();
+
+    const p2pkh = "76a914" ++ ("00" ** 20) ++ "88ac";
+    var au: std.ArrayListUnmanaged(types.UTXO) = .empty;
+    defer au.deinit(allocator);
+    try au.append(allocator, .{ .txid = "01" ** 32, .output_index = 0, .satoshis = 1000, .script = p2pkh });
+    // max - (-1) overflows i64.
+    try std.testing.expectError(
+        error.InvalidSatoshis,
+        contract.selectCallFunding(&au, false, max, -1, 25, 100, 0, 0, null),
+    );
+}
+
+// F-0641 (part 2): anfToStateValue mapped an interpreter `.none` (unknown
+// post-state value) to `.int = 0`, so the continuation committed a state the
+// method never computed. Proves: `.none`, alone or as an array leaf, is refused
+// with error.UnresolvedStateValue and the partly converted array leaks nothing;
+// known values still convert. Does not prove: which interpreter paths yield
+// `.none` (by reading: unbound update_prop refs, unsupplied params, unsupported
+// initial values).
+test "F-0641: anfToStateValue refuses an unresolved (.none) value instead of writing 0" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.UnresolvedStateValue, anfToStateValue(a, .none));
+
+    const leaves = [_]anf_interp.ANFValue{ .{ .bytes = "aa" }, .none };
+    try std.testing.expectError(error.UnresolvedStateValue, anfToStateValue(a, .{ .array = &leaves }));
+
+    const ok = try anfToStateValue(a, .{ .int = 7 });
+    try std.testing.expectEqual(@as(i64, 7), ok.int);
 }

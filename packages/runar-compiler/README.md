@@ -235,7 +235,7 @@ The peephole optimizer runs on Stack IR between passes 5 and 6 (always enabled).
 Certain operations have specialized code generators that produce optimized Bitcoin Script sequences:
 
 - `src/passes/ec-codegen.ts` — EC point operations (`ecAdd`, `ecMul`, `ecMulGen`, `ecNegate`, `ecOnCurve`, etc.)
-- `src/passes/slh-dsa-codegen.ts` — SLH-DSA (SPHINCS+) signature verification (`verifySLHDSA_SHA2_*` for all 6 FIPS 205 parameter sets)
+- `src/passes/slh-dsa-codegen.ts` — SLH-DSA (SPHINCS+) signature verification (`verifySLHDSA_SHA2_*` for all 6 parameter sets; 128s/128f are FIPS 205, the 192/256 sets are SHA-256-only, not FIPS 205, because FIPS 205 needs SHA-512 there and Bitcoin Script has none, #137)
 
 These modules are invoked by the stack lowering pass (Pass 5) when the corresponding built-in calls are encountered.
 

@@ -637,6 +637,12 @@ BUILTIN_FUNCTIONS: dict[str, FuncSig] = {
 # F-024 (R14): the one diagnostic every tier emits for a write to continuationAmount().
 CONTINUATION_AMOUNT_READ_ONLY = "continuationAmount() is read-only and cannot be assigned"
 
+# F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
+INVALID_ASSIGNMENT_TARGET = (
+    "Invalid assignment target: only a local variable, a parameter, a contract property "
+    "or an element of a FixedArray property can be assigned."
+)
+
 
 # ---------------------------------------------------------------------------
 # Subtyping
@@ -899,10 +905,13 @@ class _TypeChecker:
         # Origin keys of affine values consumed in the current scope.
         # 2026-04-30 audit finding F6.
         self.consumed_values: dict[str, bool] = {}
-        # Maps a local variable name to the canonical affine origin
+        # Maps a local variable name to the canonical affine origins
         # it aliases. Populated when a VariableDeclStmt of affine
-        # type is initialized from another affine origin.
-        self.affine_aliases: dict[str, str] = {}
+        # type is initialized from another affine origin, and (F-0129)
+        # when any local's initializer carries affine origins:
+        # `const b: ByteString = sig`, `c ? sig : sig2`, `[sig, sig2]`.
+        # A key may repeat (an array literal naming one Sig twice).
+        self.affine_aliases: dict[str, list[str]] = {}
         # F-110: for every enclosing loop that may run two or more times, the
         # env scope index its init/body bindings live at (innermost last). A
         # bounded loop is unrolled ``count`` times, so consuming an affine
@@ -976,6 +985,68 @@ class _TypeChecker:
         inferred = _unify_return_types(scratch._return_type_sink)
         memo[method.name] = inferred
         return inferred
+
+    def _refuse_bare_property_write(self, target, env) -> None:
+        """F-0030: a write whose target is a bare identifier that names no local
+        and no parameter but does name a contract property (``count =
+        this.count + 1n``, a forgotten ``this.``). Reading such a name resolves
+        to the property, so the statement used to type as a property write,
+        while ANF lowering bound a fresh local and emitted no update_prop: the
+        write and, when it was the method's only one, the whole state
+        continuation were dropped. A name that is not a property either is
+        refused by the identifier arm ("Undefined variable"). ``_`` is the
+        discard target."""
+        if not isinstance(target, Identifier) or target.name == "_":
+            return
+        _, declared = env.lookup(target.name)
+        if declared or target.name not in self.prop_types:
+            return
+        self._add_error(
+            f"Assignment to undeclared variable '{target.name}': it is a contract property, "
+            f"not a local variable or parameter. Write the property with its qualified name "
+            f"(this.{target.name})."
+        )
+
+    def _refuse_non_lvalue_write(self, target) -> None:
+        """F-0034: a write (``=``, ``op=``, ``++``, ``--``) whose target is not
+        something that can be written. ANF lowering writes exactly three target
+        kinds: a local or parameter (Identifier), a contract property
+        (PropertyAccessExpr) and a FixedArray property element
+        (IndexAccessExpr, whose root the validator checks). Every other target
+        -- a ternary, an array pattern, a call, an arithmetic expression, a
+        literal, a member chain -- was lowered as a READ of the target, so the
+        write and, when it was the method's only one, the whole state
+        continuation were dropped. A write to continuationAmount() keeps its
+        own F-024 diagnostic.
+
+        An index chain is an element only while it stays inside the root
+        property's declared FixedArray nesting: ``this.arr[i][0n] = v`` on a
+        1-D ``arr`` indexes a bigint, which is not an lvalue, and was lowered
+        as a read the same way. Refused here when the root is a FixedArray
+        property; any other index root keeps the validator's N-002
+        diagnostic."""
+        if isinstance(target, IndexAccessExpr):
+            depth = 0
+            root = target
+            while isinstance(root, IndexAccessExpr):
+                depth += 1
+                root = root.object
+            if not isinstance(root, PropertyAccessExpr):
+                return
+            typ = self.prop_types.get(root.property, "")
+            nesting = 0
+            while typ.endswith("[]"):
+                nesting += 1
+                typ = typ[:-2]
+            if nesting > 0 and depth > nesting:
+                self._add_error(INVALID_ASSIGNMENT_TARGET)
+            return
+        if isinstance(target, (Identifier, PropertyAccessExpr)):
+            return
+        if (isinstance(target, CallExpr) and isinstance(target.callee, Identifier)
+                and target.callee.name == "continuationAmount"):
+            return
+        self._add_error(INVALID_ASSIGNMENT_TARGET)
 
     def _refuse_continuation_amount_write(self, target) -> None:
         """F-024 (R14): ``continuationAmount()`` is a read-only view of the
@@ -1114,6 +1185,15 @@ class _TypeChecker:
                     loc=method.source_location,
                 ))
 
+        # F-0040: in a private method, a `return` must be in tail position.
+        if method.visibility == "private":
+            for ret in _non_tail_returns(method.body):
+                self.errors.append(Diagnostic(
+                    message=non_tail_return_message(method.name),
+                    severity=Severity.ERROR,
+                    loc=ret.source_location,
+                ))
+
         # Crit-3 — reject mixing requireOutputP2PKH with addDataOutput in the
         # same method body. The intrinsic's compile-time output-offset
         # computation assumes a fixed 34-byte stride per output, which is
@@ -1242,13 +1322,29 @@ class _TypeChecker:
             # and its initializer is itself an affine origin
             # (parameter or contract property). 2026-04-30 audit
             # finding F6.
-            if decl_type in _AFFINE_TYPES and stmt.init is not None:
-                origin = self._affine_origin_of_expr(stmt.init)
-                if origin is not None:
-                    self.affine_aliases[stmt.name] = origin
+            # F-0129: also when the local is NOT affine-typed but its
+            # initializer carries affine origins (an upcast to ByteString,
+            # a ternary, an array literal), so the lineage survives the
+            # binding.
+            origins: list[str] = []
+            if stmt.init is not None:
+                origins = self._affine_origins_of_expr(stmt.init, env)
+                if not origins and decl_type in _AFFINE_TYPES:
+                    origin = self._affine_origin_of_expr(stmt.init)
+                    if origin is not None:
+                        origins = [origin]
+            # A local with no origins shadows any alias of the same name for
+            # the rest of its scope; the enclosing scope's alias comes back
+            # when the scope ends (aliases are saved and restored per block).
+            if origins:
+                self.affine_aliases[stmt.name] = origins
+            else:
+                self.affine_aliases.pop(stmt.name, None)
 
         elif isinstance(stmt, AssignmentStmt):
             self._refuse_continuation_amount_write(stmt.target)
+            self._refuse_bare_property_write(stmt.target, env)
+            self._refuse_non_lvalue_write(stmt.target)
             target_type = self._infer_expr_type(stmt.target, env)
             value_type = self._infer_expr_type(stmt.value, env)
             if not is_subtype(value_type, target_type):
@@ -1264,20 +1360,27 @@ class _TypeChecker:
             # against the consumed set as it stood before the if; afterwards a
             # value consumed in either arm counts as consumed.
             consumed_before = dict(self.consumed_values)
+            # F-0129: aliases follow lexical scope; each arm's declarations
+            # are dropped when the arm ends.
+            aliases_before = dict(self.affine_aliases)
             env.push_scope()
             self._check_statements(stmt.then, env)
             env.pop_scope()
+            self.affine_aliases = aliases_before
             consumed_after_then = self.consumed_values
             self.consumed_values = consumed_before
             if stmt.else_:
+                aliases_before_else = dict(self.affine_aliases)
                 env.push_scope()
                 self._check_statements(stmt.else_, env)
                 env.pop_scope()
+                self.affine_aliases = aliases_before_else
             self.consumed_values.update(consumed_after_then)
 
         elif isinstance(stmt, ForStmt):
             loop_scope = env.depth
             repeats = _loop_may_run_twice(stmt)
+            aliases_before_loop = dict(self.affine_aliases)
             env.push_scope()
             self._check_statement(stmt.init, env)
             cond_type = self._infer_expr_type(stmt.condition, env)
@@ -1300,6 +1403,7 @@ class _TypeChecker:
             if repeats:
                 self._repeating_loop_scopes.pop()
             env.pop_scope()
+            self.affine_aliases = aliases_before_loop
 
         elif isinstance(stmt, ExpressionStmt):
             self._infer_expr_type(stmt.expr, env)
@@ -1472,6 +1576,8 @@ class _TypeChecker:
 
         if isinstance(expr, IncrementExpr):
             self._refuse_continuation_amount_write(expr.operand)
+            self._refuse_bare_property_write(expr.operand, env)
+            self._refuse_non_lvalue_write(expr.operand)
             operand_type = self._infer_expr_type(expr.operand, env)
             if not is_bigint_family(operand_type):
                 self._add_error(f"++ operator requires bigint, got '{operand_type}'")
@@ -1479,6 +1585,8 @@ class _TypeChecker:
 
         if isinstance(expr, DecrementExpr):
             self._refuse_continuation_amount_write(expr.operand)
+            self._refuse_bare_property_write(expr.operand, env)
+            self._refuse_non_lvalue_write(expr.operand)
             operand_type = self._infer_expr_type(expr.operand, env)
             if not is_bigint_family(operand_type):
                 self._add_error(f"-- operator requires bigint, got '{operand_type}'")
@@ -1706,14 +1814,23 @@ class _TypeChecker:
                 return "<unknown>"
             if name in GO_ONLY_BUILTINS:
                 family = GO_ONLY_BUILTINS[name]
+                if name == "verifySP1FRI":
+                    # F-0923: the Go compiler refuses it too (F-007).
+                    where_to = (
+                        "It is refused in every tier in v1 (F-007): the SP1 FRI verifier is not implemented and the Go compiler refuses it too, so there is no tier to compile this contract with. See docs/sp1-fri-verifier.md section 8.0."
+                    )
+                else:
+                    where_to = (
+                        "Compile this contract with the Go compiler, or opt the "
+                        "fixture out of the Python tier via source.json's "
+                        "\"compilers\" allowlist."
+                    )
                 self._add_error(
                     f"builtin '{name}' belongs to the {family} family, which is "
                     f"scoped to the Go tier by project policy -- see CLAUDE.md "
                     f"(\"EVM/STARK proof-system primitives\") and "
                     f"conformance/README.md (\"Per-fixture compiler allowlist\"). "
-                    f"Compile this contract with the Go compiler, or opt the "
-                    f"fixture out of the Python tier via source.json's "
-                    f"\"compilers\" allowlist."
+                    f"{where_to}"
                 )
             else:
                 self._add_error(
@@ -2016,11 +2133,16 @@ class _TypeChecker:
                     # max and to reject obvious nonsense (e.g. negative or
                     # astronomically large).
                     idx = idx_lit.value
-                    if idx < 0:
+                    # F-0533: the same int64 bound TS / Go / Java apply.
+                    if not (-(1 << 63) <= idx < (1 << 63)):
+                        self._add_error(
+                            f"{func_name}() argument 1 (index) must fit in int64; got {idx}"
+                        )
+                    elif idx < 0:
                         self._add_error(
                             f"{func_name}() argument 1 (index) must be >= 0; got {idx}"
                         )
-                    if func_name == "requireOutputP2PKH" and idx > 0:
+                    elif func_name == "requireOutputP2PKH" and idx > 0:
                         self._add_error(
                             f"requireOutputP2PKH() argument 1 (outputIndex) must be 0 in v1; got {idx}. The emitted Stack-IR reads output i at byte offset i*34, but Bitcoin outputs are variable length, so for i > 0 that offset is not an output boundary: an attacker sizes output 0 freely and places the expected 34 P2PKH bytes inside its OP_RETURN payload, leaving the transaction's real output i to pay whoever they like. Offset 0 IS a boundary, so index 0 is sound; other indexes need a CompactSize walk the v1 codegen does not emit"
                         )
@@ -2156,29 +2278,28 @@ class _TypeChecker:
                 continue
 
             arg = args[param_index]
-            arg_type = self._affine_expr_type(arg, env)
-            if arg_type is None or arg_type not in _AFFINE_TYPES:
-                continue
+            # F-0129: every affine origin the argument carries is consumed --
+            # each element of an array literal (`checkMultiSig([sig, sig],
+            # ..)`), an upcast alias, `toByteString(sig)`, either arm of a
+            # ternary.
+            for origin in self._affine_origins_of_expr(arg, env):
+                # Render a short label (source-form) for the diagnostic.
+                if isinstance(arg, Identifier):
+                    label = arg.name
+                elif isinstance(arg, PropertyAccessExpr):
+                    label = f"this.{arg.property}"
+                elif origin.startswith("prop:"):
+                    label = f"this.{origin[len('prop:'):]}"
+                else:
+                    label = origin
 
-            origin = self._affine_origin_of_expr(arg)
-            if origin is None:
-                continue
-
-            # Render a short label (source-form) for the diagnostic.
-            if isinstance(arg, Identifier):
-                label = arg.name
-            elif isinstance(arg, PropertyAccessExpr):
-                label = f"this.{arg.property}"
-            else:
-                label = origin
-
-            if self.consumed_values.get(origin, False) or self._consumed_per_loop_iteration(origin, env):
-                self._add_error(
-                    f"affine value '{label}' has already been consumed",
-                    arg,
-                )
-            else:
-                self.consumed_values[origin] = True
+                if self.consumed_values.get(origin, False) or self._consumed_per_loop_iteration(origin, env):
+                    self._add_error(
+                        f"affine value '{label}' has already been consumed",
+                        arg,
+                    )
+                else:
+                    self.consumed_values[origin] = True
 
         # N-288: the call also consumes every property the method consumes.
         for origin in consumed_props:
@@ -2220,19 +2341,49 @@ class _TypeChecker:
         Identifiers consult the alias map; property accesses use a
         ``prop:<name>`` namespace."""
         if isinstance(expr, Identifier):
-            return self.affine_aliases.get(expr.name, expr.name)
+            # Reached only for an identifier with no recorded alias (F-0129:
+            # aliased identifiers resolve through _affine_origins_of_expr).
+            return None if expr.name in self.affine_aliases else expr.name
         if isinstance(expr, PropertyAccessExpr):
             return f"prop:{expr.property}"
         return None
 
-    def _affine_expr_type(self, expr: Expression, env: _TypeEnv) -> str | None:
-        """Look up the type of an expression for affine purposes."""
+    def _affine_origins_of_expr(self, expr: Expression, env: _TypeEnv) -> list[str]:
+        """F-0129: the affine origin keys an expression carries, one entry
+        per affine value it can evaluate to (so a key may repeat):
+
+        - an aliased local: its recorded origins;
+        - an affine-typed identifier or property: its own origin;
+        - an array literal: its elements' origins, concatenated;
+        - a ternary: each origin at the larger of its counts in the two arms
+          (one arm runs, so ``c ? sig : sig`` carries ``sig`` once);
+        - ``toByteString(x)``, an identity cast: x's origins.
+
+        Anything else carries none. Mirrors affineOriginsOfExpr in the TS
+        reference 03-typecheck.ts."""
         if isinstance(expr, Identifier):
-            arg_type, found = env.lookup(expr.name)
-            return arg_type if found else None
+            if expr.name in self.affine_aliases:
+                return list(self.affine_aliases[expr.name])
+            t, found = env.lookup(expr.name)
+            return [expr.name] if found and t in _AFFINE_TYPES else []
         if isinstance(expr, PropertyAccessExpr):
-            return self.prop_types.get(expr.property)
-        return None
+            return [f"prop:{expr.property}"] if self.prop_types.get(expr.property) in _AFFINE_TYPES else []
+        if isinstance(expr, ArrayLiteralExpr):
+            return [o for e in expr.elements for o in self._affine_origins_of_expr(e, env)]
+        if isinstance(expr, TernaryExpr):
+            result = self._affine_origins_of_expr(expr.consequent, env)
+            alternate = self._affine_origins_of_expr(expr.alternate, env)
+            for origin in dict.fromkeys(alternate):
+                result.extend([origin] * (alternate.count(origin) - result.count(origin)))
+            return result
+        if (
+            isinstance(expr, CallExpr)
+            and isinstance(expr.callee, Identifier)
+            and expr.callee.name == "toByteString"
+            and len(expr.args) == 1
+        ):
+            return self._affine_origins_of_expr(expr.args[0], env)
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -2309,6 +2460,81 @@ def missing_return_message(method: str, declared: str) -> str:
 def undeclared_missing_return_message(method: str) -> str:
     """N-511: the one wording every tier emits for a helper with no declared type."""
     return f"Method '{method}' returns a value on some paths but not on every path"
+
+
+def non_tail_return_message(method: str) -> str:
+    """F-0040: the one wording every tier emits."""
+    return (
+        f"Method '{method}': this `return` is not the last statement executed on "
+        "its path. R\u00fanar has no early exit, so the statements after it would "
+        "still run and a later `return` would replace its value. A `return` may "
+        "only end the method, end an arm of a trailing if/else, or end the "
+        "then-arm of a guard `if (c) { ... return x; }` with no else that is "
+        "itself in such a position. It may not appear in a loop body. "
+        "Restructure the helper as an if/else."
+    )
+
+
+def _non_tail_returns(stmts: list) -> list:
+    """F-0040: every ``return`` in ``stmts`` that is not the last statement executed
+    on its path.
+
+    The ANF lowerer gives a helper the value of its LAST lowered binding. It
+    rewrites exactly one early-exit shape: an ``if`` with no else whose then-arm
+    ends in a ``return``, followed by more statements (the rest becomes the
+    else-arm). Any other ``return`` that is not last on its path is not an exit:
+    the statements after it still run and a later ``return`` replaces its value,
+    so a guard helper with ``return false`` nested two ifs deep and a trailing
+    ``return true`` compiled to always-true.
+
+    This walk mirrors the lowerer's statement loop and reports every ``return``
+    the rewrite does not cover. It lives beside N-511 (not in the validator) so
+    that it is reported together with the other per-method type errors.
+    """
+    found: list = []
+    for i, stmt in enumerate(stmts):
+        last = i == len(stmts) - 1
+        # The one early-exit shape the lowerer rewrites: the rest of the list
+        # becomes the else-arm, so both are in tail position.
+        if isinstance(stmt, IfStmt) and not stmt.else_ and not last and _ends_with_return(stmt.then):
+            found.extend(_non_tail_returns(stmt.then))
+            found.extend(_non_tail_returns(stmts[i + 1:]))
+            return found
+        if not last:
+            found.extend(_all_returns([stmt]))
+        elif isinstance(stmt, IfStmt):
+            found.extend(_non_tail_returns(stmt.then))
+            found.extend(_non_tail_returns(stmt.else_ or []))
+        elif isinstance(stmt, ForStmt):
+            found.extend(_all_returns(stmt.body))
+    return found
+
+
+def _all_returns(stmts: list) -> list:
+    """F-0040: every ``return`` in ``stmts``, at any nesting depth."""
+    found: list = []
+    for s in stmts:
+        if isinstance(s, ReturnStmt):
+            found.append(s)
+        elif isinstance(s, IfStmt):
+            found.extend(_all_returns(s.then))
+            found.extend(_all_returns(s.else_ or []))
+        elif isinstance(s, ForStmt):
+            found.extend(_all_returns(s.body))
+    return found
+
+
+def _ends_with_return(stmts: list) -> bool:
+    """F-0040: the lowerer's ``_branch_ends_with_return``: the list ends in a
+    ``return``, or in an if/else whose arms both do."""
+    if not stmts:
+        return False
+    last = stmts[-1]
+    if isinstance(last, ReturnStmt):
+        return True
+    if isinstance(last, IfStmt) and last.else_:
+        return _ends_with_return(last.then) and _ends_with_return(last.else_)
+    return False
 
 
 def _returns_on_every_path(stmts: list) -> bool:

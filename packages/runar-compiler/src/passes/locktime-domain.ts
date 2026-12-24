@@ -252,8 +252,12 @@ class SourceGates {
   /** Taint level of the locals and parameters of the method being walked. */
   private locals = new Map<string, number>();
 
+  /** F-0178 round 2: the contract's property names (see `scopedBody`). */
+  private readonly props: ReadonlySet<string>;
+
   constructor(contract: ContractNode) {
     for (const m of contract.methods) if (m.visibility === 'private') this.privates.set(m.name, m);
+    this.props = new Set(contract.properties.map((p) => p.name));
   }
 
   /** Helper return levels, by helper name and argument levels. */
@@ -278,8 +282,9 @@ class SourceGates {
     if (cached !== undefined) return cached;
     if (this.returnInProgress.has(key)) return NONE;
     this.returnInProgress.add(key);
-    const locals = collectLocktimeLocals(m.body, params, this.helperReturn);
-    const levels = returnExpressions(m.body).map((r) => exprLevel(r, locals, this.helperReturn));
+    const body = scopedBody(m, this.props);
+    const locals = collectLocktimeLocals(body, seedParams(m, params), this.helperReturn);
+    const levels = returnExpressions(body).map((r) => exprLevel(r, locals, this.helperReturn));
     this.returnInProgress.delete(key);
     const lv = levels.every((l) => l === NONE) ? NONE : levels.every((l) => l === DIRECT) ? DIRECT : DERIVED;
     this.returnLevels.set(key, lv);
@@ -288,8 +293,9 @@ class SourceGates {
 
   exits(method: MethodNode, params: Map<string, number>): Set<number> {
     const saved = this.locals;
-    this.locals = collectLocktimeLocals(method.body, params, this.helperReturn);
-    const { live, returned } = this.stmts(method.body, new Set([0]));
+    const body = scopedBody(method, this.props);
+    this.locals = collectLocktimeLocals(body, seedParams(method, params), this.helperReturn);
+    const { live, returned } = this.stmts(body, new Set([0]));
     this.locals = saved;
     return new Set([...live, ...returned]);
   }
@@ -358,13 +364,20 @@ class SourceGates {
         if (e.callee.kind !== 'identifier') s = this.expr(e.callee, s);
         for (const a of e.args) s = this.expr(a, s);
         if (isCallTo(e, 'assert') && e.args[0] !== undefined && this.assertedPin(e.args[0])) return orAll(s, P);
-        const callee = e.callee;
-        const name =
-          callee.kind === 'property_access' || callee.kind === 'member_expr' ? callee.property : undefined;
-        const helper = name !== undefined ? this.privates.get(name) : undefined;
+        // A bare `h(...)` resolves to the private method first, as the ANF
+        // lowerer resolves it (F-0175): it is how the Solidity, Move, Java, Go,
+        // Rust, Python and Zig surfaces spell a helper call.
+        const helper = this.privates.get(helperCallName(e) ?? '');
         return helper ? compose(s, this.helper(helper, e.args.map(this.level))) : s;
       }
       case 'binary_expr': {
+        // The right operand of && / || runs on some paths only: union the
+        // paths that skip it with the paths through it, as the ternary case
+        // does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+        if (e.op === '&&' || e.op === '||') {
+          const l = this.expr(e.left, states);
+          return new Set([...l, ...this.expr(e.right, l)]);
+        }
         const s = this.expr(e.right, this.expr(e.left, states));
         return this.compare(e) === 'gate' ? orAll(s, G) : s;
       }
@@ -428,23 +441,72 @@ function exprLevel(e: Expression, names: Map<string, number>, helperReturn?: Hel
       return PROPAGATE.has(e.op) ? any(e.left, e.right) : NONE;
     case 'unary_expr':
       return PROPAGATE_UNARY.has(e.op) ? any(e.operand) : NONE;
+    // F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+    case 'increment_expr':
+    case 'decrement_expr':
+      return any(e.operand);
     case 'ternary_expr':
       return any(e.consequent, e.alternate);
     case 'call_expr': {
-      // A builtin (identifier callee) derives from its arguments.
-      if (e.callee.kind === 'identifier') return any(...e.args);
       // A private helper's return carries the locktime taint into the caller
       // (inlined, `this.height()` IS its returned expression): without this a
       // helper returning extractLocktime(...) let the caller gate on it with
-      // no pin, and any timestamp-domain nLockTime passed a height gate.
-      const callee = e.callee;
-      const name = callee.kind === 'property_access' || callee.kind === 'member_expr' ? callee.property : undefined;
-      if (name === undefined || helperReturn === undefined) return NONE;
-      return helperReturn(name, e.args.map((a) => exprLevel(a, names, helperReturn))) ?? NONE;
+      // no pin, and any timestamp-domain nLockTime passed a height gate. A
+      // bare `h(...)` naming a private method is that helper too (F-0175),
+      // as the ANF lowerer resolves it.
+      const name = helperCallName(e);
+      const lv =
+        name !== undefined && helperReturn !== undefined
+          ? helperReturn(name, e.args.map((a) => exprLevel(a, names, helperReturn)))
+          : undefined;
+      if (lv !== undefined) return lv;
+      // A builtin (identifier callee) derives from its arguments.
+      if (e.callee.kind === 'identifier') return any(...e.args);
+      return NONE;
     }
     default:
       return NONE;
   }
+}
+
+/**
+ * Bare callees 04-anf-lower.ts's lowerCallExpr takes as an intrinsic BEFORE it
+ * looks the name up among the private methods: a private helper of that name
+ * called bare is never emitted, the intrinsic is (F-0175). Kept equal to the
+ * lowerer by conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+ */
+// F-0175 lowerer-first: begin
+const LOWERER_FIRST = new Set([
+  'toByteString', // only with one byte-string literal argument (see below)
+  'super',
+  'assert',
+  'checkPreimage', // only with at least one argument
+  'extractPrevOutputScript',
+  'requireOutputP2PKH',
+  'currentBlockHeight',
+  'continuationAmount',
+  'asm',
+]);
+// F-0175 lowerer-first: end
+
+/** True when the lowerer emits the intrinsic for this bare call, not a private helper. */
+function lowersAsIntrinsic(name: string, args: Expression[]): boolean {
+  if (!LOWERER_FIRST.has(name)) return false;
+  if (name === 'toByteString') return args.length === 1 && args[0]!.kind === 'bytestring_literal';
+  if (name === 'checkPreimage') return args.length >= 1;
+  return true;
+}
+
+/**
+ * The private helper a call names, as the ANF lowerer resolves it: `this.h` /
+ * member `h`, or a bare `h` (F-0175) unless the lowerer takes that bare call
+ * as an intrinsic first; undefined for any other callee.
+ */
+function helperCallName(e: Extract<Expression, { kind: 'call_expr' }>): string | undefined {
+  const callee = e.callee;
+  if (callee.kind === 'property_access' || callee.kind === 'member_expr') return callee.property;
+  if (callee.kind === 'identifier' && !lowersAsIntrinsic(callee.name, e.args)) return callee.name;
+  return undefined;
 }
 
 /** Every `return` expression of a method body (if arms and loop bodies included). */
@@ -464,10 +526,121 @@ function returnExpressions(body: Statement[]): Expression[] {
 }
 
 /**
+ * F-0178: every parameter of `m`, at the level its call passes it (NONE for a
+ * public method's, or an untainted argument). Each is one binding of its
+ * name, so a parameter that is also assigned a locktime read is DERIVED
+ * (bound to both), never DIRECT: its own value is no read.
+ */
+function seedParams(m: MethodNode, params: Map<string, number>): Map<string, number> {
+  return new Map(m.params.map((p) => [p.name, params.get(p.name) ?? NONE]));
+}
+
+/**
+ * F-0178: the method body with every shadowing declaration alpha-renamed, as
+ * the ANF lowerer renames it (04-anf-lower.ts `declareLocal`, N-046): a
+ * declaration (a local or a loop variable) whose name is already in scope (a
+ * parameter, a local of an enclosing block or declared earlier in this one, a
+ * loop variable) is bound under the fresh `<name>@<n>` for the rest of its
+ * block, and every use it binds is renamed with it. A declaration that
+ * collides with nothing keeps its name, exactly as the lowerer keeps it (two
+ * sibling arms that each declare `t` share one name there too). Without
+ * this a block-scoped `const y = extractLocktime(p)` lent its taint to the
+ * parameter `y` it shadows, and an assert on the spender's `y` counted as the
+ * domain pin. `@` appears in no surface's identifiers. A call's identifier
+ * callee is a function name, never renamed. Memoized per method node.
+ *
+ * Round 2 (N-016 `localName`): a declaration that collides with nothing in
+ * scope but shares a contract PROPERTY's name is bound as `<name>@local`, as
+ * the lowerer binds it. A bare read of that name outside the declaration's
+ * block is the property (`load_prop`), which has no binding here and is no
+ * locktime read. Before this, `assert(h < 500000000n); if (c) { const h =
+ * extractLocktime(p); assert(h >= H); }` on a property `h` counted the
+ * property compare as the pin of the local's gate.
+ */
+const scopedBodies = new WeakMap<MethodNode, Statement[]>();
+function scopedBody(m: MethodNode, props: ReadonlySet<string>): Statement[] {
+  const cached = scopedBodies.get(m);
+  if (cached) return cached;
+  let seq = 0;
+  // Innermost scope last: source name -> binding name.
+  const scopes: Array<Map<string, string>> = [new Map(m.params.map((p) => [p.name, p.name]))];
+  const lookup = (name: string): string => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const b = scopes[i]!.get(name);
+      if (b !== undefined) return b;
+    }
+    return name;
+  };
+  const declare = (name: string): string => {
+    const binding = scopes.some((s) => s.has(name))
+      ? `${name}@${++seq}`
+      : props.has(name)
+        ? `${name}@local`
+        : name;
+    scopes[scopes.length - 1]!.set(name, binding);
+    return binding;
+  };
+  const isNode = (v: unknown): v is { kind: string } =>
+    typeof v === 'object' && v !== null && typeof (v as { kind?: unknown }).kind === 'string';
+  const expr = (e: Expression): Expression => {
+    if (e.kind === 'identifier') return { ...e, name: lookup(e.name) };
+    if (e.kind === 'call_expr' && e.callee.kind === 'identifier') return { ...e, args: e.args.map(expr) };
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(e)) {
+      out[k] = Array.isArray(v) ? v.map((x) => (isNode(x) ? expr(x as Expression) : x)) : isNode(v) ? expr(v as Expression) : v;
+    }
+    return out as unknown as Expression;
+  };
+  const block = (stmts: Statement[]): Statement[] => {
+    scopes.push(new Map());
+    const out = stmts.map(stmt);
+    scopes.pop();
+    return out;
+  };
+  const stmt = (st: Statement): Statement => {
+    switch (st.kind) {
+      case 'variable_decl': {
+        // The initializer is read before the new name is bound.
+        const init = expr(st.init);
+        return { ...st, init, name: declare(st.name) };
+      }
+      case 'assignment':
+        return { ...st, target: expr(st.target), value: expr(st.value) };
+      case 'expression_statement':
+        return { ...st, expression: expr(st.expression) };
+      case 'return_statement':
+        return st.value ? { ...st, value: expr(st.value) } : st;
+      case 'if_statement': {
+        const condition = expr(st.condition);
+        const then = block(st.then);
+        return st.else ? { ...st, condition, then, else: block(st.else) } : { ...st, condition, then };
+      }
+      case 'for_statement': {
+        // The loop variable is scoped to the loop (header and body).
+        scopes.push(new Map());
+        const init = stmt(st.init) as typeof st.init;
+        const condition = expr(st.condition);
+        const body = block(st.body);
+        const update = stmt(st.update);
+        scopes.pop();
+        return { ...st, init, condition, body, update };
+      }
+      default:
+        return st;
+    }
+  };
+  const body = m.body.map(stmt);
+  scopedBodies.set(m, body);
+  return body;
+}
+
+/**
  * Taint of the method's locals and parameters, from every binding in the body
- * (declaration or assignment, anywhere) plus one binding per tainted parameter
- * (the level its call passes it). Order-blind on purpose: the ANF the --ir
- * path sees names a local's every binding the same.
+ * (declaration or assignment, anywhere) plus one binding per parameter (the
+ * level its call passes it; F-0178: every parameter, NONE included). Run on
+ * the alpha-renamed body (`scopedBody`), so a name is one binding of the
+ * lowered program. Order-blind on purpose within a name: the ANF the --ir path
+ * sees names a local's every binding the same.
  */
 function collectLocktimeLocals(
   body: Statement[],
@@ -490,6 +663,21 @@ function collectLocktimeLocals(
     }
   };
   visit(body);
+  // F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
+  // local `t`, derived from it, exactly as `t = t + 1n` is.
+  const incs = (e: unknown): void => {
+    if (typeof e !== 'object' || e === null) return;
+    if (Array.isArray(e)) {
+      for (const x of e) incs(x);
+      return;
+    }
+    const x = e as Expression;
+    if ((x.kind === 'increment_expr' || x.kind === 'decrement_expr') && x.operand.kind === 'identifier') {
+      binds.push([x.operand.name, x]);
+    }
+    for (const v of Object.values(x)) if (typeof v === 'object' && v !== null) incs(v);
+  };
+  incs(body);
   const asMap = (set: Set<string>): Map<string, number> => new Map([...set].map((n) => [n, DIRECT]));
   return solveTaint<B>(
     binds,
@@ -499,7 +687,9 @@ function collectLocktimeLocals(
         ? b === DIRECT
         : isCallTo(b, 'extractLocktime') ||
           (b.kind === 'identifier' && d.has(b.name)) ||
-          (b.kind === 'call_expr' && b.callee.kind !== 'identifier' && exprLevel(b, asMap(d), helperReturn) === DIRECT),
+          // A builtin call is never DIRECT (exprLevel derives it); a helper
+          // call, bare or `this.`, is DIRECT when its return is.
+          (b.kind === 'call_expr' && exprLevel(b, asMap(d), helperReturn) === DIRECT),
   );
 }
 

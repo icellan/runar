@@ -15,26 +15,10 @@
 
 require 'spec_helper'
 
-# Compile an inline TypeScript source string to a RunarArtifact via the
-# reference TS compiler (Node.js).
+# Compile an inline TypeScript source string to a RunarArtifact with the
+# native Ruby compiler (compile_inline_source in spec_helper.rb).
 def compile_source_inline(source, file_name)
-  script = <<~JS
-    (async () => {
-      const { compile } = await import('#{PROJECT_ROOT}/packages/runar-compiler/dist/index.js');
-      const result = compile(#{source.inspect}, { fileName: #{file_name.inspect} });
-      if (!result.success) { console.error(JSON.stringify(result.diagnostics)); process.exit(1); }
-      const json = JSON.stringify(result.artifact, (k, v) => typeof v === 'bigint' ? v.toString() + 'n' : v);
-      process.stdout.write(json);
-    })();
-  JS
-
-  node_bin = ENV['NODE_BIN'] || `which node 2>/dev/null`.strip
-  node_bin = 'node' if node_bin.empty?
-  output = `#{node_bin} -e #{Shellwords.escape(script)} 2>&1`
-  status = Process.last_status
-  raise "Compilation failed for #{file_name}:\n#{output}" unless status&.success?
-
-  Runar::SDK::RunarArtifact.from_json(output)
+  compile_inline_source(source, file_name)
 end
 
 DATA_EMITTER_SOURCE = <<~TS.freeze

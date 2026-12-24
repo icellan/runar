@@ -103,4 +103,103 @@ class N004RubyStrayTokensTest {
         assertDoesNotThrow(() -> ParserDispatch.parse(p2pkh("\n  private\n\n  public\n", ""), FILE));
         assertDoesNotThrow(() -> ParserDispatch.parse(p2pkh("", "\n# trailing note\n\n"), FILE));
     }
+
+    // F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+    // argument of an assert statement is refused at that token, never folded
+    // into the condition (`assert(a == @k) || b` used to compile here as
+    // assert((a == k) || b)). Cross-tier gate:
+    // conformance/negatives/f0186-rb-assert-trailing-operator-parity.test.ts.
+    private static String f0186Src(String body) {
+        return "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n"
+            + "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n"
+            + "  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    "
+            + body + "\n  end\nend\n";
+    }
+
+    @Test
+    void f0186TokenAfterAssertArgumentIsRefused() {
+        String[][] cases = {
+            {"assert(a == @k) || b", "20", "||"},
+            {"assert(a == @k) - c", "20", "-"},
+            {"assert(a == @k) if b", "20", "if"},
+            {"assert a == @k if b", "19", "if"},
+        };
+        for (String[] c : cases) {
+            Exception e = assertThrows(Exception.class, () -> ParserDispatch.parse(f0186Src(c[0]), "AParOr.runar.rb"), c[0]);
+            String want = "AParOr.runar.rb:13:" + c[1] + ": Unsupported statement starting with '" + c[2] + "'";
+            assertTrue(e.getMessage().startsWith(want), c[0] + ": " + e.getMessage());
+        }
+        for (String body : List.of("assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b")) {
+            assertDoesNotThrow(() -> ParserDispatch.parse(f0186Src(body), "AParOr.runar.rb"), body);
+        }
+    }
+
+    // X-0029: Ruby binds `or` / `and` looser than a command call, so
+    // `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+    // `and` at depth 0 of a command-form assert argument is refused at the
+    // keyword (it compiled as assert((a == k) || b), weaker than native).
+    // Inside parentheses, and in the adjacent call form, it keeps its
+    // whole-expression meaning. Cross-tier gate:
+    // conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+    @Test
+    void x0029KeywordOrAndInCommandAssertIsRefused() {
+        String[][] cases = {
+            {"assert a == @k or b", "19", "or"},
+            {"assert a == @k and b", "19", "and"},
+            {"assert (a == @k) or b", "21", "or"},
+            {"assert b or a == @k", "13", "or"},
+            {"assert a == @k || b or b", "24", "or"},
+        };
+        for (String[] c : cases) {
+            Exception e = assertThrows(Exception.class, () -> ParserDispatch.parse(f0186Src(c[0]), "AParOr.runar.rb"), c[0]);
+            String want = "AParOr.runar.rb:13:" + c[1] + ": Unsupported statement starting with '" + c[2] + "'";
+            assertTrue(e.getMessage().startsWith(want), c[0] + ": " + e.getMessage());
+        }
+        for (String body : List.of("assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)")) {
+            assertDoesNotThrow(() -> ParserDispatch.parse(f0186Src(body), "AParOr.runar.rb"), body);
+        }
+    }
+
+    // X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||`
+    // and `&&`, and gives `not` an operand that runs up to the next `or` /
+    // `and`. Where this parser's reading (`||` / `&&` / `!` at their own
+    // levels) can differ, the keyword is refused at the stated token:
+    // `x = a == @k or b` is `(x = a == @k) or b`, `b or d and e` is
+    // `(b or d) and e`, `b or d ? e : b` is `b or (d ? e : b)`, `not b || d`
+    // is `not (b || d)`. Shapes that mean the same either way keep parsing.
+    // Cross-tier gate:
+    // conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+    private static String x0030Src(String body) {
+        return "require 'runar'\n\nclass KwMix < Runar::SmartContract\n  prop :k, Bigint\n\n"
+            + "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n"
+            + "  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean\n"
+            + "  def unlock(a, b, d, e)\n    " + body + "\n  end\nend\n";
+    }
+
+    @Test
+    void x0030KeywordPrecedenceDivergenceIsRefused() {
+        String[][] cases = {
+            {"x = a == @k or b", "16", "or"},
+            {"assert (b or d and e)", "19", "and"},
+            {"assert (b || d and e)", "19", "and"},
+            {"assert (b or d ? e : b)", "14", "or"},
+            {"assert not b || d", "11", "not"},
+            {"assert (not b ? d : e)", "12", "not"},
+            {"x = not b || d", "8", "not"},
+        };
+        for (String[] c : cases) {
+            Exception e = assertThrows(Exception.class, () -> ParserDispatch.parse(x0030Src(c[0]), "KwMix.runar.rb"), c[0]);
+            String want = "KwMix.runar.rb:13:" + c[1] + ": Unsupported statement starting with '" + c[2] + "'";
+            assertTrue(e.getMessage().startsWith(want), c[0] + ": " + e.getMessage());
+            assertTrue(e.getMessage().indexOf("KwMix.runar.rb:", 1) < 0, c[0] + ": more than one error: " + e.getMessage());
+        }
+        for (String body : List.of(
+                "if b and d or e\n      assert e\n    end",
+                "assert (not b == d)",
+                "assert (not b or d)",
+                "x = (b or d)",
+                "assert not b")) {
+            assertDoesNotThrow(() -> ParserDispatch.parse(x0030Src(body), "KwMix.runar.rb"), body);
+        }
+    }
 }

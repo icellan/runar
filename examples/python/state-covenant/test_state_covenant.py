@@ -126,6 +126,37 @@ def test_rejects_wrong_pre_state_root():
         c.advance_state(**args)
 
 
+def test_rejects_mismatched_pre_state_root_with_consistent_digest():
+    """Isolates the state-root equality check (F-1144).
+
+    The older wrong-root case swaps the root but keeps the digest built for the
+    original one, so the hash256 binding fails too (and the swapped value is a
+    64-char str, not 32 bytes). Here the root is 32 bytes and the arguments,
+    digest included, are built for it; only the stored root differs. The
+    accepted control runs the SAME arguments against a covenant holding it.
+    """
+    mismatched = b'\xff' * 32
+    args = build_advance_args(mismatched, 1)
+    assert len(args['pre_state_root']) == 32
+
+    control = StateCovenant(
+        state_root=mismatched,
+        block_number=0,
+        verifying_key_hash=VERIFYING_KEY_HASH,
+    )
+    control.advance_state(**args)
+
+    c = StateCovenant(
+        state_root=GENESIS_STATE_ROOT,
+        block_number=0,
+        verifying_key_hash=VERIFYING_KEY_HASH,
+    )
+    with pytest.raises(AssertionError):
+        c.advance_state(**args)
+    assert c.state_root == GENESIS_STATE_ROOT
+    assert c.block_number == 0
+
+
 def test_rejects_non_increasing_block_number():
     c = StateCovenant(
         state_root=GENESIS_STATE_ROOT,

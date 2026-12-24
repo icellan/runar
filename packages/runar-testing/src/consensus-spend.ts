@@ -20,7 +20,8 @@
  * fragment runner/debugger, not an acceptance oracle, and exposes the relaxed
  * mode as its documented default (`flags.strictEncoding` opts back in).
  */
-import { Spend } from '@bsv/sdk';
+import type { Spend } from '@bsv/sdk';
+import { NullFailSpend } from 'runar-sdk';
 
 type SpendParams = ConstructorParameters<typeof Spend>[0];
 
@@ -43,7 +44,8 @@ export const CONSENSUS_SPEND_CONTEXT = {
 } as const;
 
 /**
- * `new Spend(params)` under the strict (version-1) consensus rule set. Throws
+ * `new Spend(params)` under the strict (version-1) consensus rule set, plus
+ * NULLFAIL (F-0148; see `runar-sdk`'s `nullfail-spend.ts`). Throws
  * if `params` would put `Spend` in relaxed mode.
  */
 export function newConsensusSpend(params: Omit<SpendParams, 'isRelaxed'>): Spend {
@@ -60,5 +62,7 @@ export function newConsensusSpend(params: Omit<SpendParams, 'isRelaxed'>): Spend
         `every SDK-built transaction is version ${CONSENSUS_TX_VERSION}`,
     );
   }
-  return new Spend({ ...params, isRelaxed: false });
+  // F-0148: `NullFailSpend` adds the NULLFAIL rule (BIP 146) that the
+  // regtest node enforces and plain `Spend` skips without explicit verifyFlags.
+  return new NullFailSpend({ ...params, isRelaxed: false });
 }

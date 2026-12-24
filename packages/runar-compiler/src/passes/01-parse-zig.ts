@@ -31,7 +31,7 @@ import { ParserCore } from './parser-core.js';
 import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { checkReturnType, declaredReturnType, makeDiagnostic, staticMethodMessage, unexpectedStructBodyTokenMessage, UNTERMINATED_STRING_LITERAL, ZIG_LIST_COMMA, ZIG_STRUCT_INIT_DOT } from '../errors.js';
-import { assertSourceWithinLimits, withNestingLimit } from './source-limits.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 
@@ -1393,7 +1393,13 @@ class ZigParser extends ParserCore<ZigToken> {
       if (!node || typeof node !== 'object') return false;
       const obj = node as Record<string, unknown>;
       if (obj.kind === 'assignment') {
-        const target = obj.target as Record<string, unknown> | undefined;
+        let target = obj.target as Record<string, unknown> | undefined;
+        // F-0132: an indexed write `self.p[i] = v` (or `self.p[i][j]`) writes
+        // `p`. Follow the indexed object, never the index: a property read
+        // inside an index expression is not a write.
+        while (target && target.kind === 'index_access') {
+          target = target.object as Record<string, unknown> | undefined;
+        }
         if (target) {
           // Check member_access: this.<propName>
           if (target.kind === 'member_access') {
@@ -1658,6 +1664,9 @@ export function parseZigSource(source: string, fileName?: string): ParseResult {
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseZigSource');
   const file = fileName ?? 'contract.runar.zig';
+  // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+  const loneCr = loneCarriageReturnResult(source, file);
+  if (loneCr) return loneCr;
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, file, errors);
   const parser = new ZigParser(tokens, file, errors);

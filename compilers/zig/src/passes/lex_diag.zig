@@ -8,6 +8,10 @@ const std = @import("std");
 /// strings, .runar.go backtick raw strings and .runar.ts template literals).
 pub const UNTERMINATED_STRING_LITERAL = "unterminated string literal";
 
+/// F-0183: a .runar.rs or .runar.move block comment still open at end of
+/// file (those block comments nest), located at the outermost `/*`.
+pub const UNTERMINATED_BLOCK_COMMENT = "unterminated block comment";
+
 /// N-121 (user decision R85; the TS reference's OPTIONAL_CHAINING): a
 /// .runar.ts `?.`, located at the `?`. Only the first `?.` in a file is
 /// reported.
@@ -58,6 +62,57 @@ pub const JAVA_CHAR_LITERAL = "char literals are unsupported in Rúnar Java cont
 /// without a self receiver on .runar.rs / .runar.zig. The argument is the
 /// method name as written in the source.
 pub const STATIC_METHOD_FMT = "static methods are not allowed in Rúnar contracts; method '{s}' is declared static";
+
+/// F-0362 (round 2): type arguments after `new` in .runar.java. Generic array
+/// creation is not legal Java (javac: "generic array creation"), and the
+/// arguments used to be skipped.
+pub const JAVA_GENERIC_NEW = "type arguments are not supported after 'new' (generic array creation is not legal Java)";
+
+/// F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
+/// byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
+/// erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")` compiled
+/// as the bare literal.
+pub const JAVA_FROM_HEX_RECEIVER = "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
+
+/// F-0760: a .runar.java method declared without a body (`void f(...);`,
+/// abstract or not). It used to be given an empty body by TS, Go, Zig and Java.
+pub const JAVA_METHOD_WITHOUT_BODY_FMT = "method '{s}' has no body; a .runar.java method must be declared with a body";
+
+/// F-0758: a top-level declaration after the .runar.java contract class. A
+/// .runar.java file declares exactly one class; anything after the contract
+/// class's closing brace used to be silently discarded.
+pub const JAVA_EXTRA_TOP_LEVEL_DECLARATION = "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
+
+/// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
+/// is the AST name of the real constructor, so such a method was installed as
+/// the constructor (Go, Python) or dropped from the method list (TS, Rust,
+/// Ruby, Java) while Zig kept it. The constructor is declared with the class
+/// name.
+pub const JAVA_METHOD_NAMED_CONSTRUCTOR = "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
+
+/// F-0340 / F-0359: a `static` field on .runar.java. A static field lives on
+/// the class, not the instance, so it is not a contract property; it used to
+/// become an ordinary property (a synthesized constructor parameter, or
+/// mutable state when stateful). The argument is the field name as written.
+pub const STATIC_FIELD_FMT = "static fields are not allowed in Rúnar contracts; field '{s}' is declared static";
+
+/// F-0255: a `public` get/set accessor on .runar.ts (the TS reference's
+/// publicAccessorMessage). An accessor is never a contract method; a `public`
+/// one reads as a spending path that would not exist.
+pub const PUBLIC_ACCESSOR_FMT = "accessor '{s}' is declared public: a get/set accessor is not a contract method and never a spending entry point; declare a public method instead";
+
+/// F-0193: a class member keyword (`public` / `private` / `protected` followed
+/// by a name) inside a .runar.ts get/set accessor's brackets: the accessor was
+/// not closed before the next member.
+pub const MEMBER_IN_ACCESSOR_FMT = "'{s}' inside a get/set accessor starts a class member; close the accessor's brackets before it";
+
+/// F-0176: a .runar.ts class member whose name is quoted, numeric or computed.
+/// Shared wording with the six other tiers.
+pub const NON_IDENTIFIER_MEMBER_NAME = "a class member name must be an identifier: quoted, numeric and computed member names are not supported";
+
+/// F-0193: a .runar.ts class member of no shape the hand-written parser reads
+/// (a property, a method or the constructor).
+pub const UNSUPPORTED_MEMBER_FMT = "unsupported class member '{s}': expected a property, a method or the constructor";
 
 /// N-331: a method whose RETURN-type annotation names a type that is not a
 /// Rúnar type (the TS reference's `unknownReturnTypeMessage`). The AST keeps no

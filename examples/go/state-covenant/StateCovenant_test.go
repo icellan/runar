@@ -188,6 +188,44 @@ func TestStateCovenant_WrongPreStateRoot_Rejected(t *testing.T) {
 	callAdv(c, args)
 }
 
+// TestStateCovenant_MismatchedPreStateRoot_ConsistentDigest_Rejected isolates
+// the state-root equality check (F-1144). The older wrong-root case swaps the
+// root but keeps the digest built for the original one, so the hash256 binding
+// fails too. Here the arguments (including the digest) are built for the
+// supplied root, so they are fully consistent; the only defect is that the
+// covenant does not hold that root. The accepted control runs the SAME
+// arguments against a covenant that does hold it.
+func TestStateCovenant_MismatchedPreStateRoot_ConsistentDigest_Rejected(t *testing.T) {
+	mismatched := string(bytesOf(0xff, 32))
+	args := buildArgs(mismatched, 1)
+	if len(args.preStateRoot) != 32 {
+		t.Fatalf("fixture error: supplied root must be 32 bytes, got %d", len(args.preStateRoot))
+	}
+
+	callAdv(newCovenant(mismatched, 0), args) // accepted control
+
+	c := newCovenant(zeros32(), 0)
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected assertion failure for a mismatched pre-state root")
+			}
+		}()
+		callAdv(c, args)
+	}()
+	if string(c.StateRoot) != zeros32() || c.BlockNumber != 0 {
+		t.Fatalf("a refused call must not move state: root=%x block=%d", []byte(c.StateRoot), c.BlockNumber)
+	}
+}
+
+func bytesOf(b byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
+	}
+	return out
+}
+
 func TestStateCovenant_InvalidBlockNumber_Rejected(t *testing.T) {
 	defer func() {
 		if r := recover(); r == nil {

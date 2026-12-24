@@ -158,12 +158,26 @@ fi
 # ---------------------------------------------------------------------------
 vectors_json="conformance/runtime-vectors/hashes.json"
 if [ -f "$vectors_json" ]; then
-  consumers=$(python3 -c "
+  # A manifest that does not parse, or whose `_consumers` is missing, not a
+  # list, empty or holds a non-string, is a lint failure -- it must not read as
+  # "no consumers to check". Python's own error stays visible on stderr.
+  if ! consumers=$(python3 -c "
 import json, sys
-d = json.load(open('$vectors_json'))
-for c in d.get('_consumers', []):
-    print(c)
-" 2>/dev/null || true)
+path = sys.argv[1]
+try:
+    d = json.load(open(path))
+except (OSError, ValueError) as e:
+    sys.exit('%s: cannot read/parse manifest: %s' % (path, e))
+c = d.get('_consumers') if isinstance(d, dict) else None
+if not isinstance(c, list) or not c or not all(isinstance(x, str) for x in c):
+    sys.exit('%s: _consumers must be a non-empty list of file paths' % path)
+for x in c:
+    print(x)
+" "$vectors_json"); then
+    echo "::error::$vectors_json is not a valid runtime-vector manifest (see above)."
+    fail=1
+    consumers=""
+  fi
   consumer_problems=""
   while IFS= read -r path; do
     [ -z "$path" ] && continue

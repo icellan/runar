@@ -191,6 +191,151 @@ describe('TicTacToe', () => {
     });
   });
 
+  // Terminal methods: the interpreter checks hash256(expected outputs) against
+  // extractOutputHash(txPreimage), so each case pins that hash via
+  // setMockPreimageBytes. A wrong payout (or a call that is not a genuine
+  // win / tie) must fail, which is what makes the acceptance cases mean something.
+  describe('moveAndWin payout and rule enforcement', () => {
+    const winnableBoard = { c0: 1n, c1: 1n, c3: 2n, c4: 2n, turn: 1n };
+
+    it('accepts the winner payout exactly as the contract computes it', () => {
+      const game = makePlayingGame(winnableBoard);
+      const payout = p2pkhOutput(BET_AMOUNT * 2n, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      game.setMockPreimageBytes({ outputHash: hash256U8(payout) });
+      const result = game.call('moveAndWin', { position: 2n, player: PLAYER_X, sig: SIG_X, changePKH: '00', changeAmount: 0n });
+      expect(result.error).toBeUndefined();
+      expect(result.success).toBe(true);
+    });
+
+    it('succeeds with a non-zero change output committed in the payout hash', () => {
+      const game = makePlayingGame(winnableBoard);
+      const changePkh = 'cd'.repeat(20);
+      const payout = p2pkhOutput(BET_AMOUNT * 2n, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      const change = catU8(num2binU8(500n, 8n), hexToU8(P2PKH_PREFIX), hexToU8(changePkh), hexToU8(P2PKH_SUFFIX));
+      game.setMockPreimageBytes({ outputHash: hash256U8(catU8(payout, change)) });
+      const result = game.call('moveAndWin', { position: 2n, player: PLAYER_X, sig: SIG_X, changePKH: changePkh, changeAmount: 500n });
+      expect(result.error).toBeUndefined();
+      expect(result.success).toBe(true);
+    });
+
+    it('rejects a payout that sends the pot to the loser', () => {
+      const game = makePlayingGame(winnableBoard);
+      const wrong = p2pkhOutput(BET_AMOUNT * 2n, PLAYER_O, P2PKH_PREFIX, P2PKH_SUFFIX);
+      game.setMockPreimageBytes({ outputHash: hash256U8(wrong) });
+      const result = game.call('moveAndWin', { position: 2n, player: PLAYER_X, sig: SIG_X, changePKH: '00', changeAmount: 0n });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects a payout of less than the whole pot', () => {
+      const game = makePlayingGame(winnableBoard);
+      const wrong = p2pkhOutput(BET_AMOUNT, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      game.setMockPreimageBytes({ outputHash: hash256U8(wrong) });
+      const result = game.call('moveAndWin', { position: 2n, player: PLAYER_X, sig: SIG_X, changePKH: '00', changeAmount: 0n });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects a move that does not complete a line, even with the matching payout', () => {
+      const game = makePlayingGame(winnableBoard);
+      const payout = p2pkhOutput(BET_AMOUNT * 2n, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      game.setMockPreimageBytes({ outputHash: hash256U8(payout) });
+      const result = game.call('moveAndWin', { position: 8n, player: PLAYER_X, sig: SIG_X, changePKH: '00', changeAmount: 0n });
+      expect(result.success).toBe(false);
+    });
+  });
+
+  describe('moveAndTie payout and rule enforcement', () => {
+    const tieBoard = {
+      c0: 1n, c1: 2n, c2: 1n,
+      c3: 1n, c4: 1n, c5: 2n,
+      c6: 2n, c7: 1n,
+      turn: 2n,
+    };
+    const splitHash = () => {
+      const out1 = p2pkhOutput(BET_AMOUNT, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      const out2 = p2pkhOutput(BET_AMOUNT, PLAYER_O, P2PKH_PREFIX, P2PKH_SUFFIX);
+      return hash256U8(catU8(out1, out2));
+    };
+
+    it('accepts the even split on a genuine tie', () => {
+      const game = makePlayingGame(tieBoard);
+      game.setMockPreimageBytes({ outputHash: splitHash() });
+      const result = game.call('moveAndTie', { position: 8n, player: PLAYER_O, sig: SIG_O, changePKH: '00', changeAmount: 0n });
+      expect(result.error).toBeUndefined();
+      expect(result.success).toBe(true);
+    });
+
+    it('rejects a payout that gives the whole pot to one player', () => {
+      const game = makePlayingGame(tieBoard);
+      const wrong = p2pkhOutput(BET_AMOUNT * 2n, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      game.setMockPreimageBytes({ outputHash: hash256U8(wrong) });
+      const result = game.call('moveAndTie', { position: 8n, player: PLAYER_O, sig: SIG_O, changePKH: '00', changeAmount: 0n });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects a final move that wins the game when called as a tie', () => {
+      // X (turn 1) filling the last cell at 8 completes the 0-4-8 diagonal, so this is a win, not a tie.
+      const game = makePlayingGame({
+        c0: 1n, c1: 2n, c2: 2n,
+        c3: 2n, c4: 1n, c5: 1n,
+        c6: 2n, c7: 1n,
+        turn: 1n,
+      });
+      game.setMockPreimageBytes({ outputHash: splitHash() });
+      const result = game.call('moveAndTie', { position: 8n, player: PLAYER_X, sig: SIG_X, changePKH: '00', changeAmount: 0n });
+      expect(result.success).toBe(false);
+    });
+  });
+
+  describe('cancelBeforeJoin', () => {
+    it('refunds the bet to player X', () => {
+      const game = makeGame();
+      const refund = p2pkhOutput(BET_AMOUNT, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      game.setMockPreimageBytes({ outputHash: hash256U8(refund) });
+      const result = game.call('cancelBeforeJoin', { sig: SIG_X, changePKH: '00', changeAmount: 0n });
+      expect(result.error).toBeUndefined();
+      expect(result.success).toBe(true);
+    });
+
+    it('rejects a refund of the wrong amount', () => {
+      const game = makeGame();
+      const wrong = p2pkhOutput(BET_AMOUNT * 2n, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      game.setMockPreimageBytes({ outputHash: hash256U8(wrong) });
+      const result = game.call('cancelBeforeJoin', { sig: SIG_X, changePKH: '00', changeAmount: 0n });
+      expect(result.success).toBe(false);
+    });
+  });
+
+  describe('cancel', () => {
+    const refundHash = () => hash256U8(catU8(
+      p2pkhOutput(BET_AMOUNT, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX),
+      p2pkhOutput(BET_AMOUNT, PLAYER_O, P2PKH_PREFIX, P2PKH_SUFFIX),
+    ));
+
+    it('refunds each player their bet when both sign', () => {
+      const game = makePlayingGame();
+      game.setMockPreimageBytes({ outputHash: refundHash() });
+      const result = game.call('cancel', { sigX: SIG_X, sigO: SIG_O, changePKH: '00', changeAmount: 0n });
+      expect(result.error).toBeUndefined();
+      expect(result.success).toBe(true);
+    });
+
+    it('rejects a cancel that pays the whole pot to one player', () => {
+      const game = makePlayingGame();
+      const wrong = p2pkhOutput(BET_AMOUNT * 2n, PLAYER_X, P2PKH_PREFIX, P2PKH_SUFFIX);
+      game.setMockPreimageBytes({ outputHash: hash256U8(wrong) });
+      const result = game.call('cancel', { sigX: SIG_X, sigO: SIG_O, changePKH: '00', changeAmount: 0n });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects a cancel with a valid refund hash but one missing signature', () => {
+      const game = makePlayingGame();
+      game.setMockPreimageBytes({ outputHash: refundHash() });
+      // Player X's signature in both slots: the sigO slot is checked against playerO.
+      const result = game.call('cancel', { sigX: SIG_X, sigO: SIG_X, changePKH: '00', changeAmount: 0n });
+      expect(result.success).toBe(false);
+    });
+  });
+
   describe('full game flow', () => {
     it('plays through join + moves + X wins top row', () => {
       const game = makeGame();

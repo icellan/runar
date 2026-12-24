@@ -14,44 +14,52 @@ whole set:
 
 | tree | contract directories | sources |
 | --- | --- | --- |
-| `ts/` | 80 | 83 `.runar.ts` |
-| `rust/`, `python/` | 79 | 81 each |
-| `sol/`, `move/`, `go/`, `ruby/`, `zig/` | 78 | 80–81 each |
-| `java/` | Gradle layout — `src/main/java/runar/examples/<name>/` | 76 `.runar.java` |
+| `ts/` | 91 | 95 `.runar.ts` |
+| `sol/` | 88 | 91 `.runar.sol` |
+| `move/` | 88 | 91 `.runar.move` |
+| `go/` | 88 | 91 `.runar.go` |
+| `rust/` | 88 | 91 `.runar.rs` |
+| `python/` | 88 | 91 `.runar.py` |
+| `ruby/` | 88 | 91 `.runar.rb` |
+| `zig/` | 89 | 92 `.runar.zig` |
+| `java/` | 85 (Gradle layout: `src/main/java/runar/examples/<name>/`) | 86 `.runar.java` |
 | `end2end-example/` | one app in nine surfaces + two webapps | 11 |
 
-This README previously claimed "21 contracts" with a "16-contract sol/move
-subset", and left `ruby/` and `java/` out of the testing sections entirely. Use
-`ls -d examples/<tree>/*/` for the current list of any tree; the numbers above
-are what that command reported when this paragraph was written.
+A contract directory here is a directory holding at least one tracked
+`.runar.*` source. This README previously claimed "21 contracts" with a "16-contract sol/move subset",
+and left `ruby/` and `java/` out of the testing sections entirely. The counts above are pinned by
+`tests/f0838-examples-readme-counts.test.ts`, which recomputes them from
+`git ls-files`; adding or removing an example fails that test until the table
+is updated.
 
-The table is a curated starting set, available across the native-language
-frontends (`ts/`, `go/`, `rust/`, `python/`, `zig/`) unless a row says otherwise:
+The table is a curated starting set. Every row below exists in all nine trees
+(`ts/`, `sol/`, `move/`, `go/`, `rust/`, `python/`, `ruby/`, `zig/` and `java/`;
+the Java tree keeps its contracts under `src/main/java/runar/examples/`):
 
 | Contract | Directory | Pattern | Complexity | Description |
 |---|---|---|---|---|
 | **P2PKH** | `*/p2pkh/` | Stateless | Beginner | Pay-to-Public-Key-Hash. The simplest possible contract: verify a signature against a hashed public key. |
-| **Escrow** | `*/escrow/` | Stateless, Multi-method | Beginner | Three-party escrow with buyer, seller, and arbiter. Four spending paths: release by seller, release by arbiter, refund to buyer, and refund by arbiter. |
+| **Escrow** | `*/escrow/` | Stateless, Multi-method | Beginner | Three-party escrow with buyer, seller, and arbiter. Two spending paths, each needing two signatures: `release` (seller + arbiter) and `refund` (buyer + arbiter). |
 | **Counter** | `*/stateful-counter/` | Stateful (OP_PUSH_TX) | Intermediate | On-chain counter that persists across transactions. Uses `StatefulSmartContract` for automatic state management. |
 | **Fungible Token** | `*/token-ft/` | Stateful, Token | Intermediate | Fungible token with UTXO splitting and merging. Three spending paths: transfer/split (1 input to 2 outputs), send (full balance transfer), and merge (N inputs to 1 output). State tracks owner and balance. |
 | **Non-Fungible Token** | `*/token-nft/` | Stateful, Token | Intermediate | NFT with transfer and burn operations. Immutable token ID and metadata, mutable owner. |
 | **Oracle Price Feed** | `*/oracle-price/` | Oracle (Rabin) | Advanced | Contract that settles based on an oracle-signed price. Uses Rabin signatures for cheap on-chain verification. |
 | **Auction** | `*/auction/` | Stateful, Multi-method | Advanced | On-chain auction with bidding and closing phases. Tracks highest bidder and bid amount. Enforces deadline via locktime. |
-| **Covenant Vault** | `*/covenant-vault/` | Covenant | Advanced | Vault that restricts spending with covenant rules. Owner must authorize, and the output amount must exceed a minimum. |
+| **Covenant Vault** | `*/covenant-vault/` | Covenant | Advanced | Vault that restricts spending with covenant rules. Owner must authorize, and the transaction must have exactly one P2PKH output to the recipient paying exactly `minAmount` satoshis. |
 | **R1-K1 Wallet** | `*/r1-k1-wallet/` | Stateless, Multi-method, P-256 | Advanced | Hardware-backed P-256 primary spending with a private per-output salt and an independent mnemonic-derived secp256k1 recovery path. |
 | **Math Demo** | `*/math-demo/` | Stateful (OP_PUSH_TX) | Beginner | Demonstrates built-in math functions (abs, min, max, sqrt, pow, etc.). |
 | **EC Demo** | `*/ec-demo/` | Stateless, EC | Intermediate | Demonstrates EC point operations (ecAdd, ecMul, ecMulGen, etc.). |
 | **Property Initializers** | `*/property-initializers/` | Stateful (OP_PUSH_TX) | Beginner | Demonstrates default values on contract properties. |
-| **Function Patterns** | `{ts,go,rust,python,zig}/function-patterns/` | Stateful (OP_PUSH_TX) | Intermediate | Demonstrates private helper methods and function call patterns. |
-| **Post-Quantum Wallet** | `{ts,go,rust,python,zig}/post-quantum-wallet/` | Stateless, PQ | Advanced | WOTS+ (Winternitz One-Time Signature) wallet for post-quantum security. |
-| **SPHINCS+ Wallet** | `{ts,go,rust,python,zig}/sphincs-wallet/` | Stateless, PQ | Advanced | SLH-DSA-SHA2-128s (SPHINCS+) wallet for stateless post-quantum signatures. |
-| **SchnorrZKP** | `{ts,go,rust,python,zig}/schnorr-zkp/` | Stateless, EC | Advanced | Schnorr zero-knowledge proof using EC point operations. |
-| **Convergence Proof** | `{ts,go,rust,python,zig}/convergence-proof/` | Stateless | Advanced | Demonstrates convergence proof patterns. |
-| **P2Blake3PKH** | `{ts,go,rust,python,zig}/p2blake3pkh/` | Stateless, BLAKE3 | Intermediate | Pay-to-public-key-hash variant using BLAKE3 instead of HASH160. |
-| **Tic-Tac-Toe** | `{ts,go,rust,python,zig}/tic-tac-toe/` | Stateful game | Advanced | Two-player stateful game with turn tracking and board validation. |
-| **BLAKE3 Test** | `{ts,go,rust,python,zig}/blake3/` | Stateless, BLAKE3 | Intermediate | Exercises `blake3Compress` and `blake3` codegen. |
-| **SHA-256 Compress** | `{ts,go,rust,python,zig}/sha256-compress/` | Stateless, SHA-256 | Intermediate | Exercises the SHA-256 compression builtin directly. |
-| **SHA-256 Finalize** | `{ts,go,rust,python,zig}/sha256-finalize/` | Stateless, SHA-256 | Intermediate | Exercises the SHA-256 finalize builtin directly. |
+| **Function Patterns** | `*/function-patterns/` | Stateful (OP_PUSH_TX) | Intermediate | Demonstrates private helper methods and function call patterns. |
+| **Post-Quantum Wallet** | `*/post-quantum-wallet/` | Stateless, PQ | Advanced | WOTS+ (Winternitz One-Time Signature) wallet for post-quantum security. |
+| **SPHINCS+ Wallet** | `*/sphincs-wallet/` | Stateless, PQ | Advanced | SLH-DSA-SHA2-128s (SPHINCS+) wallet for stateless post-quantum signatures. |
+| **SchnorrZKP** | `*/schnorr-zkp/` | Stateless, EC | Advanced | Schnorr zero-knowledge proof using EC point operations. |
+| **Convergence Proof** | `*/convergence-proof/` | Stateless | Advanced | Demonstrates convergence proof patterns. |
+| **P2Blake3PKH** | `*/p2blake3pkh/` | Stateless, BLAKE3 | Intermediate | Pay-to-public-key-hash variant using BLAKE3 instead of HASH160. |
+| **Tic-Tac-Toe** | `*/tic-tac-toe/` | Stateful game | Advanced | Two-player stateful game with turn tracking and board validation. |
+| **BLAKE3 Test** | `*/blake3/` | Stateless, BLAKE3 | Intermediate | Exercises the `blake3Compress` and `blake3Hash` builtins. |
+| **SHA-256 Compress** | `*/sha256-compress/` | Stateless, SHA-256 | Intermediate | Exercises the SHA-256 compression builtin directly. |
+| **SHA-256 Finalize** | `*/sha256-finalize/` | Stateless, SHA-256 | Intermediate | Exercises the SHA-256 finalize builtin directly. |
 
 ### Examples that exist only under `ts/` (R-195)
 
@@ -78,19 +86,19 @@ Java, which cannot spell `FixedArray`).
 `tests/r195-ts-only-examples.test.ts` keeps this list honest: a new
 TypeScript-only example that is not listed here fails the suite.
 
-The Solidity-like and Move-style trees are NOT a 16-contract subset — each carries 78 contract directories, essentially the whole catalogue (R-199). The frontend-parity claim in CLAUDE.md is what that breadth is for: every fixture in `conformance/tests` is parsed from all nine surfaces by the `--parser-only` matrix.
+The Solidity-like and Move-style trees are NOT a 16-contract subset — each carries 88 contract directories, essentially the whole catalogue (R-199). The frontend-parity claim in CLAUDE.md is what that breadth is for: every fixture in `conformance/tests` is parsed from all nine surfaces by the `--parser-only` matrix.
 
 ---
 
 ## SDK Usage Reference
 
-The `sdk-usage/` directory contains reference code snippets (not runnable) showing how to use the deployment SDK in TypeScript, Go, and Rust:
+The `sdk-usage/` directory contains reference programs showing how to compile, deploy and spend eight representative contracts with the deployment SDK in TypeScript, Go, and Rust:
 
-- `sdk-usage-typescript.ts` — TypeScript SDK usage patterns
-- `sdk-usage-go.go` — Go SDK usage patterns
-- `sdk-usage-rust.rs` — Rust SDK usage patterns
+- `sdk-usage-typescript.ts` — TypeScript SDK usage (`runar-sdk`)
+- `sdk-usage-go.go` — Go SDK usage (`packages/runar-go`); `cd examples/sdk-usage && go run sdk-usage-go.go`
+- `sdk-usage-rust.rs` — Rust SDK usage (`runar::sdk`); `cd examples/rust && cargo run --example sdk_usage_rust`
 
-These are documentation files showing common SDK patterns (deploy, call, state management). They are not executable contracts.
+Each one deploys and spends against its SDK's validating `MockProvider`. `tests/f0103-sdk-usage-references-compile.test.ts` typechecks and runs the TypeScript and Go files, and checks every method name and argument count against the compiled ABIs; CI compiles the Rust one with `cargo test` in `examples/rust`. Python, Zig, Ruby and Java usage references do not exist yet.
 
 ---
 
@@ -124,20 +132,19 @@ zig build run -- compile ../../examples/zig/p2pkh/P2PKH.runar.zig
 Each TypeScript example can be tested using `TestContract` from `runar-testing`:
 
 ```typescript
-import { TestContract } from 'runar-testing';
+import { TestContract, ALICE, signTestMessage } from 'runar-testing';
 import { readFileSync } from 'node:fs';
 
 const source = readFileSync('P2PKH.runar.ts', 'utf8');
 
 describe('P2PKH', () => {
-  it('should accept valid signature', () => {
-    const PUBKEY = '02' + 'ab'.repeat(32);
-    const PUBKEY_HASH = 'ab'.repeat(20);
-    const SIG = '30' + 'ff'.repeat(35);
-
-    const contract = TestContract.fromSource(source, { pubKeyHash: PUBKEY_HASH });
-    const result = contract.call('unlock', { sig: SIG, pubKey: PUBKEY });
-    expect(typeof result.success).toBe('boolean');
+  it('accepts a valid unlock', () => {
+    const contract = TestContract.fromSource(source, { pubKeyHash: ALICE.pubKeyHash });
+    const result = contract.call('unlock', {
+      sig: signTestMessage(ALICE.privKey),
+      pubKey: ALICE.pubKey,
+    });
+    expect(result.success).toBe(true);
   });
 });
 ```
@@ -241,7 +248,8 @@ cd compilers/zig && zig build test && zig build conformance
 runar deploy ./artifacts/P2PKH.json \
   --network testnet \
   --key <your-testnet-WIF> \
-  --satoshis 10000
+  --satoshis 10000 \
+  --args <pubKeyHash>
 ```
 
 3. Verify the deployment:
@@ -261,7 +269,7 @@ Start with `p2pkh/`, `escrow/`, and `math-demo/`. These contracts have straightf
 - Basic contract structure (`SmartContract`, constructor, public methods)
 - `readonly` properties
 - `assert`, `checkSig`, `hash160`
-- Multiple public methods (escrow has `releaseBySeller`, `releaseByArbiter`, `refundToBuyer`, and `refundByArbiter`)
+- Multiple public methods (escrow has `release` and `refund`, each requiring two signatures)
 - Built-in math functions (`abs`, `min`, `max`, `sqrt`, `pow`, etc.)
 
 ### Intermediate

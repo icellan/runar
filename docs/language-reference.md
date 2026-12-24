@@ -532,6 +532,28 @@ private helper(x: bigint): bigint {
 }
 ```
 
+Rúnar has no early exit. A `return` must be the last statement executed on its
+path, and the compiler refuses any other `return`:
+
+```typescript
+private pick(x: bigint): bigint {
+  if (x > 5n) { return 5n; }      // OK: a guard. The rest of the method becomes its else-arm.
+  if (x > 0n) { return x; } else { return 0n; }   // OK: arms of the trailing if/else
+}
+
+private ok(a: bigint, b: bigint): boolean {
+  if (a > 0n) {
+    if (b !== this.secret) { return false; }   // error: an `if` nested in a non-trailing `if`
+  }
+  return true;
+}
+```
+
+A `return` inside a loop body, inside an `if`/`else` that is followed by more
+statements, or followed by another statement is an error. Restructure the
+helper as an `if`/`else`, or as guards at its top level. The full rule is in
+`spec/semantics.md` §4.6.
+
 ---
 
 ## Built-in Functions
@@ -549,7 +571,7 @@ private helper(x: bigint): bigint {
 | `checkPreimage` | `(preimage: SigHashPreimage) => boolean` | Verifies sighash preimage matches current transaction (OP_PUSH_TX pattern). Auto-injected for `StatefulSmartContract`; manually callable for stateless covenants. A public method's `SigHashPreimage` parameter must be passed to `checkPreimage` exactly once, on every path, as an asserted condition (`assert(checkPreimage(p))`, or a conjunct of an `&&` chain inside `assert`), or the method does not compile; a discarded, negated or `if`-tested call does not count, and the compile fails with `public method '<m>' must assert checkPreimage(<p>) on every path` (spec/type-system.md 4.2-4.3). Any property holding a `SigHashPreimage` (readonly or mutable, or a `FixedArray` of them) is refused at its declaration with `property '<name>' cannot hold a SigHashPreimage: ...`: a preimage stored in a property was fixed before the spending transaction existed and can never pass `checkPreimage`, so pass the preimage as a method parameter instead (spec/type-system.md 4.3). |
 | `sha256Compress` | `(state: ByteString, block: ByteString) => ByteString` | One round of SHA-256 compression. Takes a 32-byte intermediate state and a 64-byte message block, returns the updated 32-byte state. Inlines ~3000 opcodes. |
 | `sha256Finalize` | `(state: ByteString, remaining: ByteString, msgBitLen: bigint) => ByteString` | Finalize a partial SHA-256 hash. Applies padding to the remaining bytes (< 64 bytes) and runs 1-2 final compression rounds. Returns the final 32-byte hash. Aborts unless `msgBitLen` is in [0, 2^64), the range the 8-byte length field holds; every off-chain implementation refuses the same range. |
-| `blake3Compress` | `(chainingValue: ByteString, block: ByteString) => ByteString` | BLAKE3 single-block compression. Takes a 32-byte chaining value and a 64-byte block, returns the 32-byte hash. Hardcodes blockLen=64, counter=0, flags=11 (CHUNK_START\|CHUNK_END\|ROOT). Inlines ~10,000 opcodes (~11 KB). |
+| `blake3Compress` | `(chainingValue: ByteString, block: ByteString) => ByteString` | BLAKE3 single-block compression. Takes a 32-byte chaining value and a 64-byte block, returns the 32-byte hash. Hardcodes blockLen=64, counter=0, flags=11 (CHUNK_START\|CHUNK_END\|ROOT), so it cannot chain blocks or compress tree parent nodes. Inlines ~10,000 opcodes (~11 KB). |
 | `blake3Hash` | `(message: ByteString) => ByteString` | BLAKE3 hash for messages up to 64 bytes. Zero-pads the message to 64 bytes and calls the compression function with the BLAKE3 IV as the chaining value. Returns the 32-byte hash. |
 
 ### Byte Operations
@@ -642,7 +664,7 @@ An extractor reads only a **checked** preimage: its argument must be a `SigHashP
 | `extractHashPrevouts` | `(preimage: SigHashPreimage) => Sha256` | Extract hashPrevouts (32 bytes at offset 4) |
 | `extractHashSequence` | `(preimage: SigHashPreimage) => Sha256` | Extract hashSequence (32 bytes at offset 36) |
 | `extractOutpoint` | `(preimage: SigHashPreimage) => ByteString` | Extract outpoint (txid + vout, 36 bytes at offset 68) |
-| `extractScriptCode` | `(preimage: SigHashPreimage) => ByteString` | Extract scriptCode (variable length, follows outpoint) |
+| `extractScriptCode` | `(preimage: SigHashPreimage) => ByteString` | Extract scriptCode (variable length, follows outpoint). The result includes its CompactSize length prefix: `CompactSize(len) \|\| scriptCode`, with a 1-byte prefix below 253 bytes, `0xfd` + 2 bytes up to 65535 bytes, `0xfe` + 4 bytes above |
 | `extractAmount` | `(preimage: SigHashPreimage) => bigint` | Extract input amount (value in satoshis, 8 bytes) |
 | `extractSequence` | `(preimage: SigHashPreimage) => bigint` | Extract input nSequence (4 bytes) |
 | `extractOutputHash` | `(preimage: SigHashPreimage) => Sha256` | Extract hashOutputs (32 bytes) |
@@ -847,7 +869,7 @@ On-chain elliptic curve operations over the secp256k1 curve. These are synthesiz
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `ecAdd` | `(a: Point, b: Point) => Point` | Affine point addition. `a + (-a)` is the point at infinity and evaluates to the **all-zero point** |
-| `ecMul` | `(p: Point, k: bigint) => Point` | Scalar multiplication (256-iteration double-and-add, Jacobian coordinates internally). `k` is reduced mod `n` first, so any scalar is accepted |
+| `ecMul` | `(p: Point, k: bigint) => Point` | Scalar multiplication (257-iteration double-and-add, Jacobian coordinates internally). `k` is reduced mod `n` first, so any scalar is accepted |
 | `ecMulGen` | `(k: bigint) => Point` | Scalar multiplication by the hardcoded generator point G |
 | `ecNegate` | `(p: Point) => Point` | Point negation: `(x, p - y)` |
 | `ecOnCurve` | `(p: Point) => boolean` | Verify point satisfies `y^2 === x^3 + 7 (mod p)` **and** that both coordinates are canonical (`x < p`, `y < p`) |
@@ -881,7 +903,7 @@ Exported from `runar-lang`:
 
 These can be combined with bitwise OR (e.g., `SigHash.ALL | SigHash.FORKID` = `0x41`).
 
-> **Note on `ecMul` and `ecMulGen`:** These use a 256-iteration double-and-add loop with Jacobian coordinates internally for efficiency, converting back to affine at the end. Each call generates **~429 KB** of Bitcoin Script — see [Script size and relay policy](#script-size-and-relay-policy) before assuming a contract with more than one of them will relay. For scalar multiplication by the generator G, prefer `ecMulGen(k)` over `ecMul(EC_G, k)` as the generator point is hardcoded, avoiding the need to push 64 bytes of point data.
+> **Note on `ecMul` and `ecMulGen`:** These use a 257-iteration double-and-add loop with Jacobian coordinates internally for efficiency, converting back to affine at the end. Each call generates **~429 KB** of Bitcoin Script — see [Script size and relay policy](#script-size-and-relay-policy) before assuming a contract with more than one of them will relay. For scalar multiplication by the generator G, prefer `ecMulGen(k)` over `ecMul(EC_G, k)` as the generator point is hardcoded, avoiding the need to push 64 bytes of point data.
 
 > **Note on the scalar domain:** the scalar is reduced to `[0, n-1]` before the ladder, so `k >= n` behaves as `k mod n` and a negative `k` as `((k mod n) + n) mod n`. `k ≡ 0 (mod n)` is the point at infinity, which the affine `x‖y` encoding cannot represent — it evaluates to the **all-zero point**, and a contract taking an untrusted scalar must treat that result as a rejection. The same applies to `p256Mul` / `p384Mul` and their `*MulGen` forms.
 
@@ -912,21 +934,23 @@ The same construction over the two NIST prime curves, `secp256r1` and `secp384r1
 | `p256Negate` / `p384Negate` | `(p) => Point` | Point negation: `(x, p - y)` |
 | `p256OnCurve` / `p384OnCurve` | `(p) => boolean` | Curve equation **and** coordinate canonicity (`x < p`, `y < p`) |
 | `p256EncodeCompressed` / `p384EncodeCompressed` | `(p) => ByteString` | 33- / 49-byte compressed encoding (`02`/`03` prefix + x) |
-| `verifyECDSA_P256` | `(msg, sig, pubkey) => boolean` | ECDSA verify: 64-byte `sig` = `r[32]‖s[32]`, 33-byte compressed `pubkey` |
-| `verifyECDSA_P384` | `(msg, sig, pubkey) => boolean` | ECDSA verify: 96-byte `sig` = `r[48]‖s[48]`, 49-byte compressed `pubkey` |
+| `verifyECDSA_P256` | `(msg, sig, pubkey) => boolean` | ECDSA verify over `e = SHA-256(msg)` (the script hashes `msg`; pass the raw message, not a digest): 64-byte `sig` = `r[32]‖s[32]`, 33-byte compressed `pubkey` |
+| `verifyECDSA_P384` | `(msg, sig, pubkey) => boolean` | ECDSA verify over `e = SHA-256(msg)`, **not SHA-384** (see the note below; pass the raw message, not a digest): 96-byte `sig` = `r[48]‖s[48]`, 49-byte compressed `pubkey` |
 
 #### `verifyECDSA_*` argument validation
 
 Both verifiers are **total**: every input returns a boolean, none aborts the script, so `verifyECDSA_P256(...) || fallback` is writable. They return `false` — never `true`, never an abort — for all of:
 
-- `sig` that is not exactly `2 × coordBytes` long, or `pubkey` not exactly `coordBytes + 1`. Trailing bytes are **not** ignored: `sig ‖ junk` is rejected, so signature bytes are safe to use as a nullifier or dedup key.
+- `sig` that is not exactly `2 × coordBytes` long, or `pubkey` not exactly `coordBytes + 1`. Trailing bytes are **not** ignored: `sig ‖ junk` is rejected. That closes only the trailing-bytes variant: `s` can still be replaced by `n - s` (see the malleability note below), so signature bytes are **not** a safe nullifier or dedup key.
 - `r == 0`, `s == 0`, `r >= n`, or `s >= n` (SEC1 §4.1.4 step 1 / FIPS 186-5 §6.4.2). **An all-zero signature used to verify for any message under any public key** — see [`docs/audit/2026-08-ec-degenerate-cases.md`](audit/2026-08-ec-degenerate-cases.md).
 - a `pubkey` prefix byte other than `0x02` or `0x03` (SEC1 §2.3.4).
 - a `pubkey` whose `x` is `>= p`, or whose `x³ - 3x + b` is a quadratic non-residue (the decompressed point would be off the curve, on the twist).
 
-> **`verifyECDSA_P384` hashes with SHA-256, not SHA-384.** The message is hashed with `OP_SHA256` on both curves, because SHA-384 is SHA-512-based and 64-bit word arithmetic is not expressible in Bitcoin Script (see issue #137). Two consequences: a signer using the standard `SHA384withECDSA` / `ecdsa-with-SHA384` algorithm identifier produces signatures that **can never verify** here — it must sign `SHA-256(msg)` explicitly; and the effective collision resistance of the scheme is 128-bit, not the 192-bit the P-384 group size suggests. Choose P-384 for group-size or compliance reasons, not for hash strength.
+> **`verifyECDSA_P384` hashes with SHA-256, not SHA-384.** The message is hashed with `OP_SHA256` on both curves, because SHA-384 is SHA-512-based and 64-bit word arithmetic is not expressible in Bitcoin Script (see issue #137). Two consequences: a signer using the standard `SHA384withECDSA` / `ecdsa-with-SHA384` algorithm identifier produces signatures that **can never verify** here — it must sign with ECDSA-with-SHA-256 (`SHA256withECDSA`) on the P-384 key, or with raw ECDSA over the 32-byte `SHA-256(msg)` digest (used whole, no truncation), while the contract is handed the raw `msg` — passing the digest as `msg` gets `SHA-256(SHA-256(msg))` checked and never verifies; and the effective collision resistance of the scheme is 128-bit, not the 192-bit the P-384 group size suggests. Choose P-384 for group-size or compliance reasons, not for hash strength.
 
 > **Signatures are malleable: no low-S normalisation.** `(r, s)` and `(r, n - s)` both verify, as they do in unmodified ECDSA — this is deliberate. Enforcing low-S (BIP-62 style) would reject conforming FIPS 186-5 signatures from standard signers: OpenSSL does not produce low-S, and WebAuthn authenticators routinely emit high-S. On a NIST-curve second factor that turns an interop detail into an unspendable output, which is exactly the liveness regression the totality rule above exists to avoid. If a contract needs a *unique* identifier for a signing event, derive it from the message or from `r` alone, not from the whole signature blob.
+>
+> **Consequence: txid malleability.** When the NIST signature travels in an unlocking script that no other signature commits to — as in `P256Wallet` / `P384Wallet` (and the `spendR1` path of `R1K1Wallet`), where the secp256k1 sighash does not cover the unlocking script — anyone relaying the spend can swap `s` for `n - s` and broadcast an equally valid transaction with a different txid. The spend still pays the same outputs, because only `s` changes; what breaks is tracking or deduplicating an unconfirmed spend by its txid. Enforcing low-S in the verifier is not done today; see above for why.
 
 <a id="script-size-and-relay-policy"></a>
 #### Script size and relay policy

@@ -87,7 +87,36 @@ describe('CountdownLoop (step = -1)', () => {
       constructorArgs: { target: SUM },
     });
     expect(r.agrees, `interpreter=${r.interpreterAccepted} vm=${r.vmAccepted}`).toBe(true);
+    // F-0850: agreement alone is satisfied by BOTH engines rejecting (a
+    // harness or argument-encoding fault). Pin the expected verdict of each.
+    expect(r.interpreterAccepted, 'the interpreter must accept seed + 14').toBe(true);
+    expect(r.vmAccepted, 'the compiled script must accept seed + 14 on ScriptVM').toBe(true);
   });
+
+  // F-0850: each engine pinned independently, on accepting AND rejecting
+  // targets, so a dropped body (target 0), an ascending iterator (target 6)
+  // and an off-by-one in either direction are all measured on the emitted
+  // Script and not only on the interpreter.
+  it.each([
+    ['seed + 14 is accepted', SUM, true],
+    ['seed + 13 is rejected (off by one low)', SUM - 1n, false],
+    ['seed + 15 is rejected (off by one high)', SUM + 1n, false],
+    ['seed alone is rejected (dropped loop body)', 0n, false],
+    ['6 is rejected (ascending iterator)', 6n, false],
+  ] as Array<[string, bigint, boolean]>)(
+    'differential: %s by BOTH the interpreter and the ScriptVM',
+    (_name, target, accepted) => {
+      const r = runDifferentialExecution({
+        source,
+        fileName: FILE,
+        method: 'verify',
+        args: [0n],
+        constructorArgs: { target },
+      });
+      expect(r.interpreterAccepted, `interpreter (vm=${r.vmAccepted})`).toBe(accepted);
+      expect(r.vmAccepted, `vm (interpreter=${r.interpreterAccepted})`).toBe(accepted);
+    },
+  );
 });
 
 /**

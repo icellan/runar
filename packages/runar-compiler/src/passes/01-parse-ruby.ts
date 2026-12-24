@@ -32,7 +32,10 @@ import type {
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
 import {
+  danglingRubyMethodDirectiveMessage,
   makeDiagnostic,
+  loopVariableRebindMessage,
+  parameterRebindInBlockMessage,
   staticMethodMessage,
   unexpectedClassBodyTokenMessage,
   unexpectedTokenAfterClassMessage,
@@ -41,7 +44,7 @@ import {
 } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { hasValueReturn, promoteTailReturns } from './tail-return.js';
-import { assertSourceWithinLimits, NestingCounter, withNestingLimit } from './source-limits.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 
@@ -345,8 +348,10 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
           val += line[pos];
           pos++;
         }
-        // Check for trailing ? or ! (Ruby convention)
-        if (pos < line.length && (line[pos] === '?' || line[pos] === '!')) {
+        // Check for trailing ? or ! (Ruby convention). F-0133: a `!` followed
+        // by `=` is the `!=` operator, not part of the name (`x!=y` is
+        // `x != y` in Ruby).
+        if (pos < line.length && (line[pos] === '?' || (line[pos] === '!' && line[pos + 1] !== '='))) {
           val += line[pos];
           pos++;
         }
@@ -611,6 +616,116 @@ class RbParser {
 
   /** Track locally declared variables per method scope to distinguish decl from assignment. */
   private declaredLocals: Set<string> = new Set();
+  /** F-0035: the current method's parameters (AST names). */
+  private methodParams: Set<string> = new Set();
+  /**
+   * F-0428 (round 2): every `for` loop variable of the class, checked against
+   * the property names once the whole class is parsed (a bare name that is not
+   * a local reads the property, so a read after the loop would see it).
+   */
+  private loopVars: Array<{ name: string; raw: string; loc: SourceLocation }> = [];
+  /** F-0035: statement-list nesting; 1 is the method body itself. */
+  private blockDepth = 0;
+
+  /**
+   * X-0029: while a command-form assert argument is parsed, the index of its
+   * first token (else -1), and the first keyword `or` / `and` met at
+   * parenthesis/bracket depth 0 of it. Ruby binds those looser than a
+   * command call (`assert x or y` is `(assert x) or y`), so they never
+   * belong to the argument; the keyword is refused after the argument.
+   */
+  private cmdAssertArgStart = -1;
+  private cmdAssertKeyword: Token | null = null;
+  /** Bracket depth of tokens [cmdAssertArgStart, cmdAssertScanned): scanned once, so the check stays linear. */
+  private cmdAssertScanned = 0;
+  private cmdAssertDepth = 0;
+
+  /** X-0029: record a keyword `or` / `and` at depth 0 of a command-form assert argument. */
+  private noteCmdAssertKeyword(): void {
+    if (this.cmdAssertArgStart < 0 || this.cmdAssertKeyword !== null) return;
+    for (; this.cmdAssertScanned < this.pos; this.cmdAssertScanned++) {
+      const t = this.tokens[this.cmdAssertScanned]!.type;
+      if (t === '(' || t === '[') this.cmdAssertDepth++;
+      else if (t === ')' || t === ']') this.cmdAssertDepth--;
+    }
+    if (this.cmdAssertDepth === 0) this.cmdAssertKeyword = this.peek();
+  }
+
+  /**
+   * X-0030: true while a statement-level expression is parsed (nested
+   * parseExpression calls are part of it), and whether the next
+   * statement-level expression is an assignment right-hand side.
+   */
+  private kwScanActive = false;
+  private kwStrictNext = false;
+
+  /**
+   * X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
+   * reading can differ from Ruby's. Ruby gives `or` / `and` equal precedence
+   * (left-associative) below `=`, `?:`, `||` and `&&`, and `not` an operand
+   * that runs up to the next `or` / `and`; this parser reads them as `||` /
+   * `&&` / `!` at their levels. Scanned over the tokens [start, end) of one
+   * statement-level expression, per parenthesis/bracket group, a `,`
+   * starting a new group:
+   *   R1 (strict, an assignment right-hand side): an `or` / `and` at depth 0
+   *       (`x = a or b` is `(x = a) or b` in Ruby);
+   *   R2: an `and` to the right of an `or` (`b or d and e` is
+   *       `(b or d) and e`);
+   *   R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the group's
+   *       first keyword (`b || d and e`, `b or d ? e : f`);
+   *   R4: a `not` followed in its group by `||`, `&&` or `?` before the next
+   *       `or` / `and` (`not b || d` is `not (b || d)`).
+   * The earliest offending token is reported with the X-0029 sentence.
+   */
+  private checkKeywordMix(start: number, end: number, strict: boolean): void {
+    interface Group { firstKw: number; sawOr: boolean; andAfterOr: number; sawSym: boolean; pendingNot: number; notHit: number }
+    const fresh = (): Group => ({ firstKw: -1, sawOr: false, andAfterOr: -1, sawSym: false, pendingNot: -1, notHit: -1 });
+    let best = -1;
+    const take = (i: number) => { if (i >= 0 && (best < 0 || i < best)) best = i; };
+    const judge = (g: Group, depth0: boolean) => {
+      if (depth0 && strict) take(g.firstKw);
+      if (g.sawSym) take(g.firstKw);
+      take(g.andAfterOr);
+      take(g.notHit);
+    };
+    const stack: Group[] = [fresh()];
+    for (let i = start; i < end && i < this.tokens.length; i++) {
+      const g = stack[stack.length - 1]!;
+      switch (this.tokens[i]!.type) {
+        case '(': case '[': stack.push(fresh()); break;
+        case ')': case ']': if (stack.length > 1) judge(stack.pop()!, false); break;
+        case ',': judge(g, stack.length === 1); stack[stack.length - 1] = fresh(); break;
+        case 'or': case 'and':
+          if (g.firstKw < 0) g.firstKw = i;
+          if (this.tokens[i]!.type === 'or') g.sawOr = true;
+          else if (g.sawOr && g.andAfterOr < 0) g.andAfterOr = i;
+          g.pendingNot = -1;
+          break;
+        case 'not': if (g.pendingNot < 0) g.pendingNot = i; break;
+        case '||': case '&&': case '?':
+          g.sawSym = true;
+          if (g.pendingNot >= 0 && g.notHit < 0) g.notHit = g.pendingNot;
+          break;
+      }
+    }
+    while (stack.length > 0) judge(stack.pop()!, stack.length === 0);
+    if (best >= 0) {
+      const t = this.tokens[best]!;
+      this.errors.push(makeDiagnostic(
+        unsupportedStatementMessage(t.value || t.type),
+        'error',
+        { file: this.file, line: t.line, column: t.column },
+      ));
+    }
+  }
+
+  /** F-0035: refuse a block-local declaration that shadows a parameter. */
+  private refuseParameterRebindInBlock(name: string, rawName: string, loc: SourceLocation): void {
+    if (this.blockDepth > 1 && this.methodParams.has(name) && !this.declaredLocals.has(name)) {
+      this.errors.push(makeDiagnostic(parameterRebindInBlockMessage(rawName), 'error', loc));
+    }
+  }
+
 
   /** F-017: (source spelling, Rúnar name) of every declared identifier. */
   private declared: Array<[string, string]> = [];
@@ -772,6 +887,19 @@ class RbParser {
     let pendingVisibility: 'public' | 'private' | null = null;
     let pendingParamTypes: Map<string, TypeNode> | null = null;
     let pendingSighash: Array<{ spec: string | null; loc: SourceLocation }> = [];
+    // F-0429: where the pending `runar_public` / `params` was written. Only a
+    // `def` (or another directive) may follow it; anything else refuses it.
+    let pendingDirective: { name: string; loc: SourceLocation } | null = null;
+    const refuseDanglingDirective = (): void => {
+      if (pendingDirective) {
+        this.errors.push(makeDiagnostic(
+          danglingRubyMethodDirectiveMessage(pendingDirective.name), 'error', pendingDirective.loc,
+        ));
+      }
+      pendingDirective = null;
+      pendingVisibility = null;
+      pendingParamTypes = null;
+    };
 
     while (this.peek().type !== 'end' && this.peek().type !== 'eof') {
       this.skipNewlines();
@@ -779,6 +907,7 @@ class RbParser {
 
       // `prop :name, Type [, readonly: true]`
       if (this.checkIdent('prop')) {
+        refuseDanglingDirective();
         const prop = this.parseProp(parentClass);
         if (prop) properties.push(prop);
         this.skipNewlines();
@@ -804,6 +933,7 @@ class RbParser {
 
       // `runar_public [key: Type, ...]`
       if (this.checkIdent('runar_public')) {
+        pendingDirective ??= { name: 'runar_public', loc: this.loc() };
         this.advance(); // 'runar_public'
         pendingVisibility = 'public';
         pendingParamTypes = this.parseOptionalParamTypes();
@@ -813,6 +943,7 @@ class RbParser {
 
       // `params key: Type, ...`
       if (this.checkIdent('params')) {
+        pendingDirective ??= { name: 'params', loc: this.loc() };
         this.advance(); // 'params'
         pendingParamTypes = this.parseOptionalParamTypes();
         this.skipNewlines();
@@ -843,6 +974,7 @@ class RbParser {
         }
         pendingVisibility = null;
         pendingParamTypes = null;
+        pendingDirective = null;
         pendingSighash = [];
         this.skipNewlines();
         continue;
@@ -851,6 +983,7 @@ class RbParser {
       // Ruby's bare visibility markers are no-ops here (visibility comes from
       // `runar_public`); examples/ruby uses them.
       if (this.checkIdent('private') || this.checkIdent('public')) {
+        refuseDanglingDirective();
         this.advance();
         continue;
       }
@@ -863,6 +996,9 @@ class RbParser {
         { file: this.file, line: stray.line, column: stray.column },
       ));
     }
+
+    // F-0429: a `runar_public` / `params` with no `def` after it.
+    refuseDanglingDirective();
 
     // N-093: a `runar_sighash` with no `def` after it annotates nothing.
     for (const p of pendingSighash) {
@@ -877,6 +1013,14 @@ class RbParser {
         'error',
         { file: this.file, line: eofTok.line, column: eofTok.column },
       ));
+    }
+
+    // F-0428 (round 2): a loop variable named like a property.
+    const propNames = new Set(properties.map((p) => p.name));
+    for (const lv of this.loopVars) {
+      if (propNames.has(lv.name)) {
+        this.errors.push(makeDiagnostic(loopVariableRebindMessage(lv.raw), 'error', lv.loc));
+      }
     }
 
     // Auto-generate constructor if not provided
@@ -1155,6 +1299,7 @@ class RbParser {
     } else {
       params = [];
     }
+    this.methodParams = new Set(params.map(p => p.name));
 
     this.skipNewlines();
 
@@ -1263,6 +1408,7 @@ class RbParser {
   private parseStatements(): Statement[] {
     const stmts: Statement[] = [];
 
+    this.blockDepth++;
     while (this.peek().type !== 'end' && this.peek().type !== 'elsif'
            && this.peek().type !== 'else' && this.peek().type !== 'eof') {
       this.skipNewlines();
@@ -1273,6 +1419,7 @@ class RbParser {
       if (stmt) stmts.push(stmt);
       this.skipNewlines();
     }
+    this.blockDepth--;
 
     return stmts;
   }
@@ -1336,8 +1483,46 @@ class RbParser {
   }
 
   private parseAssertStatement(loc: SourceLocation): Statement {
-    this.advance(); // 'assert'
-    const expr = this.parseExpression();
+    const kw = this.advance(); // 'assert'
+    // F-0186: `assert(` with no space is a call — its argument is the
+    // parenthesised expression alone, as in Ruby, where `assert(x) || y`
+    // asserts only x. `assert (x) || y` and `assert x || y` are command
+    // calls whose argument is the whole expression.
+    const open = this.peek();
+    let expr: Expression;
+    if (open.type === '(' && open.line === kw.line && open.column === kw.column + 'assert'.length) {
+      this.advance();
+      expr = this.parseExpression();
+      this.expect(')');
+    } else {
+      // X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+      // argument is noted while parsing (see noteCmdAssertKeyword) and
+      // refused below at that keyword.
+      this.cmdAssertArgStart = this.pos;
+      this.cmdAssertScanned = this.pos;
+      this.cmdAssertDepth = 0;
+      this.cmdAssertKeyword = null;
+      try {
+        expr = this.parseExpression();
+      } finally {
+        this.cmdAssertArgStart = -1;
+      }
+    }
+    // Nothing may follow the argument on the same line except a block
+    // closer (`end` / `else` / `elsif`): a trailing operator, modifier or
+    // statement would otherwise apply to assert's result (or be mis-parsed as
+    // a block `if`), never to the asserted condition.
+    const keyword = this.cmdAssertKeyword;
+    this.cmdAssertKeyword = null;
+    const next = keyword ?? this.peek();
+    if (keyword !== null || !['NEWLINE', 'eof', 'end', 'else', 'elsif'].includes(next.type)) {
+      this.errors.push(makeDiagnostic(
+        unsupportedStatementMessage(next.value || next.type),
+        'error',
+        { file: this.file, line: next.line, column: next.column },
+      ));
+      while (this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') this.advance();
+    }
     return {
       kind: 'expression_statement',
       expression: {
@@ -1457,6 +1642,18 @@ class RbParser {
 
     const iterVar = this.advance(); // loop variable
     const varName = this.declare(iterVar.value);
+    // F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+    // scopes it to the body. A loop variable that names an existing local or
+    // parameter would leave reads after the loop on the old value: refuse it.
+    if (this.declaredLocals.has(varName) || this.methodParams.has(varName)) {
+      this.errors.push(makeDiagnostic(
+        loopVariableRebindMessage(iterVar.value),
+        'error',
+        { file: this.file, line: iterVar.line, column: iterVar.column },
+      ));
+    } else {
+      this.loopVars.push({ name: varName, raw: iterVar.value, loc: { file: this.file, line: iterVar.line, column: iterVar.column } });
+    }
 
     this.expect('in');
 
@@ -1617,7 +1814,7 @@ class RbParser {
 
     // Simple assignment: @var = expr  |  @var[i] = expr  |  @var.field = expr
     if (this.match('=')) {
-      const value = this.parseExpression();
+      const value = this.parseAssignedValue();
       return { kind: 'assignment', target, value, sourceLocation: loc };
     }
 
@@ -1629,7 +1826,7 @@ class RbParser {
     for (const [tok, binOp] of Object.entries(compoundOps)) {
       if (this.peek().type === tok) {
         this.advance();
-        const right = this.parseExpression();
+        const right = this.parseAssignedValue();
         const value: Expression = { kind: 'binary_expr', op: binOp, left: target, right };
         return { kind: 'assignment', target, value, sourceLocation: loc };
       }
@@ -1651,7 +1848,7 @@ class RbParser {
     if (this.tokens[this.pos + 1]?.type === '=') {
       this.advance(); // consume ident
       this.advance(); // consume '='
-      const value = this.parseExpression();
+      const value = this.parseAssignedValue();
       const camelName = this.declare(rawName);
 
       if (this.declaredLocals.has(camelName)) {
@@ -1664,6 +1861,7 @@ class RbParser {
         };
       } else {
         // First assignment: variable declaration
+        this.refuseParameterRebindInBlock(camelName, rawName, loc);
         this.declaredLocals.add(camelName);
         return {
           kind: 'variable_decl',
@@ -1680,7 +1878,7 @@ class RbParser {
 
     // Simple assignment (e.g. a.b = expr)
     if (this.match('=')) {
-      const value = this.parseExpression();
+      const value = this.parseAssignedValue();
       return { kind: 'assignment', target: expr, value, sourceLocation: loc };
     }
 
@@ -1692,7 +1890,7 @@ class RbParser {
     for (const [tok, binOp] of Object.entries(compoundOps)) {
       if (this.peek().type === tok) {
         this.advance();
-        const right = this.parseExpression();
+        const right = this.parseAssignedValue();
         const value: Expression = { kind: 'binary_expr', op: binOp, left: expr, right };
         return { kind: 'assignment', target: expr, value, sourceLocation: loc };
       }
@@ -1707,7 +1905,29 @@ class RbParser {
   // ---------------------------------------------------------------------------
 
   private parseExpression(): Expression {
-    return this.nest.nested(this.loc(), () => this.parseTernary());
+    if (this.kwScanActive) return this.nest.nested(this.loc(), () => this.parseTernary());
+    // X-0030: a statement-level expression; scanned once it is parsed. A
+    // command-form assert argument whose depth-0 keyword X-0029 already
+    // refuses is left to that one diagnostic.
+    const start = this.pos;
+    const strict = this.kwStrictNext;
+    this.kwStrictNext = false;
+    const armed = this.cmdAssertArgStart === start;
+    this.kwScanActive = true;
+    let expr: Expression;
+    try {
+      expr = this.nest.nested(this.loc(), () => this.parseTernary());
+    } finally {
+      this.kwScanActive = false;
+    }
+    if (!(armed && this.cmdAssertKeyword !== null)) this.checkKeywordMix(start, this.pos, strict);
+    return expr;
+  }
+
+  /** X-0030: parse an assignment right-hand side (rule R1 of checkKeywordMix). */
+  private parseAssignedValue(): Expression {
+    this.kwStrictNext = true;
+    return this.parseExpression();
   }
 
   // Ruby ternary: condition ? consequent : alternate
@@ -1730,6 +1950,7 @@ class RbParser {
     const start = this.loc();
     let left = this.parseAnd();
     while (this.peek().type === 'or' || this.peek().type === '||') {
+      if (this.peek().type === 'or') this.noteCmdAssertKeyword();
       this.advance();
       const right = this.parseAnd();
       left = { kind: 'binary_expr', op: '||', left, right, sourceLocation: start };
@@ -1742,6 +1963,7 @@ class RbParser {
     const start = this.loc();
     let left = this.parseNot();
     while (this.peek().type === 'and' || this.peek().type === '&&') {
+      if (this.peek().type === 'and') this.noteCmdAssertKeyword();
       this.advance();
       const right = this.parseNot();
       left = { kind: 'binary_expr', op: '&&', left, right, sourceLocation: start };
@@ -1752,7 +1974,10 @@ class RbParser {
   private parseNot(): Expression {
     // N-491: a unary node is located at its operator, as `.runar.ts` locates it.
     const at = this.loc();
-    if (this.peek().type === 'not' || this.peek().type === '!') {
+    // F-0133: only the keyword `not` binds below `==`/`<`. `!` binds tighter
+    // than every binary operator (`!a == b` is `(!a) == b` in Ruby), so it is
+    // parsed in parseUnary.
+    if (this.peek().type === 'not') {
       this.advance();
       const operand = this.nest.nested(this.loc(), () => this.parseNot());
       return { kind: 'unary_expr', op: '!', operand, sourceLocation: at };
@@ -2130,6 +2355,9 @@ export function parseRubySource(source: string, fileName?: string): ParseResult 
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parseRubySource');
   const file = fileName ?? 'contract.runar.rb';
+  // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+  const loneCr = loneCarriageReturnResult(source, file);
+  if (loneCr) return loneCr;
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, file, errors);
   const parser = new RbParser(tokens, file, errors);

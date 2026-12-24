@@ -57,6 +57,7 @@
         "name": "count",
         "type": "bigint",
         "index": 0,
+        "ctorParamIndex": 0,
         "encoding": "num2bin-le8",
         "byteLength": 8,
         "byteOffset": 0,

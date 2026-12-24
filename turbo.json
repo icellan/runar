@@ -7,7 +7,8 @@
     },
     "test": {
       "dependsOn": ["build"],
-      "cache": false
+      "cache": false,
+      "passThroughEnv": ["RUNAR_REQUIRE_NATIVE_COMPILERS"]
     },
     "lint": {},
     "typecheck": {

@@ -70,11 +70,14 @@ export function disassemble(script: Uint8Array): Op[] {
 
     if (byte === Opcode.OP_PUSHDATA4) {
       if (i + 4 > script.length) throw new DisasmError(`truncated OP_PUSHDATA4 length at ${offset}`);
+      // F-0078: unsigned. A signed `b3 << 24` made lengths >= 0x80000000
+      // negative, so the bounds check passed and the cursor moved backwards.
       const dataLen =
-        script[i]! |
-        (script[i + 1]! << 8) |
-        (script[i + 2]! << 16) |
-        (script[i + 3]! << 24);
+        (script[i]! |
+          (script[i + 1]! << 8) |
+          (script[i + 2]! << 16) |
+          (script[i + 3]! << 24)) >>>
+        0;
       i += 4;
       if (i + dataLen > script.length) {
         throw new DisasmError(`truncated OP_PUSHDATA4 payload at ${offset}: need ${dataLen}, have ${script.length - i}`);

@@ -427,12 +427,49 @@ A construct checks `p` only when every execution of it does:
 - a `return` ends its path: a private method checks `p` only if every
   `return` in it (including one inside a loop or a nested `if`) and its
   fall-through end are each reached after the check. An `if` arm that returns
-  drops out of the join after that `if`.
+  drops out of the join after that `if`. (A `return` that is not in tail
+  position, such as one inside a loop, is itself a compile error:
+  `spec/semantics.md` §4.6.)
 
 The rule applies to every parameter of type `SigHashPreimage` on a public
 method, stateless or stateful. The implicit `txPreimage` of a
 `StatefulSmartContract` is not a parameter at this stage; the compiler injects
 its `checkPreimage`. A `Sig` that is never consumed is not an error.
+
+A *use* of an affine `x` is `x` reaching a consuming argument: the first
+argument of `checkSig` or `checkMultiSig`, the argument of `checkPreimage`, or
+a parameter a private method consumes. The value is traced through each
+element of an array literal (`checkMultiSig([s, s], ..)` uses `s` twice),
+through a ternary (`c ? s : s` uses `s` once; `c ? s : t` uses both), through
+`toByteString(x)`, and through a local initialised from any of these whatever
+its declared type (`const b: ByteString = s; checkSig(b, ..)` uses `s`). Such
+a local follows lexical scope like any other: a same-named local declared in a
+sibling `if` arm, or after the block, is a different variable, and an inner
+local that shadows it hides it only until its block ends.
+
+Conservative refusals. Two shapes are refused although each `Sig` in them is
+used once on every path:
+
+- a ternary uses *every* value either arm can yield, so
+  `checkSig(c ? s : t, a); checkSig(c ? t : s, b)` is refused. Proving it safe
+  needs a path-sensitive rule (two different conditions could select the same
+  `Sig` twice), which the checker does not have;
+- a consuming call in both arms of a ternary *expression*,
+  `assert(c ? checkSig(s, a) : checkSig(s, b))`, is refused, while the `if`/
+  `else` statement with the same calls is accepted (Conditional Consumption
+  above).
+
+Known limitation: the checker does not yet trace the value through
+
+- an assignment after the declaration (`b = s`);
+- a private-method parameter declared `ByteString`;
+- a private method that returns its affine parameter
+  (`checkSig(this.id(s), a); checkSig(s, b)` with
+  `private id(x: Sig): Sig { return x; }`);
+- a builtin that copies its bytes (`cat(s, ..)`).
+
+A second use through one of these is not reported, although it is still a
+double use.
 
 Two other places a preimage could sit are refused outright, so no unchecked
 preimage reaches an extractor through them:

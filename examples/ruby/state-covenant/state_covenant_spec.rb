@@ -125,6 +125,32 @@ RSpec.describe StateCovenant do
     }.to raise_error(RuntimeError)
   end
 
+  # F-1144: isolates the state-root equality check. The older wrong-root case
+  # swaps the root but keeps the digest built for the original one, so the
+  # hash256 binding fails too. Here the arguments, digest included, are built
+  # for the supplied root; only the stored root differs. The accepted control
+  # runs the SAME arguments against a covenant that holds that root.
+  it 'rejects a mismatched pre-state root whose transition digest is consistent with it' do
+    mismatched = 'ff' * 32
+    args = build_advance_args(mismatched, 1)
+    advance = lambda do |covenant|
+      covenant.advance_state(
+        args[:new_state_root], args[:new_block_number],
+        args[:batch_data_hash], args[:pre_state_root],
+        args[:proof_field_a], args[:proof_field_b], args[:proof_field_c],
+        args[:merkle_leaf], args[:merkle_proof], args[:merkle_index]
+      )
+    end
+
+    control = StateCovenant.new(mismatched, 0, VERIFYING_KEY_HASH)
+    expect { advance.call(control) }.not_to raise_error
+
+    c = StateCovenant.new(GENESIS_STATE_ROOT, 0, VERIFYING_KEY_HASH)
+    expect { advance.call(c) }.to raise_error(RuntimeError)
+    expect(c.state_root).to eq(GENESIS_STATE_ROOT)
+    expect(c.block_number).to eq(0)
+  end
+
   it 'rejects non-increasing block number' do
     c = StateCovenant.new(GENESIS_STATE_ROOT, 5, VERIFYING_KEY_HASH)
     args = build_advance_args(GENESIS_STATE_ROOT, 3)

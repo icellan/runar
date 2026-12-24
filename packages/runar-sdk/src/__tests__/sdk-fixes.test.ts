@@ -104,8 +104,9 @@ function parseTxHex(hex: string) {
 // ---------------------------------------------------------------------------
 
 describe('state initialization with mismatched names', () => {
-  it('initializes state by field index, not by name matching', () => {
-    // Constructor param "initialHash" maps to state field "rollingHash" by index
+  it('initializes state by ctorParamIndex, not by name matching', () => {
+    // Constructor param "initialHash" maps to state field "rollingHash" by
+    // ctorParamIndex (F-0182: the compiler-declared argument position)
     const artifact = makeArtifact({
       script: '51',
       abi: {
@@ -119,9 +120,9 @@ describe('state initialization with mismatched names', () => {
         methods: [],
       },
       stateFields: [
-        { name: 'genesisOutpoint', type: 'ByteString', index: 0 },
-        { name: 'rollingHash', type: 'ByteString', index: 1 },
-        { name: 'metadata', type: 'ByteString', index: 2 },
+        { name: 'genesisOutpoint', type: 'ByteString', index: 0, ctorParamIndex: 0 },
+        { name: 'rollingHash', type: 'ByteString', index: 1, ctorParamIndex: 1 },
+        { name: 'metadata', type: 'ByteString', index: 2, ctorParamIndex: 2 },
       ],
     });
 
@@ -143,7 +144,7 @@ describe('state initialization with mismatched names', () => {
         methods: [],
       },
       stateFields: [
-        { name: 'rollingHash', type: 'ByteString', index: 0 },
+        { name: 'rollingHash', type: 'ByteString', index: 0, ctorParamIndex: 0 },
       ],
     });
 
@@ -231,7 +232,7 @@ describe('insertUnlockingScript', () => {
 describe('state mutation during call()', () => {
   it('call() with newState updates contract state for stateful contracts', async () => {
     const stateFields: StateField[] = [
-      { name: 'count', type: 'bigint', index: 0 },
+      { name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 },
     ];
 
     const signer = new LocalSigner(PRIV_KEY);
@@ -271,8 +272,8 @@ describe('state mutation during call()', () => {
 
   it('setState() updates contract state directly', () => {
     const stateFields: StateField[] = [
-      { name: 'count', type: 'bigint', index: 0 },
-      { name: 'active', type: 'bool', index: 1 },
+      { name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 },
+      { name: 'active', type: 'bool', index: 1, ctorParamIndex: 1 },
     ];
 
     const artifact = makeArtifact({
@@ -297,7 +298,7 @@ describe('state mutation during call()', () => {
 
   it('newState is reflected in the broadcast transaction locking script', async () => {
     const stateFields: StateField[] = [
-      { name: 'count', type: 'bigint', index: 0 },
+      { name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 },
     ];
 
     const signer = new LocalSigner(PRIV_KEY);
@@ -792,7 +793,7 @@ describe('auto-compute state from ANF IR', () => {
           isPublic: true,
         }],
       },
-      stateFields: [{ name: 'count', type: 'bigint', index: 0 }],
+      stateFields: [{ name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 }],
       anf: anf ?? {
         contractName: 'Counter',
         properties: [{ name: 'count', type: 'bigint', readonly: false }],
@@ -895,7 +896,7 @@ describe('ANF data output extraction', () => {
           isPublic: true,
         }],
       },
-      stateFields: [{ name: 'counter', type: 'bigint', index: 0 }],
+      stateFields: [{ name: 'counter', type: 'bigint', index: 0, ctorParamIndex: 0 }],
       anf: {
         contractName: 'DataEmitter',
         properties: [{ name: 'counter', type: 'bigint', readonly: false }],

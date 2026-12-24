@@ -239,6 +239,9 @@ module RunarCompiler
 
         # Block comment /* ... */
         if ch == "/" && i + 1 < n && source[i + 1] == "*"
+          comment_line = line
+          comment_col = col
+          closed = false
           i += 2
           col += 2
           while i + 1 < n
@@ -251,10 +254,17 @@ module RunarCompiler
             if source[i] == "*" && source[i + 1] == "/"
               i += 2
               col += 2
+              closed = true
               break
             end
             i += 1
             col += 1
+          end
+          # F-0386: an unclosed comment swallows the rest of the file and is
+          # reported at its opening `/*` (it used to end silently).
+          unless closed
+            i = n
+            lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, comment_line, comment_col)
           end
           next
         end
@@ -537,8 +547,13 @@ module RunarCompiler
         # Skip top-level annotations/modifiers on the class itself
         while !check(TOK_EOF)
           if check(TOK_AT)
-            # Skip annotation
-            parse_annotation
+            # Skip annotation. F-0763: the class carries no sighash metadata;
+            # a `@Sighash` here annotates no method.
+            ann_loc = loc
+            if parse_annotation == "Sighash"
+              @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
+                                        severity: Severity::ERROR, loc: ann_loc)
+            end
             modifiers_seen = true
             next
           end
@@ -551,8 +566,12 @@ module RunarCompiler
             class_tok = peek
             break
           end
-          # Unknown top-level token: advance to avoid infinite loop
-          advance
+          # F-0758 (review fixes): anything else ahead of the contract class
+          # (`interface H {}`, `enum M { A }`, a stray token) used to be
+          # skipped token by token and silently discarded. Refused, as the
+          # TS reference does.
+          tok = peek
+          fatal("#{@file_name}:#{tok.line}:#{tok.col}: expected class declaration, got #{tok.value.inspect}")
         end
 
         if class_tok.nil?
@@ -586,9 +605,16 @@ module RunarCompiler
         # which runs javac first).
         if check(TOK_IMPLEMENTS)
           advance
-          expect_type_simple_name
-          while match_tok(TOK_COMMA)
-            expect_type_simple_name
+          # F-0360 round 2: each name may carry a well-formed type-argument
+          # list (this tier used to refuse every generic `implements`).
+          @pending_type_arg_closers = 0
+          loop do
+            skip_header_type(in_args: false)
+            if @pending_type_arg_closers.positive?
+              @pending_type_arg_closers = 0
+              fatal("unexpected '>' after a type-argument list in #{@file_name}")
+            end
+            break unless match_tok(TOK_COMMA)
           end
         end
 
@@ -614,6 +640,13 @@ module RunarCompiler
           end
         end
         expect(TOK_RBRACE, "'}'")
+
+        # F-0758: one class per file. A stray `;` declares nothing (as in javac).
+        advance while check(TOK_SEMI)
+        unless check(TOK_EOF)
+          @errors << Diagnostic.new(message: Frontend::JAVA_EXTRA_TOP_LEVEL_DECLARATION,
+                                    severity: Severity::ERROR, loc: loc)
+        end
 
         constructor = constructor_method || synthetic_constructor(properties)
 
@@ -771,6 +804,45 @@ module RunarCompiler
 
       # Parse a simple dotted type name and return its rightmost simple name.
       # For "com.foo.Bar" -> "Bar".
+      # F-0360 round 2: one header type, +Name(.Name)*+ with an optional
+      # type-argument list and, inside type arguments, +[]+ suffixes.
+      def skip_header_type(in_args:)
+        expect_type_simple_name
+        # F-213: one counted nesting level per type-argument list (security
+        # review: `implements A<A<A<...` used to recurse unbounded).
+        nested { skip_type_args } if check(TOK_LT)
+        while in_args && @pending_type_arg_closers.zero? && check(TOK_LBRACKET) && peek_next.kind == TOK_RBRACKET
+          advance
+          advance
+        end
+      end
+
+      # F-0360 round 2: a type-argument list +<A, ? extends B, C<D>[]>+.
+      # +>>+ closes two lists (the second is owed).
+      def skip_type_args
+        advance # '<'
+        loop do
+          if match_tok(TOK_QUESTION)
+            if check(TOK_EXTENDS) || check(TOK_SUPER)
+              advance
+              skip_header_type(in_args: true)
+            end
+          else
+            skip_header_type(in_args: true)
+          end
+          break if @pending_type_arg_closers.positive? || !match_tok(TOK_COMMA)
+        end
+        if @pending_type_arg_closers.positive?
+          @pending_type_arg_closers -= 1
+          return
+        end
+        if match_tok(TOK_RSHIFT)
+          @pending_type_arg_closers = 1
+          return
+        end
+        expect(TOK_GT, "'>' to close a type-argument list")
+      end
+
       def expect_type_simple_name
         first = expect(TOK_IDENT, "type name")
         simple = first.value
@@ -864,6 +936,11 @@ module RunarCompiler
             @errors << Diagnostic.new(message: Frontend.static_method_message(name),
                                       severity: Severity::ERROR, loc: member_loc)
           end
+          if name == "constructor"
+            # F-0358: `constructor` is the AST name of the real constructor.
+            @errors << Diagnostic.new(message: Frontend::JAVA_METHOD_NAMED_CONSTRUCTOR,
+                                      severity: Severity::ERROR, loc: member_loc)
+          end
           visibility = is_public_annotated ? "public" : "private"
           method = parse_method_body(
             is_constructor: false,
@@ -887,6 +964,12 @@ module RunarCompiler
         unless sighash_loc.nil?
           @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
                                     severity: Severity::ERROR, loc: sighash_loc)
+        end
+
+        # F-0359: a static field is not a contract property.
+        if is_static
+          @errors << Diagnostic.new(message: Frontend.static_field_message(name),
+                                    severity: Severity::ERROR, loc: member_loc)
         end
 
         # Field: optional initializer, terminated by ';'
@@ -925,15 +1008,21 @@ module RunarCompiler
         end
         expect(TOK_RPAREN, "')'")
 
-        # Optional 'throws' clause -- consume identifiers until body/semicolon.
+        # Optional 'throws X, Y' clause. F-0360: a comma-separated list of
+        # (optionally qualified) type names; it used to consume any run of
+        # identifiers, so `throws Foo bar` and an empty `throws` passed.
         if check(TOK_IDENT) && peek.value == "throws"
           advance
-          while check(TOK_IDENT)
-            advance
-            match_tok(TOK_COMMA)
+          expect_type_simple_name
+          while match_tok(TOK_COMMA)
+            expect_type_simple_name
           end
         end
 
+        if !is_constructor && check(TOK_SEMI)
+          # F-0760: a method must have a body.
+          fatal("#{@file_name}:#{peek.line}:#{peek.col}: " + Frontend.java_method_without_body_message(method_name))
+        end
         expect(TOK_LBRACE, "'{'")
         body = []
         while !check(TOK_RBRACE) && !check(TOK_EOF)
@@ -1051,7 +1140,9 @@ module RunarCompiler
           if !check(TOK_SEMI) && !check(TOK_EOF)
             value = parse_expression
           end
-          match_tok(TOK_SEMI)
+          # F-0361: the terminator is required, as in javac (it used to be
+          # optional here only, so `return x + 1` before `}` was accepted).
+          expect(TOK_SEMI, "';'")
           return ReturnStmt.new(value: value, source_location: location)
         end
 
@@ -1539,10 +1630,16 @@ module RunarCompiler
         if match_tok(TOK_MINUSMINUS)
           return DecrementExpr.new(operand: nested { parse_unary }, prefix: true)
         end
-        parse_postfix(parse_primary)
+        # F-0363 (round 3): whether the primary is a bare identifier, i.e.
+        # the expression starts as a chain of identifiers and dots.
+        name_chain = check(TOK_IDENT)
+        parse_postfix(parse_primary, name_chain)
       end
 
-      def parse_postfix(expr)
+      # F-0363 (round 3): +name_chain+ stays true while the expression is
+      # written with identifiers and dots alone (no parentheses, call or index
+      # anywhere); the +fromHex+ literal fold is decided on it.
+      def parse_postfix(expr, name_chain = false)
         loop do
           if match_tok(TOK_DOT)
             prop_tok = expect(TOK_IDENT, "member name")
@@ -1551,6 +1648,8 @@ module RunarCompiler
               args = parse_call_args
               # Special-case BigInteger.valueOf(<int>) -> BigIntLiteral,
               # and xxx.fromHex("hex") -> ByteStringLiteral.
+              @callee_is_name_chain = name_chain
+              name_chain = false
               lit = try_lower_special_call(expr, prop, args)
               if lit
                 expr = lit
@@ -1588,6 +1687,7 @@ module RunarCompiler
               expr = MemberExpr.new(object: expr, property: prop)
             end
           elsif check(TOK_LPAREN) && callable?(expr)
+            name_chain = false
             args = parse_call_args
             # Static-imported `assertThat(cond)` is a builtin alias for
             # `assert` in the canonical Java BuiltinRegistry. Peer
@@ -1598,12 +1698,15 @@ module RunarCompiler
               expr = CallExpr.new(callee: expr, args: args)
             end
           elsif match_tok(TOK_LBRACKET)
+            name_chain = false
             index = parse_expression
             expect(TOK_RBRACKET, "']'")
             expr = IndexAccessExpr.new(object: expr, index: index)
           elsif match_tok(TOK_PLUSPLUS)
+            name_chain = false
             expr = IncrementExpr.new(operand: expr, prefix: false)
           elsif match_tok(TOK_MINUSMINUS)
+            name_chain = false
             expr = DecrementExpr.new(operand: expr, prefix: false)
           else
             break
@@ -1663,6 +1766,15 @@ module RunarCompiler
         if method_name == "fromHex" && args.length == 1
           arg = args[0]
           if arg.is_a?(ByteStringLiteral)
+            # F-0363: only a Rúnar byte-string type may be the receiver; the
+            # fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+            # Round 3: the receiver must also be written with identifiers and
+            # dots alone, so a parenthesis anywhere in it is not dropped.
+            unless @callee_is_name_chain && java_bytestring_factory_receiver?(object)
+              @errors << Diagnostic.new(message: Frontend::JAVA_FROM_HEX_RECEIVER,
+                                        severity: Severity::ERROR, loc: arg.source_location)
+              return nil
+            end
             return ByteStringLiteral.new(value: arg.value, source_location: arg.source_location)
           end
           # fromHex with a non-literal string is not supported here; fall
@@ -1737,6 +1849,25 @@ module RunarCompiler
         return false unless object.is_a?(MemberExpr) && object.property == "BigInteger"
         return false unless object.object.is_a?(MemberExpr) && object.object.property == "math"
         object.object.object.is_a?(Identifier) && object.object.object.name == "java"
+      end
+
+      # F-0363: the Rúnar byte-string types that carry a static +fromHex+ in
+      # the Java surface (runar.lang.types.*).
+      JAVA_BYTESTRING_FACTORY_TYPES = %w[
+        ByteString PubKey Sig Addr Sha256 Sha256Digest Ripemd160
+        Point P256Point P384Point SigHashPreimage RabinSig RabinPubKey OpCodeType
+      ].freeze
+
+      # F-0363: +object+ is +T+ or +runar.lang.types.T+ with +T+ a
+      # byte-string type.
+      def java_bytestring_factory_receiver?(object)
+        return JAVA_BYTESTRING_FACTORY_TYPES.include?(object.name) if object.is_a?(Identifier)
+        return false unless object.is_a?(MemberExpr) && JAVA_BYTESTRING_FACTORY_TYPES.include?(object.property)
+        types = object.object
+        return false unless types.is_a?(MemberExpr) && types.property == "types"
+        lang = types.object
+        return false unless lang.is_a?(MemberExpr) && lang.property == "lang"
+        lang.object.is_a?(Identifier) && lang.object.name == "runar"
       end
 
       # True if +object+/+method+ name +Bigint.of+.
@@ -1835,7 +1966,10 @@ module RunarCompiler
             advance # ident
             final_name = seg.value
           end
-          # Optional generic <...>
+          # F-0362 (round 2): `new T<...>` is generic array creation, which
+          # javac refuses; the arguments used to be skipped, so the verdict
+          # depended on the spelling of a nested `>>` closer.
+          fatal("#{Frontend::JAVA_GENERIC_NEW} in #{@file_name}") if check(TOK_LT)
           if match_tok(TOK_LT)
             depth = 1
             while depth > 0 && !check(TOK_EOF)
@@ -1856,17 +1990,28 @@ module RunarCompiler
               advance
               radix = 10
               if match_tok(TOK_COMMA)
-                if peek.kind == TOK_NUMBER
-                  num_tok = peek
-                  advance
+                # F-0757: the radix is an integer literal from 2 to 36
+                # (java.math.BigInteger's range). Radix 0 used to mean
+                # Integer()'s prefix auto-detection, and a bare comma or a
+                # non-literal kept radix 10.
+                num_tok = peek
+                r = nil
+                if num_tok.kind == TOK_NUMBER
                   begin
-                    radix = Integer(num_tok.value, 0)
+                    r = Integer(num_tok.value, 0)
                   rescue ArgumentError
-                    radix = 10
+                    r = nil
                   end
                 end
+                if r.nil? || r < 2 || r > 36
+                  fatal("line #{num_tok.line}: cannot parse 'new BigInteger(#{str_tok.value.inspect}, #{num_tok.value})': " \
+                        "the radix must be an integer literal from 2 to 36 in #{@file_name}")
+                end
+                advance
+                radix = r
               end
-              match_tok(TOK_RPAREN)
+              # F-0757: the argument list must close here.
+              expect(TOK_RPAREN, "')'")
               cleaned = str_tok.value.tr("_", "")
               begin
                 value = Integer(cleaned, radix)
@@ -1967,6 +2112,10 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+      lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
+      return lone_cr unless lone_cr.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_java_tokens(source, file_name, lex) }, lex

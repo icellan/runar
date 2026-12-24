@@ -438,34 +438,49 @@ class AnfLoaderTest {
             "Expected message to mention the unknown kind, got: " + ex.getMessage());
     }
 
+    /**
+     * F-0370: every malformed-JSON negative pins the loader's own diagnostic,
+     * not just "some RuntimeException". An NPE or ClassCastException out of a
+     * regression would otherwise satisfy these tests.
+     */
+    private static void assertRefusedWith(String json, String message) {
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> AnfLoader.parse(json));
+        assertTrue(ex.getMessage() != null && ex.getMessage().contains(message),
+            "expected a diagnostic containing '" + message + "' for " + json + ", got: " + ex);
+    }
+
     @Test
     void rejectsTrailingGarbage() {
-        assertThrows(RuntimeException.class, () -> AnfLoader.parse(
-            "{\"contractName\":\"X\",\"properties\":[],\"methods\":[]} GARBAGE"));
+        assertRefusedWith(
+            "{\"contractName\":\"X\",\"properties\":[],\"methods\":[]} GARBAGE",
+            "trailing garbage in ANF JSON");
     }
 
     @Test
     void rejectsNonObjectRoot() {
-        assertThrows(RuntimeException.class, () -> AnfLoader.parse("[]"));
-        assertThrows(RuntimeException.class, () -> AnfLoader.parse("\"string\""));
-        assertThrows(RuntimeException.class, () -> AnfLoader.parse("42"));
+        assertRefusedWith("[]", "ANF JSON root is not an object");
+        assertRefusedWith("\"string\"", "ANF JSON root is not an object");
+        assertRefusedWith("42", "ANF JSON root is not an object");
     }
 
     @Test
     void rejectsTruncatedJson() {
-        assertThrows(RuntimeException.class, () -> AnfLoader.parse(
-            "{\"contractName\":\"X\",\"properties\":[]"));
+        assertRefusedWith(
+            "{\"contractName\":\"X\",\"properties\":[]",
+            "expected ',' or '}' at pos 35");
     }
 
     @Test
     void rejectsMalformedString() {
-        assertThrows(RuntimeException.class, () -> AnfLoader.parse(
-            "{\"contractName\":\"X\\\",\"properties\":[],\"methods\":[]}"));
+        assertRefusedWith(
+            "{\"contractName\":\"X\\\",\"properties\":[],\"methods\":[]}",
+            "expected ',' or '}' at pos 22");
     }
 
     @Test
     void rejectsBadEscapeSequence() {
-        assertThrows(RuntimeException.class, () -> AnfLoader.parse(
-            "{\"contractName\":\"X\\q\",\"properties\":[],\"methods\":[]}"));
+        assertRefusedWith(
+            "{\"contractName\":\"X\\q\",\"properties\":[],\"methods\":[]}",
+            "bad escape \\q");
     }
 }

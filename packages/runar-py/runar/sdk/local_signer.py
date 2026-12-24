@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 
 from runar._ripemd160 import ripemd160_digest
-from runar.sdk.oppushtx import _bip143_preimage
+from runar.sdk.oppushtx import _bip143_preimage, _parse_raw_tx
 from runar.sdk.signer import Signer
 
 try:
@@ -51,6 +51,29 @@ _SIGHASH_ALL_FORKID = 0x41
 _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
+# secp256k1 group order.
+_SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+
+
+def _parse_private_key(key_hex: str) -> int:
+    """Parse a 64-char hex private key and refuse it unless it is in [1, n-1]."""
+    if len(key_hex) != 64:
+        raise ValueError(
+            f'LocalSigner: expected 64-char hex private key, got {len(key_hex)} chars'
+        )
+    # int(x, 16) also takes "0x", "_" and surrounding whitespace; a key is hex digits only.
+    if all(c in '0123456789abcdefABCDEF' for c in key_hex):
+        priv_int = int(key_hex, 16)
+    else:
+        priv_int = -1
+    if not 1 <= priv_int < _SECP256K1_N:
+        raise ValueError(
+            'LocalSigner: private key must be an integer in [1, n-1] '
+            '(n = the secp256k1 group order), given as 64 hex characters'
+        )
+    return priv_int
+
+
 class LocalSigner(Signer):
     """Holds a private key in memory for signing transactions.
 
@@ -61,8 +84,22 @@ class LocalSigner(Signer):
     to the bundled pure-Python ECDSA implementation in :mod:`runar.ecdsa`.
     """
 
-    def __init__(self, key_hex: str):
-        """Create a LocalSigner from a 64-char hex private key."""
+    def __init__(self, key_hex: str, network: str = 'mainnet'):
+        """Create a LocalSigner from a 64-char hex private key.
+
+        ``network`` selects the address version byte: ``'mainnet'`` (0x00,
+        ``1...``, the default), or ``'testnet'`` / ``'regtest'`` (0x6f,
+        ``m...``/``n...``). Any other value is refused.
+        """
+        if network == 'mainnet':
+            self._address_version = 0x00
+        elif network in ('testnet', 'regtest'):
+            self._address_version = 0x6F
+        else:
+            raise ValueError(
+                f"LocalSigner: unsupported network {network!r} "
+                "(expected 'mainnet', 'testnet' or 'regtest')"
+            )
         if _BSV_SDK_AVAILABLE:
             self._backend = 'bsv'
             self._priv_key = PrivateKey(bytes.fromhex(key_hex))
@@ -71,12 +108,11 @@ class LocalSigner(Signer):
 
         if _FALLBACK_AVAILABLE:
             self._backend = 'fallback'
-            # Validate hex + range
-            if len(key_hex) != 64:
-                raise ValueError(
-                    f'LocalSigner: expected 64-char hex private key, got {len(key_hex)} chars'
-                )
-            priv_int = int(key_hex, 16)
+            # F-0226: the fallback used to check only the length, so it
+            # accepted 0 and n (the point at infinity) and reduced [n, 2^256)
+            # mod n, signing as a key other than the one supplied. The
+            # bsv-sdk backend refuses these itself ("invalid secret key").
+            priv_int = _parse_private_key(key_hex)
             self._priv_int = priv_int
             # Derive compressed public key: pub = priv * G
             x, y = _point_mul(EC_G_X, EC_G_Y, priv_int)
@@ -100,6 +136,12 @@ class LocalSigner(Signer):
         return self._pub_key_hex
 
     def get_address(self) -> str:
+        if self._address_version != 0x00:
+            # testnet/regtest: Base58Check(0x6f || HASH160(compressed pubkey))
+            pkh = ripemd160_digest(
+                hashlib.sha256(bytes.fromhex(self.get_public_key())).digest()
+            )
+            return _base58check_encode(bytes([self._address_version]) + pkh)
         if self._backend == 'bsv':
             return self._pub_key.address()
         return self._address
@@ -123,6 +165,11 @@ class LocalSigner(Signer):
                 f'LocalSigner: refusing to sign input {input_index} with an empty subscript '
                 '(scriptCode); pass the locking script of the UTXO being spent'
             )
+        # F-0321: a negative index used to alias the LAST input on the bsv-sdk
+        # backend (Python negative indexing); the fallback refused it only
+        # inside the shared BIP-143 builder. Refuse it before either backend.
+        if not isinstance(input_index, int) or input_index < 0:
+            raise ValueError(f'LocalSigner: input index {input_index} out of range')
         flag = sighash_type if sighash_type is not None else _SIGHASH_ALL_FORKID
 
         if self._backend == 'bsv':
@@ -140,6 +187,11 @@ class LocalSigner(Signer):
         flag: int,
     ) -> str:
         tx = BsvTransaction.from_hex(tx_hex)
+        if input_index >= len(tx.inputs):
+            raise ValueError(
+                f'LocalSigner: input index {input_index} out of range '
+                f'(tx has {len(tx.inputs)} inputs)'
+            )
 
         # Set the source output info needed for BIP-143 sighash computation.
         # Create a dummy source transaction with the right output at the right index.
@@ -259,72 +311,9 @@ def _extract_first_push(script_hex: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _parse_raw_tx(data: bytes) -> dict:
-    """Parse a raw Bitcoin transaction into its component parts.
-
-    Returns a dict with keys: version, inputs, outputs, locktime.
-    Each input is a dict with prev_txid_bytes (32 bytes), prev_output_index
-    (int), sequence (int) -- the shape :func:`runar.sdk.oppushtx._bip143_preimage`
-    consumes. Each output has satoshis (int) and script (bytes).
-    """
-    pos = 0
-
-    def _read(n: int) -> bytes:
-        nonlocal pos
-        if pos + n > len(data):
-            raise ValueError('LocalSigner: transaction hex too short')
-        chunk = data[pos:pos + n]
-        pos += n
-        return chunk
-
-    def _read_u32_le() -> int:
-        return int.from_bytes(_read(4), 'little')
-
-    def _read_u64_le() -> int:
-        return int.from_bytes(_read(8), 'little')
-
-    def _read_var_int() -> int:
-        first = _read(1)[0]
-        if first < 0xfd:
-            return first
-        if first == 0xfd:
-            return int.from_bytes(_read(2), 'little')
-        if first == 0xfe:
-            return int.from_bytes(_read(4), 'little')
-        return int.from_bytes(_read(8), 'little')
-
-    version = _read_u32_le()
-
-    inputs = []
-    in_count = _read_var_int()
-    for _ in range(in_count):
-        prev_txid = _read(32)
-        prev_idx = _read_u32_le()
-        script_len = _read_var_int()
-        _read(script_len)  # skip scriptSig
-        sequence = _read_u32_le()
-        inputs.append({
-            'prev_txid_bytes': prev_txid,
-            'prev_output_index': prev_idx,
-            'sequence': sequence,
-        })
-
-    outputs = []
-    out_count = _read_var_int()
-    for _ in range(out_count):
-        sats = _read_u64_le()
-        script_len = _read_var_int()
-        script = _read(script_len)
-        outputs.append({'satoshis': sats, 'script': bytes(script)})
-
-    locktime = _read_u32_le()
-
-    return {
-        'version': version,
-        'inputs': inputs,
-        'outputs': outputs,
-        'locktime': locktime,
-    }
+# F-0332: _parse_raw_tx is the shared, bounds-checked parser imported from
+# oppushtx (it now also refuses trailing bytes). This module used to carry its
+# own copy.
 
 
 def _sha256d(data: bytes) -> bytes:

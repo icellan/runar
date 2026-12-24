@@ -53,20 +53,25 @@ class TicTacToeTest {
         // Constructor takes only the two readonly props (playerX +
         // betAmount); the remaining mutable fields default via
         // initialisers in the contract source.
-        return new TicTacToe(ALICE, Bigint.of(1000));
+        // F-0097: join requires the input to equal the bet, and the honest
+        // join's continuation (fixed at 10000 off-chain) is input + bet, so the
+        // bet is 5000.
+        return new TicTacToe(ALICE, Bigint.of(5000));
     }
 
     /**
      * N-027: join requires {@code continuationAmount() == extractAmount(txPreimage) + betAmount}.
      * Off-chain {@code continuationAmount()} is fixed at 10000, so a paying join
      * is one whose input (the preimage amount, player X's bet) is 10000 - bet.
+     * F-0097: join also requires that input to equal the bet, so the honest
+     * join uses bet = input = 5000.
      */
     private static Preimage inputOf(long sats) {
         return Preimage.builder().sighashType(SIGHASH_SINGLE_FORKID).amount(BigInteger.valueOf(sats)).build();
     }
 
     private static void joinPaying(ContractSimulator sim) {
-        sim.callStateful("join", sim.preimageFor("join", inputOf(10000 - 1000), BOB, SIG), BOB, SIG);
+        sim.callStateful("join", sim.preimageFor("join", inputOf(10000 - 5000), BOB, SIG), BOB, SIG);
     }
 
     @Test
@@ -111,12 +116,18 @@ class TicTacToeTest {
     /**
      * N-027: a join must pay exactly the bet. An input of 10000 carried forward
      * unpaid (continuation 10000) passes F-024's {@code >= input} floor but not
-     * join's rule, and neither does a continuation one satoshi short or over.
+     * join's rule, and neither does a continuation short or over.
+     *
+     * F-0097: each case funds the deploy with exactly the bet (input == bet),
+     * so the F-0097 deposit assert passes and only N-027's payment rule can
+     * reject. The off-chain continuation is fixed at 10000 and the honest one
+     * is 2 * bet, so the nearest short / over cases are 2 sats off (bet 5001 /
+     * 4999), not 1.
      */
     @Test
     void joinRejectsWrongPayment() {
-        for (long input : new long[] {10000, 10000 - 1000 + 1, 10000 - 1000 - 1}) {
-            TicTacToe g = freshGame();
+        for (long input : new long[] {10000, 5001, 4999}) {
+            TicTacToe g = new TicTacToe(ALICE, Bigint.of(input));
             ContractSimulator sim = simOf(g);
             Preimage pre = sim.preimageFor("join", inputOf(input), BOB, SIG);
             AssertionError e = assertThrows(AssertionError.class, () -> sim.callStateful("join", pre, BOB, SIG),
@@ -145,7 +156,7 @@ class TicTacToeTest {
         ContractSimulator sim = simOf(g);
 
         ByteString payout = cat(
-            cat(num2bin(Bigint.of(1000).value(), Bigint.of(8).value()), ByteString.fromHex("1976a914")),
+            cat(num2bin(Bigint.of(5000).value(), Bigint.of(8).value()), ByteString.fromHex("1976a914")),
             cat(hash160(ALICE), ByteString.fromHex("88ac")));
         ByteString changePkh = ByteString.fromHex("00".repeat(20));
         Preimage template = Preimage.builder().hashOutputs(hash256(payout).toByteArray()).build();

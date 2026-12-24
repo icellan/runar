@@ -204,6 +204,11 @@ module RunarCompiler
     # F-024 (R14): the one diagnostic every tier emits for a write to continuationAmount().
     CONTINUATION_AMOUNT_READ_ONLY = "continuationAmount() is read-only and cannot be assigned"
 
+    # F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
+    INVALID_ASSIGNMENT_TARGET =
+      "Invalid assignment target: only a local variable, a parameter, a contract property " \
+      "or an element of a FixedArray property can be assigned."
+
     # -------------------------------------------------------------------
     # Subtyping
     # -------------------------------------------------------------------
@@ -304,6 +309,77 @@ module RunarCompiler
     # N-511: the one wording every tier emits for a helper with no declared type.
     def self.undeclared_missing_return_message(method)
       "Method '#{method}' returns a value on some paths but not on every path"
+    end
+
+    # F-0040: the one wording every tier emits.
+    def self.non_tail_return_message(method)
+      "Method '#{method}': this `return` is not the last statement executed on its path. " \
+        "R\u00fanar has no early exit, so the statements after it would still run and a " \
+        "later `return` would replace its value. A `return` may only end the method, " \
+        "end an arm of a trailing if/else, or end the then-arm of a guard " \
+        "`if (c) { ... return x; }` with no else that is itself in such a position. " \
+        "It may not appear in a loop body. Restructure the helper as an if/else."
+    end
+
+    # F-0040: every `return` in +stmts+ that is not the last statement executed
+    # on its path.
+    #
+    # The ANF lowerer gives a helper the value of its LAST lowered binding. It
+    # rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+    # ends in a `return`, followed by more statements (the rest becomes the
+    # else-arm). Any other `return` that is not last on its path is not an exit:
+    # the statements after it still run and a later `return` replaces its value,
+    # so a guard helper with `return false` nested two ifs deep and a trailing
+    # `return true` compiled to always-true.
+    #
+    # This walk mirrors the lowerer's statement loop and reports every `return`
+    # the rewrite does not cover. It lives beside N-511 (not in the validator)
+    # so that it is reported together with the other per-method type errors.
+    def self.non_tail_returns(stmts)
+      stmts ||= []
+      found = []
+      stmts.each_with_index do |st, i|
+        last = i == stmts.length - 1
+        # The one early-exit shape the lowerer rewrites: the rest of the list
+        # becomes the else-arm, so both are in tail position.
+        if st.is_a?(IfStmt) && (st.else_.nil? || st.else_.empty?) && !last && ends_with_return?(st.then)
+          found.concat(non_tail_returns(st.then))
+          found.concat(non_tail_returns(stmts[(i + 1)..]))
+          return found
+        end
+        if !last
+          found.concat(all_returns([st]))
+        elsif st.is_a?(IfStmt)
+          found.concat(non_tail_returns(st.then))
+          found.concat(non_tail_returns(st.else_))
+        elsif st.is_a?(ForStmt)
+          found.concat(all_returns(st.body))
+        end
+      end
+      found
+    end
+
+    # F-0040: every `return` in +stmts+, at any nesting depth.
+    def self.all_returns(stmts)
+      (stmts || []).flat_map do |st|
+        case st
+        when ReturnStmt then [st]
+        when IfStmt then all_returns(st.then) + all_returns(st.else_)
+        when ForStmt then all_returns(st.body)
+        else []
+        end
+      end
+    end
+
+    # F-0040: the lowerer's _branch_ends_with_return: the list ends in a
+    # `return`, or in an if/else whose arms both do.
+    def self.ends_with_return?(stmts)
+      last = (stmts || []).last
+      return true if last.is_a?(ReturnStmt)
+      if last.is_a?(IfStmt) && !last.else_.nil? && !last.else_.empty?
+        return ends_with_return?(last.then) && ends_with_return?(last.else_)
+      end
+      false
     end
 
     # N-511: whether a statement list returns a value on every path. A list
@@ -996,6 +1072,14 @@ module RunarCompiler
           end
         end
 
+        # F-0040: in a private method, a `return` must be in tail position.
+        if method.visibility == "private"
+          Frontend.non_tail_returns(method.body).each do |ret|
+            @errors << Diagnostic.new(message: Frontend.non_tail_return_message(method.name),
+                                      severity: Severity::ERROR, loc: ret.source_location)
+          end
+        end
+
         # Crit-3 -- reject mixing requireOutputP2PKH with addDataOutput in the
         # same method body. The intrinsic's compile-time output-offset
         # computation assumes a fixed 34-byte stride per output, which is
@@ -1327,6 +1411,69 @@ module RunarCompiler
         slots
       end
 
+      # F-0030: a write whose target is a bare identifier that names no local
+      # and no parameter but does name a contract property (+count =
+      # this.count + 1n+, a forgotten +this.+). Reading such a name resolves to
+      # the property, so the statement used to type as a property write, while
+      # ANF lowering bound a fresh local and emitted no update_prop: the write
+      # and, when it was the method's only one, the whole state continuation
+      # were dropped. A name that is not a property either is refused by the
+      # identifier arm ("Undefined variable"). +_+ is the discard target.
+      def refuse_bare_property_write(target, env)
+        return unless target.is_a?(Identifier) && target.name != "_"
+
+        _, declared = env.lookup(target.name)
+        return if declared || !@prop_types.key?(target.name)
+
+        add_error(
+          "Assignment to undeclared variable '#{target.name}': it is a contract property, " \
+          "not a local variable or parameter. Write the property with its qualified name " \
+          "(this.#{target.name})."
+        )
+      end
+
+      # F-0034: a write (+=+, +op=+, +++, +--+) whose target is not something
+      # that can be written. ANF lowering writes exactly three target kinds: a
+      # local or parameter (Identifier), a contract property
+      # (PropertyAccessExpr) and a FixedArray property element
+      # (IndexAccessExpr, whose root the validator checks). Every other target
+      # -- a ternary, an array pattern, a call, an arithmetic expression, a
+      # literal, a member chain -- was lowered as a READ of the target, so the
+      # write and, when it was the method's only one, the whole state
+      # continuation were dropped. A write to continuationAmount() keeps its
+      # own F-024 diagnostic.
+      #
+      # An index chain is an element only while it stays inside the root
+      # property's declared FixedArray nesting: +this.arr[i][0n] = v+ on a 1-D
+      # +arr+ indexes a bigint, which is not an lvalue, and was lowered as a
+      # read the same way. Refused here when the root is a FixedArray
+      # property; any other index root keeps the validator's N-002 diagnostic.
+      def refuse_non_lvalue_write(target)
+        if target.is_a?(IndexAccessExpr)
+          depth = 0
+          root = target
+          while root.is_a?(IndexAccessExpr)
+            depth += 1
+            root = root.object
+          end
+          return unless root.is_a?(PropertyAccessExpr)
+
+          type = @prop_types[root.property].to_s
+          nesting = 0
+          while type.end_with?("[]")
+            nesting += 1
+            type = type[0..-3]
+          end
+          add_error(INVALID_ASSIGNMENT_TARGET) if nesting.positive? && depth > nesting
+          return
+        end
+        return if target.is_a?(Identifier) || target.is_a?(PropertyAccessExpr)
+        return if target.is_a?(CallExpr) && target.callee.is_a?(Identifier) &&
+                  target.callee.name == "continuationAmount"
+
+        add_error(INVALID_ASSIGNMENT_TARGET)
+      end
+
       # F-024 (R14): +continuationAmount()+ is a read-only view of the
       # auto-injected +_newAmount+. Without this check an assignment to it
       # would lower as a plain read and silently drop the write.
@@ -1440,13 +1587,29 @@ module RunarCompiler
             decl_type = init_type
           end
           # Affine alias tracking — 2026-04-30 audit finding F6.
-          if AFFINE_TYPES.include?(decl_type)
+          # F-0129: also when the local is NOT affine-typed but its
+          # initializer carries affine origins (an upcast to ByteString, a
+          # ternary, an array literal), so the lineage survives the binding.
+          # The alias holds a list of origin keys; a key may repeat (an
+          # array literal naming one Sig twice).
+          origins = affine_origins_of_expr(stmt.init, env)
+          if origins.empty? && AFFINE_TYPES.include?(decl_type)
             origin = affine_origin_of_expr(stmt.init)
-            @affine_aliases[stmt.name] = origin unless origin.nil?
+            origins = [origin] unless origin.nil?
+          end
+          # A local with no origins shadows any alias of the same name for
+          # the rest of its scope; the enclosing scope's alias comes back when
+          # the scope ends (aliases are saved and restored per block).
+          if origins.empty?
+            @affine_aliases.delete(stmt.name)
+          else
+            @affine_aliases[stmt.name] = origins
           end
 
         when AssignmentStmt
           refuse_continuation_amount_write(stmt.target)
+          refuse_bare_property_write(stmt.target, env)
+          refuse_non_lvalue_write(stmt.target)
           target_type = infer_expr_type(stmt.target, env)
           value_type = infer_expr_type(stmt.value, env)
           unless Frontend.subtype?(value_type, target_type)
@@ -1462,21 +1625,28 @@ module RunarCompiler
           # the consumed set as it stood before the if; afterwards a value
           # consumed in either arm counts as consumed.
           consumed_before = @consumed_values.dup
+          # F-0129: aliases follow lexical scope; each arm's declarations are
+          # dropped when the arm ends.
+          aliases_before = @affine_aliases.dup
           env.push_scope
           check_statements(stmt.then, env)
           env.pop_scope
+          @affine_aliases = aliases_before
           consumed_after_then = @consumed_values
           @consumed_values = consumed_before
           unless stmt.else_.empty?
+            aliases_before_else = @affine_aliases.dup
             env.push_scope
             check_statements(stmt.else_, env)
             env.pop_scope
+            @affine_aliases = aliases_before_else
           end
           @consumed_values.merge!(consumed_after_then)
 
         when ForStmt
           loop_scope = env.depth
           repeats = Frontend.loop_may_run_twice?(stmt)
+          aliases_before_loop = @affine_aliases.dup
           env.push_scope
           check_statement(stmt.init, env)
           cond_type = infer_expr_type(stmt.condition, env)
@@ -1495,6 +1665,7 @@ module RunarCompiler
           check_statements(stmt.body, env)
           @repeating_loop_scopes.pop if repeats
           env.pop_scope
+          @affine_aliases = aliases_before_loop
 
         when ExpressionStmt
           infer_expr_type(stmt.expr, env)
@@ -1606,6 +1777,15 @@ module RunarCompiler
             return "<unknown>"
           end
           if expr.object.is_a?(Identifier) && expr.object.name == "SigHash"
+            # F-0530: only the members ANF lowering knows. Any other name used
+            # to type as bigint and was refused only later, by IR validation,
+            # with a message about a method_call the author never wrote.
+            unless %w[ALL NONE SINGLE FORKID ANYONECANPAY].include?(expr.property)
+              add_error(
+                "SigHash has no member '#{expr.property}'. The sighash flags are ALL, NONE, " \
+                "SINGLE, FORKID and ANYONECANPAY \u2014 all upper case."
+              )
+            end
             return "bigint"
           end
           "<unknown>"
@@ -1666,6 +1846,8 @@ module RunarCompiler
 
         when IncrementExpr
           refuse_continuation_amount_write(expr.operand)
+          refuse_bare_property_write(expr.operand, env)
+          refuse_non_lvalue_write(expr.operand)
           operand_type = infer_expr_type(expr.operand, env)
           unless Frontend.bigint_family?(operand_type)
             add_error("++ operator requires bigint, got '#{operand_type}'", expr)
@@ -1674,6 +1856,8 @@ module RunarCompiler
 
         when DecrementExpr
           refuse_continuation_amount_write(expr.operand)
+          refuse_bare_property_write(expr.operand, env)
+          refuse_non_lvalue_write(expr.operand)
           operand_type = infer_expr_type(expr.operand, env)
           unless Frontend.bigint_family?(operand_type)
             add_error("-- operator requires bigint, got '#{operand_type}'", expr)
@@ -2013,10 +2197,12 @@ module RunarCompiler
               # max and to reject obvious nonsense (e.g. negative or
               # astronomically large).
               idx = idx_lit.value
-              if idx < 0
+              # F-0533: the same int64 bound TS / Go / Java apply.
+              if idx < -(1 << 63) || idx >= (1 << 63)
+                add_error("#{func_name}() argument 1 (index) must fit in int64; got #{idx}")
+              elsif idx < 0
                 add_error("#{func_name}() argument 1 (index) must be >= 0; got #{idx}")
-              end
-              if func_name == "requireOutputP2PKH" && idx > 0
+              elsif func_name == "requireOutputP2PKH" && idx > 0
                 add_error(
                   "requireOutputP2PKH() argument 1 (outputIndex) must be 0 in v1; got #{idx}. The emitted Stack-IR reads output i at byte offset i*34, but Bitcoin outputs are variable length, so for i > 0 that offset is not an output boundary: an attacker sizes output 0 freely and places the expected 34 P2PKH bytes inside its OP_RETURN payload, leaving the transaction's real output i to pay whoever they like. Offset 0 IS a boundary, so index 0 is sound; other indexes need a CompactSize walk the v1 codegen does not emit"
                 )
@@ -2186,25 +2372,26 @@ module RunarCompiler
           next if param_index >= args.length
 
           arg = args[param_index]
-          arg_type = affine_expr_type(arg, env)
-          next if arg_type.nil? || !AFFINE_TYPES.include?(arg_type)
+          # F-0129: every affine origin the argument carries is consumed --
+          # each element of an array literal (`checkMultiSig([sig, sig], ..)`),
+          # an upcast alias, `toByteString(sig)`, either arm of a ternary.
+          affine_origins_of_expr(arg, env).each do |origin|
+            label =
+              if arg.is_a?(Identifier)
+                arg.name
+              elsif arg.is_a?(PropertyAccessExpr)
+                "this.#{arg.property}"
+              elsif origin.start_with?("prop:")
+                "this.#{origin.delete_prefix('prop:')}"
+              else
+                origin
+              end
 
-          origin = affine_origin_of_expr(arg)
-          next if origin.nil?
-
-          label =
-            if arg.is_a?(Identifier)
-              arg.name
-            elsif arg.is_a?(PropertyAccessExpr)
-              "this.#{arg.property}"
+            if @consumed_values[origin] || consumed_per_loop_iteration?(origin, env)
+              add_error("affine value '#{label}' has already been consumed", arg)
             else
-              origin
+              @consumed_values[origin] = true
             end
-
-          if @consumed_values[origin] || consumed_per_loop_iteration?(origin, env)
-            add_error("affine value '#{label}' has already been consumed", arg)
-          else
-            @consumed_values[origin] = true
           end
         end
 
@@ -2280,20 +2467,52 @@ module RunarCompiler
       def affine_origin_of_expr(expr)
         return nil if expr.nil?
         if expr.is_a?(Identifier)
-          @affine_aliases[expr.name] || expr.name
+          # Reached only for an identifier with no recorded alias (F-0129:
+          # aliased identifiers resolve through affine_origins_of_expr).
+          @affine_aliases.key?(expr.name) ? nil : expr.name
         elsif expr.is_a?(PropertyAccessExpr)
           "prop:#{expr.property}"
         end
       end
 
-      # Look up the type of an expression for affine purposes.
-      def affine_expr_type(expr, env)
-        return nil if expr.nil?
-        if expr.is_a?(Identifier)
-          arg_type, found = env.lookup(expr.name)
-          found ? arg_type : nil
-        elsif expr.is_a?(PropertyAccessExpr)
-          @prop_types[expr.property]
+      # F-0129: the affine origin keys an expression carries, one entry per
+      # affine value it can evaluate to (so a key may repeat):
+      #   - an aliased local: its recorded origins;
+      #   - an affine-typed identifier or property: its own origin;
+      #   - an array literal: its elements' origins, concatenated;
+      #   - a ternary: each origin at the larger of its counts in the two
+      #     arms (one arm runs, so `c ? sig : sig` carries `sig` once);
+      #   - `toByteString(x)`, an identity cast: x's origins.
+      # Anything else carries none. Mirrors affineOriginsOfExpr in the TS
+      # reference 03-typecheck.ts.
+      def affine_origins_of_expr(expr, env)
+        case expr
+        when Identifier
+          return @affine_aliases[expr.name].dup if @affine_aliases.key?(expr.name)
+
+          t, found = env.lookup(expr.name)
+          found && AFFINE_TYPES.include?(t) ? [expr.name] : []
+        when PropertyAccessExpr
+          AFFINE_TYPES.include?(@prop_types[expr.property]) ? ["prop:#{expr.property}"] : []
+        when ArrayLiteralExpr
+          (expr.elements || []).flat_map { |e| affine_origins_of_expr(e, env) }
+        when TernaryExpr
+          result = affine_origins_of_expr(expr.consequent, env)
+          alternate = affine_origins_of_expr(expr.alternate, env)
+          alternate.uniq.each do |origin|
+            extra = alternate.count(origin) - result.count(origin)
+            extra.times { result << origin } if extra > 0
+          end
+          result
+        when CallExpr
+          callee = expr.callee
+          if callee.is_a?(Identifier) && callee.name == "toByteString" && (expr.args || []).length == 1
+            affine_origins_of_expr(expr.args[0], env)
+          else
+            []
+          end
+        else
+          []
         end
       end
     end

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"golang.org/x/crypto/ripemd160"
@@ -864,6 +865,18 @@ func anfEvalValue(
 		for i, name := range argNames {
 			argVals[i] = env[name]
 		}
+		// X-0044: verifyRabinSig reads each operand's STACK BYTES (the script
+		// appends 0x00 and applies OP_BIN2NUM, F-144), so it takes the
+		// threaded bytes and skips the minimal-operand gate below: OP_CAT
+		// does not require a minimal encoding.
+		if funcName == "verifyRabinSig" {
+			return anfVerifyRabinSig(argNames, env, scriptBytes)
+		}
+		// F-0712: verifyWOTS as the compiled script computes it. Its operands
+		// are ByteStrings, so the minimal-operand gate below does not apply.
+		if funcName == "verifyWOTS" {
+			return anfVerifyWOTS(argVals)
+		}
 		// The single funnel every numeric builtin (`abs`, `min`, `max`,
 		// `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
 		// operands through. Only a NUMERIC byte-op result ever carries
@@ -1294,6 +1307,16 @@ func anfEvalUnaryOp(op string, operand interface{}, resultType string) interface
 // Built-in function calls
 // ---------------------------------------------------------------------------
 
+// anfRequireArity aborts with *ScriptOpcodeError when a builtin is called with
+// fewer arguments than it reads, instead of letting an index-out-of-range
+// runtime panic escape the interpreter's sentinel recovery (F-0577).
+func anfRequireArity(funcName string, args []interface{}, min int) {
+	if len(args) < min {
+		panic(&ScriptOpcodeError{Opcode: funcName, Message: fmt.Sprintf(
+			"%s needs at least %d argument(s), got %d", funcName, min, len(args))})
+	}
+}
+
 func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx, fixture *InterpreterFixture, methodName string) interface{} {
 	switch funcName {
 	// Crypto — mocked unless real-crypto context is present.
@@ -1352,12 +1375,16 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 
 	// Crypto — real hashes
 	case "sha256":
+		anfRequireArity("sha256", args, 1)
 		return anfHashFn("sha256", args[0])
 	case "hash256":
+		anfRequireArity("hash256", args, 1)
 		return anfHashFn("hash256", args[0])
 	case "hash160":
+		anfRequireArity("hash160", args, 1)
 		return anfHashFn("hash160", args[0])
 	case "ripemd160":
+		anfRequireArity("ripemd160", args, 1)
 		return anfHashFn("ripemd160", args[0])
 	// D11: the compiled script's partial-SHA-256 finalize. It used to fall
 	// through to the nil default, so a state field derived from it was
@@ -1681,9 +1708,7 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 	case "extractPrevOutputScript":
 		// 2-arg form: extractPrevOutputScript(inputIndex_lit, expectedScriptHash)
 		// 3-arg form: extractPrevOutputScript(inputIndex_lit, expectedPrefixHash, prefixLen_lit)
-		if len(args) < 2 {
-			return ""
-		}
+		anfRequireArity("extractPrevOutputScript", args, 2)
 		idx := anfToBigInt(args[0])
 		witnessName := fmt.Sprintf("_prevOutScript_%s", idx.String())
 		if fixture == nil || fixture.witnessBytes == nil {
@@ -1713,11 +1738,15 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		expectedHash, _ := hex.DecodeString(expectedHashHex)
 		var bytesToHash []byte
 		if len(args) == 3 {
-			prefixLen := int(anfToBigInt(args[2]).Int64())
-			if prefixLen > len(witness) {
-				prefixLen = len(witness)
+			// The prefix is an OP_SPLIT position on chain: out of [0, len]
+			// aborts the script, it is not clamped (F-0577).
+			pl := anfToBigInt(args[2])
+			if pl.Sign() < 0 || pl.Cmp(big.NewInt(int64(len(witness)))) > 0 {
+				panic(&ScriptOpcodeError{Opcode: "extractPrevOutputScript", Message: fmt.Sprintf(
+					"extractPrevOutputScript(%s): prefixLen %s is outside [0, %d] (the witness length)",
+					idx.String(), pl.String(), len(witness))})
 			}
-			bytesToHash = witness[:prefixLen]
+			bytesToHash = witness[:int(pl.Int64())]
 		} else {
 			bytesToHash = witness
 		}
@@ -2249,12 +2278,19 @@ func anfNum2binHex(n *big.Int, byteLen int) string {
 		}
 	}
 
-	// 2a. Field too narrow for the value: OP_NUM2BIN rejects this outright
-	//     ("impossible encoding"). The interpreter keeps its historical
-	//     truncation rather than growing a new failure mode here; an
-	//     equal-length encoding is already final and needs no sign-bit move.
-	if len(bytes) >= byteLen {
-		return hex.EncodeToString(bytes[:byteLen])
+	// 2a. Field too narrow for the value (or a negative width): OP_NUM2BIN
+	//     rejects this outright ("impossible encoding"). The only caller
+	//     (num2bin / int2str) already refuses it, so this is unreachable today;
+	//     a future caller must abort the same way rather than truncate or fall
+	//     through to the padding below with a width it cannot honour.
+	if byteLen < 0 || len(bytes) > byteLen {
+		panic(&ScriptOpcodeError{Opcode: "OP_NUM2BIN", Message: fmt.Sprintf(
+			"num2bin(%s, %d): the value needs %d bytes; OP_NUM2BIN aborts on a negative or too-narrow size",
+			n.String(), byteLen, len(bytes))})
+	}
+	// An equal-length encoding is already final and needs no sign-bit move.
+	if len(bytes) == byteLen {
+		return hex.EncodeToString(bytes)
 	}
 
 	// 2b. Padded: lift the sign bit off the magnitude, zero-extend, and
@@ -2450,6 +2486,109 @@ func anfAssertMinimalNumericOperand(
 			hex.EncodeToString(minimal),
 		),
 	})
+}
+
+// anfRabinOperandBytes returns the exact stack bytes of a verifyRabinSig
+// operand (X-0044): a numeric value's threaded byte-op bytes when it has them,
+// else its minimal Script-number encoding; a ByteString's raw bytes (a
+// digit-only hex padding such as "10" is bytes, never decimal).
+func anfRabinOperandBytes(name string, env map[string]interface{}, scriptBytes map[string][]byte) []byte {
+	if raw, ok := scriptBytes[name]; ok {
+		return raw
+	}
+	v, present := env[name]
+	if !present || v == nil {
+		panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("operand %q is not bound", name)})
+	}
+	// B2 (X-0044 round 2): the operand forms the Go SDK itself accepts as a
+	// method argument (sdk_contract.go encodeArg): raw []byte, a hex string or
+	// a named string type such as ByteString, a bool, and any Go integer kind
+	// or *big.Int (nativeInteger). Anything else used to read as 0 through
+	// anfToBigInt; it is refused instead.
+	switch x := v.(type) {
+	case []byte:
+		return x
+	case bool:
+		if x {
+			return []byte{0x01}
+		}
+		return []byte{}
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.String {
+		s := rv.String()
+		if anfBigintStringRe.MatchString(s) {
+			return anfScriptNumEncode(anfToBigInt(s))
+		}
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("operand %q is not hex-encoded bytes", s)})
+		}
+		return b
+	}
+	if n, ok := nativeInteger(v); ok {
+		return anfScriptNumEncode(n)
+	}
+	panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("unsupported operand of type %T", v)})
+}
+
+var anfBigintStringRe = regexp.MustCompile(`^-?[0-9]+n$`)
+
+// anfVerifyRabinSig computes verifyRabinSig as the compiled script does
+// (X-0044): (sig^2 + padding) mod n == SHA256(msg) mod n, with sig, padding
+// and n read as unsigned little-endian integers of their stack bytes (F-144).
+//
+// Round 2 (review B1): where the compiled script ABORTS this panics with a
+// ScriptOpcodeError, in every mode, instead of answering false. The script
+// aborts at exactly two OP_VERIFY gates, in this order (measured on the real
+// Spend engine): padding >= 65536 (BUG-010) and sig >= n (F-368; n = 0
+// always trips it). Answering false let `!verifyRabinSig(..)` and the
+// any-of-N `||` pattern report a spend valid that the chain rejects.
+func anfVerifyRabinSig(argNames []string, env map[string]interface{}, scriptBytes map[string][]byte) bool {
+	if len(argNames) != 4 {
+		panic(&ScriptOpcodeError{Opcode: "verifyRabinSig", Message: fmt.Sprintf("expected 4 operands, got %d", len(argNames))})
+	}
+	ops := make([][]byte, 4)
+	for i, name := range argNames {
+		ops[i] = anfRabinOperandBytes(name, env, scriptBytes)
+	}
+	if leBytesToBigInt(ops[2]).Cmp(big.NewInt(rabinPaddingLimit)) >= 0 {
+		panic(&ScriptOpcodeError{Opcode: "OP_VERIFY", Message: "verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)"})
+	}
+	if leBytesToBigInt(ops[1]).Cmp(leBytesToBigInt(ops[3])) >= 0 {
+		panic(&ScriptOpcodeError{Opcode: "OP_VERIFY", Message: "verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)"})
+	}
+	return rabinVerifyImpl(ops[0], ops[1], ops[2], ops[3])
+}
+
+// anfVerifyWOTS computes verifyWOTS (the legacy, non-RFC WOTS+) as the
+// compiled script does (F-0712). Where the script ABORTS this panics with a
+// ScriptOpcodeError instead of answering false: the public key is OP_SPLIT at
+// 32 (a shorter key aborts) and the signature size is pinned to 2144 by
+// OP_SIZE / OP_EQUALVERIFY (R-135). Otherwise the verdict is OP_EQUAL of the
+// recomputed root against pk[32..], so a key of any other length (at least
+// 32) is a plain false, which is what wotsVerifyImpl answers for it.
+func anfVerifyWOTS(args []interface{}) bool {
+	if len(args) != 3 {
+		panic(&ScriptOpcodeError{Opcode: "verifyWOTS", Message: fmt.Sprintf("expected 3 operands, got %d", len(args))})
+	}
+	names := [3]string{"msg", "sig", "pubkey"}
+	ops := make([][]byte, 3)
+	for i, v := range args {
+		s, ok := v.(string)
+		b, err := hex.DecodeString(s)
+		if !ok || err != nil {
+			panic(&ScriptOpcodeError{Opcode: "verifyWOTS", Message: fmt.Sprintf("verifyWOTS: %s must be hex-encoded bytes", names[i])})
+		}
+		ops[i] = b
+	}
+	if len(ops[2]) < wotsN {
+		panic(&ScriptOpcodeError{Opcode: "OP_SPLIT", Message: fmt.Sprintf("verifyWOTS: public key is %d bytes, shorter than the 32-byte pubSeed split, the script aborts here (OP_SPLIT)", len(ops[2]))})
+	}
+	if len(ops[1]) != wotsLen*wotsN {
+		panic(&ScriptOpcodeError{Opcode: "OP_EQUALVERIFY", Message: fmt.Sprintf("verifyWOTS: signature is %d bytes, not 2144, the script aborts here (OP_EQUALVERIFY)", len(ops[1]))})
+	}
+	return wotsVerifyImpl(ops[0], ops[1], ops[2])
 }
 
 // anfIsNumericByteOp reports whether a `bin_op` should evaluate through the

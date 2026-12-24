@@ -40,7 +40,10 @@ module Runar
     # @param sighash_type    [Integer] sighash type (default: SIGHASH_ALL|FORKID = 0x41)
     # @return [String] BIP-143 preimage as hex
     def compute_preimage(tx_hex, input_index, subscript_hex, satoshis, sighash_type = SIGHASH_ALL_FORKID)
-      tx = parse_raw_tx([tx_hex].pack('H*'))
+      # F-0328: the bounded parser LocalSigner uses. This module used to carry a
+      # second, unbounded copy that failed on truncated or hostile input with
+      # TypeError / NoMethodError / RangeError instead of ArgumentError.
+      tx = BIP143.parse_raw_tx([tx_hex].pack('H*'))
       subscript = [subscript_hex].pack('H*')
 
       # F-137: the one shared BIP-143 builder (also used by LocalSigner).
@@ -105,6 +108,14 @@ module Runar
     # @return [String] BIP-143 preimage as hex
     def compute_op_push_tx_preimage(tx_hex, input_index, subscript_hex, satoshis, code_separator_index = -1,
                                     sighash_type = SIGHASH_ALL_FORKID)
+      # F-0321: the sighash type must be one byte with the FORKID bit set. A
+      # type without FORKID (e.g. 0x01) can never satisfy a BSV node, and a
+      # value above 0xff used to be accepted with its appended flag byte masked
+      # (0x141 -> 0x41).
+      unless sighash_type.is_a?(Integer) && sighash_type.between?(0, 0xff) && (sighash_type & 0x40) != 0
+        raise ArgumentError,
+              "compute_op_push_tx: sighash type #{sighash_type.inspect} is not a one-byte FORKID type"
+      end
       # N-041: the subscript is the locking script of the UTXO being spent
       # (e.g. a provider's contract UTXO). An empty one can never match the
       # script the node executes, so refuse it.
@@ -112,6 +123,14 @@ module Runar
         raise ArgumentError,
               "compute_op_push_tx: refusing to build a preimage for input #{input_index} " \
               'with an empty subscript (scriptCode)'
+      end
+      # F-0322: -1 (or nil) is the only "no separator" value. get_subscript
+      # returns the full script for ANY negative index, so an index below -1
+      # used to sign the untrimmed subscript.
+      if code_separator_index.is_a?(Integer) && code_separator_index < -1
+        raise ArgumentError,
+              "compute_op_push_tx: code_separator_index #{code_separator_index} is negative " \
+              '(use -1 for no separator)'
       end
       effective_subscript = get_subscript(subscript_hex, code_separator_index)
 
@@ -128,7 +147,69 @@ module Runar
               "compute_op_push_tx: refusing to build a preimage for input #{input_index} " \
               'with an empty subscript (scriptCode)'
       end
+
+      # X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+      # subscript at a place the node never does, so the preimage commits to a
+      # scriptCode the node never computes. The index must be one of the
+      # separators the opcode walk finds (a 0xab inside push data is data).
+      if code_separator_index.is_a?(Integer) && code_separator_index >= 0 &&
+         !find_codesep_offsets(subscript_hex).include?(code_separator_index)
+        raise ArgumentError,
+              "compute_op_push_tx: code_separator_index #{code_separator_index} " \
+              'is not an OP_CODESEPARATOR in the subscript'
+      end
       compute_preimage(tx_hex, input_index, effective_subscript, satoshis, sighash_type)
+    end
+
+    # Walk a hex-encoded script and return the byte offsets of every
+    # OP_CODESEPARATOR (0xab) that sits at a real opcode boundary (i.e. not
+    # inside push-data). Correctly skips all BSV push opcodes (0x01..0x4b,
+    # OP_PUSHDATA1/2/4).
+    #
+    # Used by RunarContract#get_code_sep_index to recover the true on-chain
+    # byte offsets, and by compute_op_push_tx_preimage (X-0043) to refuse a
+    # code_separator_index that is not one of them.
+    def find_codesep_offsets(script_hex)
+      out = []
+      off = 0
+      n = script_hex.length
+      byte_at = lambda do |i|
+        (script_hex[i, 2] || '').to_i(16)
+      end
+      while off + 2 <= n
+        op = byte_at.call(off)
+        byte_pos = off / 2
+        if op == 0xAB
+          out << byte_pos
+          off += 2
+        elsif op >= 0x01 && op <= 0x4B
+          off += 2 + op * 2
+        elsif op == 0x4C
+          break if off + 4 > n
+
+          push_len = byte_at.call(off + 2)
+          off += 4 + push_len * 2
+        elsif op == 0x4D
+          break if off + 6 > n
+
+          lo = byte_at.call(off + 2)
+          hi = byte_at.call(off + 4)
+          push_len = lo | (hi << 8)
+          off += 6 + push_len * 2
+        elsif op == 0x4E
+          break if off + 10 > n
+
+          b0 = byte_at.call(off + 2)
+          b1 = byte_at.call(off + 4)
+          b2 = byte_at.call(off + 6)
+          b3 = byte_at.call(off + 8)
+          push_len = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+          off += 10 + push_len * 2
+        else
+          off += 2
+        end
+      end
+      out
     end
 
     # Extract the subscript for BIP-143 sighash computation.
@@ -222,67 +303,15 @@ module Runar
 
     # rubocop:enable Naming/MethodParameterName
 
-    # ---------------------------------------------------------------------------
-    # Minimal raw transaction parser
-    # ---------------------------------------------------------------------------
-
-    # Parse a raw binary transaction into a simple Hash.
+    # Parse a raw binary transaction. F-0328: this used to be a second,
+    # unbounded parser; it now delegates to the bounded BIP143.parse_raw_tx
+    # (same Hash shape), which raises ArgumentError on short input.
     #
     # @param data [String] binary transaction bytes
     # @return [Hash] {version:, inputs: [...], outputs: [...], locktime:}
-    # rubocop:disable Metrics/AbcSize, Metrics/MethodLength
     def parse_raw_tx(data)
-      pos = 0
-
-      read = lambda do |n|
-        chunk = data.byteslice(pos, n)
-        pos += n
-        chunk
-      end
-
-      version = read.call(4).unpack1('V')
-      input_count, vi_len = decode_varint_bin(data, pos)
-      pos += vi_len
-
-      inputs = input_count.times.map do
-        prev_txid = read.call(32)
-        prev_output_idx = read.call(4).unpack1('V')
-        script_len, vl = decode_varint_bin(data, pos)
-        pos += vl
-        read.call(script_len) # scriptSig — discard
-        sequence = read.call(4).unpack1('V')
-        { prev_txid: prev_txid, prev_output_index: prev_output_idx, sequence: sequence }
-      end
-
-      output_count, vi_len = decode_varint_bin(data, pos)
-      pos += vi_len
-
-      outputs = output_count.times.map do
-        sats = read.call(8).unpack1('Q<')
-        script_len, vl = decode_varint_bin(data, pos)
-        pos += vl
-        script = read.call(script_len)
-        { satoshis: sats, script: script }
-      end
-
-      locktime = read.call(4).unpack1('V')
-
-      { version: version, inputs: inputs, outputs: outputs, locktime: locktime }
+      BIP143.parse_raw_tx(data)
     end
-    # rubocop:enable Metrics/AbcSize, Metrics/MethodLength
     private_class_method :parse_raw_tx
-
-    # Decode a Bitcoin varint from binary data at +offset+.
-    # Returns [value, bytes_consumed].
-    def decode_varint_bin(data, offset)
-      first = data.getbyte(offset)
-      case first
-      when 0...0xFD then [first, 1]
-      when 0xFD     then [data.byteslice(offset + 1, 2).unpack1('v'), 3]
-      when 0xFE     then [data.byteslice(offset + 1, 4).unpack1('V'), 5]
-      else               [data.byteslice(offset + 1, 8).unpack1('Q<'), 9]
-      end
-    end
-    private_class_method :decode_varint_bin
   end
 end

@@ -80,11 +80,21 @@ function validateSpend(tx: Transaction, inputIdx: number, sourceTx: Transaction,
   return spend.validate();
 }
 
-function spendRejects(tx: Transaction, inputIdx: number, sourceTx: Transaction, sourceOutputIdx: number): boolean {
+/**
+ * Replay one spend and return WHY the script rejected it, or null when it
+ * validated. Only an @bsv/sdk ScriptEvaluationError ("Script evaluation error:
+ * ...", thrown by Spend.validate on a script failure) counts as a rejection;
+ * any other exception is a harness defect (bad Spend arguments, a missing
+ * field, ...) and propagates so it cannot masquerade as a verdict.
+ */
+function spendRejection(tx: Transaction, inputIdx: number, sourceTx: Transaction, sourceOutputIdx: number): string | null {
   try {
-    return validateSpend(tx, inputIdx, sourceTx, sourceOutputIdx) === false;
-  } catch {
-    return true;
+    return validateSpend(tx, inputIdx, sourceTx, sourceOutputIdx)
+      ? null
+      : 'Spend.validate() returned false';
+  } catch (e) {
+    if (e instanceof Error && /^Script evaluation error:/.test(e.message)) return e.message;
+    throw e;
   }
 }
 
@@ -212,12 +222,12 @@ describe('C19 — PreparedCall.sighash must be the double-SHA256 BIP-143 digest'
     // control can reach the on-chain assertion. Without it the dry-run — which
     // is exactly the C8 fix — intercepts the bad signature inside
     // finalizeCall() and throws, so the tx never reaches the provider and
-    // `spendRejects` could never observe the script-level rejection this test
+    // `spendRejection` could never observe the script-level rejection this test
     // exists to prove. The sibling test below asserts that interception
     // directly; this one isolates the DIGEST difference at the script layer.
     // `deployOwnerBump(true)`: the provider must ACK the script-invalid call
     // tx so this test can inspect it — MockProvider's own broadcast
-    // validation would otherwise refuse it before `spendRejects` gets a
+    // validation would otherwise refuse it before `spendRejection` gets a
     // chance to prove the rejection independently.
     const { contract, provider, signer, deployTx } = await deployOwnerBump(true);
     const prepared = await contract.prepareCall('bump', [null]);
@@ -226,7 +236,8 @@ describe('C19 — PreparedCall.sighash must be the double-SHA256 BIP-143 digest'
     const wrongSig = signDigestDirect(signer.getPrivateKeyHex(), wrongDigest);
     await contract.finalizeCall(prepared, { 0: wrongSig });
     const callTx = Transaction.fromHex(provider.getBroadcastedTxs()[1]!);
-    expect(spendRejects(callTx, 0, deployTx, 0)).toBe(true);
+    // A wrong-digest signature fails the signature check itself, not some other gate.
+    expect(spendRejection(callTx, 0, deployTx, 0)).toMatch(/OP_CHECKSIGVERIFY requires that a valid signature is provided/);
   });
 
   it('C8: the pre-broadcast dry-run REJECTS a wrong-digest signature instead of broadcasting it', async () => {

@@ -40,6 +40,8 @@ fn mapTypeToZig(abi_type: []const u8) []const u8 {
     if (std.mem.eql(u8, abi_type, "bool")) return "bool";
     // Sig / PubKey / Addr / ByteString / Ripemd160 / Sha256 / Point /
     // SigHashPreimage are all hex-encoded byte strings on the wire.
+    // RabinSig / RabinPubKey are also `[]const u8`, but a DECIMAL string
+    // (passed as `.big_int`, see toStateValueExpr; F-0162 R2).
     return "[]const u8";
 }
 
@@ -51,6 +53,12 @@ fn toStateValueExpr(allocator: std.mem.Allocator, name: []const u8, abi_type: []
     }
     if (std.mem.eql(u8, abi_type, "boolean") or std.mem.eql(u8, abi_type, "bool")) {
         return std.fmt.allocPrint(allocator, ".{{ .boolean = {s} }}", .{name});
+    }
+    // F-0162 R2: a Rabin value is a bigint on the wire (usually > i64), so the
+    // user passes it as a decimal string and it goes in as `.big_int`; the SDK
+    // refuses `.bytes` for these types.
+    if (std.mem.eql(u8, abi_type, "RabinSig") or std.mem.eql(u8, abi_type, "RabinPubKey")) {
+        return std.fmt.allocPrint(allocator, ".{{ .big_int = {s} }}", .{name});
     }
     return std.fmt.allocPrint(allocator, ".{{ .bytes = {s} }}", .{name});
 }
@@ -269,7 +277,7 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
     try appendFmt(&out, allocator, "    }}\n\n", .{});
 
     // deploy
-    try appendFmt(&out, allocator, "    pub fn deploy(self: *{s}Contract, options: ?sdk.DeployOptions) ![]u8 {{\n", .{name});
+    try appendFmt(&out, allocator, "    pub fn deploy(self: *{s}Contract, options: sdk.DeployOptions) ![]u8 {{\n", .{name});
     try appendFmt(&out, allocator, "        return self.inner.deploy(null, null, options);\n", .{});
     try appendFmt(&out, allocator, "    }}\n\n", .{});
 
@@ -353,15 +361,26 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
     }
 
     // State accessors
+    //
+    // F-0471: `RunarContract.state` is ordered by `artifact.state_fields`
+    // position, so the accessor indexes it by the field's position in that
+    // list. It used to index by `StateField.index` (the PROPERTY position),
+    // which differs whenever a readonly property precedes a state field (the
+    // Escrow fixture's `amount` has index 2 and is state slot 0, so its
+    // accessor always returned null). The defer also frees every cloned
+    // element `getState` returned, not only the outer slice.
     if (is_stateful) {
-        for (artifact.state_fields) |f| {
+        for (artifact.state_fields, 0..) |f, state_pos| {
             try appendFmt(&out, allocator, "    /// Decoded state field `{s}`.\n", .{f.name});
             try appendFmt(&out, allocator, "    pub fn {s}(self: *const {s}Contract) ?sdk.StateValue {{\n",
                 .{ f.name, name });
             try appendFmt(&out, allocator, "        const st = self.inner.getState() catch return null;\n", .{});
-            try appendFmt(&out, allocator, "        defer self.allocator.free(st);\n", .{});
-            try appendFmt(&out, allocator, "        if ({d} >= st.len) return null;\n", .{f.index});
-            try appendFmt(&out, allocator, "        return st[{d}].clone(self.allocator) catch null;\n", .{f.index});
+            try appendFmt(&out, allocator, "        defer {{\n", .{});
+            try appendFmt(&out, allocator, "            for (st) |v| v.deinit(self.allocator);\n", .{});
+            try appendFmt(&out, allocator, "            self.allocator.free(st);\n", .{});
+            try appendFmt(&out, allocator, "        }}\n", .{});
+            try appendFmt(&out, allocator, "        if ({d} >= st.len) return null;\n", .{state_pos});
+            try appendFmt(&out, allocator, "        return st[{d}].clone(self.allocator) catch null;\n", .{state_pos});
             try appendFmt(&out, allocator, "    }}\n\n", .{});
         }
     }
@@ -416,7 +435,12 @@ fn emitMethodBody(
     // (plus any `funding_utxos`) as inputs.
     const dispatch = if (is_prepare) "prepareCall" else "call";
     if (terminal and is_stateful) {
-        try appendFmt(out, allocator, "        const resolved_outputs = try sdk.resolveTerminalOutputs(self.allocator, outputs);\n", .{});
+        // The wrapper's `TerminalOutput` is a distinct (layout-identical) type
+        // from `sdk.TerminalOutput`, so convert element-wise (F-0020).
+        try appendFmt(out, allocator, "        const sdk_terminal = try self.allocator.alloc(sdk.TerminalOutput, outputs.len);\n", .{});
+        try appendFmt(out, allocator, "        defer self.allocator.free(sdk_terminal);\n", .{});
+        try appendFmt(out, allocator, "        for (outputs, 0..) |o, i| sdk_terminal[i] = .{{ .satoshis = o.satoshis, .address = o.address, .script_hex = o.script_hex }};\n", .{});
+        try appendFmt(out, allocator, "        const resolved_outputs = try sdk.resolveTerminalOutputs(self.allocator, sdk_terminal);\n", .{});
         try appendFmt(out, allocator, "        defer sdk.freeResolvedTerminalOutputs(self.allocator, resolved_outputs);\n", .{});
         try appendFmt(out, allocator, "        const sdk_opts: ?sdk.CallOptions = .{{ .terminal_outputs = resolved_outputs }};\n", .{});
         try appendFmt(out, allocator, "        return self.inner.{s}(\"{s}\", &sdk_args, null, null, sdk_opts);\n",
@@ -446,7 +470,13 @@ fn emitMethodBody(
         // the default flow (provider-fetched funding + change to signer).
         try appendFmt(out, allocator, "        var resolved_outputs: ?[]sdk.ContractOutput = null;\n", .{});
         try appendFmt(out, allocator, "        defer if (resolved_outputs) |ro| sdk.freeResolvedTerminalOutputs(self.allocator, ro);\n", .{});
-        try appendFmt(out, allocator, "        if (outputs) |os| resolved_outputs = try sdk.resolveTerminalOutputs(self.allocator, os);\n", .{});
+        // Same element-wise `TerminalOutput` conversion as the stateful branch (F-0020).
+        try appendFmt(out, allocator, "        if (outputs) |os| {{\n", .{});
+        try appendFmt(out, allocator, "            const sdk_terminal = try self.allocator.alloc(sdk.TerminalOutput, os.len);\n", .{});
+        try appendFmt(out, allocator, "            defer self.allocator.free(sdk_terminal);\n", .{});
+        try appendFmt(out, allocator, "            for (os, 0..) |o, i| sdk_terminal[i] = .{{ .satoshis = o.satoshis, .address = o.address, .script_hex = o.script_hex }};\n", .{});
+        try appendFmt(out, allocator, "            resolved_outputs = try sdk.resolveTerminalOutputs(self.allocator, sdk_terminal);\n", .{});
+        try appendFmt(out, allocator, "        }}\n", .{});
         try appendFmt(out, allocator, "        const sdk_opts: ?sdk.CallOptions = if (resolved_outputs) |ro| .{{ .terminal_outputs = ro }} else null;\n", .{});
         try appendFmt(out, allocator, "        return self.inner.{s}(\"{s}\", &sdk_args, null, null, sdk_opts);\n",
             .{ dispatch, m.name });
@@ -706,4 +736,46 @@ test "generateZig with no constructor params emits parameterless init" {
     try std.testing.expect(std.mem.indexOf(u8, src, "SimpleConstructorArgs") == null);
     try std.testing.expect(std.mem.indexOf(u8, src, "pub fn init(\n        allocator: std.mem.Allocator,\n        artifact: *sdk.RunarArtifact,\n    )") != null);
     try std.testing.expect(std.mem.indexOf(u8, src, "pub fn execute(") != null);
+}
+
+// F-0162 R2: a RabinPubKey / RabinSig param is a bigint on the wire. The SDK
+// gate refuses `.bytes` for it, so a wrapper that emitted `.{ .bytes = x }`
+// could never construct or call an OraclePriceFeed-shaped contract. The
+// generator must emit `.{ .big_int = x }` (a decimal string).
+test "F-0162: generateZig emits .big_int for RabinPubKey / RabinSig params" {
+    const allocator = std.testing.allocator;
+
+    var settle_params = try allocator.alloc(types.ABIParam, 1);
+    defer allocator.free(settle_params);
+    settle_params[0] = .{ .name = try allocator.dupe(u8, "rabinSig"), .type_name = try allocator.dupe(u8, "RabinSig") };
+    defer {
+        allocator.free(settle_params[0].name);
+        allocator.free(settle_params[0].type_name);
+    }
+    var methods = try allocator.alloc(types.ABIMethod, 1);
+    defer allocator.free(methods);
+    methods[0] = .{ .name = try allocator.dupe(u8, "settle"), .params = settle_params, .is_public = true };
+    defer allocator.free(methods[0].name);
+
+    var ctor_params = try allocator.alloc(types.ABIParam, 1);
+    defer allocator.free(ctor_params);
+    ctor_params[0] = .{ .name = try allocator.dupe(u8, "oraclePubKey"), .type_name = try allocator.dupe(u8, "RabinPubKey") };
+    defer {
+        allocator.free(ctor_params[0].name);
+        allocator.free(ctor_params[0].type_name);
+    }
+
+    const artifact = types.RunarArtifact{
+        .allocator = allocator,
+        .contract_name = "Oracle",
+        .abi = .{ .constructor = .{ .params = ctor_params }, .methods = methods },
+        .state_fields = &.{},
+    };
+    const src = try generateZig(allocator, &artifact);
+    defer allocator.free(src);
+
+    try std.testing.expect(std.mem.indexOf(u8, src, ".{ .big_int = args.oraclePubKey }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, ".{ .big_int = rabinSig }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, ".bytes = args.oraclePubKey") == null);
+    try std.testing.expect(std.mem.indexOf(u8, src, ".bytes = rabinSig") == null);
 }

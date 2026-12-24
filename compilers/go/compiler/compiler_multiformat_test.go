@@ -39,9 +39,16 @@ var multiFormats = []string{
 // genuinely fails always marks its parent as failed too (see Go's testing.T
 // semantics), which would make any such observation report red forever.
 func resolveConformanceFormat(testName, ext string) ([]byte, string, error) {
+	return resolveConformanceFormatIn(conformanceDir(), testName, ext)
+}
+
+// resolveConformanceFormatIn is resolveConformanceFormat over an explicit
+// fixtures root, so a test can build a throwaway fixture under t.TempDir()
+// instead of writing into the shared conformance/tests tree (F-0836).
+func resolveConformanceFormatIn(root, testName, ext string) ([]byte, string, error) {
 	// First try the legacy in-tree layout (conformance/tests/<name>/<name><ext>);
 	// fall back to source.json indirection used by post-migration fixtures.
-	fileName := filepath.Join(conformanceDir(), testName, testName+ext)
+	fileName := filepath.Join(root, testName, testName+ext)
 	if _, err := os.Stat(fileName); err == nil {
 		source, err := os.ReadFile(fileName)
 		if err != nil {
@@ -50,7 +57,7 @@ func resolveConformanceFormat(testName, ext string) ([]byte, string, error) {
 		return source, fileName, nil
 	}
 
-	sourceJSON := filepath.Join(conformanceDir(), testName, "source.json")
+	sourceJSON := filepath.Join(root, testName, "source.json")
 	data, err := os.ReadFile(sourceJSON)
 	if err != nil {
 		// FAILS rather than skips: every fixture carries all nine formats by
@@ -71,7 +78,7 @@ func resolveConformanceFormat(testName, ext string) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("%s: source.json declares no %s source; every fixture must carry all "+
 			"nine formats (frontend-parity invariant)", testName, ext)
 	}
-	resolved := filepath.Join(conformanceDir(), testName, ref)
+	resolved := filepath.Join(root, testName, ref)
 	source, err := os.ReadFile(resolved)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read %s: %w", resolved, err)
@@ -660,12 +667,12 @@ func TestParseSource_DispatchesPythonFormat(t *testing.T) {
 // manifest key (or renamed extension) away from quietly skipping instead of
 // catching a real regression.
 //
-// This test builds a throwaway fixture directory under conformanceDir()
-// (removed via t.Cleanup) whose source.json deliberately omits a
+// This test builds a throwaway fixture directory under t.TempDir() (F-0836: it
+// used to sit in the shared conformance/tests tree) whose source.json deliberately omits a
 // ".runar.sol" entry — the same shape as the brief's verification recipe
 // (delete the .runar.sol key from conformance/tests/arithmetic/source.json)
 // — but on a disposable fixture so no real conformance fixture is touched.
-// It calls resolveConformanceFormat directly (the pure function
+// It calls resolveConformanceFormatIn directly (the pure function
 // readConformanceFormat now wraps) rather than readConformanceFormat itself,
 // because a t.Fatalf from inside a nested subtest always marks its parent
 // test as failed too, which would make the fixed (correct) behavior
@@ -673,23 +680,22 @@ func TestParseSource_DispatchesPythonFormat(t *testing.T) {
 // returned error is the correct way to pin "this is now an error, not a
 // silent skip" without that propagation getting in the way.
 func TestResolveConformanceFormat_MissingManifestEntryIsError(t *testing.T) {
+	// F-0836: the throwaway fixture lives under t.TempDir(), not under
+	// conformanceDir(): the root package's TestConformanceGoldens reads that
+	// directory from a concurrently running test binary and must never see it.
 	fixtureName := "f312-synthetic-missing-ext"
-	fixtureDir := filepath.Join(conformanceDir(), fixtureName)
+	fixturesRoot := t.TempDir()
+	fixtureDir := filepath.Join(fixturesRoot, fixtureName)
 	if err := os.MkdirAll(fixtureDir, 0o755); err != nil {
 		t.Fatalf("failed to create synthetic fixture dir: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(fixtureDir); err != nil {
-			t.Errorf("failed to clean up synthetic fixture dir: %v", err)
-		}
-	})
 
 	manifest := `{"sources": {".runar.ts": "does-not-matter.runar.ts"}}`
 	if err := os.WriteFile(filepath.Join(fixtureDir, "source.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatalf("failed to write synthetic source.json: %v", err)
 	}
 
-	source, path, err := resolveConformanceFormat(fixtureName, ".runar.sol")
+	source, path, err := resolveConformanceFormatIn(fixturesRoot, fixtureName, ".runar.sol")
 	if err == nil {
 		t.Fatalf("resolveConformanceFormat must return an error when source.json declares no "+
 			".runar.sol entry, not a silent pass — got source=%q path=%q err=nil (F-312)",

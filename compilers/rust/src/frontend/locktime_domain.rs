@@ -355,6 +355,8 @@ struct SourceReturns<'a> {
     privates: HashMap<&'a str, &'a MethodNode>,
     memo: std::cell::RefCell<HashMap<String, u8>>,
     in_progress: std::cell::RefCell<HashSet<String>>,
+    /// F-0178 round 2: the contract's property names (see `scoped_body`).
+    props: HashSet<&'a str>,
 }
 
 impl<'a> SourceReturns<'a> {
@@ -375,8 +377,9 @@ impl<'a> SourceReturns<'a> {
         if !self.in_progress.borrow_mut().insert(key.clone()) {
             return Some(NONE);
         }
-        let locals = collect_locktime_locals(&m.body, &params, Some(self));
-        let levels: Vec<u8> = return_expressions(&m.body).iter().map(|r| expr_level(r, &locals, Some(self))).collect();
+        let body = scoped_body(m, &self.props);
+        let locals = collect_locktime_locals(&body, &seed_params(m, &params), Some(self));
+        let levels: Vec<u8> = return_expressions(&body).iter().map(|r| expr_level(r, &locals, Some(self))).collect();
         self.in_progress.borrow_mut().remove(&key);
         let lv = if levels.iter().all(|l| *l == NONE) {
             NONE
@@ -435,6 +438,7 @@ impl<'a> SourceGates<'a> {
                 privates: privates.clone(),
                 memo: std::cell::RefCell::new(HashMap::new()),
                 in_progress: std::cell::RefCell::new(HashSet::new()),
+                props: contract.properties.iter().map(|p| p.name.as_str()).collect(),
             },
             privates,
             helper_exits: HashMap::new(),
@@ -444,9 +448,10 @@ impl<'a> SourceGates<'a> {
     }
 
     fn exits(&mut self, method: &MethodNode, params: HashMap<String, u8>) -> PathSet {
-        let locals = collect_locktime_locals(&method.body, &params, Some(&self.returns));
+        let body = scoped_body(method, &self.returns.props);
+        let locals = collect_locktime_locals(&body, &seed_params(method, &params), Some(&self.returns));
         let saved = std::mem::replace(&mut self.locals, locals);
-        let (live, returned) = self.stmts(&method.body, PathSet::FRESH);
+        let (live, returned) = self.stmts(&body, PathSet::FRESH);
         self.locals = saved;
         live.union(returned)
     }
@@ -536,18 +541,24 @@ impl<'a> SourceGates<'a> {
                 if is_call_to(e, "assert") && args.first().is_some_and(|a| self.asserted_pin(a)) {
                     return s.or_all(P);
                 }
-                let name = match callee.as_ref() {
-                    Expression::PropertyAccess { property, .. } | Expression::MemberExpr { property, .. } => {
-                        Some(property.as_str())
-                    }
-                    _ => None,
-                };
-                if let Some(helper) = name.and_then(|n| self.privates.get(n).copied()) {
+                // A bare `h(...)` resolves to the private method first, as the
+                // ANF lowerer resolves it (F-0175): it is how the Solidity,
+                // Move, Java, Go, Rust, Python and Zig surfaces spell a helper call.
+                if let Some(helper) = helper_call_name(callee, args).and_then(|n| self.privates.get(n).copied()) {
                     let levels: Vec<u8> = args.iter().map(|a| self.level(a)).collect();
                     let ex = self.helper(helper, &levels);
                     return s.compose_or(ex);
                 }
                 s
+            }
+            // The right operand of && / || runs on some paths only: union the
+            // paths that skip it with the paths through it, as the ternary
+            // case does (F-0175 review B2). Otherwise a pin helper there
+            // pinned every path.
+            Expression::BinaryExpr { op: BinaryOp::And | BinaryOp::Or, left, right, .. } => {
+                let l = self.expr(left, states);
+                let r = self.expr(right, l);
+                l.union(r)
             }
             Expression::BinaryExpr { left, right, .. } => {
                 let s = self.expr(left, states);
@@ -618,24 +629,69 @@ fn expr_level(e: &Expression, names: &HashMap<String, u8>, hr: Option<&SourceRet
         Expression::Identifier { name, .. } => names.get(name).copied().unwrap_or(NONE),
         Expression::BinaryExpr { op, left, right, .. } if propagates(op.as_str()) => any(&[left, right]),
         Expression::UnaryExpr { op, operand, .. } if propagates_unary(op.as_str()) => any(&[operand]),
+        // F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+        Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => any(&[operand]),
         Expression::TernaryExpr { consequent, alternate, .. } => any(&[consequent, alternate]),
-        // A builtin (identifier callee) derives from its arguments.
-        Expression::CallExpr { callee, args, .. } if matches!(callee.as_ref(), Expression::Identifier { .. }) => {
-            let xs: Vec<&Expression> = args.iter().collect();
-            any(&xs)
-        }
         // A private helper's return carries the locktime taint into the
-        // caller (inlined, `this.height()` IS its returned expression).
+        // caller (inlined, `this.height()` IS its returned expression). A bare
+        // `h(...)` naming a private method is that helper too (F-0175), as the
+        // ANF lowerer resolves it.
         Expression::CallExpr { callee, args, .. } => {
-            let name = match callee.as_ref() {
-                Expression::PropertyAccess { property, .. } | Expression::MemberExpr { property, .. } => property,
-                _ => return NONE,
-            };
-            let Some(hr) = hr else { return NONE };
-            let levels: Vec<u8> = args.iter().map(|a| expr_level(a, names, Some(hr))).collect();
-            hr.ret(name, &levels).unwrap_or(NONE)
+            if let (Some(name), Some(hr)) = (helper_call_name(callee, args), hr) {
+                let levels: Vec<u8> = args.iter().map(|a| expr_level(a, names, Some(hr))).collect();
+                if let Some(lv) = hr.ret(name, &levels) {
+                    return lv;
+                }
+            }
+            // A builtin (identifier callee) derives from its arguments.
+            if matches!(callee.as_ref(), Expression::Identifier { .. }) {
+                let xs: Vec<&Expression> = args.iter().collect();
+                return any(&xs);
+            }
+            NONE
         }
         _ => NONE,
+    }
+}
+
+/// Bare callees anf_lower.rs's lower_call_expr takes as an intrinsic BEFORE it
+/// looks the name up among the private methods: a private helper of that name
+/// called bare is never emitted, the intrinsic is (F-0175). Kept equal to the
+/// lowerer by conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+const LOWERER_FIRST: &[&str] = &[
+    // F-0175 lowerer-first: begin
+    "toByteString", // only with one byte-string literal argument
+    "super",
+    "assert",
+    "checkPreimage", // only with at least one argument
+    "extractPrevOutputScript",
+    "requireOutputP2PKH",
+    "continuationAmount",
+    "currentBlockHeight",
+    "asm",
+    // F-0175 lowerer-first: end
+];
+
+/// True when the lowerer emits the intrinsic for this bare call, not a private helper.
+fn lowers_as_intrinsic(name: &str, args: &[Expression]) -> bool {
+    if !LOWERER_FIRST.contains(&name) {
+        return false;
+    }
+    match name {
+        "toByteString" => args.len() == 1 && matches!(args[0], Expression::ByteStringLiteral { .. }),
+        "checkPreimage" => !args.is_empty(),
+        _ => true,
+    }
+}
+
+/// The private helper a call names, as the ANF lowerer resolves it: `this.h` /
+/// member `h`, or a bare `h` (F-0175) unless the lowerer takes that bare call as
+/// an intrinsic first; None for any other callee.
+fn helper_call_name<'e>(callee: &'e Expression, args: &[Expression]) -> Option<&'e str> {
+    match callee {
+        Expression::PropertyAccess { property, .. } | Expression::MemberExpr { property, .. } => Some(property.as_str()),
+        Expression::Identifier { name, .. } if !lowers_as_intrinsic(name, args) => Some(name.as_str()),
+        _ => None,
     }
 }
 
@@ -646,9 +702,148 @@ enum SourceBind<'e> {
     Level(u8),
 }
 
+/// F-0178: every parameter of `m`, at the level its call passes it (NONE for a
+/// public method's, or an untainted argument). Each is one binding of its
+/// name, so a parameter that is also assigned a locktime read is DERIVED
+/// (bound to both), never DIRECT. Mirrors `seedParams` in locktime-domain.ts.
+fn seed_params(m: &MethodNode, params: &HashMap<String, u8>) -> HashMap<String, u8> {
+    m.params.iter().map(|p| (p.name.clone(), params.get(&p.name).copied().unwrap_or(NONE))).collect()
+}
+
+/// F-0178: the method body with every shadowing declaration alpha-renamed, as
+/// the ANF lowerer's `declare_local` renames it (N-046): a declaration (a
+/// local or a loop variable) whose name is already in scope (a parameter, a
+/// local of an enclosing block or declared earlier in this one, a loop
+/// variable) is bound under the fresh `<name>@<n>` for the rest of its block,
+/// and every use it binds is renamed with it. A declaration that collides with
+/// nothing keeps its name, as the lowerer keeps it. Without this a
+/// block-scoped `let y = extract_locktime(p)` lent its taint to the parameter
+/// `y` it shadows, and an assert on the spender's `y` counted as the domain
+/// pin. A call's identifier callee is a function name, never renamed. Mirrors
+/// `scopedBody` in locktime-domain.ts.
+///
+/// Round 2 (N-016 `local_name`): a declaration that collides with nothing in
+/// scope but shares a contract PROPERTY's name is bound as `<name>@local`, as
+/// the lowerer binds it, so a bare read of the property outside the
+/// declaration's block is not mistaken for the local (and its locktime taint).
+fn scoped_body(m: &MethodNode, props: &HashSet<&str>) -> Vec<Statement> {
+    struct Scoper<'p> {
+        scopes: Vec<HashMap<String, String>>,
+        seq: usize,
+        props: &'p HashSet<&'p str>,
+    }
+    impl Scoper<'_> {
+        fn lookup(&self, name: &str) -> Option<String> {
+            self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
+        }
+        fn declare(&mut self, name: &str) -> String {
+            let binding = if self.scopes.iter().any(|s| s.contains_key(name)) {
+                self.seq += 1;
+                format!("{}@{}", name, self.seq)
+            } else if self.props.contains(name) {
+                format!("{}@local", name)
+            } else {
+                name.to_string()
+            };
+            self.scopes.last_mut().expect("scope").insert(name.to_string(), binding.clone());
+            binding
+        }
+        fn expr(&mut self, e: &mut Expression) {
+            match e {
+                Expression::Identifier { name, .. } => {
+                    if let Some(b) = self.lookup(name) {
+                        *name = b;
+                    }
+                }
+                Expression::BinaryExpr { left, right, .. } => {
+                    self.expr(left);
+                    self.expr(right);
+                }
+                Expression::UnaryExpr { operand, .. }
+                | Expression::IncrementExpr { operand, .. }
+                | Expression::DecrementExpr { operand, .. } => self.expr(operand),
+                Expression::CallExpr { callee, args, .. } => {
+                    if !matches!(**callee, Expression::Identifier { .. }) {
+                        self.expr(callee);
+                    }
+                    for a in args {
+                        self.expr(a);
+                    }
+                }
+                Expression::MemberExpr { object, .. } => self.expr(object),
+                Expression::TernaryExpr { condition, consequent, alternate } => {
+                    self.expr(condition);
+                    self.expr(consequent);
+                    self.expr(alternate);
+                }
+                Expression::IndexAccess { object, index } => {
+                    self.expr(object);
+                    self.expr(index);
+                }
+                Expression::ArrayLiteral { elements } => {
+                    for x in elements {
+                        self.expr(x);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn block(&mut self, stmts: &mut [Statement]) {
+            self.scopes.push(HashMap::new());
+            for st in stmts.iter_mut() {
+                self.stmt(st);
+            }
+            self.scopes.pop();
+        }
+        fn stmt(&mut self, st: &mut Statement) {
+            match st {
+                Statement::VariableDecl { name, init, .. } => {
+                    // The initializer is read before the new name is bound.
+                    self.expr(init);
+                    *name = self.declare(name);
+                }
+                Statement::Assignment { target, value, .. } => {
+                    self.expr(target);
+                    self.expr(value);
+                }
+                Statement::ExpressionStatement { expression, .. } => self.expr(expression),
+                Statement::ReturnStatement { value, .. } => {
+                    if let Some(v) = value {
+                        self.expr(v);
+                    }
+                }
+                Statement::IfStatement { condition, then_branch, else_branch, .. } => {
+                    self.expr(condition);
+                    self.block(then_branch);
+                    if let Some(e) = else_branch {
+                        self.block(e);
+                    }
+                }
+                Statement::ForStatement { init, condition, update, body, .. } => {
+                    // The loop variable is scoped to the loop (header and body).
+                    self.scopes.push(HashMap::new());
+                    self.stmt(init);
+                    self.expr(condition);
+                    self.block(body);
+                    self.stmt(update);
+                    self.scopes.pop();
+                }
+            }
+        }
+    }
+    let root = m.params.iter().map(|p| (p.name.clone(), p.name.clone())).collect();
+    let mut sc = Scoper { scopes: vec![root], seq: 0, props };
+    let mut body = m.body.clone();
+    for st in body.iter_mut() {
+        sc.stmt(st);
+    }
+    body
+}
+
 /// Taint of the method's locals and parameters, from every binding in the
-/// body (declaration or assignment, anywhere) plus one binding per tainted
-/// parameter. Order-blind on purpose.
+/// body (declaration or assignment, anywhere) plus one binding per parameter
+/// (F-0178: every parameter, NONE included), run on the alpha-renamed body
+/// (`scoped_body`). Order-blind on purpose within a name.
 fn collect_locktime_locals(
     body: &[Statement],
     params: &HashMap<String, u8>,
@@ -675,9 +870,79 @@ fn collect_locktime_locals(
             }
         }
     }
+    // F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
+    // local `t`, derived from it, exactly as `t = t + 1n` is.
+    fn incs_stmts<'e>(stmts: &'e [Statement], binds: &mut Vec<(String, SourceBind<'e>)>) {
+        for st in stmts {
+            match st {
+                Statement::VariableDecl { init, .. } => incs(init, binds),
+                Statement::Assignment { target, value, .. } => {
+                    incs(target, binds);
+                    incs(value, binds);
+                }
+                Statement::IfStatement { condition, then_branch, else_branch, .. } => {
+                    incs(condition, binds);
+                    incs_stmts(then_branch, binds);
+                    if let Some(e) = else_branch {
+                        incs_stmts(e, binds);
+                    }
+                }
+                Statement::ForStatement { init, condition, update, body, .. } => {
+                    incs_stmts(std::slice::from_ref(init.as_ref()), binds);
+                    incs(condition, binds);
+                    incs_stmts(std::slice::from_ref(update.as_ref()), binds);
+                    incs_stmts(body, binds);
+                }
+                Statement::ReturnStatement { value, .. } => {
+                    if let Some(v) = value {
+                        incs(v, binds);
+                    }
+                }
+                Statement::ExpressionStatement { expression, .. } => incs(expression, binds),
+            }
+        }
+    }
+    fn incs<'e>(e: &'e Expression, binds: &mut Vec<(String, SourceBind<'e>)>) {
+        match e {
+            Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => {
+                if let Expression::Identifier { name, .. } = operand.as_ref() {
+                    binds.push((name.clone(), SourceBind::Expr(e)));
+                }
+                incs(operand, binds);
+            }
+            Expression::BinaryExpr { left, right, .. } => {
+                incs(left, binds);
+                incs(right, binds);
+            }
+            Expression::UnaryExpr { operand, .. } => incs(operand, binds),
+            Expression::CallExpr { callee, args, .. } => {
+                incs(callee, binds);
+                for a in args {
+                    incs(a, binds);
+                }
+            }
+            Expression::MemberExpr { object, .. } => incs(object, binds),
+            Expression::TernaryExpr { condition, consequent, alternate } => {
+                incs(condition, binds);
+                incs(consequent, binds);
+                incs(alternate, binds);
+            }
+            Expression::IndexAccess { object, index } => {
+                incs(object, binds);
+                incs(index, binds);
+            }
+            Expression::ArrayLiteral { elements } => {
+                for x in elements {
+                    incs(x, binds);
+                }
+            }
+            _ => {}
+        }
+    }
     let mut binds: Vec<(String, SourceBind)> =
         params.iter().map(|(n, lv)| (n.clone(), SourceBind::Level(*lv))).collect();
     visit(body, &mut binds);
+    incs_stmts(body, &mut binds);
     let as_map = |t: &HashSet<String>| -> HashMap<String, u8> { t.iter().map(|n| (n.clone(), DIRECT)).collect() };
     solve_taint(
         &binds,
@@ -690,8 +955,9 @@ fn collect_locktime_locals(
             SourceBind::Expr(e) => {
                 is_read(e)
                     || matches!(e, Expression::Identifier { name, .. } if d.contains(name))
-                    || (matches!(e, Expression::CallExpr { callee, .. } if !matches!(callee.as_ref(), Expression::Identifier { .. }))
-                        && expr_level(e, &as_map(d), hr) == DIRECT)
+                    // A builtin call is never DIRECT (expr_level derives it); a
+                    // helper call, bare or `this.`, is DIRECT when its return is.
+                    || (matches!(e, Expression::CallExpr { .. }) && expr_level(e, &as_map(d), hr) == DIRECT)
             }
         },
     )

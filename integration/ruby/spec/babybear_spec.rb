@@ -14,30 +14,14 @@ BB_P = 2_013_265_921
 
 # Compile an inline TypeScript source string to a RunarArtifact.
 #
-# Writes the source to a temp file in /tmp/, shells out to the TS compiler,
-# and cleans up afterwards.
+# Compiled with the native Ruby compiler (compile_inline_source in
+# spec_helper.rb).
 #
 # @param source    [String] TypeScript contract source
 # @param file_name [String] desired file name suffix (e.g. "MyContract.runar.ts")
 # @return [Runar::SDK::RunarArtifact]
 def compile_source_bb(source, file_name)
-  require 'shellwords'
-
-  script = <<~JS
-    (async () => {
-      const { compile } = await import('#{PROJECT_ROOT}/packages/runar-compiler/dist/index.js');
-      const result = compile(#{source.inspect}, { fileName: #{file_name.inspect} });
-      if (!result.success) { console.error(JSON.stringify(result.diagnostics)); process.exit(1); }
-      const json = JSON.stringify(result.artifact, (k, v) => typeof v === 'bigint' ? v.toString() + 'n' : v);
-      process.stdout.write(json);
-    })();
-  JS
-
-  output = `node -e #{Shellwords.escape(script)} 2>&1`
-  status = Process.last_status
-  raise "Compilation failed for #{file_name}:\n#{output}" unless status&.success?
-
-  Runar::SDK::RunarArtifact.from_json(output)
+  compile_inline_source(source, file_name)
 end
 
 RSpec.describe 'Baby Bear field arithmetic' do # rubocop:disable RSpec/DescribeClass

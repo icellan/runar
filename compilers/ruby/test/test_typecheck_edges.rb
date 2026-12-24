@@ -244,7 +244,7 @@ class TestTypecheckEdges < Minitest::Test
       }
     TS
 
-    assert_typecheck_error(source, 'expects')
+    assert_typecheck_error(source, 'hash160() expects 1 argument(s), got 2')
   end
 
   def test_checksig_wrong_arity
@@ -265,7 +265,7 @@ class TestTypecheckEdges < Minitest::Test
       }
     TS
 
-    assert_typecheck_error(source, 'expects')
+    assert_typecheck_error(source, 'checkSig() expects 2 argument(s), got 1')
   end
 
   def test_ripemd160_valid
@@ -315,6 +315,8 @@ class TestTypecheckEdges < Minitest::Test
 
     result = typecheck_source(source)
     assert result.errors.any?, "expected error for unknown this.method()"
+    assert result.errors.any? { |e| e.message.include?("unknown function 'this.notARealMethod'") },
+           "expected the unknown-function diagnostic naming this.notARealMethod, got: #{result.error_strings}"
   end
 
   # ---------------------------------------------------------------------------
@@ -344,5 +346,7 @@ class TestTypecheckEdges < Minitest::Test
     # ByteString + bigint should fail typecheck.
     result = typecheck_source(source)
     assert result.errors.any?, "expected error for ByteString + bigint"
+    assert result.errors.any? { |e| e.message.include?("left operand of '+' must be bigint, got 'ByteString'") },
+           "expected the left-operand type diagnostic, got: #{result.error_strings}"
   end
 end

@@ -48,3 +48,19 @@ test "PostQuantumWOTSNaiveInsecure: any (msg, sig) pair under pubkey passes (the
     const other_sig = runar.testing.wotsSignDeterministic(other_msg, &seed, &pub_seed);
     contract.spend(other_msg, &other_sig);
 }
+
+// F-0856: the example had no rejection test. The control probe spends a valid
+// signature through the same plumbing, so the two rejection probes differ from
+// it only in the tampered signature byte / the message. Each rejection is an
+// assertion abort (`expectAssertFailure` requires the Runar assertion marker).
+test "PostQuantumWOTSNaiveInsecure spend accepts a valid signature (control for the rejection probes)" {
+    try root.expectProbeSucceeds("post-quantum-wots-naive-valid-control");
+}
+
+test "PostQuantumWOTSNaiveInsecure spend rejects a tampered signature" {
+    try root.expectAssertFailure("post-quantum-wots-naive-tampered-sig");
+}
+
+test "PostQuantumWOTSNaiveInsecure spend rejects a signature over a different message" {
+    try root.expectAssertFailure("post-quantum-wots-naive-wrong-message");
+}

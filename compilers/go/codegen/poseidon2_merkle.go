@@ -50,6 +50,27 @@ func emitRoll(emit func(StackOp), d int) {
 // check the emitter enforces cannot drift apart again (R-172).
 const poseidon2MerkleMaxDepth = 32
 
+// EmitPoseidon2KBCanonicalLimbGate asserts that the stack top is a canonical
+// KoalaBear field element, 0 <= x < p, leaving it in place.
+//
+// Stack in/out: [..., x]   (fails the script unless 0 <= x < p)
+//
+// F-0046: EmitPoseidon2KBCompress reduces its inputs mod p, so without this
+// gate every integer congruent to a leaf or sibling limb (x + p, x - p, -1 for
+// p - 1, ...) produces the same root, and the integer the contract holds in
+// that limb is attacker-chosen within its residue class. Same rationale as
+// R-119 for the field builtins. Applied by lowerMerkleRootPoseidon2KB to each
+// of the 8 + 8*depth limb arguments as they are brought to the top. It is NOT
+// applied inside EmitPoseidon2MerkleRoot: that would also move the bytes of its
+// other caller, verifySP1FRI, whose input canonicity is a separate question.
+func EmitPoseidon2KBCanonicalLimbGate(emit func(StackOp)) {
+	emit(StackOp{Op: "opcode", Code: "OP_DUP"})
+	emit(StackOp{Op: "push", Value: PushValue{Kind: "bigint", BigInt: big.NewInt(0)}})
+	emit(StackOp{Op: "push", Value: PushValue{Kind: "bigint", BigInt: new(big.Int).Set(kbFieldP)}})
+	emit(StackOp{Op: "opcode", Code: "OP_WITHIN"})
+	emit(StackOp{Op: "opcode", Code: "OP_VERIFY"})
+}
+
 // EmitPoseidon2MerkleRoot emits Poseidon2 Merkle root computation.
 //
 // Stack in:  [..., leaf(8 elems), proof(depth*8 elems), index]

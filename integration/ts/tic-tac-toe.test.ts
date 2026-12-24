@@ -181,7 +181,7 @@ describe('TicTacToe', () => {
     // Second join attempt — assert(status == 0) fails on-chain
     const anotherPlayer = await createFundedWallet(provider);
     await expectNodeRejected(provider, () =>
-      // Paid (N-027), so only the status guard can reject it.
+      // Paid (N-027); rejected by the status guard and by F-0097 (input 2 * bet != bet).
       contract.call('join', [anotherPlayer.pubKeyHex, null], provider, anotherPlayer.signer, { satoshis: 15000 }),
     );
   });

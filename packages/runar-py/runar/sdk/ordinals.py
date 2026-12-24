@@ -109,7 +109,20 @@ def _read_push_data(script_hex: str, offset: int) -> Optional[tuple[str, int]]:
         return None
     opcode = int(script_hex[offset:offset + 2], 16)
 
-    if 0x01 <= opcode <= 0x4B:
+    # Compare the exact two hex chars: int(' 0', 16) and int('+0', 16) are 0.
+    if script_hex[offset:offset + 2] == '00':
+        # OP_0 pushes the empty value; build_inscription_envelope emits it
+        # for an empty content type or empty data (F-0059).
+        return '', 2
+
+    elif 0x51 <= opcode <= 0x60 or opcode == 0x4F:
+        # OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
+        # The Go, Java and Zig builders emit this MINIMALDATA form for those
+        # values (F-0060), so every reader must accept it.
+        b = 0x81 if opcode == 0x4F else opcode - 0x50
+        return f'{b:02x}', 2
+
+    elif 0x01 <= opcode <= 0x4B:
         data_len = opcode * 2
         if offset + 2 + data_len > len(script_hex):
             return None
@@ -192,7 +205,16 @@ def find_inscription_envelope(script_hex: str) -> Optional[EnvelopeBounds]:
       OP_FALSE(00) OP_IF(63) PUSH3 "ord"(03 6f7264) ...
 
     Returns hex-char offsets of the envelope, or None if not found.
+    Non-hex input holds no envelope and also returns None.
     """
+    try:
+        return _find_inscription_envelope(script_hex)
+    except ValueError:
+        # int(..., 16) raised on a non-hex byte (F-0059).
+        return None
+
+
+def _find_inscription_envelope(script_hex: str) -> Optional[EnvelopeBounds]:
     offset = 0
     length = len(script_hex)
 

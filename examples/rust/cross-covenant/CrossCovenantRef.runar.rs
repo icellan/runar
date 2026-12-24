@@ -7,16 +7,16 @@ use runar::prelude::*;
 ///
 /// How it works:
 /// 1. The unlocking script passes the referenced output data as a parameter
-/// 2. The covenant hashes it and compares against a known script hash
-/// 3. If the hash matches, the data is authentic -- extract fields from it
+/// 2. The covenant hashes it and compares against a digest fixed at construction
+/// 3. A match is byte authentication against that digest only; it does not show where the bytes came from
 ///
-/// Use cases:
+/// Use cases (each also needs the digest bound to a real output, which this contract cannot check):
 /// - Bridge covenant reading state covenant's state root
 /// - Side-chain anchor verifying main-chain commitments
 /// - Oracle covenant referencing price feed covenant's data
 #[runar::contract]
 pub struct CrossCovenantRef {
-    /// Hash of the expected source covenant's locking script.
+    /// hash256 digest of the complete referenced-output bytes (not of the locking script alone).
     #[readonly]
     pub source_script_hash: Sha256,
 }
@@ -29,7 +29,7 @@ impl CrossCovenantRef {
         expected_state_root: ByteString,
         state_root_offset: Bigint,
     ) {
-        // Step 1: Hash the referenced output and verify it matches the known script hash.
+        // Step 1: Hash the referenced output and verify it matches the committed hash256 digest.
         let output_hash = hash256(&referenced_output);
         assert!(output_hash == self.source_script_hash);
 

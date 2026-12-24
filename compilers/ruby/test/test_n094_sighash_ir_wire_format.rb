@@ -182,13 +182,29 @@ class TestN094SighashIRWireFormat < Minitest::Test
                  "check_preimage lost the declared @sighash mode: #{node.inspect}"
   end
 
+  # The method's mode is wire data under exactly `sigHashType` (F-038): the
+  # declared method carries `sigHashType == 0x43` and NO other key whose name
+  # matches /sighash/i (not the in-memory `sighash_type` carrier, not
+  # `sighashType`, not any other spelling). Methods that declare no @sighash
+  # carry no sighash key at all.
   def test_no_method_carries_a_stray_sighash_type
     _, _, ir = round_trip(SIGHASH_SRC)
-    JSON.parse(ir)['methods'].each do |m|
-      refute m.key?('sighash_type'),
-             "method #{m['name']} leaks the in-memory sighash_type carrier into the ANF wire format"
-      refute m.key?('sighashType'),
-             "method #{m['name']} leaks the in-memory sighash_type carrier into the ANF wire format"
+    methods = JSON.parse(ir)['methods']
+    by_name = methods.to_h { |m| [m['name'], m] }
+    assert by_name.key?('m'), "expected method m in the emitted ANF, got #{by_name.keys.inspect}"
+
+    assert_equal SIGHASH_SINGLE_FORKID, by_name['m']['sigHashType'],
+                 "method m lost its declared @sighash mode: #{by_name['m'].inspect}"
+
+    methods.each do |m|
+      stray = m.keys.select { |k| k =~ /sighash/i && k != 'sigHashType' }
+      assert_empty stray,
+                   "method #{m['name']} carries sighash key(s) #{stray.inspect} besides the wire " \
+                   'spelling sigHashType'
+      next if m['name'] == 'm'
+
+      refute(m.keys.any? { |k| k =~ /sighash/i },
+             "method #{m['name']} declares no @sighash but carries a sighash key")
     end
   end
 

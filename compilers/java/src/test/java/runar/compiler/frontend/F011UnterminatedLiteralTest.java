@@ -44,6 +44,9 @@ class F011UnterminatedLiteralTest {
 
     private static final String MSG = "unterminated string literal";
     private static final String CHAR_MSG = "char literals are unsupported in Rúnar Java contracts";
+    // F-0370: the javac surface reports javac's own diagnostic, at the literal's line.
+    private static final String JAVAC_STRING_MSG = "unclosed string literal";
+    private static final String JAVAC_CHAR_MSG = "unclosed character literal";
     private static final Path NEGATIVES = Path.of("../../conformance/negatives");
 
     private record Fx(String file, int line, String open, String closed, String msg) {}
@@ -56,8 +59,8 @@ class F011UnterminatedLiteralTest {
         new Fx("N56-move-string-unterminated.runar.move", 12, "\"cafe\n", "\"cafe\";\n", MSG),
         new Fx("N57-zig-string-unterminated.runar.zig", 12, "\"cafe\n", "\"cafe\";\n", MSG),
         new Fx("N58-rs-string-unterminated.runar.rs", 13, "\"cafe;\n", "\"cafe\";\n", MSG),
-        new Fx("N59-java-string-unterminated.runar.java", 22, "", "", null), // javac surface
-        new Fx("N60-java-char-literal.runar.java", 21, "", "", null), // javac surface
+        new Fx("N59-java-string-unterminated.runar.java", 22, "", "", JAVAC_STRING_MSG), // javac surface
+        new Fx("N60-java-char-literal.runar.java", 21, "", "", JAVAC_CHAR_MSG), // javac surface
         new Fx("N61-rb-single-quote-unterminated.runar.rb", 10, "'cafe\n", "'cafe'\n", MSG),
         new Fx("N62-rb-double-quote-unterminated.runar.rb", 9, "\"cafe\n", "\"cafe\"\n", MSG),
         new Fx("N63-go-string-unterminated.runar.go", 18, "\"cafe\n", "\"cafe\"\n", MSG),
@@ -90,8 +93,9 @@ class F011UnterminatedLiteralTest {
     void conformanceNegatives() throws IOException {
         for (Fx f : FIXTURES) {
             String src = Files.readString(NEGATIVES.resolve(f.file()));
-            if (f.msg() == null) {
-                assertNotNull(refusal(src, f.file()), f.file() + ": accepted");
+            if (f.open().isEmpty()) {
+                // javac surface: no control rewrite; pin javac's diagnostic and line.
+                assertAt(src, f.file(), f.msg(), f.line());
                 continue;
             }
             assertAt(src, f.file(), f.msg(), f.line());

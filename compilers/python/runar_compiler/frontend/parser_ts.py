@@ -7,6 +7,7 @@ Hand-written tokenizer + recursive descent parser for TypeScript-like syntax.
 from __future__ import annotations
 
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
+from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
 
 import re
 
@@ -29,7 +30,11 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     UNTERMINATED_STRING_LITERAL,
     lex_error,
     reject_unknown_return_type,
+    public_accessor_message,
     static_method_message,
+    member_in_accessor_message,
+    unsupported_member_message,
+    NON_IDENTIFIER_MEMBER_NAME,
     with_lex_errors,
 )
 from runar_compiler.frontend.diagnostic import Diagnostic, Severity
@@ -87,6 +92,19 @@ TOK_NOTEQEQ = 42    # !==
 TOK_LSHIFT = 43      # <<
 TOK_RSHIFT = 44      # >>
 TOK_ARROW = 45        # =>
+
+# F-0193: words that can stand before a type (so a `{` after them opens an
+# object type); any other identifier can end one.
+_TYPE_PREFIX_WORDS = frozenset((
+    "keyof", "typeof", "readonly", "unique", "infer", "asserts", "is", "extends", "new", "abstract",
+))
+
+
+def _ends_type(tok) -> bool:
+    """F-0193: can ``tok`` be the last token of a TypeScript type?"""
+    if tok.kind == TOK_IDENT:
+        return tok.value not in _TYPE_PREFIX_WORDS
+    return tok.kind in (TOK_RPAREN, TOK_RBRACKET, TOK_GT, TOK_RSHIFT, TOK_RBRACE, TOK_STRING, TOK_NUMBER)
 
 
 # Issue #109: `@embedAlways` comment directive (word-boundary anchored so an
@@ -443,6 +461,17 @@ _VALID_BASE_CLASSES = frozenset((
 
 # F-064: statement keywords the TS reference refuses, mapped to the
 # ts.SyntaxKind name its "Unsupported statement kind" diagnostic reports.
+# F-0037: TypeScript keyword and literal types. None takes type arguments, so
+# a `<` after one is the less-than operator. Measured against the TS tier:
+# `a as K < b` compiles to `a < b` for each (and `number` is refused, N-359).
+_TS_KEYWORD_TYPES = frozenset((
+    "bigint", "boolean", "number", "string", "any", "unknown", "never", "void",
+    "object", "symbol", "undefined", "null", "this", "true", "false",
+))
+
+# F-0037: type operators that precede a type inside a type argument list.
+_TS_TYPE_PREFIX_OPERATORS = frozenset(("typeof", "keyof", "readonly", "unique", "infer"))
+
 _UNSUPPORTED_STATEMENT_KEYWORDS = {
     "while": "WhileStatement",
     "do": "DoStatement",
@@ -533,6 +562,8 @@ class _TsParser:
         # Other classes are ignored wherever they sit. Each valid class after
         # the first is an error, and the LAST valid class is the one parsed.
         valid: list[int] = []  # token index of each valid ``class`` keyword
+        # F-0193: token index just past each valid class's balanced body.
+        class_end: dict[int, int] = {}
         while not self.check(TOK_EOF):
             # Skip import statements
             if self.check_ident("import"):
@@ -560,6 +591,7 @@ class _TsParser:
                 # Skip the rest of the header and the balanced class body.
                 self._skip_statement()
                 if base in _VALID_BASE_CLASSES:
+                    class_end[class_pos] = self.pos
                     # The TS reference locates a declaration at its first
                     # token (``export`` included).
                     if valid:
@@ -586,7 +618,17 @@ class _TsParser:
             return None
 
         self.pos = valid[-1]
-        return self._parse_class()
+        contract = self._parse_class()
+        # F-0193: the member loop must end at the class's own `}`. A member
+        # it misread can close the class early and leave later members
+        # unread; refuse that instead of compiling without them.
+        if self.pos != class_end[valid[-1]]:
+            tok = self.peek()
+            self.errors.append(Diagnostic(
+                message=f"Declaration or statement expected, got '{tok.value}'",
+                severity=Severity.ERROR,
+                loc=SourceLocation(file=self.file_name, line=tok.line, column=tok.col)))
+        return contract
 
     def _skip_import(self) -> None:
         """Skip an import statement."""
@@ -615,6 +657,14 @@ class _TsParser:
                 self.advance()
             elif tok.kind == TOK_RBRACE:
                 if depth <= 0:
+                    # F-0037: a `}` that closes nothing. Every caller is the
+                    # top-level loop, which calls again until the end of the
+                    # file, so returning here without consuming it looped
+                    # forever. Refuse it, as the TS tier does, and move on.
+                    self.add_error(
+                        f"line {tok.line}: Declaration or statement expected, got '}}'"
+                    )
+                    self.advance()
                     return
                 depth -= 1
                 self.advance()
@@ -775,6 +825,20 @@ class _TsParser:
             elif self.check_ident("readonly"):
                 is_readonly = True
                 self.advance()
+            elif (self.check_ident("async") or self.check_ident("override")) \
+                    and self.pos + 1 < len(self.tokens) \
+                    and self.tokens[self.pos + 1].kind in (TOK_IDENT, TOK_STAR) \
+                    and self.tokens[self.pos + 1].line == self.peek().line:
+                # F-0193: `async` / `override` do not change a method (the TS
+                # reference keeps it). On a line of their own TS reads them as
+                # a property name, so they must share the name's line. Read as the member NAME, they sent the
+                # member to the skipper, which swallowed every later member.
+                self.advance()
+            elif self.check(TOK_STAR) and self.pos + 1 < len(self.tokens) \
+                    and self.tokens[self.pos + 1].kind == TOK_IDENT \
+                    and self.tokens[self.pos + 1].line == self.peek().line:
+                # F-0193: the generator `*` does not change a method either.
+                self.advance()
             else:
                 break
 
@@ -782,11 +846,38 @@ class _TsParser:
         if self.check_ident("constructor"):
             return self._parse_constructor_method(location)
 
+        # F-0193 / F-0255: a get/set accessor is not a contract method (the TS
+        # reference's getMethods() returns none). It is skipped exactly, so
+        # it never ends the parse of the members after it. A `public` one is
+        # refused: its author means a spending path, which would silently not
+        # exist.
+        if (self.check_ident("get") or self.check_ident("set")) \
+                and self.pos + 1 < len(self.tokens) \
+                and self.tokens[self.pos + 1].kind == TOK_IDENT:
+            self.advance()
+            accessor_name = self.advance().value
+            if visibility == "public":
+                self.errors.append(Diagnostic(
+                    message=public_accessor_message(accessor_name),
+                    severity=Severity.ERROR, loc=location))
+            self._skip_accessor_rest(location, accessor_name)
+            return None
+
         # name followed by ( means method
         # name followed by : or ; means property
         if self.peek().kind != TOK_IDENT:
-            # Skip unknown token
-            self.advance()
+            # F-0193: a member that does not start with a name (a string,
+            # number or computed name, a stray token) is refused. Skipping
+            # it silently one token at a time let its `}` end the class.
+            tok = self.advance()
+            # F-0176: a quoted, numeric or computed name gets the shared
+            # sentence (the TS and Go tiers used to accept such a property).
+            message = (NON_IDENTIFIER_MEMBER_NAME
+                       if tok.kind in (TOK_STRING, TOK_NUMBER, TOK_LBRACKET)
+                       else unsupported_member_message(tok.value))
+            self.errors.append(Diagnostic(
+                message=message,
+                severity=Severity.ERROR, loc=location))
             return None
 
         name_tok = self.advance()
@@ -801,10 +892,11 @@ class _TsParser:
                     severity=Severity.ERROR, loc=location))
             return self._parse_method(member_name, visibility, location, leading)
 
-        if is_static:
-            # Not a method: keep the pre-N-050 handling of a static member.
-            self._skip_to_next_member()
-            return None
+        # F-0193: `x?: T` and `x!: T` are the property `x: T`, as in TS.
+        if (self.check(TOK_QUESTION) or self.check(TOK_BANG)) \
+                and self.pos + 1 < len(self.tokens) \
+                and self.tokens[self.pos + 1].kind == TOK_COLON:
+            self.advance()
 
         # Issue #109: `/** @embedAlways */` (or `// @embedAlways`) directive
         # immediately preceding the field opts it out of DCE elimination.
@@ -823,6 +915,10 @@ class _TsParser:
 
             self.skip_semicolons()
 
+            if is_static:
+                # Not a method: keep the pre-N-050 handling of a static
+                # member (dropped), but parsed exactly (F-0193).
+                return None
             return PropertyNode(
                 name=member_name,
                 type=type_node,
@@ -846,9 +942,117 @@ class _TsParser:
                 source_location=location,
             )
 
-        # Skip unknown
+        # F-0193: property with no type annotation and an initializer
+        # (`x = 1n`, with or without `;`). Refused, as in TS; parsed exactly so
+        # a missing `;` does not take the next member with it.
+        if self.check(TOK_ASSIGN):
+            self.advance()
+            initializer = self._parse_expression()
+            self.skip_semicolons()
+            self.errors.append(Diagnostic(
+                message=f"property '{member_name}' must have an explicit type annotation",
+                severity=Severity.ERROR, loc=location))
+            return PropertyNode(
+                name=member_name,
+                type=CustomType(name="unknown"),
+                readonly=is_readonly,
+                initializer=initializer,
+                embed_always=embed_always,
+                source_location=location,
+            )
+
+        # F-0193: any other member shape is refused, and the skip after it
+        # stops at the end of that one member.
+        self.errors.append(Diagnostic(
+            message=unsupported_member_message(member_name),
+            severity=Severity.ERROR, loc=location))
         self._skip_to_next_member()
         return None
+
+    def _skip_balanced(self) -> None:
+        """Skip one bracket group of a get/set accessor; the current token is
+        its opener. F-0193: `public` / `private` / `protected` followed by a
+        name or `*` inside it starts a class member (class bodies are strict
+        code, where those words are reserved), so the accessor was not closed
+        before it. That is refused: skipping it would drop the member."""
+        depth = 0
+        while not self.check(TOK_EOF):
+            tok = self.peek()
+            kind = tok.kind
+            if kind == TOK_IDENT and tok.value in ("public", "private", "protected") \
+                    and self.pos + 1 < len(self.tokens) \
+                    and self.tokens[self.pos + 1].kind in (TOK_IDENT, TOK_STAR):
+                self.errors.append(Diagnostic(
+                    message=member_in_accessor_message(tok.value),
+                    severity=Severity.ERROR,
+                    loc=SourceLocation(file=self.file_name, line=tok.line, column=tok.col)))
+            if kind in (TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE):
+                depth += 1
+            elif kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                depth -= 1
+                if depth <= 0:
+                    self.advance()
+                    return
+            self.advance()
+
+    def _skip_accessor_rest(self, location: SourceLocation, name: str) -> None:
+        """F-0193: skip a get/set accessor after its name: the parameter list,
+        an optional return type, and one body, a `;`, or nothing at a line
+        break (ASI) or before the class's `}`.
+
+        The return-type scan stops at the first token no type can take after
+        the one before it: a `{` after a token that can end a type is the body;
+        a token on a later line, or an identifier right after a type, starts
+        the next member. A `{` after anything else (`:`, `|`, `&`, `=>`, `<`,
+        `,`, `?`, `(`, `keyof`, `is`, `readonly`, ...) opens an object type.
+        Whatever it cannot place is refused, never skipped silently."""
+        if not self.check(TOK_LPAREN):
+            self.errors.append(Diagnostic(
+                message=unsupported_member_message(name),
+                severity=Severity.ERROR, loc=location))
+            self._skip_to_next_member()
+            return
+        self._skip_balanced()
+        prev = self.tokens[self.pos - 1]
+        if self.check(TOK_COLON):
+            prev = self.advance()
+            while not self.check(TOK_EOF):
+                tok = self.peek()
+                kind = tok.kind
+                if _ends_type(prev) and (
+                    (tok.line > prev.line and kind not in (TOK_PIPE, TOK_AMP))
+                    or (kind == TOK_IDENT and tok.value not in ("is", "extends"))
+                ):
+                    break
+                if kind in (TOK_LPAREN, TOK_LBRACKET):
+                    self._skip_balanced()
+                    prev = self.tokens[self.pos - 1]
+                elif kind == TOK_LBRACE:
+                    if _ends_type(prev):
+                        break
+                    self._skip_balanced()
+                    prev = self.tokens[self.pos - 1]
+                elif kind in (TOK_SEMICOLON, TOK_RBRACE):
+                    break
+                else:
+                    prev = self.advance()
+        tok = self.peek()
+        if tok.kind == TOK_LBRACE and _ends_type(prev):
+            self._skip_balanced()
+            if self.check(TOK_LBRACE):
+                self.errors.append(Diagnostic(
+                    message=unsupported_member_message(name),
+                    severity=Severity.ERROR, loc=location))
+        elif tok.kind == TOK_SEMICOLON:
+            self.advance()
+        elif _ends_type(prev) and (tok.line > prev.line or tok.kind == TOK_RBRACE):
+            # A body-less accessor ended by a line break or the class's `}`.
+            return
+        else:
+            self.errors.append(Diagnostic(
+                message=unsupported_member_message(name),
+                severity=Severity.ERROR, loc=location))
+            self._skip_to_next_member()
 
     def _skip_to_next_member(self) -> None:
         """Skip tokens until we find something that looks like the start of
@@ -864,6 +1068,11 @@ class _TsParser:
                     return
                 depth -= 1
                 self.advance()
+                if depth == 0:
+                    # F-0193: the `}` that ends this member's body ends the
+                    # member. Running on to the next depth-0 `;` swallowed
+                    # every later member.
+                    return
             elif tok.kind == TOK_SEMICOLON and depth == 0:
                 self.advance()
                 return
@@ -989,17 +1198,38 @@ class _TsParser:
         params: list[ParamNode] = []
 
         while not self.check(TOK_RPAREN) and not self.check(TOK_EOF):
-            # Skip modifiers in constructor params (public, private, readonly)
+            # F-0108: constructor parameter properties (`public x: T`,
+            # `readonly x: T`, ...) and optional `x?: T` used to be accepted
+            # with the modifier / `?` silently dropped. spec/grammar.md §7
+            # allows only `Identifier ':' Type`, so refuse them.
+            modifiers: list[str] = []
             while self.peek().kind == TOK_IDENT and self.peek().value in (
                 "public", "private", "protected", "readonly",
             ):
-                self.advance()
+                modifiers.append(self.advance().value)
 
             name_tok = self.expect(TOK_IDENT)
             param_name = name_tok.value
 
-            # Optional ? for optional params
-            self.match(TOK_QUESTION)
+            if param_name == "this":
+                # F-0108: a TS `this: T` parameter is not a real argument; it
+                # used to become an ABI parameter named `this`.
+                self.add_error(
+                    f"line {name_tok.line}: 'this' parameter is not supported in Rúnar contracts"
+                )
+
+            if modifiers:
+                self.add_error(
+                    f"line {name_tok.line}: parameter '{param_name}': parameter modifiers "
+                    f"({' '.join(modifiers)}) are not supported in Rúnar contracts; "
+                    f"declare the property and assign it in the constructor"
+                )
+
+            if self.match(TOK_QUESTION):
+                self.add_error(
+                    f"line {name_tok.line}: parameter '{param_name}': optional parameters ('?') "
+                    f"are not supported in Rúnar contracts"
+                )
 
             typ: TypeNode | None = None
             if self.match(TOK_COLON):
@@ -1062,8 +1292,11 @@ class _TsParser:
                 return FixedArrayType(element=elem_type, length=size)
             return CustomType(name=name)
 
-        # Generic types we don't support — skip type args
-        if self.check(TOK_LT):
+        # Generic types we don't support — skip type args. F-0037: a TypeScript
+        # keyword type takes no type arguments, so the `<` after one is the
+        # less-than operator (`a as bigint < b` is `(a as bigint) < b`).
+        # Nor does a `<` on a later line open type arguments (TypeScript's rule).
+        if self.check(TOK_LT) and name not in _TS_KEYWORD_TYPES and self.peek().line == tok.line:
             self._skip_type_args()
 
         # Array type: bigint[] etc.
@@ -1086,15 +1319,66 @@ class _TsParser:
         return _parse_ts_type_name(name)
 
     def _skip_type_args(self) -> None:
-        """Skip a <...> type argument list."""
+        """Skip a <...> type argument list.
+
+        F-0037: the skip is bounded by the shape of a type list. It used to
+        count only `<` and `>`, so `a as Foo < b; assert(...); c > d` deleted
+        every token up to the next `>`, statements included. Now a token that
+        cannot continue a type list is an error and is not consumed:
+          - outside brackets, two operands may not be adjacent, and `(` or `{`
+            may not follow an operand (no call, no next statement);
+          - `(...)` holds no nested `(`, and no bracket group holds a `(`;
+          - `;` is legal only directly inside `{...}`; brackets must balance;
+          - no operator, `=`, `>>` or `>=` anywhere.
+        """
         if not self.match(TOK_LT):
             return
-        depth = 1
-        while depth > 0 and not self.check(TOK_EOF):
-            if self.check(TOK_LT):
-                depth += 1
-            elif self.check(TOK_GT):
-                depth -= 1
+        closers = {TOK_LPAREN: TOK_RPAREN, TOK_LBRACKET: TOK_RBRACKET, TOK_LBRACE: TOK_RBRACE}
+        angle = 1
+        groups: list[int] = []
+        operand = False
+        while angle > 0:
+            tok = self.peek()
+            k = tok.kind
+            ok = True
+            if groups:
+                if k in (TOK_LBRACKET, TOK_LBRACE):
+                    groups.append(k)
+                elif k in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE):
+                    ok = k == closers[groups.pop()]
+                    operand = True
+                elif k == TOK_SEMICOLON:
+                    ok = groups[-1] == TOK_LBRACE
+                else:
+                    ok = k in (
+                        TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_COMMA, TOK_DOT, TOK_PIPE,
+                        TOK_AMP, TOK_COLON, TOK_QUESTION, TOK_ARROW, TOK_LT, TOK_GT,
+                    )
+            elif k in (TOK_IDENT, TOK_NUMBER, TOK_STRING):
+                ok = not operand
+                operand = not (k == TOK_IDENT and tok.value in _TS_TYPE_PREFIX_OPERATORS)
+            elif k in (TOK_LPAREN, TOK_LBRACE):
+                ok = not operand
+                groups.append(k)
+            elif k == TOK_LBRACKET:
+                groups.append(k)
+            elif k == TOK_LT:
+                ok = operand
+                angle += 1
+                operand = False
+            elif k == TOK_GT:
+                ok = operand
+                angle -= 1
+            elif k in (TOK_COMMA, TOK_PIPE, TOK_AMP, TOK_DOT, TOK_ARROW):
+                ok = operand
+                operand = False
+            else:
+                ok = False
+            if not ok:
+                self.add_error(
+                    f"line {tok.line}: '>' expected to close the type argument list, got {tok.value!r}"
+                )
+                return
             self.advance()
 
     def _peek_next_kind(self) -> int:
@@ -1221,6 +1505,11 @@ class _TsParser:
             init = self._parse_expression()
 
         if init is None:
+            # F-0260: refused, as the TS reference does; the zero placeholder
+            # only keeps the AST well-formed after the error.
+            self.errors.append(Diagnostic(
+                message=missing_initializer_message(var_name), severity=Severity.ERROR, loc=loc,
+            ))
             init = BigIntLiteral(value=0)
 
         self.match(TOK_SEMICOLON)  # F-064: one terminator; a second `;` is an EmptyStatement
@@ -1999,6 +2288,11 @@ def parse_ts(source: str, file_name: str) -> ParseResult:
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
+    # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    from runar_compiler.frontend.parser_dispatch import lone_cr_guard_result
+    lone_cr = lone_cr_guard_result(source)
+    if lone_cr is not None:
+        return lone_cr
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_ts_tokens(source, file_name, lex)), lex

@@ -1,11 +1,13 @@
 import { describe, it, expect, afterAll, afterEach } from 'vitest';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  parseFoldOnAllowlist,
   readFixtureCompilerAllowlist,
+  updateGoldenFiles,
   runAllIrParityChecks,
   runConformanceTest,
   runConformanceTestForFormat,
@@ -111,5 +113,105 @@ describe('F-050: unknown compiler id in a fixture allowlist fails closed', () =>
     for (const d of dirs) {
       expect(() => readFixtureCompilerAllowlist(join(REAL_TESTS_DIR, d.name)), d.name).not.toThrow();
     }
+  });
+});
+
+// F-0731 (CX-BUG-005): a PRESENT but non-array `compilers` field (a string, an
+// object, null, false, 0) was read as an ABSENT allowlist, i.e. "run every
+// tier" - and let the golden updater stamp from TS. Likewise a present but
+// non-array `formats` in a fold-ON exception was read as absent, widening the
+// exception from named formats to the whole fixture. A malformed config turned
+// into a different effective policy.
+//
+// What this proves: every present non-array `compilers` value is rejected by
+// the reader and by the golden updater (before TS runs, goldens untouched);
+// the fold-ON entry parser rejects a present non-array `formats`, a
+// non-string or unknown-extension format entry, an empty list, and a present
+// non-array `skip`, and still accepts the well-formed shapes.
+// What it does not prove: that a well-formed allowlist is the right policy.
+const NON_ARRAY_COMPILERS: Array<[string, unknown]> = [
+  ['string', 'go'],
+  ['object', { go: true }],
+  ['null', null],
+  ['false', false],
+  ['zero', 0],
+  ['empty string', ''],
+];
+
+describe('F-0731: a present, non-array compilers field fails closed', () => {
+  for (const [label, compilers] of NON_ARRAY_COMPILERS) {
+    it(`reader rejects compilers = ${label}`, () => {
+      const { fixtureDir } = makeFixture(compilers);
+      expect(() => readFixtureCompilerAllowlist(fixtureDir)).toThrow(
+        /typo-allowlist.*"compilers".*array/s,
+      );
+    });
+  }
+
+  it('an absent compilers field still means every tier', () => {
+    const { fixtureDir } = makeFixture(undefined);
+    expect(readFixtureCompilerAllowlist(fixtureDir)).toBeNull();
+  });
+
+  it('reader rejects a source.json whose top level is not an object', () => {
+    const { fixtureDir } = makeFixture(['go']);
+    writeFileSync(join(fixtureDir, 'source.json'), 'null', 'utf-8');
+    expect(() => readFixtureCompilerAllowlist(fixtureDir)).toThrow(/typo-allowlist.*source\.json/s);
+  });
+
+  it('golden updater rejects before invoking TS and leaves both goldens untouched', async () => {
+    const { fixtureDir } = makeFixture('go');
+    const sentinelIr = '{"sentinel":"pre-existing golden"}\n';
+    const sentinelHex = 'deadbeef\n';
+    writeFileSync(join(fixtureDir, 'expected-ir.json'), sentinelIr);
+    writeFileSync(join(fixtureDir, 'expected-script.hex'), sentinelHex);
+    await expect(updateGoldenFiles(fixtureDir)).rejects.toThrow(/typo-allowlist.*"compilers".*array/s);
+    expect(readFileSync(join(fixtureDir, 'expected-ir.json'), 'utf-8')).toBe(sentinelIr);
+    expect(readFileSync(join(fixtureDir, 'expected-script.hex'), 'utf-8')).toBe(sentinelHex);
+  }, 60_000);
+});
+
+describe('F-0731: fold-ON allowlist entry shapes fail closed', () => {
+  const reason = 'known divergence';
+  it('accepts an entry without formats (whole fixture) and one with formats', () => {
+    expect(
+      parseFoldOnAllowlist({
+        skip: [
+          { fixture: 'a', reason },
+          { fixture: 'b', reason, formats: ['.runar.ts', '.runar.sol'], tracking: 'x' },
+        ],
+      }),
+    ).toEqual([
+      { fixture: 'a', formats: undefined, reason, tracking: undefined },
+      { fixture: 'b', formats: ['.runar.ts', '.runar.sol'], reason, tracking: 'x' },
+    ]);
+  });
+
+  it('accepts a file with no skip field', () => {
+    expect(parseFoldOnAllowlist({})).toEqual([]);
+  });
+
+  const BAD: Array<[string, unknown, RegExp]> = [
+    ['string formats', { skip: [{ fixture: 'a', reason, formats: '.runar.ts' }] }, /"formats".*array/s],
+    ['null formats', { skip: [{ fixture: 'a', reason, formats: null }] }, /"formats".*array/s],
+    ['object formats', { skip: [{ fixture: 'a', reason, formats: { x: 1 } }] }, /"formats".*array/s],
+    ['empty formats', { skip: [{ fixture: 'a', reason, formats: [] }] }, /"formats".*empty/s],
+    ['non-string format', { skip: [{ fixture: 'a', reason, formats: [7] }] }, /"formats".*7/s],
+    ['unknown format ext', { skip: [{ fixture: 'a', reason, formats: ['.runar.zzz'] }] }, /"formats".*\.runar\.zzz/s],
+    ['non-array skip', { skip: 'none' }, /"skip".*array/s],
+    ['null skip', { skip: null }, /"skip".*array/s],
+    ['non-object file', [], /object/],
+  ];
+  for (const [label, raw, msg] of BAD) {
+    it(`rejects: ${label}`, () => {
+      expect(() => parseFoldOnAllowlist(raw)).toThrow(msg);
+    });
+  }
+
+  it('the checked-in fold-on-allowlist.json still parses', () => {
+    const raw = JSON.parse(
+      readFileSync(resolve(__dirname, '../../fold-on-allowlist.json'), 'utf-8'),
+    ) as unknown;
+    expect(() => parseFoldOnAllowlist(raw)).not.toThrow();
   });
 });

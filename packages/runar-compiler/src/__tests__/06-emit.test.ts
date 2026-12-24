@@ -561,6 +561,21 @@ describe('Pass 6: Emit', () => {
       `;
       const result = compileToEmit(source);
       expect(Array.isArray(result.sourceMap)).toBe(true);
+      // F-0377: the name says "(possibly empty)", but this contract's body is
+      // fully located, so an empty map means the source locations were lost.
+      // Content of individual mappings is pinned in f224-peephole-source-loc,
+      // f343-ec-optimizer-source-loc, f259-loop-body-source-loc and
+      // n351-crypto-op-cache-source-loc; here only the shape and ordering.
+      expect(result.sourceMap.length).toBeGreaterThan(0);
+      let prev = -1;
+      for (const m of result.sourceMap) {
+        expect(Number.isInteger(m.opcodeIndex)).toBe(true);
+        expect(m.opcodeIndex).toBeGreaterThan(prev);
+        prev = m.opcodeIndex;
+        expect(m.sourceFile.length).toBeGreaterThan(0);
+        expect(m.line).toBeGreaterThanOrEqual(1);
+        expect(m.column).toBeGreaterThanOrEqual(0);
+      }
     });
   });
 

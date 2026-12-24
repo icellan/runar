@@ -47,13 +47,17 @@ import { enforceDriverGate } from './driver-gate.js';
 // a BSV node (ARC answers 461), so every SDK interpreter now aborts there too,
 // with the reason "the signature is non-empty and does not verify
 // (NULLFAIL)". The arm that must fail takes an EMPTY signature (`EMPTY_SIG`,
-// issue #106), which still pushes false. `Spend` has NO NULLFAIL rule (it
-// pushes false for a wrong-key signature), so for the `nullfail` vectors Spend
-// is NOT the oracle: the oracle is the consensus rule as a node enforces it
-// (witnessed on regtest by integration/ts/nullfail-multimethod.test.ts and its
-// per-tier peers). The Spend describe still runs those vectors and pins that
-// Spend falls through to the B-arm — it documents the divergence, it does not
-// adjudicate it.
+// issue #106), which still pushes false. F-0148: the oracle enforces NULLFAIL
+// as well — `ScriptExecutionContract` builds its `Spend` through
+// `newConsensusSpend`, which returns a `NullFailSpend` (runar-sdk
+// `nullfail-spend.ts`; plain `Spend` applies NULLFAIL only behind explicit
+// verify flags) — so the oracle aborts the `nullfail` vectors as a node does
+// (packages/runar-sdk/docs/anf-interpreter-contract.md, the `checkSig` /
+// `checkMultiSig` paragraph; witnessed on regtest by
+// integration/ts/nullfail-multimethod.test.ts and its per-tier peers). The
+// "sigA verifies" control verifies over the vectors' sighash, not the digest
+// the oracle's spend computes, so on the oracle it too is a non-empty
+// signature that does not verify, and aborts under NULLFAIL.
 //
 // What this proves: for the three F-227 malformed encodings (corrupted DER
 // length, high S, unknown pubkey prefix) plus an off-curve uncompressed key,
@@ -70,8 +74,8 @@ import { enforceDriverGate } from './driver-gate.js';
 // interpreters; (b) `checkMultiSig` — its encoding
 // gates and NULLFAIL are pinned separately by ./checkmultisig-onchain.test.ts
 // (N-259);
-// (c) the NULLFAIL verdict against a node — no engine in this file enforces
-// NULLFAIL independently of the interpreters; (d) anything about a node
+// (c) the NULLFAIL verdict against a live node — the oracle's NULLFAIL is
+// runar-sdk's `NullFailSpend` wrapper, not node code; (d) anything about a node
 // beyond `Spend` for the encoding vectors.
 // ---------------------------------------------------------------------------
 
@@ -92,7 +96,7 @@ interface Vector {
   sigA: string;
   pubA: string;
   aborts: boolean;
-  /** N-198: aborts on a node under NULLFAIL; Spend (no NULLFAIL) does not. */
+  /** N-198: aborts on a node, and on the oracle (F-0148), under NULLFAIL. */
   nullfail?: boolean;
   reason?: string;
 }
@@ -144,12 +148,17 @@ describe('N-197 oracle: Spend.validate() on the compiled probe', () => {
     readFileSync(SOURCE_PATH, 'utf8'), {}, 'CheckSigOrProbe.runar.ts',
   );
   for (const v of vectors.cases) {
-    // A `nullfail` vector: Spend has no NULLFAIL and pushes false, so it falls
-    // through to sigB. That is Spend's verdict, not a node's (see header).
-    const spendAborts = v.aborts && !v.nullfail;
+    // F-0148: the oracle enforces NULLFAIL. A non-empty sigA that does not
+    // verify against the oracle spend's sighash — the `nullfail` vectors, and
+    // the control whose sigA verifies only over the vectors' sighash — aborts.
+    const oracleNullfail = v.nullfail === true || (!v.aborts && v.sigA.length > 0);
+    const spendAborts = (v.aborts && !v.nullfail) || oracleNullfail;
     it(`${v.name} → ${spendAborts ? 'abort' : 'falls through to sigB'}`, () => {
       const r = script.executeSigned('unlock', [v.sigA, v.pubA, '', vectors.pubB], 2, PrivateKey.fromHex(PRIV_B));
-      if (spendAborts) {
+      if (oracleNullfail) {
+        expect(r.success).toBe(false);
+        expect(r.error).toMatch(/requires failing signatures to be empty/);
+      } else if (spendAborts) {
         expect(r.success).toBe(false);
         expect(r.error).toMatch(/signature format is invalid|public key/i);
       } else {

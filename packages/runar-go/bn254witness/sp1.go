@@ -8,6 +8,8 @@ import (
 	"math/big"
 	"os"
 	"strings"
+
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 )
 
 // SP1VKFile is the JSON schema for the SP1 v6.0.0 verifying key stored in
@@ -249,14 +251,42 @@ func ParseSP1RawProof(rawProofHex string) (Proof, error) {
 	return Proof{A: ar, B: bs, C: krs}, nil
 }
 
+// gnarkMMask is gnark-crypto's compression-mode mask (mMask = 0b11 << 6) on
+// byte 0 of a point encoding. Only the all-zero mode (uncompressed) is
+// accepted here.
+const gnarkMMask = byte(0b11000000)
+
+// checkRawFpLimb refuses a raw 32-byte Fp limb that carries gnark flag bits or
+// is not a canonical base-field element (>= p). `first` marks the limb whose
+// top byte holds gnark's mode bits (x for G1, x.A1 for G2).
+func checkRawFpLimb(limb []byte, first bool, what string) (*big.Int, error) {
+	if first && limb[0]&gnarkMMask != 0 {
+		return nil, fmt.Errorf(
+			"%s: gnark compression flag bits 0x%02x set; only uncompressed points are accepted",
+			what, limb[0]&gnarkMMask)
+	}
+	v := new(big.Int).SetBytes(limb)
+	if v.Cmp(fpModulus) >= 0 {
+		return nil, fmt.Errorf("%s: coordinate is not canonical (>= the BN254 base field modulus p)", what)
+	}
+	return v, nil
+}
+
 // parseG1Raw reads a 64-byte uncompressed G1 point in big-endian Fp order
 // (x[32] || y[32]) — the same layout gnark-crypto uses in WriteRawTo for G1.
+// Compression-flag bits and coordinates >= p are refused.
 func parseG1Raw(buf []byte) ([2]*big.Int, error) {
 	if len(buf) != 64 {
 		return [2]*big.Int{}, fmt.Errorf("parseG1Raw: want 64 bytes, got %d", len(buf))
 	}
-	x := new(big.Int).SetBytes(buf[0:32])
-	y := new(big.Int).SetBytes(buf[32:64])
+	x, err := checkRawFpLimb(buf[0:32], true, "x")
+	if err != nil {
+		return [2]*big.Int{}, err
+	}
+	y, err := checkRawFpLimb(buf[32:64], false, "y")
+	if err != nil {
+		return [2]*big.Int{}, err
+	}
 	return [2]*big.Int{x, y}, nil
 }
 
@@ -264,35 +294,38 @@ func parseG1Raw(buf []byte) ([2]*big.Int, error) {
 // native WriteRawTo order (x.A1 || x.A0 || y.A1 || y.A0, imag-first) and
 // returns it in Rúnar (real, imag) order [x0, x1, y0, y1].
 //
-// Note: gnark encodes the compression mode in the top 2 bits of byte 0
-// (mMask = 0b11 << 6). For uncompressed points (mUncompressed = 0b00)
-// those bits are zero so the mask strip is a no-op, but we do it anyway
-// to stay robust against future gnark revisions that might repurpose the
-// sentinel. This matches gnark's own SetBytes behavior.
+// gnark encodes the compression mode in the top 2 bits of byte 0
+// (mMask = 0b11 << 6). Only mUncompressed (0b00) is accepted: a compressed or
+// infinity-flagged encoding is refused rather than stripped and misparsed as
+// an uncompressed coordinate. Coordinates >= p are refused too.
 func parseG2RawGnarkImagFirst(buf []byte) ([4]*big.Int, error) {
 	if len(buf) != 128 {
 		return [4]*big.Int{}, fmt.Errorf("parseG2RawGnarkImagFirst: want 128 bytes, got %d", len(buf))
 	}
-	// gnark/ecc/bn254/marshal.go: mMask = 0b11 << 6 (top 2 bits, = 0xC0).
-	// Stripping is safe for uncompressed points (where those bits are zero)
-	// and correct for the compressed variants too (though we only handle
-	// uncompressed here).
-	var xA1Bytes [32]byte
-	copy(xA1Bytes[:], buf[0:32])
-	const gnarkMMask = byte(0b11000000)
-	xA1Bytes[0] &^= gnarkMMask
-
-	xA1 := new(big.Int).SetBytes(xA1Bytes[:])
-	xA0 := new(big.Int).SetBytes(buf[32:64])
-	yA1 := new(big.Int).SetBytes(buf[64:96])
-	yA0 := new(big.Int).SetBytes(buf[96:128])
+	xA1, err := checkRawFpLimb(buf[0:32], true, "x.A1")
+	if err != nil {
+		return [4]*big.Int{}, err
+	}
+	xA0, err := checkRawFpLimb(buf[32:64], false, "x.A0")
+	if err != nil {
+		return [4]*big.Int{}, err
+	}
+	yA1, err := checkRawFpLimb(buf[64:96], false, "y.A1")
+	if err != nil {
+		return [4]*big.Int{}, err
+	}
+	yA0, err := checkRawFpLimb(buf[96:128], false, "y.A0")
+	if err != nil {
+		return [4]*big.Int{}, err
+	}
 
 	// Swap to Rúnar order: (x0=real, x1=imag, y0=real, y1=imag)
 	return [4]*big.Int{xA0, xA1, yA0, yA1}, nil
 }
 
 // LoadSP1PublicInputs reads the newline-separated decimal scalars from
-// `groth16_public_inputs.txt`. Empty lines are tolerated and skipped.
+// `groth16_public_inputs.txt`. Empty lines are tolerated and skipped. Every
+// scalar must lie in [0, r), the BN254 scalar field.
 // The returned slice preserves file order so callers can feed it directly
 // into GenerateWitness (alongside the matching VK IC length).
 func LoadSP1PublicInputs(path string) ([]*big.Int, error) {
@@ -310,6 +343,9 @@ func LoadSP1PublicInputs(path string) ([]*big.Int, error) {
 		v, err := parseDecimal(line)
 		if err != nil {
 			return nil, fmt.Errorf("LoadSP1PublicInputs: line %d: %w", i+1, err)
+		}
+		if v.Sign() < 0 || v.Cmp(fr.Modulus()) >= 0 {
+			return nil, fmt.Errorf("LoadSP1PublicInputs: line %d: scalar is outside [0, r)", i+1)
 		}
 		out = append(out, v)
 	}

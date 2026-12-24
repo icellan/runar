@@ -91,8 +91,25 @@ export type StateFieldInitialValue =
 export interface StateField {
   name: string;
   type: string;
+  /**
+   * Declaration position of this field among ALL contract properties after
+   * FixedArray expansion — initialized and readonly properties included.
+   * Use it only to ORDER state fields (monotonic, not 0-based-contiguous).
+   * It is NOT a constructor-argument position: see `ctorParamIndex`.
+   */
   index: number;
   initialValue?: StateFieldInitialValue;
+  /**
+   * F-0182: position in `abi.constructor.params` (equivalently in the
+   * constructor-argument list) of the argument that seeds this field at
+   * deploy. Counts only deploy-time properties (those with no
+   * `initialValue`), the expanded leaves of one FixedArray counted once
+   * (for source-compiled contracts, the list `constructorSlots[].paramIndex`
+   * indexes).
+   * Present exactly when `initialValue` is absent. SDKs seed the field from
+   * `constructorArgs[ctorParamIndex]` and refuse a field that has neither.
+   */
+  ctorParamIndex?: number;
   /**
    * For state fields representing an expanded FixedArray<T, N>:
    * - `type` is the user-facing type string (e.g. `FixedArray<bigint, 9>`)

@@ -180,3 +180,43 @@ RSpec.describe 'Runar::SLHDSA.verify exact signature length (F-232)' do
     end
   end
 end
+
+# F-0002: SLHDSA.keygen with no seed used to expand the public label
+# 'slh-dsa-default-seed-for-keygen' into SK.seed || SK.prf || PK.seed, so
+# every caller on every machine got the same keypair and anyone could
+# recompute the secret key.
+#
+# Proves: a seedless key is not the label-derived key (the attacker's
+# signature made with that key is rejected) and two seedless keys differ.
+# Does not prove: the quality of the entropy source (that rests on
+# SecureRandom); exercises sha2_128f only -- the seed path is shared by all
+# parameter sets, the others are just slow.
+RSpec.describe 'SLH-DSA seedless keygen' do
+  let(:params) { Runar::SLHDSA::PARAM_SETS[:sha2_128f] }
+
+  it 'does not return the keypair derived from the public default label' do
+    n = params[:n]
+    victim = Runar::SLHDSA.keygen(params)
+
+    # Attacker: rebuild the pre-fix default seed from the public label.
+    h = Digest::SHA256.digest('slh-dsa-default-seed-for-keygen')
+    buf = String.new.b
+    while buf.bytesize < 3 * n
+      block = Digest::SHA256.digest(h + [buf.bytesize].pack('N'))
+      buf << block.byteslice(0, [32, 3 * n - buf.bytesize].min)
+    end
+    attacker = Runar::SLHDSA.keygen(params, buf.unpack1('H*'))
+
+    msg_hex = '61747461636b6572207370656e6473' # "attacker spends"
+    forged = Runar::SLHDSA.sign(params, msg_hex, attacker[:sk])
+    expect(Runar::SLHDSA.verify(params, msg_hex, forged, victim[:pk])).to be false
+    expect(victim[:sk]).not_to eq(attacker[:sk])
+  end
+
+  it 'returns a different keypair on every seedless call' do
+    a = Runar::SLHDSA.keygen(params)
+    b = Runar::SLHDSA.keygen(params)
+    expect(a[:sk]).not_to eq(b[:sk])
+    expect(a[:pk]).not_to eq(b[:pk])
+  end
+end

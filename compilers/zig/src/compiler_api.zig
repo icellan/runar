@@ -13,6 +13,7 @@ const validate_pass = @import("passes/validate.zig");
 const typecheck_pass = @import("passes/typecheck.zig");
 const expand_fixed_arrays = @import("passes/expand_fixed_arrays.zig");
 const continuation_binding = @import("passes/continuation_binding.zig");
+const ref_scope = @import("ir/ref_scope.zig");
 const stateful_scaffold = @import("ir/stateful_scaffold.zig");
 const required_fields = @import("ir/required_fields.zig");
 const ir_json = @import("ir/json.zig");
@@ -115,10 +116,21 @@ pub fn validateForFile(
     contract: types.ContractNode,
     file_name: []const u8,
 ) !validate_pass.ValidationResult {
-    return if (detectFormat(file_name) == .runar_zig)
-        validate_pass.validateZig(work, contract)
-    else
-        validate_pass.validate(work, contract);
+    // The format also selects the F-0033 rules, which depend on how a surface
+    // spells a call to a built-in.
+    const format: []const u8 = switch (detectFormat(file_name)) {
+        .runar_zig => "zig",
+        .runar_ts => "ts",
+        .runar_sol => "sol",
+        .runar_move => "move",
+        .runar_go => "go",
+        .runar_rs => "rs",
+        .runar_py => "py",
+        .runar_rb => "rb",
+        .runar_java => "java",
+        .unknown => "",
+    };
+    return validate_pass.validateForFormat(work, contract, format);
 }
 
 /// The shared `@sighash` refusal (N-244) for a non-TS surface, as a static
@@ -206,6 +218,16 @@ pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []con
         return .{ .contract = null, .errors = errs };
     }
 
+    // X-0007: a lone CR is refused before any tokenizer sees it (see
+    // `input_limits.lineBreakGuard`). Not on .runar.py (X-0006 reads it as a line
+    // break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+    // every surface, .runar.py and .runar.go included (same scan, same
+    // position rule; the lone-CR part stays off there).
+    if (input_limits.lineBreakGuardErrors(work, source, format == .runar_py or format == .runar_go)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
+
     // Fail-closed guard: the `@sighash` (#123) / `@embedAlways` (#109) COMMENT
     // directives are read only on the `.runar.ts` surface. The other eight
     // surfaces spell both directives natively (N-093) and their parsers ignore
@@ -273,6 +295,39 @@ pub fn parseSource(work: std.mem.Allocator, source: []const u8, file_name: []con
         // public entry point and refused by the other.
         .unknown => unreachable,
     };
+}
+
+/// F-0864 (CL-GAP-415, CX-GAP-338): the error diagnostics a FAILED compile
+/// collected, handed back on the caller's allocator.
+///
+/// `compileSourceWithOptions` can only return an error NAME, and logs the pass
+/// diagnostics at warning level; a library caller that suppresses logging lost
+/// the message and its `file:line:col:` coordinates even though the pipeline
+/// had collected them. Pass a `*CompileDiagnostics` to
+/// `compileSourceWithDiagnostics` to receive them. Each line is the fully
+/// formatted text the CLI prints, pass prefix included (for example
+/// `"  type error: C.runar.ts:7:4: ..."`). Free with `deinit`.
+pub const CompileDiagnostics = struct {
+    errors: []const []const u8 = &.{},
+
+    pub fn deinit(self: CompileDiagnostics, allocator: std.mem.Allocator) void {
+        for (self.errors) |line| allocator.free(line);
+        allocator.free(self.errors);
+    }
+};
+
+fn dupeLines(allocator: std.mem.Allocator, lines: []const []const u8) error{OutOfMemory}![]const []const u8 {
+    const out = try allocator.alloc([]const u8, lines.len);
+    var copied: usize = 0;
+    errdefer {
+        for (out[0..copied]) |line| allocator.free(line);
+        allocator.free(out);
+    }
+    for (lines, 0..) |line, i| {
+        out[i] = try allocator.dupe(u8, line);
+        copied = i + 1;
+    }
+    return out;
 }
 
 /// Where `runPipeline` stops.
@@ -485,6 +540,15 @@ pub fn runPipeline(
             error.OutOfMemory => return error.OutOfMemory,
         };
     }
+    // F-0164 (fail closed): the lowered program must also pass the --ir
+    // loader's def-before-use / unique-property rule (ir/ref_scope.zig).
+    ref_scope.check(work, program.properties, program.methods) catch |err| switch (err) {
+        error.RefScopeViolation => {
+            diag.addError(work, "  anf lowering error: ", required_fields.lastDiagnostic() orelse "operand names no earlier binding");
+            return error.ANFLowerFailed;
+        },
+        error.OutOfMemory => return error.OutOfMemory,
+    };
 
     // Wave 66: snapshot the pre-optimization Pass-4 ANF program before Pass 4.25
     // constant folding and Pass 4.5 EC optimization so `--verify-lean` passes true
@@ -528,7 +592,8 @@ pub fn runPipeline(
     // rather than dropped — collapsing it to `StackLowerFailed` alone would
     // leave the caller with an unactionable message.
     const stack_program = stack_lower.lower(work, program) catch |err| {
-        diag.addError(work, "  stack lowering error: ", @errorName(err));
+        // F-0173: this refusal's sentence is recorded beside the error name.
+        diag.addError(work, "  stack lowering error: ", if (err == error.MethodCallTarget) stack_lower.methodCallTargetDiag() else @errorName(err));
         return error.StackLowerFailed;
     };
     const optimized_methods = peephole.optimize(work, stack_program.methods) catch |err| {
@@ -584,17 +649,40 @@ pub fn compileSourceWithOptions(
     file_name: []const u8,
     disable_constant_folding: bool,
 ) CompileError!CompileResult {
+    return compileSourceWithDiagnostics(allocator, source, file_name, disable_constant_folding, null);
+}
+
+/// As `compileSourceWithOptions`, with an optional caller-owned diagnostics
+/// out-parameter (F-0864). The typed `CompileError` is unchanged. When the
+/// compile fails and `diagnostics_out` is non-null, the collected error lines
+/// are copied onto `allocator` and stored in `diagnostics_out.*`; the caller
+/// frees them with `CompileDiagnostics.deinit`. On success `diagnostics_out.*`
+/// is left untouched. Copying is best-effort: running out of memory while
+/// copying never masks the compile error being reported.
+pub fn compileSourceWithDiagnostics(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    file_name: []const u8,
+    disable_constant_folding: bool,
+    diagnostics_out: ?*CompileDiagnostics,
+) CompileError!CompileResult {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const work = arena.allocator();
 
     var diag: Diagnostics = .{};
-    // The refusal detail is logged here rather than handed back, because
-    // `work` is the arena this frame tears down on return.
+    // `work` is the arena this frame tears down on return, so the refusal
+    // detail is logged here and, when the caller asked for it, copied onto the
+    // caller's allocator.
     const pipeline = runPipeline(work, source, file_name, .{
         .disable_constant_folding = disable_constant_folding,
     }, &diag) catch |err| {
         for (diag.errors.items) |line| std.log.warn("{s}", .{line});
+        if (diagnostics_out) |out| {
+            if (dupeLines(allocator, diag.errors.items)) |lines| {
+                out.* = .{ .errors = lines };
+            } else |_| {}
+        }
         return err;
     };
 
@@ -737,6 +825,71 @@ test "compile returns error for invalid contract" {
         error.ParseFailed,
         compileSourceToHex(std.testing.allocator, source, "bad.runar.zig"),
     );
+}
+
+// F-0864: with logging off, a failed compile's located message still reaches
+// the caller through the diagnostics out-parameter, and the typed error is the
+// one the plain entry point returns.
+test "compileSourceWithDiagnostics hands the type error line back to the caller" {
+    // Expected refusal: keep its warning-level log off stderr (see build.zig).
+    std.testing.log_level = .err;
+    defer std.testing.log_level = .warn;
+    const source =
+        \\class C extends SmartContract {
+        \\  readonly pk: PubKey;
+        \\  constructor(pk: PubKey) { super(pk); this.pk = pk; }
+        \\  private h(s: Sig): void { assert(checkSig(s, this.pk)); }
+        \\  public m(sig: Sig) {
+        \\    this.h(sig);
+        \\    this.h(sig);
+        \\    assert(true);
+        \\  }
+        \\}
+    ;
+    var diagnostics: CompileDiagnostics = .{};
+    defer diagnostics.deinit(std.testing.allocator);
+    try std.testing.expectError(
+        error.TypeCheckFailed,
+        compileSourceWithDiagnostics(std.testing.allocator, source, "Affine.runar.ts", false, &diagnostics),
+    );
+    var found = false;
+    for (diagnostics.errors) |line| {
+        if (std.mem.indexOf(u8, line, "type error: ") != null and
+            std.mem.indexOf(u8, line, "affine value 'sig' has already been consumed") != null) found = true;
+    }
+    try std.testing.expect(found);
+
+    // The plain entry point reports the same typed error and needs no out-parameter.
+    try std.testing.expectError(
+        error.TypeCheckFailed,
+        compileSourceWithOptions(std.testing.allocator, source, "Affine.runar.ts", false),
+    );
+}
+
+test "compileSourceWithDiagnostics leaves the out-parameter empty on success" {
+    const source =
+        \\const runar = @import("runar");
+        \\
+        \\pub const P2PKH = struct {
+        \\    pub const Contract = runar.SmartContract;
+        \\
+        \\    pubKeyHash: runar.Addr,
+        \\
+        \\    pub fn init(pubKeyHash: runar.Addr) P2PKH {
+        \\        return .{ .pubKeyHash = pubKeyHash };
+        \\    }
+        \\
+        \\    pub fn unlock(self: *const P2PKH, sig: runar.Sig, pubKey: runar.PubKey) void {
+        \\        runar.assert(runar.hash160(pubKey) == self.pubKeyHash);
+        \\        runar.assert(runar.checkSig(sig, pubKey));
+        \\    }
+        \\};
+    ;
+    var diagnostics: CompileDiagnostics = .{};
+    defer diagnostics.deinit(std.testing.allocator);
+    const result = try compileSourceWithDiagnostics(std.testing.allocator, source, "P2PKH.runar.zig", false, &diagnostics);
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), diagnostics.errors.len);
 }
 
 test "addDataOutput produces add_data_output ANF node" {

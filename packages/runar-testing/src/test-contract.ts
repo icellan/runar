@@ -233,6 +233,9 @@ export class TestContract {
   ): TestCallResult {
     this.interpreter.resetOutputs();
 
+    // `opts.witness` is a one-shot bag: apply it for this call only and put the
+    // persistent witness map (setPrevOutScript / setSerialisedOutputs) back.
+    const witnessBefore = opts?.witness ? this.interpreter.snapshotWitnessBytes() : undefined;
     if (opts?.witness) {
       this.interpreter.setWitnessBytes(opts.witness);
     }
@@ -242,11 +245,12 @@ export class TestContract {
       runarArgs[key] = toRunarValue(value);
     }
 
-    const result: InterpreterResult = this.interpreter.executeMethod(
-      this.contract,
-      methodName,
-      runarArgs,
-    );
+    let result: InterpreterResult;
+    try {
+      result = this.interpreter.executeMethod(this.contract, methodName, runarArgs);
+    } finally {
+      if (witnessBefore) this.interpreter.restoreWitnessBytes(witnessBefore);
+    }
 
     const rawOutputs = this.interpreter.getOutputs();
     const outputs: OutputSnapshot[] = rawOutputs.map(out => {

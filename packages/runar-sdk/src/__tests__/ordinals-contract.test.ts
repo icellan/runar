@@ -70,7 +70,7 @@ const counterArtifact: RunarArtifact = {
   script: 'aabbccdd',
   asm: 'OP_NOP',
   stateFields: [
-    { name: 'count', type: 'bigint', index: 0 },
+    { name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 },
   ],
   buildTimestamp: '2026-01-01T00:00:00.000Z',
 };

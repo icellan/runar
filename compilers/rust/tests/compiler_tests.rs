@@ -1400,6 +1400,18 @@ class P2PKH extends SmartContract {
         "final assert in a single-method contract must NOT end with OP_VERIFY; asm: {}",
         artifact.asm
     );
+
+    // F-0374: the `!ends_with("OP_VERIFY")` check above is vacuous for the
+    // regression it names: a non-terminal final assert is lowered as
+    // `OP_CHECKSIG OP_VERIFY`, which the peephole pass fuses into
+    // `OP_CHECKSIGVERIFY`, and "OP_CHECKSIGVERIFY" does not end with
+    // "OP_VERIFY". Pin the exact last opcode instead.
+    assert_eq!(
+        artifact.asm.split_whitespace().last(),
+        Some("OP_CHECKSIG"),
+        "the terminal assert(checkSig(..)) must leave a bare OP_CHECKSIG as the last opcode; asm: {}",
+        artifact.asm
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1607,22 +1619,59 @@ fn test_ir_validate_loop_count_exceeds_max() {
             "isPublic": true
         }]
     }"#;
-    // The Rust IR loader uses usize for count and has no 512 max validation.
-    // A count of 1000 will either succeed or fail during stack lowering (depth check).
-    // We verify the result is not a panic and produces a consistent response.
+    // F-0376: the single expected outcome. The loader's MAX_LOOP_COUNT is 10000,
+    // so 1000 passes the loader and is refused by the stack-depth check (cap 800,
+    // actual 1001 here). It must be Err; an Ok would mean the depth cap vanished.
+    // The loop-count bound itself is pinned by
+    // test_ir_validate_loop_count_over_loader_max_names_the_bound below.
     let result = compile_from_ir_str(ir_json);
     match result {
-        Ok(_) => {} // Rust compiler allows large loop counts
+        Ok(_) => panic!("a loop of 1000 iterations must exceed the stack depth cap, but compiled"),
         Err(e) => {
-            // Rust enforces a stack depth limit (800) rather than a loop count limit;
-            // a loop of 1000 iterations expands to depth 2001 and hits that cap.
             let msg = format!("{e}");
             assert!(
-                msg.contains("stack depth") || msg.contains("loop") || msg.contains("exceeds"),
-                "if loop 1000 fails, error should be about stack depth or loop limit, got: {msg}"
+                msg.contains("exceeds maximum stack depth of 800"),
+                "loop 1000 should fail on the stack depth cap, got: {msg}"
             );
         }
     }
+}
+
+#[test]
+fn test_ir_validate_loop_count_over_loader_max_names_the_bound() {
+    // F-0376: 10001 is one past the loader's MAX_LOOP_COUNT (10000). Before this
+    // test the bound was pinned only by the loader unit test; here it is pinned
+    // end to end, and (unlike 1000 above) it fails on the loop count, not on
+    // stack depth.
+    let ir_json = r#"{
+        "contractName": "Test",
+        "properties": [],
+        "methods": [{
+            "name": "check",
+            "params": [],
+            "body": [
+                {"name": "t0", "value": {
+                    "kind": "loop",
+                    "count": 10001,
+                    "iterVar": "i",
+                    "body": [
+                        {"name": "tb", "value": {"kind": "load_const", "value": 0}}
+                    ]
+                }},
+                {"name": "t1", "value": {"kind": "load_const", "value": true}},
+                {"name": "t2", "value": {"kind": "assert", "value": "t1"}}
+            ],
+            "isPublic": true
+        }]
+    }"#;
+    let err = match compile_from_ir_str(ir_json) {
+        Ok(_) => panic!("a loop count of 10001 must be refused by the IR loader"),
+        Err(e) => format!("{e}"),
+    };
+    assert!(
+        err.contains("has loop count 10001 exceeding maximum 10000"),
+        "expected the loop-count bound diagnostic, got: {err}"
+    );
 }
 
 #[test]
@@ -2050,21 +2099,18 @@ fn test_emit_empty_methods_produces_empty_hex() {
         "methods": []
     }"#;
     let result = compile_from_ir_str(ir_json);
-    // Either it fails validation (no methods) or produces empty script
+    // F-0376: the single expected outcome is a refusal. An empty locking script
+    // is anyone-can-spend, so an Ok artifact here would be a fund-safety bug.
     match result {
-        Ok(artifact) => {
-            // If it succeeds, the script should be empty since there are no methods
-            assert!(
-                artifact.script.is_empty() || artifact.script == "00",
-                "no-methods contract should produce empty or near-empty script; got: {}",
-                artifact.script
-            );
-        }
+        Ok(artifact) => panic!(
+            "a contract with no public methods must be refused, but compiled to script {:?}",
+            artifact.script
+        ),
         Err(e) => {
             let msg = format!("{e}");
             assert!(
-                msg.to_lowercase().contains("method") || msg.to_lowercase().contains("empty") || msg.to_lowercase().contains("no public"),
-                "if compilation fails, error should be about missing methods, got: {msg}"
+                msg.contains("has no public methods"),
+                "expected the no-public-methods refusal, got: {msg}"
             );
         }
     }

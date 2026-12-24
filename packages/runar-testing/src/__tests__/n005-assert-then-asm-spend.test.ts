@@ -44,6 +44,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compile } from 'runar-compiler';
 import { LockingScript, UnlockingScript, Spend } from '@bsv/sdk';
+import { itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n005-'));
@@ -210,7 +211,7 @@ describe('N-005 — assert followed by a terminal asm() is enforced', () => {
 
   for (const tier of TIERS) {
     for (const fold of [false, true]) {
-      it(`${tier.name} (fold ${fold ? 'ON' : 'OFF'}): rejects x = 7, accepts x = 42`, () => {
+      itNative([tier.name], `${tier.name} (fold ${fold ? 'ON' : 'OFF'}): rejects x = 7, accepts x = 42`, () => {
         const hex = tier.script(fold);
         expect(hex).not.toBe(PRE_FIX_HEX);
         expect(spends(hex, X7)).toBe(false);

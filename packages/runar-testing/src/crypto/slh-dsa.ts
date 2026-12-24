@@ -573,6 +573,11 @@ export interface SLHKeyPair {
 export function slhKeygen(params: SLHParams, seed?: Uint8Array): SLHKeyPair {
   const { n } = params;
   const s = seed ?? new Uint8Array(crypto.getRandomValues(new Uint8Array(3 * n)));
+  // F-0324: Uint8Array.slice never throws, so a short seed used to yield short
+  // key parts and a long one was silently truncated (two seeds, one key).
+  if (s.length !== 3 * n) {
+    throw new Error(`slhKeygen: seed must be ${3 * n} bytes (3n), got ${s.length}`);
+  }
 
   const skSeed = s.slice(0, n);
   const skPrf = s.slice(n, 2 * n);
@@ -590,6 +595,11 @@ export function slhKeygen(params: SLHParams, seed?: Uint8Array): SLHKeyPair {
 
 export function slhSign(params: SLHParams, msg: Uint8Array, sk: Uint8Array): Uint8Array {
   const { n, d, hp, k, a } = params;
+  // F-0324: sk is SK.seed || SK.prf || PK.seed || PK.root. A short one used to
+  // yield short key parts, and a long one signed with its first 4n bytes.
+  if (sk.length !== 4 * n) {
+    throw new Error(`slhSign: sk must be ${4 * n} bytes (4n), got ${sk.length}`);
+  }
   const skSeed = sk.slice(0, n);
   const skPrf = sk.slice(n, 2 * n);
   const pkSeed = sk.slice(2 * n, 3 * n);

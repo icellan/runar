@@ -25,7 +25,8 @@ fn deploy_game(
     ]);
     contract
         .deploy(provider, signer, &DeployOptions {
-            satoshis: 10000,
+            // F-0097: join requires the deploy to hold exactly the bet.
+            satoshis: bet_amount,
             change_address: None,
             ..Default::default()
         })
@@ -34,7 +35,8 @@ fn deploy_game(
 }
 
 /// Call options whose continuation holds `satoshis`. N-027: join must add
-/// exactly the bet to the pot, and deploy_game funds the pot with 10000.
+/// exactly the bet to the pot, and deploy_game funds the pot with the bet
+/// (F-0097), so a paying join's continuation is 2 * bet.
 fn paying(satoshis: i64) -> runar_lang::sdk::CallOptions {
     runar_lang::sdk::CallOptions { satoshis: Some(satoshis), ..Default::default() }
 }
@@ -108,7 +110,7 @@ fn test_tic_tac_toe_join() {
             &[SdkValue::Bytes(player_o_wallet.pub_key_hex.clone()), SdkValue::Auto],
             &mut provider,
             &*signer_o,
-            Some(&paying(10000 + 5000)),
+            Some(&paying(5000 + 5000)),
         )
         .expect("join failed");
     assert!(!txid.is_empty());
@@ -142,7 +144,7 @@ fn test_tic_tac_toe_move() {
             &[SdkValue::Bytes(player_o_wallet.pub_key_hex.clone()), SdkValue::Auto],
             &mut provider,
             &*signer_o,
-            Some(&paying(10000 + 5000)),
+            Some(&paying(5000 + 5000)),
         )
         .expect("join failed");
 
@@ -189,7 +191,7 @@ fn test_tic_tac_toe_full_game() {
     contract.call(
         "join",
         &[SdkValue::Bytes(po.clone()), SdkValue::Auto],
-        &mut provider, &*signer_o, Some(&paying(10000 + bet_amount)),
+        &mut provider, &*signer_o, Some(&paying(bet_amount + bet_amount)),
     ).expect("join failed");
 
     // X@0, O@3, X@1, O@4 — set up X to win with position 2 (top row)
@@ -270,7 +272,7 @@ fn test_tic_tac_toe_wrong_player_rejected() {
     contract.call(
         "join",
         &[SdkValue::Bytes(po.clone()), SdkValue::Auto],
-        &mut provider, &*signer_o, Some(&paying(10000 + 5000)),
+        &mut provider, &*signer_o, Some(&paying(5000 + 5000)),
     ).expect("join failed");
 
     // Player O tries to move on player X's turn — should fail
@@ -309,7 +311,7 @@ fn test_tic_tac_toe_join_after_playing_rejected() {
     contract.call(
         "join",
         &[SdkValue::Bytes(po.clone()), SdkValue::Auto],
-        &mut provider, &*signer_o, Some(&paying(10000 + 5000)),
+        &mut provider, &*signer_o, Some(&paying(5000 + 5000)),
     ).expect("join failed");
 
     // Try joining again — status is now 1 (playing), assert(status==0) should fail
@@ -319,7 +321,7 @@ fn test_tic_tac_toe_join_after_playing_rejected() {
     let result = contract.call(
         "join",
         &[SdkValue::Bytes(intruder.pub_key_hex.clone()), SdkValue::Auto],
-        &mut provider, &*intruder_signer, Some(&paying(10000 + 5000 + 5000)),
+        &mut provider, &*intruder_signer, Some(&paying(5000 + 5000 + 5000)),
     );
     assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
 }

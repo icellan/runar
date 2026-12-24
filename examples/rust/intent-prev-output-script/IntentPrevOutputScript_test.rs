@@ -6,9 +6,11 @@
 //! `bind()` still cannot be EXECUTED off-chain, and this file pins why rather
 //! than asserting it in prose. `extract_prev_output_script` is a witness-bridge
 //! intrinsic: on-chain the compiler emits `hash256(witness) ==
-//! expected_script_hash` against an auto-injected method parameter carrying
-//! another input's previous-output script. A mock in this crate has no other
-//! inputs to read, so `packages/runar-rs` stubs it to the empty ByteString —
+//! expected_script_hash` against an auto-injected method parameter
+//! (`_prevOutScript_0`: the 0 is a compile-time label for caller-supplied
+//! witness bytes, not a transaction input; see the contract header for what is
+//! and is not bound). A mock in this crate has no witness to supply, so
+//! `packages/runar-rs` stubs it to the empty ByteString —
 //! and the contract's own `assert!(len(&s) > 0)` is therefore unsatisfiable
 //! here. The stub disagrees with the emitter by construction, which is worth
 //! knowing and worth keeping visible: `the_stub_returns_empty_so_bind_cannot_

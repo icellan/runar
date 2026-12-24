@@ -9,7 +9,7 @@ use swc_common::sync::Lrc;
 use swc_common::{BytePos, FileName, SourceMap, Spanned};
 use swc_ecma_ast as swc;
 use swc_ecma_ast::{
-    Accessibility, AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Class,
+    Accessibility, AssignExpr, MethodKind, AssignOp, AssignTarget, CallExpr, Callee, Class,
     ClassMember, Decl, EsVersion, Expr, ExprOrSpread, ForStmt, IfStmt, Lit,
     MemberExpr as SwcMemberExpr, MemberProp, ModuleDecl, ModuleItem, Param, ParamOrTsParamProp,
     Pat, Prop, PropName, PropOrSpread, ReturnStmt, SimpleAssignTarget, Stmt, SuperProp,
@@ -24,7 +24,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OPTIONAL_CHAINING};
+use super::diagnostic::{lex_error, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OPTIONAL_CHAINING};
 use super::int_literal::{invalid_integer_literal, parse_int_literal};
 use super::sighash_directive::lost_directive_message;
 
@@ -169,6 +169,10 @@ pub fn parse(source: &str, file_name: Option<&str>) -> ParseResult {
             errors: vec![Diagnostic::error(sse.to_string(), None)],
             source_size_err: Some(sse),
         };
+    }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if let Some(r) = lone_cr_guard_result(source) {
+        return r;
     }
     let file = file_name.unwrap_or("contract.ts");
     // F-213: everything that holds or walks the swc AST -- the swc parse, the
@@ -464,7 +468,12 @@ fn parse_properties(
             let name = match &prop.key {
                 PropName::Ident(ident) => ident.sym.to_string(),
                 _ => {
-                    errors.push(Diagnostic::error("Property must have an identifier name", None));
+                    // F-0176: one sentence for a quoted, numeric or computed
+                    // property name, shared by all seven tiers.
+                    errors.push(Diagnostic::error(
+                        "a class member name must be an identifier: quoted, numeric and computed member names are not supported",
+                        Some(real_loc(cm, file, prop.span().lo)),
+                    ));
                     continue;
                 }
             };
@@ -483,6 +492,13 @@ fn parse_properties(
 
             // Parse initializer if present (SWC ClassProp.value)
             let initializer = prop.value.as_ref().map(|v| parse_expression(v, file, errors, cm));
+
+            // F-0176: a `static` property is not a contract property (it lives
+            // on the class; `this.x` does not read it). Dropped after its type
+            // and initializer are checked, as the TS reference does.
+            if prop.is_static {
+                continue;
+            }
 
             // Issue #109: a `/** @embedAlways */` (or `// @embedAlways`)
             // directive immediately preceding the field opts it out of DCE.
@@ -565,9 +581,26 @@ fn parse_constructor_params(
                 }
             }
             ParamOrTsParamProp::TsParamProp(ts_param) => {
+                // F-0108: a constructor parameter property (`public x: T`,
+                // `readonly x: T`, ...) was accepted with its modifier
+                // skipped. Refuse it like every other tier.
+                let param_name = match &ts_param.param {
+                    TsParamPropParam::Ident(ident) => ident.id.sym.to_string(),
+                    TsParamPropParam::Assign(_) => "<pattern>".to_string(),
+                };
+                errors.push(Diagnostic::error(format!(
+                    "Parameter '{}': parameter modifiers (public/private/protected/readonly/override) are not supported in Rúnar contracts; declare the property and assign it in the constructor",
+                    param_name
+                ), None));
                 match &ts_param.param {
                     TsParamPropParam::Ident(ident) => {
                         let name = ident.id.sym.to_string();
+                        if ident.id.optional {
+                            errors.push(Diagnostic::error(format!(
+                                "Parameter '{}': optional parameters ('?') are not supported in Rúnar contracts",
+                                name
+                            ), None));
+                        }
                         let param_type = if let Some(ref ann) = ident.type_ann {
                             parse_type_node(&ann.type_ann, file, errors)
                         } else {
@@ -605,6 +638,24 @@ fn parse_methods(
 
     for member in &class.body {
         if let ClassMember::Method(method) = member {
+            // F-0255: a get/set accessor is not a contract method (the TS
+            // reference's getMethods() returns none). It used to become a
+            // method here: `public get x() { ... }` a spending entry point. It
+            // is ignored, and refused when `public`: its author means a
+            // spending path, which would silently not exist.
+            if method.kind != MethodKind::Method {
+                if method.accessibility == Some(Accessibility::Public) {
+                    let name = match &method.key {
+                        PropName::Ident(ident) => ident.sym.to_string(),
+                        _ => "<computed>".to_string(),
+                    };
+                    errors.push(Diagnostic::error(
+                        public_accessor_message(&name),
+                        Some(real_loc(cm, file, method.span().lo)),
+                    ));
+                }
+                continue;
+            }
             let name = match &method.key {
                 PropName::Ident(ident) => ident.sym.to_string(),
                 _ => {
@@ -619,6 +670,16 @@ fn parse_methods(
                 errors.push(Diagnostic::error(
                     static_method_message(&name),
                     Some(real_loc(cm, file, method.span().lo)),
+                ));
+            }
+
+            // F-0108: swc_ecma_ast 31 parses a leading `this:` parameter into
+            // `Function.this_param`, not `params`, so the `Pat::Ident` check in
+            // parse_param_pat no longer sees it on a method.
+            if method.function.this_param.is_some() {
+                errors.push(Diagnostic::error(
+                    "'this' parameter is not supported in Rúnar contracts",
+                    None,
                 ));
             }
 
@@ -753,7 +814,8 @@ fn report_lost_directives(
     let mut prop_spans = Vec::new();
     for member in &class.body {
         match member {
-            ClassMember::Method(m) => method_spans.extend(leading_comment_spans(comments, m.span().lo, start)),
+            // F-0255: an accessor is not a method; a directive on it is lost.
+            ClassMember::Method(m) if m.kind == MethodKind::Method => method_spans.extend(leading_comment_spans(comments, m.span().lo, start)),
             ClassMember::ClassProp(p) => prop_spans.extend(leading_comment_spans(comments, p.span().lo, start)),
             _ => {}
         }
@@ -868,6 +930,79 @@ fn unsupported_directive_error(source: &str, s: &NonTsSurface) -> Option<String>
         return Some(super::binding_variant_directive::binding_variant_unsupported_message(s.name));
     }
     None
+}
+
+/// X-0007: the surfaces on which a lone carriage return (`\r` not followed by
+/// `\n`) is refused. Most of their tokenizers ended a `//` / `#` comment at
+/// `\n` only, so a lone CR after a comment hid the next statement (a
+/// `checkSig` assert vanished from the script) while an editor showed it on
+/// its own line; the seven tiers disagreed per format. `.runar.py` is absent
+/// (X-0006: a line break there) and so is `.runar.go` (N-439/N-440: discarded
+/// inside a backtick raw literal; open for a user decision). Same list and
+/// message in all seven tiers (TS reference: 01-parse.ts `LONE_CR_SURFACES`).
+const LONE_CR_SURFACES: [&str; 7] = [".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"];
+
+/// X-0008: the surfaces on which a lone CR is allowed but the separators are
+/// not.
+const LONE_CR_EXEMPT_SURFACES: [&str; 2] = [".runar.py", ".runar.go"];
+
+/// The shared diagnostic for the first lone CR (X-0007) or line separator
+/// (X-0008, see [`line_break_guard_message`]) in `source`, or `None`.
+pub fn lone_carriage_return_message(source: &str) -> Option<String> {
+    line_break_guard_message(source, false)
+}
+
+/// One scan for the first refused character: a lone CR (`\r` not followed by
+/// `\n`; skipped when `lone_cr_allowed`, i.e. on .runar.py and .runar.go) or
+/// one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029 (E2 80 A9). Editors
+/// may render these as line breaks while the surface tokenizers do not, which
+/// hid a statement after a comment (X-0007, X-0008). Line is 1 + the number of
+/// `\n` before it; column is 1 + the bytes between the last `\n` and it.
+pub fn line_break_guard_message(source: &str, lone_cr_allowed: bool) -> Option<String> {
+    let b = source.as_bytes();
+    let n = b.len();
+    let mut hit: Option<(usize, Option<u32>)> = None;
+    for i in 0..n {
+        let found = match b[i] {
+            b'\r' if !lone_cr_allowed && b.get(i + 1) != Some(&b'\n') => Some(None),
+            0x0b | 0x0c => Some(Some(b[i] as u32)),
+            0xc2 if b.get(i + 1) == Some(&0x85) => Some(Some(0x85)),
+            0xe2 if b.get(i + 1) == Some(&0x80) && matches!(b.get(i + 2), Some(0xa8) | Some(0xa9)) => {
+                Some(Some(0x2000 + b[i + 2] as u32 - 0xa8 + 0x28))
+            }
+            _ => None,
+        };
+        if let Some(cp) = found {
+            hit = Some((i, cp));
+            break;
+        }
+    }
+    let (i, cp) = hit?;
+    let line = 1 + b[..i].iter().filter(|&&c| c == b'\n').count();
+    let col = i - b[..i].iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1) + 1;
+    Some(match cp {
+        None => format!(
+            "lone carriage return (\\r not followed by \\n) at line {line}, column {col} is not allowed in a source file; use \\n or \\r\\n line endings"
+        ),
+        Some(cp) => format!("line separator U+{cp:04X} at line {line}, column {col} is not allowed in a source file"),
+    })
+}
+
+/// X-0008 refusal for `parser_gocontract::parse_go_contract` and
+/// `parser_python::parse_python`: the separators only, a lone CR stays allowed
+/// there.
+pub(crate) fn separator_guard_result(source: &str) -> Option<ParseResult> {
+    line_break_guard_message(source, true).map(directive_guard_result)
+}
+
+/// X-0007 refusal for the exported per-format parse functions of the
+/// `LONE_CR_SURFACES` (`parse`, `parser_sol::parse_solidity`,
+/// `parser_move::parse_move`, `parser_rustmacro::parse_rust_dsl`,
+/// `parser_ruby::parse_ruby`, `parser_zig::parse_zig`,
+/// `parser_java::parse_java`), which `parse_source` also guards: like the size
+/// guard (N-136), a direct call must not get around it.
+pub(crate) fn lone_cr_guard_result(source: &str) -> Option<ParseResult> {
+    lone_carriage_return_message(source).map(directive_guard_result)
 }
 
 /// Build a fail-closed [`ParseResult`] carrying a single directive-guard error.
@@ -992,6 +1127,23 @@ fn parse_param_pat(
     match pat {
         Pat::Ident(ident) => {
             let name = ident.id.sym.to_string();
+            // F-0108: a TypeScript `this: T` parameter is not a real argument;
+            // it used to become an ABI parameter named `this`.
+            if name == "this" {
+                errors.push(Diagnostic::error(
+                    "'this' parameter is not supported in Rúnar contracts",
+                    None,
+                ));
+                return None;
+            }
+            // F-0108: `a?: T` was accepted with the `?` dropped. spec/grammar.md
+            // §7 allows only `Identifier ':' Type`.
+            if ident.id.optional {
+                errors.push(Diagnostic::error(format!(
+                    "Parameter '{}': optional parameters ('?') are not supported in Rúnar contracts",
+                    name
+                ), None));
+            }
             let param_type = if let Some(ref ann) = ident.type_ann {
                 parse_type_node(&ann.type_ann, file, errors)
             } else {
@@ -1455,8 +1607,21 @@ fn parse_assign_target(
             SimpleAssignTarget::Member(member) => {
                 parse_member_expression(member, file, errors, cm)
             }
+            // F-0039: `(this.a) = v`, `(this.a as bigint) = v`, `this.a! = v`.
+            // The wrappers are erased everywhere else; a wrapped identifier or
+            // member is the same target. Anything else wrapped keeps the
+            // refusal below.
+            SimpleAssignTarget::Paren(p) if is_wrapped_lvalue(&p.expr) => {
+                parse_expression(&p.expr, file, errors, cm)
+            }
+            SimpleAssignTarget::TsAs(a) if is_wrapped_lvalue(&a.expr) => {
+                parse_expression(&Expr::TsAs(a.clone()), file, errors, cm)
+            }
+            SimpleAssignTarget::TsNonNull(n) if is_wrapped_lvalue(&n.expr) => {
+                parse_expression(&n.expr, file, errors, cm)
+            }
             _ => {
-                errors.push(Diagnostic::error("Unsupported assignment target", None));
+                errors.push(Diagnostic::error("Unsupported assignment target", Some(real_loc(cm, file, target.span().lo))));
                 Expression::Identifier {
                     name: "_error".to_string(),
                     source_location: None,
@@ -1464,12 +1629,24 @@ fn parse_assign_target(
             }
         },
         AssignTarget::Pat(_) => {
-            errors.push(Diagnostic::error("Destructuring assignment is not supported", None));
+            errors.push(Diagnostic::error("Destructuring assignment is not supported", Some(real_loc(cm, file, target.span().lo))));
             Expression::Identifier {
                 name: "_error".to_string(),
                 source_location: None,
             }
         }
+    }
+}
+
+/// Whether `expr`, with parentheses, `as` and `!` peeled, is an identifier or
+/// a member access: the shapes `parse_assign_target` accepts unwrapped.
+fn is_wrapped_lvalue(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(p) => is_wrapped_lvalue(&p.expr),
+        Expr::TsAs(a) => is_wrapped_lvalue(&a.expr),
+        Expr::TsNonNull(n) => is_wrapped_lvalue(&n.expr),
+        Expr::Ident(_) | Expr::Member(_) => true,
+        _ => false,
     }
 }
 
@@ -1748,9 +1925,14 @@ fn parse_expression(expr: &Expr, file: &str, errors: &mut Vec<Diagnostic>, cm: &
             // `number` is not a Rúnar type, so an assertion may not smuggle it
             // past the declaration-site refusal; every other asserted type is
             // erased, as in the other six tiers.
-            if let TsType::TsKeywordType(kw) = &*as_expr.type_ann {
+            // F-0806: `x as (number)` used to skip the check; unwrap parentheses.
+            let mut asserted: &TsType = &as_expr.type_ann;
+            while let TsType::TsParenthesizedType(p) = asserted {
+                asserted = &p.type_ann;
+            }
+            if let TsType::TsKeywordType(kw) = asserted {
                 if matches!(kw.kind, TsKeywordTypeKind::TsNumberKeyword) {
-                    parse_type_node(&as_expr.type_ann, file, errors);
+                    parse_type_node(asserted, file, errors);
                 }
             }
             parse_expression(&as_expr.expr, file, errors, cm)
@@ -1948,7 +2130,16 @@ fn parse_call_expression(
     let args: Vec<Expression> = call
         .args
         .iter()
-        .map(|arg| parse_expression(&arg.expr, file, errors, cm))
+        .map(|arg| {
+            // F-0108 (CL-GAP-260): `f(...xs)` used to parse as `f(xs)`.
+            if let Some(spread) = arg.spread {
+                errors.push(Diagnostic::error(
+                    "Unsupported expression kind: SpreadElement (spread arguments are not supported in Rúnar contracts)",
+                    Some(real_loc(cm, file, spread.lo)),
+                ));
+            }
+            parse_expression(&arg.expr, file, errors, cm)
+        })
         .collect();
 
     Expression::CallExpr {
@@ -1993,6 +2184,19 @@ fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> 
                 "asm() expects exactly one object-literal argument {{ body, in_arity?, out_arity? }}, got {} arguments",
                 call.args.len()
             ),
+            None,
+        ));
+        return Expression::CallExpr {
+            callee,
+            args: Vec::new(),
+            asm_return_type,
+        };
+    }
+
+    // F-0108: `asm(...{ .. })` used to be read as `asm({ .. })`.
+    if call.args[0].spread.is_some() {
+        errors.push(Diagnostic::error(
+            "Unsupported expression kind: SpreadElement (spread arguments are not supported in asm())",
             None,
         ));
         return Expression::CallExpr {
@@ -2233,6 +2437,14 @@ fn encode_asm_array_body(
                     ));
                     continue;
                 }
+                // F-0108: `push(...x)` used to be read as `push(x)`.
+                if call.args[0].spread.is_some() {
+                    errors.push(Diagnostic::error(
+                        "push() argument must be a literal value; spread arguments are not supported",
+                        None,
+                    ));
+                    continue;
+                }
                 if let Some(pushed) = encode_asm_push_literal(&call.args[0].expr, errors) {
                     hex_str.push_str(&pushed);
                 }
@@ -2396,6 +2608,23 @@ fn encode_asm_push_hex(raw: &str, errors: &mut Vec<Diagnostic>) -> Option<String
 
 /// Decode a non-negative integer literal arity field for asm(). Returns the
 /// value, or `None` (with a diagnostic) on error.
+///
+/// F-0739: an arity above 2147483647 is refused, the bound the Go and Zig
+/// tiers apply to every compile-time integer. Unchecked, a numeric literal
+/// was narrowed from SWC's f64 and `in_arity: 99999999999999999999` compiled
+/// to the same script as `in_arity: 0`.
+const MAX_ASM_ARITY: i128 = 2147483647;
+
+fn arity_out_of_range(field_name: &str, shown: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        format!(
+            "asm() {} is out of range for a compile-time integer (maximum 2147483647), got '{}'",
+            field_name, shown
+        ),
+        None,
+    ));
+}
+
 fn parse_arity_literal(
     expr: &Expr,
     field_name: &str,
@@ -2414,9 +2643,19 @@ fn parse_arity_literal(
                 ));
                 return None;
             }
+            if v > MAX_ASM_ARITY as f64 {
+                let shown = num.raw.as_ref().map(|r| r.to_string()).unwrap_or_else(|| v.to_string());
+                arity_out_of_range(field_name, &shown, errors);
+                return None;
+            }
             Some(v as i128)
         }
         Expr::Lit(Lit::BigInt(bi)) => {
+            if *bi.value > BigInt::from(MAX_ASM_ARITY) {
+                let shown = bi.raw.as_ref().map(|r| r.to_string()).unwrap_or_else(|| bi.value.to_string());
+                arity_out_of_range(field_name, &shown, errors);
+                return None;
+            }
             let v = bigint_to_i128(bi);
             if v < 0 {
                 errors.push(Diagnostic::error(
@@ -2501,6 +2740,19 @@ fn parse_member_expression(
 
     // General member access: obj.method
     let object = parse_expression(&member.obj, file, errors, cm);
+    // F-0039: `(this).x`, `(this as T).x`, `this!.x`. parse_expression erases
+    // the wrappers, so a receiver that comes back as `this` IS the contract
+    // receiver. Left as a MemberExpr, a write through it was not a property
+    // write and every rule that names a property access (readonly, affine
+    // use) did not see the read.
+    if let Expression::Identifier { name, source_location } = &object {
+        if name == "this" {
+            return Expression::PropertyAccess {
+                property: prop_name,
+                source_location: source_location.clone(),
+            };
+        }
+    }
     Expression::MemberExpr {
         object: Box::new(object),
         property: prop_name,
@@ -2571,6 +2823,18 @@ fn parse_source_dispatch(source: &str, file_name: Option<&str>) -> ParseResult {
         _ => "contract.runar.ts",
     };
     let lower = name.to_ascii_lowercase();
+    // X-0007: a lone CR is refused before any tokenizer sees it (see
+    // `lone_carriage_return_message`). Not on .runar.py (X-0006 reads it as a
+    // line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+    // every surface, .runar.py and .runar.go included (same scan, same
+    // position rule; the lone-CR part stays off there).
+    let lone_cr_allowed = LONE_CR_EXEMPT_SURFACES.iter().any(|ext| lower.ends_with(ext));
+    if lone_cr_allowed || LONE_CR_SURFACES.iter().any(|ext| lower.ends_with(ext)) {
+        if let Some(msg) = line_break_guard_message(source, lone_cr_allowed) {
+            return directive_guard_result(msg);
+        }
+    }
     // Fail-closed directive guard: `@sighash` / `@embedAlways` COMMENTS are
     // read only on the TypeScript (.runar.ts) surface; the eight non-TS surface
     // parsers below ignore comments, so a comment directive there would be

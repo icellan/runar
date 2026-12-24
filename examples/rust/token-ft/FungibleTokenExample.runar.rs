@@ -20,7 +20,7 @@ use runar::prelude::*;
 ///
 /// # Companion-parent merge (W8 / SoloMerge)
 ///
-/// Authenticates the companion via `other_parent_tx`. Input count is not
+/// Authenticates the companion via `other_parent_tx` (supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes; any other parent fails the walk). Input count is not
 /// identity. Pin:
 /// `packages/runar-testing/src/__tests__/w8-token-ft-solo-merge-known-broken.test.ts`.
 ///

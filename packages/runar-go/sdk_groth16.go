@@ -22,8 +22,9 @@ import (
 // from a normal Rúnar contract:
 //
 //   - One constructor arg, the owner public key (F-233). The verifying key
-//     and public inputs are baked into the script at compile time; the owner
-//     is spliced in at deploy, and every spend must carry the owner's
+//     is baked into the script at compile time, and so are the public inputs
+//     that are pinned (`runarc groth16-wa` requires every one to be pinned,
+//     via --pub); the owner is spliced in at deploy, and every spend must carry the owner's
 //     signature over the spending transaction (`<ownerPubKey>
 //     OP_CHECKSIGVERIFY` opens the script). Without it a valid spend's
 //     witness, once public, could be replayed into a tx paying anyone.

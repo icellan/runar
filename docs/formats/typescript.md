@@ -40,7 +40,7 @@ export class P2PKH extends SmartContract {
 - Exactly one contract class per source file.
 - Imports come from `runar-lang` (the developer-facing package). The compiler does not load the runtime; it only parses the import to validate names.
 - The class must extend `SmartContract` or `StatefulSmartContract`.
-- Constructors must call `super(...)` as the first statement, passing every property in declaration order.
+- Constructors must call `super(...)` as the first statement, passing every property that has no declaration initializer, in declaration order.
 
 ---
 
@@ -232,7 +232,10 @@ Built-ins are imported from `runar-lang`. The type checker rejects calls to anyt
 | `checkPreimage` | `(pre: SigHashPreimage) => boolean` | BIP-143 preimage check (auto-injected for stateful). |
 | `verifyRabinSig` | `(msg, sig, pad, pk) => boolean` | Rabin signature verification. |
 | `verifyWOTS` | `(msg, sig, pubkey) => boolean` | WOTS+ one-time signature (~10 KB script). |
-| `verifySLHDSA_SHA2_{128,192,256}{s,f}` | `(msg, sig, pubkey) => boolean` | SLH-DSA / FIPS 205 (200–900 KB scripts). |
+| `verifySLHDSA_SHA2_{128s,128f}` | `(msg, sig, pubkey) => boolean` | SLH-DSA-SHA2-128s/128f, FIPS 205 (about 190–530 KB scripts). |
+| `verifySLHDSA_SHA2_{192,256}{s,f}` | `(msg, sig, pubkey) => boolean` | SHA-256-only variant at the SLH-DSA-SHA2-192/256 shapes; not FIPS 205 (see note). About 275–790 KB scripts. |
+
+> **The 192/256 SLH-DSA functions are SHA-256-only, not FIPS 205.** FIPS 205 needs SHA-512 for those parameter sets, which Bitcoin Script cannot express (issue #137). A standard SLH-DSA-SHA2-192/256 signature will not verify; see [language-reference.md](../language-reference.md). The 128s/128f functions are FIPS 205 (SHA-256).
 
 ### Hashing
 
@@ -253,8 +256,10 @@ Built-ins are imported from `runar-lang`. The type checker rejects calls to anyt
 > Its output matches the official BLAKE3 KATs across all seven compilers for
 > every input in that range. Bitcoin Script is loop-free, so multi-block /
 > arbitrary-length tree hashing (> 64 bytes) is out of scope. `blake3Compress`
-> exposes the raw single-block compression primitive (`block_len = 64`) for
-> callers that drive their own block schedule. BLAKE3 is little-endian: a 4-byte
+> exposes the raw compression with fixed parameters (`block_len = 64`,
+> `counter = 0`, `flags = CHUNK_START | CHUNK_END | ROOT`) and takes only
+> `(chainingValue, block)`, so it cannot chain blocks or compress a tree parent
+> node. It is not a way to hash longer messages. BLAKE3 is little-endian: a 4-byte
 > Script byte-string is already a little-endian 32-bit word, and the digest is
 > emitted little-endian.
 
@@ -449,7 +454,7 @@ Every Rúnar compiler parses `.runar.ts` natively. Cross-tier conformance (Stack
 ## Style
 
 - No decorators — TypeScript's own `public`, `private`, `readonly` keywords cover all expressiveness Rúnar needs.
-- Constructor must call `super(...)` as the first statement and pass every property in declaration order.
+- Constructor must call `super(...)` as the first statement and pass every property that has no declaration initializer, in declaration order.
 - `assert()` is the only control-flow primitive; there is no `revert` or `throw`.
 - Only `runar-lang` built-ins and contract methods may be called. Any other identifier (`Math.floor`, `console.log`, third-party imports) fails typecheck.
 - Single-file contracts: one class per `.runar.ts` source.

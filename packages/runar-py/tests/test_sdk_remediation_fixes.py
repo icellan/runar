@@ -356,5 +356,72 @@ def _merge_artifact() -> RunarArtifact:
                       is_public=True, uses_code_part=False),
         ]),
         script='51',
-        state_fields=[StateField(name='count', type='bigint', index=0)],
+        state_fields=[StateField(name='count', type='bigint', index=0, initial_value=0)],
     )
+
+
+def _tx_inputs_and_output_sats(raw_hex: str) -> tuple[list[tuple[str, int]], int]:
+    """(outpoints as (display txid, vout), total output satoshis) of a raw tx."""
+    b = bytes.fromhex(raw_hex)
+
+    def varint(i: int) -> tuple[int, int]:
+        n = b[i]
+        if n < 0xFD:
+            return n, i + 1
+        w = {0xFD: 2, 0xFE: 4, 0xFF: 8}[n]
+        return int.from_bytes(b[i + 1:i + 1 + w], 'little'), i + 1 + w
+
+    n_in, i = varint(4)
+    outpoints: list[tuple[str, int]] = []
+    for _ in range(n_in):
+        txid = b[i:i + 32][::-1].hex()
+        vout = int.from_bytes(b[i + 32:i + 36], 'little')
+        outpoints.append((txid, vout))
+        sl, i = varint(i + 36)
+        i += sl + 4
+    n_out, i = varint(i)
+    total = 0
+    for _ in range(n_out):
+        total += int.from_bytes(b[i:i + 8], 'little')
+        sl, i = varint(i + 8)
+        i += sl
+    return outpoints, total
+
+
+class TestIssue144CallFundingSizesCovenantInput:
+    """A merge-shaped call spends a covenant input whose unlock embeds a ~20 KB
+    parent tx. Funding selection must size that input, or it picks one UTXO
+    too few and the tx pays less than its size at the node's fee rate.
+
+    Proves: at 500 sat/kB a 20,000-byte ByteString arg needs more than one
+    10,000-sat funding UTXO, both are selected, and the tx pays at least
+    half a satoshi per byte (500 sat/kB). Does NOT prove: the other tiers, the
+    multi-covenant-input merge fee (test_n296_merge_per_input_sig.py), or a
+    live node.
+    """
+
+    def test_large_parent_tx_arg_selects_both_funding_utxos_and_pays_fee_floor(self):
+        signer = MockSigner()
+        provider = MockProvider.always_ack('testnet')
+        provider.set_fee_rate(500)
+        contract = RunarContract(_merge_artifact(), [])
+        # One UTXO to deploy from, then exactly the two funding UTXOs the call
+        # may spend. Deploy first so the deploy input is not a candidate.
+        provider.add_utxo(signer.get_address(), _make_utxo(5_000, 9))
+        contract.deploy(provider, signer, DeployOptions(satoshis=1_000))
+        funding = [_make_utxo(10_000, 1), _make_utxo(10_000, 2)]
+        for u in funding:
+            provider.add_utxo(signer.get_address(), u)
+
+        prepared = contract.prepare_call('merge', ['ab' * 20_000], provider, signer, CallOptions())
+
+        outpoints, out_sats = _tx_inputs_and_output_sats(prepared.tx_hex)
+        spent = {(u.txid, u.output_index) for u in funding}
+        assert spent <= set(outpoints), f'both funding UTXOs must be spent, inputs={outpoints}'
+        tx_len = len(prepared.tx_hex) // 2
+        assert tx_len > 20_000
+        in_sats = 1_000 + sum(u.satoshis for u in funding)
+        extra = [o for o in outpoints[1:] if o not in spent]
+        assert not extra, f'unexpected extra inputs {extra}'
+        paid = in_sats - out_sats
+        assert paid >= tx_len // 2, f'paid {paid} sat for a {tx_len}-byte tx at 500 sat/kB'

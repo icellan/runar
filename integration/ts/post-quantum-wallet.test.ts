@@ -30,16 +30,66 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { Transaction, LockingScript, UnlockingScript } from '@bsv/sdk';
 import { compileContract } from './helpers/compile.js';
-import { RunarContract } from 'runar-sdk';
+import { RunarContract, encodePushData } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
+import type { TestWallet } from './helpers/wallet.js';
 import { wotsKeygen, wotsSign, wotsPubKeyHex } from './helpers/crypto.js';
+import type { WOTSKeyPair } from './helpers/crypto.js';
 import { createHash } from 'node:crypto';
-import { createProvider } from './helpers/node.js';
+import { createProvider, expectNodeRejected, rpcCall } from './helpers/node.js';
 
 function hash160hex(data: Buffer): string {
   const sha = createHash('sha256').update(data).digest();
   return createHash('ripemd160').update(sha).digest('hex');
+}
+
+/** The deterministic WOTS+ keypair the spend tests commit to. */
+function testKeypair(): { kp: WOTSKeyPair; pubSeed: Buffer } {
+  const seed = Buffer.alloc(32);
+  seed[0] = 0x42;
+  const pubSeed = Buffer.alloc(32);
+  pubSeed[0] = 0x01;
+  return { kp: wotsKeygen(seed, pubSeed), pubSeed };
+}
+
+/**
+ * Deploy the wallet and build the transaction that spends it, ECDSA-signed.
+ *
+ * `contract.call()` cannot drive this contract: the WOTS+ signature is an
+ * ordinary ByteString argument that has to cover the ECDSA signature bytes,
+ * and call() only produces those after the arguments are fixed. So the spend
+ * is built by hand, as integration/go/wots_test.go does: one input (the
+ * contract UTXO), one P2PKH output, sign, then WOTS-sign the signature.
+ *
+ * The unlocking script is not part of the BIP-143 preimage, so the ECDSA
+ * signature made here stays valid whatever `unlock()` later attaches.
+ */
+async function deployAndSignSpend(provider: ReturnType<typeof createProvider>, wallet: TestWallet, kp: WOTSKeyPair) {
+  const artifact = compileContract('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts');
+  const contract = new RunarContract(artifact, [wallet.pubKeyHash, hash160hex(kp.pk)]);
+  await contract.deploy(provider, wallet.signer, { satoshis: 10000 });
+  expect(contract.getUtxo()).toBeTruthy();
+  const utxo = contract.getUtxo()!;
+
+  const tx = new Transaction();
+  tx.addInput({ sourceTXID: utxo.txid, sourceOutputIndex: utxo.outputIndex, unlockingScript: new UnlockingScript(), sequence: 0xffffffff });
+  tx.addOutput({ satoshis: 9000, lockingScript: LockingScript.fromHex('76a914' + wallet.pubKeyHash + '88ac') });
+
+  const ecdsaSigHex = await wallet.signer.sign(tx.toHex(), 0, utxo.script, utxo.satoshis);
+
+  /** Attach <wotsSig> <wotsPubKey> <ecdsaSig> <ecdsaPubKey> and return the tx. */
+  const unlock = (wotsSig: Buffer): Transaction => {
+    tx.inputs[0]!.unlockingScript = UnlockingScript.fromHex(
+      encodePushData(wotsSig.toString('hex')) +
+        encodePushData(wotsPubKeyHex(kp)) +
+        encodePushData(ecdsaSigHex) +
+        encodePushData(wallet.pubKeyHex),
+    );
+    return tx;
+  };
+  return { ecdsaSig: Buffer.from(ecdsaSigHex, 'hex'), unlock };
 }
 
 describe('PostQuantumWallet', () => {
@@ -102,75 +152,56 @@ describe('PostQuantumWallet', () => {
     expect(deployTxid).toBeTruthy();
   });
 
+  // The three tests below broadcast a real spending transaction, so the node
+  // executes the ~10 KB locking script. They prove the compiled verifyWOTS
+  // accepts an honest signature and refuses the two forgeries tried here.
+  // They do not prove WOTS+ is unforgeable in general, and the signer is this
+  // suite's own helpers/crypto.ts, not an independent implementation.
+
   it('should deploy and spend with valid ECDSA + WOTS+ signatures', async () => {
-    const artifact = compileContract('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts');
-
     const provider = createProvider();
-    const { signer, pubKeyHash } = await createFundedWallet(provider);
+    const wallet = await createFundedWallet(provider);
+    const { kp, pubSeed } = testKeypair();
 
-    // --- Step 1: Generate WOTS+ keypair ---
-    const seed = Buffer.alloc(32);
-    seed[0] = 0x42;
-    const pubSeed = Buffer.alloc(32);
-    pubSeed[0] = 0x01;
-    const kp = wotsKeygen(seed, pubSeed);
+    const { ecdsaSig, unlock } = await deployAndSignSpend(provider, wallet, kp);
 
-    // --- Step 2: Deploy the contract ---
-    const wotsPubKeyHashHex = hash160hex(kp.pk);
-    const contract = new RunarContract(artifact, [pubKeyHash, wotsPubKeyHashHex]);
-    await contract.deploy(provider, signer, { satoshis: 10000 });
+    // WOTS+ signs the ECDSA signature bytes (DER + sighash flag).
+    const tx = unlock(wotsSign(ecdsaSig, kp.sk, pubSeed));
 
-    // --- Step 3: Call spend with all four arguments ---
-    // The SDK handles the two-pass signing: it first builds the tx with
-    // dummy args to get the sighash, then signs and rebuilds.
-    // For the WOTS+ sig, we pass a callback that signs the ECDSA sig bytes.
-    //
-    // Note: contract.call computes the ECDSA sig internally via the signer,
-    // then the WOTS sig needs to cover those ECDSA sig bytes. This requires
-    // raw tx construction since the SDK call() doesn't support this pattern.
-    //
-    // For now, we test deployment only. Full spend requires raw tx construction
-    // similar to the Go integration test (BuildSpendTx → SignInput → WOTSSign).
-    expect(contract.getUtxo()).toBeTruthy();
+    const txid = await provider.broadcast(tx);
+    expect(txid).toHaveLength(64);
+    const mined = (await rpcCall('getrawtransaction', txid, true)) as { confirmations?: number };
+    expect(mined.confirmations ?? 0).toBeGreaterThanOrEqual(1);
   });
 
   it('should reject spend with tampered signature', async () => {
-    const artifact = compileContract('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts');
-
     const provider = createProvider();
-    const { signer, pubKeyHash } = await createFundedWallet(provider);
+    const wallet = await createFundedWallet(provider);
+    const { kp, pubSeed } = testKeypair();
 
-    const seed = Buffer.alloc(32);
-    seed[0] = 0x42;
-    const pubSeed = Buffer.alloc(32);
-    pubSeed[0] = 0x01;
-    const kp = wotsKeygen(seed, pubSeed);
+    const { ecdsaSig, unlock } = await deployAndSignSpend(provider, wallet, kp);
 
-    const wotsPubKeyHashHex = hash160hex(kp.pk);
-    const contract = new RunarContract(artifact, [pubKeyHash, wotsPubKeyHashHex]);
-    await contract.deploy(provider, signer, { satoshis: 10000 });
+    // An otherwise honest spend with one WOTS+ chain value corrupted: the
+    // ECDSA half still verifies, so only verifyWOTS can refuse it.
+    const tampered = Buffer.from(wotsSign(ecdsaSig, kp.sk, pubSeed));
+    tampered[100] ^= 0xff;
 
-    // Contract is deployed; tampered spend would require raw tx construction
-    expect(contract.getUtxo()).toBeTruthy();
+    await expectNodeRejected(provider, () => provider.broadcast(unlock(tampered)));
   });
 
   it('should reject spend with wrong message', async () => {
-    const artifact = compileContract('examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts');
-
     const provider = createProvider();
-    const { signer, pubKeyHash } = await createFundedWallet(provider);
+    const wallet = await createFundedWallet(provider);
+    const { kp, pubSeed } = testKeypair();
 
-    const seed = Buffer.alloc(32);
-    seed[0] = 0x42;
-    const pubSeed = Buffer.alloc(32);
-    pubSeed[0] = 0x01;
-    const kp = wotsKeygen(seed, pubSeed);
+    const { ecdsaSig, unlock } = await deployAndSignSpend(provider, wallet, kp);
 
-    const wotsPubKeyHashHex = hash160hex(kp.pk);
-    const contract = new RunarContract(artifact, [pubKeyHash, wotsPubKeyHashHex]);
-    await contract.deploy(provider, signer, { satoshis: 10000 });
+    // The attack the contract exists to stop: a valid ECDSA signature the
+    // WOTS+ key holder never authorised. The WOTS+ signature is genuine, but
+    // over different bytes than the ECDSA signature presented.
+    const otherMsg = Buffer.from(ecdsaSig);
+    otherMsg[0] ^= 0xff;
 
-    // Contract is deployed; wrong-message spend would require raw tx construction
-    expect(contract.getUtxo()).toBeTruthy();
+    await expectNodeRejected(provider, () => provider.broadcast(unlock(wotsSign(otherMsg, kp.sk, pubSeed))));
   });
 });

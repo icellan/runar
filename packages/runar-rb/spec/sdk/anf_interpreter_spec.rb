@@ -986,8 +986,9 @@ RSpec.describe 'Runar::SDK::ANFInterpreter' do
       expect(mod.to_int('100')).to eq(100)
     end
 
-    it 'returns 0 for non-numeric strings' do
-      expect(mod.to_int('hello')).to eq(0)
+    # F-0161: this pinned the fabricated 0; a non-numeric string is now refused.
+    it 'refuses non-numeric strings (was: returns 0)' do
+      expect { mod.to_int('hello') }.to raise_error(/not a number/)
     end
   end
 

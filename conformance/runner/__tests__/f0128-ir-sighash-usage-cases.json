@@ -1,0 +1,4324 @@
+{
+  "_comment": "F-0128: the @sighash field-usage rules (#123) on the --ir path. Each 'refuse' case is the TS lowerer's ANF for a source the frontend refuses under sighash-validate (lowered without validate); every tier's --ir path must refuse it with 'error' verbatim. Each 'accept' case is the frontend's own ANF for an accepted source; every tier must compile it. Generated once from 'src'; conformance/runner/__tests__/f0128-ir-sighash-usage.test.ts re-checks that each 'src' is still refused / accepted by the source compiler.",
+  "refuse": [
+    {
+      "name": "none-extract-output-hash",
+      "file": "none-extract-output-hash.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass NoneOutputHash extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  /** @sighash NONE|FORKID */\n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(extractOutputHash(pre) === this.expected);\n  }\n}\n",
+      "ir": {
+        "contractName": "NoneOutputHash",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 66
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 66
+          }
+        ],
+        "parentClass": "SmartContract"
+      },
+      "error": "IR validation: method 'spend' declares sigHashType 66: 'extractOutputHash' reads hashOutputs, which NONE zeroes"
+    },
+    {
+      "name": "acp-extract-hash-prevouts",
+      "file": "acp-extract-hash-prevouts.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass AcpPrevouts extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  /** @sighash ALL|ANYONECANPAY|FORKID */\n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(extractHashPrevouts(pre) === this.expected);\n  }\n}\n",
+      "ir": {
+        "contractName": "AcpPrevouts",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 193
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractHashPrevouts",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 193
+          }
+        ],
+        "parentClass": "SmartContract"
+      },
+      "error": "IR validation: method 'spend' declares sigHashType 193: 'extractHashPrevouts' reads hashPrevouts, which ANYONECANPAY zeroes; the covenant cannot constrain the input set"
+    },
+    {
+      "name": "acp-helper-extract-hash-prevouts",
+      "file": "acp-helper-extract-hash-prevouts.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass AcpHelper extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  private prevouts(p: SigHashPreimage): ByteString { return extractHashPrevouts(p); }\n  /** @sighash ALL|ANYONECANPAY|FORKID */\n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(this.prevouts(pre) === this.expected);\n  }\n}\n",
+      "ir": {
+        "contractName": "AcpHelper",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "prevouts",
+            "params": [
+              {
+                "name": "p",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "p"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "extractHashPrevouts",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 193
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@this"
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "method_call",
+                  "object": "t4",
+                  "method": "prevouts",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t5",
+                  "right": "t6",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "assert",
+                  "value": "t7"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 193
+          }
+        ],
+        "parentClass": "SmartContract"
+      },
+      "error": "IR validation: method 'spend' declares sigHashType 193: 'extractHashPrevouts' reads hashPrevouts, which ANYONECANPAY zeroes; the covenant cannot constrain the input set"
+    },
+    {
+      "name": "single-extract-hash-sequence",
+      "file": "single-extract-hash-sequence.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass SingleSequence extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  /** @sighash SINGLE|FORKID */\n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(extractHashSequence(pre) === this.expected);\n  }\n}\n",
+      "ir": {
+        "contractName": "SingleSequence",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 67
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractHashSequence",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 67
+          }
+        ],
+        "parentClass": "SmartContract"
+      },
+      "error": "IR validation: method 'spend' declares sigHashType 67: 'extractHashSequence' reads hashSequence, which every mode other than SIGHASH_ALL zeroes"
+    },
+    {
+      "name": "none-state-continuation",
+      "file": "none-state-continuation.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass NoneCounter extends StatefulSmartContract {\n  n: bigint;\n  constructor(n: bigint) { super(n); this.n = n; }\n  /** @sighash NONE|FORKID */\n  public bump(): void { this.n = this.n + 1n; }\n}\n",
+      "ir": {
+        "contractName": "NoneCounter",
+        "properties": [
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          },
+          {
+            "name": "_spentOutpointHash",
+            "type": "Sha256",
+            "readonly": false,
+            "initialValue": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "bump",
+            "params": [
+              {
+                "name": "_changePKH",
+                "type": "Ripemd160"
+              },
+              {
+                "name": "_changeAmount",
+                "type": "bigint"
+              },
+              {
+                "name": "_newAmount",
+                "type": "bigint"
+              },
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 66
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 66
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "+",
+                  "left": "t10",
+                  "right": "t11"
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t12"
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "call",
+                  "func": "extractAmount",
+                  "args": [
+                    "t14"
+                  ]
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_newAmount"
+                }
+              },
+              {
+                "name": "t17",
+                "value": {
+                  "kind": "bin_op",
+                  "op": ">=",
+                  "left": "t16",
+                  "right": "t15"
+                }
+              },
+              {
+                "name": "t18",
+                "value": {
+                  "kind": "assert",
+                  "value": "t17"
+                }
+              },
+              {
+                "name": "t19",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_changePKH"
+                }
+              },
+              {
+                "name": "t20",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_changeAmount"
+                }
+              },
+              {
+                "name": "t21",
+                "value": {
+                  "kind": "load_const",
+                  "value": 0
+                }
+              },
+              {
+                "name": "t22",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "!==",
+                  "left": "t20",
+                  "right": "t21"
+                }
+              },
+              {
+                "name": "t25",
+                "value": {
+                  "kind": "if",
+                  "cond": "t22",
+                  "then": [
+                    {
+                      "name": "t23",
+                      "value": {
+                        "kind": "call",
+                        "func": "buildChangeOutput",
+                        "args": [
+                          "t19",
+                          "t20"
+                        ]
+                      }
+                    }
+                  ],
+                  "else": [
+                    {
+                      "name": "t24",
+                      "value": {
+                        "kind": "load_const",
+                        "value": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "t26",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t27",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutpoint",
+                  "args": [
+                    "t26"
+                  ]
+                }
+              },
+              {
+                "name": "t28",
+                "value": {
+                  "kind": "call",
+                  "func": "sha256",
+                  "args": [
+                    "t27"
+                  ]
+                }
+              },
+              {
+                "name": "t29",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "_spentOutpointHash",
+                  "value": "t28"
+                }
+              },
+              {
+                "name": "t30",
+                "value": {
+                  "kind": "get_state_script"
+                }
+              },
+              {
+                "name": "t31",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t32",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_newAmount"
+                }
+              },
+              {
+                "name": "t33",
+                "value": {
+                  "kind": "call",
+                  "func": "computeStateOutput",
+                  "args": [
+                    "t31",
+                    "t30",
+                    "t32"
+                  ]
+                }
+              },
+              {
+                "name": "t34",
+                "value": {
+                  "kind": "call",
+                  "func": "cat",
+                  "args": [
+                    "t33",
+                    "t25"
+                  ]
+                }
+              },
+              {
+                "name": "t35",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t34"
+                  ]
+                }
+              },
+              {
+                "name": "t36",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t37",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t36"
+                  ]
+                }
+              },
+              {
+                "name": "t38",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t35",
+                  "right": "t37",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t39",
+                "value": {
+                  "kind": "assert",
+                  "value": "t38",
+                  "isAutoInjectedStateCheck": true
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 66
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      },
+      "error": "IR validation: method 'bump' declares sigHashType 66: the method binds a state continuation through hashOutputs, but NONE commits to no outputs"
+    },
+    {
+      "name": "none-add-output",
+      "file": "none-add-output.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass NoneAddOutput extends StatefulSmartContract {\n  n: bigint;\n  constructor(n: bigint) { super(n); this.n = n; }\n  /** @sighash NONE|FORKID */\n  public emit(): void { this.addOutput(1000n, this.n); }\n}\n",
+      "ir": {
+        "contractName": "NoneAddOutput",
+        "properties": [
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "emit",
+            "params": [
+              {
+                "name": "_changePKH",
+                "type": "Ripemd160"
+              },
+              {
+                "name": "_changeAmount",
+                "type": "bigint"
+              },
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 66
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 66
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1000
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "add_output",
+                  "satoshis": "t10",
+                  "stateValues": [
+                    "t11"
+                  ],
+                  "preimage": ""
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_changePKH"
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_changeAmount"
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "load_const",
+                  "value": 0
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "!==",
+                  "left": "t14",
+                  "right": "t15"
+                }
+              },
+              {
+                "name": "t19",
+                "value": {
+                  "kind": "if",
+                  "cond": "t16",
+                  "then": [
+                    {
+                      "name": "t17",
+                      "value": {
+                        "kind": "call",
+                        "func": "buildChangeOutput",
+                        "args": [
+                          "t13",
+                          "t14"
+                        ]
+                      }
+                    }
+                  ],
+                  "else": [
+                    {
+                      "name": "t18",
+                      "value": {
+                        "kind": "load_const",
+                        "value": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "t20",
+                "value": {
+                  "kind": "call",
+                  "func": "cat",
+                  "args": [
+                    "t12",
+                    "t19"
+                  ]
+                }
+              },
+              {
+                "name": "t21",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t20"
+                  ]
+                }
+              },
+              {
+                "name": "t22",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t23",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t22"
+                  ]
+                }
+              },
+              {
+                "name": "t24",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t21",
+                  "right": "t23",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t25",
+                "value": {
+                  "kind": "assert",
+                  "value": "t24",
+                  "isAutoInjectedStateCheck": true
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 66
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      },
+      "error": "IR validation: method 'emit' declares sigHashType 66: the method binds a state continuation through hashOutputs, but NONE commits to no outputs"
+    },
+    {
+      "name": "none-stateful-terminal-extract-output-hash",
+      "file": "none-stateful-terminal-extract-output-hash.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass NoneTerminal extends StatefulSmartContract {\n  readonly h: ByteString;\n  n: bigint;\n  constructor(h: ByteString, n: bigint) { super(h, n); this.h = h; this.n = n; }\n  /** @sighash NONE|FORKID */\n  public close(): void { assert(extractOutputHash(this.txPreimage) === this.h); }\n}\n",
+      "ir": {
+        "contractName": "NoneTerminal",
+        "properties": [
+          {
+            "name": "h",
+            "type": "ByteString",
+            "readonly": true
+          },
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "h",
+                "type": "ByteString"
+              },
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0",
+                    "t1"
+                  ]
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "h",
+                  "value": "t3"
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t5"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "close",
+            "params": [
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 66
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 66
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t10"
+                  ]
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h"
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t11",
+                  "right": "t12",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "assert",
+                  "value": "t13"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 66
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      },
+      "error": "IR validation: method 'close' declares sigHashType 66: 'extractOutputHash' reads hashOutputs, which NONE zeroes"
+    },
+    {
+      "name": "single-two-add-output",
+      "file": "single-two-add-output.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass SingleSplit extends StatefulSmartContract {\n  count: bigint;\n  constructor(count: bigint) { super(count); this.count = count; }\n  /** @sighash SINGLE|FORKID */\n  public split(): void {\n    this.addOutput(1000n, this.count);\n    this.addOutput(2000n, this.count);\n  }\n}\n",
+      "ir": {
+        "contractName": "SingleSplit",
+        "properties": [
+          {
+            "name": "count",
+            "type": "bigint",
+            "readonly": false
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "count",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "count"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "count"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "count",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "split",
+            "params": [
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 67
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 67
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1000
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "count"
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "add_output",
+                  "satoshis": "t10",
+                  "stateValues": [
+                    "t11"
+                  ],
+                  "preimage": ""
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "load_const",
+                  "value": 2000
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "count"
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "add_output",
+                  "satoshis": "t13",
+                  "stateValues": [
+                    "t14"
+                  ],
+                  "preimage": ""
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "call",
+                  "func": "cat",
+                  "args": [
+                    "t12",
+                    "t15"
+                  ]
+                }
+              },
+              {
+                "name": "t17",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t16"
+                  ]
+                }
+              },
+              {
+                "name": "t18",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t19",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t18"
+                  ]
+                }
+              },
+              {
+                "name": "t20",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t17",
+                  "right": "t19",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t21",
+                "value": {
+                  "kind": "assert",
+                  "value": "t20",
+                  "isAutoInjectedStateCheck": true
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 67
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      },
+      "error": "IR validation: method 'split' declares sigHashType 67: SINGLE commits only to the output at this input's index, but the method binds 2 outputs"
+    },
+    {
+      "name": "single-mutate-plus-data-output",
+      "file": "single-mutate-plus-data-output.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass SingleData extends StatefulSmartContract {\n  n: bigint;\n  constructor(n: bigint) { super(n); this.n = n; }\n  /** @sighash SINGLE|FORKID */\n  public bump(): void {\n    this.n = this.n + 1n;\n    this.addDataOutput(0n, \"6a\");\n  }\n}\n",
+      "ir": {
+        "contractName": "SingleData",
+        "properties": [
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          },
+          {
+            "name": "_spentOutpointHash",
+            "type": "Sha256",
+            "readonly": false,
+            "initialValue": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "bump",
+            "params": [
+              {
+                "name": "_newAmount",
+                "type": "bigint"
+              },
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 67
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 67
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "+",
+                  "left": "t10",
+                  "right": "t11"
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t12"
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "load_const",
+                  "value": 0
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "load_const",
+                  "value": "6a"
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "add_data_output",
+                  "satoshis": "t14",
+                  "scriptBytes": "t15"
+                }
+              },
+              {
+                "name": "t17",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t18",
+                "value": {
+                  "kind": "call",
+                  "func": "extractAmount",
+                  "args": [
+                    "t17"
+                  ]
+                }
+              },
+              {
+                "name": "t19",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_newAmount"
+                }
+              },
+              {
+                "name": "t20",
+                "value": {
+                  "kind": "bin_op",
+                  "op": ">=",
+                  "left": "t19",
+                  "right": "t18"
+                }
+              },
+              {
+                "name": "t21",
+                "value": {
+                  "kind": "assert",
+                  "value": "t20"
+                }
+              },
+              {
+                "name": "t22",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t23",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutpoint",
+                  "args": [
+                    "t22"
+                  ]
+                }
+              },
+              {
+                "name": "t24",
+                "value": {
+                  "kind": "call",
+                  "func": "sha256",
+                  "args": [
+                    "t23"
+                  ]
+                }
+              },
+              {
+                "name": "t25",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "_spentOutpointHash",
+                  "value": "t24"
+                }
+              },
+              {
+                "name": "t26",
+                "value": {
+                  "kind": "get_state_script"
+                }
+              },
+              {
+                "name": "t27",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t28",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_newAmount"
+                }
+              },
+              {
+                "name": "t29",
+                "value": {
+                  "kind": "call",
+                  "func": "computeStateOutput",
+                  "args": [
+                    "t27",
+                    "t26",
+                    "t28"
+                  ]
+                }
+              },
+              {
+                "name": "t30",
+                "value": {
+                  "kind": "call",
+                  "func": "cat",
+                  "args": [
+                    "t29",
+                    "t16"
+                  ]
+                }
+              },
+              {
+                "name": "t31",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t30"
+                  ]
+                }
+              },
+              {
+                "name": "t32",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t33",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t32"
+                  ]
+                }
+              },
+              {
+                "name": "t34",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t31",
+                  "right": "t33",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t35",
+                "value": {
+                  "kind": "assert",
+                  "value": "t34",
+                  "isAutoInjectedStateCheck": true
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 67
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      },
+      "error": "IR validation: method 'bump' declares sigHashType 67: SINGLE commits only to the output at this input's index, but the method binds 2 outputs"
+    },
+    {
+      "name": "acp-prev-output-script",
+      "file": "acp-prev-output-script.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass AcpCompanion extends StatefulSmartContract {\n  readonly h0: ByteString;\n  n: bigint;\n  constructor(h0: ByteString, n: bigint) { super(h0, n); this.h0 = h0; this.n = n; }\n  /** @sighash ALL|ANYONECANPAY|FORKID */\n  public coSpend(): void {\n    const s = extractPrevOutputScript(1n, this.h0);\n    assert(len(s) > 0n);\n  }\n}\n",
+      "ir": {
+        "contractName": "AcpCompanion",
+        "properties": [
+          {
+            "name": "h0",
+            "type": "ByteString",
+            "readonly": true
+          },
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "h0",
+                "type": "ByteString"
+              },
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h0"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0",
+                    "t1"
+                  ]
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h0"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "h0",
+                  "value": "t3"
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t5"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "coSpend",
+            "params": [
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              },
+              {
+                "name": "_prevOutScript_1",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 193
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 193
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_prevOutScript_1"
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h0"
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t10"
+                  ]
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t12",
+                  "right": "t11",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "assert",
+                  "value": "t13"
+                }
+              },
+              {
+                "name": "s",
+                "value": {
+                  "kind": "load_const",
+                  "value": "@ref:t10"
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "call",
+                  "func": "len",
+                  "args": [
+                    "s"
+                  ]
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "load_const",
+                  "value": 0
+                }
+              },
+              {
+                "name": "t17",
+                "value": {
+                  "kind": "bin_op",
+                  "op": ">",
+                  "left": "t15",
+                  "right": "t16"
+                }
+              },
+              {
+                "name": "t18",
+                "value": {
+                  "kind": "assert",
+                  "value": "t17"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 193
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      },
+      "error": "IR validation: method 'coSpend' declares sigHashType 193: 'extractPrevOutputScript' binds a companion input's prevout script, but ANYONECANPAY zeroes hashPrevouts, so the input set is unconstrained"
+    },
+    {
+      "name": "single-require-output-p2pkh",
+      "file": "single-require-output-p2pkh.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass SinglePay extends StatefulSmartContract {\n  readonly pkh: Addr;\n  n: bigint;\n  constructor(pkh: Addr, n: bigint) { super(pkh, n); this.pkh = pkh; this.n = n; }\n  /** @sighash SINGLE|FORKID */\n  public pay(): void {\n    requireOutputP2PKH(0n, this.pkh, 1000n);\n    this.addOutput(500n, this.n);\n  }\n}\n",
+      "ir": {
+        "contractName": "SinglePay",
+        "properties": [
+          {
+            "name": "pkh",
+            "type": "Addr",
+            "readonly": true
+          },
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "pkh",
+                "type": "Addr"
+              },
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "pkh"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0",
+                    "t1"
+                  ]
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "pkh"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "pkh",
+                  "value": "t3"
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t5"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "pay",
+            "params": [
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              },
+              {
+                "name": "_serialisedOutputs",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 67
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 67
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_serialisedOutputs"
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t10"
+                  ]
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t12"
+                  ]
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t11",
+                  "right": "t13",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "assert",
+                  "value": "t14"
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "pkh"
+                }
+              },
+              {
+                "name": "t17",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1000
+                }
+              },
+              {
+                "name": "t18",
+                "value": {
+                  "kind": "load_const",
+                  "value": 8
+                }
+              },
+              {
+                "name": "t19",
+                "value": {
+                  "kind": "call",
+                  "func": "num2bin",
+                  "args": [
+                    "t17",
+                    "t18"
+                  ]
+                }
+              },
+              {
+                "name": "t20",
+                "value": {
+                  "kind": "load_const",
+                  "value": "1976a914"
+                }
+              },
+              {
+                "name": "t21",
+                "value": {
+                  "kind": "load_const",
+                  "value": "88ac"
+                }
+              },
+              {
+                "name": "t22",
+                "value": {
+                  "kind": "call",
+                  "func": "cat",
+                  "args": [
+                    "t19",
+                    "t20"
+                  ]
+                }
+              },
+              {
+                "name": "t23",
+                "value": {
+                  "kind": "call",
+                  "func": "cat",
+                  "args": [
+                    "t22",
+                    "t16"
+                  ]
+                }
+              },
+              {
+                "name": "t24",
+                "value": {
+                  "kind": "call",
+                  "func": "cat",
+                  "args": [
+                    "t23",
+                    "t21"
+                  ]
+                }
+              },
+              {
+                "name": "t25",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_serialisedOutputs"
+                }
+              },
+              {
+                "name": "t26",
+                "value": {
+                  "kind": "load_const",
+                  "value": 0
+                }
+              },
+              {
+                "name": "t27",
+                "value": {
+                  "kind": "load_const",
+                  "value": 34
+                }
+              },
+              {
+                "name": "t28",
+                "value": {
+                  "kind": "call",
+                  "func": "substr",
+                  "args": [
+                    "t25",
+                    "t26",
+                    "t27"
+                  ]
+                }
+              },
+              {
+                "name": "t29",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t28",
+                  "right": "t24",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t30",
+                "value": {
+                  "kind": "assert",
+                  "value": "t29"
+                }
+              },
+              {
+                "name": "t31",
+                "value": {
+                  "kind": "load_const",
+                  "value": 500
+                }
+              },
+              {
+                "name": "t32",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t33",
+                "value": {
+                  "kind": "add_output",
+                  "satoshis": "t31",
+                  "stateValues": [
+                    "t32"
+                  ],
+                  "preimage": ""
+                }
+              },
+              {
+                "name": "t34",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t33"
+                  ]
+                }
+              },
+              {
+                "name": "t35",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t36",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t35"
+                  ]
+                }
+              },
+              {
+                "name": "t37",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t34",
+                  "right": "t36",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t38",
+                "value": {
+                  "kind": "assert",
+                  "value": "t37",
+                  "isAutoInjectedStateCheck": true
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 67
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      },
+      "error": "IR validation: method 'pay' declares sigHashType 67: 'requireOutputP2PKH' asserts an output at a fixed index, but SINGLE commits only to the output at this input's index"
+    }
+  ],
+  "accept": [
+    {
+      "name": "all-explicit-extract-output-hash",
+      "file": "all-explicit-extract-output-hash.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass AllOutputHash extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  /** @sighash ALL|FORKID */\n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(extractOutputHash(pre) === this.expected);\n  }\n}\n",
+      "ir": {
+        "contractName": "AllOutputHash",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0"
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              }
+            ],
+            "isPublic": true
+          }
+        ],
+        "parentClass": "SmartContract"
+      }
+    },
+    {
+      "name": "default-extract-hash-prevouts",
+      "file": "default-extract-hash-prevouts.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass DefaultPrevouts extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  \n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(extractHashPrevouts(pre) === this.expected);\n  }\n}\n",
+      "ir": {
+        "contractName": "DefaultPrevouts",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0"
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractHashPrevouts",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              }
+            ],
+            "isPublic": true
+          }
+        ],
+        "parentClass": "SmartContract"
+      }
+    },
+    {
+      "name": "acp-extract-outpoint",
+      "file": "acp-extract-outpoint.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass AcpOutpoint extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  /** @sighash ALL|ANYONECANPAY|FORKID */\n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(extractOutpoint(pre) === this.expected);\n  }\n}\n",
+      "ir": {
+        "contractName": "AcpOutpoint",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 193
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutpoint",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 193
+          }
+        ],
+        "parentClass": "SmartContract"
+      }
+    },
+    {
+      "name": "single-mutate-only",
+      "file": "single-mutate-only.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass SingleCounter extends StatefulSmartContract {\n  n: bigint;\n  constructor(n: bigint) { super(n); this.n = n; }\n  /** @sighash SINGLE|FORKID */\n  public bump(): void { this.n = this.n + 1n; }\n}\n",
+      "ir": {
+        "contractName": "SingleCounter",
+        "properties": [
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "bump",
+            "params": [
+              {
+                "name": "_newAmount",
+                "type": "bigint"
+              },
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 67
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 67
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "+",
+                  "left": "t10",
+                  "right": "t11"
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t12"
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "call",
+                  "func": "extractAmount",
+                  "args": [
+                    "t14"
+                  ]
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_newAmount"
+                }
+              },
+              {
+                "name": "t17",
+                "value": {
+                  "kind": "bin_op",
+                  "op": ">=",
+                  "left": "t16",
+                  "right": "t15"
+                }
+              },
+              {
+                "name": "t18",
+                "value": {
+                  "kind": "assert",
+                  "value": "t17"
+                }
+              },
+              {
+                "name": "t19",
+                "value": {
+                  "kind": "get_state_script"
+                }
+              },
+              {
+                "name": "t20",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t21",
+                "value": {
+                  "kind": "load_param",
+                  "name": "_newAmount"
+                }
+              },
+              {
+                "name": "t22",
+                "value": {
+                  "kind": "call",
+                  "func": "computeStateOutput",
+                  "args": [
+                    "t20",
+                    "t19",
+                    "t21"
+                  ]
+                }
+              },
+              {
+                "name": "t23",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t22"
+                  ]
+                }
+              },
+              {
+                "name": "t24",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t25",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t24"
+                  ]
+                }
+              },
+              {
+                "name": "t26",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t23",
+                  "right": "t25",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t27",
+                "value": {
+                  "kind": "assert",
+                  "value": "t26",
+                  "isAutoInjectedStateCheck": true
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 67
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      }
+    },
+    {
+      "name": "none-checkpreimage-only",
+      "file": "none-checkpreimage-only.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass NoneTerminal extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  /** @sighash NONE|FORKID */\n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(len(this.expected) > 0n);\n  }\n}\n",
+      "ir": {
+        "contractName": "NoneTerminal",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 66
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "len",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 0
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": ">",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 66
+          }
+        ],
+        "parentClass": "SmartContract"
+      }
+    },
+    {
+      "name": "none-acp-extract-outpoint",
+      "file": "none-acp-extract-outpoint.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass NoneAcpOutpoint extends SmartContract {\n  readonly expected: ByteString;\n  constructor(expected: ByteString) { super(expected); this.expected = expected; }\n  /** @sighash NONE|ANYONECANPAY|FORKID */\n  public spend(pre: SigHashPreimage): void {\n    assert(checkPreimage(pre));\n    assert(extractOutpoint(pre) === this.expected);\n  }\n}\n",
+      "ir": {
+        "contractName": "NoneAcpOutpoint",
+        "properties": [
+          {
+            "name": "expected",
+            "type": "ByteString",
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "expected",
+                "type": "ByteString"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "expected",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "spend",
+            "params": [
+              {
+                "name": "pre",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 194
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "pre"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutpoint",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "expected"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 194
+          }
+        ],
+        "parentClass": "SmartContract"
+      }
+    },
+    {
+      "name": "none-stateful-terminal",
+      "file": "none-stateful-terminal.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass NoneStatefulTerminal extends StatefulSmartContract {\n  readonly h: ByteString;\n  n: bigint;\n  constructor(h: ByteString, n: bigint) { super(h, n); this.h = h; this.n = n; }\n  /** @sighash NONE|FORKID */\n  public close(): void { assert(extractOutpoint(this.txPreimage) === this.h); }\n}\n",
+      "ir": {
+        "contractName": "NoneStatefulTerminal",
+        "properties": [
+          {
+            "name": "h",
+            "type": "ByteString",
+            "readonly": true
+          },
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "h",
+                "type": "ByteString"
+              },
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0",
+                    "t1"
+                  ]
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "h",
+                  "value": "t3"
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t5"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "close",
+            "params": [
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 66
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 66
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutpoint",
+                  "args": [
+                    "t10"
+                  ]
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "h"
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t11",
+                  "right": "t12",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "assert",
+                  "value": "t13"
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 66
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      }
+    },
+    {
+      "name": "single-one-add-output",
+      "file": "single-one-add-output.runar.ts",
+      "src": "import { SmartContract, StatefulSmartContract, assert, checkPreimage, extractOutputHash, extractHashPrevouts, extractHashSequence, extractOutpoint, extractPrevOutputScript, requireOutputP2PKH, len } from \"runar-lang\";\nimport type { ByteString, SigHashPreimage, Addr } from \"runar-lang\";\n\nclass SingleSettle extends StatefulSmartContract {\n  n: bigint;\n  constructor(n: bigint) { super(n); this.n = n; }\n  /** @sighash SINGLE|FORKID */\n  public settle(): void { this.addOutput(1000n, this.n); }\n}\n",
+      "ir": {
+        "contractName": "SingleSettle",
+        "properties": [
+          {
+            "name": "n",
+            "type": "bigint",
+            "readonly": false
+          }
+        ],
+        "methods": [
+          {
+            "name": "constructor",
+            "params": [
+              {
+                "name": "n",
+                "type": "bigint"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "call",
+                  "func": "super",
+                  "args": [
+                    "t0"
+                  ]
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "n",
+                  "value": "t2"
+                }
+              }
+            ],
+            "isPublic": false
+          },
+          {
+            "name": "settle",
+            "params": [
+              {
+                "name": "txPreimage",
+                "type": "SigHashPreimage"
+              }
+            ],
+            "body": [
+              {
+                "name": "t0",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t1",
+                "value": {
+                  "kind": "check_preimage",
+                  "preimage": "t0",
+                  "sighashFlag": 67
+                }
+              },
+              {
+                "name": "t2",
+                "value": {
+                  "kind": "assert",
+                  "value": "t1"
+                }
+              },
+              {
+                "name": "t3",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t4",
+                "value": {
+                  "kind": "call",
+                  "func": "extractSigHashType",
+                  "args": [
+                    "t3"
+                  ]
+                }
+              },
+              {
+                "name": "t5",
+                "value": {
+                  "kind": "load_const",
+                  "value": 67
+                }
+              },
+              {
+                "name": "t6",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t4",
+                  "right": "t5"
+                }
+              },
+              {
+                "name": "t7",
+                "value": {
+                  "kind": "assert",
+                  "value": "t6"
+                }
+              },
+              {
+                "name": "t8",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t9",
+                "value": {
+                  "kind": "deserialize_state",
+                  "preimage": "t8"
+                }
+              },
+              {
+                "name": "t10",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1000
+                }
+              },
+              {
+                "name": "t11",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "n"
+                }
+              },
+              {
+                "name": "t12",
+                "value": {
+                  "kind": "add_output",
+                  "satoshis": "t10",
+                  "stateValues": [
+                    "t11"
+                  ],
+                  "preimage": ""
+                }
+              },
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "call",
+                  "func": "hash256",
+                  "args": [
+                    "t12"
+                  ]
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "load_param",
+                  "name": "txPreimage"
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "call",
+                  "func": "extractOutputHash",
+                  "args": [
+                    "t14"
+                  ]
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "bin_op",
+                  "op": "===",
+                  "left": "t13",
+                  "right": "t15",
+                  "result_type": "bytes"
+                }
+              },
+              {
+                "name": "t17",
+                "value": {
+                  "kind": "assert",
+                  "value": "t16",
+                  "isAutoInjectedStateCheck": true
+                }
+              }
+            ],
+            "isPublic": true,
+            "sigHashType": 67
+          }
+        ],
+        "parentClass": "StatefulSmartContract"
+      }
+    }
+  ]
+}

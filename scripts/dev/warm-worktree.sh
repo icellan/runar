@@ -26,13 +26,40 @@ mkdir -p "$LOCKS"
 run() { if [ -n "${HEAVY:-}" ]; then "$HEAVY" bash -c "$*"; else bash -c "$*"; fi; }
 
 build() {  # $1 = worktree path, $2 = full|incremental
+  # Every step ends in `|| return 1`: `claim` calls this from an `if`, where
+  # `set -e` is off, so without it only the last step's status would count.
   local w=$1
-  run "cd '$w' && pnpm install --frozen-lockfile --prefer-offline >/dev/null && pnpm run build >/dev/null"
-  run "cd '$w/conformance' && npm install --silent --prefer-offline"
-  run "cd '$w/compilers/go' && go build -o runar-go ."
-  run "cd '$w/compilers/rust' && cargo build --release -q"
-  run "cd '$w/compilers/zig' && zig build -Doptimize=ReleaseSafe"
-  run "cd '$w/compilers/java' && ./gradlew jar --no-daemon -q"
+  run "cd '$w' && pnpm install --frozen-lockfile --prefer-offline >/dev/null && pnpm run build >/dev/null" || return 1
+  run "cd '$w/conformance' && npm ci --silent --prefer-offline" || return 1
+  run "cd '$w/compilers/go' && go build -o runar-go ." || return 1
+  run "cd '$w/compilers/rust' && cargo build --release -q" || return 1
+  run "cd '$w/compilers/zig' && zig build -Doptimize=ReleaseSafe" || return 1
+  run "cd '$w/compilers/java' && ./gradlew jar --no-daemon -q" || return 1
+}
+
+# A claim that fails after taking the lock must not strand the worktree.
+# $1 = worktree, $2 = pool name, $3 = branch, $4 = base, $5 = reason,
+# $6 = 1 when this claim created the branch (only then may it be dropped).
+# A clean checkout is put back on the base and the branch this claim created
+# is dropped; a dirty one is left exactly as it is (its changes are not ours to
+# discard) and described in failed-claims.log. Either way the lock is released.
+fail_claim() {
+  local w=$1 n=$2 br=$3 base=$4 why=$5 created=${6:-0}
+  echo "claim of $n for $br failed: $why" >&2
+  if [ -z "$(git -C "$w" status --porcelain)" ]; then
+    if [ "$created" = 1 ]; then
+      git -C "$w" switch -q --detach "$base" || true
+      git -C "$MAIN" branch -q -D "$br" 2>/dev/null || true
+    fi
+  else
+    {
+      echo "$(date +%FT%T) $n $br: $why"
+      echo "  HEAD=$(git -C "$w" rev-parse HEAD) branch=$(git -C "$w" rev-parse --abbrev-ref HEAD)"
+      git -C "$w" status --porcelain | sed 's/^/  /'
+    } >> "$LOCKS/failed-claims.log"
+    echo "$n left dirty; recovery state recorded in $LOCKS/failed-claims.log" >&2
+  fi
+  rm -rf "$LOCKS/$n"
 }
 
 is_claimed() { [ -d "$LOCKS/$1" ]; }
@@ -67,8 +94,15 @@ case "${1:-status}" in
       [ -z "$(git -C "$w" status --porcelain)" ] || continue
       if mkdir "$LOCKS/$n" 2>/dev/null; then
         echo "$br $(date +%FT%T)" > "$LOCKS/$n/by"
-        git -C "$w" switch -q -C "$br" "$base"
-        [ "${WARM_NO_BUILD:-0}" = 1 ] || build "$w" incremental >&2
+        # -c, not -C: claim takes a NEW branch; -C would reset an existing one.
+        if ! git -C "$w" switch -q -c "$br" "$base"; then
+          fail_claim "$w" "$n" "$br" "$base" "cannot create branch $br (does it already exist?)"
+          exit 1
+        fi
+        if [ "${WARM_NO_BUILD:-0}" != 1 ] && ! build "$w" incremental >&2; then
+          fail_claim "$w" "$n" "$br" "$base" "incremental build failed" 1
+          exit 1
+        fi
         echo "$w"
         exit 0
       fi

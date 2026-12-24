@@ -334,3 +334,82 @@ describe('ANF interpreter strict mode — assert enforcement', () => {
       .toThrow(RunarSdk.AssertionFailureError);
   });
 });
+
+// ---------------------------------------------------------------------------
+// F-0004: asserts that live in a PRIVATE helper.
+//
+// A private method is not inlined in the ANF: the public body holds a
+// `method_call` and the interpreter recurses into the helper body. That
+// recursion used to drop the strict context, so the helper ran lenient and
+// every assert in it was skipped: `executeStrict` reported a spend valid that
+// the deployed script aborts on.
+//
+// Same contract as makeGuardANF, with both bounds checks moved into
+// `check(amount)`. The shape (load_const "@this" + method_call, helper reading
+// its param via load_param) is what 04-anf-lower emits for `this.check(amount)`.
+//
+// Proves: strict mode enforces a failing assert inside a private helper, and
+// lenient mode still skips it. Does NOT prove anything about crypto built-ins
+// in a helper (see anf-interpreter-real-crypto.spec.ts) or about the six other
+// SDK tiers' interpreters.
+// ---------------------------------------------------------------------------
+
+function makeHelperGuardANF(): ANFProgram {
+  return {
+    contractName: 'HelperGuard',
+    properties: [
+      { name: 'value', type: 'bigint', readonly: false },
+    ],
+    methods: [
+      {
+        name: 'check',
+        params: [{ name: 'amount', type: 'bigint' }],
+        body: [
+          { name: 't0', value: { kind: 'load_param', name: 'amount' } },
+          { name: 't1', value: { kind: 'load_const', value: 0n } },
+          { name: 't2', value: { kind: 'bin_op', op: '>', left: 't0', right: 't1' } },
+          { name: 't3', value: { kind: 'assert', value: 't2' } },
+          { name: 't4', value: { kind: 'load_const', value: 1000n } },
+          { name: 't5', value: { kind: 'bin_op', op: '<', left: 't0', right: 't4' } },
+          { name: 't6', value: { kind: 'assert', value: 't5' } },
+        ],
+        isPublic: false,
+      },
+      {
+        name: 'bump',
+        params: [{ name: 'amount', type: 'bigint' }],
+        body: [
+          { name: 't0', value: { kind: 'load_param', name: 'amount' } },
+          { name: 't1', value: { kind: 'load_const', value: '@this' } },
+          { name: 't2', value: { kind: 'method_call', object: 't1', method: 'check', args: ['t0'] } },
+          { name: 't3', value: { kind: 'load_prop', name: 'value' } },
+          { name: 't4', value: { kind: 'bin_op', op: '+', left: 't3', right: 't0' } },
+          { name: 't5', value: { kind: 'update_prop', name: 'value', value: 't4' } },
+        ],
+        isPublic: true,
+      },
+    ],
+  };
+}
+
+describe('ANF interpreter strict mode — asserts inside a private helper (F-0004)', () => {
+  const anf = makeHelperGuardANF();
+
+  it('control: a valid amount passes through the helper', () => {
+    expect(executeStrict(anf, 'bump', { value: 10n }, { amount: 5n }).state.value).toBe(15n);
+  });
+
+  it('throws AssertionFailureError when the first helper assert fails (amount=0)', () => {
+    expect(() => executeStrict(anf, 'bump', { value: 10n }, { amount: 0n }))
+      .toThrow(AssertionFailureError);
+  });
+
+  it('throws AssertionFailureError when the second helper assert fails (amount=5000)', () => {
+    expect(() => executeStrict(anf, 'bump', { value: 10n }, { amount: 5000n }))
+      .toThrow(AssertionFailureError);
+  });
+
+  it('lenient computeNewState still skips helper asserts', () => {
+    expect(computeNewState(anf, 'bump', { value: 10n }, { amount: 0n }).value).toBe(10n);
+  });
+});

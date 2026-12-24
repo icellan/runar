@@ -153,7 +153,7 @@ class WalletProviderTest {
     // ------------------------------------------------------------------
 
     @Test
-    void derivationPathOverrideRoutesToAlternateKey() {
+    void derivationPathOverrideRoutesToAlternateKey() throws Exception {
         LocalSigner k0 = new LocalSigner(PRIV);
         LocalSigner k1 = LocalSigner.random(new java.security.SecureRandom());
 
@@ -180,6 +180,13 @@ class WalletProviderTest {
         // The two signatures must differ (different keys) but both verify.
         assertFalse(Arrays.equals(sig0, sig1));
 
+        // F-0899: "both verify" was only a comment. Each signature must verify
+        // under the key of the path that signed it, and not under the other.
+        assertTrue(verifies(k0.pubKey(), digest, sig0), "default-path signature must verify under key 0");
+        assertTrue(verifies(k1.pubKey(), digest, sig1), "override-path signature must verify under key 1");
+        assertFalse(verifies(k1.pubKey(), digest, sig0), "default-path signature must not verify under key 1");
+        assertFalse(verifies(k0.pubKey(), digest, sig1), "override-path signature must not verify under key 0");
+
         assertEquals(1, wallet.signCount("runar/m/0"));
         assertEquals(1, wallet.signCount("runar/m/1"));
     }
@@ -197,6 +204,14 @@ class WalletProviderTest {
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
+
+    private static boolean verifies(byte[] pubKey, byte[] digest, byte[] der) throws Exception {
+        BigInteger[] rs = decodeDer(der);
+        ECPoint pub = LocalSigner.DOMAIN.getCurve().decodePoint(pubKey);
+        ECDSASigner verifier = new ECDSASigner();
+        verifier.init(false, new ECPublicKeyParameters(pub, LocalSigner.DOMAIN));
+        return verifier.verifySignature(digest, rs[0], rs[1]);
+    }
 
     private static BigInteger[] decodeDer(byte[] der) throws Exception {
         try (ASN1InputStream in = new ASN1InputStream(der)) {

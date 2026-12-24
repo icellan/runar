@@ -82,6 +82,7 @@ pub fn expand(allocator: Allocator, contract: ContractNode) ExpandError!Result {
 
     var ctx = Ctx{
         .allocator = allocator,
+        .methods = contract.methods,
         .errors = .empty,
         .array_map = .empty,
         .synthetic_arrays = .empty,
@@ -158,7 +159,15 @@ fn familyOfElementType(t: RunarType) ?[]const u8 {
 fn familyOfLiteral(expr: Expression) ?[]const u8 {
     if (validate.isToByteStringLiteral(expr)) return "ByteString";
     return switch (expr) {
-        .literal_int => "bigint",
+        // F-0405: an integer past i64 parses as `.literal_bigint`, and
+        // `-<integer literal>` is a literal initializer too (validate.zig's
+        // `isLiteralExpression`); without these arms neither had a family and
+        // such an element in a boolean or ByteString slot was never judged.
+        .literal_int, .literal_bigint => "bigint",
+        .unary_op => |u| if (u.op == .negate) switch (u.operand) {
+            .literal_int, .literal_bigint => "bigint",
+            else => null,
+        } else null,
         .literal_bool => "boolean",
         .literal_bytes => "ByteString",
         else => null,
@@ -185,6 +194,10 @@ const Ctx = struct {
     array_map: std.StringHashMapUnmanaged(*ArrayMeta),
     synthetic_arrays: std.StringHashMapUnmanaged(*ArrayMeta),
     temp_counter: u32,
+    /// F-0412: the contract's methods. ANF lowering lowers a bare `name(...)`
+    /// call to a `method_call` when `name` is one of them, so for the N-048
+    /// order guard such a call may write state.
+    methods: []const MethodNode,
     /// N-048: evaluation-order state for the statement being rewritten. A
     /// computed index is hoisted to a `const __idx_K` in front of its whole
     /// statement, which is only sound when nothing the statement evaluates
@@ -395,6 +408,18 @@ const Ctx = struct {
                 // `FixedArray<bigint, 2> = [1n, true]` and emitted a DIFFERENT
                 // program (the boolean became the number 1, a hex literal
                 // became a byte string under OP_ADD).
+                // F-0406: an array literal has no literal family, so the check
+                // below never judged one in a scalar slot; the slot kept it as
+                // an initializer ANF lowering cannot read, and silently became
+                // a constructor parameter. (No `continue`: `chain` above is
+                // owned by the property appended below, as on the nested
+                // error path.)
+                if (slot_init) |si| if (si == .array_literal) {
+                    try self.pushErrorFmt(
+                        "Property '{s}' initializer element {d} is an array literal, but the FixedArray element type is '{s}'",
+                        .{ meta.root_name, i, typeDisplayName(meta.element) },
+                    );
+                };
                 if (slot_init) |si| {
                     const want = familyOfElementType(meta.element);
                     const got = familyOfLiteral(si);
@@ -796,11 +821,21 @@ const Ctx = struct {
         // so hoisted names are allocated as before; for the N-048 order checks
         // the value's nested reads are judged as if the target index had
         // already been evaluated. The target index itself is evaluated first.
-        self.order_effect = exprHasEffect(ia.index);
+        self.order_effect = exprHasEffect(self.methods, ia.index);
         self.order_read = exprHasRead(ia.index);
         const new_val = try self.rewriteExpression(&prelude, value);
         self.resetOrder();
         const new_idx = try self.rewriteExpression(&prelude, ia.index);
+
+        // F-0535: a literal too wide for i64 is still a literal index, and
+        // always out of range.
+        if (asOversizeLiteralIndex(new_idx)) |big| {
+            try self.pushErrorFmt(
+                "Index {s}{s} is out of range for FixedArray of length {d}",
+                .{ big.sign, big.digits, meta.length },
+            );
+            return;
+        }
 
         // Literal index — direct assignment.
         if (asLiteralIndex(new_idx)) |lit| {
@@ -834,7 +869,7 @@ const Ctx = struct {
         // A side-effecting value is hoisted to `__val_K` in front of the
         // dispatch, which reads a pure (unhoisted) index only afterwards: that
         // would move the value's effect ahead of the index read (N-048).
-        if (isPureReference(new_idx) and exprHasEffect(value)) {
+        if (isPureReference(new_idx) and exprHasEffect(self.methods, value)) {
             try self.pushError(HOIST_ORDER_DIAGNOSTIC);
         }
 
@@ -895,6 +930,9 @@ const Ctx = struct {
                 // lowered to OP_ADD instead of OP_CAT.
                 new_call.* = ce.*;
                 new_call.args = new_args;
+                // F-0412: a bare call that names a contract method is a method
+                // call (ANF lowering resolves it so), and may write state.
+                if (isContractMethod(self.methods, ce.callee)) self.order_effect = true;
                 return .{ .call = new_call };
             },
             .method_call => |mc| {
@@ -1045,6 +1083,15 @@ const Ctx = struct {
 
         const meta = self.array_map.get(base_name.?) orelse self.synthetic_arrays.get(base_name.?).?;
 
+        // F-0535: see asOversizeLiteralIndex.
+        if (asOversizeLiteralIndex(ia.index)) |big| {
+            try self.pushErrorFmt(
+                "Index {s}{s} is out of range for FixedArray of length {d}",
+                .{ big.sign, big.digits, meta.length },
+            );
+            return .{ .literal_int = 0 };
+        }
+
         if (asLiteralIndex(ia.index)) |lit| {
             self.order_read = true;
             if (lit < 0 or lit >= meta.length) {
@@ -1085,10 +1132,15 @@ const Ctx = struct {
         const base_name = self.tryResolveArrayBase(ia.object) orelse return false;
         const meta = self.array_map.get(base_name) orelse self.synthetic_arrays.get(base_name) orelse return false;
         if (asLiteralIndex(ia.index) != null) return false;
+        // F-0535: the expression form reports an oversize literal index.
+        if (asOversizeLiteralIndex(ia.index) != null) return false;
         if (meta.slot_is_array) return false;
 
         var prelude: std.ArrayListUnmanaged(Statement) = .empty;
-        const idx_ref = try self.rewriteAndHoistIndex(&prelude, ia.index);
+        const raw_idx = try self.rewriteAndHoistIndex(&prelude, ia.index);
+        // F-0168: only a dispatch (length >= 2) compares the index, so the
+        // copy is made only then; a length-1 read keeps its bare index.
+        const idx_ref = if (meta.length >= 2) try self.hoistIfNamesTarget(&prelude, raw_idx, target) else raw_idx;
 
         try out.appendSlice(self.allocator, prelude.items);
 
@@ -1309,6 +1361,33 @@ const Ctx = struct {
         return null;
     }
 
+    /// F-0168: copy a bare identifier or property index into a fresh
+    /// `__idx_K` when it names the target of a statement-form read. The
+    /// fallback assignment writes the target before the dispatch compares the
+    /// index, so `x = this.arr[x]` and `this.st = this.next[this.st]` would
+    /// compare the overwritten value, and a shadowing `const x = this.arr[x]`
+    /// the new binding. Mirrors the TS reference.
+    fn hoistIfNamesTarget(
+        self: *Ctx,
+        prelude: *std.ArrayListUnmanaged(Statement),
+        idx_ref: Expression,
+        target: Expression,
+    ) !Expression {
+        const same = switch (idx_ref) {
+            .identifier => |a| target == .identifier and std.mem.eql(u8, a, target.identifier),
+            .property_access => |a| target == .property_access and std.mem.eql(u8, a.property, target.property_access.property),
+            else => false,
+        };
+        if (!same) return idx_ref;
+        const name = try self.freshName("idx");
+        try prelude.append(self.allocator, .{ .const_decl = .{
+            .name = name,
+            .type_info = null,
+            .value = idx_ref,
+        } });
+        return .{ .identifier = name };
+    }
+
     fn hoistIfImpure(
         self: *Ctx,
         prelude: *std.ArrayListUnmanaged(Statement),
@@ -1412,6 +1491,30 @@ fn asLiteralIndex(expr: Expression) ?i64 {
     return null;
 }
 
+/// F-0535: an integer literal too wide for i64 parses as `.literal_bigint`
+/// (decimal text, optionally signed). `asLiteralIndex` does not see it, so such
+/// an index used to take the runtime-index path, whose read dispatch falls back
+/// to the last slot. Every FixedArray length fits in i64, so this literal is
+/// always out of range; the result is its text for the shared diagnostic.
+const OversizeIndex = struct { sign: []const u8, digits: []const u8 };
+
+fn asOversizeLiteralIndex(expr: Expression) ?OversizeIndex {
+    switch (expr) {
+        .literal_bigint => |text| return splitSign(text, false),
+        .unary_op => |uo| {
+            if (uo.op == .negate and uo.operand == .literal_bigint) return splitSign(uo.operand.literal_bigint, true);
+        },
+        else => {},
+    }
+    return null;
+}
+
+fn splitSign(text: []const u8, negate: bool) OversizeIndex {
+    const neg_text = text.len > 0 and text[0] == '-';
+    const digits = if (neg_text) text[1..] else text;
+    return .{ .sign = if (neg_text != negate) "-" else "", .digits = digits };
+}
+
 /// N-048: the one diagnostic every tier emits when hoisting a computed
 /// FixedArray index would reorder evaluation. Shared verbatim with the TS
 /// reference.
@@ -1423,24 +1526,33 @@ const HOIST_ORDER_DIAGNOSTIC = "FixedArray index would be evaluated out of sourc
 
 /// Syntactic: does evaluating `expr` perform a side effect? A method call
 /// (output intrinsic, inlined private method) counts; a `.call` names a
-/// built-in function and does not.
-fn exprHasEffect(expr: Expression) bool {
+/// built-in function and does not, unless (F-0412) its callee names a
+/// contract method, which ANF lowering resolves to a method call.
+fn exprHasEffect(methods: []const MethodNode, expr: Expression) bool {
     return switch (expr) {
         .increment, .decrement, .method_call => true,
         .call => |ce| blk: {
-            for (ce.args) |a| if (exprHasEffect(a)) break :blk true;
+            if (isContractMethod(methods, ce.callee)) break :blk true;
+            for (ce.args) |a| if (exprHasEffect(methods, a)) break :blk true;
             break :blk false;
         },
-        .binary_op => |bo| exprHasEffect(bo.left) or exprHasEffect(bo.right),
-        .unary_op => |uo| exprHasEffect(uo.operand),
-        .ternary => |t| exprHasEffect(t.condition) or exprHasEffect(t.then_expr) or exprHasEffect(t.else_expr),
-        .index_access => |ia| exprHasEffect(ia.object) or exprHasEffect(ia.index),
+        .binary_op => |bo| exprHasEffect(methods, bo.left) or exprHasEffect(methods, bo.right),
+        .unary_op => |uo| exprHasEffect(methods, uo.operand),
+        .ternary => |t| exprHasEffect(methods, t.condition) or exprHasEffect(methods, t.then_expr) or exprHasEffect(methods, t.else_expr),
+        .index_access => |ia| exprHasEffect(methods, ia.object) or exprHasEffect(methods, ia.index),
         .array_literal => |elems| blk: {
-            for (elems) |e| if (exprHasEffect(e)) break :blk true;
+            for (elems) |e| if (exprHasEffect(methods, e)) break :blk true;
             break :blk false;
         },
         else => false,
     };
+}
+
+/// Whether `name` names one of the contract's methods: the test ANF lowering
+/// applies to a bare `name(...)` call before emitting a `method_call`. F-0412.
+fn isContractMethod(methods: []const MethodNode, name: []const u8) bool {
+    for (methods) |m| if (std.mem.eql(u8, m.name, name)) return true;
+    return false;
 }
 
 /// Syntactic: does evaluating `expr` read a non-literal value?
@@ -1472,7 +1584,12 @@ fn exprHasRead(expr: Expression) bool {
 fn isPureReference(expr: Expression) bool {
     return switch (expr) {
         .literal_int, .literal_bigint, .literal_bool, .literal_bytes, .identifier, .property_access => true,
-        .unary_op => |uo| uo.op == .negate and uo.operand == .literal_int,
+        // F-0535: a negated literal of any width is pure. Without the
+        // `.literal_bigint` arm, `this.arr[-<oversize>n]++` bound its index to
+        // a temporary in `desugarIndexIncrement`, so the oversize-literal range
+        // check in `rewriteIndexAssign` never saw a literal and the runtime
+        // dispatch was emitted.
+        .unary_op => |uo| uo.op == .negate and (uo.operand == .literal_int or uo.operand == .literal_bigint),
         else => false,
     };
 }

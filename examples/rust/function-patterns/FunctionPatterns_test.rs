@@ -15,6 +15,27 @@ fn make(balance: Bigint) -> FunctionPatterns {
     }
 }
 
+/// Runs `f` and returns None when it returned, or the panic text when it
+/// panicked. F-1258: a bare #[should_panic] only says that SOMETHING panicked
+/// and cannot look at the contract afterwards, so a rejection test could not
+/// show which guard fired or that the balance survived the refusal.
+fn panic_text<F: FnOnce()>(f: F) -> Option<String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(()) => None,
+        Err(e) => Some(
+            e.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default(),
+        ),
+    }
+}
+
+/// The text assert!(expr) panics with: names the expression that failed.
+fn assert_text(expr: &str) -> String {
+    format!("assertion failed: {expr}")
+}
+
 // ---------------------------------------------------------------------------
 // Public method: deposit
 // ---------------------------------------------------------------------------
@@ -35,16 +56,31 @@ fn test_deposit_multiple() {
     assert_eq!(c.balance, 10600);
 }
 
+// With a valid owner signature the only assertion that can refuse a
+// non-positive deposit is `amount > 0`; the refusal leaves the balance untouched
+// and a neighbouring valid deposit through the same contract is accepted.
 #[test]
-#[should_panic]
 fn test_deposit_rejects_zero() {
-    make(10000).deposit(&alice_sig(), 0);
+    let mut c = make(10000);
+    let sig = alice_sig();
+    assert!(check_sig(&sig, &c.owner), "fixture: owner signature must verify");
+    let msg = panic_text(|| c.deposit(&sig, 0)).expect("a zero deposit was ACCEPTED");
+    assert_eq!(msg, assert_text("amount > 0"));
+    assert_eq!(c.balance, 10000, "a refused deposit changed the balance");
+    c.deposit(&sig, 1);
+    assert_eq!(c.balance, 10001);
 }
 
 #[test]
-#[should_panic]
 fn test_deposit_rejects_negative() {
-    make(10000).deposit(&alice_sig(), -100);
+    let mut c = make(10000);
+    let sig = alice_sig();
+    assert!(check_sig(&sig, &c.owner), "fixture: owner signature must verify");
+    let msg = panic_text(|| c.deposit(&sig, -100)).expect("a negative deposit was ACCEPTED");
+    assert_eq!(msg, assert_text("amount > 0"));
+    assert_eq!(c.balance, 10000, "a refused deposit changed the balance");
+    c.deposit(&sig, 1);
+    assert_eq!(c.balance, 10001);
 }
 
 // ---------------------------------------------------------------------------
@@ -73,17 +109,34 @@ fn test_withdraw_full_balance() {
     assert_eq!(c.balance, 0);
 }
 
+// amount > 0 holds and the owner signature verifies, so the `total <= balance`
+// guard is the one that refuses; the balance is unchanged afterwards.
 #[test]
-#[should_panic]
 fn test_withdraw_insufficient() {
-    make(10000).withdraw(&alice_sig(), 20000, 0);
+    let mut c = make(10000);
+    let sig = alice_sig();
+    assert!(check_sig(&sig, &c.owner), "fixture: owner signature must verify");
+    let msg = panic_text(|| c.withdraw(&sig, 20000, 0)).expect("an overdraft was ACCEPTED");
+    assert_eq!(msg, assert_text("total <= self.balance"));
+    assert_eq!(c.balance, 10000, "a refused withdrawal changed the balance");
+    c.withdraw(&sig, 10000, 0); // neighbouring valid call: the full balance
+    assert_eq!(c.balance, 0);
 }
 
 #[test]
-#[should_panic]
 fn test_withdraw_fee_exceeds_balance() {
-    // 10000 - (10000 + 1% fee of 100 = 10100) -> fail
-    make(10000).withdraw(&alice_sig(), 10000, 100);
+    // 10000 - (10000 + 1% fee of 100 = 10100) -> fail. The amount alone fits
+    // the balance, so only the fee can push the total over: a fee-sensitive overdraft.
+    let mut c = make(10000);
+    let sig = alice_sig();
+    assert!(check_sig(&sig, &c.owner), "fixture: owner signature must verify");
+    let fee = percent_of(10000, 100);
+    assert!(fee == 100 && 10000 + fee > c.balance, "fixture: the fee must push the total over");
+    let msg = panic_text(|| c.withdraw(&sig, 10000, 100)).expect("a fee overdraft was ACCEPTED");
+    assert_eq!(msg, assert_text("total <= self.balance"));
+    assert_eq!(c.balance, 10000, "a refused withdrawal changed the balance");
+    c.withdraw(&sig, 9900, 100); // neighbouring valid call: 9900 + 99 <= 10000
+    assert_eq!(c.balance, 1);
 }
 
 // ---------------------------------------------------------------------------

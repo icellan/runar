@@ -77,4 +77,42 @@ class TestDirectiveGuard < Minitest::Test
     refute(result.error_strings.any? { |m| m.include?('not yet supported') },
            "directive guard tripped on a non-directive identifier: #{result.error_strings}")
   end
+
+  # F-0794: the test above parses a .runar.ts file, where the guard never
+  # fires, and refutes a message ("not yet supported") the compiler never
+  # produces, so it cannot fail. This one uses a surface where the guard IS
+  # armed (.runar.rb) and the real message text. A plain `# sighashType note`
+  # comment (no `@`) must not trip the `@sighash` guard there.
+  def test_non_directive_comment_does_not_trip_guard_on_rb
+    source = <<~RB
+      require 'runar'
+
+      # sighashType note: nothing to do with the @-directive
+      class P2PKH < Runar::SmartContract
+        prop :pub_key_hash, Addr
+
+        def initialize(pub_key_hash)
+          super(pub_key_hash)
+          @pub_key_hash = pub_key_hash
+        end
+
+        runar_public sig: Sig, pub_key: PubKey
+        def unlock(sig, pub_key)
+          assert hash160(pub_key) == @pub_key_hash
+          assert check_sig(sig, pub_key)
+        end
+      end
+    RB
+    result = parse(source, 'P2PKH.runar.rb')
+    refute(result.error_strings.any? { |m| m.include?('@sighash directive (issue #123)') },
+           "directive guard tripped on a non-directive comment: #{result.error_strings}")
+  end
+
+  # Control for the test above: the same surface DOES raise the guard's real
+  # message for an actual `@sighash` comment, so the refutation is not vacuous.
+  def test_guard_message_text_is_the_one_the_refutation_looks_for
+    result = parse("# @sighash SINGLE|FORKID\nclass P2PKH < Runar::SmartContract\nend\n", 'P2PKH.runar.rb')
+    assert(result.error_strings.any? { |m| m.include?('@sighash directive (issue #123)') },
+           "guard message text changed: #{result.error_strings}")
+  end
 end

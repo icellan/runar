@@ -1,6 +1,7 @@
 package runar.compiler.passes;
 
 import java.math.BigInteger;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -176,7 +177,7 @@ public final class AnfLower {
         // lowering for position-dispatch patterns.
         List<AnfMethod> lifted = new ArrayList<>(methods.size());
         for (AnfMethod m : methods) {
-            List<AnfBinding> newBody = liftBranchUpdateProps(m.body());
+            List<AnfBinding> newBody = liftBranchUpdateProps(m.body(), liftMutableProps(contract), !m.isPublic());
             if (m.isPublic()) newBody = dropTerminalIfResults(newBody);
             lifted.add(m.withBody(newBody));
         }
@@ -352,6 +353,7 @@ public final class AnfLower {
         // Constructor
         if (contract.constructor() != null) {
             LowerCtx ctx = new LowerCtx(contract);
+            ctx.liftUntrustedInputs = true;
             for (ParamNode p : contract.constructor().params()) {
                 ctx.registerParamType(p.name(), typeToString(p.type()));
             }
@@ -383,6 +385,7 @@ public final class AnfLower {
         // Methods
         for (MethodNode method : contract.methods()) {
             LowerCtx ctx = new LowerCtx(contract);
+            ctx.liftUntrustedInputs = method.visibility() != Visibility.PUBLIC;
             for (ParamNode p : method.params()) {
                 ctx.registerParamType(p.name(), typeToString(p.type()));
             }
@@ -707,6 +710,13 @@ public final class AnfLower {
         return false;
     }
 
+    /** F-0170: the one diagnostic every tier emits for a local read before a later ++/-- of it. */
+    static String readBeforeIncrementDiagnostic(String name) {
+        return "Local variable '" + name + "' is read and then changed by ++/-- later in the same expression; "
+            + "the read would see the changed value, which is not source order. "
+            + "Copy it into a separate local in an earlier statement first";
+    }
+
     private static boolean expressionReassigns(Expression expr, String name) {
         if (expr == null) {
             return false;
@@ -794,9 +804,32 @@ public final class AnfLower {
             shadowSeq += 1;
             return name + "@" + shadowSeq;
         }
+
+        /**
+         * F-0167: the binding names declared by each inlined helper body being
+         * lowered (innermost last), and every binding name an inlined body that
+         * has already been left declared in this method. A helper that ends on a
+         * named local hands the caller that local's NAME as the call's value, and
+         * the helper's scope is gone by the time a second inline in the same
+         * expression declares the same name, so {@code this.h(a) + this.h(b)} read the
+         * second binding twice. A declaration in an inlined body is therefore
+         * renamed when a FINISHED inlined body already bound its name. A body's
+         * names join the set only when the body is left, so sibling scopes inside
+         * one body keep their names, and a helper inlined once keeps its IR.
+         */
+        final ArrayDeque<Set<String>> inlinedBodies = new ArrayDeque<>();
+        final Set<String> inlinedBindingNames = new HashSet<>();
     }
 
     private static final class LowerCtx {
+        /**
+         * F-0169: this context lowers a method that is not public (a private
+         * helper that stays a {@code method_call}, or the constructor). Its
+         * parameters and the properties it reads hold whatever its caller
+         * passed or stored, so the lift trusts none of them (see
+         * liftSeedWritten).
+         */
+        boolean liftUntrustedInputs = false;
         final List<AnfBinding> bindings = new ArrayList<>();
         int counter = 0;
         final ContractNode contract;
@@ -1131,11 +1164,19 @@ public final class AnfLower {
                 || isLocal(localName(name))
                 || isParam(name)
                 || getParamAlias(name) != null
-                || loopVars.contains(name);
-            if (!inScope) return localName(name);
-            String fresh = methodScope.nextShadowName(name);
-            scopeRenames.put(name, fresh);
-            return fresh;
+                || loopVars.contains(name)
+                // F-0167: taken by an earlier inlined helper body in this method.
+                || (!methodScope.inlinedBodies.isEmpty()
+                    && methodScope.inlinedBindingNames.contains(localName(name)));
+            String binding;
+            if (!inScope) {
+                binding = localName(name);
+            } else {
+                binding = methodScope.nextShadowName(name);
+                scopeRenames.put(name, binding);
+            }
+            if (!methodScope.inlinedBodies.isEmpty()) methodScope.inlinedBodies.peek().add(binding);
+            return binding;
         }
 
         /** N-047: the caller scope saved around an inlined helper body. */
@@ -1158,10 +1199,12 @@ public final class AnfLower {
                 new HashMap<>(localAliases),
                 new HashSet<>(loopVars));
             scopeRenames = new HashMap<>();
+            methodScope.inlinedBodies.push(new HashSet<>());
             return saved;
         }
 
         void leaveInlinedScope(InlinedScopeState saved) {
+            methodScope.inlinedBindingNames.addAll(methodScope.inlinedBodies.pop());
             scopeRenames = saved.scopeRenames();
             localNames.clear();
             localNames.addAll(saved.localNames());
@@ -1183,6 +1226,44 @@ public final class AnfLower {
             }
             // N-360: a renamed parameter is read from its slot, so it is rebound there.
             return isParam(name) ? paramSlot(name) : name;
+        }
+
+        /** F-0170: whether reading {@code name} lowers to the bare binding name a ++/-- of it rebinds. */
+        boolean isBareLocalRead(String name) {
+            String local;
+            String renamed = scopeRenames.get(name);
+            if (renamed != null) {
+                local = renamed;
+            } else if (getParamAlias(name) != null || isParam(name)) {
+                return false;
+            } else {
+                local = localName(name);
+            }
+            return isLocal(local) && getLocalAlias(local) == null && local.equals(localTarget(name));
+        }
+
+        /**
+         * F-0170: a bare read of a local is the local's own binding NAME, and it
+         * is consumed only when its parent operation is emitted, after every later
+         * sibling has been lowered. A later sibling that ++/--es the same local
+         * rebinds that name first, so the earlier read would see the new value
+         * ({@code x + x++}, {@code x += x++}, {@code x === x++}, {@code max(x, x++)},
+         * {@code x + ++x}). Such an expression is refused, the same in every tier.
+         * A read AFTER the update in evaluation order ({@code x++ + x}) is correct
+         * and is not affected; neither is a read through a fresh temp (a
+         * parameter, a property, an if-merged alias).
+         */
+        void refuseReadBeforeIncrement(List<Expression> operands) {
+            for (int i = 0; i + 1 < operands.size(); i++) {
+                if (!(operands.get(i) instanceof Identifier id) || !isBareLocalRead(id.name())) {
+                    continue;
+                }
+                for (int j = i + 1; j < operands.size(); j++) {
+                    if (expressionReassigns(operands.get(j), id.name())) {
+                        throw new IllegalStateException(readBeforeIncrementDiagnostic(id.name()));
+                    }
+                }
+            }
         }
 
         /** N-360: whether {@code name} is the load_param slot of one of this method's parameters. */
@@ -1456,14 +1537,23 @@ public final class AnfLower {
                 } else if (stmt instanceof ForStatement f) {
                     lowerForStatement(f, readsAfter);
                 } else if (stmt instanceof ExpressionStatement e) {
-                    lowerExprToRef(e.expression());
+                    // F-0170: a statement `x++;` has no value, so it never needs
+                    // the old-value copy a postfix expression makes.
+                    if (e.expression() instanceof IncrementExpr inc) {
+                        lowerIncrementExpr(inc, true);
+                    } else if (e.expression() instanceof DecrementExpr dec) {
+                        lowerDecrementExpr(dec, true);
+                    } else {
+                        lowerExprToRef(e.expression());
+                    }
                 } else if (stmt instanceof ReturnStatement r) {
                     if (r.value() != null) {
                         String ref = lowerExprToRef(r.value());
                         // If the returned ref is not the name of the last emitted
                         // binding, emit an explicit load so the return value is
                         // the last (top-of-stack) binding.
-                        if (!bindings.isEmpty() && !bindings.get(bindings.size() - 1).name().equals(ref)) {
+                        // F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+                        if (bindings.isEmpty() || !bindings.get(bindings.size() - 1).name().equals(ref)) {
                             emit(makeLoadConstString("@ref:" + ref));
                         }
                     }
@@ -1643,7 +1733,9 @@ public final class AnfLower {
             // collectUpdateBranches strips a declared block before matching
             // (stripDeclaredResults).
             List<UpdateBranch> lifted =
-                collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings);
+                collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings,
+                    liftWrittenNames(bindings, liftMutableProps(contract),
+                        liftSeedWritten(liftUntrustedInputs, liftMutableProps(contract))));
             boolean willBeLifted = !nested && lifted != null && lifted.size() >= 2;
             boolean declaresResults = !branchHasOutputs
                 && !willBeLifted
@@ -1938,6 +2030,17 @@ public final class AnfLower {
                         + Loop.MAX_LOOP_COUNT + ".");
             }
 
+            // F-0028 backstop. The trip count above comes from the header
+            // alone and the iterator is rebound on every lap, so a body write
+            // to it would be ignored and the source's skipped lap would still
+            // run. The validator refuses this with a location; lowering is
+            // callable without it, so refuse here too.
+            if (stmt.init() != null
+                && !runar.compiler.frontend.LoopVarWrite.find(stmt.body(), stmt.init().name()).isEmpty()) {
+                throw new IllegalStateException(
+                    runar.compiler.frontend.LoopVarWrite.message(stmt.init().name()));
+            }
+
             // The body repeats, so every read anywhere in it is a read that
             // happens after any given statement inside it.
             Set<String> bodyReads = new HashSet<>(readsAfter);
@@ -2080,6 +2183,7 @@ public final class AnfLower {
                         isOr ? be.right() : constant));
                 }
 
+                refuseReadBeforeIncrement(List.of(be.left(), be.right()));
                 String leftRef = lowerExprToRef(be.left());
                 String rightRef = lowerExprToRef(be.right());
                 String resultType = null;
@@ -2112,17 +2216,19 @@ public final class AnfLower {
                 return lowerTernaryExpr(te);
             }
             if (expr instanceof IndexAccessExpr ia) {
+                refuseReadBeforeIncrement(List.of(ia.object(), ia.index()));
                 String objRef = lowerExprToRef(ia.object());
                 String indexRef = lowerExprToRef(ia.index());
                 return emit(new Call("__array_access", List.of(objRef, indexRef)));
             }
             if (expr instanceof IncrementExpr ie) {
-                return lowerIncrementExpr(ie);
+                return lowerIncrementExpr(ie, false);
             }
             if (expr instanceof DecrementExpr de) {
-                return lowerDecrementExpr(de);
+                return lowerDecrementExpr(de, false);
             }
             if (expr instanceof ArrayLiteralExpr al) {
+                refuseReadBeforeIncrement(al.elements());
                 List<String> elementRefs = new ArrayList<>(al.elements().size());
                 for (Expression el : al.elements()) {
                     elementRefs.add(lowerExprToRef(el));
@@ -2207,6 +2313,8 @@ public final class AnfLower {
 
         private String lowerCallExpr(CallExpr e) {
             Expression callee = e.callee();
+            refuseReadBeforeIncrement(e.args());
+            refuseReadBeforeIncrement(flattenAddOutputArgs(e.args()));
 
             // `toByteString('<hex>')` IS the ByteStringLiteral production — see
             // spec/grammar.md section 11:
@@ -2629,8 +2737,16 @@ public final class AnfLower {
             return emit(new If(condRef, thenCtx.bindings, elseCtx.bindings));
         }
 
-        private String lowerIncrementExpr(IncrementExpr e) {
+        private String lowerIncrementExpr(IncrementExpr e, boolean valueDiscarded) {
             String operandRef = lowerExprToRef(e.operand());
+            // F-0170: for a local, the operand's ref is the local's own name, which
+            // the rebind below makes mean the NEW value. A postfix whose value is
+            // used copies the old value to a fresh temp first and yields that temp.
+            String oldRef = operandRef;
+            if (!e.prefix() && !valueDiscarded && e.operand() instanceof Identifier oid
+                && operandRef.equals(localTarget(oid.name()))) {
+                oldRef = emit(makeLoadConstString("@ref:" + operandRef));
+            }
             String oneRef = emit(makeLoadConstInt(BigInteger.ONE));
             String result = emit(new BinOp("+", operandRef, oneRef, null));
 
@@ -2640,11 +2756,19 @@ public final class AnfLower {
             if (e.operand() instanceof PropertyAccessExpr pa) {
                 emit(new UpdateProp(pa.property(), result));
             }
-            return e.prefix() ? result : operandRef;
+            return e.prefix() ? result : oldRef;
         }
 
-        private String lowerDecrementExpr(DecrementExpr e) {
+        private String lowerDecrementExpr(DecrementExpr e, boolean valueDiscarded) {
             String operandRef = lowerExprToRef(e.operand());
+            // F-0170: for a local, the operand's ref is the local's own name, which
+            // the rebind below makes mean the NEW value. A postfix whose value is
+            // used copies the old value to a fresh temp first and yields that temp.
+            String oldRef = operandRef;
+            if (!e.prefix() && !valueDiscarded && e.operand() instanceof Identifier oid
+                && operandRef.equals(localTarget(oid.name()))) {
+                oldRef = emit(makeLoadConstString("@ref:" + operandRef));
+            }
             String oneRef = emit(makeLoadConstInt(BigInteger.ONE));
             String result = emit(new BinOp("-", operandRef, oneRef, null));
 
@@ -2654,7 +2778,7 @@ public final class AnfLower {
             if (e.operand() instanceof PropertyAccessExpr pa) {
                 emit(new UpdateProp(pa.property(), result));
             }
-            return e.prefix() ? result : operandRef;
+            return e.prefix() ? result : oldRef;
         }
 
     }
@@ -2797,9 +2921,9 @@ public final class AnfLower {
 
     /**
      * Child EXPRESSIONS of an expression. Mirrors the reference
-     * {@code collectExpr} descent exactly — note that an increment/decrement
-     * operand is NOT descended into (the reference stops after its property
-     * check).
+     * {@code collectExpr} descent exactly, including an increment/decrement
+     * operand (F-0177: a call can hide in it, as in
+     * {@code this.arr[this.h()]++}).
      */
     private static List<Expression> childExpressions(Expression expr) {
         List<Expression> out = new ArrayList<>();
@@ -2813,6 +2937,10 @@ public final class AnfLower {
             out.add(b.right());
         } else if (expr instanceof UnaryExpr u) {
             out.add(u.operand());
+        } else if (expr instanceof IncrementExpr ie) {
+            out.add(ie.operand());
+        } else if (expr instanceof DecrementExpr de) {
+            out.add(de.operand());
         } else if (expr instanceof TernaryExpr t) {
             out.add(t.condition());
             out.add(t.consequent());
@@ -2889,12 +3017,15 @@ public final class AnfLower {
     private static boolean exprMutatesState(
             Expression expr, Set<String> mutable, ContractNode contract, CalleeQueue q) {
         if (expr == null) return false;
-        // The reference stops here — it does not descend into the operand.
-        if (expr instanceof IncrementExpr ie) {
-            return ie.operand() instanceof PropertyAccessExpr pa && mutable.contains(pa.property());
+        // F-0177: a `++`/`--` of a mutable property is a write; otherwise fall
+        // through and descend into the operand, which can hold a call.
+        if (expr instanceof IncrementExpr ie
+            && ie.operand() instanceof PropertyAccessExpr pa && mutable.contains(pa.property())) {
+            return true;
         }
-        if (expr instanceof DecrementExpr de) {
-            return de.operand() instanceof PropertyAccessExpr pa && mutable.contains(pa.property());
+        if (expr instanceof DecrementExpr de
+            && de.operand() instanceof PropertyAccessExpr pa && mutable.contains(pa.property())) {
+            return true;
         }
         if (expr instanceof CallExpr c) {
             String name = calleeName(c.callee());
@@ -3227,8 +3358,22 @@ public final class AnfLower {
             if (e instanceof IncrementExpr) return 1;
             if (e instanceof DecrementExpr) return -1;
         }
-        // Fall back to the comparison direction for other unit-step spellings
-        // (e.g. `i = i + 1`): `<`/`<=` counts up, `>`/`>=` counts down.
+        // `i = i.plus(ONE)` / `i = i.minus(ONE)` (and zig's `i += 1` / `i -= 1`)
+        // reach the AST as `i = i + 1` / `i = i - 1`. Read the direction off the
+        // operator rather than guessing it from the comparison: a source loop
+        // `i.lt(3); i = i.minus(ONE)` never terminates, and taking the sign from
+        // `<` compiled it as an upward three-lap loop. With the operator's sign
+        // the count computation refuses the mismatch, as it does for `i--` under
+        // `<` and as the Rust (R-029) and Zig tiers already did (F-0053).
+        if (update instanceof AssignmentStatement asg
+                && asg.value() instanceof BinaryExpr bv) {
+            String vop = bv.op().canonical();
+            if (vop.equals("+")) return 1;
+            if (vop.equals("-")) return -1;
+        }
+        // Fall back to the comparison direction for the effect-free no-op
+        // sentinel a while-shaped frontend synthesizes when the source carries
+        // no continue expression: `<`/`<=` counts up, `>`/`>=` counts down.
         if (stmt.condition() instanceof BinaryExpr be) {
             String op = be.op().canonical();
             if (op.equals(">") || op.equals(">=")) return -1;
@@ -3330,9 +3475,154 @@ public final class AnfLower {
             || v instanceof UnaryOp;
     }
 
+    /**
+     * Whether {@code name} is a compiler temp, {@code t<digits>} — the family
+     * reserved-names refuses as a source identifier.
+     */
+    private static boolean isTempName(String name) {
+        if (name.length() < 2 || name.charAt(0) != 't') return false;
+        for (int i = 1; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (ch < '0' || ch > '9') return false;
+        }
+        return true;
+    }
+
+    /**
+     * Whether an arm prefix (or an else-if's condition setup) can be hoisted out
+     * of its arm by {@code liftBranchUpdateProps}: every binding is a pure
+     * computation AND is bound to a compiler temp.
+     *
+     * <p>The temp-name half is F-0027. The lift copies these bindings under
+     * FRESH temp names, so a binding named after a local or a parameter slot —
+     * a reassignment such as {@code k = p + 5n} inside the arm — stopped
+     * rebinding that name, and the excluded {@code if} declared no results
+     * either: code after the chain read the pre-branch value on every path (a
+     * guard bypass, or an unspendable method). Such a chain is not lifted; its
+     * {@code if} declares results like any other.
+     */
     private static boolean allBindingsSideEffectFree(List<AnfBinding> bindings) {
         for (AnfBinding b : bindings) {
+            if (!isTempName(b.name())) return false;
             if (!isSideEffectFree(b.value())) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Binary operators that cannot fail when both operands are minimally
+     * encoded numbers (or, for {@code ===} / {@code !==} with result_type
+     * "bytes", any byte strings: OP_EQUAL never fails), and whose result is
+     * again minimal: OP_ADD / OP_SUB / OP_MUL (the number size limit is out of
+     * reach of any practical spend), the comparisons, OP_BOOLAND / OP_BOOLOR.
+     * {@code +} on bytes is OP_CAT and is not admitted.
+     */
+    private static final Set<String> LIFT_SAFE_BIN_OPS =
+        Set.of("+", "-", "*", "===", "!==", "<", ">", "<=", ">=", "&&", "||");
+
+    /** OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one. */
+    private static final Set<String> LIFT_SAFE_UNARY_OPS = Set.of("!", "-");
+
+    /**
+     * A name no identifier can take: in {@code written}, it marks EVERY
+     * parameter as rebound, so condSetupCannotAbort trusts no load_param.
+     */
+    private static final String LIFT_ALL_PARAMS = "*params";
+
+    /**
+     * The {@code written} set a method's prefix starts from. A public method's
+     * parameters are the spender's own pushes and its properties come from the
+     * deserialized state, so nothing is seeded. A method that is not public (a
+     * private helper that stays a {@code method_call}, or the constructor)
+     * receives its parameters and the mutable property values from its
+     * caller, which may pass a non-minimal number
+     * ({@code this.pick(sel, ~d)}, or {@code this.b = ~d} before the call):
+     * every parameter and every mutable property counts as rebound. Readonly
+     * properties and literals stay trusted.
+     */
+    private static Set<String> liftSeedWritten(boolean untrusted, List<String> mutable) {
+        Set<String> out = new HashSet<>();
+        if (untrusted) {
+            out.add(LIFT_ALL_PARAMS);
+            out.addAll(mutable);
+        }
+        return out;
+    }
+
+    /** The contract's mutable (non-readonly) property names, for liftWrittenNames. */
+    private static List<String> liftMutableProps(ContractNode contract) {
+        List<String> out = new ArrayList<>();
+        for (PropertyNode p : contract.properties()) {
+            if (!p.readonly()) out.add(p.name());
+        }
+        return out;
+    }
+
+    /**
+     * Adds to {@code into} the names a method prefix may have rebound: every
+     * binding that is not a compiler temp (locals, reassigned parameters,
+     * merge temps) and every property an {@code update_prop} writes, at any
+     * depth. A {@code load_param} or {@code load_prop} of such a name reads
+     * whatever was stored there, which need not be a minimal number
+     * ({@code d = ~d}, {@code this.b = ~d}). A {@code method_call} (a private
+     * helper that stays a call) can write any mutable property, so it counts
+     * as writing all of {@code mutable}.
+     */
+    private static Set<String> liftWrittenNames(List<AnfBinding> bindings, List<String> mutable, Set<String> into) {
+        for (AnfBinding b : bindings) {
+            if (!isTempName(b.name())) into.add(b.name());
+            AnfValue v = b.value();
+            if (v instanceof UpdateProp up) {
+                into.add(up.name());
+            } else if (v instanceof MethodCall) {
+                into.addAll(mutable);
+            } else if (v instanceof If iv) {
+                liftWrittenNames(iv.thenBranch(), mutable, into);
+                liftWrittenNames(iv.elseBranch(), mutable, into);
+            } else if (v instanceof Loop lv) {
+                liftWrittenNames(lv.body(), mutable, into);
+            }
+        }
+        return into;
+    }
+
+    /**
+     * Whether an else-if's condition setup provably cannot abort the script
+     * (F-0169). The lift hoists that setup in front of the whole chain, so it
+     * runs on paths where an earlier condition held and the source never
+     * evaluates it: {@code if (d == 0) {...} else if (100 / d > 5) {...}}
+     * divided by zero for d = 0, and {@code const x = ~d; ... else if (x > 5)}
+     * fed a non-minimal number to OP_GREATERTHAN. Fail-closed: every binding
+     * must be a literal, a read of a parameter or property that
+     * {@code written} shows was not rebound before the chain, or a LIFT_SAFE
+     * operator over operands bound earlier in this same setup. Anything else
+     * ({@code /}, {@code %}, shifts, bitwise ops, {@code ~}, a {@code @ref}
+     * alias, a local, an outer temp, a call) keeps the chain un-lifted: it
+     * lowers as a nested {@code if} with declared results, which keeps the
+     * condition inside its arm.
+     */
+    private static boolean condSetupCannotAbort(List<AnfBinding> bindings, Set<String> written) {
+        Set<String> own = new HashSet<>();
+        for (AnfBinding b : bindings) {
+            AnfValue v = b.value();
+            boolean ok;
+            if (v instanceof LoadConst lc) {
+                ok = !(lc.value() instanceof BytesConst bc && bc.hex().startsWith("@ref:"));
+            } else if (v instanceof LoadParam lp) {
+                ok = !written.contains(lp.name()) && !written.contains(LIFT_ALL_PARAMS);
+            } else if (v instanceof LoadProp lp) {
+                ok = !written.contains(lp.name());
+            } else if (v instanceof BinOp bop) {
+                ok = LIFT_SAFE_BIN_OPS.contains(bop.op())
+                    && !(bop.op().equals("+") && "bytes".equals(bop.resultType()))
+                    && own.contains(bop.left()) && own.contains(bop.right());
+            } else if (v instanceof UnaryOp uop) {
+                ok = LIFT_SAFE_UNARY_OPS.contains(uop.op()) && own.contains(uop.operand());
+            } else {
+                ok = false;
+            }
+            if (!ok) return false;
+            own.add(b.name());
         }
         return true;
     }
@@ -3385,7 +3675,7 @@ public final class AnfLower {
     }
 
     private static List<UpdateBranch> collectUpdateBranches(
-        String ifCond, List<AnfBinding> thenBindings, List<AnfBinding> elseBindings) {
+        String ifCond, List<AnfBinding> thenBindings, List<AnfBinding> elseBindings, Set<String> written) {
         BranchUpdate thenUpdate = extractBranchUpdate(thenBindings);
         if (thenUpdate == null) return null;
 
@@ -3400,12 +3690,13 @@ public final class AnfLower {
         AnfBinding lastElse = elseBindings.get(elseBindings.size() - 1);
         if (lastElse.value() instanceof If innerIf) {
             List<AnfBinding> condSetup = new ArrayList<>(elseBindings.subList(0, elseBindings.size() - 1));
-            if (!allBindingsSideEffectFree(condSetup)) return null;
+            if (!allBindingsSideEffectFree(condSetup) || !condSetupCannotAbort(condSetup, written)) return null;
 
             List<UpdateBranch> inner = collectUpdateBranches(
                 innerIf.cond(),
                 stripDeclaredResults(innerIf.thenBranch(), innerIf.results()),
-                stripDeclaredResults(innerIf.elseBranch(), innerIf.results())
+                stripDeclaredResults(innerIf.elseBranch(), innerIf.results()),
+                written
             );
             if (inner == null) return null;
 
@@ -3569,12 +3860,15 @@ public final class AnfLower {
         return value instanceof LoadConst lc && lc.value() instanceof BytesConst bc && want.equals(bc.hex());
     }
 
-    static List<AnfBinding> liftBranchUpdateProps(List<AnfBinding> bindings) {
+    static List<AnfBinding> liftBranchUpdateProps(List<AnfBinding> bindings, List<String> mutable, boolean untrusted) {
         final int[] nextIdx = { maxTempIndex(bindings) + 1 };
         List<AnfBinding> result = new ArrayList<>();
+        // F-0169: names rebound by the bindings before the current one.
+        Set<String> written = liftSeedWritten(untrusted, mutable);
 
         for (AnfBinding binding : bindings) {
             if (!(binding.value() instanceof If ifv)) {
+                liftWrittenNames(List.of(binding), mutable, written);
                 result.add(binding);
                 continue;
             }
@@ -3582,8 +3876,11 @@ public final class AnfLower {
             List<UpdateBranch> branches = collectUpdateBranches(
                 ifv.cond(),
                 stripDeclaredResults(ifv.thenBranch(), ifv.results()),
-                stripDeclaredResults(ifv.elseBranch(), ifv.results())
+                stripDeclaredResults(ifv.elseBranch(), ifv.results()),
+                written
             );
+            // Only now: the chain's own names are not part of its prefix.
+            liftWrittenNames(List.of(binding), mutable, written);
 
             if (branches == null || branches.size() < 2) {
                 result.add(binding);

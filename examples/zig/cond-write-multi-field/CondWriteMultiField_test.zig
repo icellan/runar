@@ -39,6 +39,10 @@ fn runBump(flag: i64, expect_a: i64, expect_b: i64) !void {
 
     try std.testing.expectEqual(@as(usize, 1), ctx.outputs().len);
     try std.testing.expectEqual(@as(i64, 1000), ctx.outputs()[0].satoshis);
+    // F-1250: the contract records exactly the ordered pair (a, b). Check the
+    // value COUNT first so an appended third value cannot hide behind the two
+    // position checks below.
+    try std.testing.expectEqual(@as(usize, 2), ctx.outputs()[0].values.len);
     try expectBigint(ctx.outputs()[0].values[0], expect_a);
     try expectBigint(ctx.outputs()[0].values[1], expect_b);
     try std.testing.expectEqual(expect_a, c.a);

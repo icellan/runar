@@ -2,7 +2,7 @@
 // runar-sdk/contract.ts — Main contract runtime wrapper
 // ---------------------------------------------------------------------------
 
-import type { RunarArtifact, ABIMethod } from 'runar-ir-schema';
+import type { RunarArtifact, ABIMethod, StateField } from 'runar-ir-schema';
 import { InputLimits, pqPubKeyParams, pqPubKeyParamError } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit, InvalidConstructorArgError, MalformedScriptError, WitnessValueMissingError } from './errors.js';
 import type { Provider } from './providers/provider.js';
@@ -504,16 +504,45 @@ export class RunarContract {
 
     if (!restoringFromUtxo) {
       constructorArgs = checkByteStringCtorArgs(artifact, constructorArgs);
+      // F-0162: numeric / boolean params take native values; null is refused for every type.
+      artifact.abi.constructor.params.forEach((p, i) => {
+        const problem = typedArgProblem(p.type, constructorArgs[i], true);
+        if (problem !== null) {
+          throw new InvalidConstructorArgError(
+            `RunarContract: constructor arg '${p.name}' (${p.type}) of ${artifact.contractName} ${problem}`,
+          );
+        }
+      });
       this.constructorArgs = constructorArgs;
       checkPqPubKeyCtorArgs(artifact, constructorArgs);
     }
 
     // Initialize state from constructor args for stateful contracts.
-    // Properties with initialValue use their default; others are matched
-    // to constructor args by name lookup in the ABI constructor params.
+    // F-0182: a field with `initialValue` takes its compile-time default; any
+    // other field is seeded from `constructorArgs[ctorParamIndex]`, the
+    // compiler-declared argument position. Neither `index` (a declaration
+    // position that counts initialized properties) nor a name match (the
+    // constructor parameter may be named differently, or even cross another
+    // property) identifies the argument, so a field that carries neither is
+    // refused rather than guessed.
     if (artifact.stateFields && artifact.stateFields.length > 0) {
       for (const field of artifact.stateFields) {
         const fa = (field as { fixedArray?: { elementType: string; length: number; syntheticNames: string[] } }).fixedArray;
+        const rawInit = (field as { initialValue?: unknown }).initialValue;
+        // `initialValue: null` is the same as absent (as in every other tier).
+        const hasInit = rawInit !== undefined && rawInit !== null;
+        const hasCpi = (field as { ctorParamIndex?: unknown }).ctorParamIndex !== undefined;
+        if (hasInit && hasCpi) {
+          // Checked before the FixedArray branch so the rule is the same for
+          // every field shape (and in every tier).
+          if (!restoringFromUtxo) {
+            throw new Error(
+              `RunarContract: state field '${field.name}' of ${artifact.contractName} ` +
+                `carries both initialValue and ctorParamIndex; the artifact is malformed`,
+            );
+          }
+          continue;
+        }
         if (fa) {
           // FixedArray state field. The assembler stores `initialValue`
           // (when every element has a compile-time default) as a real
@@ -523,38 +552,33 @@ export class RunarContract {
           // still be bigint-as-string when the artifact was loaded
           // via a plain JSON import without the custom reviver, so
           // walk the tree and revive each leaf.
-          const rawInit = (field as { initialValue?: unknown }).initialValue;
           if (Array.isArray(rawInit)) {
             this._state[field.name] = reviveNestedValue(rawInit, field.type);
-          } else if (rawInit !== undefined) {
-            // Defensive: we shouldn't hit this path anymore, but if a
-            // third-party producer emits a scalar where we expect an
-            // array, keep the value as-is instead of crashing.
-            this._state[field.name] = rawInit;
-          } else {
-            const paramIdx = artifact.abi.constructor.params.findIndex(p => p.name === field.name);
-            if (paramIdx >= 0 && paramIdx < constructorArgs.length) {
-              this._state[field.name] = constructorArgs[paramIdx];
-            } else if (field.index < constructorArgs.length) {
-              this._state[field.name] = constructorArgs[field.index];
-            }
+            continue;
+          }
+          // A constructor parameter can never be a FixedArray, so no
+          // constructor argument can seed one.
+          if (!restoringFromUtxo) {
+            throw new Error(
+              `RunarContract: FixedArray state field '${field.name}' of ${artifact.contractName} ` +
+                `has no array initialValue; a constructor parameter cannot be a FixedArray, ` +
+                `so no constructor argument can seed it`,
+            );
           }
           continue;
         }
-        if ((field as { initialValue?: unknown }).initialValue !== undefined) {
+        const seed = stateFieldSeedIndex(field, constructorArgs.length);
+        if (seed.kind === 'init') {
           // Property has a compile-time default value.
           // Revive BigInt strings ("0n") that occur when artifacts are loaded
           // via plain JSON import (without the bigintReviver).
-          this._state[field.name] = reviveJsonValue((field as { initialValue: unknown }).initialValue, field.type);
-        } else {
-          // Match by name to constructor params
-          const paramIdx = artifact.abi.constructor.params.findIndex(p => p.name === field.name);
-          if (paramIdx >= 0 && paramIdx < constructorArgs.length) {
-            this._state[field.name] = constructorArgs[paramIdx];
-          } else if (field.index < constructorArgs.length) {
-            // Fallback: use declaration index for backward compatibility
-            this._state[field.name] = constructorArgs[field.index];
-          }
+          this._state[field.name] = reviveJsonValue(rawInit, field.type);
+        } else if (seed.kind === 'arg') {
+          this._state[field.name] = constructorArgs[seed.index];
+        } else if (!restoringFromUtxo) {
+          // fromUtxo replaces the whole state with what it decodes from the
+          // chain, so only a fresh contract needs the seed.
+          throw new Error(`RunarContract: state field '${field.name}' of ${artifact.contractName} ${seed.problem}`);
         }
       }
     }
@@ -1176,6 +1200,17 @@ export class RunarContract {
       // in `resolvedArgs` and `encodeArg` emits OP_0 (empty sig) for it.
     }
 
+    // F-0162: numeric / boolean args take native values, and no null survives
+    // auto-resolution (it would be encoded as the text "null").
+    for (let i = 0; i < userParams.length; i++) {
+      const problem = typedArgProblem(userParams[i]!.type, resolvedArgs[i], true);
+      if (problem !== null) {
+        throw new Error(
+          `RunarContract.prepareCall: method '${methodName}' arg '${userParams[i]!.name}' (${userParams[i]!.type}) ${problem}`,
+        );
+      }
+    }
+
     // N-045 (defence in depth): a fixed-width method arg must have its
     // declared width — a covenant may copy it straight into its state.
     for (let i = 0; i < userParams.length; i++) {
@@ -1434,7 +1469,9 @@ export class RunarContract {
 
       // Compute sighash from preimage (C19: the true BIP-143 digest external
       // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
-      const sighash = this.userSigDigest(finalPreimage, termTx, contractUtxo, methodIndex);
+      const sighash = this.userSigDigest(
+        finalPreimage, termTx, contractUtxo, methodIndex, sigIndices.length > 0, parentStateful,
+      );
 
       return {
         sighash,
@@ -1808,6 +1845,14 @@ export class RunarContract {
             if (userParams[i]!.type === 'ByteString' && resolved[i] === null) {
               const estimatedInputs = 1 + (options?.additionalContractInputs?.length ?? 0) + 1;
               resolved[i] = '00'.repeat(36 * estimatedInputs);
+            }
+            // F-0162: numeric / boolean args take native values, and no null
+            // survives auto-resolution (it would be encoded as the text "null").
+            const problem = typedArgProblem(userParams[i]!.type, resolved[i], true);
+            if (problem !== null) {
+              throw new Error(
+                `RunarContract.prepareCall: additionalContractInputArgs method '${methodName}' arg '${userParams[i]!.name}' (${userParams[i]!.type}) ${problem}`,
+              );
             }
           }
           return resolved;
@@ -2245,7 +2290,9 @@ export class RunarContract {
 
     // Compute sighash from preimage (C19: the true BIP-143 digest external
     // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
-    const sighash = this.userSigDigest(finalPreimage, tx, contractUtxo, methodIndex);
+    const sighash = this.userSigDigest(
+      finalPreimage, tx, contractUtxo, methodIndex, sigIndices.length > 0, parentStateful,
+    );
 
     return {
       sighash,
@@ -2669,8 +2716,12 @@ export class RunarContract {
 
     const hasConstructorSlots = this.artifact.constructorSlots && this.artifact.constructorSlots.length > 0;
     const hasCodeSepSlots = this.artifact.codeSepIndexSlots && this.artifact.codeSepIndexSlots.length > 0;
+    // F-0141: a `codePartLenSlots`-only artifact still needs its length pins
+    // patched; skipping this block deployed the template placeholder and made
+    // every spend fail (matches Java `ContractScript.buildCodeScript`).
+    const hasCodePartLenSlots = !!this.artifact.codePartLenSlots && this.artifact.codePartLenSlots.length > 0;
 
-    if (hasConstructorSlots || hasCodeSepSlots) {
+    if (hasConstructorSlots || hasCodeSepSlots || hasCodePartLenSlots) {
       // Build a unified list of all template slot substitutions, then process
       // them in descending byte-offset order so each splice doesn't invalidate
       // the positions of earlier (higher-offset) entries.
@@ -3002,8 +3053,27 @@ export class RunarContract {
     tx: BsvTransaction,
     utxo: UTXO,
     methodIndex: number,
+    hasSigParams = false,
+    parentStateful = false,
   ): string {
-    if (!covenantPreimage) return '';
+    if (!covenantPreimage) {
+      if (!hasSigParams) return '';
+      // F-0083: a stateless Sig method with no checkPreimage has no covenant
+      // preimage, but its user Sigs still need a digest to sign: BIP-143
+      // ALL|FORKID of input 0 over the same subscript call() signs with
+      // (full locking script unless the contract is parentStateful).
+      // The parentStateful arm is not reached by any test: a stateful method
+      // always carries a covenant preimage, so it never gets here.
+      // F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig
+      // needs a post-separator subscript the SDK cannot determine without a
+      // covenant preimage — fail closed with no digest.
+      if (!parentStateful) {
+        const numPublic = this.artifact.abi.methods.filter((m) => m.isPublic).length;
+        if (methodMayExecuteCodeSeparator(utxo.script, numPublic, methodIndex)) return '';
+      }
+      const sub = parentStateful ? this.getSubscriptForSigning(utxo.script, methodIndex) : utxo.script;
+      return computeBip143Sighash(computeOpPushTxPreimage(tx, 0, sub, utxo.satoshis, undefined, 0x41).preimageHex);
+    }
     const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex);
     if (sigHashType === 0x41) return computeBip143Sighash(covenantPreimage);
     const { preimageHex } = computeOpPushTxPreimage(tx, 0, utxo.script, utxo.satoshis, codeSepIdx, 0x41);
@@ -3413,6 +3483,41 @@ function regroupFixedArrayState(
 }
 
 /** N-330: set only around the internal construction in `fromUtxo`. */
+/**
+ * F-0182: where a scalar state field's deploy-time value comes from. A field
+ * with `initialValue` uses it; otherwise `ctorParamIndex` must name an
+ * existing constructor argument. A field carrying both, neither, or an index
+ * that is not a valid argument position is malformed: the result says why.
+ */
+function stateFieldSeedIndex(
+  field: StateField,
+  argCount: number,
+): { kind: 'init' } | { kind: 'arg'; index: number } | { kind: 'bad'; problem: string } {
+  // `initialValue: null` is the same as absent (as in every other tier).
+  const init = (field as { initialValue?: unknown }).initialValue;
+  const hasInit = init !== undefined && init !== null;
+  const cpi = (field as { ctorParamIndex?: unknown }).ctorParamIndex;
+  if (hasInit && cpi !== undefined) {
+    return { kind: 'bad', problem: 'carries both initialValue and ctorParamIndex; the artifact is malformed' };
+  }
+  if (hasInit) return { kind: 'init' };
+  if (cpi === undefined) {
+    return {
+      kind: 'bad',
+      problem:
+        'has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it ' +
+        'is unknown (artifact predates ctorParamIndex: recompile the contract)',
+    };
+  }
+  if (typeof cpi !== 'number' || !Number.isSafeInteger(cpi) || cpi < 0 || cpi >= argCount) {
+    return {
+      kind: 'bad',
+      problem: `has ctorParamIndex ${String(cpi)}, which is not a constructor argument position (0..${argCount - 1})`,
+    };
+  }
+  return { kind: 'arg', index: cpi };
+}
+
 let restoringFromUtxo = false;
 
 /**
@@ -3523,6 +3628,55 @@ function checkByteStringCtorArgs(
   return out;
 }
 
+/** F-0162: param types whose arg is encoded as a Script number. */
+const NUMERIC_ARG_TYPES = new Set(['bigint', 'int', 'RabinSig', 'RabinPubKey']);
+/** F-0162: param types whose arg is encoded as OP_0 / OP_1. */
+const BOOLEAN_ARG_TYPES = new Set(['boolean', 'bool']);
+
+/**
+ * F-0162: refuse a constructor / method arg whose runtime value does not
+ * match its numeric or boolean ABI type. `encodeArg` dispatches on the value,
+ * not the type, and treats every string as hex: the decimal string "800001"
+ * for a `bigint` deadline was baked as the push 03 80 00 01 (65664), a
+ * decimal Rabin modulus string became raw bytes, and null became the text
+ * "null". A numeric param takes a bigint or an integral number, a boolean
+ * param a boolean (bool/int cross-typing is byte-identical and left alone);
+ * strings, null, undefined, bytes and objects are refused, never parsed. With
+ * `refuseNullAll`, null/undefined is refused for every type (callers that
+ * auto-resolve null slots run this after resolving them). FixedArray leaves
+ * are checked one by one. Returns the problem, or null. Same rule in all
+ * seven SDKs.
+ */
+export function typedArgProblem(type: string, value: unknown, refuseNullAll: boolean): string | null {
+  let leaf = type.trim();
+  const fixedArray = leaf.startsWith('FixedArray<');
+  while (leaf.startsWith('FixedArray<') && leaf.endsWith('>')) {
+    const inner = leaf.slice('FixedArray<'.length, -1);
+    const comma = inner.lastIndexOf(',');
+    if (comma < 0) break;
+    leaf = inner.slice(0, comma).trim();
+  }
+  // A `number` must be a SAFE integer: above 2^53 it is no longer the integer
+  // the caller meant (a JSON.parse'd Rabin modulus is the vector), so anything
+  // larger has to arrive as a bigint (F-0162 R1).
+  const isNum = (v: unknown) =>
+    typeof v === 'bigint' || typeof v === 'boolean' || (typeof v === 'number' && Number.isSafeInteger(v));
+  const check = (v: unknown): string | null => {
+    if (fixedArray && Array.isArray(v)) {
+      for (const x of v) {
+        const p = check(x);
+        if (p !== null) return p;
+      }
+      return null;
+    }
+    if (NUMERIC_ARG_TYPES.has(leaf)) return isNum(v) ? null : 'must be an integer (bigint, or a safe-integer number), not a string or other value';
+    if (BOOLEAN_ARG_TYPES.has(leaf)) return isNum(v) ? null : 'must be a boolean, not a string or other value';
+    if (refuseNullAll && (v === null || v === undefined)) return 'must not be null or undefined';
+    return null;
+  };
+  return check(value);
+}
+
 /**
  * If a constructor arg list uses the grouped FixedArray form
  * (`[someArray, ...]`), expand each (possibly nested) array-valued arg
@@ -3616,6 +3770,64 @@ function buildNamedArgs(
  * `hash256(preimage)` computation (not `sha256(preimage)`) to every other
  * tier's `PreparedCall.sighash` equivalent (Go/Rust/Python).
  */
+/**
+ * F-0083/F1: may public method `methodIndex` execute an OP_CODESEPARATOR of
+ * `scriptHex`? False only when every separator provably sits inside ANOTHER
+ * public method's dispatch branch (`OP_DUP <k> OP_NUMEQUAL OP_IF OP_DROP ..
+ * OP_ELSE` for k < n-1, `<n-1> OP_NUMEQUALVERIFY .. OP_ENDIF` for the last).
+ * Separators outside every branch (e.g. a prologue), a single-method script,
+ * a malformed push or an unrecognised dispatch shape all answer true, so the
+ * caller fails closed.
+ */
+function methodMayExecuteCodeSeparator(scriptHex: string, numPublic: number, methodIndex: number): boolean {
+  const n = scriptHex.length / 2;
+  const byte = (k: number) => parseInt(scriptHex.slice(k * 2, k * 2 + 2), 16);
+  const ops: { op: number; s: number; e: number }[] = [];
+  for (let i = 0; i < n;) {
+    const op = byte(i);
+    let hdr = 1;
+    let len = 0;
+    if (op >= 0x01 && op <= 0x4b) len = op;
+    else if (op === 0x4c) { hdr = 2; len = byte(i + 1); }
+    else if (op === 0x4d) { hdr = 3; len = byte(i + 1) | (byte(i + 2) << 8); }
+    else if (op === 0x4e) { hdr = 5; len = (byte(i + 1) | (byte(i + 2) << 8) | (byte(i + 3) << 16)) + byte(i + 4) * 0x1000000; }
+    else if (op === 0x65 || op === 0x66) return true; // OP_VERIF/OP_VERNOTIF: unknown shape
+    const e = i + hdr + len;
+    if (e > n || Number.isNaN(len)) return true;
+    ops.push({ op, s: i, e });
+    i = e;
+  }
+  const seps = ops.flatMap((o, j) => (o.op === 0xab ? [j] : []));
+  if (seps.length === 0) return false;
+  if (numPublic <= 1) return true;
+  const eq = (j: number, hex: string) => j < ops.length && scriptHex.slice(ops[j]!.s * 2, ops[j]!.e * 2) === hex;
+  const bodyEnd = (from: number): number => {
+    let depth = 0;
+    for (let j = from; j < ops.length; j++) {
+      const o = ops[j]!.op;
+      if (o === 0x63 || o === 0x64) depth++;
+      else if (o === 0x68) { if (depth === 0) return j; depth--; }
+      else if (o === 0x67 && depth === 0) return j;
+    }
+    return -1;
+  };
+  const others: [number, number][] = [];
+  let p = 0;
+  while (p < ops.length && (ops[p]!.op === 0x61 || ops[p]!.op === 0xab)) p++; // OP_NOP / OP_CODESEPARATOR prologue
+  for (let k = 0; k < numPublic - 1; k++) {
+    if (!(eq(p, '76') && eq(p + 1, encodeScriptNumber(BigInt(k))) && eq(p + 2, '9c') && eq(p + 3, '63') && eq(p + 4, '75'))) return true;
+    const end = bodyEnd(p + 5);
+    if (end < 0 || ops[end]!.op !== 0x67) return true;
+    if (k !== methodIndex) others.push([p + 5, end]);
+    p = end + 1;
+  }
+  if (!(eq(p, encodeScriptNumber(BigInt(numPublic - 1))) && eq(p + 1, '9d'))) return true;
+  const end = bodyEnd(p + 2);
+  if (end < 0 || ops[end]!.op !== 0x68) return true;
+  if (numPublic - 1 !== methodIndex) others.push([p + 2, end]);
+  return seps.some((j) => !others.some(([a, b]) => j >= a && j < b));
+}
+
 function computeBip143Sighash(preimageHex: string): string {
   const preimageBytes = Utils.toArray(preimageHex, 'hex');
   return Utils.toHex(Hash.hash256(preimageBytes));

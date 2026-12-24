@@ -278,7 +278,8 @@ module RunarCompiler
           when BinaryExpr
             walk_expr.call(expr.left)
             walk_expr.call(expr.right)
-          when UnaryExpr
+          # F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+          when UnaryExpr, IncrementExpr, DecrementExpr
             walk_expr.call(expr.operand)
           when TernaryExpr
             walk_expr.call(expr.condition)

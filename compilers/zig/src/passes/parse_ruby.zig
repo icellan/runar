@@ -31,6 +31,7 @@ const types = @import("../ir/types.zig");
 const tail_return = @import("tail_return.zig");
 const operand_loc = @import("operand_loc.zig");
 const identifier_collision = @import("identifier_collision.zig");
+const loop_condition = @import("loop_condition.zig");
 
 const Allocator = std.mem.Allocator;
 const input_limits = @import("../frontend/input_limits.zig");
@@ -81,6 +82,10 @@ pub fn parseRuby(allocator: Allocator, source: []const u8, file_name: []const u8
     // DoS-bound size guard, enforced at every exported parser entry,
     // not just runPipeline's Pass 0. N-136.
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
     var parser = Parser.init(allocator, source, file_name);
@@ -465,8 +470,12 @@ const Tokenizer = struct {
                 if (isIdentStart(ch)) {
                     const id_start = pos;
                     while (pos < raw_line.len and isIdentPart(raw_line[pos])) pos += 1;
-                    // Ruby convention: trailing ? or ! on method names
-                    if (pos < raw_line.len and (raw_line[pos] == '?' or raw_line[pos] == '!')) {
+                    // Ruby convention: trailing ? or ! on method names. F-0133:
+                    // a `!` followed by `=` is the `!=` operator, not part of
+                    // the name (`x!=y` is `x != y` in Ruby).
+                    if (pos < raw_line.len and (raw_line[pos] == '?' or
+                        (raw_line[pos] == '!' and !(pos + 1 < raw_line.len and raw_line[pos + 1] == '='))))
+                    {
                         pos += 1;
                     }
                     const word = raw_line[id_start..pos];
@@ -788,8 +797,45 @@ const Parser = struct {
     nest: input_limits.NestingCounter = .{},
     nest_error: ?[]const u8 = null,
     declared_locals: std.StringHashMapUnmanaged(void),
+    /// F-0035: the current method's parameters, and the statement-list
+    /// nesting (1 is the method body itself).
+    method_params: []const ParamNode = &.{},
+    /// F-0428 (round 2): every `for` loop variable of the class, checked
+    /// against the property names once the whole class is parsed.
+    loop_vars: std.ArrayListUnmanaged(types.LoopVarRef) = .empty,
+    block_depth: u32 = 0,
     /// F-017: declared (spelling, Rúnar name) pairs.
     idents: identifier_collision.DeclaredIdents = .{},
+    /// X-0029: while a command-form assert argument is parsed, the index of
+    /// its first token, and the first keyword `or` / `and` met at
+    /// parenthesis/bracket depth 0 of it. Ruby binds those looser than a
+    /// command call (`assert x or y` is `(assert x) or y`), so they never
+    /// belong to the argument; the keyword is refused after the argument.
+    cmd_assert_arg_start: ?usize = null,
+    cmd_assert_keyword: ?Token = null,
+    /// Bracket depth of tokens [cmd_assert_arg_start, cmd_assert_scanned):
+    /// each token is scanned once, so the check stays linear.
+    cmd_assert_scanned: usize = 0,
+    cmd_assert_depth: i64 = 0,
+    /// X-0030: true while a statement-level expression is parsed (nested
+    /// parseExpression calls are part of it), and whether the next
+    /// statement-level expression is an assignment right-hand side.
+    kw_scan_active: bool = false,
+    kw_strict_next: bool = false,
+
+    /// X-0029: record the keyword `or` / `and` at the current token when it
+    /// sits at depth 0 of a command-form assert argument.
+    fn noteCmdAssertKeyword(self: *Parser) void {
+        if (self.cmd_assert_arg_start == null or self.cmd_assert_keyword != null) return;
+        while (self.cmd_assert_scanned < self.pos and self.cmd_assert_scanned < self.tokens.len) : (self.cmd_assert_scanned += 1) {
+            switch (self.tokens[self.cmd_assert_scanned].kind) {
+                .lparen, .lbracket => self.cmd_assert_depth += 1,
+                .rparen, .rbracket => self.cmd_assert_depth -= 1,
+                else => {},
+            }
+        }
+        if (self.cmd_assert_depth == 0) self.cmd_assert_keyword = self.peek();
+    }
 
     /// Convert a DECLARED identifier and record it for the F-017 collision
     /// rule (see identifier_collision.zig).
@@ -924,6 +970,21 @@ const Parser = struct {
     /// is not exactly one string literal) and where it was written.
     const PendingSighash = struct { spec: ?[]const u8, loc: types.SourceLocation };
 
+    /// F-0429: a pending `runar_public` / `params` line and where it was
+    /// written.
+    const PendingDirective = struct { name: []const u8, loc: types.SourceLocation };
+
+    /// F-0429: refuse a pending `runar_public` / `params` (no-op when none)
+    /// and clear it. The refusal MUST be recorded, so an allocation failure
+    /// is a hard stop.
+    fn refuseDanglingDirective(self: *Parser, pending: *?PendingDirective) void {
+        const pd = pending.* orelse return;
+        pending.* = null;
+        const msg = std.fmt.allocPrint(self.allocator, types.DANGLING_RUBY_METHOD_DIRECTIVE_FMT, .{pd.name}) catch @panic("out of memory");
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, pd.loc.line, lex_diag.diagCol(pd.loc.column), msg }) catch @panic("out of memory");
+        self.errors.append(self.allocator, f) catch @panic("out of memory");
+    }
+
     fn addErrorFmt(self: *Parser, comptime fmt: []const u8, args: anytype) void {
         const msg = std.fmt.allocPrint(self.allocator, fmt, args) catch return;
         const tok = self.peek();
@@ -1034,6 +1095,9 @@ const Parser = struct {
         var pending_param_types: ?ParamTypeMap = null;
         // N-093: `runar_sighash 'FLAGS'` lines waiting for their `def`.
         var pending_sighash: std.ArrayListUnmanaged(PendingSighash) = .empty;
+        // F-0429: only a `def` (or another directive) may follow a pending
+        // `runar_public` / `params`; anything else refuses it.
+        var pending_directive: ?PendingDirective = null;
 
         while (!self.check(.kw_end) and !self.check(.eof)) {
             self.skipNewlines();
@@ -1041,6 +1105,9 @@ const Parser = struct {
 
             // `prop :name, Type [, readonly: true]`
             if (self.checkIdent("prop")) {
+                self.refuseDanglingDirective(&pending_directive);
+                pending_public = false;
+                pending_param_types = null;
                 if (self.parseProp(parent_class)) |prop| {
                     properties.append(self.allocator, prop) catch {};
                 }
@@ -1067,6 +1134,7 @@ const Parser = struct {
 
             // `runar_public [key: Type, ...]`
             if (self.checkIdent("runar_public")) {
+                if (pending_directive == null) pending_directive = .{ .name = "runar_public", .loc = self.currentSourceLoc() };
                 _ = self.bump(); // 'runar_public'
                 pending_public = true;
                 pending_param_types = self.parseOptionalParamTypes();
@@ -1076,6 +1144,7 @@ const Parser = struct {
 
             // `params key: Type, ...`
             if (self.checkIdent("params")) {
+                if (pending_directive == null) pending_directive = .{ .name = "params", .loc = self.currentSourceLoc() };
                 _ = self.bump();
                 pending_param_types = self.parseOptionalParamTypes();
                 self.skipNewlines();
@@ -1101,6 +1170,7 @@ const Parser = struct {
                 }
                 pending_public = false;
                 pending_param_types = null;
+                pending_directive = null;
                 pending_sighash = .empty;
                 self.skipNewlines();
                 continue;
@@ -1109,6 +1179,9 @@ const Parser = struct {
             // Ruby's bare visibility markers are no-ops here (visibility
             // comes from `runar_public`); examples/ruby uses them.
             if (self.checkIdent("private") or self.checkIdent("public")) {
+                self.refuseDanglingDirective(&pending_directive);
+                pending_public = false;
+                pending_param_types = null;
                 _ = self.bump();
                 continue;
             }
@@ -1118,11 +1191,17 @@ const Parser = struct {
             _ = self.bump();
         }
 
+        // F-0429: a `runar_public` / `params` with no `def` after it.
+        self.refuseDanglingDirective(&pending_directive);
+
         // N-093: a `runar_sighash` with no `def` after it annotates nothing.
         for (pending_sighash.items) |p| self.addErrorAtLoc(p.loc, sighash_directive.LOST_SIGHASH_ERROR);
 
         // N-319: the class `end` is required; EOF here means it is missing.
         if (!self.match(.kw_end)) self.addError("unterminated class: missing closing 'end'");
+
+        // F-0428 (round 2): a loop variable named like a property.
+        types.refuseLoopVarProperties(self.allocator, &self.errors, self.file_name, self.loop_vars.items, properties.items);
 
         // Auto-generate constructor if not provided
         if (constructor == null) {
@@ -1232,6 +1311,8 @@ const Parser = struct {
         nested_length: u32 = 0,
         /// D12 FE-F1: leaf type of a nested array (see PropertyNode).
         leaf: RunarType = .unknown,
+        /// F-0034: FixedArray nesting depth (see PropertyNode).
+        depth: u32 = 0,
     };
 
     /// Parse a Ruby type, mirroring `parser_ruby.rb` / `parser_ruby.go` /
@@ -1268,6 +1349,7 @@ const Parser = struct {
                 .element = element_info,
                 .nested_length = if (inner.info == .fixed_array) inner.length else 0,
                 .leaf = if (inner.info == .fixed_array) inner.element else .unknown,
+                .depth = 1 + inner.depth,
             };
         }
 
@@ -1387,6 +1469,7 @@ const Parser = struct {
             .fixed_array_element = rb_type.element,
             .fixed_array_nested_length = rb_type.nested_length,
             .fixed_array_leaf = rb_type.leaf,
+            .fixed_array_depth = rb_type.depth,
         };
     }
 
@@ -1416,6 +1499,7 @@ const Parser = struct {
             params = self.parseParams(param_types);
             _ = self.expect(.rparen);
         }
+        self.method_params = params;
 
         self.skipNewlines();
 
@@ -1639,6 +1723,8 @@ const Parser = struct {
     fn parseStatements(self: *Parser) []Statement {
         var stmts: std.ArrayListUnmanaged(Statement) = .empty;
 
+        self.block_depth += 1;
+        defer self.block_depth -= 1;
         while (!self.check(.kw_end) and !self.check(.kw_elsif) and
             !self.check(.kw_else) and !self.check(.eof))
         {
@@ -1714,7 +1800,37 @@ const Parser = struct {
             cond = self.parseExpression();
             _ = self.expect(.rparen);
         } else {
+            // X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+            // argument is noted while parsing (noteCmdAssertKeyword) and
+            // refused below at that keyword.
+            self.cmd_assert_arg_start = self.pos;
+            self.cmd_assert_scanned = self.pos;
+            self.cmd_assert_depth = 0;
+            self.cmd_assert_keyword = null;
             cond = self.parseExpression();
+            self.cmd_assert_arg_start = null;
+        }
+        const keyword = self.cmd_assert_keyword;
+        self.cmd_assert_keyword = null;
+
+        // F-0186: nothing may follow the argument on the same line except a
+        // block closer (`end` / `else` / `elsif`). A trailing operator,
+        // modifier or statement would otherwise apply to assert's result (or
+        // be mis-parsed as a block `if`), never to the asserted condition.
+        // Same sentence and position in all seven tiers.
+        if (keyword) |kw| {
+            const msg = std.fmt.allocPrint(self.allocator, lex_diag.UNSUPPORTED_STATEMENT_FMT, .{kw.text}) catch null;
+            if (msg) |m| {
+                const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, kw.line, lex_diag.diagCol(kw.col), m }) catch null;
+                self.allocator.free(m);
+                if (f) |full| self.errors.append(self.allocator, full) catch {};
+            }
+            while (!self.check(.newline) and !self.check(.eof)) _ = self.bump();
+        } else if (!self.check(.newline) and !self.check(.eof) and !self.check(.kw_end) and
+            !self.check(.kw_else) and !self.check(.kw_elsif))
+        {
+            self.addErrorFmt(lex_diag.UNSUPPORTED_STATEMENT_FMT, .{self.peek().text});
+            while (!self.check(.newline) and !self.check(.eof)) _ = self.bump();
         }
 
         if (cond) |c| {
@@ -1813,6 +1929,12 @@ const Parser = struct {
         // Loop variable
         const iter_tok = self.bump();
         const var_name = self.declare(iter_tok.text);
+        // F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+        // scopes it to the body. A loop variable that names an existing local
+        // or parameter would leave reads after the loop on the old value.
+        if (!types.refuseLoopVariableRebind(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(iter_tok), self.method_params, self.declared_locals.contains(var_name), var_name, iter_tok.text)) {
+            self.loop_vars.append(self.allocator, .{ .name = var_name, .raw = iter_tok.text, .loc = self.tokenSourceLoc(iter_tok) }) catch @panic("out of memory");
+        }
 
         _ = self.expect(.kw_in);
 
@@ -1874,7 +1996,16 @@ const Parser = struct {
         _ = self.match(.kw_do);
         self.skipNewlines();
 
+        // Snapshot/restore declared_locals around the loop body so locals declared inside
+        // the loop do not leak into the surrounding scope, and pre-declare the
+        // loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+        // rather than a shadowing declaration (F-0028: the loop variable is
+        // read-only, and a shadow here hid the write from that rule). Mirrors
+        // 01-parse-ruby.ts.
+        const locals_before_body = self.cloneDeclaredLocals();
+        self.declared_locals.put(self.allocator, var_name, {}) catch {};
         const body = self.parseStatements();
+        self.restoreDeclaredLocals(locals_before_body);
         _ = self.expect(.kw_end);
 
         // Extract integer values for the ForStmt (which uses init_value and bound)
@@ -1901,8 +2032,22 @@ const Parser = struct {
                 // — the +1 below is the ASCENDING inclusive range's
                 // exclusive-bound conversion and must not be applied here.
                 bound = v;
-            } else {
-                bound = v + 1; // inclusive range: bound becomes exclusive
+            } else if (std.math.add(i64, v, 1)) |b| {
+                bound = b; // inclusive range: bound becomes exclusive
+            } else |_| {
+                // F-0553: `0..9223372036854775807` used to overflow here and
+                // abort the compiler (`panic: integer overflow`). The
+                // exclusive bound does not fit in this tier's i64 loop model,
+                // so the loop is refused: with the six other tiers' loop-count
+                // sentence when its count is over the cap, otherwise with the
+                // F-0189 range sentence for the exclusive endpoint.
+                const wide: i128 = @as(i128, v) + 1;
+                const text = std.fmt.allocPrint(self.allocator, "{d}", .{wide}) catch "9223372036854775808";
+                const start_ep: ?loop_condition.Endpoint = if (init_is_const) loop_condition.Endpoint.of(init_value) else null;
+                const bound_ep: loop_condition.Endpoint = .{ .value = null, .wide = wide, .text = text };
+                if (loop_condition.oversizeRefusal(self.allocator, start_ep, bound_ep, false, false)) |m| {
+                    self.addErrorAtLoc(loc, m);
+                }
             }
         } else if (end_expr == .identifier) {
             bound_ident = end_expr.identifier;
@@ -1973,7 +2118,7 @@ const Parser = struct {
 
         // Simple assignment: @var = expr  |  @var[i] = expr
         if (self.match(.assign)) {
-            const value = self.parseExpression() orelse return null;
+            const value = self.parseAssignedValue() orelse return null;
             return self.buildAssignment(target_expr, value, loc);
         }
 
@@ -1981,7 +2126,7 @@ const Parser = struct {
         if (isCompoundAssignOp(self.peek().kind)) {
             const op_kind = self.peek().kind;
             _ = self.bump();
-            const rhs = self.parseExpression() orelse return null;
+            const rhs = self.parseAssignedValue() orelse return null;
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, target_expr, rhs) orelse return null;
             return self.buildAssignment(target_expr, compound_rhs, loc);
@@ -2023,7 +2168,7 @@ const Parser = struct {
 
             // Assignment: self.field = expr
             if (self.match(.assign)) {
-                const value = self.parseExpression() orelse return null;
+                const value = self.parseAssignedValue() orelse return null;
                 return .{ .assign = .{ .target = prop_name, .value = value, .source_loc = loc, .target_is_property = true } };
             }
 
@@ -2031,7 +2176,7 @@ const Parser = struct {
             if (isCompoundAssignOp(self.peek().kind)) {
                 const op_kind = self.peek().kind;
                 _ = self.bump();
-                const rhs = self.parseExpression() orelse return null;
+                const rhs = self.parseAssignedValue() orelse return null;
                 const bin_op = binOpFromCompoundAssign(op_kind);
                 const target_expr: Expression = .{ .property_access = .{ .object = "this", .property = prop_name } };
                 const compound_rhs = self.makeBinaryExpr(bin_op, target_expr, rhs) orelse return null;
@@ -2047,7 +2192,7 @@ const Parser = struct {
         if (tok.kind == .ident and self.peekAhead(1).kind == .assign) {
             _ = self.bump(); // consume ident
             _ = self.bump(); // consume '='
-            const value = self.parseExpression() orelse return null;
+            const value = self.parseAssignedValue() orelse return null;
             const camel_name = self.declare(tok.text);
 
             if (self.declared_locals.contains(camel_name)) {
@@ -2055,6 +2200,8 @@ const Parser = struct {
                 return .{ .assign = .{ .target = camel_name, .value = value, .source_loc = loc } };
             }
             // First assignment: variable declaration (let)
+            // F-0035: a block-local declaration that shadows a parameter is refused.
+            types.refuseParameterRebindInBlock(self.allocator, &self.errors, self.file_name, loc, self.method_params, self.block_depth, camel_name, tok.text);
             self.declared_locals.put(self.allocator, camel_name, {}) catch {};
             return .{ .let_decl = .{ .name = camel_name, .value = value, .source_loc = loc } };
         }
@@ -2067,7 +2214,7 @@ const Parser = struct {
 
         // Simple assignment (e.g. a.b = expr)
         if (self.match(.assign)) {
-            const value = self.parseExpression() orelse return null;
+            const value = self.parseAssignedValue() orelse return null;
             return self.buildAssignment(expr, value, loc);
         }
 
@@ -2075,7 +2222,7 @@ const Parser = struct {
         if (isCompoundAssignOp(self.peek().kind)) {
             const op_kind = self.peek().kind;
             _ = self.bump();
-            const rhs = self.parseExpression() orelse return null;
+            const rhs = self.parseAssignedValue() orelse return null;
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
             return self.buildAssignment(expr, compound_rhs, loc);
@@ -2086,7 +2233,10 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
-        _ = self;
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -2115,7 +2265,9 @@ const Parser = struct {
                 } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }
@@ -2158,9 +2310,131 @@ const Parser = struct {
     //   primary
 
     fn parseExpression(self: *Parser) ?Expression {
-        if (!self.enterNest()) return null;
-        defer self.nest.exit();
-        return self.parseTernary();
+        if (self.kw_scan_active) {
+            if (!self.enterNest()) return null;
+            defer self.nest.exit();
+            return self.parseTernary();
+        }
+        // X-0030: a statement-level expression; scanned once it is parsed. A
+        // command-form assert argument whose depth-0 keyword X-0029 already
+        // refuses is left to that one diagnostic.
+        const start = self.pos;
+        const strict = self.kw_strict_next;
+        self.kw_strict_next = false;
+        const armed = if (self.cmd_assert_arg_start) |s| s == start else false;
+        self.kw_scan_active = true;
+        const expr: ?Expression = blk: {
+            if (!self.enterNest()) break :blk null;
+            defer self.nest.exit();
+            break :blk self.parseTernary();
+        };
+        self.kw_scan_active = false;
+        // After a nesting refusal the other tiers abort the parse, so
+        // nothing more is scanned.
+        if (!(armed and self.cmd_assert_keyword != null) and !self.nest.exceeded) self.checkKeywordMix(start, self.pos, strict);
+        return expr;
+    }
+
+    /// X-0030: parse an assignment right-hand side (rule R1 of
+    /// checkKeywordMix).
+    fn parseAssignedValue(self: *Parser) ?Expression {
+        self.kw_strict_next = true;
+        return self.parseExpression();
+    }
+
+    /// X-0030: one parenthesis/bracket group of checkKeywordMix.
+    const KwGroup = struct {
+        first_kw: ?usize = null,
+        saw_or: bool = false,
+        and_after_or: ?usize = null,
+        saw_sym: bool = false,
+        pending_not: ?usize = null,
+        not_hit: ?usize = null,
+    };
+
+    fn kwTake(best: *?usize, i: ?usize) void {
+        if (i) |v| {
+            if (best.* == null or v < best.*.?) best.* = v;
+        }
+    }
+
+    fn kwJudge(best: *?usize, g: KwGroup, depth0: bool, strict: bool) void {
+        if (depth0 and strict) kwTake(best, g.first_kw);
+        if (g.saw_sym) kwTake(best, g.first_kw);
+        kwTake(best, g.and_after_or);
+        kwTake(best, g.not_hit);
+    }
+
+    /// X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
+    /// reading can differ from Ruby's. Ruby gives `or` / `and` equal
+    /// precedence (left-associative) below `=`, `?:`, `||` and `&&`, and
+    /// `not` an operand that runs up to the next `or` / `and`; this parser
+    /// reads them as `||` / `&&` / `!` at their levels. Scanned over the
+    /// tokens [start, end) of one statement-level expression, per
+    /// parenthesis/bracket group, a `,` starting a new group:
+    ///   - R1 (strict, an assignment right-hand side): an `or` / `and` at
+    ///     depth 0 (`x = a or b` is `(x = a) or b` in Ruby);
+    ///   - R2: an `and` to the right of an `or` (`b or d and e` is
+    ///     `(b or d) and e`);
+    ///   - R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the
+    ///     group's first keyword (`b || d and e`, `b or d ? e : f`);
+    ///   - R4: a `not` followed in its group by `||`, `&&` or `?` before the
+    ///     next `or` / `and` (`not b || d` is `not (b || d)`).
+    /// The earliest offending token is reported with the X-0029 sentence.
+    fn checkKeywordMix(self: *Parser, start: usize, end: usize, strict: bool) void {
+        var best: ?usize = null;
+        var stack: std.ArrayListUnmanaged(KwGroup) = .empty;
+        defer stack.deinit(self.allocator);
+        stack.append(self.allocator, .{}) catch return;
+        var i = start;
+        while (i < end and i < self.tokens.len) : (i += 1) {
+            const g = &stack.items[stack.items.len - 1];
+            const kind = self.tokens[i].kind;
+            switch (kind) {
+                .lparen, .lbracket => stack.append(self.allocator, .{}) catch return,
+                .rparen, .rbracket => {
+                    if (stack.items.len > 1) {
+                        kwJudge(&best, stack.items[stack.items.len - 1], false, strict);
+                        stack.items.len -= 1;
+                    }
+                },
+                .comma => {
+                    kwJudge(&best, g.*, stack.items.len == 1, strict);
+                    g.* = .{};
+                },
+                .kw_or, .kw_and => {
+                    if (g.first_kw == null) g.first_kw = i;
+                    if (kind == .kw_or) {
+                        g.saw_or = true;
+                    } else if (g.saw_or and g.and_after_or == null) {
+                        g.and_after_or = i;
+                    }
+                    g.pending_not = null;
+                },
+                .kw_not => {
+                    if (g.pending_not == null) g.pending_not = i;
+                },
+                .pipe_pipe, .amp_amp, .question => {
+                    g.saw_sym = true;
+                    if (g.pending_not != null and g.not_hit == null) g.not_hit = g.pending_not;
+                },
+                else => {},
+            }
+        }
+        while (stack.items.len > 0) {
+            const g = stack.items[stack.items.len - 1];
+            stack.items.len -= 1;
+            kwJudge(&best, g, stack.items.len == 0, strict);
+        }
+        if (best) |at| {
+            const t = self.tokens[at];
+            const msg = std.fmt.allocPrint(self.allocator, lex_diag.UNSUPPORTED_STATEMENT_FMT, .{t.text}) catch null;
+            if (msg) |m| {
+                const full_msg = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, t.line, lex_diag.diagCol(t.col), m }) catch null;
+                self.allocator.free(m);
+                if (full_msg) |full| self.errors.append(self.allocator, full) catch {};
+            }
+        }
     }
 
     fn parseTernary(self: *Parser) ?Expression {
@@ -2181,6 +2455,7 @@ const Parser = struct {
         var left = self.parseLogicalAnd() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
         while (self.check(.pipe_pipe) or self.check(.kw_or)) {
+            if (self.check(.kw_or)) self.noteCmdAssertKeyword();
             _ = self.bump();
             const right_start = self.peek();
             const right = self.parseLogicalAnd() orelse return null;
@@ -2196,6 +2471,7 @@ const Parser = struct {
         var left = self.parseLogicalNot() orelse return null;
         var left_loc = self.operandLocFrom(left_start);
         while (self.check(.amp_amp) or self.check(.kw_and)) {
+            if (self.check(.kw_and)) self.noteCmdAssertKeyword();
             _ = self.bump();
             const right_start = self.peek();
             const right = self.parseLogicalNot() orelse return null;
@@ -2207,7 +2483,10 @@ const Parser = struct {
     }
 
     fn parseLogicalNot(self: *Parser) ?Expression {
-        if (self.check(.kw_not) or self.check(.bang)) {
+        // F-0133: only the keyword `not` binds below `==`/`<`. `!` binds
+        // tighter than every binary operator (`!a == b` is `(!a) == b` in
+        // Ruby), so it is parsed in parseUnary.
+        if (self.check(.kw_not)) {
             const op_loc = self.tokenSourceLoc(self.bump());
             const operand = self.nestedParse(Expression, Parser.parseLogicalNot) orelse return null;
             const uop = self.allocator.create(UnaryOp) catch return null;
@@ -2575,10 +2854,13 @@ const Parser = struct {
             return Expression{ .identifier = "assert" };
         }
 
-        // self keyword
+        // self keyword. F-0252: kept as `self`, not rewritten to the receiver
+        // `this`: the six peer tiers treat `self` in a .runar.rb expression as
+        // an undefined name, and the type checker accepts only `this` as the
+        // contract, so `hash160(self.pk)` is refused instead of reading @pk.
         if (tok.kind == .kw_self) {
             _ = self.bump();
-            return Expression{ .identifier = "this" };
+            return Expression{ .identifier = "self" };
         }
 
         // Identifier or function call
@@ -3101,4 +3383,170 @@ fn loopStartLiteral(expr: types.Expression) ?i64 {
         },
         else => null,
     };
+}
+
+// F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`), only
+// the keyword `not` sits below `==`, and `x!=y` lexes as `x != y`. The parser
+// used to read `!a == b` as `!(a == b)` and lex `x!=y` as `x!` `=` `y`.
+// Cross-tier bytes are checked in
+// conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts.
+fn f0133AssertCond(allocator: Allocator, comptime body: []const u8) !Expression {
+    const source = "class Bang < Runar::SmartContract\n" ++
+        "  prop :k, Bigint\n" ++
+        "  def initialize(k)\n" ++
+        "    super(k)\n" ++
+        "    @k = k\n" ++
+        "  end\n" ++
+        "  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint\n" ++
+        "  def check(a, b, x, y)\n" ++
+        body ++ "\n" ++
+        "  end\n" ++
+        "end\n";
+    const r = parseRuby(allocator, source, "Bang.runar.rb");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    const c = r.contract.?;
+    for (c.methods) |m| {
+        if (std.mem.eql(u8, m.name, "check")) return m.body[0].assert_stmt.condition;
+    }
+    return error.NoCheckMethod;
+}
+
+test "F-0133 rb `!a == b` parses as `(!a) == b`" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try f0133AssertCond(arena.allocator(), "    assert !a == b");
+    try std.testing.expect(e == .binary_op);
+    try std.testing.expectEqual(types.BinOperator.eq, e.binary_op.op);
+    try std.testing.expect(e.binary_op.left == .unary_op);
+    try std.testing.expectEqual(types.UnaryOperator.not, e.binary_op.left.unary_op.op);
+    try std.testing.expectEqualStrings("a", e.binary_op.left.unary_op.operand.identifier);
+    try std.testing.expectEqualStrings("b", e.binary_op.right.identifier);
+}
+
+test "F-0133 rb `x!=y` lexes as `x != y`" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try f0133AssertCond(arena.allocator(), "    assert x!=y");
+    try std.testing.expect(e == .binary_op);
+    try std.testing.expectEqual(types.BinOperator.neq, e.binary_op.op);
+    try std.testing.expectEqualStrings("x", e.binary_op.left.identifier);
+    try std.testing.expectEqualStrings("y", e.binary_op.right.identifier);
+}
+
+test "F-0133 rb `not a == b` still parses as `!(a == b)`" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e = try f0133AssertCond(arena.allocator(), "    assert not a == b");
+    try std.testing.expect(e == .unary_op);
+    try std.testing.expectEqual(types.UnaryOperator.not, e.unary_op.op);
+    try std.testing.expect(e.unary_op.operand == .binary_op);
+    try std.testing.expectEqual(types.BinOperator.eq, e.unary_op.operand.binary_op.op);
+}
+
+// F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+// argument of an assert statement is refused at that token, never parsed as
+// a new statement (`assert(a == @k) - c` used to compile as assert(a == k)
+// plus a discarded `-c`, and a modifier `if` as a block `if`). Cross-tier
+// gate: conformance/negatives/f0186-rb-assert-trailing-operator-parity.test.ts.
+fn f0186Source(comptime body: []const u8) []const u8 {
+    return "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n" ++
+        "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" ++
+        "  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    " ++
+        body ++ "\n  end\nend\n";
+}
+
+test "F-0186 rb token after an assert argument is refused at that token" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = .{
+        .{ "assert(a == @k) || b", "AParOr.runar.rb:13:20: Unsupported statement starting with '||'" },
+        .{ "assert(a == @k) - c", "AParOr.runar.rb:13:20: Unsupported statement starting with '-'" },
+        .{ "assert(a == @k) if b", "AParOr.runar.rb:13:20: Unsupported statement starting with 'if'" },
+        .{ "assert a == @k if b", "AParOr.runar.rb:13:19: Unsupported statement starting with 'if'" },
+    };
+    inline for (cases) |c| {
+        const r = parseRuby(arena.allocator(), f0186Source(c[0]), "AParOr.runar.rb");
+        try std.testing.expect(r.errors.len > 0);
+        try std.testing.expectEqualStrings(c[1], r.errors[0]);
+    }
+    inline for (.{ "assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b" }) |body| {
+        const r = parseRuby(arena.allocator(), f0186Source(body), "AParOr.runar.rb");
+        for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
+}
+
+// X-0029: Ruby binds `or` / `and` looser than a command call, so
+// `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+// `and` at depth 0 of a command-form assert argument is refused at the
+// keyword (it compiled as assert((a == k) || b), weaker than native).
+// Inside parentheses, and in the call form, it keeps its whole-expression
+// meaning. Cross-tier gate:
+// conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+test "X-0029 rb keyword or/and in a command-form assert argument is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = .{
+        .{ "assert a == @k or b", "AParOr.runar.rb:13:19: Unsupported statement starting with 'or'" },
+        .{ "assert a == @k and b", "AParOr.runar.rb:13:19: Unsupported statement starting with 'and'" },
+        .{ "assert (a == @k) or b", "AParOr.runar.rb:13:21: Unsupported statement starting with 'or'" },
+        .{ "assert b or a == @k", "AParOr.runar.rb:13:13: Unsupported statement starting with 'or'" },
+        .{ "assert a == @k || b or b", "AParOr.runar.rb:13:24: Unsupported statement starting with 'or'" },
+    };
+    inline for (cases) |c| {
+        const r = parseRuby(arena.allocator(), f0186Source(c[0]), "AParOr.runar.rb");
+        try std.testing.expect(r.errors.len > 0);
+        try std.testing.expectEqualStrings(c[1], r.errors[0]);
+    }
+    inline for (.{ "assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)" }) |body| {
+        const r = parseRuby(arena.allocator(), f0186Source(body), "AParOr.runar.rb");
+        for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
+}
+
+// X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||` and
+// `&&`, and gives `not` an operand that runs up to the next `or` / `and`.
+// Where this parser's reading (`||` / `&&` / `!` at their own levels) can
+// differ, the keyword is refused at the stated token: `x = a == @k or b` is
+// `(x = a == @k) or b`, `b or d and e` is `(b or d) and e`, `b or d ? e : b`
+// is `b or (d ? e : b)`, `not b || d` is `not (b || d)`. Shapes that mean the
+// same either way keep parsing. Cross-tier gate:
+// conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+fn x0030Source(comptime body: []const u8) []const u8 {
+    return "require 'runar'\n\nclass KwMix < Runar::SmartContract\n  prop :k, Bigint\n\n" ++
+        "  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" ++
+        "  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean\n  def unlock(a, b, d, e)\n    " ++
+        body ++ "\n  end\nend\n";
+}
+
+test "X-0030 rb keyword or/and/not refused where Ruby precedence differs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = .{
+        .{ "x = a == @k or b", "KwMix.runar.rb:13:16: Unsupported statement starting with 'or'" },
+        .{ "assert (b or d and e)", "KwMix.runar.rb:13:19: Unsupported statement starting with 'and'" },
+        .{ "assert (b || d and e)", "KwMix.runar.rb:13:19: Unsupported statement starting with 'and'" },
+        .{ "assert (b or d ? e : b)", "KwMix.runar.rb:13:14: Unsupported statement starting with 'or'" },
+        .{ "assert not b || d", "KwMix.runar.rb:13:11: Unsupported statement starting with 'not'" },
+        .{ "assert (not b ? d : e)", "KwMix.runar.rb:13:12: Unsupported statement starting with 'not'" },
+        .{ "x = not b || d", "KwMix.runar.rb:13:8: Unsupported statement starting with 'not'" },
+    };
+    inline for (cases) |c| {
+        const r = parseRuby(arena.allocator(), x0030Source(c[0]), "KwMix.runar.rb");
+        try std.testing.expectEqual(@as(usize, 1), r.errors.len);
+        try std.testing.expectEqualStrings(c[1], r.errors[0]);
+    }
+    inline for (.{
+        "if b and d or e\n      assert e\n    end",
+        "assert (not b == d)",
+        "assert (not b or d)",
+        "x = (b or d)",
+        "assert not b",
+    }) |body| {
+        const r = parseRuby(arena.allocator(), x0030Source(body), "KwMix.runar.rb");
+        for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+        try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    }
 }

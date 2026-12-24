@@ -1,6 +1,6 @@
 // IntentCurrentBlockHeight -- exercises the `currentBlockHeight`
-// shorthand, which is pure source-level sugar for
-// `extractLocktime(self.tx_preimage)`.
+// shorthand: `extractLocktime(self.tx_preimage)` plus an asserted
+// `< 500000000` height-domain pin.
 module IntentCurrentBlockHeight {
 
     resource struct IntentCurrentBlockHeight {

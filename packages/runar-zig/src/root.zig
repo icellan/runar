@@ -1,5 +1,4 @@
 const std = @import("std");
-const build_options = @import("build_options");
 
 pub const base = @import("base.zig");
 pub const builtins = @import("builtins.zig");
@@ -268,6 +267,7 @@ test "root exports compile helpers and fixtures" {
 test {
     _ = @import("base.zig");
     _ = @import("builtins.zig");
+    _ = @import("sdk_der.zig"); // F-0668: run sdk_der.zig's own tests
     _ = @import("builtins_n111_ec_gates_test.zig");
     _ = @import("builtins_n183_ec_make_point_test.zig");
     _ = @import("builtins_n375_native_gaps_test.zig");
@@ -307,6 +307,8 @@ test {
     _ = @import("sdk_anf_interpreter_f274_test.zig");
     _ = @import("sdk_anf_interpreter_n171_test.zig");
     _ = @import("sdk_anf_parse_failclosed_test.zig");
+    _ = @import("sdk_f0470_intent_witness_call_test.zig");
+    _ = @import("sdk_f0473_boolean_initial_value_test.zig");
     _ = @import("sdk_g1_raw_outputs_test.zig");
     _ = @import("sdk_null_bytestring_arg_test.zig");
     _ = @import("sdk_n045_fixed_width_test.zig");
@@ -315,6 +317,7 @@ test {
     _ = @import("sdk_n084_num2bin_state_test.zig");
     _ = @import("sdk_gk_bug_010_bool_state_test.zig");
     _ = @import("sdk_n051_codepart_len_slots_test.zig");
+    _ = @import("sdk_f0141_codepart_len_only_test.zig");
     _ = @import("sdk_n316_matches_artifact_slot_only_test.zig");
     _ = @import("sdk_n317_hostile_utxo_scripts_test.zig");
     _ = @import("sdk_n318_matches_artifact_codesep_value_test.zig");
@@ -322,6 +325,11 @@ test {
     _ = @import("sdk_n320_hostile_state_paths_test.zig");
     _ = @import("sdk_n329_nonhex_ctor_arg_test.zig");
     _ = @import("sdk_n330_nonstring_ctor_arg_test.zig");
+    _ = @import("sdk_f0182_state_ctor_param_index_test.zig");
+    _ = @import("sdk_f0639_extreme_values_test.zig");
+    _ = @import("sdk_f0643_artifact_malformed_test.zig");
+    _ = @import("sdk_f0642_allprevouts_funding_test.zig");
+    _ = @import("sdk_f0162_typed_numeric_args_test.zig");
     _ = @import("sdk_n073_ctor_arg_width_test.zig");
     _ = @import("sdk_satcounter_continuation_test.zig");
     _ = @import("sdk_f024_continuation_amount_test.zig");
@@ -329,6 +337,7 @@ test {
     _ = @import("sdk_d12_prepare_state_test.zig");
     _ = @import("sdk_d12_pq_pubkey_length_test.zig");
     _ = @import("sdk_anf_interpreter_d12_test.zig");
+    _ = @import("sdk_anf_interpreter_f0161_test.zig");
     _ = @import("sdk_n227_zero_mutable_field_fee_floor_test.zig");
     _ = @import("sdk_n038_sighash_single_call_test.zig");
     _ = @import("sdk_d25_twin_input_test.zig");
@@ -338,6 +347,7 @@ test {
     _ = @import("sdk_n286_stateful_merge_prepared_test.zig");
     _ = @import("sdk_n253_preparecall_no_oppushtx_sign_test.zig");
     _ = @import("sdk_n434_oppushtx_alloc_failure_test.zig");
+    _ = @import("sdk_f0021_contract_alloc_failure_test.zig");
     _ = @import("sdk_n426_change_address_guard_test.zig");
     _ = @import("sdk_n412_stateless_intent_witness_test.zig");
     _ = @import("sdk_mock_broadcast_validation_test.zig");
@@ -372,7 +382,4 @@ test {
     _ = @import("builtins_n173_panic_text_test.zig");
     _ = @import("builtins_d12_ec_mod_reduce_test.zig");
     _ = @import("leak_detector_probe_test.zig");
-    if (build_options.has_bsvz_runar_harness) {
-        _ = @import("script_integration_test.zig");
-    }
 }

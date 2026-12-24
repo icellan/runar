@@ -74,6 +74,10 @@ pub fn parseZig(allocator: Allocator, source: []const u8, file_name: []const u8)
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
     var parser = Parser.init(allocator, source, file_name);
     const r = parser.parse();
     // F-213: an over-nested source is refused with the one shared diagnostic,
@@ -306,6 +310,12 @@ const Parser = struct {
     /// statements an `init` implies (the super() call and the field writes)
     /// are anchored.
     ctor_loc: types.SourceLocation = .{ .file = "", .line = 1, .column = 1 },
+    /// F-0188: how many `parseBlock` calls are open.
+    block_depth: u32 = 0,
+    /// F-0188: the `block_depth` of a non-`pub` `fn init`'s own body while it
+    /// is being parsed (null otherwise). A `return .{ ... }` at exactly that
+    /// depth is the constructor's struct return, kept as before.
+    init_method_depth: ?u32 = null,
 
     const ParsedFieldType = struct {
         type_node: TypeNode,
@@ -449,6 +459,14 @@ const Parser = struct {
     }
 
     fn bump(self: *Parser) Token { const prev = self.current; self.operand_locs.consumed(prev); self.current = self.fetch(); return prev; }
+
+    /// F-0188: the current token is `.` and the next one is `{`. Looks ahead
+    /// on a copy of the tokenizer, so nothing is consumed.
+    fn dotStartsBraceLiteral(self: *const Parser) bool {
+        if (self.current.kind != .dot) return false;
+        var t = self.tokenizer;
+        return t.next().kind == .lbrace;
+    }
 
     fn tokenSourceLoc(self: *const Parser, tok: Token) types.SourceLocation {
         return .{ .file = self.file_name, .line = tok.line, .column = tok.col };
@@ -788,6 +806,7 @@ const Parser = struct {
             .fixed_array_element = fa_elem,
             .fixed_array_nested_length = fa_nested_len,
             .fixed_array_leaf = fa_leaf,
+            .fixed_array_depth = types.fixedArrayDepth(parsed_type.type_node),
         };
     }
 
@@ -923,14 +942,15 @@ const Parser = struct {
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
             if (self.current.kind == .kw_return) {
                 _ = self.bump();
-                if (self.current.kind == .dot) {
+                // F-0188: only `.{` is consumed here. Any other `.` is left
+                // for parsePrimary, which refuses it at the `.`; this loop
+                // used to drop it, so `return . x;` compiled.
+                if (self.dotStartsBraceLiteral()) {
                     _ = self.bump();
-                    if (self.current.kind == .lbrace) {
-                        self.parseStructReturnAssignments(&assignments);
-                        found_struct_return = true;
-                        _ = self.expect(.semicolon);
-                        continue;
-                    }
+                    self.parseStructReturnAssignments(&assignments);
+                    found_struct_return = true;
+                    _ = self.expect(.semicolon);
+                    continue;
                 }
 
                 _ = self.parseExpression();
@@ -1059,7 +1079,12 @@ const Parser = struct {
             }
         }
         if (self.expect(.lbrace) == null) return null;
+        // F-0188: a non-`pub` `fn init` is the constructor (N-093 below);
+        // its top-level `return .{ ... }` stays the struct return.
+        const saved_init_depth = self.init_method_depth;
+        self.init_method_depth = if (std.mem.eql(u8, name, "init")) self.block_depth + 1 else null;
         const body = self.parseBlock();
+        self.init_method_depth = saved_init_depth;
         var sighash_type: ?i32 = null;
         if (std.mem.eql(u8, name, "init")) {
             // N-093: a (non-`pub`) `fn init` is still the constructor's name,
@@ -1096,6 +1121,8 @@ const Parser = struct {
     // ---- Statements ----
 
     fn parseBlock(self: *Parser) []Statement {
+        self.block_depth += 1;
+        defer self.block_depth -= 1;
         var stmts: std.ArrayListUnmanaged(Statement) = .empty;
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
             if (self.parseStatement()) |s| {
@@ -1445,9 +1472,52 @@ const Parser = struct {
         const loc = self.currentSourceLoc();
         _ = self.bump();
         if (self.current.kind == .semicolon) { _ = self.bump(); return Statement{ .return_stmt = .{ .value = null, .source_loc = loc } }; }
-        if (self.current.kind == .dot) {
+        // F-0188: `return .{ ... }` is the struct return of `init`, which
+        // the init-body loop parses itself. Anywhere else it is refused at
+        // the `.`. It used to be skipped to the closing `}` and read as a
+        // bare `return;`, so a void helper's
+        // `return .{ runar.assert(runar.checkSig(sig, self.pk)) };` compiled
+        // with the check gone. Any other `.` after `return` is left for
+        // parsePrimary, which refuses it (`return . x;` used to compile as
+        // `return x;`).
+        //
+        // The one exception is a non-`pub` `fn init`, which parseMethod (not
+        // the init-body loop) parses: its top-level `return .{ ... }` is the
+        // constructor's struct return, accepted by all seven tiers, and is
+        // parsed as a field list (below). Nested deeper (under `if` /
+        // `while`) it is refused like everywhere else, as the six other
+        // tiers refuse it.
+        if (self.dotStartsBraceLiteral()) {
+            if (self.init_method_depth) |d| {
+                if (d == self.block_depth) {
+                    // The literal is parsed with the `pub fn init`
+                    // field grammar (`.field = value`), so a non-field entry
+                    // is refused with ZIG_STRUCT_INIT_DOT as in the six other
+                    // tiers. In this tier a non-`pub` `fn init` is a method
+                    // and the literal is then discarded, so a value that
+                    // evaluates anything (a call, an operator) is refused too:
+                    // only a name, a property read or a literal is kept from
+                    // being dropped unseen.
+                    const dot_loc = self.currentSourceLoc();
+                    _ = self.bump();
+                    var fields: std.ArrayListUnmanaged(AssignmentNode) = .empty;
+                    self.parseStructReturnAssignments(&fields);
+                    for (fields.items) |f| switch (f.value) {
+                        .identifier, .property_access, .literal_int, .literal_bigint, .literal_bool, .literal_bytes => {},
+                        else => {
+                            const msg = std.fmt.allocPrint(self.allocator, "field '{s}' of the struct return of a non-pub 'init' must be a name or a literal", .{f.target}) catch continue;
+                            self.addErrorAtLoc(dot_loc, msg);
+                        },
+                    };
+                    _ = self.expect(.semicolon);
+                    return Statement{ .return_stmt = .{ .value = null, .source_loc = loc } };
+                }
+            }
+            self.addError("'return .{ ... }' is only supported as the struct return of 'init'");
             _ = self.bump();
-            if (self.current.kind == .lbrace) { self.skipStructLiteral(); _ = self.expect(.semicolon); return Statement{ .return_stmt = .{ .value = null, .source_loc = loc } }; }
+            self.skipStructLiteral();
+            _ = self.expect(.semicolon);
+            return null;
         }
         const expr = self.parseExpression();
         _ = self.expect(.semicolon);
@@ -1475,6 +1545,19 @@ const Parser = struct {
             _ = self.bump();
             const rhs = self.parseExpression() orelse return null;
             _ = self.expect(.semicolon);
+            if (!types.isWritableTarget(expr) or (expr == .identifier and std.mem.eql(u8, expr.identifier, "self"))) {
+                // F-0171: `ctx.txPreimage = v` (or `ctx.txPreimage[i] = v`)
+                // writes the compiler-injected preimage, which the peer tiers'
+                // `.runar.zig` parsers read as `this.txPreimage`; refuse it
+                // with the shared sentence.
+                if (writesCtxTxPreimage(expr)) {
+                    types.appendInjectedParamWrite(self.allocator, &self.errors, self.file_name, loc, "txPreimage");
+                    return null;
+                }
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, expr);
+                return null;
+            }
             const bo = binOpFromCompoundAssign(ok);
             const target_name = extractAssignTarget(expr);
             const bin = self.allocator.create(BinaryOp) catch return null;
@@ -1494,6 +1577,19 @@ const Parser = struct {
             if (expr == .identifier and std.mem.eql(u8, expr.identifier, "_")) {
                 if (rhs == .identifier) return null;
                 return Statement{ .expr_stmt = .{ .expr = rhs, .source_loc = loc } };
+            }
+            if (!types.isWritableTarget(expr) or (expr == .identifier and std.mem.eql(u8, expr.identifier, "self"))) {
+                // F-0171: `ctx.txPreimage = v` (or `ctx.txPreimage[i] = v`)
+                // writes the compiler-injected preimage, which the peer tiers'
+                // `.runar.zig` parsers read as `this.txPreimage`; refuse it
+                // with the shared sentence.
+                if (writesCtxTxPreimage(expr)) {
+                    types.appendInjectedParamWrite(self.allocator, &self.errors, self.file_name, loc, "txPreimage");
+                    return null;
+                }
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, expr);
+                return null;
             }
             const target_name = extractAssignTarget(expr);
             // `self.arr[idx] = value` — carry the index-access target on
@@ -1666,6 +1762,16 @@ const Parser = struct {
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
+                // F-0188: only a name (`x`, `self`, `runar`, `self.x`) can be
+                // a receiver. The receiver used to be reduced to a name, with
+                // "unknown" for anything else, and `expr` then replaced, so
+                // `runar.assert(runar.checkSig(sig, self.pk)) . runar.assert(a > 0);`
+                // (a `.` typed for `;`) compiled as `runar.assert(a > 0)`
+                // alone. Refused at the `.`.
+                if (expr != .identifier and expr != .property_access) {
+                    self.addError("unexpected token: '.'");
+                    return null;
+                }
                 _ = self.bump();
                 if (self.current.kind != .ident) { self.addError("expected identifier after '.'"); return null; }
                 const member = self.bump().text;
@@ -1678,8 +1784,10 @@ const Parser = struct {
                         .property_access => |pa| pa.property,
                         else => "unknown",
                     };
-                    // Strip runar. namespace: runar.assert(x) → assert(x)
-                    if (std.mem.eql(u8, object_name, "runar")) {
+                    // Strip runar. namespace: runar.assert(x) → assert(x).
+                    // F-0188: only the bare name `runar` is the namespace;
+                    // `<x>.runar.assert(...)` is not.
+                    if (expr == .identifier and std.mem.eql(u8, object_name, "runar")) {
                         expr = self.makeRunarBuiltinExpr(member, args) orelse return null;
                     } else {
                         expr = self.makeMethodCall(object_name, member, args) orelse return null;
@@ -1698,9 +1806,14 @@ const Parser = struct {
                     // innermost level, so reads lowered to
                     // `__array_access(load_prop grid__0, 0)` and stack
                     // lowering then refused the contract outright (N-059).
+                    //
+                    // F-0252 round 2: a chained read (`p.this.pk`, `self.a.b`)
+                    // names its object "unknown", as the other eight parsers
+                    // do. It used to take the previous member's name, so
+                    // `p.this.pk` became `this.pk` and read the contract
+                    // property.
                     const object_name = switch (expr) {
                         .identifier => |id| if (std.mem.eql(u8, id, "self")) "this" else id,
-                        .property_access => |pa| pa.property,
                         else => "unknown",
                     };
                     expr = .{ .property_access = .{ .object = object_name, .property = member } };
@@ -1735,8 +1848,18 @@ const Parser = struct {
                 break :blk .{ .array_literal = elems };
             },
             .dot => blk: {
-                _ = self.bump();
-                if (self.current.kind != .lbrace) break :blk null;
+                // F-0188: `.{ ... }` is the only primary that starts with `.`.
+                // Any other `.` here is refused, located at the `.` itself.
+                // It used to return null with no diagnostic, and the
+                // statement loop then skipped one more token, so
+                // `. runar.assert(runar.checkSig(sig, pk));` compiled as the
+                // bare expression `(checkSig(sig, pk))`: its result was left
+                // on the stack and dropped, never asserted.
+                const dot = self.bump();
+                if (self.current.kind != .lbrace) {
+                    self.addErrorAtLoc(self.tokenSourceLoc(dot), "unexpected token: '.'");
+                    break :blk null;
+                }
                 _ = self.bump();
                 const elems = self.parseListElements(.rbrace) orelse return null;
                 _ = self.expect(.rbrace);
@@ -2494,4 +2617,56 @@ fn loopStartLiteral(expr: types.Expression) ?i64 {
         },
         else => null,
     };
+}
+
+// F-0132: a stateful field with no default that a method writes only by index
+// is state, not readonly. A single index (`self.vals[1] = v`) was already
+// recognised here; a nested one (`self.grid[0][1] += v`) was not, because the
+// assignment's flat target name is "unknown" for it. A field that is only
+// read, even inside another write's index (`self.other[self.ro[0]]`), stays
+// readonly. The program as a whole is refused later (a FixedArray constructor
+// parameter); this pins only the parser's flag.
+test "F-0132 indexed writes make a FixedArray field mutable" {
+    const source =
+        \\const runar = @import("runar");
+        \\pub const Arr = struct {
+        \\    pub const Contract = runar.StatefulSmartContract;
+        \\    vals: [3]i64,
+        \\    grid: [2][2]i64,
+        \\    other: [2]i64,
+        \\    ro: [2]i64,
+        \\    pub fn init(vals: [3]i64, grid: [2][2]i64, other: [2]i64, ro: [2]i64) Arr {
+        \\        return .{ .vals = vals, .grid = grid, .other = other, .ro = ro };
+        \\    }
+        \\    pub fn set(self: *Arr, v: i64) void {
+        \\        self.vals[1] = v;
+        \\        self.grid[0][1] += v;
+        \\        self.other[self.ro[0]] = v;
+        \\        runar.assert(self.ro[1] == 0);
+        \\    }
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = parseZig(arena.allocator(), source, "Arr.runar.zig");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    const c = r.contract.?;
+    try std.testing.expectEqual(@as(usize, 4), c.properties.len);
+    try std.testing.expectEqualStrings("vals", c.properties[0].name);
+    try std.testing.expect(!c.properties[0].readonly);
+    try std.testing.expectEqualStrings("grid", c.properties[1].name);
+    try std.testing.expect(!c.properties[1].readonly);
+    try std.testing.expectEqualStrings("other", c.properties[2].name);
+    try std.testing.expect(!c.properties[2].readonly);
+    try std.testing.expectEqualStrings("ro", c.properties[3].name);
+    try std.testing.expect(c.properties[3].readonly);
+}
+
+/// F-0171: whether an assignment target writes `<receiver>.txPreimage`,
+/// directly or through an index chain (`ctx.txPreimage[0]`).
+fn writesCtxTxPreimage(target: Expression) bool {
+    var node = target;
+    while (node == .index_access) node = node.index_access.object;
+    return node == .property_access and std.mem.eql(u8, node.property_access.property, "txPreimage");
 }

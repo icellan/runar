@@ -1,8 +1,8 @@
 pragma runar ^0.1.0;
 
 /// @title IntentCurrentBlockHeight
-/// @notice Exercises the `currentBlockHeight` shorthand, which is pure
-/// source-level sugar for `extractLocktime(this.txPreimage)`.
+/// @notice Exercises the `currentBlockHeight` shorthand: `extractLocktime(this.txPreimage)`
+/// plus an asserted `< 500000000` height-domain pin.
 contract IntentCurrentBlockHeight is StatefulSmartContract {
     bigint immutable deadline;
     bigint count;

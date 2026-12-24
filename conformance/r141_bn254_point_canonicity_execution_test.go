@@ -10,12 +10,14 @@ import (
 // R-141 -- executed coverage for the BN254 G1 point gates, at the CONTRACT
 // level.
 //
-// There is no bn254 fixture under conformance/tests, which is half of why this
-// survived: the family's only cross-tier probe (conformance/go-only-parity)
-// exercised `bn254FieldMul` and never touched a G1 POINT builtin, and no test
-// anywhere spent a contract that called `bn254G1OnCurve`. The gate added in
-// this commit is therefore exercised here the way the repo's other crypto
-// primitives are: an inline contract compiled by the TYPESCRIPT compiler and
+// There was no bn254 fixture under conformance/tests when this was written,
+// which is half of why this survived: the family's only cross-tier probe
+// (conformance/go-only-parity) exercised `bn254FieldMul` and never touched a
+// G1 POINT builtin, and no test anywhere spent a contract that called
+// `bn254G1OnCurve`. conformance/tests/bn254-pairing now exists, but it only
+// calls `bn254MultiPairing4`, so no conformance fixture exercises the G1 point
+// gates and they are still covered here. The gate added in this commit is
+// therefore exercised here the way the repo's other crypto primitives are: an inline contract compiled by the TYPESCRIPT compiler and
 // executed on the go-sdk consensus interpreter -- two independent
 // implementations on the two sides of every assertion.
 //

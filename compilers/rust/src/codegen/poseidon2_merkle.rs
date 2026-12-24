@@ -44,6 +44,21 @@ fn emit_roll(emit: &mut dyn FnMut(StackOp), d: usize) {
 /// reads it too, so the author-facing gate and the emitter's bound agree.
 pub const POSEIDON2_MERKLE_MAX_DEPTH: usize = 32;
 
+/// emit_poseidon2_kb_canonical_limb_gate asserts the stack top is a canonical
+/// KoalaBear element, 0 <= x < p, leaving it in place (F-0046). Mirrors Go's
+/// `EmitPoseidon2KBCanonicalLimbGate` byte for byte: without it every integer
+/// congruent to a leaf/sibling limb yields the same root, so the limb value the
+/// contract holds is attacker-chosen within its residue class.
+pub fn emit_poseidon2_kb_canonical_limb_gate(emit: &mut dyn FnMut(StackOp)) {
+    emit(StackOp::Opcode("OP_DUP".into()));
+    emit(StackOp::Push(PushValue::Int(BigInt::from(0))));
+    emit(StackOp::Push(PushValue::Int(BigInt::from(
+        super::koalabear::KB_P,
+    ))));
+    emit(StackOp::Opcode("OP_WITHIN".into()));
+    emit(StackOp::Opcode("OP_VERIFY".into()));
+}
+
 /// emit_poseidon2_merkle_root emits Poseidon2 Merkle root computation.
 ///
 /// Stack in:  [..., leaf(8 elems), proof(depth*8 elems), index]

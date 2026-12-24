@@ -391,9 +391,9 @@ For a method with arguments:
 # Stateful contract: increment with no args.
 contract.call('increment', [])
 
-# Stateless P2PKH: pass the user-visible args; SDK injects Sig placeholder
-# and replaces it with a real signature signed by the connected signer.
-contract.call('unlock', [signer.get_public_key])
+# Stateless P2PKH: `unlock` takes (sig, pubKey), so pass every user-visible arg.
+# `nil` for the Sig is replaced with a real signature from the connected signer.
+contract.call('unlock', [nil, signer.get_public_key])
 ```
 
 `call` resolves the method's user-visible parameters (anything that isn't `SigHashPreimage`, `_changePKH`, `_changeAmount`, `_newAmount`):
@@ -443,7 +443,7 @@ prepared.tx_hex          # built transaction with placeholder sigs
 prepared.sig_indices     # arg indices that need external signatures
 ```
 
-`prepared.sighash` is `hash256(preimage)` — `sha256(sha256(preimage))`, the BIP-143 digest `OP_CHECKSIG` verifies against. The external signer ECDSA-signs it **directly**, with no further hashing (`WalletSigner#sign_hash` forwards it to the wallet as `hash_to_sign:`), and produces a DER signature with the sighash flag byte appended. A signer that hashes it once more signs the wrong message and the node rejects the spend; hand it `prepared.preimage` instead if it wants to recompute the digest itself.
+`prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(prepared.preimage)` only when the method's covenant preimage is itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty `prepared.preimage` but still gets a `sighash` (over the full locking script). `sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. The external signer ECDSA-signs it **directly**, with no further hashing (`WalletSigner#sign_hash` forwards it to the wallet as `hash_to_sign:`), and produces a DER signature with the sighash flag byte appended. A signer that hashes it once more signs the wrong message and the node rejects the spend; hand it `prepared.preimage` instead if it wants to recompute the digest itself.
 
 `finalize_call(prepared, signatures, provider)` injects the signatures, computes the OP_PUSH_TX prefix if needed, broadcasts the transaction, and updates the tracked UTXO:
 
@@ -1036,7 +1036,7 @@ provider = Runar::SDK::RPCProvider.regtest
 provider.mine(5)
 ```
 
-`get_contract_utxo(script_hash)` uses `scantxoutset` — functional for regtest/testnet but slow on mainnet. For mainnet, use an electrum-style indexer or track UTXOs manually with `RunarContract.from_txid`. Implementation: [`lib/runar/sdk/rpc_provider.rb`](lib/runar/sdk/rpc_provider.rb).
+`get_contract_utxo(script_hash)` raises `NotImplementedError`: node RPC cannot look a UTXO up by script hash (`scantxoutset` needs the full script, not its hash). Track the contract UTXO with `RunarContract.from_txid` after deployment, or use an indexer-backed provider. Implementation: [`lib/runar/sdk/rpc_provider.rb`](lib/runar/sdk/rpc_provider.rb).
 
 ### 12.3 `WhatsOnChainProvider`
 
@@ -1519,11 +1519,11 @@ A: Stateful contracts have implicit compiler-injected params (`_changePKH`, `_ch
 
 `runar-lang` follows semantic versioning. The current version is `1.0.0-rc.1` (see [`runar.gemspec`](runar.gemspec)), the first release candidate for the Rúnar `1.0.0` line.
 
-**Pre-1.0 stability promise:** within a `0.x.y` series, patch releases (`0.x.y → 0.x.(y+1)`) are bug-fix-only and do not change the public API. Minor releases (`0.x.y → 0.(x+1).0`) may introduce breaking changes; check the release notes.
+**Release-candidate status:** until `1.0.0` ships, the public API may still change between release candidates, and no deprecation window is promised: a breaking change can land without a prior deprecation. Breaking changes are listed in [`CHANGELOG.md`](../../CHANGELOG.md) under a `BREAKING` entry (for example, `PreparedCall#op_push_tx_sig` was removed outright).
 
-The artifact JSON format is the canonical cross-SDK contract: any change to the schema bumps the minor version and is coordinated across all seven SDKs. The on-chain script-emission rules are stabilised by the conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output/) — a change to `RunarContract#get_locking_script` that breaks one of those tests will not be released.
+The artifact JSON format is the canonical cross-SDK contract: a change to the schema is made in all seven SDKs together. The artifact's `version` field (`runar-v<compiler version>`) is not read by any SDK tier, so it does not gate compatibility. The on-chain script-emission rules are stabilised by the conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output/) — a change to `RunarContract#get_locking_script` that breaks one of those tests will not be released.
 
-The following are not yet stable and may evolve before 1.0:
+The following are not yet stable and may evolve before `1.0.0`:
 
 - The exact constructor signature of `WalletProvider` (`arc_url:`, `overlay_url:`, `funding_tag:`).
 - The cross-target codegen API (`generate_typescript`, `generate_go`, etc.) is being unified across the seven SDKs.

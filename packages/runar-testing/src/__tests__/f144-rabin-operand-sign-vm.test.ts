@@ -36,7 +36,8 @@
  * `constructorArgs` (the same bytes the old argument push carried). The two
  * RAW-modulus cases are re-homed to a raw construction: the SDK splices the
  * raw 0xFF-terminated LE modulus into the constructor slot as plain push data
- * (`RunarContract` with a hex-string arg), the unlocking script pushes
+ * (`RunarContract` with the bigint whose Script-number encoding is exactly
+ * those bytes — F-0162 refuses a hex string for a RabinPubKey), the unlocking script pushes
  * msg / sig / padding, and real `Spend` runs that. The interpreter leg holds
  * the same raw bytes as the property's value (`TestContract` with a
  * `Uint8Array` property), so both engines still see the identical operand.
@@ -85,6 +86,18 @@ function scriptNum(v: bigint): Uint8Array {
   const out = Array.from(rawLE(v));
   if (out.length > 0 && out[out.length - 1]! & 0x80) out.push(0);
   return new Uint8Array(out);
+}
+
+/**
+ * The Script-number VALUE whose minimal encoding is exactly `raw` (LE
+ * sign-magnitude; a high-bit last byte reads as negative). F-0162: the SDK
+ * refuses a hex string for a RabinPubKey, so the raw modulus bytes are handed
+ * over as this bigint, which `encodeArg` re-encodes to the identical push.
+ */
+function scriptNumValueOf(raw: Uint8Array): bigint {
+  let v = 0n;
+  for (let i = raw.length - 1; i >= 0; i--) v = (v << 8n) | BigInt(i === raw.length - 1 ? raw[i]! & 0x7f : raw[i]!);
+  return raw.length > 0 && raw[raw.length - 1]! & 0x80 ? -v : v;
 }
 
 function lastByte(b: Uint8Array): number {
@@ -159,7 +172,7 @@ function runRawModulus(msg: Uint8Array, sig: Uint8Array, padding: Uint8Array, nR
   if (!compiled.success || !compiled.artifact) {
     throw new Error(compiled.diagnostics.map((d) => d.message).join('; '));
   }
-  const lockingHex = new RunarContract(compiled.artifact, [bytesToHex(nRaw)]).getLockingScript();
+  const lockingHex = new RunarContract(compiled.artifact, [scriptNumValueOf(nRaw)]).getLockingScript();
   // The spliced slot must be the raw modulus push itself, or this is not the
   // construction the test claims.
   if (!lockingHex.includes(bytesToHex(push(nRaw)))) throw new Error('raw modulus push not found in locking script');

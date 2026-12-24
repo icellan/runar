@@ -27,6 +27,16 @@
 
 import { InputLimits, CanonicalJsonError } from './input-limits.js';
 
+// UTF-8 byte length of a string without Node's global byte-buffer class, so
+// this module (and everything built on it: canonicalJson, signEnvelope,
+// verifyEnvelope) loads and runs in a browser bundle that does not polyfill
+// it. Same value as Node's own byteLength helper, including for lone
+// surrogates (both count the 3 bytes of U+FFFD).
+const utf8Encoder = new TextEncoder();
+function utf8ByteLength(s: string): number {
+  return utf8Encoder.encode(s).length;
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -41,7 +51,7 @@ import { InputLimits, CanonicalJsonError } from './input-limits.js';
 export function canonicalJsonStringify(value: unknown): string {
   const result = serialise(value, new Set<object>(), 0);
   // Final output-byte-length guard (UTF-8 bytes).
-  const byteLen = Buffer.byteLength(result, 'utf8');
+  const byteLen = utf8ByteLength(result);
   if (byteLen > InputLimits.MAX_IR_BYTES) {
     throw new CanonicalJsonError(
       'bytes',
@@ -166,7 +176,7 @@ function serialiseNumber(n: number): string {
 
 function serialiseString(s: string): string {
   // Per-string byte-length guard.
-  const byteLen = Buffer.byteLength(s, 'utf8');
+  const byteLen = utf8ByteLength(s);
   if (byteLen > InputLimits.MAX_STRING_BYTES) {
     throw new CanonicalJsonError(
       'string-bytes',

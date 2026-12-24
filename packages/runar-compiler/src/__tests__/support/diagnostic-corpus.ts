@@ -368,6 +368,35 @@ export class Neg extends SmartContract {
 `,
   },
   {
+    // F-0040: a `return` nested in a non-trailing `if` of a private helper.
+    target: 'is not the last statement executed on its path',
+    name: 'private-helper-non-tail-return',
+    source: `import { SmartContract, assert } from 'runar-lang';
+
+export class Neg extends SmartContract {
+  readonly a: bigint;
+
+  constructor(a: bigint) {
+    super(a);
+    this.a = a;
+  }
+
+  private ok(x: bigint, y: bigint): boolean {
+    if (x > 0n) {
+      if (y !== this.a) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public go(x: bigint, y: bigint) {
+    assert(this.ok(x, y));
+  }
+}
+`,
+  },
+  {
     target: 'Recursion detected',
     name: 'recursive-helper',
     source: `import { SmartContract, assert } from 'runar-lang';
@@ -424,6 +453,155 @@ ${Array.from({ length: 129 }, (_, i) => `  private h${i}(x: bigint): bigint { re
       `    const ys: FixedArray<bigint, 2> = [1n, 2n];
     assert(x > 0n);`,
       { imports: 'SmartContract, assert, FixedArray' },
+    ),
+  },
+  {
+    // F-0033, call rule (.runar.py / .rs / .go / .move). The seven-tier gate
+    // is conformance/negatives/f0033-builtin-capture-by-renamed-helper.test.ts.
+    target: "Private method '*' is named like a built-in function (ignoring case and underscores), so the call to '*' is ambiguous; rename the method.",
+    name: 'builtin-call-captured-by-helper',
+    fileName: 'Shadow.runar.py',
+    source: `from runar import SmartContract, PubKey, Sig, public, assert_, check_sig
+
+
+class Shadow(SmartContract):
+    owner: PubKey
+
+    def __init__(self, owner: PubKey):
+        super().__init__(owner)
+        self.owner = owner
+
+    def _check_sig(self, sig: Sig, pk: PubKey) -> bool:
+        return True
+
+    @public
+    def unlock(self, sig: Sig):
+        assert_(check_sig(sig, self.owner))
+`,
+  },
+  {
+    // F-0033, declaration rule (.runar.zig / .runar.rb / .runar.sol / .runar.java). Same gate.
+    target: "Private method '*' is named like a built-in function (ignoring case and underscores), which a .runar.* source cannot tell apart from the built-in; rename the method.",
+    name: 'builtin-named-helper-declaration',
+    fileName: 'Shadow.runar.rb',
+    source: `require 'runar'
+
+class Shadow < Runar::SmartContract
+  prop :owner, PubKey
+
+  def initialize(owner)
+    super(owner)
+    @owner = owner
+  end
+
+  runar_public sig: Sig
+  def unlock(sig)
+    assert check_sig(sig, @owner)
+  end
+
+  private
+
+  params sig: Sig, pk: PubKey
+  def _check_sig(sig, pk)
+    true
+  end
+end
+`,
+  },
+  {
+    // F-0028. The seven-tier gate for this rule is
+    // conformance/negatives/f0028-loop-variable-read-only.test.ts.
+    target: 'inside the loop body: the loop variable is read-only',
+    name: 'loop-variable-write',
+    source: stateless(
+      `    let s: bigint = 0n;
+    for (let i = 0n; i < 4n; i++) {
+      s = s + i;
+      i = i + 1n;
+    }
+    assert(s > x + this.a);`,
+    ),
+  },
+  {
+    // F-0030. The seven-tier gate for this rule is
+    // conformance/negatives/f0030-bare-property-write.test.ts.
+    target: 'Assignment to undeclared variable',
+    name: 'bare-property-write',
+    source: stateful(
+      `    count = this.count + x;
+    assert(x > 0n);`,
+    ),
+  },
+  {
+    // F-0176. The seven-tier gate for this rule (and the next) is
+    // conformance/negatives/f0176-duplicate-declaration-parity.test.ts.
+    target: "property '*' is already declared in this contract",
+    name: 'duplicate-property',
+    source: `import { SmartContract, assert } from 'runar-lang';
+
+export class Neg extends SmartContract {
+  readonly a: bigint = 1n;
+  readonly a: bigint = 2n;
+
+  constructor() {
+    super();
+  }
+
+  public go(x: bigint) {
+    assert(x > this.a);
+  }
+}
+`,
+  },
+  {
+    target: "parameter '*' is already declared in method",
+    name: 'duplicate-parameter',
+    source: `import { SmartContract, assert } from 'runar-lang';
+
+export class Neg extends SmartContract {
+  readonly a: bigint;
+
+  constructor(a: bigint) {
+    super(a);
+    this.a = a;
+  }
+
+  public go(x: bigint, x: bigint) {
+    assert(x > this.a);
+  }
+}
+`,
+  },
+  {
+    // F-0171. The seven-tier gate for this rule is
+    // conformance/negatives/f0171-injected-param-write-parity.test.ts.
+    target: 'cannot assign to compiler-injected parameter',
+    name: 'injected-param-write',
+    source: stateful(
+      `    this.count = this.count + x;
+    this.txPreimage = this.txPreimage;
+    assert(x > 0n);`,
+    ),
+  },
+  {
+    // F-0172. The seven-tier gate for this rule is
+    // conformance/negatives/f0172-conditional-arm-local-write-parity.test.ts.
+    target: 'cannot be changed by ++/-- inside a conditional (ternary) expression arm',
+    name: 'conditional-arm-local-write',
+    source: stateless(
+      `    let y = x;
+    const z = x > 0n ? y++ : 0n;
+    assert(y + z > 0n);`,
+    ),
+  },
+  {
+    // F-0034. The seven-tier gate for this rule is
+    // conformance/negatives/f0034-non-lvalue-assignment-target.test.ts.
+    target: 'Invalid assignment target',
+    name: 'non-lvalue-assignment-target',
+    source: stateful(
+      `    (x > 0n ? this.count : x) = 5n;
+    assert(x > 0n);`,
     ),
   },
   {

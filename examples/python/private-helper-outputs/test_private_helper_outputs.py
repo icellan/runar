@@ -23,6 +23,12 @@ def test_partition_runs():
     c = PrivateHelperOutputs(counter=100)
     c.partition(30, 70)
     assert c.counter == 100
+    # F-0572: the instance attribute is unchanged natively; the on-chain
+    # successor carries counter = leftover (70). That successor is the recorded
+    # add_output, so assert it. Proves the helper's add_output reached the
+    # public method with satoshis 30 and state value 70; does not prove the
+    # continuation hash (host run only).
+    assert c._outputs == [{"kind": "state", "satoshis": 30, "values": [70]}]
 
 
 def test_compile():

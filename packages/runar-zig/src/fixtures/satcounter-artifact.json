@@ -41,7 +41,8 @@
     {
       "name": "count",
       "type": "bigint",
-      "index": 0
+      "index": 0,
+      "ctorParamIndex": 0
     }
   ],
   "codeSeparatorIndex": 1,

@@ -514,4 +514,40 @@ class ZigParserTest {
         assertNotNull(loProp.initializer());
         assertEquals(BigInteger.valueOf(99), ((BigIntLiteral) loProp.initializer()).value());
     }
+
+    // F-0132: a stateful field with no default that a method writes only by index
+    // (`self.vals[1] = v`, `self.grid[0][1] += v`) is state, not readonly. Before
+    // the fix the walk only recognised a bare `self.<prop>` target. A field that is
+    // only read, even inside another write's index (`self.other[self.ro[0]]`),
+    // stays readonly. The program as a whole is refused later (a FixedArray
+    // constructor parameter); this pins only the parser's flag.
+    @Test
+    void indexedWriteMarksFixedArrayMutableF0132() throws Exception {
+        String src = String.join("",
+            "const runar = @import(\"runar\");\n",
+            "\n",
+            "pub const Arr = struct {\n",
+            "    pub const Contract = runar.StatefulSmartContract;\n",
+            "\n",
+            "    vals: [3]i64,\n",
+            "    grid: [2][2]i64,\n",
+            "    other: [2]i64,\n",
+            "    ro: [2]i64,\n",
+            "\n",
+            "    pub fn init(vals: [3]i64, grid: [2][2]i64, other: [2]i64, ro: [2]i64) Arr {\n",
+            "        return .{ .vals = vals, .grid = grid, .other = other, .ro = ro };\n",
+            "    }\n",
+            "\n",
+            "    pub fn set(self: *Arr, v: i64) void {\n",
+            "        self.vals[1] = v;\n",
+            "        self.grid[0][1] += v;\n",
+            "        self.other[self.ro[0]] = v;\n",
+            "        runar.assert(self.ro[1] == 0);\n",
+            "    }\n",
+            "};\n");
+        ContractNode c = ZigParser.parse(src, "Arr.runar.zig");
+        java.util.Map<String, Boolean> flags = new java.util.HashMap<>();
+        for (var p : c.properties()) flags.put(p.name(), p.readonly());
+        assertEquals(java.util.Map.of("vals", false, "grid", false, "other", false, "ro", true), flags);
+    }
 }

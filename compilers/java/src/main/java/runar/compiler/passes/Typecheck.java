@@ -63,6 +63,11 @@ public final class Typecheck {
     public static final String CONTINUATION_AMOUNT_READ_ONLY =
         "continuationAmount() is read-only and cannot be assigned";
 
+    /** F-0034: the one diagnostic every tier emits for a write to a non-lvalue. */
+    public static final String INVALID_ASSIGNMENT_TARGET =
+        "Invalid assignment target: only a local variable, a parameter, a contract property "
+            + "or an element of a FixedArray property can be assigned.";
+
     private Typecheck() {}
 
     /** N-464: the N-463 expression position rule, for the validator's anchors. */
@@ -343,9 +348,12 @@ public final class Typecheck {
         SourceLocation currentMethodLoc;
         SourceLocation currentStmtLoc;
         Map<String, Boolean> consumed = new HashMap<>();
-        // Maps a local name to the canonical affine origin it
-        // aliases. 2026-04-30 audit finding F6.
-        Map<String, String> affineAliases = new HashMap<>();
+        // Maps a local name to the canonical affine origins it
+        // aliases. 2026-04-30 audit finding F6. F-0129: also recorded when
+        // any local's initializer carries affine origins (`const b:
+        // ByteString = sig`, `c ? sig : sig2`, `[sig, sig2]`); a key may
+        // repeat (an array literal naming one Sig twice).
+        Map<String, List<String>> affineAliases = new HashMap<>();
         // F-110: for every enclosing loop that may run two or more times, the
         // env scope index its init/body bindings live at (innermost last). A
         // bounded loop is unrolled `count` times, so consuming an affine value
@@ -469,6 +477,74 @@ public final class Typecheck {
                 && "continuationAmount".equals(id.name())) {
                 error(CONTINUATION_AMOUNT_READ_ONLY);
             }
+        }
+
+        /**
+         * F-0034: a write ({@code =}, {@code op=}, {@code ++}, {@code --})
+         * whose target is not something that can be written. ANF lowering
+         * writes exactly three target kinds: a local or parameter
+         * (Identifier), a contract property (PropertyAccessExpr) and a
+         * FixedArray property element (IndexAccessExpr, whose root the
+         * validator checks). Every other target -- a ternary, an array
+         * pattern, a call, an arithmetic expression, a literal, a member
+         * chain -- was lowered as a READ of the target, so the write and,
+         * when it was the method's only one, the whole state continuation
+         * were dropped. A write to continuationAmount() keeps its own F-024
+         * diagnostic.
+         *
+         * <p>An index chain is an element only while it stays inside the root
+         * property's declared FixedArray nesting: {@code this.arr[i][0n] = v}
+         * on a 1-D {@code arr} indexes a bigint, which is not an lvalue, and
+         * was lowered as a read the same way. Refused here when the root is a
+         * FixedArray property; any other index root keeps the validator's
+         * N-002 diagnostic.
+         */
+        void refuseNonLvalueWrite(Expression target) {
+            if (target instanceof IndexAccessExpr) {
+                int depth = 0;
+                Expression root = target;
+                while (root instanceof IndexAccessExpr ia) {
+                    depth++;
+                    root = ia.object();
+                }
+                if (!(root instanceof PropertyAccessExpr pa)) return;
+                String type = propTypes.getOrDefault(pa.property(), "");
+                int nesting = 0;
+                while (type.endsWith("[]")) {
+                    nesting++;
+                    type = type.substring(0, type.length() - 2);
+                }
+                if (nesting > 0 && depth > nesting) error(INVALID_ASSIGNMENT_TARGET);
+                return;
+            }
+            if (target instanceof Identifier || target instanceof PropertyAccessExpr) {
+                return;
+            }
+            if (target instanceof CallExpr c
+                && c.callee() instanceof Identifier id
+                && "continuationAmount".equals(id.name())) {
+                return;
+            }
+            error(INVALID_ASSIGNMENT_TARGET);
+        }
+
+        /**
+         * F-0030: a write whose target is a bare identifier that names no
+         * local and no parameter but does name a contract property
+         * ({@code count = this.count + 1n}, a forgotten {@code this.}).
+         * Reading such a name resolves to the property, so the statement used
+         * to type as a property write, while ANF lowering bound a fresh local
+         * and emitted no update_prop: the write and, when it was the method's
+         * only one, the whole state continuation were dropped. A name that is
+         * not a property either is refused by the identifier arm ("Undefined
+         * variable"). {@code _} is the discard target.
+         */
+        void refuseBarePropertyWrite(Expression target, Env env) {
+            if (!(target instanceof Identifier id) || "_".equals(id.name())) return;
+            if (env.lookup(id.name()) != null || !propTypes.containsKey(id.name())) return;
+            error("Assignment to undeclared variable '" + id.name()
+                + "': it is a contract property, not a local variable or parameter. "
+                + "Write the property with its qualified name (this." + id.name() + ").");
         }
 
         void error(String msg) {
@@ -669,6 +745,12 @@ public final class Typecheck {
                 }
             }
 
+            // F-0040: in a private method, a `return` must be in tail position.
+            if (m.visibility() != Visibility.PUBLIC) {
+                walkNonTailReturns(m.body(), r ->
+                    errors.add(format(nonTailReturnMessage(m.name()), r.sourceLocation())));
+            }
+
             // A public method must not return a value.
             if (m.visibility() == Visibility.PUBLIC) {
                 walkReturns(m.body(), r -> {
@@ -820,14 +902,28 @@ public final class Typecheck {
                     declType = initType;
                 }
                 // Affine alias tracking — 2026-04-30 audit F6.
-                if (AFFINE_TYPES.contains(declType)) {
+                // F-0129: also when the local is NOT affine-typed but its
+                // initializer carries affine origins (an upcast to
+                // ByteString, a ternary, an array literal), so the lineage
+                // survives the binding.
+                List<String> origins = affineOriginsOfExpr(v.init(), env);
+                if (origins.isEmpty() && AFFINE_TYPES.contains(declType)) {
                     String origin = affineOriginOfExpr(v.init());
-                    if (origin != null) {
-                        affineAliases.put(v.name(), origin);
-                    }
+                    if (origin != null) origins = List.of(origin);
+                }
+                // A local with no origins shadows any alias of the same name
+                // for the rest of its scope; the enclosing scope's alias
+                // comes back when the scope ends (aliases are saved and
+                // restored per block).
+                if (origins.isEmpty()) {
+                    affineAliases.remove(v.name());
+                } else {
+                    affineAliases.put(v.name(), origins);
                 }
             } else if (s instanceof AssignmentStatement a) {
                 refuseContinuationAmountWrite(a.target());
+                refuseBarePropertyWrite(a.target(), env);
+                refuseNonLvalueWrite(a.target());
                 String targetType = inferExpr(a.target(), env);
                 String valueType = inferExpr(a.value(), env);
                 if (!isSubtype(valueType, targetType)) {
@@ -853,20 +949,27 @@ public final class Typecheck {
                 // against the consumed set as it stood before the if;
                 // afterwards a value consumed in either arm counts as consumed.
                 Map<String, Boolean> consumedBefore = new HashMap<>(consumed);
+                // F-0129: aliases follow lexical scope; each arm's
+                // declarations are dropped when the arm ends.
+                Map<String, List<String>> aliasesBefore = new HashMap<>(affineAliases);
                 env.push();
                 checkStatements(i.thenBody(), env);
                 env.pop();
+                affineAliases = aliasesBefore;
                 Map<String, Boolean> consumedAfterThen = consumed;
                 consumed = consumedBefore;
                 if (i.elseBody() != null) {
+                    Map<String, List<String>> aliasesBeforeElse = new HashMap<>(affineAliases);
                     env.push();
                     checkStatements(i.elseBody(), env);
                     env.pop();
+                    affineAliases = aliasesBeforeElse;
                 }
                 consumed.putAll(consumedAfterThen);
             } else if (s instanceof ForStatement f) {
                 int loopScope = env.depth();
                 boolean repeats = loopMayRunTwice(f);
+                Map<String, List<String>> aliasesBeforeLoop = new HashMap<>(affineAliases);
                 env.push();
                 if (f.init() != null) {
                     checkStatement(f.init(), env);
@@ -894,6 +997,7 @@ public final class Typecheck {
                 checkStatements(f.body(), env);
                 if (repeats) repeatingLoopScopes.pop();
                 env.pop();
+                affineAliases = aliasesBeforeLoop;
             } else if (s instanceof ExpressionStatement e) {
                 inferExpr(e.expression(), env);
             } else if (s instanceof ReturnStatement r) {
@@ -1034,6 +1138,8 @@ public final class Typecheck {
 
             if (e instanceof IncrementExpr ie) {
                 refuseContinuationAmountWrite(ie.operand());
+                refuseBarePropertyWrite(ie.operand(), env);
+                refuseNonLvalueWrite(ie.operand());
                 String t = inferExpr(ie.operand(), env);
                 if (!isBigintFamily(t)) {
                     error("++ operator requires bigint, got '" + t + "'");
@@ -1042,6 +1148,8 @@ public final class Typecheck {
             }
             if (e instanceof DecrementExpr de) {
                 refuseContinuationAmountWrite(de.operand());
+                refuseBarePropertyWrite(de.operand(), env);
+                refuseNonLvalueWrite(de.operand());
                 String t = inferExpr(de.operand(), env);
                 if (!isBigintFamily(t)) {
                     error("-- operator requires bigint, got '" + t + "'");
@@ -1772,20 +1880,22 @@ public final class Typecheck {
             for (int idx : indices) {
                 if (idx >= args.size()) continue;
                 Expression arg = args.get(idx);
-                String argType = affineExprType(arg, env);
-                if (argType == null || !AFFINE_TYPES.contains(argType)) continue;
-                String origin = affineOriginOfExpr(arg);
-                if (origin == null) continue;
+                // F-0129: every affine origin the argument carries is
+                // consumed -- each element of an array literal
+                // (`checkMultiSig([sig, sig], ..)`), an upcast alias,
+                // `toByteString(sig)`, either arm of a ternary.
+                for (String origin : affineOriginsOfExpr(arg, env)) {
+                    String label;
+                    if (arg instanceof Identifier aid) label = aid.name();
+                    else if (arg instanceof PropertyAccessExpr pa) label = "this." + pa.property();
+                    else if (origin.startsWith("prop:")) label = "this." + origin.substring("prop:".length());
+                    else label = origin;
 
-                String label;
-                if (arg instanceof Identifier aid) label = aid.name();
-                else if (arg instanceof PropertyAccessExpr pa) label = "this." + pa.property();
-                else label = origin;
-
-                if (Boolean.TRUE.equals(consumed.get(origin)) || consumedPerLoopIteration(origin, env)) {
-                    errorAt("affine value '" + label + "' has already been consumed", arg);
-                } else {
-                    consumed.put(origin, true);
+                    if (Boolean.TRUE.equals(consumed.get(origin)) || consumedPerLoopIteration(origin, env)) {
+                        errorAt("affine value '" + label + "' has already been consumed", arg);
+                    } else {
+                        consumed.put(origin, true);
+                    }
                 }
             }
 
@@ -1876,8 +1986,10 @@ public final class Typecheck {
         /** Resolve the canonical affine origin for an expression. */
         private String affineOriginOfExpr(Expression expr) {
             if (expr instanceof Identifier id) {
-                String aliased = affineAliases.get(id.name());
-                return aliased != null ? aliased : id.name();
+                // Reached only for an identifier with no recorded alias
+                // (F-0129: aliased identifiers resolve through
+                // affineOriginsOfExpr first).
+                return affineAliases.containsKey(id.name()) ? null : id.name();
             }
             if (expr instanceof PropertyAccessExpr pa) {
                 return "prop:" + pa.property();
@@ -1885,11 +1997,47 @@ public final class Typecheck {
             return null;
         }
 
-        /** Look up the type of an expression for affine purposes. */
-        private String affineExprType(Expression expr, Env env) {
-            if (expr instanceof Identifier id) return env.lookup(id.name());
-            if (expr instanceof PropertyAccessExpr pa) return propTypes.get(pa.property());
-            return null;
+        /**
+         * F-0129: the affine origin keys an expression carries, one entry
+         * per affine value it can evaluate to (so a key may repeat): an
+         * aliased local, its recorded origins; an affine-typed identifier or
+         * property, its own origin; an array literal, its elements' origins
+         * concatenated; a ternary, each origin at the larger of its counts in
+         * the two arms (one arm runs, so {@code c ? sig : sig} carries
+         * {@code sig} once); {@code toByteString(x)}, an identity cast, x's
+         * origins. Anything else carries none. Mirrors
+         * {@code affineOriginsOfExpr} in the TS reference 03-typecheck.ts.
+         */
+        private List<String> affineOriginsOfExpr(Expression expr, Env env) {
+            List<String> result = new ArrayList<>();
+            if (expr instanceof Identifier id) {
+                List<String> aliased = affineAliases.get(id.name());
+                if (aliased != null) {
+                    result.addAll(aliased);
+                } else {
+                    String t = env.lookup(id.name());
+                    if (t != null && AFFINE_TYPES.contains(t)) result.add(id.name());
+                }
+            } else if (expr instanceof PropertyAccessExpr pa) {
+                String t = propTypes.get(pa.property());
+                if (t != null && AFFINE_TYPES.contains(t)) result.add("prop:" + pa.property());
+            } else if (expr instanceof ArrayLiteralExpr al) {
+                for (Expression e : al.elements()) result.addAll(affineOriginsOfExpr(e, env));
+            } else if (expr instanceof TernaryExpr te) {
+                result.addAll(affineOriginsOfExpr(te.consequent(), env));
+                List<String> alternate = affineOriginsOfExpr(te.alternate(), env);
+                for (String origin : new java.util.LinkedHashSet<>(alternate)) {
+                    int want = java.util.Collections.frequency(alternate, origin);
+                    int have = java.util.Collections.frequency(result, origin);
+                    for (int i = have; i < want; i++) result.add(origin);
+                }
+            } else if (expr instanceof CallExpr ce
+                && ce.callee() instanceof Identifier cid
+                && cid.name().equals("toByteString")
+                && ce.args().size() == 1) {
+                result.addAll(affineOriginsOfExpr(ce.args().get(0), env));
+            }
+            return result;
         }
     }
 
@@ -1954,6 +2102,72 @@ public final class Typecheck {
     /** N-511: the one wording every tier emits for a helper with no declared type. */
     public static String undeclaredMissingReturnMessage(String method) {
         return "Method '" + method + "' returns a value on some paths but not on every path";
+    }
+
+    /** F-0040: the one wording every tier emits. */
+    public static String nonTailReturnMessage(String method) {
+        return "Method '" + method
+            + "': this `return` is not the last statement executed on its path."
+            + " Rúnar has no early exit, so the statements after it would still run and a"
+            + " later `return` would replace its value. A `return` may only end the method,"
+            + " end an arm of a trailing if/else, or end the then-arm of a guard"
+            + " `if (c) { ... return x; }` with no else that is itself in such a position."
+            + " It may not appear in a loop body. Restructure the helper as an if/else.";
+    }
+
+    /**
+     * F-0040: reports every {@code return} in {@code stmts} that is not the
+     * last statement executed on its path.
+     *
+     * <p>AnfLower gives a helper the value of its LAST lowered binding. It
+     * rewrites exactly one early-exit shape: an {@code if} with no else whose
+     * then-arm ends in a {@code return}, followed by more statements (the rest
+     * becomes the else-arm). Any other {@code return} that is not last on its
+     * path is not an exit: the statements after it still run and a later
+     * {@code return} replaces its value, so a guard helper with
+     * {@code return false} nested two ifs deep and a trailing
+     * {@code return true} compiled to always-true.
+     *
+     * <p>This walk mirrors {@code AnfLower.lowerStatements} and reports every
+     * {@code return} the rewrite does not cover. It lives beside N-511 (not in
+     * Validate) so that it is reported together with the other per-method type
+     * errors.
+     */
+    static void walkNonTailReturns(List<Statement> stmts, ReturnSink sink) {
+        if (stmts == null) return;
+        for (int i = 0; i < stmts.size(); i++) {
+            Statement s = stmts.get(i);
+            boolean last = i == stmts.size() - 1;
+            if (s instanceof IfStatement f
+                && (f.elseBody() == null || f.elseBody().isEmpty())
+                && !last
+                && endsWithReturn(f.thenBody())) {
+                // The one early-exit shape the lowerer rewrites: the rest of
+                // the list becomes the else-arm, so both are in tail position.
+                walkNonTailReturns(f.thenBody(), sink);
+                walkNonTailReturns(stmts.subList(i + 1, stmts.size()), sink);
+                return;
+            }
+            if (!last) {
+                walkReturns(List.of(s), sink);
+            } else if (s instanceof IfStatement f) {
+                walkNonTailReturns(f.thenBody(), sink);
+                walkNonTailReturns(f.elseBody(), sink);
+            } else if (s instanceof ForStatement f) {
+                walkReturns(f.body(), sink);
+            }
+        }
+    }
+
+    /** F-0040: AnfLower's {@code branchEndsWithReturn}: ends in a return, or in an if/else whose arms both do. */
+    static boolean endsWithReturn(List<Statement> stmts) {
+        if (stmts == null || stmts.isEmpty()) return false;
+        Statement last = stmts.get(stmts.size() - 1);
+        if (last instanceof ReturnStatement) return true;
+        if (last instanceof IfStatement f && f.elseBody() != null) {
+            return endsWithReturn(f.thenBody()) && endsWithReturn(f.elseBody());
+        }
+        return false;
     }
 
     /**

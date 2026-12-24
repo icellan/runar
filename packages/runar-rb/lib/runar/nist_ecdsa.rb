@@ -21,6 +21,18 @@ require 'openssl'
 # word arithmetic is not expressible in Bitcoin Script (issue #137).
 # Pinned by spec/runar/nist_ecdsa_spec.rb against a digest-explicit OpenSSL
 # verification, not against this module's own verify path.
+#
+# Byte inputs (message, signature, public key) are never guessed from their
+# content (F-0139). A binary (ASCII-8BIT) String is raw bytes, always. Any
+# other String must be strict even-length hex; anything else is refused
+# (ArgumentError from sign, false from verify). The `*_hex` entries decode hex
+# whatever the String's encoding -- that is the path contract ByteStrings take
+# (Runar::Builtins#verify_ecdsa_p256 / #verify_ecdsa_p384).
+#
+# Public keys are accepted ONLY in the encoding the compiled verifier accepts:
+# SEC1 compressed, exactly 33 / 49 bytes, prefix 0x02 / 0x03, x < p. The
+# uncompressed (04) and hybrid (06/07) encodings and leading-zero-padded keys
+# are refused, and a malformed key answers false rather than raising.
 module Runar
   module NistECDSA
     module_function
@@ -33,7 +45,8 @@ module Runar
       keygen('prime256v1', 32)
     end
 
-    # Sign `msg` (binary string or hex) with a P-256 private key.
+    # Sign `msg` with a P-256 private key. A binary (ASCII-8BIT) `msg` is raw
+    # bytes; any other String must be strict hex (see the module comment).
     # The verifier hashes with SHA-256, so we sign SHA-256(msg).
     # Returns 64-byte raw r||s as a hex string.
     def p256_sign(msg, sk_hex)
@@ -41,11 +54,25 @@ module Runar
     end
 
     # Verify a P-256 signature.
-    # @param msg [String]      hex-encoded message bytes (verifier hashes SHA-256)
+    # @param msg [String]      raw bytes if binary-encoded, else strict hex
+    #                          (verifier hashes SHA-256)
     # @param sig_hex [String]  hex-encoded 64-byte raw r||s signature
     # @param pk_hex [String]   hex-encoded 33-byte compressed public key
     def p256_verify(msg, sig_hex, pk_hex)
       verify_raw('prime256v1', msg, sig_hex, pk_hex, OpenSSL::Digest::SHA256, 32)
+    end
+
+    # Explicit-hex forms: every byte argument is hex-decoded whatever its
+    # String encoding.
+    def p256_sign_hex(msg_hex, sk_hex)
+      p256_sign(strict_hex_to_bytes(msg_hex), sk_hex)
+    end
+
+    def p256_verify_hex(msg_hex, sig_hex, pk_hex)
+      p256_verify(strict_hex_to_bytes(msg_hex), strict_hex_to_bytes(sig_hex),
+                  strict_hex_to_bytes(pk_hex))
+    rescue ArgumentError
+      false
     end
 
     # ----- P-384 (secp384r1) --------------------------------------------------
@@ -64,11 +91,25 @@ module Runar
     end
 
     # Verify a P-384 signature.
-    # @param msg [String]      hex-encoded message bytes (verifier hashes SHA-256)
+    # @param msg [String]      raw bytes if binary-encoded, else strict hex
+    #                          (verifier hashes SHA-256)
     # @param sig_hex [String]  hex-encoded 96-byte raw r||s signature
     # @param pk_hex [String]   hex-encoded 49-byte compressed public key
     def p384_verify(msg, sig_hex, pk_hex)
       verify_raw('secp384r1', msg, sig_hex, pk_hex, OpenSSL::Digest::SHA256, 48)
+    end
+
+    # Explicit-hex forms: every byte argument is hex-decoded whatever its
+    # String encoding.
+    def p384_sign_hex(msg_hex, sk_hex)
+      p384_sign(strict_hex_to_bytes(msg_hex), sk_hex)
+    end
+
+    def p384_verify_hex(msg_hex, sig_hex, pk_hex)
+      p384_verify(strict_hex_to_bytes(msg_hex), strict_hex_to_bytes(sig_hex),
+                  strict_hex_to_bytes(pk_hex))
+    rescue ArgumentError
+      false
     end
 
     # -------------------------------------------------------------------------
@@ -105,17 +146,30 @@ module Runar
       s = bytes_to_int(sig_bytes.byteslice(coord_len, coord_len))
       der = encode_der_sig(r, s)
 
-      pk = ec_from_pub_hex(curve_name, pk_hex)
+      pk = ec_from_compressed_pub(curve_name, hex_to_bytes(pk_hex), coord_len)
+      return false if pk.nil?
+
       digest = digest_class.new.digest(msg_bytes)
       pk.dsa_verify_asn1(digest, der)
-    rescue OpenSSL::PKey::ECError, ArgumentError
+    rescue OpenSSL::OpenSSLError, ArgumentError
       false
     end
 
+    # A binary (ASCII-8BIT) String is raw bytes; any other String must be
+    # strict hex. Never decided by looking at the bytes (F-0139).
     def hex_to_bytes(s)
       str = s.to_s
-      # Allow callers to pass either binary strings or hex strings.
-      return str if str.encoding == Encoding::ASCII_8BIT && str !~ /\A[0-9a-fA-F]*\z/
+      return str if str.encoding == Encoding::ASCII_8BIT
+
+      strict_hex_to_bytes(str)
+    end
+
+    # Decode strict even-length hex, whatever the String's encoding.
+    def strict_hex_to_bytes(s)
+      str = s.to_s
+      unless str.length.even? && str.b.match?(/\A[0-9a-fA-F]*\z/)
+        raise ArgumentError, 'runar: expected an even-length hex string'
+      end
 
       [str].pack('H*')
     end
@@ -166,10 +220,15 @@ module Runar
       OpenSSL::PKey.read(sec1.to_der)
     end
 
-    def ec_from_pub_hex(curve_name, pk_hex)
+    # Only a SEC1 compressed key (coord_len + 1 bytes, prefix 02/03) is
+    # accepted, matching decompressPubKey in the compiled verifier; returns nil
+    # otherwise. OpenSSL then refuses x >= p and an x with no curve point.
+    def ec_from_compressed_pub(curve_name, pk_bytes, coord_len)
+      return nil unless pk_bytes.bytesize == coord_len + 1
+      return nil unless [0x02, 0x03].include?(pk_bytes.getbyte(0))
+
       group = OpenSSL::PKey::EC::Group.new(curve_name)
-      bn = OpenSSL::BN.new(pk_hex, 16)
-      point = OpenSSL::PKey::EC::Point.new(group, bn)
+      point = OpenSSL::PKey::EC::Point.new(group, pk_bytes)
 
       # OpenSSL >= 3: build an EC key by encoding SubjectPublicKeyInfo (SPKI).
       ec_oid = OpenSSL::ASN1::ObjectId.new('id-ecPublicKey')

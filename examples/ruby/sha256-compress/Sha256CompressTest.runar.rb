@@ -32,11 +32,11 @@ require 'runar'
 # The compiled Bitcoin Script for sha256_compress is approximately 74 KB
 # (64 rounds of bit manipulation using OP_LSHIFT, OP_RSHIFT, OP_AND, OP_XOR).
 #
-# Use cases:
-#   - On-chain proof that some data hashes to a known SHA-256 digest
-#   - Incremental hashing: split a large message across multiple transactions
-#   - Hash-locked payments: lock funds to a SHA-256 preimage
-#   - Commitment schemes: commit to a value with SHA-256, reveal later
+# Scope: a demonstration of the raw sha256_compress intrinsic, not a standalone SHA-256 hash lock. The spender supplies
+#   the chaining state and the padded block and the contract only compares the result with @expected, so the IV and the padding
+#   are caller conventions. A hash lock needs a verifier whose only input is the raw message (IV and padding fixed inside the
+#   contract). Uses of the intrinsic: checking one compression step against a known output state; incremental hashing split
+#   across transactions.
 
 class Sha256CompressTest < Runar::SmartContract
   # The expected 32-byte SHA-256 state output. Set at deployment time as part

@@ -550,3 +550,46 @@ describe('parseZigSource helper method calls', () => {
     }
   });
 });
+
+// F-0132: a stateful field with no default that a method writes only by index
+// (`self.vals[1] = v`, `self.grid[0][1] += v`) is state, not readonly. Before
+// the fix the walk only recognised a bare `self.<prop>` target. A field that is
+// only read, even inside another write's index (`self.other[self.ro[0]]`),
+// stays readonly. The program as a whole is refused later (a FixedArray
+// constructor parameter); this pins only the parser's flag.
+describe('parseZigSource readonly inference for indexed writes (F-0132)', () => {
+  it('marks a FixedArray written only by index as mutable', () => {
+    const source = `
+      const runar = @import("runar");
+
+      pub const Arr = struct {
+        pub const Contract = runar.StatefulSmartContract;
+
+        vals: [3]i64,
+        grid: [2][2]i64,
+        other: [2]i64,
+        ro: [2]i64,
+
+        pub fn init(vals: [3]i64, grid: [2][2]i64, other: [2]i64, ro: [2]i64) Arr {
+          return .{ .vals = vals, .grid = grid, .other = other, .ro = ro };
+        }
+
+        pub fn set(self: *Arr, v: i64) void {
+          self.vals[1] = v;
+          self.grid[0][1] += v;
+          self.other[self.ro[0]] = v;
+          runar.assert(self.ro[1] == 0);
+        }
+      };
+    `;
+
+    const { direct, dispatch } = parseContract(source);
+    for (const contract of [direct, dispatch]) {
+      const flag = (name: string) => contract.properties.find(p => p.name === name)?.readonly;
+      expect(flag('vals')).toBe(false);
+      expect(flag('grid')).toBe(false);
+      expect(flag('other')).toBe(false);
+      expect(flag('ro')).toBe(true);
+    }
+  });
+});

@@ -46,8 +46,11 @@ pub const HashToMint = struct {
         const mined = self.total_supply - self.supply;
         const diff = self.starting_difficulty + runar.mulDiv(mined, self.difficulty_range, self.total_supply);
 
-        // Check leading zero bits byte-by-byte (unrolled)
-        const b0 = runar.bin2num(runar.substr(hash, 0, 1));
+        // Check leading zero bits byte-by-byte (unrolled). Each byte is read
+        // unsigned: OP_BIN2NUM is sign-magnitude, so a bare 1-byte decode turns
+        // 0x80..0xFF into a value <= 0 that passes every `< 2^k` gate. Appending
+        // a 0x00 byte makes the decode 0..255 (F-0465).
+        const b0 = runar.bin2num(runar.cat(runar.substr(hash, 0, 1), runar.hexToBytes("00")));
         if (diff >= 8) { runar.assert(b0 == 0); }
         else if (diff >= 7) { runar.assert(b0 < 2); }
         else if (diff >= 6) { runar.assert(b0 < 4); }
@@ -57,7 +60,7 @@ pub const HashToMint = struct {
         else if (diff >= 2) { runar.assert(b0 < 64); }
         else if (diff >= 1) { runar.assert(b0 < 128); }
 
-        const b1 = runar.bin2num(runar.substr(hash, 1, 1));
+        const b1 = runar.bin2num(runar.cat(runar.substr(hash, 1, 1), runar.hexToBytes("00")));
         if (diff >= 16) { runar.assert(b1 == 0); }
         else if (diff >= 15) { runar.assert(b1 < 2); }
         else if (diff >= 14) { runar.assert(b1 < 4); }
@@ -67,7 +70,7 @@ pub const HashToMint = struct {
         else if (diff >= 10) { runar.assert(b1 < 64); }
         else if (diff >= 9) { runar.assert(b1 < 128); }
 
-        const b2 = runar.bin2num(runar.substr(hash, 2, 1));
+        const b2 = runar.bin2num(runar.cat(runar.substr(hash, 2, 1), runar.hexToBytes("00")));
         if (diff >= 24) { runar.assert(b2 == 0); }
         else if (diff >= 23) { runar.assert(b2 < 2); }
         else if (diff >= 22) { runar.assert(b2 < 4); }
@@ -77,7 +80,7 @@ pub const HashToMint = struct {
         else if (diff >= 18) { runar.assert(b2 < 64); }
         else if (diff >= 17) { runar.assert(b2 < 128); }
 
-        const b3 = runar.bin2num(runar.substr(hash, 3, 1));
+        const b3 = runar.bin2num(runar.cat(runar.substr(hash, 3, 1), runar.hexToBytes("00")));
         if (diff >= 32) { runar.assert(b3 == 0); }
         else if (diff >= 31) { runar.assert(b3 < 2); }
         else if (diff >= 30) { runar.assert(b3 < 4); }

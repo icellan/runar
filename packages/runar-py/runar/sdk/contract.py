@@ -239,6 +239,111 @@ def _nil_non_sig_arg_error(where: str, param, index: int) -> ValueError:
     )
 
 
+def _method_may_execute_code_separator(script_hex: str, num_public: int, method_index: int) -> bool:
+    """F-0083/F1: may public method ``method_index`` execute an
+    OP_CODESEPARATOR of ``script_hex``? False only when every separator
+    provably sits inside ANOTHER public method's dispatch branch
+    (``OP_DUP <k> OP_NUMEQUAL OP_IF OP_DROP .. OP_ELSE`` for k < n-1,
+    ``<n-1> OP_NUMEQUALVERIFY .. OP_ENDIF`` for the last). Separators outside
+    every branch (e.g. a prologue), a single-method script, a malformed push
+    or an unrecognised dispatch shape all answer True, so the caller fails
+    closed."""
+    try:
+        b = bytes.fromhex(script_hex)
+    except ValueError:
+        return True
+    ops: list[tuple[int, int, int]] = []
+    i = 0
+    while i < len(b):
+        o, hdr, n = b[i], 1, 0
+        if 0x01 <= o <= 0x4B:
+            n = o
+        elif o == 0x4C and i + 1 < len(b):
+            hdr, n = 2, b[i + 1]
+        elif o == 0x4D and i + 2 < len(b):
+            hdr, n = 3, int.from_bytes(b[i + 1:i + 3], "little")
+        elif o == 0x4E and i + 4 < len(b):
+            hdr, n = 5, int.from_bytes(b[i + 1:i + 5], "little")
+        elif o in (0x4C, 0x4D, 0x4E, 0x65, 0x66):  # truncated push / OP_VERIF / OP_VERNOTIF
+            return True
+        e = i + hdr + n
+        if e > len(b):
+            return True
+        ops.append((o, i, e))
+        i = e
+    seps = [j for j, op in enumerate(ops) if op[0] == 0xAB]
+    if not seps:
+        return False
+    if num_public <= 1:
+        return True
+
+    def eq(j: int, h: str) -> bool:
+        return j < len(ops) and b[ops[j][1]:ops[j][2]].hex() == h
+
+    def body_end(start: int) -> int:
+        depth = 0
+        for j in range(start, len(ops)):
+            o = ops[j][0]
+            if o in (0x63, 0x64):
+                depth += 1
+            elif o == 0x68:
+                if depth == 0:
+                    return j
+                depth -= 1
+            elif o == 0x67 and depth == 0:
+                return j
+        return -1
+
+    others: list[tuple[int, int]] = []
+    p = 0
+    while p < len(ops) and ops[p][0] in (0x61, 0xAB):  # OP_NOP / OP_CODESEPARATOR prologue
+        p += 1
+    for k in range(num_public - 1):
+        if not (eq(p, "76") and eq(p + 1, _encode_script_number(k)) and eq(p + 2, "9c")
+                and eq(p + 3, "63") and eq(p + 4, "75")):
+            return True
+        end = body_end(p + 5)
+        if end < 0 or ops[end][0] != 0x67:
+            return True
+        if k != method_index:
+            others.append((p + 5, end))
+        p = end + 1
+    if not (eq(p, _encode_script_number(num_public - 1)) and eq(p + 1, "9d")):
+        return True
+    end = body_end(p + 2)
+    if end < 0 or ops[end][0] != 0x68:
+        return True
+    if num_public - 1 != method_index:
+        others.append((p + 2, end))
+    return any(not any(a <= j < z for a, z in others) for j in seps)
+
+
+def _no_covenant_user_sig_digest(
+    artifact: RunarArtifact, method_name: str,
+    tx_hex: str, utxo: Utxo, code_sep_idx: int, parent_stateful: bool,
+) -> str:
+    """F-0083: a stateless Sig method with no checkPreimage has no covenant
+    preimage, but its user Sigs still need a digest to sign: BIP-143
+    ALL|FORKID of input 0 over the subscript ``call()`` signs with (full
+    locking script unless the contract is ``parent_stateful``).
+
+    The ``parent_stateful`` arm is not reached by any test: a stateful method
+    always carries a covenant preimage, so it never gets here.
+
+    F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig needs a
+    post-separator subscript the SDK cannot determine without a covenant
+    preimage — fail closed with no digest."""
+    if not parent_stateful:
+        public = [m.name for m in artifact.abi.methods if m.is_public]
+        if (method_name not in public
+                or _method_may_execute_code_separator(utxo.script, len(public), public.index(method_name))):
+            return ""
+    return _compute_bip143_sighash(compute_op_push_tx_preimage(
+        tx_hex, 0, utxo.script, utxo.satoshis,
+        code_sep_idx if parent_stateful else -1, 0x41,
+    ))
+
+
 def _compute_bip143_sighash(preimage_hex: str) -> str:
     """Compute the BIP-143 sighash digest -- ``hash256(preimage)``, i.e.
     ``sha256(sha256(preimage))`` -- that is ACTUALLY ECDSA-signed by
@@ -266,6 +371,33 @@ def _compute_bip143_sighash(preimage_hex: str) -> str:
 _TWIN_BINDING_FIELD = '_spentOutpointHash'
 
 
+def _state_field_seed_index(field, arg_count: int):
+    """F-0182: where a scalar state field's deploy-time value comes from.
+
+    Returns ``(-1, None)`` for its initial_value, ``(i, None)`` for
+    constructor argument ``i``, or ``(0, problem)`` when the field carries
+    both, neither, or a ctorParamIndex that is not an argument position.
+    """
+    has_init = field.initial_value is not None
+    cpi = getattr(field, 'ctor_param_index', None)
+    if has_init and cpi is not None:
+        return 0, 'carries both initialValue and ctorParamIndex; the artifact is malformed'
+    if has_init:
+        return -1, None
+    if cpi is None:
+        return 0, (
+            'has neither initialValue nor ctorParamIndex, so the constructor argument '
+            'that seeds it is unknown (artifact predates ctorParamIndex: recompile the contract)'
+        )
+    # bool is an int subclass in Python; a JSON true/false is not an index.
+    if type(cpi) is not int or cpi < 0 or cpi >= arg_count:
+        return 0, (
+            f'has ctorParamIndex {cpi!r}, which is not a constructor argument '
+            f'position (0..{arg_count - 1})'
+        )
+    return cpi, None
+
+
 class RunarContract:
     """Runtime wrapper for a compiled Runar contract.
 
@@ -282,6 +414,14 @@ class RunarContract:
 
         if not _restoring:
             constructor_args = _check_byte_string_ctor_args(artifact, constructor_args)
+            # F-0162: numeric / boolean params take native values; None is refused for every type.
+            for param, arg in zip(artifact.abi.constructor_params, constructor_args):
+                problem = _typed_arg_problem(param.type, arg, True)
+                if problem is not None:
+                    raise InvalidConstructorArgError(
+                        f"RunarContract: constructor arg '{param.name}' ({param.type}) "
+                        f"of {artifact.contract_name} {problem}"
+                    )
             _check_pq_pubkey_ctor_args(artifact, constructor_args)
 
         self.artifact = artifact
@@ -303,36 +443,59 @@ class RunarContract:
         self._serialised_outputs: str | None = None
 
         # Initialize state from constructor args for stateful contracts.
-        # Properties with initial_value use their default; others are matched
-        # to constructor args by name lookup in the ABI constructor params.
+        # F-0182: a field with initial_value takes its compile-time default;
+        # any other field is seeded from constructor_args[ctor_param_index],
+        # the compiler-declared argument position. Neither ``index`` (a
+        # declaration position that counts initialized properties) nor a name
+        # match (the constructor parameter may be named differently, or cross
+        # another property) identifies the argument, so a field carrying
+        # neither is refused rather than guessed. A restore (from_utxo /
+        # from_txid) replaces the whole state with what it decodes from the
+        # chain, so it seeds what it can and refuses nothing.
         if artifact.state_fields:
             for field in artifact.state_fields:
-                if field.initial_value is not None:
-                    # Property has a compile-time default value.
-                    # Revive BigInt strings ("0n") that occur when artifacts
-                    # are loaded via plain JSON import (without a reviver).
-                    fa = getattr(field, 'fixed_array', None)
-                    if fa:
+                # "Both" is checked before the FixedArray branch so the rule
+                # is the same for every field shape (and in every tier).
+                if field.initial_value is not None and getattr(field, 'ctor_param_index', None) is not None:
+                    if not _restoring:
+                        raise ValueError(
+                            f"RunarContract: state field '{field.name}' of "
+                            f"{artifact.contract_name} carries both initialValue and "
+                            f"ctorParamIndex; the artifact is malformed"
+                        )
+                    continue
+                fa = getattr(field, 'fixed_array', None)
+                if fa:
+                    if field.initial_value is not None:
+                        # Revive BigInt strings ("0n") that occur when artifacts
+                        # are loaded via plain JSON import (without a reviver).
                         leaf_type = _unwrap_fixed_array_leaf_type(field.type)
                         self._state[field.name] = _deep_revive(
                             field.initial_value, leaf_type,
                         )
-                    else:
-                        self._state[field.name] = _revive_json_value(
-                            field.initial_value, field.type,
+                    elif not _restoring:
+                        # A constructor parameter can never be a FixedArray,
+                        # so no constructor argument can seed one.
+                        raise ValueError(
+                            f"RunarContract: FixedArray state field '{field.name}' of "
+                            f"{artifact.contract_name} has no array initialValue; a "
+                            f"constructor parameter cannot be a FixedArray, so no "
+                            f"constructor argument can seed it"
                         )
-                else:
-                    # Match by name to constructor params
-                    param_idx = next(
-                        (i for i, p in enumerate(artifact.abi.constructor_params)
-                         if p.name == field.name),
-                        -1,
+                    continue
+                arg_idx, problem = _state_field_seed_index(field, len(constructor_args))
+                if problem is not None:
+                    if not _restoring:
+                        raise ValueError(
+                            f"RunarContract: state field '{field.name}' of "
+                            f"{artifact.contract_name} {problem}"
+                        )
+                elif arg_idx < 0:
+                    self._state[field.name] = _revive_json_value(
+                        field.initial_value, field.type,
                     )
-                    if 0 <= param_idx < len(constructor_args):
-                        self._state[field.name] = constructor_args[param_idx]
-                    elif field.index < len(constructor_args):
-                        # Fallback: use declaration index for backward compat
-                        self._state[field.name] = constructor_args[field.index]
+                else:
+                    self._state[field.name] = constructor_args[arg_idx]
 
     def get_utxo(self):
         """Returns the current UTXO tracked by this contract, if any."""
@@ -801,6 +964,16 @@ class RunarContract:
             # None, so it is never added to `sig_indices` and never signed. It
             # stays in `resolved_args` and `_encode_arg` emits OP_0 for it.
 
+        # F-0162: numeric / boolean args take native values, and no None
+        # survives auto-resolution (it would be encoded as the text "None").
+        for i, param in enumerate(user_params):
+            problem = _typed_arg_problem(param.type, resolved_args[i], True)
+            if problem is not None:
+                raise ValueError(
+                    f"RunarContract.prepare_call: method '{method_name}' arg "
+                    f"'{param.name}' ({param.type}) {problem}"
+                )
+
         # N-045 (defence in depth): a fixed-width method arg must have its
         # declared width — a covenant may copy it straight into its state.
         for i, param in enumerate(user_params):
@@ -1237,6 +1410,14 @@ class RunarContract:
                             raise _nil_non_sig_arg_error(
                                 'RunarContract.prepare_call (additional contract input)', param, i)
                         resolved[i] = '00' * (36 * estimated_inputs)
+                    # F-0162: numeric / boolean args take native values, and no
+                    # None survives auto-resolution (it would be encoded as "None").
+                    problem = _typed_arg_problem(param.type, resolved[i], True)
+                    if problem is not None:
+                        raise ValueError(
+                            f"RunarContract.prepare_call (additional contract input): method "
+                            f"'{method_name}' arg '{param.name}' ({param.type}) {problem}"
+                        )
                 resolved_per_input_args.append(resolved)
 
         # Build placeholder unlocking scripts for merge inputs (witness_hex
@@ -1646,6 +1827,10 @@ class RunarContract:
         sighash = self._user_sig_digest(
             final_preimage, signed_tx, contract_utxo, code_sep_idx, method_sig_hash_type,
         )
+        if not final_preimage and sig_indices:
+            sighash = _no_covenant_user_sig_digest(
+                self.artifact, method_name, signed_tx, contract_utxo, code_sep_idx, parent_stateful,
+            )
 
         return PreparedCall(
             sighash=sighash,
@@ -2233,7 +2418,10 @@ class RunarContract:
                 if method_needs_change and change_pkh_hex:
                     change_hex = encode_change_pkh(change_pkh_hex) + _encode_script_number(0)
                 unlock = (
-                    self._build_stateful_prefix('', False) +
+                    # F-0142: push _codePart exactly when the method uses it
+                    # (issue #100 terminal var-length-state readers), as
+                    # finalize_call and the TS reference do.
+                    self._build_stateful_prefix('', method_uses_code_part) +
                     args_hex +
                     change_hex +
                     encode_push_data(preimage) +
@@ -2292,12 +2480,26 @@ class RunarContract:
             fee_unlock = encode_push_data(fee_sig) + encode_push_data(fee_pub_key)
             term_tx = insert_unlocking_script(term_tx, fee_input_idx, fee_unlock)
 
+        # Sign the funding inputs (F-0071), which follow the optional fee input.
+        # Same reasoning as the fee input: their BIP-143 sighash does not cover
+        # input 0's scriptSig, and they belong to funding_signer (#134).
+        funding_base_idx = 1 + (1 if fee_utxo else 0)
+        for j, fu in enumerate(funding_utxos):
+            fu_idx = funding_base_idx + j
+            fu_sig = funding_signer.sign(term_tx, fu_idx, fu.script, fu.satoshis)
+            fu_unlock = encode_push_data(fu_sig) + encode_push_data(funding_signer.get_public_key())
+            term_tx = insert_unlocking_script(term_tx, fu_idx, fu_unlock)
+
         # Compute sighash from preimage (C19: the true BIP-143 digest external
         # signers must sign -- hash256(preimage), NOT sha256(preimage)).
         # D25: the ALL|FORKID digest when the covenant mode differs.
         sighash = self._user_sig_digest(
             final_preimage, term_tx, contract_utxo, term_code_sep_idx, term_sig_hash_type,
         )
+        if not final_preimage and sig_indices:
+            sighash = _no_covenant_user_sig_digest(
+                self.artifact, method_name, term_tx, contract_utxo, term_code_sep_idx, parent_stateful,
+            )
 
         return PreparedCall(
             sighash=sighash,
@@ -2477,8 +2679,12 @@ class RunarContract:
 
         has_constructor_slots = bool(self.artifact.constructor_slots)
         has_code_sep_slots = bool(self.artifact.code_sep_index_slots)
+        # F-0141: a code_part_len_slots-only artifact still needs its length
+        # pins patched; skipping this block deployed the template placeholder
+        # and made every spend fail (matches Java ContractScript.buildCodeScript).
+        has_code_part_len_slots = bool(self.artifact.code_part_len_slots)
 
-        if has_constructor_slots or has_code_sep_slots:
+        if has_constructor_slots or has_code_sep_slots or has_code_part_len_slots:
             # Build a unified list of all template slot substitutions, then
             # process them in descending byte-offset order so each splice
             # doesn't invalidate the positions of earlier (higher-offset) entries.
@@ -2729,6 +2935,46 @@ def _check_byte_string_ctor_args(artifact: RunarArtifact, args: list) -> list:
 
         out[i] = norm(arg)
     return out
+
+
+# F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
+_NUMERIC_ARG_TYPES = frozenset({'bigint', 'int', 'RabinSig', 'RabinPubKey'})
+_BOOLEAN_ARG_TYPES = frozenset({'boolean', 'bool'})
+
+
+def _typed_arg_problem(type_: str, value, refuse_none_all: bool) -> str | None:
+    """F-0162: check a constructor / method arg against its numeric or
+    boolean ABI type. ``_encode_arg`` dispatches on the value, not the type,
+    and treats every ``str`` as hex: the decimal string ``"800001"`` for a
+    bigint deadline was baked as 03 80 00 01 (65664), a decimal Rabin modulus
+    string became raw bytes, and ``None`` became the text ``"None"``. A
+    numeric param takes an ``int``, a boolean param a ``bool`` (bool/int
+    cross-typing is byte-identical and left alone); str, bytes, None, float
+    and everything else is refused, never parsed. With ``refuse_none_all``,
+    None is refused for every type (callers that auto-resolve None slots run
+    this after resolving them). FixedArray leaves are checked one by one.
+    Returns the problem, or None. Same rule in all seven SDKs.
+    """
+    leaf = _unwrap_fixed_array_leaf_type(type_)
+    fixed_array = type_.strip().startswith('FixedArray<')
+
+    def check(v):
+        if fixed_array and isinstance(v, (list, tuple)):
+            for x in v:
+                p = check(x)
+                if p is not None:
+                    return p
+            return None
+        if leaf in _NUMERIC_ARG_TYPES:
+            return None if isinstance(v, int) else (
+                'must be an integer (int), not a string or other value')
+        if leaf in _BOOLEAN_ARG_TYPES:
+            return None if isinstance(v, int) else 'must be a boolean, not a string or other value'
+        if refuse_none_all and v is None:
+            return 'must not be None'
+        return None
+
+    return check(value)
 
 
 # D12 PQ-F1: public-key length each post-quantum verifier splits its pk operand

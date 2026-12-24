@@ -43,6 +43,10 @@ from runar_compiler.frontend.ast_nodes import (
 )
 from runar_compiler.frontend.diagnostic import Diagnostic, Severity
 from runar_compiler.frontend.input_limits import MAX_CALL_DEPTH, call_depth_message
+from runar_compiler.frontend.loop_var_write import (
+    find_loop_variable_writes,
+    loop_variable_read_only_message,
+)
 from runar_compiler.frontend.typecheck import _expr_loc
 
 
@@ -74,6 +78,31 @@ def _holds_sig_hash_preimage(t: TypeNode) -> bool:
     return isinstance(t, PrimitiveType) and t.name == "SigHashPreimage"
 
 
+# F-0187: builtin aliases that a surface parser resolves at a call site but
+# that the F-0033 lookalike key (case and underscores ignored) does not fold
+# onto their built-in, keyed by source format and then by lookalike key. A
+# helper declared with one of these spellings (``fun reverse_byte_string``)
+# is declared under the generic snake->camel name (reverseByteString) in some
+# tiers while a bare call of it resolves to the built-in (reverseBytes) in
+# others. Only the call-site formats carry entries: on .runar.rb / .zig /
+# .sol / .java these spellings are not aliases and every tier compiles the
+# helper.
+_SURFACE_BUILTIN_ALIAS_KEYS: dict[str, dict[str, str]] = {
+    "py": {"inttostr": "int2str"},
+    "rs": {"reversebytestring": "reversebytes", "boolcast": "bool", "bin2numbig": "bin2num", "num2binbig": "num2bin"},
+    "move": {"reversebytestring": "reversebytes", "boolcast": "bool"},
+}
+
+
+
+def builtin_lookalike_keys() -> set[str]:
+    """F-0033's built-in name set as case- and underscore-insensitive keys
+    (the two typecheck tables plus ``int_to_str``). F-0187's ``.runar.go``
+    ``runar.``-qualified rule leaves these names to F-0033."""
+    from runar_compiler.frontend.typecheck import BUILTIN_FUNCTIONS, GO_ONLY_BUILTINS
+
+    return {b.replace("_", "").lower() for b in (*BUILTIN_FUNCTIONS, *GO_ONLY_BUILTINS)} | {"inttostr"}
+
 @dataclass
 class ValidationResult:
     """Output of the validation pass."""
@@ -90,6 +119,20 @@ class ValidationResult:
         return [d.format_message() for d in self.warnings]
 
 
+_INJECTED_PREV_OUT_SCRIPT = re.compile(r"^_prevOutScript_[0-9]+\Z")
+
+
+def _is_injected_param_name(name: str, stateful: bool) -> bool:
+    """F-0171: ``name`` is a parameter a compiler pass injects into a method
+    and reads back itself. ``txPreimage`` is one only in a
+    StatefulSmartContract: a stateless contract declares its own."""
+    if name in ("_changePKH", "_changeAmount", "_newAmount", "_serialisedOutputs"):
+        return True
+    if name == "txPreimage":
+        return stateful
+    return _INJECTED_PREV_OUT_SCRIPT.match(name) is not None
+
+
 def validate(contract: ContractNode) -> ValidationResult:
     """Validate a Runar AST against language subset constraints.
 
@@ -102,10 +145,13 @@ def validate(contract: ContractNode) -> ValidationResult:
     ctx.validate_properties()
     ctx.validate_constructor()
     ctx.validate_methods()
+    ctx.check_injected_param_writes()
     call_depth_exceeded = ctx.check_no_recursion()
     ctx.check_reserved_names()
     ctx.check_redeclarations()
     ctx.check_duplicate_methods()
+    ctx.check_duplicate_properties_and_params()
+    ctx.check_builtin_captured_by_private_method()
     # N-180: the Rabin-provenance and sighash passes walk the private-method
     # call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
     # refuses, so stop here.
@@ -204,6 +250,23 @@ def ternary_output_intrinsic_msg(intrinsic: str, via: str | None = None) -> str:
     )
 
 
+def local_write_in_conditional_arm_msg(name: str) -> str:
+    """Build the F-0172 rejection, shared verbatim with the other six tiers.
+
+    The ANF lowering lowers a ternary arm (and the right operand of ``&&`` /
+    ``||``, which desugars to one) into its own sub-scope and, unlike the
+    if-statement lowering, does not merge a local rebound there back into the
+    enclosing scope. TS reference: ``localWriteInConditionalArmDiagnostic`` in
+    02-validate.ts.
+    """
+    return (
+        f"Local variable '{name}' cannot be changed by ++/-- inside a conditional "
+        "(ternary) expression arm or the right operand of && / ||: a write there is "
+        "not merged back into the enclosing scope, so the code after the expression "
+        "would not see it. Use an if/else statement instead"
+    )
+
+
 @dataclass
 class _ValidationContext:
     contract: ContractNode
@@ -222,6 +285,10 @@ class _ValidationContext:
     #: "somewhere in your contract" and "line 14"; expression granularity needs
     #: the AST change R-142 made on the TypeScript side.
     current_stmt_loc: SourceLocation | None = None
+    #: F-0172: how many conditional-expression arms (a ternary's consequent or
+    #: alternate, the right operand of ``&&`` / ``||``) enclose the expression
+    #: being validated.
+    conditional_arm_depth: int = 0
 
     def _add_error(self, msg: str, loc: SourceLocation | None = None) -> None:
         self.errors.append(
@@ -309,6 +376,92 @@ class _ValidationContext:
     # GK-BUG-015: duplicate method names
     # -------------------------------------------------------------------
 
+    def check_builtin_captured_by_private_method(self) -> None:
+        """F-0033: a private method cannot capture a call the source spells
+        as a built-in. The type checker resolves a bare call ``f(...)`` to the
+        builtin; ANF lowering resolves the same name to a private method when
+        one exists. Surface parsers make the two names collide where the
+        author wrote them differently (``def _check_sig`` vs
+        ``check_sig(...)``, a method ``checkSig`` vs ``runar.CheckSig(...)``),
+        and the contract compiled to the helper's body with no OP_CHECKSIG.
+        Two rules, keyed on the source format:
+
+        - ``.runar.py`` / ``.runar.rs`` / ``.runar.go`` / ``.runar.move``: a
+          method is called through its receiver there, so a bare callee is the
+          built-in. Refuse the bare call when a private method is spelled the
+          same way. The helper stays legal while it is only called through
+          the receiver.
+        - ``.runar.zig`` / ``.runar.rb`` / ``.runar.sol`` / ``.runar.java``: a
+          bare name there can also call an own method, and several parsers
+          rewrite it into a receiver call before this pass, so the call cannot
+          be told apart here. Refuse the private method at its declaration.
+
+        ``.runar.ts`` is not covered: a private method named exactly like a
+        built-in there is F-0029.
+        """
+        # The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+        source_file = (self.contract.source_file or "").lower()
+        i = source_file.rfind(".runar.")
+        fmt = source_file[i + len(".runar."):] if i >= 0 else ""
+        at_call = fmt in ("py", "rs", "go", "move")
+        at_declaration = fmt in ("zig", "rb", "sol", "java")
+        if not at_call and not at_declaration:
+            return
+
+        # The comparison ignores case and underscores: the snake_case surfaces
+        # spell builtins differently (safe_div, verify_wots) and the tiers do
+        # not agree on the AST name such a spelling gets as a METHOD name
+        # (safediv in some, safeDiv in others); folding both onto one key is
+        # what makes the seven verdicts agree. int_to_str is the one spelling
+        # of a builtin (int2str) the key does not fold. The builtin set is the
+        # one all seven tiers share (here, the two typecheck tables).
+        from runar_compiler.frontend.typecheck import BUILTIN_FUNCTIONS, GO_ONLY_BUILTINS
+
+        # F-0187: on the call-site formats a surface's builtin alias
+        # spellings (reverse_byte_string, bool_cast, int_to_str, ...) are
+        # folded onto their built-in before comparing, so a helper spelled
+        # like an alias is refused the same way in every tier.
+        aliases = _SURFACE_BUILTIN_ALIAS_KEYS.get(fmt, {})
+
+        def key(name: str) -> str:
+            k = name.replace("_", "").lower()
+            return aliases.get(k, k)
+
+        builtin_keys = {key(b) for b in (*BUILTIN_FUNCTIONS, *GO_ONLY_BUILTINS)} | {"inttostr"}
+        lookalikes: dict[str, str] = {}
+        for method in self.contract.methods:
+            k = key(method.name)
+            if method.visibility != "private" or k not in builtin_keys:
+                continue
+            lookalikes.setdefault(k, method.name)
+            if at_declaration:
+                self._add_error(
+                    f"Private method '{method.name}' is named like a built-in function "
+                    f"(ignoring case and underscores), which a .runar.{fmt} source cannot "
+                    "tell apart from the built-in; rename the method.",
+                    loc=method.source_location,
+                )
+        if not at_call or not lookalikes:
+            return
+
+        reported: set[str] = set()
+        for method in self.contract.methods:
+            def visit(expr: Expression, method=method) -> None:
+                if not isinstance(expr, CallExpr) or not isinstance(expr.callee, Identifier):
+                    return
+                k = key(expr.callee.name)
+                if k not in lookalikes or k in reported:
+                    return
+                reported.add(k)
+                self._add_error(
+                    f"Private method '{lookalikes[k]}' is named like a built-in function "
+                    f"(ignoring case and underscores), so the call to '{expr.callee.name}' "
+                    "is ambiguous; rename the method.",
+                    loc=expr.callee.source_location or method.source_location,
+                )
+
+            _walk_expressions_in_body(method.body, visit)
+
     def check_duplicate_methods(self) -> None:
         """A contract cannot declare two methods with the same name. Every
         name-keyed later pass (side-effect summary, private-method lookup, the
@@ -324,6 +477,32 @@ class _ValidationContext:
                     loc=method.source_location,
                 )
             seen.add(method.name)
+
+    def check_duplicate_properties_and_params(self) -> None:
+        """F-0176: a contract cannot declare two properties with the same
+        name, and a method (constructor and private helpers included) cannot
+        declare two parameters with the same name. Both are resolved by name
+        after the parser, so the second declaration silently stood in for the
+        first. The diagnostic anchors on each repeat (a parameter on its
+        method).
+        """
+        props: set[str] = set()
+        for prop in self.contract.properties:
+            if prop.name in props:
+                self._add_error(
+                    f"property '{prop.name}' is already declared in this contract and cannot be re-declared",
+                    loc=prop.source_location,
+                )
+            props.add(prop.name)
+        for method in [self.contract.constructor, *self.contract.methods]:
+            params: set[str] = set()
+            for p in method.params:
+                if p.name in params:
+                    self._add_error(
+                        f"parameter '{p.name}' is already declared in method '{method.name}' and cannot be re-declared",
+                        loc=method.source_location,
+                    )
+                params.add(p.name)
 
     # -------------------------------------------------------------------
     # Property validation
@@ -672,6 +851,19 @@ class _ValidationContext:
             self._reject_unknown_param_type(
                 param, f"method '{method.name}'", method.source_location
             )
+            # F-0036: a parameter with no type annotation. Only the Python and
+            # Ruby surfaces can spell one (``def m(this)``, ``def m(x)`` with
+            # no ``runar_public x: T``); it used to reach the ABI as a
+            # parameter of type "" that no SDK can encode. The Python parser
+            # leaves the type None, the Ruby parser stores "unknown".
+            if param.type is None or (
+                isinstance(param.type, CustomType) and param.type.name == "unknown"
+            ):
+                self._add_error(
+                    f"Parameter '{param.name}' in method '{method.name}' "
+                    "must have a type annotation",
+                    loc=method.source_location,
+                )
 
         # `return` is a PRIVATE-helper construct only (NEW-012).
         if method.visibility == "public":
@@ -793,6 +985,91 @@ class _ValidationContext:
                     visit_statements(stmt.body)
 
         visit_statements(method.body)
+
+    # -------------------------------------------------------------------
+    # Writes to compiler-injected parameters
+    # -------------------------------------------------------------------
+
+    def check_injected_param_writes(self) -> None:
+        """F-0171 (CL-BUG-059): refuse a write (``=``, ``op=``, ``++``,
+        ``--``) to a parameter the compiler injects into a method, in the
+        constructor and in every method.
+
+        The readonly rule only knows DECLARED properties, and ``txPreimage``
+        is not one, so ``this.txPreimage = fake`` lowered to ``update_prop
+        txPreimage`` and every later read of the parameter saw ``fake`` --
+        including the auto-injected state-continuation check, which then
+        compared the outputs against a preimage the spender chose rather than
+        the one checkPreimage verified.
+
+        The target is resolved through any ``IndexAccessExpr`` chain to an
+        ``Identifier`` (a bare write) or a ``PropertyAccessExpr``
+        (``this.<name>``). A name the contract declares as a property is left
+        to the rules that refuse declaring it.
+        """
+        stateful = self.contract.parent_class == "StatefulSmartContract"
+        declared = {p.name for p in self.contract.properties}
+
+        def injected_target(target: Expression) -> str | None:
+            node = target
+            while isinstance(node, IndexAccessExpr):
+                node = node.object
+            if isinstance(node, Identifier):
+                name = node.name
+            elif isinstance(node, PropertyAccessExpr):
+                name = node.property
+            else:
+                return None
+            if name in declared or not _is_injected_param_name(name, stateful):
+                return None
+            return name
+
+        def report(name: str, loc: SourceLocation | None) -> None:
+            # One sentence, shared verbatim by all seven tiers.
+            self._add_error(
+                f"cannot assign to compiler-injected parameter '{name}'; it is read-only",
+                loc=loc,
+            )
+
+        def visit_expr(expr: Expression | None, loc: SourceLocation | None) -> None:
+            if expr is None:
+                return
+
+            def visitor(e: Expression) -> None:
+                if not isinstance(e, (IncrementExpr, DecrementExpr)):
+                    return
+                name = injected_target(e.operand)
+                if name is not None:
+                    report(name, loc)
+
+            _walk_expr(expr, visitor)
+
+        def visit_statements(stmts) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, AssignmentStmt):
+                    name = injected_target(stmt.target)
+                    if name is not None:
+                        report(name, stmt.source_location)
+                    visit_expr(stmt.target, stmt.source_location)
+                    visit_expr(stmt.value, stmt.source_location)
+                elif isinstance(stmt, VariableDeclStmt):
+                    visit_expr(stmt.init, stmt.source_location)
+                elif isinstance(stmt, ExpressionStmt):
+                    visit_expr(stmt.expr, stmt.source_location)
+                elif isinstance(stmt, ReturnStmt):
+                    visit_expr(stmt.value, stmt.source_location)
+                elif isinstance(stmt, IfStmt):
+                    visit_expr(stmt.condition, stmt.source_location)
+                    visit_statements(stmt.then)
+                    visit_statements(stmt.else_)
+                elif isinstance(stmt, ForStmt):
+                    visit_statements([stmt.init, stmt.update])
+                    visit_expr(stmt.condition, stmt.source_location)
+                    visit_statements(stmt.body)
+
+        visit_statements(self.contract.constructor.body)
+        for method in self.contract.methods:
+            visit_statements(method.body)
 
     # -------------------------------------------------------------------
     # asm() intrinsic validation
@@ -1020,6 +1297,11 @@ class _ValidationContext:
             self._validate_expression(stmt.init.init)
         self._validate_for_update(stmt)
         self._validate_no_output_intrinsic_in_loop(stmt)
+        # F-0028: the loop variable is read-only in the body (see
+        # loop_var_write.py).
+        if stmt.init is not None:
+            for loc in find_loop_variable_writes(stmt.body, stmt.init.name):
+                self._add_error(loop_variable_read_only_message(stmt.init.name), loc)
         for s in stmt.body:
             self._validate_statement(s)
 
@@ -1296,7 +1578,12 @@ class _ValidationContext:
             return
         if isinstance(expr, BinaryExpr):
             self._validate_expression(expr.left)
-            self._validate_expression(expr.right)
+            if expr.op in ("&&", "||"):
+                # F-0172: the right operand is only evaluated conditionally;
+                # the ANF lowering lowers it as a ternary arm.
+                self._validate_in_conditional_arm(expr.right)
+            else:
+                self._validate_expression(expr.right)
         elif isinstance(expr, UnaryExpr):
             self._validate_expression(expr.operand)
         elif isinstance(expr, CallExpr):
@@ -1312,14 +1599,13 @@ class _ValidationContext:
         elif isinstance(expr, TernaryExpr):
             self._validate_no_output_intrinsic_in_ternary_arm(expr)
             self._validate_expression(expr.condition)
-            self._validate_expression(expr.consequent)
-            self._validate_expression(expr.alternate)
+            self._validate_in_conditional_arm(expr.consequent)
+            self._validate_in_conditional_arm(expr.alternate)
         elif isinstance(expr, IndexAccessExpr):
             self._validate_expression(expr.object)
             self._validate_expression(expr.index)
-        elif isinstance(expr, IncrementExpr):
-            self._validate_expression(expr.operand)
-        elif isinstance(expr, DecrementExpr):
+        elif isinstance(expr, (IncrementExpr, DecrementExpr)):
+            self._check_local_write_in_conditional_arm(expr.operand)
             self._validate_expression(expr.operand)
         elif isinstance(expr, ArrayLiteralExpr):
             for el in expr.elements:
@@ -1346,6 +1632,28 @@ class _ValidationContext:
                         severity=Severity.ERROR,
                         loc=expr.source_location,
                     ))
+
+    def _validate_in_conditional_arm(self, expr: Expression | None) -> None:
+        """Validate ``expr`` as (part of) a conditional-expression arm (F-0172)."""
+        self.conditional_arm_depth += 1
+        try:
+            self._validate_expression(expr)
+        finally:
+            self.conditional_arm_depth -= 1
+
+    def _check_local_write_in_conditional_arm(self, operand: Expression | None) -> None:
+        """Refuse a ``++`` / ``--`` of a local (or parameter) inside a
+        conditional-expression arm (F-0172). The operand's root through any
+        index chain must be a bare identifier; a property operand (``this.x``,
+        ``this.arr[i]``) is not a local write.
+        """
+        if self.conditional_arm_depth == 0:
+            return
+        e = operand
+        while isinstance(e, IndexAccessExpr):
+            e = e.object
+        if isinstance(e, Identifier):
+            self._add_error(local_write_in_conditional_arm_msg(e.name), _expr_loc(e))
 
     # -------------------------------------------------------------------
     # Recursion detection
@@ -1753,8 +2061,10 @@ def _warn_locktime_without_sequence_guard(method, contract, warnings: list[Diagn
         _walk_expressions_in_body(current.body, visitor)
         # Follow calls into private helpers so a guard (or locktime read)
         # supplied by an inlined helper is seen by the public entry point.
+        # Bare ``h(...)`` calls too (F-0175); only private-method names are
+        # followed below.
         calls: set[str] = set()
-        _collect_method_calls(current.body, calls)
+        _collect_method_calls(current.body, calls, bare=True)
         for callee in calls:
             if callee not in visited and callee in private_methods:
                 visited.add(callee)
@@ -2069,6 +2379,10 @@ def _check_rabin_pubkey_provenance(ctx: "_ValidationContext") -> None:
             name = c.property
         elif isinstance(c, MemberExpr) and isinstance(c.object, Identifier) and c.object.name == "this":
             name = c.property
+        elif isinstance(c, Identifier):
+            # F-0025: ANF lowering resolves a bare `f(...)` naming a private
+            # method to that method, so a bare site is a call site too.
+            name = c.name
         return name if name is not None and name in private_methods else None
 
     call_sites: dict[str, list[tuple[list[Expression], _RabinScope]]] = {
@@ -2163,6 +2477,21 @@ def _check_rabin_pubkey_provenance(ctx: "_ValidationContext") -> None:
     # Every write to a property outside the constructor: (prop, value, scope,
     # loc). ``value`` is None for ++/--, which no value makes trusted.
     mutable_props = [p.name for p in contract.properties if not p.readonly]
+    # F-0075: addOutput values are positional over the EXPANDED state slots
+    # (pass 3b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+    # each slot carries the name of the declared property it belongs to.
+    add_output_slots: list[str] = []
+
+    def push_slots(name: str, t) -> None:
+        if isinstance(t, FixedArrayType) and t.length > 0:
+            for _ in range(t.length):
+                push_slots(name, t.element)
+            return
+        add_output_slots.append(name)
+
+    for p in contract.properties:
+        if not p.readonly:
+            push_slots(p.name, p.type)
     writes: list[tuple[str, Expression | None, _RabinScope, object]] = []
 
     def written_prop(target: Expression | None, scope: _RabinScope) -> str | None:
@@ -2215,13 +2544,13 @@ def _check_rabin_pubkey_provenance(ctx: "_ValidationContext") -> None:
                     writes.append((prop, None, scope, loc))
             elif output_callee(e) == "addOutput":
                 # addOutput(satoshis, ...values): values are positional over
-                # the mutable properties in declaration order. A single
+                # the expanded mutable state slots in declaration order. A single
                 # array-literal value list (the Zig tuple form) is unpacked,
                 # as ANF lowering's _flatten_add_output_args does.
                 values = e.args[1].elements if len(e.args) == 2 and isinstance(e.args[1], ArrayLiteralExpr) else e.args[1:]
                 for i, value in enumerate(values):
-                    if i < len(mutable_props):
-                        writes.append((mutable_props[i], value, scope, loc))
+                    if i < len(add_output_slots):
+                        writes.append((add_output_slots[i], value, scope, loc))
         _walk_expressions_in_body_deep(scope.method.body, collect_writes)
 
     grew = True
@@ -2378,7 +2707,8 @@ def _sub_expressions(expr):
         return list(expr.args)
     if isinstance(expr, BinaryExpr):
         return [expr.left, expr.right]
-    if isinstance(expr, UnaryExpr):
+    # F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+    if isinstance(expr, (UnaryExpr, IncrementExpr, DecrementExpr)):
         return [expr.operand]
     if isinstance(expr, TernaryExpr):
         return [expr.condition, expr.consequent, expr.alternate]

@@ -118,14 +118,25 @@ pub fn check_sig(sig: &[u8], pk: &[u8]) -> bool {
 
 /// Real ordered multi-sig ECDSA verification over the fixed TEST_MESSAGE.
 ///
-/// Each signature in `sigs` must correspond to a public key in `pks`
-/// (in order). All signatures must be valid.
+/// Matches OP_CHECKMULTISIG: the `m` signatures must each verify against a
+/// distinct key, in order, as a subsequence of the `n >= m` keys (keys that are
+/// skipped are never revisited). Same walk as the Go mock `CheckMultiSig`.
 pub fn check_multi_sig(sigs: &[&[u8]], pks: &[&[u8]]) -> bool {
-    if sigs.len() != pks.len() {
+    if sigs.len() > pks.len() {
         return false;
     }
-    for (sig, pk) in sigs.iter().zip(pks.iter()) {
-        if !crate::ecdsa::ecdsa_verify(sig, pk) {
+    let mut pk_idx = 0;
+    for sig in sigs {
+        let mut matched = false;
+        while pk_idx < pks.len() {
+            let ok = crate::ecdsa::ecdsa_verify(sig, pks[pk_idx]);
+            pk_idx += 1;
+            if ok {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
             return false;
         }
     }
@@ -1352,6 +1363,62 @@ mod tests {
         assert!(!check_multi_sig(
             &[alice_sig.as_slice(), bob_sig.as_slice()],
             &[BOB.pub_key, ALICE.pub_key],
+        ));
+    }
+
+    // F-0720: OP_CHECKMULTISIG takes m signatures matched IN ORDER against a
+    // subsequence of n keys (m <= n). The 2-of-3 shapes below failed before
+    // the fix because the mock demanded equal counts.
+    #[test]
+    fn test_check_multi_sig_2_of_3_skips_unused_key() {
+        let alice_sig = ALICE.sign_test_message();
+        let charlie_sig = CHARLIE.sign_test_message();
+        assert!(check_multi_sig(
+            &[alice_sig.as_slice(), charlie_sig.as_slice()],
+            &[ALICE.pub_key, BOB.pub_key, CHARLIE.pub_key],
+        ));
+    }
+
+    #[test]
+    fn test_check_multi_sig_2_of_3_every_in_order_pair_accepted() {
+        let a = ALICE.sign_test_message();
+        let b = BOB.sign_test_message();
+        let c = CHARLIE.sign_test_message();
+        let keys = [ALICE.pub_key, BOB.pub_key, CHARLIE.pub_key];
+        assert!(check_multi_sig(&[a.as_slice(), b.as_slice()], &keys));
+        assert!(check_multi_sig(&[a.as_slice(), c.as_slice()], &keys));
+        assert!(check_multi_sig(&[b.as_slice(), c.as_slice()], &keys));
+    }
+
+    #[test]
+    fn test_check_multi_sig_m_less_than_n_rejects_wrong_order() {
+        let alice_sig = ALICE.sign_test_message();
+        let charlie_sig = CHARLIE.sign_test_message();
+        // Keys are consumed in order, so a later key cannot be revisited.
+        assert!(!check_multi_sig(
+            &[charlie_sig.as_slice(), alice_sig.as_slice()],
+            &[ALICE.pub_key, BOB.pub_key, CHARLIE.pub_key],
+        ));
+    }
+
+    #[test]
+    fn test_check_multi_sig_rejects_more_sigs_than_keys() {
+        let a = ALICE.sign_test_message();
+        let b = BOB.sign_test_message();
+        assert!(!check_multi_sig(
+            &[a.as_slice(), b.as_slice(), a.as_slice()],
+            &[ALICE.pub_key, BOB.pub_key],
+        ));
+    }
+
+    #[test]
+    fn test_check_multi_sig_rejects_sig_matching_no_remaining_key() {
+        let a = ALICE.sign_test_message();
+        let b = BOB.sign_test_message();
+        // BOB's signature has no matching key among the keys given.
+        assert!(!check_multi_sig(
+            &[a.as_slice(), b.as_slice()],
+            &[ALICE.pub_key, CHARLIE.pub_key],
         ));
     }
 

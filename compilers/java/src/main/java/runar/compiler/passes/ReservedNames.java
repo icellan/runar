@@ -71,6 +71,23 @@ public final class ReservedNames {
     }
 
     /**
+     * F-0171: {@code name} is a parameter a compiler pass injects into a
+     * method and reads back itself. {@code txPreimage} is one only in a
+     * StatefulSmartContract: a stateless contract declares its own. Shared by
+     * Validate's write rule and AnfLoader's binding-name rule.
+     */
+    public static boolean isInjectedParamName(String name, boolean stateful) {
+        switch (name) {
+            case "_changePKH", "_changeAmount", "_newAmount", "_serialisedOutputs":
+                return true;
+            case "txPreimage":
+                return stateful;
+            default:
+                return name.matches("_prevOutScript_[0-9]+");
+        }
+    }
+
+    /**
      * {@code --ir} rule: every position refuses the stack-lowering families; a
      * declaration (property, method, parameter, loop variable, the name a
      * load_param / load_prop / update_prop addresses) also refuses the ANF

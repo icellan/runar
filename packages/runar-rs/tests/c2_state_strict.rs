@@ -36,6 +36,7 @@ fn f(name: &str, t: &str, index: usize) -> StateField {
         name: name.to_string(),
         field_type: t.to_string(),
         index,
+        ctor_param_index: None,
         initial_value: None,
         fixed_array: None,
     }
@@ -158,6 +159,7 @@ fn truncated_fixed_array_element() {
         name: "board".into(),
         field_type: "FixedArray<bigint, 3>".into(),
         index: 0,
+        ctor_param_index: Some(0),
         initial_value: None,
         fixed_array: Some(FixedArrayInfo {
             synthetic_names: vec!["board__0".into(), "board__1".into(), "board__2".into()],

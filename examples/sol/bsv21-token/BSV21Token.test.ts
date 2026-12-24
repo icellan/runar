@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TestContract, ALICE, signTestMessage } from 'runar-testing';
+import { TestContract, ALICE, BOB, signTestMessage } from 'runar-testing';
 import { compile } from 'runar-compiler';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { RunarContract } from '../../../packages/runar-sdk/src/contract.js';
@@ -41,6 +41,32 @@ describe('BSV21Token (Solidity)', () => {
       const contract = TestContract.fromSource(source, { pubKeyHash: ALICE.pubKeyHash }, FILE_NAME);
       const result = contract.call('unlock', { sig: SIG, pubKey: ALICE.pubKey });
       expect(result.success).toBe(true);
+    });
+  });
+
+  // F-1036: give each authorization condition its own failure-specific oracle. unlock
+  // asserts (1) hash160(pubKey) === pubKeyHash and (2) checkSig(sig, pubKey); the
+  // interpreter's checkSig is a REAL ECDSA verify over the fixed test message.
+  //   - non-owner key + its OWN valid signature: checkSig would accept, so ONLY the
+  //     pubKeyHash assertion can reject ("assert failed").
+  //   - owner key + a signature made by another key: the key hash matches, so ONLY
+  //     checkSig can reject (the NULLFAIL message).
+  // Interpreter level; proves each condition is independently enforced, not Script.
+  describe('unlock authorization conditions (F-1036)', () => {
+    const rows: Array<[string, 'alice' | 'bob', 'alice' | 'bob', string | null]> = [
+      ['matching key and signature are accepted', 'alice', 'alice', null],
+      ['non-owner key with its own signature is rejected by the key-hash check', 'bob', 'bob', 'assert failed'],
+      ['unrelated signature with the owner key is rejected by checkSig', 'alice', 'bob', 'NULLFAIL'],
+    ];
+    it.each(rows)('%s', (_name, keyOwner, sigOwner, expectedError) => {
+      const keys = { alice: ALICE, bob: BOB };
+      const contract = TestContract.fromSource(source, { pubKeyHash: ALICE.pubKeyHash }, FILE_NAME);
+      const r = contract.call('unlock', {
+        sig: signTestMessage(keys[sigOwner].privKey),
+        pubKey: keys[keyOwner].pubKey,
+      });
+      expect(r.success).toBe(expectedError === null);
+      if (expectedError !== null) expect(r.error).toContain(expectedError);
     });
   });
 

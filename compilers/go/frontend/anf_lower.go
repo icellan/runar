@@ -41,7 +41,7 @@ func LowerToANF(contract *ContractNode) *ir.ANFProgram {
 	// position dispatch (different properties updated in different branches).
 	// Mirrors the TS reference compiler's liftBranchUpdateProps (04-anf-lower.ts line 50).
 	for i := range methods {
-		methods[i].Body = liftBranchUpdateProps(methods[i].Body)
+		methods[i].Body = liftBranchUpdateProps(methods[i].Body, liftMutableProps(contract), !methods[i].IsPublic)
 		if methods[i].IsPublic {
 			dropTerminalIfResults(methods[i].Body)
 		}
@@ -259,6 +259,7 @@ func lowerMethods(contract *ContractNode) []ir.ANFMethod {
 
 	// Lower constructor (the TS reference includes the constructor in output)
 	ctorCtx := newLowerCtxWithEffects(contract, sideEffects)
+	ctorCtx.liftUntrustedInputs = true
 	ctorCtx.setMethodParamTypes(contract.Constructor.Params)
 	ctorCtx.lowerStatements(contract.Constructor.Body)
 	result = append(result, ir.ANFMethod{
@@ -288,6 +289,7 @@ func lowerMethods(contract *ContractNode) []ir.ANFMethod {
 	// Lower each method (including private methods as separate entries)
 	for _, method := range contract.Methods {
 		methodCtx := newLowerCtxWithEffects(contract, sideEffects)
+		methodCtx.liftUntrustedInputs = method.Visibility != "public"
 		methodCtx.setMethodParamTypes(method.Params)
 
 		// Issue #123: a non-default @sighash mode drives the OP_PUSH_TX binding
@@ -654,6 +656,11 @@ func lowerParams(params []ParamNode) []ir.ANFParam {
 // ---------------------------------------------------------------------------
 
 type lowerCtx struct {
+	// F-0169: this context lowers a method that is not public (a private
+	// helper that stays a method_call, or the constructor). Its parameters and
+	// the properties it reads hold whatever its caller passed or stored, so
+	// the lift trusts none of them (see liftSeedWritten).
+	liftUntrustedInputs bool
 	bindings          []ir.ANFBinding
 	counter           int
 	contract          *ContractNode
@@ -745,6 +752,18 @@ type methodScopeT struct {
 	// N-046 / N-047: the last `<name>@<n>` suffix handed out in this method,
 	// shared by every sub-context and inlined helper body.
 	shadowSeq int
+	// F-0167: the binding names declared by each inlined helper body being
+	// lowered (innermost last), and every binding name an inlined body that
+	// has already been left declared in this method. A helper that ends on a
+	// named local hands the caller that local's NAME as the call's value, and
+	// the helper's scope is gone by the time a second inline in the same
+	// expression declares the same name, so `this.h(a) + this.h(b)` read the
+	// second binding twice. A declaration in an inlined body is therefore
+	// renamed when a FINISHED inlined body already bound its name. A body's
+	// names join the set only when the body is left, so sibling scopes inside
+	// one body keep their names, and a helper inlined once keeps its IR.
+	inlinedBodies       []map[string]bool
+	inlinedBindingNames map[string]bool
 }
 
 // nextShadowName (N-046) returns a method-unique `<name>@<n>` binding name.
@@ -1062,6 +1081,50 @@ func (ctx *lowerCtx) localTarget(name string) string {
 	return name
 }
 
+// F-0170: a bare read of a local is the local's own binding NAME, and it is
+// consumed only when its parent operation is emitted, after every later
+// sibling has been lowered. A later sibling that ++/--es the same local
+// rebinds that name first, so the earlier read would see the new value
+// (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`). Such an
+// expression is refused, the same in every tier. A read AFTER the update in
+// evaluation order (`x++ + x`) is correct and is not affected; neither is a
+// read through a fresh temp (a parameter, a property, an if-merged alias).
+func readBeforeIncrementDiagnostic(name string) string {
+	return "Local variable '" + name + "' is read and then changed by ++/-- later in the same expression; " +
+		"the read would see the changed value, which is not source order. " +
+		"Copy it into a separate local in an earlier statement first"
+}
+
+// isBareLocalRead reports whether reading name lowers to the bare binding
+// name a ++/-- of it rebinds.
+func (ctx *lowerCtx) isBareLocalRead(name string) bool {
+	var local string
+	if renamed, ok := ctx.scopeRenames[name]; ok {
+		local = renamed
+	} else if _, aliased := ctx.getParamAlias(name); aliased || ctx.isParam(name) {
+		return false
+	} else {
+		local = ctx.localName(name)
+	}
+	return ctx.isLocal(local) && ctx.getLocalAlias(local) == "" && local == ctx.localTarget(name)
+}
+
+// refuseReadBeforeIncrement (F-0170) refuses a bare local operand that a later
+// sibling operand ++/--es.
+func (ctx *lowerCtx) refuseReadBeforeIncrement(operands []Expression) {
+	for i := 0; i+1 < len(operands); i++ {
+		id, ok := operands[i].(Identifier)
+		if !ok || !ctx.isBareLocalRead(id.Name) {
+			continue
+		}
+		for j := i + 1; j < len(operands); j++ {
+			if expressionReassigns(operands[j], id.Name) {
+				panic(readBeforeIncrementDiagnostic(id.Name))
+			}
+		}
+	}
+}
+
 // isParamSlot (N-360) reports whether name is the load_param slot of one of
 // this method's parameters.
 func (ctx *lowerCtx) isParamSlot(name string) bool {
@@ -1197,16 +1260,23 @@ func sourceLocalName(bindingName string) string {
 func (ctx *lowerCtx) declareLocal(name string) string {
 	_, renamed := ctx.scopeRenames[name]
 	_, aliased := ctx.getParamAlias(name)
-	inScope := renamed || ctx.isLocal(ctx.localName(name)) || ctx.isParam(name) || aliased || ctx.loopVars[name]
+	inScope := renamed || ctx.isLocal(ctx.localName(name)) || ctx.isParam(name) || aliased || ctx.loopVars[name] ||
+		// F-0167: taken by an earlier inlined helper body in this method.
+		(len(ctx.methodScope.inlinedBodies) > 0 && ctx.methodScope.inlinedBindingNames[ctx.localName(name)])
+	var binding string
 	if !inScope {
-		return ctx.localName(name)
+		binding = ctx.localName(name)
+	} else {
+		binding = ctx.methodScope.nextShadowName(name)
+		if ctx.scopeRenames == nil {
+			ctx.scopeRenames = make(map[string]string)
+		}
+		ctx.scopeRenames[name] = binding
 	}
-	fresh := ctx.methodScope.nextShadowName(name)
-	if ctx.scopeRenames == nil {
-		ctx.scopeRenames = make(map[string]string)
+	if n := len(ctx.methodScope.inlinedBodies); n > 0 {
+		ctx.methodScope.inlinedBodies[n-1][binding] = true
 	}
-	ctx.scopeRenames[name] = fresh
-	return fresh
+	return binding
 }
 
 // addLoopVar (N-046) registers a loop variable (source name) as in scope.
@@ -1249,10 +1319,20 @@ func (ctx *lowerCtx) enterInlinedScope() inlinedScopeState {
 		loopVars:      copyBoolMap(ctx.loopVars),
 	}
 	ctx.scopeRenames = nil
+	ctx.methodScope.inlinedBodies = append(ctx.methodScope.inlinedBodies, make(map[string]bool))
 	return saved
 }
 
 func (ctx *lowerCtx) leaveInlinedScope(saved inlinedScopeState) {
+	ms := ctx.methodScope
+	body := ms.inlinedBodies[len(ms.inlinedBodies)-1]
+	ms.inlinedBodies = ms.inlinedBodies[:len(ms.inlinedBodies)-1]
+	if ms.inlinedBindingNames == nil {
+		ms.inlinedBindingNames = make(map[string]bool)
+	}
+	for n := range body {
+		ms.inlinedBindingNames[n] = true
+	}
 	ctx.scopeRenames = saved.scopeRenames
 	ctx.localNames = saved.localNames
 	ctx.localAliases = saved.localAliases
@@ -1504,7 +1584,16 @@ func (ctx *lowerCtx) lowerStatementWithReads(stmt Statement, readsAfter map[stri
 	case ForStmt:
 		ctx.lowerForStatement(s, readsAfter)
 	case ExpressionStmt:
-		ctx.lowerExprToRef(s.Expr)
+		// F-0170: a statement `x++;` has no value, so it never needs the
+		// old-value copy a postfix expression makes.
+		switch e := s.Expr.(type) {
+		case IncrementExpr:
+			ctx.lowerIncrementExpr(e, true)
+		case DecrementExpr:
+			ctx.lowerDecrementExpr(e, true)
+		default:
+			ctx.lowerExprToRef(s.Expr)
+		}
 	case ReturnStmt:
 		if s.Value != nil {
 			ref := ctx.lowerExprToRef(s.Value)
@@ -1514,7 +1603,8 @@ func (ctx *lowerCtx) lowerStatementWithReads(stmt Statement, readsAfter map[stri
 			// `let count = 0n; if (...) { count += 1n; } return count;`). Without
 			// this, the last binding is the if, not `count`, so inlineMethodCall in
 			// stack lowering can't find the return value.
-			if len(ctx.bindings) > 0 && ctx.bindings[len(ctx.bindings)-1].Name != ref {
+			// F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+			if len(ctx.bindings) == 0 || ctx.bindings[len(ctx.bindings)-1].Name != ref {
 				ctx.emit(makeLoadConstString("@ref:" + ref))
 			}
 		}
@@ -1725,7 +1815,8 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	// strips a declared block before matching (stripDeclaredResults). The
 	// enclosing chain is still recognised, still lifted, and the lift discards
 	// the inner node, so the chain's bytes do not move.
-	lifted := collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings)
+	lifted := collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings, liftWrittenNames(ctx.bindings, liftMutableProps(ctx.contract),
+		liftSeedWritten(ctx.liftUntrustedInputs, liftMutableProps(ctx.contract))))
 	willBeLifted := !ctx.nested && lifted != nil && len(lifted) >= 2
 	declaresResults := !branchHasOutputs &&
 		!willBeLifted &&
@@ -2011,6 +2102,14 @@ func (ctx *lowerCtx) lowerForStatement(stmt ForStmt, readsAfter map[string]bool)
 		))
 	}
 
+	// F-0028 backstop. The trip count above comes from the header alone and the
+	// iterator is rebound on every lap, so a body write to it would be ignored
+	// and the source's skipped lap would still run. The validator refuses this
+	// with a location; LowerToANF is exported, so refuse here too.
+	if len(findLoopVariableWrites(stmt.Body, stmt.Init.Name)) > 0 {
+		panic(LoopVariableReadOnlyMessage(stmt.Init.Name))
+	}
+
 	// Lower body into sub-context. The body repeats, so every read anywhere in
 	// it is a read that happens after any given statement inside it.
 	bodyReads := make(map[string]bool, len(readsAfter))
@@ -2177,8 +2276,27 @@ func extractLoopStep(stmt ForStmt) int {
 			return -1
 		}
 	}
-	// Fall back to the comparison direction for other unit-step spellings
-	// (e.g. `i = i + 1n`): `<`/`<=` counts up, `>`/`>=` counts down.
+	// `i += 1` / `i -= 1` reach the AST as `i = i + 1` / `i = i - 1` (zig,
+	// java and go surfaces). Read the direction off the operator rather than
+	// guessing it from the comparison: `while (i < 3) : (i -= 1)` never
+	// terminates in the source, and taking the sign from `<` compiled it as an
+	// upward three-lap loop. With the operator's sign the count computation
+	// refuses the mismatch ("counting down (i--) must use '>' or '>='"), as
+	// it does for `i--` under `<` and as the Rust (R-029) and Zig tiers
+	// already did (F-0053).
+	if a, ok := stmt.Update.(AssignmentStmt); ok {
+		if bin, ok := a.Value.(BinaryExpr); ok {
+			switch bin.Op {
+			case "+":
+				return 1
+			case "-":
+				return -1
+			}
+		}
+	}
+	// Fall back to the comparison direction for the effect-free no-op sentinel
+	// a while-shaped frontend synthesizes when the source carries no continue
+	// expression: `<`/`<=` counts up, `>`/`>=` counts down.
 	if bin, ok := stmt.Condition.(BinaryExpr); ok {
 		if bin.Op == ">" || bin.Op == ">=" {
 			return -1
@@ -2291,6 +2409,7 @@ func (ctx *lowerCtx) lowerExprToRef(expr Expression) string {
 			return ctx.lowerTernaryExpr(t)
 		}
 
+		ctx.refuseReadBeforeIncrement([]Expression{e.Left, e.Right})
 		leftRef := ctx.lowerExprToRef(e.Left)
 		rightRef := ctx.lowerExprToRef(e.Right)
 
@@ -2321,17 +2440,19 @@ func (ctx *lowerCtx) lowerExprToRef(expr Expression) string {
 		return ctx.lowerTernaryExpr(e)
 
 	case IndexAccessExpr:
+		ctx.refuseReadBeforeIncrement([]Expression{e.Object, e.Index})
 		objRef := ctx.lowerExprToRef(e.Object)
 		indexRef := ctx.lowerExprToRef(e.Index)
 		return ctx.emit(makeCall("__array_access", []string{objRef, indexRef}))
 
 	case IncrementExpr:
-		return ctx.lowerIncrementExpr(e)
+		return ctx.lowerIncrementExpr(e, false)
 
 	case DecrementExpr:
-		return ctx.lowerDecrementExpr(e)
+		return ctx.lowerDecrementExpr(e, false)
 
 	case ArrayLiteralExpr:
+		ctx.refuseReadBeforeIncrement(e.Elements)
 		elementRefs := make([]string, len(e.Elements))
 		for i, elem := range e.Elements {
 			elementRefs[i] = ctx.lowerExprToRef(elem)
@@ -2434,6 +2555,8 @@ func (ctx *lowerCtx) lowerMemberExpr(e MemberExpr) string {
 
 func (ctx *lowerCtx) lowerCallExpr(e CallExpr) string {
 	callee := e.Callee
+	ctx.refuseReadBeforeIncrement(e.Args)
+	ctx.refuseReadBeforeIncrement(flattenAddOutputArgs(e.Args))
 
 	// `toByteString('<hex>')` IS the ByteStringLiteral production -- see
 	// spec/grammar.md section 11:
@@ -2899,8 +3022,15 @@ func (ctx *lowerCtx) lowerTernaryExpr(e TernaryExpr) string {
 	})
 }
 
-func (ctx *lowerCtx) lowerIncrementExpr(e IncrementExpr) string {
+func (ctx *lowerCtx) lowerIncrementExpr(e IncrementExpr, valueDiscarded bool) string {
 	operandRef := ctx.lowerExprToRef(e.Operand)
+	// F-0170: for a local, the operand's ref is the local's own name, which the
+	// rebind below makes mean the NEW value. A postfix whose value is used
+	// copies the old value to a fresh temp first and yields that temp.
+	oldRef := operandRef
+	if id, ok := e.Operand.(Identifier); ok && !e.Prefix && !valueDiscarded && operandRef == ctx.localTarget(id.Name) {
+		oldRef = ctx.emit(makeLoadConstString("@ref:" + operandRef))
+	}
 	oneRef := ctx.emit(makeLoadConstInt(big.NewInt(1)))
 	result := ctx.emit(ir.ANFValue{Kind: "bin_op", Op: "+", Left: operandRef, Right: oneRef})
 
@@ -2915,11 +3045,18 @@ func (ctx *lowerCtx) lowerIncrementExpr(e IncrementExpr) string {
 	if e.Prefix {
 		return result
 	}
-	return operandRef
+	return oldRef
 }
 
-func (ctx *lowerCtx) lowerDecrementExpr(e DecrementExpr) string {
+func (ctx *lowerCtx) lowerDecrementExpr(e DecrementExpr, valueDiscarded bool) string {
 	operandRef := ctx.lowerExprToRef(e.Operand)
+	// F-0170: for a local, the operand's ref is the local's own name, which the
+	// rebind below makes mean the NEW value. A postfix whose value is used
+	// copies the old value to a fresh temp first and yields that temp.
+	oldRef := operandRef
+	if id, ok := e.Operand.(Identifier); ok && !e.Prefix && !valueDiscarded && operandRef == ctx.localTarget(id.Name) {
+		oldRef = ctx.emit(makeLoadConstString("@ref:" + operandRef))
+	}
 	oneRef := ctx.emit(makeLoadConstInt(big.NewInt(1)))
 	result := ctx.emit(ir.ANFValue{Kind: "bin_op", Op: "-", Left: operandRef, Right: oneRef})
 
@@ -2934,7 +3071,7 @@ func (ctx *lowerCtx) lowerDecrementExpr(e DecrementExpr) string {
 	if e.Prefix {
 		return result
 	}
-	return operandRef
+	return oldRef
 }
 
 // ---------------------------------------------------------------------------
@@ -3253,11 +3390,153 @@ func isSideEffectFree(v *ir.ANFValue) bool {
 	}
 }
 
+// isTempName reports whether name is a compiler temp, `t<digits>` — the family
+// reserved-names refuses as a source identifier.
+func isTempName(name string) bool {
+	if len(name) < 2 || name[0] != 't' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// allBindingsSideEffectFree reports whether an arm prefix (or an else-if's
+// condition setup) can be hoisted out of its arm by `liftBranchUpdateProps`:
+// every binding is a pure computation AND is bound to a compiler temp.
+//
+// The temp-name half is F-0027. The lift copies these bindings under FRESH
+// temp names, so a binding named after a local or a parameter slot — a
+// reassignment such as `k = p + 5n` inside the arm — stopped rebinding that
+// name, and the excluded `if` declared no results either: code after the chain
+// read the pre-branch value on every path (a guard bypass, or an unspendable
+// method). Such a chain is not lifted; its `if` declares results like any
+// other.
 func allBindingsSideEffectFree(bindings []ir.ANFBinding) bool {
 	for i := range bindings {
 		if !isSideEffectFree(&bindings[i].Value) {
 			return false
 		}
+		if !isTempName(bindings[i].Name) {
+			return false
+		}
+	}
+	return true
+}
+
+// liftSafeBinOps are the binary operators that cannot fail when both operands
+// are minimally encoded numbers (or, for `===` / `!==` with result_type
+// "bytes", any byte strings: OP_EQUAL never fails), and whose result is again
+// minimal: OP_ADD / OP_SUB / OP_MUL (the number size limit is out of reach of
+// any practical spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes
+// is OP_CAT and is not admitted.
+var liftSafeBinOps = map[string]bool{"+": true, "-": true, "*": true, "===": true, "!==": true, "<": true, ">": true, "<=": true, ">=": true, "&&": true, "||": true}
+
+// liftSafeUnaryOps: OP_NOT and OP_NEGATE cannot fail on a minimal number, and
+// return one.
+var liftSafeUnaryOps = map[string]bool{"!": true, "-": true}
+
+// liftAllParams is a name no identifier can take: in `written`, it marks
+// EVERY parameter as rebound, so condSetupCannotAbort trusts no load_param.
+const liftAllParams = "*params"
+
+// liftSeedWritten returns the `written` set a method's prefix starts from. A
+// public method's parameters are the spender's own pushes and its properties
+// come from the deserialized state, so nothing is seeded. A method that is not
+// public (a private helper that stays a method_call, or the constructor)
+// receives its parameters and the mutable property values from its caller,
+// which may pass a non-minimal number (`this.pick(sel, ~d)`, or `this.b = ~d`
+// before the call): every parameter and every mutable property counts as
+// rebound. Readonly properties and literals stay trusted.
+func liftSeedWritten(untrusted bool, mutable []string) map[string]bool {
+	out := map[string]bool{}
+	if untrusted {
+		out[liftAllParams] = true
+		for _, m := range mutable {
+			out[m] = true
+		}
+	}
+	return out
+}
+
+// liftMutableProps returns the contract's mutable (non-readonly) property
+// names, for liftWrittenNames.
+func liftMutableProps(contract *ContractNode) []string {
+	var out []string
+	for _, p := range contract.Properties {
+		if !p.Readonly {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
+// liftWrittenNames adds to `into` the names a method prefix may have rebound:
+// every binding that is not a compiler temp (locals, reassigned parameters,
+// merge temps) and every property an update_prop writes, at any depth. A
+// load_param or load_prop of such a name reads whatever was stored there,
+// which need not be a minimal number (`d = ~d`, `this.b = ~d`). A method_call
+// (a private helper that stays a call) can write any mutable property, so it
+// counts as writing all of `mutable`.
+func liftWrittenNames(bindings []ir.ANFBinding, mutable []string, into map[string]bool) map[string]bool {
+	for i := range bindings {
+		b := &bindings[i]
+		if !isTempName(b.Name) {
+			into[b.Name] = true
+		}
+		switch b.Value.Kind {
+		case "update_prop":
+			into[b.Value.Name] = true
+		case "method_call":
+			for _, m := range mutable {
+				into[m] = true
+			}
+		case "if":
+			liftWrittenNames(b.Value.Then, mutable, into)
+			liftWrittenNames(b.Value.Else, mutable, into)
+		case "loop":
+			liftWrittenNames(b.Value.Body, mutable, into)
+		}
+	}
+	return into
+}
+
+// condSetupCannotAbort reports whether an else-if's condition setup provably
+// cannot abort the script (F-0169). The lift hoists that setup in front of the
+// whole chain, so it runs on paths where an earlier condition held and the
+// source never evaluates it: `if (d == 0) {...} else if (100 / d > 5) {...}`
+// divided by zero for d = 0, and `const x = ~d; ... else if (x > 5)` fed a
+// non-minimal number to OP_GREATERTHAN. Fail-closed: every binding must be a
+// literal, a read of a parameter or property that `written` shows was not
+// rebound before the chain, or a liftSafe operator over operands bound earlier
+// in this same setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a
+// `@ref` alias, a local, an outer temp, a call) keeps the chain un-lifted: it
+// lowers as a nested `if` with declared results, which keeps the condition
+// inside its arm.
+func condSetupCannotAbort(bindings []ir.ANFBinding, written map[string]bool) bool {
+	own := map[string]bool{}
+	for i := range bindings {
+		v := &bindings[i].Value
+		ok := false
+		switch v.Kind {
+		case "load_const":
+			ok = !(v.ConstString != nil && strings.HasPrefix(*v.ConstString, "@ref:"))
+		case "load_param":
+			ok = !written[v.Name] && !written[liftAllParams]
+		case "load_prop":
+			ok = !written[v.Name]
+		case "bin_op":
+			ok = liftSafeBinOps[v.Op] && !(v.Op == "+" && v.ResultType == "bytes") && own[v.Left] && own[v.Right]
+		case "unary_op":
+			ok = liftSafeUnaryOps[v.Op] && own[v.Operand]
+		}
+		if !ok {
+			return false
+		}
+		own[bindings[i].Name] = true
 	}
 	return true
 }
@@ -3322,7 +3601,7 @@ func stripDeclaredResults(bindings []ir.ANFBinding, results []string) []ir.ANFBi
 }
 
 // collectUpdateBranches recursively collects update branches from a nested if-else chain.
-func collectUpdateBranches(ifCond string, thenBindings, elseBindings []ir.ANFBinding) []updateBranch {
+func collectUpdateBranches(ifCond string, thenBindings, elseBindings []ir.ANFBinding, written map[string]bool) []updateBranch {
 	propName, valBindings, valRef, updateLoc, ok := extractBranchUpdate(thenBindings)
 	if !ok {
 		return nil
@@ -3345,7 +3624,7 @@ func collectUpdateBranches(ifCond string, thenBindings, elseBindings []ir.ANFBin
 	if lastElse.Value.Kind == "if" {
 		condSetup := make([]ir.ANFBinding, len(elseBindings)-1)
 		copy(condSetup, elseBindings[:len(elseBindings)-1])
-		if !allBindingsSideEffectFree(condSetup) {
+		if !allBindingsSideEffectFree(condSetup) || !condSetupCannotAbort(condSetup, written) {
 			return nil
 		}
 
@@ -3353,6 +3632,7 @@ func collectUpdateBranches(ifCond string, thenBindings, elseBindings []ir.ANFBin
 			lastElse.Value.Cond,
 			stripDeclaredResults(lastElse.Value.Then, lastElse.Value.Results),
 			stripDeclaredResults(lastElse.Value.Else, lastElse.Value.Results),
+			written,
 		)
 		if innerBranches == nil {
 			return nil
@@ -3536,7 +3816,7 @@ func dropTerminalIfResults(bindings []ir.ANFBinding) {
 
 // liftBranchUpdateProps transforms if-bindings whose branches all end
 // with update_prop into flat conditional assignments.
-func liftBranchUpdateProps(bindings []ir.ANFBinding) []ir.ANFBinding {
+func liftBranchUpdateProps(bindings []ir.ANFBinding, mutable []string, untrusted bool) []ir.ANFBinding {
 	nextIdx := maxTempIndex(bindings) + 1
 	fresh := func() string {
 		name := fmt.Sprintf("t%d", nextIdx)
@@ -3545,9 +3825,12 @@ func liftBranchUpdateProps(bindings []ir.ANFBinding) []ir.ANFBinding {
 	}
 
 	result := make([]ir.ANFBinding, 0, len(bindings))
+	// F-0169: names rebound by the bindings before the current one.
+	written := liftSeedWritten(untrusted, mutable)
 
-	for _, binding := range bindings {
+	for bi, binding := range bindings {
 		if binding.Value.Kind != "if" {
+			liftWrittenNames(bindings[bi:bi+1], mutable, written)
 			result = append(result, binding)
 			continue
 		}
@@ -3560,7 +3843,10 @@ func liftBranchUpdateProps(bindings []ir.ANFBinding) []ir.ANFBinding {
 			binding.Value.Cond,
 			stripDeclaredResults(binding.Value.Then, binding.Value.Results),
 			stripDeclaredResults(binding.Value.Else, binding.Value.Results),
+			written,
 		)
+		// Only now: the chain's own names are not part of its prefix.
+		liftWrittenNames(bindings[bi:bi+1], mutable, written)
 
 		if branches == nil || len(branches) < 2 {
 			result = append(result, binding)

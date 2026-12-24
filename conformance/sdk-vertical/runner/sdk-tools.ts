@@ -22,6 +22,7 @@ import { execFileSync } from 'child_process';
 import { accessSync, constants, existsSync, readdirSync, statSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { findVersionedJar } from '../../find-jar.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(join(__dirname, '..', '..', '..'));
@@ -171,12 +172,17 @@ export function buildSdkTools(toolsDirOverride?: string): SdkTool[] {
   });
 
   const javaToolDir = join(TOOLS_DIR, 'java-driver');
-  const javaJar = join(javaToolDir, 'build', 'libs', 'java-sdk-driver-1.0.0-rc.1-all.jar');
+  // The jar name carries the release version; resolve it from disk instead of
+  // spelling it out (F-0231), lazily so a jar built by preBuild is found.
+  const javaLibs = join(javaToolDir, 'build', 'libs');
+  const javaJar = (): string =>
+    findVersionedJar(javaLibs, 'java-sdk-driver-', '-all.jar') ??
+    join(javaLibs, 'java-sdk-driver-all.jar');
   tools.push({
     name: 'java',
     cmd: 'java',
-    args: (i) => ['-jar', javaJar, i],
-    preBuild: existsSync(javaJar)
+    args: (i) => ['-jar', javaJar(), i],
+    preBuild: findVersionedJar(javaLibs, 'java-sdk-driver-', '-all.jar')
       ? undefined
       : () => {
           execFileSync(resolveGradle(), ['fatJar', '--no-daemon', '-x', 'javadoc'], {

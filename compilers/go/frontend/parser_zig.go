@@ -32,6 +32,10 @@ func ParseZig(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+	if res := loneCRGuardResult(source); res != nil {
+		return res
+	}
 	return withNestingLimit(func() *ParseResult { return parseZigSurface(source, fileName) })
 }
 
@@ -1994,17 +1998,35 @@ func collectZigMutatedProperties(body []Statement, out map[string]bool) {
 	}
 }
 
+// zigWrittenProperty returns the property an assignment target writes:
+// `self.p` and also an indexed write into it, `self.p[i]` or `self.p[i][j]`
+// (F-0132). Only the indexed object is followed; a property read inside an
+// index expression is not a write.
+func zigWrittenProperty(target Expression) (string, bool) {
+	for {
+		ia, ok := target.(IndexAccessExpr)
+		if !ok {
+			break
+		}
+		target = ia.Object
+	}
+	if pa, ok := target.(PropertyAccessExpr); ok {
+		return pa.Property, true
+	}
+	return "", false
+}
+
 func collectZigMutatedInStmt(stmt Statement, out map[string]bool) {
 	switch s := stmt.(type) {
 	case AssignmentStmt:
-		if pa, ok := s.Target.(PropertyAccessExpr); ok {
-			out[pa.Property] = true
+		if name, ok := zigWrittenProperty(s.Target); ok {
+			out[name] = true
 		}
 		collectZigMutatedInExpr(s.Target, out)
 		collectZigMutatedInExpr(s.Value, out)
 	case *AssignmentStmt:
-		if pa, ok := s.Target.(PropertyAccessExpr); ok {
-			out[pa.Property] = true
+		if name, ok := zigWrittenProperty(s.Target); ok {
+			out[name] = true
 		}
 		collectZigMutatedInExpr(s.Target, out)
 		collectZigMutatedInExpr(s.Value, out)

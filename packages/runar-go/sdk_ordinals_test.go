@@ -263,7 +263,7 @@ func TestGetLockingScript_Stateful_WithInscription(t *testing.T) {
 		Methods:     []ABIMethod{{Name: "increment", Params: []ABIParam{}, IsPublic: true}},
 	}, func(a *RunarArtifact) {
 		a.StateFields = []StateField{
-			{Name: "count", Type: "bigint", Index: 0},
+			{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)},
 		}
 	})
 
@@ -344,7 +344,7 @@ func TestFromUtxo_RoundTripsInscription_Stateful(t *testing.T) {
 		Methods:     []ABIMethod{{Name: "increment", Params: []ABIParam{}, IsPublic: true}},
 	}, func(a *RunarArtifact) {
 		a.StateFields = []StateField{
-			{Name: "count", Type: "bigint", Index: 0},
+			{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)},
 		}
 	})
 
@@ -391,7 +391,7 @@ func TestFromUtxo_NoDoubleEnvelopeInjection(t *testing.T) {
 		Methods:     []ABIMethod{{Name: "increment", Params: []ABIParam{}, IsPublic: true}},
 	}, func(a *RunarArtifact) {
 		a.StateFields = []StateField{
-			{Name: "count", Type: "bigint", Index: 0},
+			{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)},
 		}
 	})
 

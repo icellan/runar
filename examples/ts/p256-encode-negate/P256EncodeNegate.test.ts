@@ -75,6 +75,17 @@ const Q = mul(0x1234567890abcdefn, G);
 const NEG_G = negate(G);
 const ZERO = coord(0n);
 
+/**
+ * F-1269: `success === false` alone also accepts any failure that is not the
+ * contract's own check (a malformed argument, an interpreter error). The positive
+ * rows above show the ordinary call path works, so a rejection must be the
+ * interpreter's report of a failed assert(), which is exactly 'assert failed'.
+ */
+function expectAssertFailed(r: { success: boolean; error?: string }) {
+  expect(r.success).toBe(false);
+  expect(r.error).toBe('assert failed');
+}
+
 /** A contract with compress(negate(G)) baked in. */
 function contract(expectedCompressed = compress(NEG_G)) {
   return TestContract.fromSource(source, { expectedCompressed }, FILE);
@@ -101,13 +112,11 @@ describe('P256EncodeNegate — negate', () => {
     // would hand every downstream canonicity check a value outside the field.
     const input = coord(GX) + ZERO;
     expect(contract().call('checkNegate', { p: input, expected: input }).success).toBe(true);
-    expect(contract().call('checkNegate', { p: input, expected: coord(GX) + coord(P) }).success)
-      .toBe(false);
+    expectAssertFailed(contract().call('checkNegate', { p: input, expected: coord(GX) + coord(P) }));
   });
 
   it('is not the identity', () => {
-    expect(contract().call('checkNegate', { p: blob(G), expected: blob(G) }).success)
-      .toBe(false);
+    expectAssertFailed(contract().call('checkNegate', { p: blob(G), expected: blob(G) }));
   });
 });
 
@@ -134,8 +143,9 @@ describe('P256EncodeNegate — encodeCompressed', () => {
     ['-G', () => NEG_G],
   ])('rejects the opposite prefix for %s', (_name, pt) => {
     const p = pt();
-    expect(contract().call('checkEncode', { p: blob(p), expected: flip(compress(p)) }).success)
-      .toBe(false);
+    // the same call with the correct prefix is accepted (paired control)
+    expect(contract().call('checkEncode', { p: blob(p), expected: compress(p) }).success).toBe(true);
+    expectAssertFailed(contract().call('checkEncode', { p: blob(p), expected: flip(compress(p)) }));
   });
 });
 
@@ -147,6 +157,6 @@ describe('P256EncodeNegate — negate then encode', () => {
 
   it('does not match compress(G) — the negation is not a no-op', () => {
     const r = contract(compress(G)).call('checkNegateThenEncode', { p: blob(G) });
-    expect(r.success).toBe(false);
+    expectAssertFailed(r);
   });
 });

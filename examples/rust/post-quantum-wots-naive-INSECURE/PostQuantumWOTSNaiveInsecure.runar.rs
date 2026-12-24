@@ -36,9 +36,9 @@
 use runar::prelude::*;
 
 #[runar::contract]
-struct PostQuantumWOTSNaiveInsecure {
+pub struct PostQuantumWOTSNaiveInsecure {
     #[readonly]
-    pubkey: ByteString,
+    pub pubkey: ByteString,
 }
 
 impl PostQuantumWOTSNaiveInsecure {

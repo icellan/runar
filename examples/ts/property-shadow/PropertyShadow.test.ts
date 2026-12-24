@@ -67,7 +67,9 @@ describe('PropertyShadow — source semantics (interpreter)', () => {
 
   it('bump(5) with target 10 is refused (5 + 1 != 10)', () => {
     const c = TestContract.fromSource(source, { target: 10n, count: 4n }, FILE);
-    expect(c.call('bump', { n: 5n }).success).toBe(false);
+    const r = c.call('bump', { n: 5n });
+    expect(r.success).toBe(false);
+    expect(r.error).toBe('assert failed');
   });
 });
 
@@ -85,5 +87,11 @@ describe('PropertyShadow — compiled script on the Spend engine', () => {
   it('bump(5) with target 10 is REJECTED (the pre-fix script accepted it)', async () => {
     const v = await spend(10n, 4n, 5n);
     expect(v.ok).toBe(false);
+    // F-1284: `ok === false` alone also accepts ANY exception from contract.call (a
+    // provider, signer or SDK error before the script runs). The rejection that
+    // matters is the Spend engine evaluating the contract input and failing it, which
+    // MockProvider reports as a C8 'Script evaluation error' on input 0. The accept
+    // row above makes the same call through the same harness and succeeds.
+    expect(v.error).toMatch(/\(C8\): input 0: Script evaluation error/);
   });
 });

@@ -35,7 +35,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, missing_initializer_message, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::resolve_native_sighash;
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, type_too_deep, DepthTracker, NestingCounter};
@@ -55,6 +55,10 @@ pub fn parse_solidity(source: &str, file_name: Option<&str>) -> ParseResult {
             errors: vec![Diagnostic::error(sse.to_string(), None)],
             source_size_err: Some(sse),
         };
+    }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if let Some(r) = super::parser::lone_cr_guard_result(source) {
+        return r;
     }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
@@ -712,6 +716,9 @@ impl<'a> SolParser<'a> {
     // -----------------------------------------------------------------------
 
     fn parse_property(&mut self, is_immutable: bool) -> PropertyNode {
+        // F-0671: where the declaration STARTS. loc() is the position of the
+        // current token, so taking it after the `;` named the next declaration.
+        let start = self.loc();
         if is_immutable {
             self.advance(); // consume 'immutable'
         }
@@ -757,7 +764,7 @@ impl<'a> SolParser<'a> {
             prop_type: type_node,
             readonly: is_immutable,
             initializer,
-            source_location: self.loc(),
+            source_location: start,
             synthetic_array_chain: None,
             embed_always,
         }
@@ -1274,6 +1281,7 @@ impl<'a> SolParser<'a> {
 
     /// Parse Solidity-style typed variable declaration: `Type name = expr;` or `Type name;`
     fn parse_typed_var_decl(&mut self) -> Statement {
+        let decl_loc = self.loc();
         let type_node = self.parse_type();
         let name = self.expect_ident();
 
@@ -1281,7 +1289,10 @@ impl<'a> SolParser<'a> {
             self.advance();
             self.parse_expression()
         } else {
-            // Type name; — declaration without initializer, default to 0
+            // F-0260: `Type name;` is refused (spec/grammar.md requires an
+            // initializer); the zero placeholder only keeps the AST
+            // well-formed after the error.
+            self.errors.push(Diagnostic::error(missing_initializer_message(&name), Some(decl_loc)));
             Expression::BigIntLiteral { value: BigInt::from(0) }
         };
 

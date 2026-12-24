@@ -120,9 +120,11 @@ describe('A-3 — an unmodelled builtin must fail closed, naming itself', () => 
   });
 
   it('RED: the boolean-arm feeders — the signature verifiers — are all refused', () => {
+    // F-0712 modelled `verifyWOTS` (see the test below and
+    // f0712-verify-wots-interpreter.test.ts); `verifyWOTSPlus` (RFC 8391) is
+    // still unmodelled and takes its place as the WOTS-family feeder.
     const verifiers = [
-      'verifyWOTS',
-      'verifyRabinSig',
+      'verifyWOTSPlus',
       'verifySLHDSA_SHA2_128s',
       'verifySLHDSA_SHA2_128f',
       'verifySLHDSA_SHA2_192s',
@@ -159,6 +161,12 @@ describe('A-3 — an unmodelled builtin must fail closed, naming itself', () => 
     expect((probe('sha256Compress') as { message: string }).message).toBe('sha256Compress: state must be 32 bytes, got 0');
     expect(probe('sha256Finalize')).toMatchObject({ kind: 'threw-other' });
     expect((probe('sha256Finalize') as { message: string }).message).toMatch(/^sha256Finalize: /);
+  });
+
+  it('verifyWOTS (F-0712) is modelled, so an argument-less call draws its operand refusal', () => {
+    const outcome = probe('verifyWOTS');
+    expect(outcome).toMatchObject({ kind: 'threw-other' });
+    expect((outcome as { message: string }).message).toBe('verifyWOTS: msg must be hex-encoded bytes');
   });
 
   it('RED: `__array_access` (ByteString data[i]) is refused — it is a value-producing op the interpreter does not model', () => {

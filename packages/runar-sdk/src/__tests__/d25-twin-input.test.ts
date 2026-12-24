@@ -218,7 +218,10 @@ describe('D25 class 1: mutate-only stateful contract (Counter)', () => {
       try {
         await buildContractUnlock(tx, 1, inputOf(art, 'increment', 0n, u, 0n), { dryRun: true });
         results[order] = 'ACCEPT';
-      } catch {
+      } catch (e) {
+        // Only the dry-run's own script verdict counts as a rejection; any other
+        // failure (bad tx, harness error) must surface rather than read as 'reject'.
+        if (!(e instanceof Error && /offline validation FAILED for input 1 .*Script evaluation error:/.test(e.message))) throw e;
         results[order] = 'reject';
       }
     }

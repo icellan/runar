@@ -289,7 +289,7 @@ All seven produce byte-identical Bitcoin Script on the shared conformance corpus
 
 EC built-in functions (`ecAdd`, `ecMul`, `ecMulGen`, `ecNegate`, `ecOnCurve`, `ecModReduce`, `ecEncodeCompressed`, `ecMakePoint`, `ecPointX`, `ecPointY`) are handled by a dedicated codegen module, following the same pattern as SLH-DSA:
 
-- **EC codegen** (`ec-codegen.ts`): Synthesizes secp256k1 field arithmetic from base opcodes (`OP_ADD`, `OP_MUL`, `OP_MOD`, etc.). The most complex operations are `ecMul` and `ecMulGen`, which emit a 256-iteration double-and-add loop using Jacobian projective coordinates internally. Each scalar multiplication generates ~50-100 KB of Bitcoin Script.
+- **EC codegen** (`ec-codegen.ts`): Synthesizes secp256k1 field arithmetic from base opcodes (`OP_ADD`, `OP_MUL`, `OP_MOD`, etc.). The most complex operations are `ecMul` and `ecMulGen`, which emit a 257-iteration double-and-add loop using Jacobian projective coordinates internally. Each scalar multiplication generates roughly 424 KB of Bitcoin Script.
 
 The EC codegen is replicated across all seven maintained compilers:
 - TypeScript: `packages/runar-compiler/src/passes/ec-codegen.ts`
@@ -323,7 +323,7 @@ All seven produce byte-identical Bitcoin Script on the shared conformance corpus
 
 The `blake3Compress` and `blake3Hash` built-in functions are handled by a dedicated codegen module:
 
-- **BLAKE3 codegen** (`blake3-codegen.ts`): Inlines the BLAKE3 compression function (~10,000 opcodes, ~11 KB of script). The compression runs 7 rounds of 8 quarter-round G mixing calls (4 column + 4 diagonal) with a precomputed message schedule. Uses native `OP_LSHIFT`/`OP_RSHIFT` for byte-aligned rotations (16-bit, 8-bit) and general rotation for non-aligned (12-bit, 7-bit). State words are tracked at their stack depth positions for efficient rolling. The `blake3Hash` wrapper zero-pads the message to 64 bytes and prepends the IV as chaining value before splicing in the compression ops. Parameters are hardcoded: blockLen=64, counter=0, flags=11 (CHUNK_START|CHUNK_END|ROOT).
+- **BLAKE3 codegen** (`blake3-codegen.ts`): Inlines the BLAKE3 compression function (~10,000 opcodes, ~11 KB of script). The compression runs 7 rounds of 8 quarter-round G mixing calls (4 column + 4 diagonal) with a precomputed message schedule. Uses native `OP_LSHIFT`/`OP_RSHIFT` for byte-aligned rotations (16-bit, 8-bit) and general rotation for non-aligned (12-bit, 7-bit). State words are tracked at their stack depth positions for efficient rolling. The `blake3Hash` wrapper zero-pads the message to 64 bytes and prepends the IV as chaining value before splicing in the compression ops. `blake3Compress` hardcodes blockLen=64, counter=0, flags=11 (CHUNK_START|CHUNK_END|ROOT), so it cannot chain blocks or compress tree parent nodes; `blake3Hash` uses the same counter and flags but passes the real message length (0-64) as blockLen, which matches standard BLAKE3.
 
 The BLAKE3 codegen is replicated across all seven maintained compilers:
 - TypeScript: `packages/runar-compiler/src/passes/blake3-codegen.ts`
@@ -380,8 +380,8 @@ The final output of compilation is a JSON artifact (specified in `spec/artifact-
 
 ```json
 {
-  "version": "runar-v0.1.0",
-  "compilerVersion": "0.1.0",
+  "version": "runar-v1.0.0-rc.1",
+  "compilerVersion": "1.0.0-rc.1",
   "contractName": "P2PKH",
   "abi": {
     "constructor": { "params": [{ "name": "pubKeyHash", "type": "Addr" }] },

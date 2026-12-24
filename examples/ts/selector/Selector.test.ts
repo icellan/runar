@@ -50,7 +50,11 @@ describe('Selector (C20 — a dispatch chain must keep its terminal abort)', () 
 
   it('a rejected dispatch leaves the state untouched', () => {
     const c = TestContract.fromSource(source, { a: 1n, b: 2n });
-    c.call('set', { i: 7n, v: 99n });
+    // F-1287: keep the result. Without it this case accepts a successful no-op
+    // for selector 7 (state untouched either way), which is exactly what its
+    // name says must not happen. Check BOTH the rejection and the preserved state.
+    const r = c.call('set', { i: 7n, v: 99n });
+    expect(r.success, 'selector 7 matches no branch and must be rejected').toBe(false);
     expect(c.state.a).toBe(1n);
     expect(c.state.b).toBe(2n);
   });

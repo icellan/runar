@@ -85,6 +85,58 @@ describe('StackTrackerRepro (issue #34 — cross-method parameter shadowing)', (
     ).toEqual([]);
   });
 
+  // F-1267: the test above accepts ANY `+` in `walk` (the cursor update `p + 1n + x`
+  // also contributes two), and its type filter never looks at the addition it is
+  // named for. This one follows the LENGTH operand of the `substr` whose length is
+  // `1n + x`, back to the binding that defines it, and checks that binding is the
+  // numeric addition of the constant 1 and the local `x`: kind bin_op, op `+`,
+  // no `bytes` type hint (the issue-#34 regression set one, turning OP_ADD into
+  // OP_CAT). Not proved: that the bytes emitted for it are OP_ADD (the
+  // differential test below executes that).
+  it('the length operand of the second substr is the numeric addition 1n + x', () => {
+    const result = compile(source, { fileName: FILE });
+    expect(result.success, result.diagnostics.map((d) => d.message).join('\n')).toBe(true);
+    const walk = result.anf!.methods.find((m) => m.name === 'walk');
+    expect(walk, 'the walk method must survive lowering').toBeDefined();
+
+    type Binding = { name: string; value: Record<string, unknown> };
+    const defs = new Map<string, Record<string, unknown>>();
+    const visit = (body: Binding[]) => {
+      for (const b of body) {
+        // Every name is bound once except the reassigned locals (`p`, `found`),
+        // which are not what this test follows; keep the first definition.
+        if (!defs.has(b.name)) defs.set(b.name, b.value);
+        for (const key of ['body', 'then', 'else']) {
+          const nested = b.value[key];
+          if (Array.isArray(nested)) visit(nested as Binding[]);
+        }
+      }
+    };
+    visit(walk!.body as unknown as Binding[]);
+
+    const substrs = [...defs.values()].filter((v) => v.kind === 'call' && v.func === 'substr') as {
+      args: string[];
+    }[];
+    expect(substrs, 'walk() calls substr twice: the one-byte length probe and the slice').toHaveLength(2);
+
+    // The target is the substr whose LENGTH operand is defined by a bin_op.
+    const targets = substrs.filter((v) => defs.get(v.args[2]!)?.kind === 'bin_op');
+    expect(targets, 'exactly one substr takes a computed length').toHaveLength(1);
+
+    const len = defs.get(targets[0]!.args[2]!) as {
+      op: string; left: string; right: string; result_type?: string;
+    };
+    expect(len.op).toBe('+');
+    expect(len.right, 'the right operand is the local `x`').toBe('x');
+    const left = defs.get(len.left) as { kind: string; value: unknown };
+    expect(left.kind).toBe('load_const');
+    expect(left.value, 'the left operand is the numeric constant 1').toBe(1n);
+    expect(
+      len.result_type,
+      'numeric addition carries no type hint; `bytes` here is issue #34 (OP_CAT instead of OP_ADD)',
+    ).toBeUndefined();
+  });
+
   it('the interpreter accepts a concrete walk', () => {
     const c = TestContract.fromSource(source, {}, FILE);
     const r = c.call('walk', { buf: BUF, count: 1n, target: TARGET });
@@ -103,5 +155,9 @@ describe('StackTrackerRepro (issue #34 — cross-method parameter shadowing)', (
       `source semantics and script semantics disagree — interpreter=${r.interpreterAccepted} ` +
         `vm=${r.vmAccepted} ${r.interpreterError ?? ''} ${r.vmError ?? ''}`,
     ).toBe(true);
+    // F-0850: agreement alone is satisfied by BOTH engines rejecting. Pin the
+    // expected verdict of each.
+    expect(r.interpreterAccepted, 'the interpreter must accept').toBe(true);
+    expect(r.vmAccepted, 'the compiled script must accept on ScriptVM').toBe(true);
   });
 });

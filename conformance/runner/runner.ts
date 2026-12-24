@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, rmSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, rmSync, renameSync } from 'fs';
 import { join, basename, resolve, dirname, extname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { execSync, spawn } from 'child_process';
@@ -379,7 +379,7 @@ function foldFlag(): string[] {
 // every entry, so allowlisting here only relaxes the dual-mode check, not
 // the canonical golden coverage.
 
-interface FoldOnSkipEntry {
+export interface FoldOnSkipEntry {
   fixture: string;
   formats?: string[];
   reason: string;
@@ -395,39 +395,83 @@ function loadFoldOnAllowlist(): FoldOnSkipEntry[] {
     return cachedFoldOnSkip;
   }
   try {
-    const raw = JSON.parse(readFileSync(path, 'utf-8')) as { skip?: unknown };
-    const list: FoldOnSkipEntry[] = [];
-    if (Array.isArray(raw.skip)) {
-      for (const ent of raw.skip) {
-        if (
-          ent &&
-          typeof ent === 'object' &&
-          typeof (ent as Record<string, unknown>).fixture === 'string' &&
-          typeof (ent as Record<string, unknown>).reason === 'string' &&
-          ((ent as Record<string, unknown>).reason as string).trim().length > 0
-        ) {
-          const e = ent as Record<string, unknown>;
-          list.push({
-            fixture: e.fixture as string,
-            formats: Array.isArray(e.formats) ? (e.formats as string[]) : undefined,
-            reason: e.reason as string,
-            tracking: typeof e.tracking === 'string' ? e.tracking : undefined,
-          });
-        } else {
-          throw new Error(
-            'fold-on-allowlist.json entry rejected: every entry must be ' +
-            '{ fixture: string, reason: string (non-empty), formats?: string[], tracking?: string }',
-          );
-        }
-      }
-    }
-    cachedFoldOnSkip = list;
+    cachedFoldOnSkip = parseFoldOnAllowlist(JSON.parse(readFileSync(path, 'utf-8')) as unknown);
     return cachedFoldOnSkip;
   } catch (err) {
     throw new Error(
       `fold-on-allowlist.json parse error: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+}
+
+/**
+ * Validate and normalise the parsed contents of fold-on-allowlist.json.
+ *
+ * F-0731: fail closed on shape. A `formats` field that is present but not a
+ * non-empty array of known source extensions used to be read as ABSENT, which
+ * the matcher treats as "every format", so a malformed entry widened the
+ * exception from the named formats to the whole fixture. A present non-array
+ * `skip` was likewise read as an empty list.
+ */
+export function parseFoldOnAllowlist(raw: unknown): FoldOnSkipEntry[] {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('the file must be a JSON object');
+  }
+  const skip = (raw as { skip?: unknown }).skip;
+  if (skip === undefined) return [];
+  if (!Array.isArray(skip)) {
+    throw new Error(`"skip" must be an array (got ${JSON.stringify(skip)})`);
+  }
+  const list: FoldOnSkipEntry[] = [];
+  for (const ent of skip) {
+    if (
+      ent &&
+      typeof ent === 'object' &&
+      typeof (ent as Record<string, unknown>).fixture === 'string' &&
+      typeof (ent as Record<string, unknown>).reason === 'string' &&
+      ((ent as Record<string, unknown>).reason as string).trim().length > 0
+    ) {
+      const e = ent as Record<string, unknown>;
+      let formats: string[] | undefined;
+      if (e.formats !== undefined) {
+        const known = INPUT_FORMATS.map((f) => f.ext as string);
+        if (!Array.isArray(e.formats)) {
+          throw new Error(
+            `fold-on-allowlist.json entry for '${e.fixture as string}': "formats" must be an ` +
+            `array of source extensions (got ${JSON.stringify(e.formats)}); omit it to cover ` +
+            `every format`,
+          );
+        }
+        if (e.formats.length === 0) {
+          throw new Error(
+            `fold-on-allowlist.json entry for '${e.fixture as string}': "formats" is empty; ` +
+            `omit it to cover every format, or list the formats`,
+          );
+        }
+        for (const f of e.formats) {
+          if (typeof f !== 'string' || !known.includes(f)) {
+            throw new Error(
+              `fold-on-allowlist.json entry for '${e.fixture as string}': "formats" names ` +
+              `unknown source extension ${JSON.stringify(f)} (known: ${known.join(', ')})`,
+            );
+          }
+        }
+        formats = e.formats as string[];
+      }
+      list.push({
+        fixture: e.fixture as string,
+        formats,
+        reason: e.reason as string,
+        tracking: typeof e.tracking === 'string' ? e.tracking : undefined,
+      });
+    } else {
+      throw new Error(
+        'fold-on-allowlist.json entry rejected: every entry must be ' +
+        '{ fixture: string, reason: string (non-empty), formats?: string[], tracking?: string }',
+      );
+    }
+  }
+  return list;
 }
 
 /**
@@ -467,6 +511,13 @@ export interface ConformanceResult {
   scriptMatch: boolean;
   errors: string[];
   /**
+   * F-0781: tiers (ids as in PARITY_TIER_ORDER) this fixture's `compilers`
+   * allowlist excluded from the row. They were not invoked by design, which is
+   * not the same as a missing toolchain; the report's INCOMPLETE COVERAGE
+   * banner uses this to tell the two apart.
+   */
+  allowlistExcluded?: string[];
+  /**
    * Set when the row produced no errors but nothing was actually checked:
    * fewer than two tiers were compared AND no golden file was compared (e.g. a
    * single-tier `compilers` allowlist under fold-ON, where goldens are skipped,
@@ -502,6 +553,14 @@ export interface CompilerOutput {
   success: boolean;
   error?: string;
   durationMs: number;
+  /**
+   * F-0733: set on a STUB output the runner fabricates for a tier it never
+   * invoked, so the report does not credit the tier with the row.
+   * `excluded`: the fixture's allowlist / the format's tier set leaves the tier
+   * out. `skipped`: no tier ran on the row (fold-ON allowlisted, no source).
+   * Real compiler runs never set it.
+   */
+  notRun?: 'excluded' | 'skipped';
 }
 
 // ---------------------------------------------------------------------------
@@ -528,7 +587,7 @@ export function findGoBinary(): string | null {
     join(process.cwd(), 'runar-go.exe'),
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate)) return quoteArg(candidate);
   }
   // Try PATH
   try {
@@ -562,7 +621,7 @@ export function findRustBinary(): string | null {
     join(process.cwd(), 'runar-compiler-rust.exe'),
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate)) return quoteArg(candidate);
   }
   // Try PATH
   try {
@@ -573,7 +632,7 @@ export function findRustBinary(): string | null {
     if (existsSync(join(RUST_COMPILER_DIR, 'Cargo.toml'))) {
       try {
         execSync('cargo --version', { stdio: 'pipe', env: cargoAwareEnv() });
-        return `cargo run --release --manifest-path ${join(RUST_COMPILER_DIR, 'Cargo.toml')} --`;
+        return `cargo run --release --manifest-path ${quoteArg(join(RUST_COMPILER_DIR, 'Cargo.toml'))} --`;
       } catch {
         // Cargo not available
       }
@@ -589,11 +648,53 @@ export function findRustBinary(): string | null {
 // `findGoBinary()` etc. return strings like `"go run ."` or
 // `"cargo run --release --manifest-path /path/Cargo.toml --"`. The legacy
 // runner happily concatenated these into a shell command; the new spawn-based
-// runner wants `[cmd, ...args]`. We split on whitespace — paths with spaces
-// would be a problem, but the strings emitted by find* helpers never contain
-// such paths.
-function splitCmd(s: string): { cmd: string; args: string[] } {
-  const parts = s.split(/\s+/).filter(Boolean);
+// runner wants `[cmd, ...args]`.
+//
+// Any filesystem path a find* helper embeds goes through `quoteArg`, which
+// wraps it in double quotes only when it contains whitespace or a double quote;
+// `splitCmd` reads those quotes back. A path without such characters is emitted
+// bare, so the strings other consumers already split on whitespace are
+// unchanged. (F-0805: a checkout under a directory with a space used to be
+// split into a wrong executable and wrong arguments.)
+export function quoteArg(s: string): string {
+  if (!/[\s"]/.test(s)) return s;
+  return `"${s.replace(/(["\\])/g, '\\$1')}"`;
+}
+
+/**
+ * Split a find* command string into the executable and its arguments. Tokens
+ * are separated by whitespace; a double-quoted token may contain whitespace,
+ * and inside quotes `\"` and `\\` are unescaped. Outside quotes a backslash
+ * is literal (Windows paths).
+ */
+export function splitCmd(s: string): { cmd: string; args: string[] } {
+  const parts: string[] = [];
+  let cur = '';
+  let have = false;
+  let inQuote = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (inQuote) {
+      if (c === '\\' && (s[i + 1] === '"' || s[i + 1] === '\\')) {
+        cur += s[++i]!;
+      } else if (c === '"') {
+        inQuote = false;
+      } else {
+        cur += c;
+      }
+    } else if (c === '"') {
+      inQuote = true;
+      have = true;
+    } else if (/\s/.test(c)) {
+      if (have || cur) parts.push(cur);
+      cur = '';
+      have = false;
+    } else {
+      cur += c;
+      have = true;
+    }
+  }
+  if (have || cur) parts.push(cur);
   if (parts.length === 0) {
     return { cmd: '', args: [] };
   }
@@ -689,6 +790,11 @@ async function runTsCompiler(source: string, sourceFile: string): Promise<Compil
     if (scriptHex.trim() === '') {
       throw new Error(`TS artifact ${artifactPath} carries no script hex`);
     }
+    // F-0732: the same holds for the ANF IR (`--ir` always asks for it). A
+    // script without its IR is a torn artifact, not a tier opinion of ''.
+    if (irOutput === '') {
+      throw new Error(`TS artifact ${artifactPath} carries no ANF IR`);
+    }
 
     const durationMs = performance.now() - start;
     return {
@@ -744,13 +850,6 @@ interface NativeCompilerSpec {
    */
   combined: boolean;
   timeoutMs: number;
-  /**
-   * When true, a non-zero exit is tolerated AS LONG AS the IR was produced;
-   * scriptHex is then left empty. Preserves the Java one-shot path's historical
-   * leniency (`compareScript` still treats success-with-empty-hex as a
-   * mismatch, so nothing is silently swallowed).
-   */
-  tolerateHexFailure?: boolean;
 }
 
 const NATIVE_COMPILERS: Record<Exclude<CompilerId, 'ts'>, NativeCompilerSpec> = {
@@ -759,7 +858,7 @@ const NATIVE_COMPILERS: Record<Exclude<CompilerId, 'ts'>, NativeCompilerSpec> = 
   python: { id: 'python', find: () => findPythonCompiler(), cwd: PYTHON_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs() },
   zig: { id: 'zig', find: findZigBinary, cwd: ZIG_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs() },
   ruby: { id: 'ruby', find: findRubyBinary, cwd: RUBY_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs() },
-  java: { id: 'java', find: findJavaBinary, cwd: JAVA_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs(), tolerateHexFailure: true },
+  java: { id: 'java', find: findJavaBinary, cwd: JAVA_COMPILER_DIR, combined: true, timeoutMs: compileTimeoutMs() },
 };
 
 /**
@@ -777,9 +876,9 @@ const combinedModeUnsupported = new Set<CompilerId>();
 /**
  * Reject any result whose child did not exit under its own control.
  *
- * Every caller below branches on `res.code`, and several are deliberately
- * lenient about a non-zero status (`tolerateHexFailure`, the stale-binary
- * probe). That leniency is only ever sound for a compiler that RAN and
+ * Every caller below branches on `res.code`, and the stale-binary probe is
+ * deliberately lenient about a non-zero status. That leniency is only ever
+ * sound for a compiler that RAN and
  * decided to fail. A SIGKILLed child has no verdict at all — it has a
  * half-drained pipe — so it must be rejected before any of that logic runs.
  */
@@ -851,7 +950,7 @@ async function runNativeCompiler(
         runOpts,
       );
       // An abnormal death (timeout / signal / over-cap capture) short-circuits
-      // EVERY branch below, `tolerateHexFailure` included. Whatever landed in
+      // EVERY branch below. Whatever landed in
       // stdout or in the IR file is a torn half-write, not compiler output, and
       // must never reach the parity comparison as this tier's script.
       requireCleanExit(spec, res, '--hex --emit-ir-to');
@@ -861,9 +960,6 @@ async function runNativeCompiler(
         if (res.code === 0) {
           irOutput = readFileSync(irFile, 'utf-8').trim();
           scriptHexOutput = requireHex(spec, res, '--hex --emit-ir-to');
-        } else if (spec.tolerateHexFailure) {
-          irOutput = readFileSync(irFile, 'utf-8').trim();
-          scriptHexOutput = '';
         } else {
           throw new Error(
             `${spec.id} --hex --emit-ir-to ${describeExit(res)}: ${res.stderr || res.stdout}`,
@@ -905,8 +1001,6 @@ async function runNativeCompiler(
       requireCleanExit(spec, hexRes, '--hex');
       if (hexRes.code === 0) {
         scriptHexOutput = requireHex(spec, hexRes, '--hex');
-      } else if (spec.tolerateHexFailure) {
-        scriptHexOutput = '';
       } else {
         throw new Error(`${spec.id} --hex ${describeExit(hexRes)}: ${hexRes.stderr || hexRes.stdout}`);
       }
@@ -994,7 +1088,7 @@ export function findZigBinary(): string | null {
     join(process.cwd(), 'runar-zig.exe'),
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate)) return quoteArg(candidate);
   }
   // Try PATH
   try {
@@ -1021,7 +1115,7 @@ export function findRubyBinary(): string | null {
   if (!existsSync(script)) return null;
   try {
     execSync('ruby --version', { stdio: 'pipe' });
-    return `ruby ${script}`;
+    return `ruby ${quoteArg(script)}`;
   } catch {
     return null;
   }
@@ -1048,7 +1142,7 @@ export function findJavaBinary(): string | null {
   } catch {
     return null;
   }
-  return `java -jar ${jarPath}`;
+  return `java -jar ${quoteArg(jarPath)}`;
 }
 
 /** Locate the built runar-java jar, or null if no jar is on disk. */
@@ -1173,10 +1267,38 @@ const JAVA_DAEMON_HARNESS_RE =
   /daemon timeout after|daemon exited unexpectedly|daemon banner timeout|daemon already stopped/i;
 
 /**
- * Assemble the one-shot Java `CompilerOutput` from the raw `--emit-ir` and
- * `--hex` process results. This is exactly what `runJavaCompiler` returns in
- * one-shot mode (`RUNAR_JAVA_DAEMON=0`); it is exported so the failure ladder
- * can be unit-tested without a JVM.
+ * Classify a Java daemon failure message. A message matching
+ * `JAVA_DAEMON_HARNESS_RE` is an infrastructure fault: it is recorded as a
+ * harness fault (so the CLI exits `EXIT_HARNESS_FAILURE`, not 1) and the
+ * returned error is tagged `HARNESS:`. Anything else is the Java compiler's
+ * own verdict and is returned untouched. Shared by the compile and
+ * `--parser-only` adapters so the two cannot drift apart again (F-0338).
+ */
+export function classifyJavaDaemonFailure(
+  message: string,
+  sourceFile: string,
+  durationMs: number,
+  op = 'java',
+): { harness: boolean; error: string } {
+  const harness = JAVA_DAEMON_HARNESS_RE.test(message);
+  if (harness) {
+    recordHarnessFault({
+      cmd: 'java-daemon',
+      kind: /timeout/i.test(message) ? 'timeout' : 'signal',
+      detail: `java daemon ${message} (${op} on ${basename(sourceFile)})`,
+      durationMs: Math.round(durationMs),
+    });
+  }
+  return { harness, error: harness ? `HARNESS: ${message}` : message };
+}
+
+/**
+ * Assemble a one-shot Java `CompilerOutput` from raw `--emit-ir` and `--hex`
+ * process results. NOT on the live path (F-0087): one-shot mode
+ * (`RUNAR_JAVA_DAEMON=0`) runs through the shared `runNativeCompiler` driver,
+ * which enforces the same ladder — see `runJavaCompiler` and
+ * `__tests__/java-one-shot-live.test.ts`. Kept because
+ * `__tests__/java-one-shot.test.ts` pins this ladder as a pure function.
  *
  * Fails closed on three cases the previous inline code let through:
  *   1. a non-zero `--hex` exit (was silently downgraded to `scriptHex = ''`
@@ -1226,9 +1348,9 @@ export function buildJavaOneShotOutput(
  * Run the Java compiler on the given source. Returns undefined if the
  * Java compiler jar is not available. Both the daemon and one-shot paths
  * fail closed on an empty-but-"successful" result (see
- * `javaEmptyOutputError` / `buildJavaOneShotOutput`).
+ * `javaEmptyOutputError`), and on a non-zero exit of the hex stage.
  */
-async function runJavaCompiler(source: string, sourceFile: string): Promise<CompilerOutput | undefined> {
+export async function runJavaCompiler(source: string, sourceFile: string): Promise<CompilerOutput | undefined> {
   const start = performance.now();
 
   // Daemon mode: send a single JSON-RPC request, get IR + hex back in one shot.
@@ -1242,12 +1364,14 @@ async function runJavaCompiler(source: string, sourceFile: string): Promise<Comp
       const resp = await daemon.compile(tmpFile);
       const durationMs = performance.now() - start;
       if (!resp.ok) {
+        // "daemon already stopped" arrives as an ok:false reply, not a throw.
+        const classified = classifyJavaDaemonFailure(resp.error ?? 'Java daemon error', sourceFile, durationMs);
         return {
           irJson: '',
           scriptHex: '',
           scriptAsm: '',
           success: false,
-          error: resp.error ?? 'Java daemon error',
+          error: classified.error,
           durationMs,
         };
       }
@@ -1278,21 +1402,13 @@ async function runJavaCompiler(source: string, sourceFile: string): Promise<Comp
       // failures need the same classification by hand — otherwise a JVM that
       // died of resource exhaustion is filed as a Java conformance failure
       // and the operator goes looking for a codegen bug that isn't there.
-      const harness = JAVA_DAEMON_HARNESS_RE.test(message);
-      if (harness) {
-        recordHarnessFault({
-          cmd: 'java-daemon',
-          kind: /timeout/i.test(message) ? 'timeout' : 'signal',
-          detail: `java daemon ${message} (java on ${basename(sourceFile)})`,
-          durationMs: Math.round(durationMs),
-        });
-      }
+      const classified = classifyJavaDaemonFailure(message, sourceFile, durationMs);
       return {
         irJson: '',
         scriptHex: '',
         scriptAsm: '',
         success: false,
-        error: harness ? `HARNESS: ${message}` : message,
+        error: classified.error,
         durationMs,
       };
     } finally {
@@ -1301,8 +1417,23 @@ async function runJavaCompiler(source: string, sourceFile: string): Promise<Comp
   }
 
   // One-shot mode (original behaviour, for `RUNAR_JAVA_DAEMON=0`). Uses the
-  // shared native driver, which prefers the single-spawn `--emit-ir-to` form.
-  return runNativeCompiler(NATIVE_COMPILERS.java, source, sourceFile);
+  // shared native driver, which prefers the single-spawn `--emit-ir-to` form
+  // and throws on a non-zero exit like the other five native tiers.
+  const out = await runNativeCompiler(NATIVE_COMPILERS.java, source, sourceFile);
+  if (out?.success) {
+    const emptyErr = javaEmptyOutputError(out.irJson, out.scriptHex);
+    if (emptyErr) {
+      return {
+        irJson: '',
+        scriptHex: '',
+        scriptAsm: '',
+        success: false,
+        error: `${emptyErr} (exit 0)`,
+        durationMs: out.durationMs,
+      };
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1540,11 +1671,16 @@ async function runJavaParseOnly({ source, sourceFile }: ParseOnlyDeps): Promise<
       const resp = await daemon.compile(tmpFile, { parseOnly: true });
       const durationMs = performance.now() - start;
       if (!resp.ok) {
-        return { compiler: 'java', success: false, error: resp.error ?? 'Java daemon error', durationMs };
+        // `compile()` reports "daemon already stopped" as an ok:false reply
+        // rather than throwing, so classify the reply text too.
+        const classified = classifyJavaDaemonFailure(resp.error ?? 'Java daemon error', sourceFile, durationMs, 'java --parse-only');
+        return { compiler: 'java', success: false, error: classified.error, durationMs };
       }
       return { compiler: 'java', success: true, durationMs };
     } catch (err) {
-      return { compiler: 'java', success: false, error: err instanceof Error ? err.message : String(err), durationMs: performance.now() - start };
+      const durationMs = performance.now() - start;
+      const classified = classifyJavaDaemonFailure(err instanceof Error ? err.message : String(err), sourceFile, durationMs, 'java --parse-only');
+      return { compiler: 'java', success: false, error: classified.error, durationMs };
     } finally {
       safeRm(tmpFile);
     }
@@ -1801,7 +1937,10 @@ export function printParserCoverageReport(report: ParserCoverageReport): void {
 //     runner's job.
 //   * Reference tier is Go when active, else the first active tier. Every
 //     other active tier must match it, and the reference must match
-//     `expected-script.hex` when that golden exists.
+//     `expected-script.hex`.
+//   * F-0113: every selected fixture gets a row. A fixture whose
+//     `expected-ir.json` or `expected-script.hex` is missing or blank FAILS
+//     (it used to be dropped, or to pass having compared no bytes).
 
 /** The tiers driven by `--ir-parity`, in the ci.yml loop's original order. */
 const IR_PARITY_COMPILERS: readonly Exclude<CompilerId, 'ts'>[] = [
@@ -1876,17 +2015,43 @@ export async function runAllIrParityChecks(
   // CI safety net: a missing binary must not silently shrink the tier set.
   assertAllCompilersAvailableInCi();
 
-  const testDirs = discoverFixtureDirs(testsDir, options)
-    .filter((d) => existsSync(join(d, 'expected-ir.json')));
+  // F-0113: every selected fixture is accounted for. A fixture without
+  // expected-ir.json used to be filtered out here and never reported.
+  const testDirs = discoverFixtureDirs(testsDir, options);
 
   const limit = makeLimiter(defaultConcurrency());
   const results = await Promise.all(testDirs.map((testDir) => limit(async (): Promise<IrParityFixtureResult> => {
     const fixture = basename(testDir);
     const irPath = join(testDir, 'expected-ir.json');
+    const goldenPath = join(testDir, 'expected-script.hex');
     const allowlist = readFixtureCompilerAllowlist(testDir);
 
     const inScope = IR_PARITY_COMPILERS.filter((c) => !allowlist || allowlist.has(c));
     const allowlistExcluded = IR_PARITY_COMPILERS.filter((c) => allowlist !== null && !allowlist.has(c));
+
+    // F-0113: fail closed on a missing or blank golden. Both goldens are
+    // required of every fixture (there is no documented "no script golden"
+    // marker), and on a one-tier fixture expected-script.hex is the ONLY
+    // oracle: without it the row compared no bytes yet reported ok.
+    const goldenErrors: string[] = [];
+    for (const [file, path] of [['expected-ir.json', irPath], ['expected-script.hex', goldenPath]] as const) {
+      if (!existsSync(path)) {
+        goldenErrors.push(`${fixture}: golden ${file} is missing`);
+      } else if (readFileSync(path, 'utf-8').replace(/\s/g, '') === '') {
+        goldenErrors.push(`${fixture}: golden ${file} is empty (blank or whitespace-only)`);
+      }
+    }
+    if (goldenErrors.length > 0) {
+      return {
+        fixture,
+        status: 'failed',
+        activeCompilers: [],
+        allowlistExcluded,
+        unavailable: [],
+        hexByCompiler: {},
+        errors: goldenErrors,
+      };
+    }
 
     if (inScope.length === 0) {
       // Allowlist had no overlap with the six non-TS tiers (e.g. a ts-only
@@ -1958,17 +2123,15 @@ export async function runAllIrParityChecks(
       }
     }
 
-    // Golden comparison against expected-script.hex (fold-OFF stamped).
-    const goldenPath = join(testDir, 'expected-script.hex');
-    if (existsSync(goldenPath)) {
-      const expected = readFileSync(goldenPath, 'utf-8').replace(/\s/g, '').toLowerCase();
-      if (expected !== '' && refHex !== expected) {
-        errors.push(
-          `${reference} output does not match golden file\n` +
-          `    ${reference}: ${refHex}\n` +
-          `    expected:  ${expected}`,
-        );
-      }
+    // Golden comparison against expected-script.hex (fold-OFF stamped). Its
+    // presence and non-blankness were checked above (F-0113).
+    const expected = readFileSync(goldenPath, 'utf-8').replace(/\s/g, '').toLowerCase();
+    if (refHex !== expected) {
+      errors.push(
+        `${reference} output does not match golden file\n` +
+        `    ${reference}: ${refHex}\n` +
+        `    expected:  ${expected}`,
+      );
     }
 
     return {
@@ -2012,7 +2175,7 @@ export function printIrParityReport(report: IrParityReport): void {
   const ok = report.results.filter((r) => r.status === 'ok').length;
   const skipped = report.results.filter((r) => r.status === 'skipped').length;
   const failed = report.results.filter((r) => r.status === 'failed').length;
-  console.log(`  ${ok} ok, ${failed} failed, ${skipped} skipped (${report.results.length} fixtures with expected-ir.json)`);
+  console.log(`  ${ok} ok, ${failed} failed, ${skipped} skipped (${report.results.length} selected fixtures)`);
   console.log('');
 }
 
@@ -2047,6 +2210,78 @@ export interface IrRoundTripReport {
 
 /** The artifact fields the SDK reads to deploy and sign. */
 const ROUND_TRIP_FIELDS = ['script', 'parentClass', 'abi', 'stateFields'] as const;
+
+/**
+ * Required-field check for one leg of the round trip. `script` and `abi` are
+ * required by the artifact schema; `stateFields` is "present only for stateful
+ * contracts", and a StatefulSmartContract with no mutable property legitimately
+ * has none, so it is required only when the emitted IR declares a mutable
+ * (`readonly: false`) property, and must be an array whenever present.
+ */
+function validateRoundTripArtifact(
+  id: string,
+  leg: string,
+  artifact: Record<string, unknown>,
+  ir: Record<string, unknown>,
+): string[] {
+  const errors: string[] = [];
+  const bad = (field: string, why: string) =>
+    errors.push(`${id}: the ${leg} artifact's ${field} ${why} (round trip would compare nothing)`);
+  const has = (o: unknown, k: string): boolean =>
+    typeof o === 'object' && o !== null && Object.prototype.hasOwnProperty.call(o, k);
+
+  if (typeof artifact.script !== 'string' || artifact.script === '') bad('script', 'is missing or not a non-empty string');
+
+  const abi = artifact.abi;
+  if (typeof abi !== 'object' || abi === null || Array.isArray(abi)) {
+    bad('abi', 'is missing or not an object');
+  } else {
+    if (!has(abi, 'constructor') || typeof (abi as Record<string, unknown>)['constructor'] !== 'object') {
+      bad('abi', 'has no constructor object');
+    }
+    if (!Array.isArray((abi as Record<string, unknown>).methods)) bad('abi', 'has no methods array');
+  }
+
+  const mutable = Array.isArray(ir.properties)
+    && (ir.properties as Array<Record<string, unknown>>).some((p) => p && p.readonly === false);
+  const sf = artifact.stateFields;
+  if (sf !== undefined && !Array.isArray(sf)) {
+    bad('stateFields', 'is present but not an array');
+  } else if (mutable && (!Array.isArray(sf) || sf.length === 0)) {
+    bad('stateFields', 'is missing or empty although the IR declares a mutable property');
+  }
+  return errors;
+}
+
+/**
+ * Compare the `--source` artifact with the `--emit-ir` -> `--ir` artifact of
+ * one tier. Pure (no I/O) so it can be unit-tested with crafted artifacts.
+ */
+export function compareRoundTripArtifacts(
+  id: string,
+  ir: Record<string, unknown>,
+  direct: Record<string, unknown>,
+  viaIr: Record<string, unknown>,
+): string[] {
+  const errors: string[] = [];
+  // F-0266: two artifacts that BOTH omit a field compare equal (undefined ===
+  // undefined), so validate each artifact's own shape before comparing values.
+  errors.push(...validateRoundTripArtifact(id, '--source', direct, ir));
+  errors.push(...validateRoundTripArtifact(id, '--ir', viaIr, ir));
+  if (typeof direct.parentClass !== 'string') {
+    errors.push(`${id}: the --source artifact carries no parentClass (vacuous comparison)`);
+  } else if (ir.parentClass !== direct.parentClass) {
+    errors.push(`${id}: --emit-ir parentClass ${JSON.stringify(ir.parentClass)} != artifact ${JSON.stringify(direct.parentClass)}`);
+  }
+  for (const field of ROUND_TRIP_FIELDS) {
+    const a = JSON.stringify(sortKeys(direct[field]));
+    const b = JSON.stringify(sortKeys(viaIr[field]));
+    if (a !== b) {
+      errors.push(`${id}: ${field} differs after --emit-ir -> --ir\n    --source: ${(a ?? 'undefined').slice(0, 300)}\n    --ir:     ${(b ?? 'undefined').slice(0, 300)}`);
+    }
+  }
+  return errors;
+}
 
 async function irRoundTripOneTier(
   id: Exclude<CompilerId, 'ts'>,
@@ -2093,18 +2328,7 @@ async function irRoundTripOneTier(
     const ir = JSON.parse(emit.stdout) as Record<string, unknown>;
     const viaIr = await artifactOf(id === 'zig' ? ['compile-ir', irFile, '--no-source-map'] : ['--ir', irFile, '--no-source-map'], '--ir', `${stem}.via-ir.json`);
 
-    if (typeof direct.parentClass !== 'string') {
-      errors.push(`${id}: the --source artifact carries no parentClass (vacuous comparison)`);
-    } else if (ir.parentClass !== direct.parentClass) {
-      errors.push(`${id}: --emit-ir parentClass ${JSON.stringify(ir.parentClass)} != artifact ${JSON.stringify(direct.parentClass)}`);
-    }
-    for (const field of ROUND_TRIP_FIELDS) {
-      const a = JSON.stringify(sortKeys(direct[field]));
-      const b = JSON.stringify(sortKeys(viaIr[field]));
-      if (a !== b) {
-        errors.push(`${id}: ${field} differs after --emit-ir -> --ir\n    --source: ${(a ?? 'undefined').slice(0, 300)}\n    --ir:     ${(b ?? 'undefined').slice(0, 300)}`);
-      }
-    }
+    errors.push(...compareRoundTripArtifacts(id, ir, direct, viaIr));
   } catch (err) {
     errors.push(`${id}: ${(err as Error).message}`);
   }
@@ -2395,7 +2619,7 @@ export interface ParityComparison {
  * one tier's output was compared with the golden file. Returns the vacuity
  * reason when either artifact went unverified, otherwise undefined.
  */
-function vacuityReason(
+export function vacuityReason(
   ir: ParityComparison,
   script: ParityComparison,
   irGoldenChecked: number,
@@ -2404,11 +2628,23 @@ function vacuityReason(
   const irOk = ir.compared >= 2 || irGoldenChecked > 0;
   const scriptOk = script.compared >= 2 || scriptGoldenChecked > 0;
   if (irOk && scriptOk) return undefined;
+  // F-0781: describe only the artifact that went unverified. The other one may
+  // have been checked against its golden file, and saying "no tier output was
+  // compared with a golden file" about it is false.
   const golden = constantFoldingDisabled()
-    ? 'no tier output was compared with a golden file'
+    ? 'no golden file was compared'
     : 'golden comparison skipped under fold-ON';
-  return `nothing cross-validated: IR compared across ${ir.compared} tier(s), ` +
-    `script across ${script.compared} tier(s); ${golden}`;
+  const sides: string[] = [];
+  if (!irOk) sides.push(`IR compared across ${ir.compared} tier(s), ${golden}`);
+  if (!scriptOk) sides.push(`script compared across ${script.compared} tier(s), ${golden}`);
+  return `nothing cross-validated: ${sides.join('; ')}`;
+}
+
+/** F-0781: the tiers a fixture's `compilers` allowlist excludes (none when it has no allowlist). */
+function allowlistExcludedField(allowlist: ReadonlySet<string> | null | undefined): { allowlistExcluded?: string[] } {
+  if (!allowlist) return {};
+  const excluded = PARITY_TIER_ORDER.filter((id) => !allowlist.has(id));
+  return excluded.length > 0 ? { allowlistExcluded: [...excluded] } : {};
 }
 
 function tierName(index: number): string {
@@ -2664,7 +2900,7 @@ export async function runConformanceTest(testDir: string): Promise<ConformanceRe
   if (!existsSync(sourceFile)) {
     return {
       testName,
-      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: `Source file not found: ${sourceFile}`, durationMs: 0 },
+      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: `Source file not found: ${sourceFile}`, durationMs: 0, notRun: 'skipped' },
       irMatch: false,
       scriptMatch: false,
       errors: [`Source file not found: ${sourceFile}`],
@@ -2678,7 +2914,7 @@ export async function runConformanceTest(testDir: string): Promise<ConformanceRe
 
   const tsPromise = !allowlist || allowlist.has('ts')
     ? runTsCompiler(source, sourceFile)
-    : Promise.resolve<CompilerOutput>({ irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'Format not supported by TS compiler', durationMs: 0 });
+    : Promise.resolve<CompilerOutput>({ irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'Format not supported by TS compiler', durationMs: 0, notRun: 'excluded' });
 
   const goPromise = !allowlist || allowlist.has('go')
     ? runGoCompiler(source, sourceFile)
@@ -2862,6 +3098,7 @@ export async function runConformanceTest(testDir: string): Promise<ConformanceRe
     scriptMatch: scriptMatch.ok,
     errors,
     vacuous: vacuityReason(irMatch, scriptMatch, irGoldenChecked, scriptGoldenChecked),
+    ...allowlistExcludedField(allowlist),
   };
 }
 
@@ -2979,6 +3216,12 @@ export async function runAllConformanceTests(
   return Promise.all(tasks);
 }
 
+/** Test seams for `updateGoldenFiles`; production callers pass nothing. */
+export interface UpdateGoldenDeps {
+  runTs?: (source: string, sourceFile: string) => Promise<CompilerOutput>;
+  rename?: (from: string, to: string) => void;
+}
+
 /**
  * Update the golden files for a given test case from the TypeScript compiler
  * output. This is used to establish the initial baseline.
@@ -2987,7 +3230,10 @@ export async function runAllConformanceTests(
  * refused — the comparison modes never check TS output against its golden, so
  * stamping it from TS would replace the verified tiers' bytes with ungated ones.
  */
-export async function updateGoldenFiles(testDir: string): Promise<void> {
+export async function updateGoldenFiles(
+  testDir: string,
+  deps: UpdateGoldenDeps = {},
+): Promise<void> {
   const testName = basename(testDir);
   const allowlist = readFixtureCompilerAllowlist(testDir);
   if (allowlist && !allowlist.has('ts')) {
@@ -3001,16 +3247,64 @@ export async function updateGoldenFiles(testDir: string): Promise<void> {
   const sourceFile = resolveSourceFile(testDir, testName);
   const source = readFileSync(sourceFile, 'utf-8');
 
-  const tsResult = await runTsCompiler(source, sourceFile);
+  const tsResult = await (deps.runTs ?? runTsCompiler)(source, sourceFile);
   if (!tsResult.success) {
     throw new Error(`Cannot update golden files: TS compiler failed: ${tsResult.error}`);
   }
 
-  if (tsResult.irJson) {
-    writeFileSync(join(testDir, 'expected-ir.json'), tsResult.irJson + '\n', 'utf-8');
+  // F-0732: the two goldens are a PAIR. Refuse a result that lacks either half
+  // (or whose IR is not JSON) before touching disk, then stage both files and
+  // commit them together, rolling the first back if the second cannot land.
+  const missing: string[] = [];
+  if (!tsResult.irJson || tsResult.irJson.trim() === '') {
+    missing.push('ANF IR');
+  } else {
+    try {
+      JSON.parse(tsResult.irJson);
+    } catch {
+      missing.push('ANF IR (not valid JSON)');
+    }
   }
-  if (tsResult.scriptHex) {
-    writeFileSync(join(testDir, 'expected-script.hex'), tsResult.scriptHex + '\n', 'utf-8');
+  if (!tsResult.scriptHex || tsResult.scriptHex.trim() === '') missing.push('script hex');
+  if (missing.length > 0) {
+    throw new Error(
+      `conformance fixture '${testName}': cannot update golden files: the TS compiler ` +
+      `reported success but returned no usable ${missing.join(' and ')}; both existing ` +
+      `goldens were left untouched`,
+    );
+  }
+
+  const rename = deps.rename ?? renameSync;
+  const members = [
+    { path: join(testDir, 'expected-ir.json'), data: tsResult.irJson + '\n' },
+    { path: join(testDir, 'expected-script.hex'), data: tsResult.scriptHex + '\n' },
+  ].map((m) => ({
+    ...m,
+    staged: `${m.path}.tmp-${process.pid}-${Date.now()}`,
+    // Original bytes, or null when the golden did not exist yet.
+    original: existsSync(m.path) ? readFileSync(m.path) : null,
+  }));
+  const committed: typeof members = [];
+  try {
+    for (const m of members) writeFileSync(m.staged, m.data, 'utf-8');
+    for (const m of members) {
+      rename(m.staged, m.path);
+      committed.push(m);
+    }
+  } catch (err) {
+    for (const m of committed) {
+      try {
+        if (m.original === null) rmSync(m.path, { force: true });
+        else writeFileSync(m.path, m.original);
+      } catch { /* best effort: the original error below is the one to report */ }
+    }
+    throw new Error(
+      `conformance fixture '${testName}': cannot update golden files: ` +
+      `${err instanceof Error ? err.message : String(err)}; ` +
+      `${committed.length > 0 ? 'the already-replaced golden was restored' : 'no golden was replaced'}`,
+    );
+  } finally {
+    for (const m of members) safeRm(m.staged);
   }
 }
 
@@ -3166,11 +3460,27 @@ export function readFixtureCompilerAllowlist(testDir: string): Set<CompilerId> |
       `${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  if (!config.compilers || !Array.isArray(config.compilers)) return null;
+  const fixture = basename(testDir);
+  // F-0731: fail closed on shape. Only an OMITTED field means "every tier"; a
+  // present field that is not an array (a string, an object, null, false, 0)
+  // used to be read as omitted, silently widening the run scope and letting
+  // the golden updater stamp from TS.
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error(
+      `conformance fixture '${fixture}': source.json is unreadable or malformed: ` +
+      `the top level must be a JSON object`,
+    );
+  }
+  if (config.compilers === undefined) return null;
+  if (!Array.isArray(config.compilers)) {
+    throw new Error(
+      `conformance fixture '${fixture}': source.json "compilers" must be an array of ` +
+      `compiler ids (got ${JSON.stringify(config.compilers)}); remove the field to run every tier`,
+    );
+  }
   // F-050: fail closed. An id that names no real tier (a typo such as "gp")
   // would match nothing and silently drop every tier from the fixture's
   // parity check; an empty list does the same.
-  const fixture = basename(testDir);
   if (config.compilers.length === 0) {
     throw new Error(
       `conformance fixture '${fixture}': source.json "compilers" allowlist is empty; ` +
@@ -3229,6 +3539,22 @@ export function readFixtureFoldOnMatchesGolden(testDir: string): boolean {
 }
 
 /**
+ * The row a fold-ON allowlisted (fixture, format) contributes: no tier ran.
+ * Exported so the report tests build the exact shape the runner emits.
+ */
+export function foldOnSkippedResult(testName: string, ext: string, reason: string): ConformanceResult {
+  return {
+    testName: `${testName} [${ext}] (fold-on skipped)`,
+    format: ext,
+    tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: true, durationMs: 0, notRun: 'skipped' },
+    irMatch: true,
+    scriptMatch: true,
+    errors: [],
+    vacuous: `fold-on allowlisted: ${reason}`,
+  };
+}
+
+/**
  * Run a single conformance test for a specific format variant.
  *
  * Only runs compilers that support the given format. Results are compared
@@ -3252,15 +3578,7 @@ export async function runConformanceTestForFormat(
   const foldSkip = foldOnSkipReason(testName, format.ext);
   if (foldSkip !== null) {
     console.log(`  fold-on SKIP ${testName} [${format.ext}]: ${foldSkip}`);
-    return {
-      testName: `${testName} [${format.ext}] (fold-on skipped)`,
-      format: format.ext,
-      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: true, durationMs: 0 },
-      irMatch: true,
-      scriptMatch: true,
-      errors: [],
-      vacuous: `fold-on allowlisted: ${foldSkip}`,
-    };
+    return foldOnSkippedResult(testName, format.ext, foldSkip);
   }
 
   const source = readFileSync(format.sourceFile, 'utf-8');
@@ -3279,7 +3597,7 @@ export async function runConformanceTestForFormat(
   // Run compilers that support this format — in parallel.
   const tsPromise = supportedCompilers.includes('ts')
     ? runTsCompiler(source, format.sourceFile)
-    : Promise.resolve<CompilerOutput>({ irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'Format not supported by TS compiler', durationMs: 0 });
+    : Promise.resolve<CompilerOutput>({ irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'Format not supported by TS compiler', durationMs: 0, notRun: 'excluded' });
 
   const goPromise = supportedCompilers.includes('go')
     ? runGoCompiler(source, format.sourceFile)
@@ -3438,6 +3756,7 @@ export async function runConformanceTestForFormat(
     scriptMatch: scriptMatch.ok,
     errors,
     vacuous: vacuityReason(irMatch, scriptMatch, irGoldenChecked, scriptGoldenChecked),
+    ...allowlistExcludedField(allowlist),
   };
 }
 
@@ -3457,7 +3776,7 @@ export async function runMultiFormatConformanceTest(
   if (formats.length === 0) {
     return [{
       testName,
-      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'No source files found', durationMs: 0 },
+      tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'No source files found', durationMs: 0, notRun: 'skipped' },
       irMatch: false,
       scriptMatch: false,
       errors: ['No source files found in test directory'],
@@ -3496,7 +3815,7 @@ export async function runAllMultiFormatConformanceTests(
       allTasks.push(
         Promise.resolve<ConformanceResult>({
           testName: basename(testDir),
-          tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'No source files found', durationMs: 0 },
+          tsCompiler: { irJson: '', scriptHex: '', scriptAsm: '', success: false, error: 'No source files found', durationMs: 0, notRun: 'skipped' },
           irMatch: false,
           scriptMatch: false,
           errors: ['No source files found in test directory'],

@@ -1,3 +1,5 @@
 --require spec_helper
 --format documentation
 -I .
+--default-path .
+--pattern **/*_spec.rb

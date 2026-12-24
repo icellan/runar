@@ -10,6 +10,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import runar.compiler.passes.BuiltinArity;
 import runar.compiler.ir.ast.ArrayLiteralExpr;
 import runar.compiler.ir.ast.AssignmentStatement;
 import runar.compiler.ir.ast.BigIntLiteral;
@@ -89,6 +91,12 @@ public final class GoParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+        // allowed on this surface).
+        String separator = ParserDispatch.lineBreakGuardMessage(source, true);
+        if (separator != null) {
+            throw new ParseException(separator);
+        }
         List<String> lex = new ArrayList<>();
         List<GoDirective> directives = new ArrayList<>();
         List<Token> tokens = tokenize(source, filename, lex, directives);
@@ -122,9 +130,52 @@ public final class GoParser {
             + "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
     }
 
+    /** F-0277 -- emitted for a slice type in .runar.go source. */
+    static String goSliceTypeMessage(String spelled) {
+        return "slice type '" + spelled + "' is not supported in .runar.go source; use a fixed-length array [N]T";
+    }
+
+    /** F-0276 -- emitted where a .runar.go for-loop initializer is not a declaration. */
+    static final String GO_FOR_INIT_MESSAGE =
+        "for-loop initializer must declare the loop variable with := (an assignment or other statement there is not supported)";
+
+    /** F-0274 -- every tier's .runar.go parser emits this verbatim. */
+    static String goPredeclaredShadowMessage(String name) {
+        return "'" + name + "' shadows the predeclared constant '" + name + "'; "
+            + "shadowing true or false is not supported in .runar.go source, rename it";
+    }
+
+    /** F-0272 -- every tier's .runar.go parser emits this verbatim. */
+    static String goReceiverShadowMessage(String name, String receiver) {
+        return "'" + name + "' shadows the method receiver '" + receiver + "' (names are compared after camelCase conversion); "
+            + "shadowing the receiver is not supported in .runar.go source, rename it";
+    }
+
+    /** F-0743 -- every tier's .runar.go parser emits this verbatim. */
+    static String goElseNewlineMessage() {
+        return "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source "
+            + "(Go ends the if statement at a line break or ';')";
+    }
+
+    /** F-0742 -- every tier's .runar.go parser emits this verbatim. */
+    static String goSecondBaseMessage(String first, String second) {
+        return "a second Rúnar base embedding 'runar." + second + "' (after 'runar." + first + "'); "
+            + "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+    }
+
     static String goForeignReceiverMessage(String method, String receiverType, String contract) {
         return "method '" + method + "' has receiver type '" + receiverType + "', not the contract type '"
             + contract + "'; methods on other types are not allowed";
+    }
+
+    /**
+     * F-0187: the refusal for a contract function spelled like a
+     * {@code runar.}-qualified call. The same sentence in all seven tiers.
+     */
+    static String runarQualifiedCaptureMessage(String func, String member) {
+        return "Contract function '" + func + "' is spelled like 'runar." + member + "' (ignoring case and underscores); "
+            + "a runar.-qualified call always names the runar package, never a contract function, "
+            + "so the call is ambiguous; rename the function.";
     }
 
     /** A parsed {@code func}: the method, its Go name, and its receiver type or null. */
@@ -174,6 +225,8 @@ public final class GoParser {
         final int col;
         /** Tok.STRING only (N-435): the Go string's bytes, one per char (latin-1 style). */
         String raw;
+        /** F-0743: a {@code ;} the lexer inserted at a line break, not a source {@code ;}. */
+        boolean inserted;
 
         Token(Tok kind, String value, int line, int col) {
             this.kind = kind;
@@ -417,7 +470,9 @@ public final class GoParser {
                     || last == Tok.BACKTICK_STRING || last == Tok.RPAREN
                     || last == Tok.RBRACKET || last == Tok.RBRACE
                     || last == Tok.PLUSPLUS || last == Tok.MINUSMINUS) {
-                    tokens.add(new Token(Tok.SEMICOLON, ";", curLine, curCol));
+                    Token semi = new Token(Tok.SEMICOLON, ";", curLine, curCol);
+                    semi.inserted = true;
+                    tokens.add(semi);
                 }
                 continue;
             }
@@ -447,12 +502,16 @@ public final class GoParser {
 
             // Block comment
             if (ch == '/' && i + 1 < n && source.charAt(i + 1) == '*') {
+                int openLine = line;
+                int openCol = col;
                 i += 2;
                 col += 2;
-                while (i + 1 < n) {
-                    if (source.charAt(i) == '*' && source.charAt(i + 1) == '/') {
+                boolean closed = false;
+                while (i < n) {
+                    if (source.charAt(i) == '*' && i + 1 < n && source.charAt(i + 1) == '/') {
                         i += 2;
                         col += 2;
+                        closed = true;
                         break;
                     }
                     if (source.charAt(i) == '\n') {
@@ -462,6 +521,32 @@ public final class GoParser {
                         col++;
                     }
                     i++;
+                }
+                // F-0741: an unclosed comment is reported at its opening `/*`,
+                // as Go does. Go block comments do not nest.
+                if (!closed) {
+                    lex.add(LexDiag.at(filename, openLine, openCol, LexDiag.UNTERMINATED_BLOCK_COMMENT));
+                }
+                // F-0749: a general comment that contains a line break acts
+                // like a newline in Go, so the usual `;` insertion applies
+                // after it. It used to be skipped, and
+                // `c.add(x, x /* a\nb */)` compiled. Go inserts no `;` after a
+                // keyword other than break / continue / fallthrough / return,
+                // which this lexer keeps as identifiers, so
+                // `if /* a\nb */ x > 5 {` stays one statement.
+                Token lastTok = tokens.isEmpty() ? null : tokens.get(tokens.size() - 1);
+                boolean afterKeyword = lastTok != null && lastTok.kind == Tok.IDENT
+                    && GO_KEYWORDS_WITHOUT_SEMICOLON.contains(lastTok.value);
+                if (closed && line != openLine && !afterKeyword) {
+                    Tok last = lastSignificantKind(tokens);
+                    if (last == Tok.IDENT || last == Tok.NUMBER || last == Tok.STRING
+                        || last == Tok.BACKTICK_STRING || last == Tok.RPAREN
+                        || last == Tok.RBRACKET || last == Tok.RBRACE
+                        || last == Tok.PLUSPLUS || last == Tok.MINUSMINUS) {
+                        Token semi = new Token(Tok.SEMICOLON, ";", openLine, openCol);
+                        semi.inserted = true;
+                        tokens.add(semi);
+                    }
                 }
                 continue;
             }
@@ -582,6 +667,16 @@ public final class GoParser {
         tokens.add(new Token(Tok.EOF, "", line, col));
         return tokens;
     }
+
+    /**
+     * F-0749: Go keywords after which a line break inserts no {@code ;} (the
+     * spec's rule names only break, continue, fallthrough and return among
+     * keywords).
+     */
+    private static final java.util.Set<String> GO_KEYWORDS_WITHOUT_SEMICOLON = java.util.Set.of(
+        "case", "chan", "const", "default", "defer", "else", "for", "func", "go",
+        "goto", "if", "import", "interface", "map", "package", "range", "select",
+        "struct", "switch", "type", "var");
 
     private static Tok lastSignificantKind(List<Token> tokens) {
         for (int j = tokens.size() - 1; j >= 0; j--) {
@@ -905,6 +1000,24 @@ public final class GoParser {
             errors.add(msg);
         }
 
+        /**
+         * F-0272: refuse, at the binding, a parameter or local whose camelCase
+         * name equals the receiver's. Selector resolution compares against one
+         * method-wide receiver name, so a selector on such a binding would
+         * otherwise be read as a contract property.
+         */
+        void checkReceiverShadow(Token tok) {
+            // F-0274: `true` / `false` are predeclared constants in Go, not
+            // keywords; a binding that shadows one is refused in every func.
+            if (tok.value.equals("true") || tok.value.equals("false")) {
+                addError(LexDiag.at(fileName, tok.line, tok.col, goPredeclaredShadowMessage(tok.value)));
+            }
+            if (receiverName.isEmpty() || receiverName.equals("_") || tok.value.equals("_")) return;
+            if (goFieldToCamel(tok.value).equals(goFieldToCamel(receiverName))) {
+                addError(LexDiag.at(fileName, tok.line, tok.col, goReceiverShadowMessage(tok.value, receiverName)));
+            }
+        }
+
         SourceLocation loc() {
             Token t = peek();
             return new SourceLocation(fileName, t.line, t.col);
@@ -916,7 +1029,72 @@ public final class GoParser {
 
         // -- Top-level ----------------------------------------------------
 
+        /**
+         * F-0274 round 2: a package-scope {@code const} / {@code var} /
+         * {@code type} / {@code func} whose name is {@code true} or
+         * {@code false} shadows the predeclared constant for the whole file,
+         * and every later {@code true} / {@code false} would still be read as
+         * the literal. The parser skips package-scope {@code const} /
+         * {@code var}, so they are found here by a token scan at brace depth
+         * 0. Inside a {@code ( ... )} group a spec starts at the group's first
+         * token, after {@code ;}, and at the first token of a line when Go
+         * would have inserted a semicolon there.
+         */
+        void checkPackageScopePredeclared() {
+            int depth = 0;
+            for (int i = 0; i < tokens.size(); i++) {
+                Token t = tokens.get(i);
+                if (t.kind == Tok.LBRACE) depth++;
+                else if (t.kind == Tok.RBRACE) depth--;
+                if (depth != 0 || t.kind != Tok.IDENT) continue;
+                if (t.value.equals("func") && isNameAt(i + 1)) {
+                    checkPredeclaredNames(i + 1);
+                } else if (t.value.equals("const") || t.value.equals("var") || t.value.equals("type")) {
+                    if (i + 1 < tokens.size() && tokens.get(i + 1).kind == Tok.LPAREN) {
+                        int pd = 1;
+                        boolean specStart = true;
+                        for (int j = i + 2; j < tokens.size() && pd > 0; j++) {
+                            Token u = tokens.get(j);
+                            Token prev = tokens.get(j - 1);
+                            if (pd == 1 && (specStart || (u.line > prev.line && endsStatement(prev)))) checkPredeclaredNames(j);
+                            specStart = false;
+                            if (u.kind == Tok.LPAREN) pd++;
+                            else if (u.kind == Tok.RPAREN) pd--;
+                            else if (u.kind == Tok.SEMICOLON && pd == 1) specStart = true;
+                            i = j;
+                        }
+                    } else {
+                        checkPredeclaredNames(i + 1);
+                    }
+                }
+            }
+        }
+
+        private boolean isNameAt(int j) {
+            return j < tokens.size() && tokens.get(j).kind == Tok.IDENT;
+        }
+
+        private static boolean endsStatement(Token t) {
+            return switch (t.kind) {
+                case IDENT, NUMBER, STRING, BACKTICK_STRING, RPAREN, RBRACKET, RBRACE -> true;
+                default -> false;
+            };
+        }
+
+        private void checkPredeclaredNames(int j) {
+            if (!isNameAt(j)) return;
+            while (true) {
+                Token n = tokens.get(j);
+                if (n.value.equals("true") || n.value.equals("false")) {
+                    addError(LexDiag.at(fileName, n.line, n.col, goPredeclaredShadowMessage(n.value)));
+                }
+                if (j + 2 < tokens.size() && tokens.get(j + 1).kind == Tok.COMMA && isNameAt(j + 2)) j += 2;
+                else break;
+            }
+        }
+
         ContractNode parseFile() {
+            checkPackageScopePredeclared();
             skipSemicolons();
             if (matchIdent("package")) {
                 expect(Tok.IDENT);
@@ -962,6 +1140,7 @@ public final class GoParser {
                 }
             }
             reportStrayDirectives();
+            checkRunarQualifiedCapture(funcs);
 
             if (!structFound) return null;
 
@@ -1095,6 +1274,7 @@ public final class GoParser {
             expect(Tok.LBRACE);
 
             String parentClass = "";
+            String firstBase = null; // F-0742
             List<PropertyNode> properties = new ArrayList<>();
 
             while (!check(Tok.RBRACE) && !check(Tok.EOF)) {
@@ -1105,6 +1285,16 @@ public final class GoParser {
 
                 if (check(Tok.IDENT) && isEmbedField()) {
                     String embedName = parseEmbeddedType();
+                    // F-0742: a second recognized base embedding is refused.
+                    if ("SmartContract".equals(embedName) || "StatefulSmartContract".equals(embedName)
+                        || "UnsafeSmartContract".equals(embedName)) {
+                        if (firstBase != null) {
+                            addError(LexDiag.at(fileName, fieldLoc.line(), fieldLoc.column(),
+                                goSecondBaseMessage(firstBase, embedName)));
+                        } else {
+                            firstBase = embedName;
+                        }
+                    }
                     if ("SmartContract".equals(embedName)) {
                         parentClass = "SmartContract";
                     } else if ("StatefulSmartContract".equals(embedName)) {
@@ -1199,7 +1389,7 @@ public final class GoParser {
 
         TypeNode parseType() {
             if (check(Tok.LBRACKET)) {
-                advance();
+                Token openTok = advance();
                 if (check(Tok.NUMBER)) {
                     Token sizeTok = advance();
                     int size;
@@ -1213,8 +1403,15 @@ public final class GoParser {
                     TypeNode elem = nest.nested(this::parseType);
                     return new FixedArrayType(elem, size);
                 }
+                // F-0277: a slice is refused; it used to be typed as its
+                // element, so `[]runar.Bigint` compiled as a bigint.
                 expect(Tok.RBRACKET);
-                return nest.nested(this::parseType);
+                int elemStart = pos;
+                nest.nested(this::parseType);
+                StringBuilder spelled = new StringBuilder("[]");
+                for (int i = elemStart; i < pos && i < tokens.size(); i++) spelled.append(tokens.get(i).value);
+                addError(LexDiag.at(fileName, openTok.line, openTok.col, goSliceTypeMessage(spelled.toString())));
+                return new CustomType("unknown");
             }
 
             if (check(Tok.STAR)) {
@@ -1343,6 +1540,32 @@ public final class GoParser {
         }
 
         /** N-093: refuse every directive that is unknown or attached to no func. */
+        /** F-0187: every {@code runar.<member>} expression reference, in source order. */
+        final List<Token> runarRefs = new ArrayList<>();
+
+        /**
+         * F-0187: a {@code runar.}-qualified call never binds a contract
+         * function. In Go, {@code runar.X} can only be the runar package's
+         * {@code X}, but the parsers drop the qualifier, so a contract function
+         * spelled {@code X} captured the call in some tiers
+         * ({@code runar.PubKey(a)} next to {@code func PubKey},
+         * {@code runar.Bn254FieldNegP} next to {@code func Bn254FieldNegP}) and
+         * not in others. Refuse every such pair, comparing names ignoring case
+         * and underscores. A name spelled like a built-in is left to F-0033's
+         * validator rule, which already refuses it.
+         */
+        void checkRunarQualifiedCapture(List<FuncDecl> funcs) {
+            Map<String, String> byKey = new HashMap<>();
+            for (FuncDecl f : funcs) byKey.putIfAbsent(BuiltinArity.lookalikeKey(f.goName()), f.goName());
+            Set<String> reported = new java.util.HashSet<>();
+            for (Token ref : runarRefs) {
+                String key = BuiltinArity.lookalikeKey(ref.value);
+                String fn = byKey.get(key);
+                if (fn == null || BuiltinArity.isBuiltinLookalikeName(ref.value) || !reported.add(key)) continue;
+                addError(fileName + ":" + ref.line + ":" + ref.col + ": " + runarQualifiedCaptureMessage(fn, ref.value));
+            }
+        }
+
         void reportStrayDirectives() {
             for (GoDirective d : directives) {
                 if (consumedDirectives.contains(d)) continue;
@@ -1398,11 +1621,13 @@ public final class GoParser {
             while (!check(Tok.RPAREN) && !check(Tok.EOF)) {
                 List<String> names = new ArrayList<>();
                 Token nameTok = expect(Tok.IDENT);
+                checkReceiverShadow(nameTok);
                 names.add(nameTok.value);
 
                 while (match(Tok.COMMA)) {
                     if (isParamNameBeforeType()) {
                         Token nt = expect(Tok.IDENT);
+                        checkReceiverShadow(nt);
                         names.add(nt.value);
                     } else {
                         break;
@@ -1454,7 +1679,9 @@ public final class GoParser {
                 while (!check(Tok.RPAREN) && !check(Tok.LBRACE) && !check(Tok.EOF)) {
                     Token next = peekAt(1);
                     if (check(Tok.IDENT) && next.kind != Tok.DOT && next.kind != Tok.COMMA && next.kind != Tok.RPAREN) {
-                        advance(); // result name
+                        // result name. F-0272 / F-0274 round 2: a named result is
+                        // a binding like a parameter, so the same checks apply.
+                        checkReceiverShadow(advance());
                     }
                     String unknownReturn = LexDiag.unknownReturnType(parseType(), methodName, isPublic);
                     if (unknownReturn != null) addError(unknownReturn);
@@ -1579,6 +1806,21 @@ public final class GoParser {
             Expression condition = parseExpression();
             List<Statement> thenBlock = parseBlock();
             List<Statement> elseBlock = null;
+            // F-0743: Go ends the if statement at a line break after `}` (an
+            // inserted `;`, if any, sits between them) or at a source `;`, so
+            // an `else` after either is not this statement's branch.
+            if (checkIdent("else")) {
+                int j = pos - 1;
+                boolean explicitSemi = false;
+                while (j > 0 && tokens.get(j).kind == Tok.SEMICOLON) {
+                    explicitSemi |= !tokens.get(j).inserted;
+                    j--;
+                }
+                Token elseTok = peek();
+                if (explicitSemi || elseTok.line != tokens.get(j).line) {
+                    addError(LexDiag.at(fileName, elseTok.line, elseTok.col, goElseNewlineMessage()));
+                }
+            }
             if (matchIdent("else")) {
                 if (checkIdent("if")) {
                     SourceLocation elifLoc = loc();
@@ -1601,8 +1843,16 @@ public final class GoParser {
             }
 
             if (hasSemicolonBeforeBrace()) {
+                // F-0276: a present initializer must be a declaration; any
+                // other statement used to be dropped (a null init is also how
+                // an omitted one is spelled).
+                Token initTok = peek();
+                int before = errors.size();
                 Statement initStmt = parseSimpleStatement(loc);
                 VariableDeclStatement initDecl = (initStmt instanceof VariableDeclStatement v) ? v : null;
+                if (initDecl == null && (initStmt != null || errors.size() == before)) {
+                    addError(LexDiag.at(fileName, initTok.line, initTok.col, GO_FOR_INIT_MESSAGE));
+                }
                 expect(Tok.SEMICOLON);
 
                 Expression cond = parseExpression();
@@ -1650,6 +1900,7 @@ public final class GoParser {
         Statement parseVarDecl(SourceLocation loc) {
             expectIdent("var");
             Token nameTok = expect(Tok.IDENT);
+            checkReceiverShadow(nameTok);
             String varName = idents.declare(nameTok.value, goFieldToCamel(nameTok.value));
 
             TypeNode typeNode = null;
@@ -1657,7 +1908,13 @@ public final class GoParser {
 
             Expression init = null;
             if (match(Tok.ASSIGN)) init = parseExpression();
-            if (init == null) init = new BigIntLiteral(BigInteger.ZERO);
+            if (init == null) {
+                // F-0260: `var x T` is refused (spec/grammar.md requires an
+                // initializer; the Go reference refuses `var` without one); the
+                // zero placeholder only keeps the AST well-formed after the error.
+                addError(LexDiag.missingInitializer(loc, nameTok.value));
+                init = new BigIntLiteral(BigInteger.ZERO);
+            }
 
             match(Tok.SEMICOLON);
             return new VariableDeclStatement(varName, typeNode, init, loc);
@@ -1666,6 +1923,7 @@ public final class GoParser {
         Statement parseConstDecl(SourceLocation loc) {
             expectIdent("const");
             Token nameTok = expect(Tok.IDENT);
+            checkReceiverShadow(nameTok);
             String varName = idents.declare(nameTok.value, goFieldToCamel(nameTok.value));
 
             TypeNode typeNode = null;
@@ -1693,7 +1951,14 @@ public final class GoParser {
                 String name = "";
                 if (expr instanceof Identifier id) {
                     name = id.name();
-                    if (targetTok.kind == Tok.IDENT) idents.declare(targetTok.value, name);
+                    if (targetTok.kind == Tok.IDENT) {
+                        checkReceiverShadow(targetTok);
+                        idents.declare(targetTok.value, name);
+                    }
+                } else if (targetTok.kind == Tok.IDENT && (targetTok.value.equals("true") || targetTok.value.equals("false"))) {
+                    // F-0274: `true := x` declares a name in Go; refused.
+                    checkReceiverShadow(targetTok);
+                    name = targetTok.value;
                 }
                 if (consumeSemis) match(Tok.SEMICOLON);
                 return new VariableDeclStatement(name, null, init, loc);
@@ -2024,12 +2289,19 @@ public final class GoParser {
                     advance();
                     Token selTok = expect(Tok.IDENT);
                     String selName = selTok.value;
+                    runarRefs.add(selTok);
 
                     if (("Int".equals(selName) || "Bigint".equals(selName)
                         || "BigintBig".equals(selName) || "Bool".equals(selName))
                         && check(Tok.LPAREN)) {
                         List<Expression> args = parseCallArgs();
                         if (args.size() == 1) return args.get(0);
+                        // F-0749: a wrong-arity conversion used to become the
+                        // literal 0 with no diagnostic, so
+                        // `runar.Int(x, x) == c.K` compiled to a script that
+                        // never reads K.
+                        addError(LexDiag.at(fileName, tok.line, tok.col,
+                            "runar." + selName + "() expects exactly 1 argument, got " + args.size()));
                         return new BigIntLiteral(BigInteger.ZERO);
                     }
 

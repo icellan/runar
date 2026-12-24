@@ -139,11 +139,11 @@ test "OraclePriceFeed_SpendValidPrice" {
     defer allocator.free(receiver_pk);
 
     // Rabin public key n = p*q (130-bit test primes)
-    // n as LE signed-magnitude hex bytes (too large for i64)
-    const n_hex = "950b36f00000000000000000000000002863620200000000000000000000000010";
+    // n as a decimal .big_int (too large for i64)
+    const n_dec = "1852673427797059126777135760139020137744618460251467317973768694675137031965589";
 
     var contract = try runar.RunarContract.init(allocator, &artifact, &[_]runar.StateValue{
-        .{ .bytes = n_hex }, // oraclePubKey (RabinPubKey as bigint)
+        .{ .big_int = n_dec }, // oraclePubKey (RabinPubKey as bigint)
         .{ .bytes = receiver_pk },
     });
     defer contract.deinit();
@@ -160,14 +160,14 @@ test "OraclePriceFeed_SpendValidPrice" {
 
     // Oracle signs price=55001 (above 50000 threshold)
     // Precomputed Rabin signature for num2bin_le(55001, 8) with test primes
-    const valid_sig_hex = "1e5fc8f8f7d3f27334d422c054a618ca3dd6a1068b42d549ad53b33bcd702b7b08";
+    const valid_sig_dec = "982047947226723902994675836903812525336870074883154851404561924290372314881822";
 
     // Call settle(price, rabinSig, padding, sig=auto)
     const call_txid = try contract.call(
         "settle",
         &[_]runar.StateValue{
             .{ .int = 55001 }, // price
-            .{ .bytes = valid_sig_hex }, // rabinSig (bigint as LE hex)
+            .{ .big_int = valid_sig_dec }, // rabinSig (bigint as decimal)
             .{ .int = 0 }, // padding
             .{ .int = 0 }, // sig: auto-sign
         },
@@ -195,10 +195,10 @@ test "OraclePriceFeed_BelowThresholdRejected" {
     const receiver_pk = try receiver.pubKeyHex(allocator);
     defer allocator.free(receiver_pk);
 
-    const n_hex = "950b36f00000000000000000000000002863620200000000000000000000000010";
+    const n_dec = "1852673427797059126777135760139020137744618460251467317973768694675137031965589";
 
     var contract = try runar.RunarContract.init(allocator, &artifact, &[_]runar.StateValue{
-        .{ .bytes = n_hex },
+        .{ .big_int = n_dec },
         .{ .bytes = receiver_pk },
     });
     defer contract.deinit();
@@ -214,7 +214,7 @@ test "OraclePriceFeed_BelowThresholdRejected" {
 
     // Oracle signs price=49999 (below 50000 threshold)
     // Precomputed Rabin signature for num2bin_le(49999, 8) with test primes
-    const low_sig_hex = "01f02badb5dd3fd4a63e0a8c121d2dbc4b843cc3f7195e6cd6bc62b77dcb0adb09";
+    const low_sig_dec = "1141204389890043381274781104921974621962790903124528450609203594695159778635777";
 
     // Call settle with below-threshold price -- should be rejected
     const probe = rpc_provider.rejectionProbe();
@@ -222,7 +222,7 @@ test "OraclePriceFeed_BelowThresholdRejected" {
         "settle",
         &[_]runar.StateValue{
             .{ .int = 49999 }, // price (below 50000 threshold)
-            .{ .bytes = low_sig_hex }, // rabinSig
+            .{ .big_int = low_sig_dec }, // rabinSig
             .{ .int = 0 }, // padding
             .{ .int = 0 }, // sig: auto-sign
         },

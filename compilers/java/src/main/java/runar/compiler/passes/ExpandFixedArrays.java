@@ -37,6 +37,7 @@ import runar.compiler.ir.ast.TernaryExpr;
 import runar.compiler.ir.ast.TypeNode;
 import runar.compiler.ir.ast.UnaryExpr;
 import runar.compiler.ir.ast.VariableDeclStatement;
+import runar.compiler.ir.ast.Visibility;
 
 /**
  * Pass 3b: Expand fixed-size array properties into scalar sibling fields.
@@ -383,6 +384,13 @@ public final class ExpandFixedArrays {
         private static String familyOfLiteral(Expression expr) {
             if (Validate.isToByteStringLiteral(expr)) return "ByteString";
             if (expr instanceof BigIntLiteral) return "bigint";
+            // F-0405: `-<bigint literal>` is a literal initializer too
+            // (Validate.isLiteralExpression); without this it had no family
+            // and a negated element in a boolean or ByteString slot was never
+            // judged.
+            if (expr instanceof UnaryExpr u
+                && u.op() == Expression.UnaryOp.NEG
+                && u.operand() instanceof BigIntLiteral) return "bigint";
             if (expr instanceof BoolLiteral) return "boolean";
             if (expr instanceof ByteStringLiteral) return "ByteString";
             return null;
@@ -434,6 +442,22 @@ public final class ExpandFixedArrays {
                     // `FixedArray<bigint, 2> = [1n, true]` and emitted a
                     // DIFFERENT program (the boolean became the number 1, a hex
                     // literal became a byte string under OP_ADD).
+                    // F-0406: an array literal has no literal family, so the
+                    // check below never judged one in a scalar slot; the slot
+                    // kept it as an initializer ANF lowering cannot read, and
+                    // silently became a constructor parameter.
+                    if (slotInit instanceof ArrayLiteralExpr) {
+                        String declared = (meta.elementType instanceof PrimitiveType p)
+                            ? p.name().canonical()
+                            : "FixedArray";
+                        error(
+                            "Property '" + meta.rootName + "' initializer element " + i
+                                + " is an array literal, but the FixedArray element type is '"
+                                + declared + "'",
+                            loc
+                        );
+                        continue;
+                    }
                     if (slotInit != null) {
                         String want = familyOfElementType(meta.elementType);
                         String got = familyOfLiteral(slotInit);
@@ -807,7 +831,7 @@ public final class ExpandFixedArrays {
                 for (Expression a : ce.args()) {
                     args.add(rewriteExpression(a, prelude));
                 }
-                if (isEffectfulCall(ce)) orderEffect = true;
+                if (isEffectfulCall(ce, contract)) orderEffect = true;
                 // R-026: the 2-arg convenience constructor defaults
                 // asmReturnType to null. It carries the captured return type of
                 // an expression-form `asm<T>()`, without which the call is
@@ -980,6 +1004,10 @@ public final class ExpandFixedArrays {
                 );
             }
 
+            // F-0168: only a dispatch compares the index, so the copy is made
+            // only past the length-1 return above.
+            indexRef = hoistIfNamesTarget(indexRef, target, prelude, loc);
+
             Expression fallbackInit = new PropertyAccessExpr(meta.slotNames.get(n - 1));
 
             List<Statement> tailElse = null;
@@ -1043,7 +1071,7 @@ public final class ExpandFixedArrays {
             // so hoisted names are allocated as before; for the N-048 order
             // checks the value's nested reads are judged as if the target index
             // had already been evaluated. The target index itself is first.
-            orderEffect = exprHasEffect(idx.index());
+            orderEffect = exprHasEffect(idx.index(), contract);
             orderRead = exprHasRead(idx.index());
             Expression rewrittenValue = rewriteExpression(stmt.value(), prelude);
             resetOrder();
@@ -1082,7 +1110,7 @@ public final class ExpandFixedArrays {
             // A side-effecting value is hoisted to `__val_K` in front of the
             // dispatch, which reads a pure (unhoisted) index only afterwards:
             // that would move the value's effect ahead of the index read (N-048).
-            if (isPureReference(rewrittenIndex) && exprHasEffect(stmt.value())) {
+            if (isPureReference(rewrittenIndex) && exprHasEffect(stmt.value(), contract)) {
                 error(HOIST_ORDER_DIAGNOSTIC, loc);
             }
 
@@ -1211,6 +1239,32 @@ public final class ExpandFixedArrays {
             return null;
         }
 
+        /**
+         * F-0168: copy a bare identifier or property index into a fresh
+         * {@code __idx_K} when it names the target of a statement-form read.
+         * The fallback assignment writes the target before the dispatch
+         * compares the index, so {@code x = this.arr[x]} and
+         * {@code this.st = this.next[this.st]} would compare the overwritten
+         * value, and a shadowing {@code const x = this.arr[x]} the new
+         * binding. Mirrors the TS reference.
+         */
+        Expression hoistIfNamesTarget(
+            Expression indexRef,
+            Expression target,
+            List<Statement> prelude,
+            SourceLocation loc
+        ) {
+            boolean same =
+                (indexRef instanceof Identifier a && target instanceof Identifier b
+                    && a.name().equals(b.name()))
+                || (indexRef instanceof PropertyAccessExpr p && target instanceof PropertyAccessExpr q
+                    && p.property().equals(q.property()));
+            if (!same) return indexRef;
+            String name = freshIdxName();
+            prelude.add(new VariableDeclStatement(name, null, indexRef, loc));
+            return new Identifier(name);
+        }
+
         Expression hoistIfImpure(
             Expression expr,
             List<Statement> prelude,
@@ -1244,32 +1298,44 @@ public final class ExpandFixedArrays {
             + "a local variable in a separate statement first";
 
     /**
-     * A call is side-effecting unless its callee is a bare identifier (a
-     * built-in function). Method calls — output intrinsics and inlined private
+     * A call is side-effecting unless its callee is a bare identifier naming
+     * a built-in function. Method calls — output intrinsics and inlined private
      * methods, which may write state — count as effects.
+     *
+     * <p>F-0412: a bare identifier that names a private method is such a
+     * method call (AnfLower's {@code isPrivateMethod} resolves it to the method
+     * before any builtin), so it counts as an effect too, exactly like
+     * {@code this.name(...)}.
      */
-    private static boolean isEffectfulCall(CallExpr ce) {
-        return !(ce.callee() instanceof Identifier);
+    private static boolean isEffectfulCall(CallExpr ce, ContractNode contract) {
+        if (!(ce.callee() instanceof Identifier id)) return true;
+        for (MethodNode m : contract.methods()) {
+            if (m.name().equals(id.name()) && !m.name().equals("constructor")
+                && m.visibility() != Visibility.PUBLIC) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Syntactic: does evaluating {@code expr} perform a side effect? */
-    private static boolean exprHasEffect(Expression expr) {
+    private static boolean exprHasEffect(Expression expr, ContractNode contract) {
         if (expr instanceof IncrementExpr || expr instanceof DecrementExpr) return true;
         if (expr instanceof CallExpr ce) {
-            if (isEffectfulCall(ce)) return true;
-            for (Expression a : ce.args()) if (exprHasEffect(a)) return true;
+            if (isEffectfulCall(ce, contract)) return true;
+            for (Expression a : ce.args()) if (exprHasEffect(a, contract)) return true;
             return false;
         }
-        if (expr instanceof BinaryExpr be) return exprHasEffect(be.left()) || exprHasEffect(be.right());
-        if (expr instanceof UnaryExpr ue) return exprHasEffect(ue.operand());
-        if (expr instanceof MemberExpr me) return exprHasEffect(me.object());
+        if (expr instanceof BinaryExpr be) return exprHasEffect(be.left(), contract) || exprHasEffect(be.right(), contract);
+        if (expr instanceof UnaryExpr ue) return exprHasEffect(ue.operand(), contract);
+        if (expr instanceof MemberExpr me) return exprHasEffect(me.object(), contract);
         if (expr instanceof TernaryExpr te) {
-            return exprHasEffect(te.condition()) || exprHasEffect(te.consequent())
-                || exprHasEffect(te.alternate());
+            return exprHasEffect(te.condition(), contract) || exprHasEffect(te.consequent(), contract)
+                || exprHasEffect(te.alternate(), contract);
         }
-        if (expr instanceof IndexAccessExpr ia) return exprHasEffect(ia.object()) || exprHasEffect(ia.index());
+        if (expr instanceof IndexAccessExpr ia) return exprHasEffect(ia.object(), contract) || exprHasEffect(ia.index(), contract);
         if (expr instanceof ArrayLiteralExpr al) {
-            for (Expression e : al.elements()) if (exprHasEffect(e)) return true;
+            for (Expression e : al.elements()) if (exprHasEffect(e, contract)) return true;
             return false;
         }
         return false;

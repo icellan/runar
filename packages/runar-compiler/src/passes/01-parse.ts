@@ -18,6 +18,7 @@ import {
   SyntaxKind,
   Node,
   ts,
+  type VariableDeclaration,
 } from 'ts-morph';
 import type {
   CallExpression,
@@ -46,7 +47,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, OPTIONAL_CHAINING, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -67,7 +68,7 @@ import type { BindingVariant } from '../ir/anf-ir.js';
 import { normalizeLoopConditions } from './loop-condition.js';
 import { checkConstReassignment } from './const-reassign.js';
 import { OPCODES } from './06-emit.js';
-import { SourceNestingError, withNestingLimit } from './source-limits.js';
+import { loneCarriageReturnMessage, SourceNestingError, withNestingLimit } from './source-limits.js';
 import {
   encodePushBigIntHex,
   encodePushBytesHex,
@@ -167,6 +168,20 @@ export function unsupportedExtensionMessage(fileName: string): string {
   );
 }
 
+/**
+ * X-0007: the surfaces on which a lone carriage return (`\r` not followed by
+ * `\n`) is refused. Most of their tokenizers ended a `//` / `#` comment at
+ * `\n` only, so a lone CR after a comment hid the next statement (a
+ * `checkSig` assert vanished from the script) while an editor showed it on
+ * its own line; the seven tiers disagreed per format. `.runar.py` is absent
+ * (X-0006: a lone CR is a line break there) and so is `.runar.go` (N-439 /
+ * N-440: a lone CR inside a backtick raw literal is discarded; open for a
+ * user decision). The same list and message are in all seven tiers.
+ */
+const LONE_CR_SURFACES = ['.runar.ts', '.runar.sol', '.runar.move', '.runar.rs', '.runar.zig', '.runar.rb', '.runar.java'];
+/** X-0008: the two surfaces where a lone CR is allowed but the separators are not. */
+const LONE_CR_EXEMPT_SURFACES = ['.runar.py', '.runar.go'];
+
 function parseDispatch(source: string, fileName?: string): ParseResult {
   const errors: CompilerDiagnostic[] = [];
   // GK-GAP-005: no file name (undefined or '') means the TypeScript surface;
@@ -186,6 +201,23 @@ function parseDispatch(source: string, fileName?: string): ParseResult {
       `parse: source exceeds MAX_SOURCE_BYTES (limit=${InputLimits.MAX_SOURCE_BYTES}, actual=${sourceBytes})`,
       { limit: InputLimits.MAX_SOURCE_BYTES, actual: sourceBytes },
     );
+  }
+
+  // X-0007: a lone CR is refused before any tokenizer sees it (see
+  // loneCarriageReturnMessage). Not on `.runar.py` (X-0006 reads it as a line
+  // break) or `.runar.go` (N-439/N-440: discarded inside a raw literal).
+  // X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+  // every surface, `.runar.py` and `.runar.go` included (same scan, same
+  // position rule; the lone-CR part stays off there).
+  const loneCrAllowed = LONE_CR_EXEMPT_SURFACES.some((ext) => lower.endsWith(ext));
+  if (loneCrAllowed || LONE_CR_SURFACES.some((ext) => lower.endsWith(ext))) {
+    const lone = loneCarriageReturnMessage(source, loneCrAllowed);
+    if (lone) {
+      return {
+        contract: null,
+        errors: [makeDiagnostic(lone.message, 'error', { file, line: lone.line, column: lone.column - 1 })],
+      };
+    }
   }
 
   // Fail-closed directive guard: reject `@sighash` / `@embedAlways` on any
@@ -398,6 +430,13 @@ function parseProperties(
   const result: PropertyNode[] = [];
 
   for (const prop of cls.getProperties()) {
+    // F-0176: a quoted, numeric or computed name is refused. `'count'`
+    // became a second state field next to `count`.
+    const nameKind = prop.getNameNode().getKind();
+    if (nameKind !== SyntaxKind.Identifier && nameKind !== SyntaxKind.PrivateIdentifier) {
+      errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(prop, file)));
+      continue;
+    }
     const name = prop.getName();
     const isReadonly = prop.isReadonly();
     const typeNodeTsm = prop.getTypeNode();
@@ -424,6 +463,11 @@ function parseProperties(
     // Issue #109: `/** @embedAlways */` (or `// @embedAlways`) directive
     // immediately preceding the field opts it out of DCE elimination.
     const embedAlways = hasEmbedAlwaysDirective(prop);
+
+    // F-0176: a `static` property is not a contract property (it lives on
+    // the class, and `this.x` does not read it). It is dropped after its type
+    // and initializer are checked, as the six other tiers do.
+    if (prop.isStatic()) continue;
 
     result.push({
       kind: 'property',
@@ -494,6 +538,15 @@ function parseMethods(
 
   for (const method of cls.getMethods()) {
     result.push(parseMethod(method, file, errors));
+  }
+
+  // F-0255: get/set accessors are not contract methods and are ignored, but a
+  // `public` one is refused: its author means a spending path that would
+  // silently not exist.
+  for (const accessor of [...cls.getGetAccessors(), ...cls.getSetAccessors()]) {
+    if (accessor.hasModifier(SyntaxKind.PublicKeyword)) {
+      errors.push(makeDiagnostic(publicAccessorMessage(accessor.getName()), 'error', locFromNode(accessor, file)));
+    }
   }
 
   return result;
@@ -699,6 +752,57 @@ function parseParams(
     const name = param.getName();
     const typeNodeTsm = param.getTypeNode();
 
+    // F-0108: spec/grammar.md §7 allows only `Identifier ':' Type`. Refuse
+    // every other parameter form at the parameter instead of normalising it
+    // to a plain required parameter (which silently reshapes the ABI or the
+    // constructor).
+    const paramLoc = locFromNode(param, file);
+    if (!Node.isIdentifier(param.getNameNode())) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': destructuring (binding pattern) parameters are not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    if (name === 'this') {
+      // A TypeScript `this: T` parameter is not a real argument; it used to
+      // become an ABI parameter named `this`.
+      errors.push(makeDiagnostic(
+        `'this' parameter is not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    if (param.isRestParameter()) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': rest parameters are not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    if (param.hasQuestionToken()) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': optional parameters ('?') are not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    if (param.hasInitializer()) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': default parameter values are not supported in Rúnar contracts`,
+        'error',
+        paramLoc,
+      ));
+    }
+    const modifiers = param.getModifiers();
+    if (modifiers.length > 0) {
+      errors.push(makeDiagnostic(
+        `Parameter '${name}': parameter modifiers (${modifiers.map((m) => m.getText()).join(' ')}) are not supported in Rúnar contracts; declare the property and assign it in the constructor`,
+        'error',
+        paramLoc,
+      ));
+    }
+
     let type: TypeNode;
     if (typeNodeTsm) {
       type = parseTypeNode(typeNodeTsm, file, errors);
@@ -748,9 +852,13 @@ const PRIMITIVE_TYPES = new Set<string>([
  * This one had been true of five surfaces and was written as if it were true
  * of all of them.
  */
-const TYPE_ALIASES: Record<string, PrimitiveTypeName> = {
-  Sha256Digest: 'Sha256',
-};
+// F-0738: a Map, not a plain object. Indexing an object literal also finds
+// the members every object inherits, so a type named `toString` or
+// `constructor` used to come back as a function and was emitted as the `name`
+// of a primitive_type.
+const TYPE_ALIASES: ReadonlyMap<string, PrimitiveTypeName> = new Map([
+  ['Sha256Digest', 'Sha256'],
+]);
 
 function parseTypeNode(
   typeNode: Node,
@@ -795,8 +903,9 @@ function parseTypeNode(
   if (PRIMITIVE_TYPES.has(text)) {
     return { kind: 'primitive_type', name: text as PrimitiveTypeName };
   }
-  if (TYPE_ALIASES[text]) {
-    return { kind: 'primitive_type', name: TYPE_ALIASES[text]! };
+  const alias = TYPE_ALIASES.get(text);
+  if (alias !== undefined) {
+    return { kind: 'primitive_type', name: alias };
   }
 
   // Check for FixedArray<T, N> and other type references
@@ -816,13 +925,23 @@ function parseTypeNode(
       }
 
       const elementType = parseTypeNode(typeArgs[0]!, file, errors);
-      const sizeText = typeArgs[1]!.getText().trim();
-      const size = parseInt(sizeText, 10);
+      const sizeNode = typeArgs[1]!;
+      const sizeText = sizeNode.getText().trim();
 
       // N-307: a bigint suffix (`2n`) or a numeric separator (`1_0`) is
       // refused outright; parseInt would read `1_0` as 1 while every other
       // tier reads 10.
-      if (isNaN(size) || size <= 0 || /[n_]/.test(sizeText)) {
+      // F-0737: the size must be ONE numeric literal type whose whole text is
+      // decimal digits. `parseInt` over the whole argument kept the leading
+      // literal of `3 | 4` or `3 & 4` and compiled it as length 3, which the
+      // other six tiers refuse. A size a JavaScript number cannot hold exactly
+      // is refused rather than rounded.
+      const sizeLiteral = sizeNode.isKind(SyntaxKind.LiteralType) ? sizeNode.getLiteral() : undefined;
+      const size =
+        sizeLiteral !== undefined && sizeLiteral.isKind(SyntaxKind.NumericLiteral) && /^[0-9]+$/.test(sizeText)
+          ? Number(sizeText)
+          : NaN;
+      if (!Number.isSafeInteger(size) || size <= 0) {
         errors.push(makeDiagnostic(
           `FixedArray size must be a positive integer literal, got '${sizeText}'`,
           'error',
@@ -838,8 +957,9 @@ function parseTypeNode(
     if (PRIMITIVE_TYPES.has(typeName)) {
       return { kind: 'primitive_type', name: typeName as PrimitiveTypeName };
     }
-    if (TYPE_ALIASES[typeName]) {
-      return { kind: 'primitive_type', name: TYPE_ALIASES[typeName]! };
+    const refAlias = TYPE_ALIASES.get(typeName);
+    if (refAlias !== undefined) {
+      return { kind: 'primitive_type', name: refAlias };
     }
 
     // Unknown type reference
@@ -1006,6 +1126,7 @@ function parseVariableStatement(
 
   // We only handle single-declaration variable statements
   const decl = decls[0]!;
+  refuseBindingPattern(decl, file, errors); // F-0804
   const name = decl.getName();
 
   const flags = declList.getFlags();
@@ -1152,6 +1273,7 @@ function parseForStatement(
     }
     if (decls.length > 0) {
       const decl = decls[0]!;
+      refuseBindingPattern(decl, file, errors); // F-0804
       const name = decl.getName();
       const initExpr = decl.getInitializer();
 
@@ -1159,6 +1281,9 @@ function parseForStatement(
       if (initExpr) {
         initVal = parseExpression(initExpr, file, errors);
       } else {
+        // F-0260: refused, as in statement position; the loop used to start
+        // silently from 0. The zero placeholder only keeps the AST well-formed.
+        errors.push(makeDiagnostic(missingInitializerMessage(name), 'error', locFromNode(decl, file)));
         initVal = { kind: 'bigint_literal', value: 0n };
       }
 
@@ -1405,7 +1530,11 @@ function parseExpression(
       // N-359: `number` is not a Rúnar type, so an assertion may not smuggle it
       // past the declaration-site refusal. Every other asserted type (including
       // `const`) stays erased, as in all seven tiers.
-      const assertedType = asExpr.getTypeNode();
+      let assertedType = asExpr.getTypeNode();
+      // F-0806: `x as (number)` used to skip the check; unwrap parentheses.
+      while (assertedType && Node.isParenthesizedTypeNode(assertedType)) {
+        assertedType = assertedType.getTypeNode();
+      }
       if (assertedType && (assertedType.getKind() === SyntaxKind.NumberKeyword || assertedType.getText().trim() === 'number')) {
         parseTypeNode(assertedType, file, errors);
       }
@@ -1707,7 +1836,7 @@ function parseAsmCall(
       case 'in_arity': {
         const parsed = parseArityLiteral(initNode, 'in_arity', errors, propLoc);
         if (parsed !== null) {
-          inArityExpr = { kind: 'bigint_literal', value: BigInt(parsed), sourceLocation: propLoc };
+          inArityExpr = { kind: 'bigint_literal', value: parsed, sourceLocation: propLoc };
         }
         break;
       }
@@ -1715,7 +1844,7 @@ function parseAsmCall(
       case 'out_arity': {
         const parsed = parseArityLiteral(initNode, 'out_arity', errors, propLoc);
         if (parsed !== null) {
-          outArityExpr = { kind: 'bigint_literal', value: BigInt(parsed), sourceLocation: propLoc };
+          outArityExpr = { kind: 'bigint_literal', value: parsed, sourceLocation: propLoc };
         }
         break;
       }
@@ -1830,7 +1959,9 @@ function encodeAsmArrayBody(
   for (const elem of arrayLit.getElements()) {
     if (elem.isKind(SyntaxKind.Identifier)) {
       const name = elem.getText();
-      const byte = OPCODES[name];
+      // F-0796: own keys only. OPCODES is a plain object, so `constructor`,
+      // `toString` or `__proto__` used to resolve to Object.prototype members.
+      const byte = Object.prototype.hasOwnProperty.call(OPCODES, name) ? OPCODES[name] : undefined;
       if (byte === undefined) {
         errors.push(makeDiagnostic(
           `Unknown opcode '${name}' in asm() body array. Expected an OP_* identifier (e.g. OP_DUP, OP_HASH160) or a push(...) call.`,
@@ -1983,18 +2114,24 @@ function encodeAsmPushLiteral(
 /**
  * Decode a non-negative integer literal arity field for asm(). Returns
  * null and pushes a diagnostic on error.
+ *
+ * F-0739: the value stays a bigint from the source text to the AST. It used
+ * to pass through `Number(...)`, so `in_arity: 9007199254740993n` reached the
+ * AST as 9007199254740992. An arity above 2147483647 is refused here, the
+ * bound the Go and Zig tiers already apply to every compile-time integer.
  */
+const MAX_ASM_ARITY = 2147483647n;
 function parseArityLiteral(
   initNode: Node,
   fieldName: string,
   errors: CompilerDiagnostic[],
   loc: SourceLocation,
-): number | null {
-  // BigInt literal: `0n`, `1n`, ...
-  if (initNode.isKind(SyntaxKind.BigIntLiteral)) {
+): bigint | null {
+  // BigInt literal (`0n`, `1n`, ...) or plain numeric literal (`0`, `1`, ...).
+  if (initNode.isKind(SyntaxKind.BigIntLiteral) || initNode.isKind(SyntaxKind.NumericLiteral)) {
     const text = initNode.getText();
-    const n = Number(tsLiteralValue(text) ?? NaN);
-    if (!Number.isFinite(n) || Math.floor(n) !== n || n < 0) {
+    const n = tsLiteralValue(text);
+    if (n === null || n < 0n) {
       errors.push(makeDiagnostic(
         `asm() ${fieldName} must be a non-negative integer literal, got '${text}'`,
         'error',
@@ -2002,16 +2139,9 @@ function parseArityLiteral(
       ));
       return null;
     }
-    return n;
-  }
-
-  // Plain numeric literal: `0`, `1`, ...
-  if (initNode.isKind(SyntaxKind.NumericLiteral)) {
-    const text = initNode.getText();
-    const n = Number(tsLiteralValue(text) ?? NaN);
-    if (!Number.isFinite(n) || Math.floor(n) !== n || n < 0) {
+    if (n > MAX_ASM_ARITY) {
       errors.push(makeDiagnostic(
-        `asm() ${fieldName} must be a non-negative integer literal, got '${text}'`,
+        `asm() ${fieldName} is out of range for a compile-time integer (maximum 2147483647), got '${text}'`,
         'error',
         loc,
       ));
@@ -2054,6 +2184,14 @@ function parsePropertyAccessExpression(
 
   // General member access: obj.method
   const object = parseExpression(objExpr, file, errors);
+  // F-0039: `(this).x`, `(this as T).x`, `this!.x`. parseExpression erases
+  // parentheses, `as` and `!`, so a receiver that comes back as `this` IS the
+  // contract receiver. Left as a member_expr, a write through it was not a
+  // property write and every rule that names a property access (readonly,
+  // affine use) did not see the read.
+  if (object.kind === 'identifier' && object.name === 'this') {
+    return { kind: 'property_access', property: propName, sourceLocation: locFromNode(node, file) };
+  }
   return { kind: 'member_expr', object, property: propName, sourceLocation: locFromNode(node, file) };
 }
 
@@ -2220,6 +2358,23 @@ function firstNonAsciiOutsideLiterals(src: string): number {
     }
   }
   return -1;
+}
+
+/**
+ * F-0804: a destructuring declaration (`const [a, b] = ...`, `const { a } =
+ * ...`) is not supported. `getName()` on a binding pattern returns the
+ * pattern's text, so it used to bind one variable literally named "[a, b]".
+ * The wording is the Rust tier's; every native tier refuses at parse.
+ */
+function refuseBindingPattern(decl: VariableDeclaration, file: string, errors: CompilerDiagnostic[]): void {
+  const nameNode = decl.getNameNode();
+  if (!Node.isIdentifier(nameNode)) {
+    errors.push(makeDiagnostic(
+      'Destructuring patterns are not supported in variable declarations',
+      'error',
+      locFromNode(nameNode, file),
+    ));
+  }
 }
 
 function locFromNode(node: Node, file: string): SourceLocation {

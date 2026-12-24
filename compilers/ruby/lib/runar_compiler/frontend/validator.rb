@@ -13,6 +13,8 @@ require_relative "reserved_names"
 require_relative "input_limits"
 require_relative "continuation_rules"
 require_relative "continuation_binding"
+require_relative "loop_var_write"
+require_relative "typecheck"
 
 module RunarCompiler
   module Frontend
@@ -29,6 +31,13 @@ module RunarCompiler
         expr.callee.name == "toByteString" &&
         expr.args.length == 1 &&
         expr.args[0].is_a?(ByteStringLiteral)
+    end
+
+    # F-0033's built-in name set as case- and underscore-insensitive keys.
+    # F-0187's .runar.go runar.-qualified rule leaves these names to F-0033.
+    def self.builtin_lookalike_keys
+      (BUILTIN_FUNCTIONS.keys - COMPILER_INTERNAL_BUILTINS + ValidationContext::GO_ONLY_BUILTIN_NAMES + ["intToStr"])
+        .map { |b| b.to_s.delete("_").downcase }.to_set
     end
 
     # The diagnostic every tier shares (R3-GK010-GAPS, generalised by D9).
@@ -97,10 +106,13 @@ module RunarCompiler
       ctx.validate_properties
       ctx.validate_constructor
       ctx.validate_methods
+      ctx.check_injected_param_writes
       call_depth_exceeded = ctx.check_no_recursion
       ctx.check_reserved_names
       ctx.check_redeclarations
       ctx.check_duplicate_methods
+      ctx.check_duplicate_properties_and_params
+      ctx.check_builtin_captured_by_private_method
       # N-180: the Rabin-provenance and sighash passes walk the private-method
       # call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
       # refuses, so stop here.
@@ -143,6 +155,10 @@ module RunarCompiler
         @contract = contract
         @errors = []
         @warnings = []
+        # F-0172: how many conditional-expression arms (a ternary's consequent
+        # or alternate, the right operand of && / ||) enclose the expression
+        # being validated.
+        @conditional_arm_depth = 0
       end
 
       # -------------------------------------------------------------------
@@ -668,6 +684,18 @@ module RunarCompiler
         end
 
         mutable_props = @contract.properties.reject(&:readonly).map(&:name)
+        # F-0075: addOutput values are positional over the EXPANDED state slots
+        # (pass 3b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+        # each slot carries the name of the declared property it belongs to.
+        add_output_slots = []
+        push_slots = lambda do |name, type|
+          if type.is_a?(FixedArrayType) && type.length.to_i.positive?
+            type.length.times { push_slots.call(name, type.element) }
+            next
+          end
+          add_output_slots << name
+        end
+        @contract.properties.reject(&:readonly).each { |p| push_slots.call(p.name, p.type) }
         # value nil = ++/--, which no value makes trusted.
         writes = []
         scopes.each do |scope|
@@ -683,12 +711,12 @@ module RunarCompiler
                   (e.callee.is_a?(PropertyAccessExpr) || e.callee.is_a?(MemberExpr)) &&
                   e.callee.property == "addOutput"
               # addOutput(satoshis, ...values): values are positional over the
-              # mutable properties in declaration order. A single array-literal
+              # expanded mutable state slots in declaration order. A single array-literal
               # value list (the Zig tuple form) is unpacked, as ANF lowering's
               # _flatten_add_output_args does.
               values = e.args.length == 2 && e.args[1].is_a?(ArrayLiteralExpr) ? e.args[1].elements : e.args.drop(1)
               values.each_with_index do |value, i|
-                prop = mutable_props[i]
+                prop = add_output_slots[i]
                 writes << { prop: prop, value: value, scope: scope, loc: loc } unless prop.nil?
               end
             end
@@ -730,6 +758,143 @@ module RunarCompiler
         end
       end
 
+      # F-0176: a contract cannot declare two properties with the same name,
+      # and a method (constructor and private helpers included) cannot declare
+      # two parameters with the same name. Both are resolved by name after the
+      # parser, so the second declaration silently stood in for the first.
+      # Anchored on each repeat (a parameter on its method).
+      def check_duplicate_properties_and_params
+        props = {}
+        (@contract.properties || []).each do |p|
+          if props.key?(p.name)
+            add_error("property '#{p.name}' is already declared in this contract and cannot be re-declared",
+                      loc: p.source_location)
+          end
+          props[p.name] = true
+        end
+        ([@contract.constructor] + (@contract.methods || [])).compact.each do |m|
+          params = {}
+          (m.params || []).each do |p|
+            if params.key?(p.name)
+              add_error("parameter '#{p.name}' is already declared in method '#{m.name}' and cannot be re-declared",
+                        loc: m.source_location)
+            end
+            params[p.name] = true
+          end
+        end
+      end
+
+      # The Go-only builtins. This tier has no signature for them (a call is
+      # an unknown function here), but they are built-in names in the set all
+      # seven tiers share, so F-0033 covers them too.
+      GO_ONLY_BUILTIN_NAMES = %w[
+        assertGroth16WitnessAssisted assertGroth16WitnessAssistedWithMSM
+        bn254MultiPairing3 bn254MultiPairing4 bn254Pairing groth16PublicInput
+        merkleRootPoseidon2KB verifySP1FRI
+      ].freeze
+
+      # F-0033: a private method cannot capture a call the source spells as a
+      # built-in. The type checker resolves a bare call +f(...)+ to the
+      # builtin; ANF lowering resolves the same name to a private method when
+      # one exists. Surface parsers make the two names collide where the
+      # author wrote them differently (+def _check_sig+ vs +check_sig(...)+, a
+      # method +checkSig+ vs +runar.CheckSig(...)+), and the contract compiled
+      # to the helper's body with no OP_CHECKSIG. Two rules, keyed on the
+      # source format:
+      #
+      #   - .runar.py / .runar.rs / .runar.go / .runar.move: a method is
+      #     called through its receiver there, so a bare callee is the
+      #     built-in. Refuse the bare call when a private method is spelled
+      #     the same way. The helper stays legal while it is only called
+      #     through the receiver.
+      #   - .runar.zig / .runar.rb / .runar.sol / .runar.java: a bare name
+      #     there can also call an own method, and several parsers rewrite it
+      #     into a receiver call before this pass, so the call cannot be told
+      #     apart here. Refuse the private method at its declaration.
+      #
+      # .runar.ts is not covered: a private method named exactly like a
+      # built-in there is F-0029.
+      #
+      # The comparison ignores case and underscores: the snake_case surfaces
+      # spell builtins differently (safe_div, verify_wots) and the tiers do
+      # not agree on the AST name such a spelling gets as a METHOD name
+      # (safediv in some, safeDiv in others); folding both onto one key is
+      # what makes the seven verdicts agree. int_to_str is the one spelling of
+      # a builtin (int2str) the key does not fold.
+      #
+      # F-0187: on the call-site formats a surface's builtin alias spellings
+      # (reverse_byte_string, bool_cast, int_to_str, ...) are folded onto
+      # their built-in before comparing (SURFACE_BUILTIN_ALIAS_KEYS), so a
+      # helper spelled like an alias is refused the same way in every tier.
+      #
+      # The builtin set is the one all seven tiers share. This tier's
+      # signature table also carries computeStateOutput, which the compiler
+      # emits and no source can call (COMPILER_INTERNAL_BUILTINS); no other
+      # tier's set has it, so it is left out here.
+      # F-0187: builtin aliases that a surface parser resolves at a call site
+      # but that the lookalike key does not fold onto their built-in, keyed by
+      # source format and then by lookalike key. A helper declared with one of
+      # these spellings (+fun reverse_byte_string+) is declared under the
+      # generic snake->camel name (reverseByteString) in some tiers while a
+      # bare call of it resolves to the built-in (reverseBytes) in others.
+      # Only the call-site formats carry entries: on .runar.rb / .zig / .sol /
+      # .java these spellings are not aliases and every tier compiles the
+      # helper.
+      SURFACE_BUILTIN_ALIAS_KEYS = {
+        "py" => { "inttostr" => "int2str" },
+        "rs" => { "reversebytestring" => "reversebytes", "boolcast" => "bool",
+                  "bin2numbig" => "bin2num", "num2binbig" => "num2bin" },
+        "move" => { "reversebytestring" => "reversebytes", "boolcast" => "bool" }
+      }.freeze
+
+      def check_builtin_captured_by_private_method
+        # The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+        source_file = @contract.source_file.to_s.downcase
+        i = source_file.rindex(".runar.")
+        format = i ? source_file[(i + ".runar.".length)..] : ""
+        at_call = %w[py rs go move].include?(format)
+        at_declaration = %w[zig rb sol java].include?(format)
+        return unless at_call || at_declaration
+
+        aliases = SURFACE_BUILTIN_ALIAS_KEYS.fetch(format, {})
+        key = lambda do |name|
+          k = name.to_s.delete("_").downcase
+          aliases.fetch(k, k)
+        end
+        builtin_keys = {}
+        (BUILTIN_FUNCTIONS.keys - COMPILER_INTERNAL_BUILTINS + GO_ONLY_BUILTIN_NAMES + ["intToStr"]).each { |b| builtin_keys[key.call(b)] = true }
+        lookalikes = {}
+        (@contract.methods || []).each do |m|
+          k = key.call(m.name)
+          next unless m.visibility == "private" && builtin_keys.key?(k)
+
+          lookalikes[k] ||= m.name
+          next unless at_declaration
+
+          add_error("Private method '#{m.name}' is named like a built-in function " \
+                    "(ignoring case and underscores), which a .runar.#{format} source cannot " \
+                    "tell apart from the built-in; rename the method.",
+                    loc: m.source_location)
+        end
+        return unless at_call && !lookalikes.empty?
+
+        reported = {}
+        (@contract.methods || []).each do |m|
+          walk_expressions_in_body(m.body, proc do |expr|
+            next unless expr.is_a?(CallExpr) && expr.callee.is_a?(Identifier)
+
+            k = key.call(expr.callee.name)
+            next unless lookalikes.key?(k) && !reported.key?(k)
+
+            reported[k] = true
+            add_error("Private method '#{lookalikes[k]}' is named like a built-in function " \
+                      "(ignoring case and underscores), so the call to '#{expr.callee.name}' " \
+                      "is ambiguous; rename the method.",
+                      loc: expr.callee.source_location || m.source_location)
+          end)
+        end
+      end
+
       # N-509: a local cannot be re-declared in the same scope (spec/grammar.md,
       # Statement Restrictions). A scope is one statement list -- a method or
       # constructor body, an if branch, an else branch, a loop body -- and a
@@ -763,6 +928,88 @@ module RunarCompiler
           (m.params || []).each { |pr| declared[pr.name] = true }
           walk.call(m.body, declared)
         end
+      end
+
+      # F-0171 (CL-BUG-059): refuse a write (=, op=, ++, --) to a parameter
+      # the compiler injects into a method, in the constructor and in every
+      # method.
+      #
+      # The readonly rule only knows DECLARED properties, and txPreimage is not
+      # one, so `this.txPreimage = fake` lowered to update_prop txPreimage and
+      # every later read of the parameter saw fake -- including the
+      # auto-injected state-continuation check, which then compared the
+      # outputs against a preimage the spender chose rather than the one
+      # checkPreimage verified.
+      #
+      # The target is resolved through any IndexAccessExpr chain to an
+      # Identifier (a bare write) or a PropertyAccessExpr (this.<name>). A name
+      # the contract declares as a property is left to the rules that refuse
+      # declaring it.
+      def check_injected_param_writes
+        stateful = @contract.parent_class == "StatefulSmartContract"
+        declared = @contract.properties.map(&:name).to_set
+
+        injected_target = lambda do |target|
+          node = target
+          node = node.object while node.is_a?(IndexAccessExpr)
+          name =
+            if node.is_a?(Identifier)
+              node.name
+            elsif node.is_a?(PropertyAccessExpr)
+              node.property
+            end
+          next nil if name.nil? || declared.include?(name)
+          next nil unless ReservedNames.injected_param_name?(name, stateful)
+
+          name
+        end
+
+        report = lambda do |name, loc|
+          # One sentence, shared verbatim by all seven tiers.
+          add_error("cannot assign to compiler-injected parameter '#{name}'; it is read-only", loc: loc)
+        end
+
+        visit_expr = lambda do |expr, loc|
+          next if expr.nil?
+
+          visitor = proc do |e|
+            next unless e.is_a?(IncrementExpr) || e.is_a?(DecrementExpr)
+
+            name = injected_target.call(e.operand)
+            report.call(name, loc) unless name.nil?
+          end
+          walk_expr(expr, visitor)
+        end
+
+        visit_statements = nil
+        visit_statements = lambda do |stmts|
+          stmts.each do |stmt|
+            case stmt
+            when AssignmentStmt
+              name = injected_target.call(stmt.target)
+              report.call(name, stmt.source_location) unless name.nil?
+              visit_expr.call(stmt.target, stmt.source_location)
+              visit_expr.call(stmt.value, stmt.source_location)
+            when VariableDeclStmt
+              visit_expr.call(stmt.init, stmt.source_location)
+            when ExpressionStmt
+              visit_expr.call(stmt.expr, stmt.source_location)
+            when ReturnStmt
+              visit_expr.call(stmt.value, stmt.source_location)
+            when IfStmt
+              visit_expr.call(stmt.condition, stmt.source_location)
+              visit_statements.call(stmt.then)
+              visit_statements.call(stmt.else_ || [])
+            when ForStmt
+              visit_statements.call([stmt.init, stmt.update].compact)
+              visit_expr.call(stmt.condition, stmt.source_location)
+              visit_statements.call(stmt.body)
+            end
+          end
+        end
+
+        visit_statements.call(@contract.constructor.body)
+        @contract.methods.each { |m| visit_statements.call(m.body) }
       end
 
       # N-065 / N-060: refuse a declared identifier spelled like a name a
@@ -975,6 +1222,10 @@ module RunarCompiler
             c.property
           elsif c.is_a?(MemberExpr) && c.object.is_a?(Identifier) && c.object.name == "this"
             c.property
+          elsif c.is_a?(Identifier)
+            # F-0025: ANF lowering resolves a bare `f(...)` naming a private
+            # method to that method, so a bare site is a call site too.
+            c.name
           end
         !name.nil? && private_methods.key?(name) ? name : nil
       end
@@ -1119,6 +1370,17 @@ module RunarCompiler
       def validate_method(method)
         method.params.each do |param|
           reject_unknown_param_type(param, "method '#{method.name}'", method.source_location)
+          # F-0036: a parameter with no type annotation. Only the Python and
+          # Ruby surfaces can spell one (`def m(this)`, `def m(x)` with no
+          # `runar_public x: T`); it used to reach the ABI as a parameter of
+          # type "" that no SDK can encode.
+          t = param.type
+          if t.nil? || (t.is_a?(CustomType) && t.name == "unknown")
+            add_error(
+              "Parameter '#{param.name}' in method '#{method.name}' must have a type annotation",
+              loc: method.source_location
+            )
+          end
         end
 
         # `return` is a PRIVATE-helper construct only (NEW-012).
@@ -1329,6 +1591,11 @@ module RunarCompiler
         validate_expression(stmt.init.init)
         validate_for_update(stmt)
         validate_no_output_intrinsic_in_loop(stmt)
+        # F-0028: the loop variable is read-only in the body (see
+        # loop_var_write.rb).
+        LoopVarWrite.find(stmt.body, stmt.init.name).each do |loc|
+          add_error(LoopVarWrite.message(stmt.init.name), loc: loc)
+        end
         stmt.body.each { |s| validate_statement(s) }
       end
 
@@ -1543,7 +1810,8 @@ module RunarCompiler
         case expr
         when CallExpr then expr.args || []
         when BinaryExpr then [expr.left, expr.right]
-        when UnaryExpr then [expr.operand]
+        # F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        when UnaryExpr, IncrementExpr, DecrementExpr then [expr.operand]
         when TernaryExpr then [expr.condition, expr.consequent, expr.alternate]
         when IndexAccessExpr then [expr.object, expr.index]
         when ArrayLiteralExpr then expr.elements || []
@@ -1683,7 +1951,13 @@ module RunarCompiler
         case expr
         when BinaryExpr
           validate_expression(expr.left)
-          validate_expression(expr.right)
+          if expr.op == "&&" || expr.op == "||"
+            # F-0172: the right operand is only evaluated conditionally; the
+            # ANF lowering lowers it as a ternary arm.
+            validate_in_conditional_arm(expr.right)
+          else
+            validate_expression(expr.right)
+          end
         when UnaryExpr
           validate_expression(expr.operand)
         when CallExpr
@@ -1699,14 +1973,13 @@ module RunarCompiler
         when TernaryExpr
           validate_no_output_intrinsic_in_ternary_arm(expr)
           validate_expression(expr.condition)
-          validate_expression(expr.consequent)
-          validate_expression(expr.alternate)
+          validate_in_conditional_arm(expr.consequent)
+          validate_in_conditional_arm(expr.alternate)
         when IndexAccessExpr
           validate_expression(expr.object)
           validate_expression(expr.index)
-        when IncrementExpr
-          validate_expression(expr.operand)
-        when DecrementExpr
+        when IncrementExpr, DecrementExpr
+          check_local_write_in_conditional_arm(expr.operand)
           validate_expression(expr.operand)
         when ArrayLiteralExpr
           expr.elements.each { |el| validate_expression(el) }
@@ -1730,6 +2003,39 @@ module RunarCompiler
             end
           end
         end
+      end
+
+      # Validate +expr+ as (part of) a conditional-expression arm (F-0172).
+      def validate_in_conditional_arm(expr)
+        @conditional_arm_depth += 1
+        validate_expression(expr)
+      ensure
+        @conditional_arm_depth -= 1
+      end
+
+      # F-0172: refuse a ++/-- of a local (or parameter) inside a
+      # conditional-expression arm. The ANF lowering lowers a ternary arm (and
+      # the right operand of && / ||, which desugars to one) into its own
+      # sub-scope and, unlike the if-statement lowering, does not merge a local
+      # rebound there back into the enclosing scope. The operand's root through
+      # any index chain must be a bare identifier; a property operand
+      # (this.x, this.arr[i]) is not a local write.
+      def check_local_write_in_conditional_arm(operand)
+        return if @conditional_arm_depth.zero?
+
+        node = operand
+        node = node.object while node.is_a?(IndexAccessExpr)
+        return unless node.is_a?(Identifier)
+
+        add_error(self.class.local_write_in_conditional_arm_msg(node.name), loc: TypeChecker.expr_loc(node))
+      end
+
+      # The F-0172 rejection, shared verbatim with the other six tiers (TS
+      # reference: localWriteInConditionalArmDiagnostic in 02-validate.ts).
+      def self.local_write_in_conditional_arm_msg(name)
+        "Local variable '#{name}' cannot be changed by ++/-- inside a conditional (ternary) expression arm " \
+          "or the right operand of && / ||: a write there is not merged back into the enclosing scope, " \
+          "so the code after the expression would not see it. Use an if/else statement instead"
       end
 
       # -------------------------------------------------------------------
@@ -2150,8 +2456,10 @@ module RunarCompiler
 
           # Follow calls into private helpers so a guard (or locktime read)
           # supplied by an inlined helper is seen by the public entry point.
+          # Bare h(...) calls too (F-0175); only private-method names are
+          # followed below.
           calls = Set.new
-          collect_method_calls(current.body, calls)
+          collect_method_calls(current.body, calls, true)
           calls.each do |callee|
             next if visited.include?(callee) || !private_methods.key?(callee)
 

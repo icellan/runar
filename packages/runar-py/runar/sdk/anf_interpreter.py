@@ -127,6 +127,103 @@ class OnChainCryptoContext:
         self.sighash: bytes = b
 
 
+class OnChainUnverifiableError(AssertionFailureError):
+    """Raised by :func:`execute_on_chain_authoritative` when a check the
+    compiled script performs cannot be reproduced off-chain, or the
+    reproduction disagrees with the preimage. A refusal, like an
+    :class:`AssertionFailureError`."""
+
+    def __init__(self, method_name: str, binding_name: str, reason: str) -> None:
+        super().__init__(method_name, binding_name)
+        self.reason = reason
+
+    def __str__(self) -> str:
+        return (
+            f"on-chain check refused in {self.method_name} at binding "
+            f"'{self.binding_name}': {self.reason}"
+        )
+
+
+# F-0227 round 2: (offset, length) of each BIP-143 preimage field the compiled
+# extractors split out. A non-negative offset counts from the start, a negative
+# one from the end. ``None`` length = variable (scriptCode: offset 104 up to 52
+# bytes from the end). ``kind``: 'u' = zero-padded OP_BIN2NUM (unsigned),
+# 's' = plain OP_BIN2NUM (script number), 'b' = bytes.
+_PREIMAGE_EXTRACTORS = {
+    'extractVersion': (0, 4, 'u'),
+    'extractHashPrevouts': (4, 32, 'b'),
+    'extractHashSequence': (36, 32, 'b'),
+    'extractOutpoint': (68, 36, 'b'),
+    'extractInputIndex': (100, 4, 's'),
+    'extractScriptCode': (104, None, 'b'),
+    'extractAmount': (-52, 8, 's'),
+    'extractSequence': (-44, 4, 'u'),
+    'extractOutputHash': (-40, 32, 'b'),
+    'extractOutputs': (-40, 32, 'b'),
+    'extractLocktime': (-8, 4, 'u'),
+    'extractSigHashType': (-4, 4, 'u'),
+}
+
+
+def _preimage_slice(func: str, pre: bytes) -> bytes:
+    """The bytes ``func`` splits out of ``pre``; ValueError (the module's
+    opcode-abort signal) where the script's OP_SPLIT would be out of range."""
+    off, length, _ = _PREIMAGE_EXTRACTORS[func]
+    if length is None:
+        if len(pre) < off + 52:
+            raise ValueError(f'{func}: preimage of {len(pre)} bytes is too short; OP_SPLIT aborts')
+        return pre[off:len(pre) - 52]
+    start = off if off >= 0 else len(pre) + off
+    if start < 0 or start + length > len(pre):
+        raise ValueError(f'{func}: preimage of {len(pre)} bytes is too short; OP_SPLIT aborts')
+    return pre[start:start + length]
+
+
+def _extract_from_preimage(func: str, preimage_val: Any) -> Any:
+    pre = _to_byte_array(preimage_val)
+    if pre is None:
+        raise ValueError(
+            f'{func}: on-chain mode needs the preimage as hex or bytes; '
+            f'got {type(preimage_val).__name__}'
+        )
+    field = _preimage_slice(func, pre)
+    kind = _PREIMAGE_EXTRACTORS[func][2]
+    if kind == 'u':
+        return int.from_bytes(field, 'little')
+    if kind == 's':
+        return _bin2num_int(field.hex())
+    return field.hex()
+
+
+def _check_preimage_state(preimage_val: Any, anf: dict, env: Dict[str, Any],
+                          strict: '_StrictCtx', binding_name: str) -> None:
+    """Refuse unless the preimage's scriptCode ends with the serialization of
+    the mutable properties the interpreter is running with."""
+    from runar.sdk.state import serialize_state
+    from runar.sdk.types import StateField
+
+    pre = _to_byte_array(preimage_val)
+    if pre is None:
+        raise ValueError('deserialize_state: on-chain mode needs the preimage as hex or bytes')
+    script_code = _preimage_slice('extractScriptCode', pre)
+    fields = [
+        StateField(name=p['name'], type=p['type'], index=i)
+        for i, p in enumerate(anf.get('properties', []))
+        if not p.get('readonly', False)
+    ]
+    try:
+        tail = bytes.fromhex(serialize_state(fields, {f.name: env.get(f.name) for f in fields}))
+    except (ValueError, TypeError) as exc:
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name, f'the current state cannot be serialized: {exc}',
+        ) from exc
+    if not script_code.endswith(tail):
+        raise OnChainUnverifiableError(
+            strict.method_name, binding_name,
+            "the preimage's scriptCode does not carry the state the call runs with",
+        )
+
+
 class _StrictCtx:
     """Per-evaluation strict-mode handle. ``None`` (in callers) = lenient.
 
@@ -680,9 +777,18 @@ def _run_method(
         # knows the spent UTXO's satoshis passes them as an INTEGER
         # ``txPreimage`` (a real preimage is bytes / hex), which
         # ``extractAmount`` then returns.
+        # F-0227: in on-chain mode a real preimage (hex / bytes) is bound too,
+        # so ``checkPreimage(txPreimage)`` verifies the caller's bytes against
+        # the sighash instead of seeing ``None`` and refusing every call.
         caller_bound = pname in args and (
             pname == '_newAmount'
             or (pname == 'txPreimage' and isinstance(args[pname], int) and not isinstance(args[pname], bool))
+            or (
+                pname == 'txPreimage'
+                and strict is not None
+                and strict.real_crypto is not None
+                and isinstance(args[pname], (str, bytes, bytearray))
+            )
         )
         if pname in implicit_params and not caller_bound:
             continue
@@ -986,6 +1092,16 @@ def _eval_value(
         return _eval_unary_op(op, operand_val, value.get('result_type'))
 
     if kind == 'call':
+        # X-0044: verifyRabinSig reads each operand's STACK BYTES (the script
+        # appends 0x00 and applies OP_BIN2NUM, F-144), so it takes the threaded
+        # bytes and skips the minimal-operand gate below: OP_CAT does not
+        # require a minimal encoding.
+        if value.get('func') == 'verifyRabinSig':
+            return _verify_rabin_sig(value.get('args', []), env, script_bytes)
+        # F-0712: verifyWOTS as the compiled script computes it. Its operands
+        # are ByteStrings, so the minimal-operand gate below does not apply.
+        if value.get('func') == 'verifyWOTS':
+            return _verify_wots([env.get(a) for a in value.get('args', [])])
         # The single funnel every numeric builtin (`abs`, `min`, `max`,
         # `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its operands
         # through. Only a NUMERIC byte-op result ever carries threaded bytes,
@@ -1081,6 +1197,17 @@ def _eval_value(
         # them. Skip only on the marker.
         if strict is not None:
             if value.get('isAutoInjectedStateCheck') is True:
+                # F-0227 round 2: on-chain mode cannot build the continuation
+                # outputs' script bytes (``get_state_script`` has none), so it
+                # cannot check ``hash256(outputs) == hashOutputs``. Skipping
+                # the check let a preimage committing to any outputs pass;
+                # refuse instead.
+                if strict.real_crypto is not None:
+                    raise OnChainUnverifiableError(
+                        strict.method_name, binding_name,
+                        'the continuation outputs cannot be rebuilt off-chain, so their '
+                        'hash cannot be checked against the preimage hashOutputs',
+                    )
                 return None
             # F-164 (round 2): the auto-injected prologue's checkPreimage
             # assert and sighash-type assert (detected structurally -- see
@@ -1178,6 +1305,12 @@ def _eval_value(
             return True
         pre_ref = value.get('preimage', '')
         return _verify_preimage(env.get(pre_ref), real_crypto.sighash)
+    if kind == 'deserialize_state' and strict is not None and strict.real_crypto is not None:
+        # F-0227 round 2: the script reads the contract's state from the
+        # preimage's scriptCode; the interpreter reads it from current_state.
+        # Refuse unless the two agree byte for byte.
+        _check_preimage_state(env.get(value.get('preimage', '')), anf, env, strict, binding_name)
+        return None
     if kind in ('deserialize_state', 'get_state_script'):
         return None
     # N-259: the element values, in order. Its only consumer is
@@ -1194,6 +1327,34 @@ def _eval_value(
 # ---------------------------------------------------------------------------
 # Binary operations
 # ---------------------------------------------------------------------------
+
+def _verify_wots(args: List[Any]) -> bool:
+    """verifyWOTS (the legacy, non-RFC WOTS+) as the compiled script computes
+    it (F-0712). Where the script ABORTS this raises ValueError instead of
+    answering False: the public key is OP_SPLIT at 32 (a shorter key aborts)
+    and the signature size is pinned to 2144 by OP_SIZE / OP_EQUALVERIFY
+    (R-135). Otherwise the verdict is OP_EQUAL of the recomputed root against
+    pk[32..], so a key of any other length (at least 32) is a plain False,
+    which is what ``wots_verify`` answers for it.
+    """
+    from runar.wots import wots_verify
+    if len(args) != 3:
+        raise ValueError(f'verifyWOTS: expected 3 operands, got {len(args)}')
+    ops = []
+    for name, v in zip(('msg', 'sig', 'pubkey'), args):
+        if not isinstance(v, str) or len(v) % 2 != 0 or re.fullmatch(r'[0-9a-fA-F]*', v) is None:
+            raise ValueError(f'verifyWOTS: {name} must be hex-encoded bytes')
+        ops.append(bytes.fromhex(v))
+    msg, sig, pk = ops
+    if len(pk) < 32:
+        raise ValueError(
+            f'verifyWOTS: public key is {len(pk)} bytes, shorter than the 32-byte pubSeed split, '
+            'the script aborts here (OP_SPLIT)')
+    if len(sig) != 67 * 32:
+        raise ValueError(
+            f'verifyWOTS: signature is {len(sig)} bytes, not 2144, the script aborts here (OP_EQUALVERIFY)')
+    return wots_verify(msg, sig, pk)
+
 
 def _eval_bin_op(op: str, left: Any, right: Any, result_type: Optional[str] = None) -> Any:
     if result_type == 'bytes' or (isinstance(left, str) and isinstance(right, str)):
@@ -1581,6 +1742,11 @@ def _eval_call(
     if func == 'percentOf':
         return _truncate_div(_to_int(args[0]) * _to_int(args[1]), 10000)
 
+    # F-0227 round 2: in on-chain mode every extractor reads the preimage
+    # bytes at the offsets the compiled script splits, never a mock value.
+    if real_crypto is not None and func in _PREIMAGE_EXTRACTORS:
+        return _extract_from_preimage(func, args[0] if args else None)
+
     # Preimage intrinsics -- routed through the intent-bridge mock-preimage
     # dicts when present (used by `currentBlockHeight` desugar -> extractLocktime,
     # and `requireOutputP2PKH` desugar -> extractOutputHash). Without an
@@ -1910,6 +2076,59 @@ _NUMERIC_CONSUMER_OPCODES = {
     '>': 'OP_GREATERTHAN',
     '>=': 'OP_GREATERTHANOREQUAL',
 }
+
+
+def _rabin_operand_bytes(ref: str, env: Dict[str, Any], script_bytes: Dict[str, bytes]) -> bytes:
+    """X-0044: the exact stack bytes of a verifyRabinSig operand.
+
+    A numeric value is its threaded byte-op bytes when it has them, else its
+    minimal Script-number encoding; a ByteString is its raw bytes (a
+    digit-only hex padding such as ``"10"`` is bytes, never decimal).
+    """
+    raw = script_bytes.get(ref)
+    if raw is not None:
+        return raw
+    if ref not in env or env[ref] is None:
+        raise ValueError(f'verifyRabinSig: operand {ref!r} is not bound')
+    v = env[ref]
+    if isinstance(v, str) and not _BIGINT_RE.match(v):
+        try:
+            return bytes.fromhex(v)
+        except ValueError:
+            raise ValueError(f'verifyRabinSig: operand {v!r} is not hex-encoded bytes') from None
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v)
+    if isinstance(v, str):
+        return _snum_encode(_to_int(v))
+    # X-0044 round 2: anything but an int, a bool, bytes or a string (a list,
+    # a float, ...) used to read as 0 through _to_int. Refuse it.
+    if not isinstance(v, int):
+        raise ValueError(f'verifyRabinSig: unsupported operand of type {type(v).__name__}')
+    return _snum_encode(int(v))
+
+
+def _verify_rabin_sig(refs: List[str], env: Dict[str, Any], script_bytes: Dict[str, bytes]) -> bool:
+    """X-0044: verifyRabinSig as the compiled script computes it.
+
+    ``(sig^2 + padding) mod n == SHA256(msg) mod n`` with sig, padding and n
+    read as unsigned little-endian integers of their stack bytes (F-144).
+
+    Round 2 (review B1): where the compiled script ABORTS this raises
+    ValueError, in every mode, instead of answering False. The script aborts
+    at exactly two OP_VERIFY gates, in this order (measured on the real Spend
+    engine): padding >= 65536 (BUG-010) and sig >= n (F-368; n = 0 always
+    trips it). Answering False let ``!verifyRabinSig(..)`` and the any-of-N
+    ``||`` pattern report a spend valid that the chain rejects.
+    """
+    from runar.rabin_sig import rabin_verify
+    if len(refs) != 4:
+        raise ValueError(f'verifyRabinSig: expected 4 operands, got {len(refs)}')
+    msg, sig, padding, n = (_rabin_operand_bytes(r, env, script_bytes) for r in refs)
+    if int.from_bytes(padding, 'little') >= 65536:
+        raise ValueError('verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)')
+    if int.from_bytes(sig, 'little') >= int.from_bytes(n, 'little'):
+        raise ValueError('verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)')
+    return rabin_verify(msg, sig, padding, n)
 
 
 def _assert_minimal_numeric_operand(

@@ -459,7 +459,7 @@ impl<W: WalletClient> Provider for WalletProvider<W> {
             // is NOT fatal — fall back to the raw hex with empty inputs/outputs,
             // preserving the historical cache-hit shape.
             let (version, inputs, outputs, locktime) = match hex_to_bytes(raw)
-                .and_then(|bytes| parse_raw_tx(&bytes))
+                .and_then(|bytes| oppushtx::parse_raw_tx(&bytes))
             {
                 Ok(parsed) => {
                     let inputs = parsed
@@ -759,113 +759,6 @@ fn sha256d(data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&second);
     out
-}
-
-// ---------------------------------------------------------------------------
-// Minimal raw transaction parser
-// ---------------------------------------------------------------------------
-
-struct ParsedInput {
-    prev_txid_bytes: [u8; 32],
-    prev_output_index: u32,
-    script: Vec<u8>,
-    sequence: u32,
-}
-
-struct ParsedOutput {
-    satoshis: u64,
-    script: Vec<u8>,
-}
-
-struct ParsedTx {
-    version: u32,
-    inputs: Vec<ParsedInput>,
-    outputs: Vec<ParsedOutput>,
-    locktime: u32,
-}
-
-fn parse_raw_tx(bytes: &[u8]) -> Result<ParsedTx, String> {
-    let mut offset = 0;
-
-    let read = |offset: &mut usize, n: usize| -> Result<&[u8], String> {
-        if *offset + n > bytes.len() {
-            return Err("WalletSigner: transaction hex too short".to_string());
-        }
-        let slice = &bytes[*offset..*offset + n];
-        *offset += n;
-        Ok(slice)
-    };
-
-    let read_u32_le = |offset: &mut usize| -> Result<u32, String> {
-        let b = read(offset, 4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-
-    let read_u64_le = |offset: &mut usize| -> Result<u64, String> {
-        let b = read(offset, 8)?;
-        Ok(u64::from_le_bytes([
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-        ]))
-    };
-
-    let read_var_int = |offset: &mut usize| -> Result<u64, String> {
-        let first = read(offset, 1)?[0];
-        match first {
-            0..=0xfc => Ok(first as u64),
-            0xfd => {
-                let b = read(offset, 2)?;
-                Ok(u16::from_le_bytes([b[0], b[1]]) as u64)
-            }
-            0xfe => {
-                let b = read(offset, 4)?;
-                Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64)
-            }
-            0xff => {
-                let b = read(offset, 8)?;
-                Ok(u64::from_le_bytes([
-                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-                ]))
-            }
-        }
-    };
-
-    let version = read_u32_le(&mut offset)?;
-
-    let input_count = read_var_int(&mut offset)?;
-    let mut inputs = Vec::new();
-    for _ in 0..input_count {
-        let txid_slice = read(&mut offset, 32)?;
-        let mut prev_txid_bytes = [0u8; 32];
-        prev_txid_bytes.copy_from_slice(txid_slice);
-        let prev_output_index = read_u32_le(&mut offset)?;
-        let script_len = read_var_int(&mut offset)?;
-        let script = read(&mut offset, script_len as usize)?.to_vec();
-        let sequence = read_u32_le(&mut offset)?;
-        inputs.push(ParsedInput {
-            prev_txid_bytes,
-            prev_output_index,
-            script,
-            sequence,
-        });
-    }
-
-    let output_count = read_var_int(&mut offset)?;
-    let mut outputs = Vec::new();
-    for _ in 0..output_count {
-        let satoshis = read_u64_le(&mut offset)?;
-        let script_len = read_var_int(&mut offset)?;
-        let script = read(&mut offset, script_len as usize)?.to_vec();
-        outputs.push(ParsedOutput { satoshis, script });
-    }
-
-    let locktime = read_u32_le(&mut offset)?;
-
-    Ok(ParsedTx {
-        version,
-        inputs,
-        outputs,
-        locktime,
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1192,6 +1085,25 @@ mod tests {
     // -----------------------------------------------------------------------
     // WalletProvider tests
     // -----------------------------------------------------------------------
+
+    /// F-0328 (CL-BUG-361, AG-BUG-079): the cached-hex parser here was a
+    /// second copy of oppushtx's, with the same `*offset + n > len` check. A
+    /// 0xff script-length varint of u64::MAX overflowed that addition (debug
+    /// panic; release wrap, then a slice panic), taking down get_transaction
+    /// on a cached raw tx instead of falling back to the empty shape.
+    /// Proves: get_transaction on that hostile cached hex does not panic and
+    /// returns the documented best-effort fallback (no inputs/outputs).
+    /// Does not prove: anything about the network path (no cache hit).
+    #[test]
+    fn f0328_hostile_varint_in_cached_tx_does_not_panic() {
+        let mut provider = provider_for(None, None);
+        let hostile = format!("01000000{}{}{}{}", "01", "00".repeat(36), "ff", "ff".repeat(8));
+        provider.cache_tx("aa", &hostile);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.get_transaction("aa")))
+            .expect("get_transaction panicked on a hostile cached varint");
+        let data = out.expect("unparseable cache falls back, not errors");
+        assert!(data.inputs.is_empty() && data.outputs.is_empty());
+    }
 
     #[test]
     fn wallet_provider_get_network() {

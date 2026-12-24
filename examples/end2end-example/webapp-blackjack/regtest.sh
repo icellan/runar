@@ -7,20 +7,27 @@ fi
 
 if [ "$1" == "stop" ]; then
   docker exec bitcoin-sv-regtest bitcoin-cli -conf=/data/bitcoin.conf stop
-  exit 0
+  exit $?
 fi  
 
 if [ "$1" == "start" ]; then
 
-  if [ -L "$0" ]; then
-    DIR="$(cd "$($(pwd)/$(readlink "$0"))" && pwd)"
-  else
-    DIR="$(cd "$(dirname "$0")" && pwd)"
-  fi
+  # Follow symlinks to the real script without executing anything: a relative
+  # link target is relative to the directory that holds the link.
+  SOURCE="$0"
+  while [ -L "$SOURCE" ]; do
+    LINK_DIR="$(cd "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    case "$SOURCE" in
+      /*) ;;
+      *) SOURCE="$LINK_DIR/$SOURCE" ;;
+    esac
+  done
+  DIR="$(cd "$(dirname "$SOURCE")" && pwd)"
 
-  for D in $DIR/regtest/n1
+  for D in "$DIR/regtest/n1"
   do
-    mkdir -p $D
+    mkdir -p "$D"
 
     if [ ! -f "$D/bitcoin.conf" ]; then
       echo "Creating $D/bitcoin.conf..."
@@ -39,7 +46,7 @@ if [ "$1" == "start" ]; then
       #
       # Docker forwards from the bridge GATEWAY (172.17.0.1 by default), not
       # from 127.0.0.1, so both entries are needed.
-      cat << EOL > $D/bitcoin.conf
+      cat << EOL > "$D/bitcoin.conf"
 port=18333
 rpcbind=0.0.0.0
 rpcport=18332
@@ -73,14 +80,14 @@ EOL
 
   done
 
-  mkdir -p $DIR/regtest/n1/regtest
+  mkdir -p "$DIR/regtest/n1/regtest"
 
   #IP=$(docker network inspect bridge --format='{{(index .IPAM.Config 0).Gateway}}')
 
-  docker run --rm --platform linux/amd64 --name bitcoin-sv-regtest -p 127.0.0.1:18332:18332 -p 127.0.0.1:18333:18333 -p 127.0.0.1:28332:28332 --volume $DIR/regtest/n1:/data -d bitcoinsv/bitcoin-sv:latest bitcoind -minminingtxfee=0.00000001
+  docker run --rm --platform linux/amd64 --name bitcoin-sv-regtest -p 127.0.0.1:18332:18332 -p 127.0.0.1:18333:18333 -p 127.0.0.1:28332:28332 --volume "$DIR/regtest/n1:/data" -d bitcoinsv/bitcoin-sv:latest bitcoind -minminingtxfee=0.00000001
 
 else
 
-  docker exec bitcoin-sv-regtest bitcoin-cli -conf=/data/bitcoin.conf $@
+  docker exec bitcoin-sv-regtest bitcoin-cli -conf=/data/bitcoin.conf "$@"
 
 fi

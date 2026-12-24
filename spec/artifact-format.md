@@ -113,13 +113,13 @@ When the Rúnar compiler processes a `.ts` source file, it produces a `.json` ar
 - **Type**: `string` (hexadecimal)
 - **Required**: Yes
 - **Description**: The compiled locking script as a hex-encoded byte string. This is the **script template** -- it contains `OP_0` (`00`) byte placeholders at positions where constructor parameter values will be spliced in during deployment.
-- **Example**: `"76a9140088ac"` (the `00` at byte offset 3 is a placeholder for `pubKeyHash`)
+- **Example**: `"76a90088ac"` (the `00` at byte offset 2 is a placeholder for `pubKeyHash`)
 
 #### Placeholder Mechanism
 
 The compiler emits `OP_0` (hex `00`) as a 1-byte placeholder wherever a constructor parameter value belongs. The byte offset of each placeholder is recorded in the `constructorSlots` array (see section 3.10). At deployment time, the SDK replaces the 2-hex-char `00` at each recorded byte offset with the encoded argument value (push data opcode + serialized value).
 
-For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 3 }]`, the SDK knows to replace the `00` at byte offset 3 in the script hex with the serialized `pubKeyHash` value.
+For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 2 }]`, the SDK knows to replace the `00` at byte offset 2 in the script hex with the serialized `pubKeyHash` value.
 
 ### 3.6 `asm`
 
@@ -180,12 +180,14 @@ For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 3 }]`, t
     {
         "name": "counter",
         "type": "bigint",
-        "index": 0
+        "index": 0,
+        "ctorParamIndex": 0
     },
     {
         "name": "owner",
         "type": "PubKey",
-        "index": 1
+        "index": 1,
+        "ctorParamIndex": 1
     }
 ]
 ```
@@ -196,7 +198,9 @@ For example, given `constructorSlots: [{ "paramIndex": 0, "byteOffset": 3 }]`, t
 |---|---|---|
 | `name` | `string` | Property name |
 | `type` | `string` | Rúnar type |
-| `index` | `number` | Position in state serialization (0-based) |
+| `index` | `number` | Declaration position of the property among ALL contract properties (after `FixedArray` expansion), initialized and readonly properties included. Use it only to order state fields: it is monotonic but neither 0-based-contiguous nor a constructor-argument position |
+| `ctorParamIndex` | `number` (optional) | Position in `abi.constructor.params` of the constructor argument that seeds this field at deploy, i.e. its position among the properties that have no `initialValue`, the expanded leaves of one `FixedArray` counted once (for any source-compiled contract this is also the position `constructorSlots[].paramIndex` uses, since no constructor parameter can be a `FixedArray`). Present exactly when `initialValue` is absent. SDKs seed the field from `constructorArgs[ctorParamIndex]` and refuse a field that carries neither `initialValue` nor `ctorParamIndex` (an artifact that predates the field must be recompiled) |
+| `initialValue` | (optional) | Compile-time default of an initialized property; the field is not a constructor argument |
 
 For stateless contracts (no mutable properties), this field is omitted.
 
@@ -210,7 +214,7 @@ For stateless contracts (no mutable properties), this field is omitted.
 [
     {
         "paramIndex": 0,
-        "byteOffset": 3
+        "byteOffset": 2
     }
 ]
 ```
@@ -314,9 +318,9 @@ const contract = new RunarContract(artifact, [pubKeyHash]);
 The SDK uses the `constructorSlots` array to splice constructor argument values into the `script` template at the recorded byte offsets:
 
 ```
-Template:      "76a9140088ac"
-                       ^^ OP_0 placeholder at byteOffset 3
-constructorSlots: [{ paramIndex: 0, byteOffset: 3 }]
+Template:      "76a90088ac"
+                    ^^ OP_0 placeholder at byteOffset 2
+constructorSlots: [{ paramIndex: 0, byteOffset: 2 }]
 Value:         pubKeyHash = "89abcdef01234567890abcdef01234567890abcd"
 Result:        "76a91489abcdef01234567890abcdef01234567890abcd88ac"
 ```
@@ -391,8 +395,8 @@ The SDK handles serialization/deserialization of state using the `stateFields` d
 
 ```json
 {
-    "version": "runar-v0.1.0",
-    "compilerVersion": "0.1.0",
+    "version": "runar-v1.0.0-rc.1",
+    "compilerVersion": "1.0.0-rc.1",
     "contractName": "P2PKH",
     "abi": {
         "constructor": {
@@ -411,10 +415,10 @@ The SDK handles serialization/deserialization of state using the `stateFields` d
             }
         ]
     },
-    "script": "76a9140088ac",
+    "script": "76a90088ac",
     "asm": "OP_DUP OP_HASH160 OP_0 OP_EQUALVERIFY OP_CHECKSIG",
     "constructorSlots": [
-        { "paramIndex": 0, "byteOffset": 3 }
+        { "paramIndex": 0, "byteOffset": 2 }
     ],
     "sourceMap": {
         "mappings": [

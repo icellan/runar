@@ -18,6 +18,10 @@ func ParseMove(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+	if res := loneCRGuardResult(source); res != nil {
+		return res
+	}
 	return withNestingLimit(func() *ParseResult { return parseMoveSurface(source, fileName) })
 }
 
@@ -174,15 +178,27 @@ func (p *moveParser) tokenize(source string) []moveToken {
 			continue
 		}
 
-		// Multi-line comment
+		// Multi-line comment. F-0183: block comments nest, as in the Move
+		// compiler: each `/*` opens a level and each `*/` closes one, so a
+		// function commented out around an inner comment stays commented
+		// out. A comment still open at end of file is refused.
 		if i+1 < len(source) && ch == '/' && source[i+1] == '*' {
+			openLine, openCol := line, col
 			i += 2
 			col += 2
-			for i+1 < len(source) {
-				if source[i] == '*' && source[i+1] == '/' {
+			depth := 1
+			for depth > 0 && i < len(source) {
+				if i+1 < len(source) && source[i] == '/' && source[i+1] == '*' {
+					depth++
 					i += 2
 					col += 2
-					break
+					continue
+				}
+				if i+1 < len(source) && source[i] == '*' && source[i+1] == '/' {
+					depth--
+					i += 2
+					col += 2
+					continue
 				}
 				if source[i] == '\n' {
 					line++
@@ -191,6 +207,9 @@ func (p *moveParser) tokenize(source string) []moveToken {
 					col++
 				}
 				i++
+			}
+			if depth > 0 {
+				p.errors = append(p.errors, lexDiag(UnterminatedBlockCommentMsg, p.fileName, openLine, openCol))
 			}
 			continue
 		}
@@ -1440,6 +1459,10 @@ func (p *moveParser) parseMoveLetDecl(loc SourceLocation) Statement {
 	if p.match(moveTokAssign) {
 		init = p.parseMoveExpression()
 	} else {
+		// F-0260: refused (spec/grammar.md requires an initializer); the
+		// zero placeholder only keeps the AST well-formed after the error.
+		declLoc := loc
+		p.errors = append(p.errors, Diagnostic{Message: MissingInitializerMsg(nameTok.value), Severity: SeverityError, Loc: &declLoc})
 		init = BigIntLiteral{Value: big.NewInt(0)}
 	}
 

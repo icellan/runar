@@ -47,8 +47,9 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -78,6 +79,10 @@ pub fn parse_java(source: &str, file_name: Option<&str>) -> ParseResult {
             errors: vec![Diagnostic::error(sse.to_string(), None)],
             source_size_err: Some(sse),
         };
+    }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if let Some(r) = super::parser::lone_cr_guard_result(source) {
+        return r;
     }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
@@ -275,6 +280,8 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> Vec<Token
 
         // Block comment (also handles /** ... */ javadoc)
         if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '*' {
+            let (l, c) = (line, col);
+            let mut closed = false;
             pos += 2;
             col += 2;
             while pos + 1 < chars.len() {
@@ -285,10 +292,17 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> Vec<Token
                 if chars[pos] == '*' && chars[pos + 1] == '/' {
                     pos += 2;
                     col += 2;
+                    closed = true;
                     break;
                 }
                 pos += 1;
                 col += 1;
+            }
+            if !closed {
+                // F-0016: a `/*` that reaches end of input is refused. It used
+                // to be skipped silently, taking every statement after it.
+                errors.push(lex_error(UNTERMINATED_BLOCK_COMMENT, file, l, c - 1));
+                pos = chars.len();
             }
             continue;
         }
@@ -537,6 +551,9 @@ struct JavaParser<'a> {
     contract_name: String,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
+    /// F-0360 round 2: `>` tokens still owed by a `>>` that closed two
+    /// header type-argument lists.
+    pending_type_arg_closers: usize,
 }
 
 impl<'a> JavaParser<'a> {
@@ -549,6 +566,7 @@ impl<'a> JavaParser<'a> {
             type_args_depth: 0,
             contract_name: String::new(),
             nest: NestingCounter::new(),
+            pending_type_arg_closers: 0,
         }
     }
 
@@ -625,6 +643,157 @@ impl<'a> JavaParser<'a> {
             column: self.current().col,
         };
         self.errors.push(Diagnostic::error(message, Some(loc)));
+    }
+
+    /// F-0363: `promote_literal_calls`, reporting a `fromHex("...")` whose
+    /// receiver is not a Rúnar byte-string type (the fold used to erase any
+    /// receiver; it now leaves such a call unfolded). Round 3: `name_chain`
+    /// says whether the callee was written with identifiers and dots alone;
+    /// a receiver with a parenthesis anywhere in it does not fold.
+    fn promote_checked(&mut self, expr: Expression, name_chain: bool) -> Expression {
+        if let Expression::CallExpr { callee, args, .. } = &expr {
+            if args.len() == 1
+                && matches!(&args[0], Expression::ByteStringLiteral { .. })
+                && matches!(callee.as_ref(), Expression::MemberExpr { property, .. } if property == "fromHex")
+                && !(name_chain && is_from_hex_callee_with_factory_receiver(callee))
+            {
+                self.error(JAVA_FROM_HEX_RECEIVER);
+            }
+        }
+        promote_literal_calls(expr, name_chain)
+    }
+
+    /// F-0361: require the `;` that terminates a statement or declaration.
+    /// It used to be an optional match, so a missing terminator before the
+    /// next statement or a closing brace was accepted silently. The token is
+    /// not consumed on error, so parsing resumes at the next statement.
+    fn expect_semi(&mut self, after: &str) {
+        if self.match_tok(&TokenType::Semi) {
+            return;
+        }
+        let got = self.current().typ.clone();
+        self.error(format!("expected ';' after {}, got {:?}", after, got));
+    }
+
+    /// F-0360: consume a declaration-header type list (`implements` /
+    /// `throws`): one or more comma-separated, optionally dot-qualified type
+    /// names, with a type-argument list when `generics` is set.
+    fn skip_type_name_list(&mut self, generics: bool) {
+        self.pending_type_arg_closers = 0;
+        loop {
+            if !self.skip_header_type(generics, false) {
+                return;
+            }
+            if self.pending_type_arg_closers > 0 {
+                // `Foo<Bar>>`: a closer with no type-argument list left to close.
+                self.pending_type_arg_closers = 0;
+                self.error("unexpected '>' after a type-argument list");
+                return;
+            }
+            if !self.match_tok(&TokenType::Comma) {
+                return;
+            }
+        }
+    }
+
+    /// F-0360 round 2: one header type, `Name(.Name)*` with an optional
+    /// type-argument list and, inside type arguments, `[]` suffixes. Reports
+    /// and returns false when the type is malformed.
+    fn skip_header_type(&mut self, generics: bool, in_args: bool) -> bool {
+        if !matches!(self.current().typ, TokenType::Ident(_)) {
+            let got = self.current().typ.clone();
+            self.error(format!("expected a type name, got {:?}", got));
+            return false;
+        }
+        self.advance();
+        while matches!(self.current().typ, TokenType::Dot)
+            && matches!(self.peek_at(1).typ, TokenType::Ident(_))
+        {
+            self.advance();
+            self.advance();
+        }
+        // F-213: one counted nesting level per type-argument list (security
+        // review: `implements A<A<A<...` used to recurse unbounded).
+        if generics
+            && matches!(self.current().typ, TokenType::Lt)
+            && !self.nested(false, |p| p.skip_type_args())
+        {
+            return false;
+        }
+        while in_args
+            && self.pending_type_arg_closers == 0
+            && matches!(self.current().typ, TokenType::LBracket)
+            && matches!(self.peek_at(1).typ, TokenType::RBracket)
+        {
+            self.advance();
+            self.advance();
+        }
+        true
+    }
+
+    /// F-0360 round 2: a type-argument list `<A, ? extends B, C<D>[]>`. The
+    /// first-round version counted angle brackets and stepped over every
+    /// other token, braces included; now each argument must be a type or a
+    /// wildcard. `>>` closes two lists (the second is owed).
+    fn skip_type_args(&mut self) -> bool {
+        self.advance(); // '<'
+        loop {
+            if matches!(self.current().typ, TokenType::Question) {
+                self.advance();
+                if matches!(self.current().typ, TokenType::Extends | TokenType::Super) {
+                    self.advance();
+                    if !self.skip_header_type(true, true) {
+                        return false;
+                    }
+                }
+            } else if !self.skip_header_type(true, true) {
+                return false;
+            }
+            if self.pending_type_arg_closers > 0 || !self.match_tok(&TokenType::Comma) {
+                break;
+            }
+        }
+        if self.pending_type_arg_closers > 0 {
+            self.pending_type_arg_closers -= 1;
+            return true;
+        }
+        match self.current().typ {
+            TokenType::Gt => {
+                self.advance();
+                true
+            }
+            TokenType::Shr => {
+                self.advance();
+                self.pending_type_arg_closers = 1;
+                true
+            }
+            _ => {
+                let got = self.current().typ.clone();
+                self.error(format!("expected '>' to close a type-argument list, got {:?}", got));
+                false
+            }
+        }
+    }
+
+    /// F-0360: an optional `throws X, Y` clause.
+    fn parse_throws_clause(&mut self) {
+        if matches!(&self.current().typ, TokenType::Ident(s) if s == "throws") {
+            self.advance();
+            self.skip_type_name_list(false);
+        }
+    }
+
+    /// F-0360: any token between a declaration header and its `{` is
+    /// reported (it used to be skipped silently), then skipped to recover.
+    fn expect_body_open(&mut self, what: &str) {
+        if matches!(self.current().typ, TokenType::LBrace) {
+            return;
+        }
+        let got = self.current().typ.clone();
+        self.error(format!("unexpected token {:?} in the {} header; expected 'throws' or '{{'", got, what));
+        while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {
+            self.advance();
+        }
     }
 
     fn expect_ident(&mut self) -> String {
@@ -740,12 +909,11 @@ impl<'a> JavaParser<'a> {
             return None;
         };
 
-        // Optional `implements ...` — skip.
+        // Optional `implements T, U` — ignored. F-0360: the list is parsed,
+        // not skipped to the next `{`, so stray tokens are refused.
         if matches!(self.current().typ, TokenType::Implements) {
             self.advance();
-            while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {
-                self.advance();
-            }
+            self.skip_type_name_list(true);
         }
 
         // Class body
@@ -763,7 +931,16 @@ impl<'a> JavaParser<'a> {
             self.parse_member(&class_name, &mut properties, &mut constructor, &mut methods);
         }
 
-        self.match_tok(&TokenType::RBrace);
+        // F-0016: `}` is required; end of input does not close the body.
+        self.expect_tok(&TokenType::RBrace);
+
+        // F-0758: one class per file. A stray `;` declares nothing (as in javac).
+        while matches!(self.current().typ, TokenType::Semi) {
+            self.advance();
+        }
+        if !matches!(self.current().typ, TokenType::Eof) {
+            self.error(JAVA_EXTRA_TOP_LEVEL_DECLARATION);
+        }
 
         let ctor = constructor.unwrap_or_else(|| synthesize_constructor(&properties, &self.file));
 
@@ -800,9 +977,20 @@ impl<'a> JavaParser<'a> {
 
     /// Skip an annotation (`@Name` or `@Name(args)`) at the current position.
     fn skip_annotation(&mut self) {
+        let at_loc = self.loc();
         self.expect_tok(&TokenType::At);
         // `@Ident` or `@pkg.Ident` — identifier chain.
+        let name_start = self.pos;
         self.skip_qualified_name();
+        // F-0763: this skips class-level and parameter annotations, which
+        // carry no sighash metadata; a `@Sighash` there annotates no method.
+        let simple = self.tokens[name_start..self.pos].iter().rev().find_map(|t| match &t.typ {
+            TokenType::Ident(n) => Some(n.clone()),
+            _ => None,
+        });
+        if simple.as_deref() == Some("Sighash") {
+            self.errors.push(Diagnostic::error(lost_directive_message("@sighash"), Some(at_loc)));
+        }
         if matches!(self.current().typ, TokenType::LParen) {
             // Balanced skip of the annotation argument list.
             self.advance();
@@ -934,10 +1122,9 @@ impl<'a> JavaParser<'a> {
                 // Constructor
                 self.advance(); // consume class name
                 let params = self.parse_param_list();
-                // Skip throws clause (rejected later) if any: `throws X, Y {`
-                while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {
-                    self.advance();
-                }
+                // Optional `throws X, Y` (F-0360: parsed, not skipped).
+                self.parse_throws_clause();
+                self.expect_body_open("constructor");
                 let body = self.parse_block();
                 if constructor.is_some() {
                     self.error(format!("{} has more than one constructor", class_name));
@@ -996,11 +1183,25 @@ impl<'a> JavaParser<'a> {
             if is_static {
                 self.errors.push(Diagnostic::error(static_method_message(&member_name), Some(member_loc.clone())));
             }
-            let params = self.parse_param_list();
-            while !matches!(self.current().typ, TokenType::LBrace | TokenType::Eof) {
-                self.advance();
+            // F-0358: `constructor` is the AST name of the real constructor.
+            if member_name == "constructor" {
+                self.errors.push(Diagnostic::error(JAVA_METHOD_NAMED_CONSTRUCTOR.to_string(), Some(member_loc.clone())));
             }
-            let body = if matches!(self.current().typ, TokenType::LBrace) {
+            let params = self.parse_param_list();
+            // Optional `throws X, Y` (F-0360: parsed, not skipped).
+            self.parse_throws_clause();
+            // F-0760: a method must have a body; report the shared sentence
+            // at the `;` instead of a header error.
+            let bodyless = matches!(self.current().typ, TokenType::Semi);
+            if bodyless {
+                self.error(java_method_without_body_message(&member_name));
+                self.advance();
+            } else {
+                self.expect_body_open(&format!("method '{}'", member_name));
+            }
+            let body = if bodyless {
+                Vec::new()
+            } else if matches!(self.current().typ, TokenType::LBrace) {
                 self.parse_block()
             } else {
                 // Abstract-ish / missing body: record empty.
@@ -1047,6 +1248,11 @@ impl<'a> JavaParser<'a> {
             self.errors.push(Diagnostic::error(lost_directive_message("@sighash"), Some(loc)));
         }
 
+        // F-0359: a static field is not a contract property.
+        if is_static {
+            self.errors.push(Diagnostic::error(static_field_message(&member_name), Some(member_loc.clone())));
+        }
+
         // Field declaration: optional `= initializer`, then `;`.
         let initializer = if matches!(self.current().typ, TokenType::Eq) {
             self.advance();
@@ -1054,7 +1260,7 @@ impl<'a> JavaParser<'a> {
         } else {
             None
         };
-        self.match_tok(&TokenType::Semi);
+        self.expect_semi("field declaration"); // F-0361: required, as in javac
 
         let readonly = annotations.iter().any(|a| a == "Readonly");
 
@@ -1229,7 +1435,8 @@ impl<'a> JavaParser<'a> {
             }
             self.skip_semis();
         }
-        self.match_tok(&TokenType::RBrace);
+        // F-0016: `}` is required; end of input does not close the body.
+        self.expect_tok(&TokenType::RBrace);
         stmts
     }
 
@@ -1282,7 +1489,7 @@ impl<'a> JavaParser<'a> {
                 } else {
                     self.parse_expr()
                 };
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("return"); // F-0361: required, as in javac
                 Some(Statement::ReturnStatement {
                     value,
                     source_location: loc,
@@ -1415,7 +1622,7 @@ impl<'a> JavaParser<'a> {
         }
         self.advance(); // consume '='
         let init = self.parse_expr()?;
-        self.match_tok(&TokenType::Semi);
+        self.expect_semi("variable declaration"); // F-0361: required, as in javac
         Some(Statement::VariableDecl {
             name,
             var_type: Some(var_type),
@@ -1436,7 +1643,7 @@ impl<'a> JavaParser<'a> {
             TokenType::Eq => {
                 self.advance();
                 let rhs = self.parse_expr()?;
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("assignment"); // F-0361: required, as in javac
                 Some(Statement::Assignment {
                     target: lhs,
                     value: rhs,
@@ -1447,7 +1654,7 @@ impl<'a> JavaParser<'a> {
                 let op = compound_op(t).unwrap();
                 self.advance();
                 let rhs = self.parse_expr()?;
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("compound assignment"); // F-0361: required, as in javac
                 let new_val = Expression::BinaryExpr {
                     operand_type: Default::default(),
                     op,
@@ -1463,7 +1670,7 @@ impl<'a> JavaParser<'a> {
             }
             TokenType::PlusPlus => {
                 self.advance();
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("expression statement"); // F-0361: required, as in javac
                 Some(Statement::ExpressionStatement {
                     expression: Expression::IncrementExpr {
                         operand: Box::new(lhs),
@@ -1474,7 +1681,7 @@ impl<'a> JavaParser<'a> {
             }
             TokenType::MinusMinus => {
                 self.advance();
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("expression statement"); // F-0361: required, as in javac
                 Some(Statement::ExpressionStatement {
                     expression: Expression::DecrementExpr {
                         operand: Box::new(lhs),
@@ -1484,7 +1691,7 @@ impl<'a> JavaParser<'a> {
                 })
             }
             _ => {
-                self.match_tok(&TokenType::Semi);
+                self.expect_semi("expression statement"); // F-0361: required, as in javac
                 Some(Statement::ExpressionStatement {
                     expression: lhs,
                     source_location: loc,
@@ -1511,7 +1718,7 @@ impl<'a> JavaParser<'a> {
 
         // Condition
         let cond = self.parse_expr()?;
-        self.match_tok(&TokenType::Semi);
+        self.expect_semi("for-loop condition"); // F-0361: required, as in javac
 
         // Update: assignment-like expression statement, no trailing `;`.
         let update_loc = self.loc();
@@ -1907,6 +2114,11 @@ impl<'a> JavaParser<'a> {
     }
 
     fn parse_postfix(&mut self) -> Option<Expression> {
+        // F-0363 (round 3): true while the expression so far is written with
+        // identifiers and dots alone (no parentheses, call or index anywhere).
+        let mut name_chain = matches!(self.current().typ, TokenType::Ident(_));
+        // Whether this loop built (and so already checked) a call.
+        let mut built_call = false;
         let mut expr = self.parse_primary()?;
         let mut dt = DepthTracker::new();
 
@@ -1924,14 +2136,26 @@ impl<'a> JavaParser<'a> {
                         if !self.grow(&mut dt, &expr, &arg_refs) { break; }
                         // A promoted literal is a leaf: re-measure from it.
                         dt = DepthTracker::new();
-                        expr = promote_literal_calls(Expression::CallExpr {
-                            callee: Box::new(Expression::MemberExpr {
-                                object: Box::new(expr),
-                                property: prop,
-                            }),
-                            args,
-                            asm_return_type: None,
-                        });
+                        let chain = name_chain;
+                        name_chain = false;
+                        built_call = true;
+                        expr = self.promote_checked(
+                            Expression::CallExpr {
+                                callee: Box::new(Expression::MemberExpr {
+                                    object: Box::new(expr),
+                                    property: prop,
+                                }),
+                                args,
+                                asm_return_type: None,
+                            },
+                            chain,
+                        );
+                    } else if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
+                        // F-0039: `(this).foo`. A parenthesised `this` reaches
+                        // the postfix loop as Identifier("this"); it is the
+                        // same property access `this.foo` is (see the `This`
+                        // arm of parse_primary).
+                        expr = Expression::PropertyAccess { property: prop, source_location: None };
                     } else {
                         expr = Expression::MemberExpr {
                             object: Box::new(expr),
@@ -1940,6 +2164,7 @@ impl<'a> JavaParser<'a> {
                     }
                 }
                 TokenType::LBracket => {
+                    name_chain = false;
                     self.advance();
                     let index = self.parse_expr()?;
                     self.expect_tok(&TokenType::RBracket);
@@ -1955,13 +2180,19 @@ impl<'a> JavaParser<'a> {
                     if !self.grow(&mut dt, &expr, &arg_refs) { break; }
                     // A promoted literal is a leaf: re-measure from it.
                     dt = DepthTracker::new();
-                    expr = promote_literal_calls(Expression::CallExpr {
-                        callee: Box::new(expr),
-                        args,
-                        asm_return_type: None,
-                    });
+                    name_chain = false;
+                    built_call = true;
+                    expr = self.promote_checked(
+                        Expression::CallExpr {
+                            callee: Box::new(expr),
+                            args,
+                            asm_return_type: None,
+                        },
+                        false,
+                    );
                 }
                 TokenType::PlusPlus => {
+                    name_chain = false;
                     self.advance();
                     if !self.grow(&mut dt, &expr, &[]) { break; }
                     expr = Expression::IncrementExpr {
@@ -1970,6 +2201,7 @@ impl<'a> JavaParser<'a> {
                     };
                 }
                 TokenType::MinusMinus => {
+                    name_chain = false;
                     self.advance();
                     if !self.grow(&mut dt, &expr, &[]) { break; }
                     expr = Expression::DecrementExpr {
@@ -1984,8 +2216,15 @@ impl<'a> JavaParser<'a> {
         // Special-case recognition now that we've built the call expression:
         // promote `<Type>.fromHex("hex")` and `BigInteger.valueOf(<int>)` to
         // literal AST nodes — mirroring the Java reference parser's
-        // `convertCall` helper.
-        expr = promote_literal_calls(expr);
+        // `convertCall` helper. A call the loop built already went through
+        // `promote_checked`, which reported any `fromHex` receiver; this pass
+        // must neither report it again nor fold it (F-0363 round 3). A call
+        // the primary built (`this.m(...)`) is checked here, never folded.
+        expr = if built_call {
+            promote_literal_calls(expr, false)
+        } else {
+            self.promote_checked(expr, false)
+        };
         Some(expr)
     }
 
@@ -2102,6 +2341,22 @@ impl<'a> JavaParser<'a> {
                 // Support `new T[]{...}` / `new T[N]{...}` array literals AND
                 // `new BigInteger("decimal" [, radix])` (oversize-bigint
                 // escape hatch — see parser_java.go for the rationale).
+                // F-0362 (round 2): `new T<...>` is generic array creation,
+                // which javac refuses; parse_type used to accept the
+                // arguments, so the verdict depended on the `>>` spelling.
+                {
+                    let mut k = 1;
+                    while matches!(self.peek_at(k).typ, TokenType::Dot)
+                        && matches!(self.peek_at(k + 1).typ, TokenType::Ident(_))
+                    {
+                        k += 2;
+                    }
+                    if matches!(self.current().typ, TokenType::Ident(_))
+                        && matches!(self.peek_at(k).typ, TokenType::Lt)
+                    {
+                        self.error(JAVA_GENERIC_NEW);
+                    }
+                }
                 let elem_type = self.parse_type();
                 // Detect `new BigInteger("...")`.
                 if matches!(elem_type, TypeNode::Primitive(PrimitiveTypeName::Bigint))
@@ -2115,19 +2370,39 @@ impl<'a> JavaParser<'a> {
                             self.advance();
                             if let TokenType::Number(n) = self.current().typ.clone() {
                                 self.advance();
-                                radix = n as u32;
+                                // An out-of-u32 radix must not wrap into range
+                                // (2^32 + 16 is not 16); 0 is refused below.
+                                radix = u32::try_from(n).unwrap_or(0);
+                            } else {
+                                // F-0757: a bare comma or a non-literal radix
+                                // used to keep radix 10.
+                                self.error(format!(
+                                    "cannot parse 'new BigInteger({:?}, ...)': the radix must be an integer literal from 2 to 36",
+                                    raw
+                                ));
+                                radix = 0;
                             }
                         }
-                        if matches!(self.current().typ, TokenType::RParen) {
-                            self.advance();
-                        }
+                        // F-0757: the argument list must close here.
+                        self.expect_tok(&TokenType::RParen);
                         let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
                         // Parse the decimal/hex string into a full-precision
                         // BigInt. With the AST widened to `num_bigint::BigInt`,
                         // 256-bit constants (e.g. the secp256k1 group order
                         // used in schnorr-zkp's s-bound assert) round-trip
                         // losslessly through ANF / Stack IR.
-                        let value = parse_radix_to_bigint(&cleaned, radix).unwrap_or_else(|| BigInt::from(0));
+                        // An unparseable string is a diagnostic, never a
+                        // silent 0 (F-0135), matching the Go tier's message.
+                        let value = match parse_radix_to_bigint(&cleaned, radix) {
+                            Some(v) => v,
+                            None => {
+                                self.error(format!(
+                                    "cannot parse 'new BigInteger({:?}, {})'",
+                                    raw, radix
+                                ));
+                                BigInt::from(0)
+                            }
+                        };
                         return Some(Expression::BigIntLiteral { value });
                     }
                     // Unknown shape: consume balanced parens, emit zero.
@@ -2181,7 +2456,7 @@ impl<'a> JavaParser<'a> {
                         break;
                     }
                 }
-                self.match_tok(&TokenType::RBrace);
+                self.expect_tok(&TokenType::RBrace);
                 Some(Expression::ArrayLiteral { elements })
             }
             TokenType::Ident(name) => {
@@ -2261,8 +2536,20 @@ impl<'a> JavaParser<'a> {
 /// Parse a digit string in the given radix into an arbitrary-precision
 /// `BigInt`; `None` on invalid digits. Used to capture 256-bit constants (e.g. the secp256k1 group
 /// order in schnorr-zkp's s-bound assert) without truncation.
+///
+/// Accepts what `java.math.BigInteger(String, int)` accepts: one optional
+/// leading `+` or `-`, then at least one digit of `radix` (2..=36). Anything
+/// else (empty, sign only, embedded sign, whitespace) is `None` (F-0135).
 fn parse_radix_to_bigint(s: &str, radix: u32) -> Option<BigInt> {
     if !(2..=36).contains(&radix) {
+        return None;
+    }
+    let (negative, s) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    if s.is_empty() {
         return None;
     }
     let mut value = BigInt::from(0);
@@ -2271,18 +2558,23 @@ fn parse_radix_to_bigint(s: &str, radix: u32) -> Option<BigInt> {
         let d = ch.to_digit(radix)?;
         value = value * &radix_bi + BigInt::from(d);
     }
-    Some(value)
+    Some(if negative { -value } else { value })
 }
 
 ///
 /// This is the Rust analogue of the Java parser's `convertCall` helper.
-fn promote_literal_calls(expr: Expression) -> Expression {
+fn promote_literal_calls(expr: Expression, fold_from_hex: bool) -> Expression {
     if let Expression::CallExpr { callee, args, .. } = &expr {
         // X.fromHex("hex") → ByteStringLiteral(hex)
         if args.len() == 1 {
             if let Expression::MemberExpr { property, .. } = callee.as_ref() {
                 if property == "fromHex" {
                     if let Expression::ByteStringLiteral { value, source_location } = &args[0] {
+                        // F-0363: only a byte-string type receiver folds; any
+                        // other receiver is reported by `promote_checked`.
+                        if !fold_from_hex || !is_from_hex_callee_with_factory_receiver(callee) {
+                            return expr;
+                        }
                         return Expression::ByteStringLiteral { value: value.clone(), source_location: source_location.clone() };
                     }
                     // Support the Java literal being a string literal converted
@@ -2451,6 +2743,32 @@ fn bigint_binary_method_op(method: &str) -> Option<BinaryOp> {
 
 /// True if `callee` names `BigInteger.valueOf` or the fully-qualified
 /// `java.math.BigInteger.valueOf`.
+/// F-0363: the Rúnar byte-string types that carry a static `fromHex` in the
+/// Java surface (runar.lang.types.*).
+const JAVA_BYTESTRING_FACTORY_TYPES: &[&str] = &[
+    "ByteString", "PubKey", "Sig", "Addr", "Sha256", "Sha256Digest", "Ripemd160",
+    "Point", "P256Point", "P384Point", "SigHashPreimage", "RabinSig", "RabinPubKey", "OpCodeType",
+];
+
+/// F-0363: `callee` is `T.fromHex` or `runar.lang.types.T.fromHex` with `T`
+/// a byte-string type.
+fn is_from_hex_callee_with_factory_receiver(callee: &Expression) -> bool {
+    let Expression::MemberExpr { object, .. } = callee else { return false; };
+    let is_type = |n: &str| JAVA_BYTESTRING_FACTORY_TYPES.contains(&n);
+    match object.as_ref() {
+        Expression::Identifier { name, .. } => is_type(name),
+        Expression::MemberExpr { object: types, property: t } if is_type(t) => {
+            let Expression::MemberExpr { object: lang, property: tp } = types.as_ref() else { return false; };
+            if tp != "types" {
+                return false;
+            }
+            let Expression::MemberExpr { object: base, property: lp } = lang.as_ref() else { return false; };
+            lp == "lang" && matches!(base.as_ref(), Expression::Identifier { name, .. } if name == "runar")
+        }
+        _ => false,
+    }
+}
+
 fn is_biginteger_value_of_callee(callee: &Expression) -> bool {
     let Expression::MemberExpr { object, property } = callee else { return false; };
     if property != "valueOf" {
@@ -3356,5 +3674,101 @@ mod tests {
         let r = parse_java(src, Some("C.runar.java"));
         let messages: Vec<&str> = r.errors.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(messages, vec!["unsupported annotation @Publlic"]);
+    }
+
+    // -----------------------------------------------------------------------
+    // F-0135 (AG-BUG-039 defect 5): `new BigInteger("<string>" [, radix])`
+    // with a sign. java.math.BigInteger accepts one leading '+' or '-'; this
+    // parser read the string digit-by-digit, met the sign, and silently
+    // folded the whole literal to 0 (`new BigInteger("-100")` compiled as
+    // `x == 0`). Every other unparseable string ("", "12a", "-", " 5") and
+    // an out-of-range radix also became 0 with no diagnostic. The Go, Python,
+    // Ruby and Java tiers fold the signed forms to their value; the Java tier
+    // refuses every malformed string java.math.BigInteger refuses, and this
+    // parser now does too, with Go's "cannot parse 'new BigInteger(...)'".
+    //
+    // Proves: the AST literal the Rust parser produces for each string, and
+    // that the bad strings are diagnostics, not a 0 literal. Does not prove
+    // the emitted script (the cross-tier test
+    // conformance/runner/__tests__/f0135-java-biginteger-signed-string.test.ts
+    // compiles with the real CLIs and runs the bytes on ScriptVM).
+    // -----------------------------------------------------------------------
+
+    fn f0135_parse(arg: &str) -> ParseResult {
+        let src = format!(
+            r#"
+            import java.math.BigInteger;
+            import runar.lang.SmartContract;
+            class C extends SmartContract {{
+                C() {{ super(); }}
+                @Public void check(BigInteger x) {{
+                    assertThat(x == new BigInteger({}));
+                }}
+            }}
+        "#,
+            arg
+        );
+        parse_java(&src, Some("C.runar.java"))
+    }
+
+    fn f0135_literal(arg: &str) -> BigInt {
+        let r = f0135_parse(arg);
+        assert!(r.errors.is_empty(), "{}: errors: {:?}", arg, r.errors);
+        let c = r.contract.expect("should produce a contract");
+        let call = match &c.methods[0].body[0] {
+            Statement::ExpressionStatement { expression, .. } => expression.clone(),
+            other => panic!("expected ExpressionStatement, got {:?}", other),
+        };
+        let args = match call {
+            Expression::CallExpr { args, .. } => args,
+            other => panic!("expected assertThat call, got {:?}", other),
+        };
+        match &args[0] {
+            Expression::BinaryExpr { right, .. } => match right.as_ref() {
+                Expression::BigIntLiteral { value } => value.clone(),
+                other => panic!("{}: expected BigIntLiteral, got {:?}", arg, other),
+            },
+            other => panic!("expected BinaryExpr, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn f0135_new_big_integer_signed_strings_keep_their_sign() {
+        let big = "10000000000000000000000000000000000000000000000000000000000000000000000012345";
+        let big_v: BigInt = big.parse().unwrap();
+        let cases: Vec<(String, BigInt)> = vec![
+            (r#""-100""#.into(), BigInt::from(-100)),
+            (r#""+7""#.into(), BigInt::from(7)),
+            (r#""-0""#.into(), BigInt::from(0)),
+            (r#""100""#.into(), BigInt::from(100)),
+            (format!(r#""-{}""#, big), -big_v.clone()),
+            (format!(r#""+{}""#, big), big_v.clone()),
+            (r#""-ff", 16"#.into(), BigInt::from(-255)),
+            (r#""-FF", 16"#.into(), BigInt::from(-255)),
+            (r#""+ff", 16"#.into(), BigInt::from(255)),
+            (r#""100", 16"#.into(), BigInt::from(256)),
+            (r#""-101", 2"#.into(), BigInt::from(-5)),
+            (r#""-z", 36"#.into(), BigInt::from(-35)),
+        ];
+        for (arg, want) in cases {
+            assert_eq!(f0135_literal(&arg), want, "new BigInteger({})", arg);
+        }
+    }
+
+    #[test]
+    fn f0135_unparseable_big_integer_strings_are_refused_not_zero() {
+        for arg in [
+            r#""""#, r#""12a""#, r#""-""#, r#""+""#, r#""+-5""#, r#""--5""#, r#""5-""#,
+            r#"" 5""#, r#""ff", 10"#, r#""ff", 0"#, r#""ff", 1"#, r#""ff", 37"#,
+            r#""ff", 99"#, r#""10", 4294967312"#,
+        ] {
+            let r = f0135_parse(arg);
+            assert!(
+                r.errors.iter().any(|d| d.message.contains("cannot parse 'new BigInteger(")),
+                "new BigInteger({}) must be refused, got errors {:?}",
+                arg,
+                r.errors
+            );
+        }
     }
 }

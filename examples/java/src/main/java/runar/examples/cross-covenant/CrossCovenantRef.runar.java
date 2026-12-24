@@ -25,13 +25,13 @@ import static runar.lang.Builtins.substr;
  * <ol>
  *   <li>The unlocking script passes the referenced output data as a
  *       parameter.</li>
- *   <li>The covenant hashes it and compares against a known script
- *       hash.</li>
- *   <li>If the hash matches, the data is authentic -- extract fields from
- *       it.</li>
+ *   <li>The covenant hashes it and compares against a digest fixed at
+ *       construction.</li>
+ *   <li>A match is byte authentication against that digest only; it does not
+ *       show where the bytes came from.</li>
  * </ol>
  *
- * <h2>Use cases</h2>
+ * <h2>Use cases (each also needs the digest bound to a real output, which this contract cannot check)</h2>
  * <ul>
  *   <li>Bridge covenant reading state covenant's state root.</li>
  *   <li>Side-chain anchor verifying main-chain commitments.</li>
@@ -54,11 +54,11 @@ class CrossCovenantRef extends SmartContract {
         ByteString expectedStateRoot,
         Bigint stateRootOffset
     ) {
-        // Step 1: Hash the referenced output and verify it matches the known script hash.
+        // Step 1: Hash the referenced output and verify it matches the committed hash256 digest. The digest is the hash256 of the whole argument, every byte of it.
         ByteString outputHash = hash256(referencedOutput);
         assertThat(outputHash.equals(this.sourceScriptHash));
 
-        // Step 2: Extract the state root from the referenced output.
+        // Step 2: Extract the state root from the referenced output. Offsets count from byte 0 of the hashed bytes (not script-relative); no output framing is parsed.
         ByteString stateRoot = substr(referencedOutput, stateRootOffset.value(), Bigint.of(32).value());
 
         // Step 3: Verify the extracted state root matches the expected value.

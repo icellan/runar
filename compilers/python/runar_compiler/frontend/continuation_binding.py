@@ -34,10 +34,12 @@ from runar_compiler.frontend.ast_nodes import (
     ByteStringLiteral,
     CallExpr,
     ContractNode,
+    DecrementExpr,
     ExpressionStmt,
     ForStmt,
     Identifier,
     IfStmt,
+    IncrementExpr,
     IndexAccessExpr,
     MemberExpr,
     MethodNode,
@@ -160,7 +162,8 @@ def _reachable_calls(body: list, privates: dict[str, MethodNode]) -> set[str]:
         elif isinstance(e, BinaryExpr):
             expr(e.left)
             expr(e.right)
-        elif isinstance(e, UnaryExpr):
+        # F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        elif isinstance(e, (UnaryExpr, IncrementExpr, DecrementExpr)):
             expr(e.operand)
         elif isinstance(e, TernaryExpr):
             expr(e.condition)

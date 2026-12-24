@@ -743,6 +743,44 @@ func bn254FinalExp(t *BN254Tracker, fPrefix, rPrefix string) {
 // Public emit function — entry point called from stack.go
 // ===========================================================================
 
+// BN254PairingRefusal is the F-0159 (CL-BUG-002) diagnostic for a user-level
+// bn254Pairing call, shared by the typechecker and the ANF-level gate
+// (compiler.checkProgramRules), which between them cover source, --ir and
+// every CompileFrom* entry point.
+//
+// EmitBN254Pairing leaves the 12 Fp limbs of the Fp12 pairing value on the
+// stack, but bn254Pairing is typed as one bigint and stack lowering pushes ONE
+// binding name for them, so every later stack reference was off by 11: a
+// contract comparing the result read pairing limbs instead of its own
+// arguments and aborted for honest spenders. Rúnar has no type for an Fp12
+// value, so the builtin stays known (typecheck table, ir.BuiltinArity) but
+// every call is refused. EmitBN254Pairing itself remains an internal/test
+// emitter; a caller handing hand-built ANF straight to LowerToStack bypasses
+// both gates and still reaches it.
+const BN254PairingRefusal = "bn254Pairing() is refused: it leaves the 12 Fp limbs of an Fp12 pairing " +
+	"value on the stack, but Rúnar has no type for that value and the compiler would track it as one " +
+	"bigint, so every later stack reference would be off by 11 and the script would abort for honest " +
+	"spenders (F-0159). Assert a pairing-product equation with bn254MultiPairing4() instead"
+
+// BN254MultiPairing3Refusal is the F-0160 (CL-BUG-003) diagnostic for a
+// user-level bn254MultiPairing3 call, shared by the typechecker and the
+// ANF-level gate (compiler.checkProgramRules), exactly like
+// BN254PairingRefusal.
+//
+// EmitBN254MultiPairing3WithPrecomputed multiplies the 3-pair Miller-loop
+// product by a 12-limb Fp12 factor `pre` before the final exponentiation and
+// constrains it in no way, so a spender who supplies pre =
+// MillerLoop(pairs)^-1 makes any three valid pairs verify (executed). The
+// compiler cannot yet prove that the limbs it reads are deploy-time
+// constants: three rounds of name-based fixedness rules on the ANF were each
+// bypassed through stack-slot aliasing (inlined helpers, no-slot calls,
+// raw_script output slots). A sound rule needs slot tagging in stack
+// lowering, so until then every call is refused.
+const BN254MultiPairing3Refusal = "bn254MultiPairing3() is refused: its twelve pre arguments are an unconstrained Fp12 " +
+	"factor multiplied into the pairing product, so a spender-supplied value forges the check for any three pairs " +
+	"(F-0160), and the compiler cannot yet enforce that they are deploy-time constants. Assert the pairing-product " +
+	"equation with bn254MultiPairing4() instead, passing the fixed pair (e.g. alpha, -beta) as readonly properties"
+
 // EmitBN254Pairing computes the BN254 optimal Ate pairing e(P, Q).
 //
 // Stack in: [P_point(64B), Q_x0, Q_x1, Q_y0, Q_y1]

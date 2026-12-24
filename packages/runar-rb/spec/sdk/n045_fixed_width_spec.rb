@@ -40,7 +40,7 @@ RSpec.describe 'N-045 — wrong-width fixed-width values are refused off chain' 
       'version' => 'runar-v0.1.0',
       'contractName' => 'N045Root',
       'script' => '51',
-      'stateFields' => [{ 'name' => 'root', 'type' => 'Sha256', 'index' => 0 }],
+      'stateFields' => [{ 'name' => 'root', 'type' => 'Sha256', 'index' => 0, 'ctorParamIndex' => 0 }],
       'codeSeparatorIndex' => 0,
       'abi' => {
         'constructor' => { 'params' => [{ 'name' => 'root', 'type' => 'Sha256' }] },

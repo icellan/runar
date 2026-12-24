@@ -85,6 +85,84 @@ describe('PriceBet', () => {
     expect(result.success).toBe(true);
   });
 
+  // F-0891: which participant must sign. The settle tests above hand BOTH
+  // signatures to the contract, so they cannot tell "only the winner signs"
+  // from "both sign" or from "the loser signs". Here the winner and loser
+  // signature slots are controlled independently; the empty signature is the
+  // well-formed way to make a checkSig answer false (NULLFAIL forbids a
+  // non-empty bad one, it aborts instead of answering).
+  //
+  // Proves: winner-only authorization settles and loser-only authorization
+  // does not, strictly above, strictly below and exactly at the strike.
+  // Does not prove: the oracle check (F-0892) or the cancel path (F-0893).
+  describe('settle authorization (winner vs loser signature slot)', () => {
+    const EMPTY_SIG = '';
+    const cases: Array<{ name: string; price: bigint; winner: 'alice' | 'bob' }> = [
+      { name: 'above strike', price: 60000n, winner: 'alice' },
+      { name: 'below strike', price: 30000n, winner: 'bob' },
+      { name: 'at strike', price: STRIKE, winner: 'bob' },
+    ];
+
+    for (const { name, price, winner } of cases) {
+      const winnerSig = winner === 'alice' ? ALICE_SIG : BOB_SIG;
+      const slot = (winnerSigValue: string, loserSigValue: string) =>
+        winner === 'alice'
+          ? { aliceSig: winnerSigValue, bobSig: loserSigValue }
+          : { aliceSig: loserSigValue, bobSig: winnerSigValue };
+
+      it(`${name}: winner (${winner}) signature alone settles`, () => {
+        const { rabinSig, padding } = signPrice(price);
+        const result = makeBet().call('settle', {
+          price, rabinSig, padding, ...slot(winnerSig, EMPTY_SIG),
+        });
+        expect(result.success).toBe(true);
+      });
+
+      it(`${name}: loser signature alone does not settle`, () => {
+        const { rabinSig, padding } = signPrice(price);
+        const loserSig = winner === 'alice' ? BOB_SIG : ALICE_SIG;
+        const result = makeBet().call('settle', {
+          price, rabinSig, padding, ...slot(EMPTY_SIG, loserSig),
+        });
+        expect(result.success).toBe(false);
+      });
+    }
+  });
+
+  // F-0892: isolate oracle verification. The zero-price case also trips the
+  // separate `price > 0` assert, and every other settle test derives the oracle
+  // arguments from the submitted price, so deleting verifyRabinSig would leave
+  // them green. Here the winner authorization is valid and the price is
+  // positive, but the Rabin attestation is for a DIFFERENT positive price.
+  //
+  // Proves: settle depends on the oracle attestation matching the submitted
+  // price, both when the forged price is on the same side of the strike and
+  // when the attested price would have made the other participant the winner.
+  // Does not prove: rejection of a signature under a different oracle key.
+  describe('settle rejects an oracle attestation for a different positive price', () => {
+    const cases: Array<{ name: string; submitted: bigint; attested: bigint; aliceSig: string; bobSig: string }> = [
+      { name: 'same side (Alice wins either way)', submitted: 60000n, attested: 70000n, aliceSig: ALICE_SIG, bobSig: '' },
+      { name: 'attested price would make Bob the winner', submitted: 60000n, attested: 30000n, aliceSig: ALICE_SIG, bobSig: '' },
+      { name: 'submitted price is Bob\'s win, attestation is Alice\'s', submitted: 30000n, attested: 60000n, aliceSig: '', bobSig: BOB_SIG },
+    ];
+
+    for (const { name, submitted, attested, aliceSig, bobSig } of cases) {
+      it(name, () => {
+        const { rabinSig, padding } = signPrice(attested);
+        const result = makeBet().call('settle', { price: submitted, rabinSig, padding, aliceSig, bobSig });
+        expect(result.success).toBe(false);
+      });
+    }
+
+    it('control: the same winner authorization settles with the matching attestation', () => {
+      const { rabinSig, padding } = signPrice(60000n);
+      const result = makeBet().call('settle', {
+        price: 60000n, rabinSig, padding, aliceSig: ALICE_SIG, bobSig: '',
+      });
+      expect(result.success).toBe(true);
+    });
+  });
+
   it('rejects settlement when price is zero', () => {
     const bet = makeBet();
     const { rabinSig, padding } = signPrice(0n);
@@ -96,6 +174,31 @@ describe('PriceBet', () => {
       bobSig: BOB_SIG,
     });
     expect(result.success).toBe(false);
+  });
+
+  // F-0893: cancel checks each participant's signature on its own, but the only
+  // cancel test supplied both valid ones, so dropping either check stayed green.
+  // Each case keeps one participant's authorization valid and breaks the other,
+  // once with the empty signature and once with the other participant's valid
+  // signature in the wrong slot (a signature by the wrong key).
+  //
+  // Proves: cancel needs BOTH signatures. Does not prove: anything about the
+  // settle path, or signature binding to a transaction (TestContract signs a
+  // fixed message).
+  describe('cancel rejects when either participant authorization is invalid', () => {
+    const cases: Array<{ name: string; aliceSig: string; bobSig: string }> = [
+      { name: 'Alice empty, Bob valid', aliceSig: '', bobSig: BOB_SIG },
+      { name: 'Bob empty, Alice valid', aliceSig: ALICE_SIG, bobSig: '' },
+      { name: 'Alice slot holds Bob signature, Bob valid', aliceSig: BOB_SIG, bobSig: BOB_SIG },
+      { name: 'Bob slot holds Alice signature, Alice valid', aliceSig: ALICE_SIG, bobSig: ALICE_SIG },
+    ];
+
+    for (const { name, aliceSig, bobSig } of cases) {
+      it(name, () => {
+        const result = makeBet().call('cancel', { aliceSig, bobSig });
+        expect(result.success).toBe(false);
+      });
+    }
   });
 
   it('cancel succeeds with both signatures', () => {

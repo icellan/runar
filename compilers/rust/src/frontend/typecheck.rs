@@ -34,6 +34,9 @@ impl TypeCheckResult {
 /// F-024 (R14): the one diagnostic every tier emits for a write to continuationAmount().
 pub const CONTINUATION_AMOUNT_READ_ONLY: &str = "continuationAmount() is read-only and cannot be assigned";
 
+/// The one diagnostic every tier emits for a write to a non-lvalue (F-0034).
+pub const INVALID_ASSIGNMENT_TARGET: &str = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned.";
+
 /// N-321: cap on a typecheck message; mirrored in every tier.
 pub const MAX_DIAGNOSTIC_BYTES: usize = 1024;
 
@@ -71,6 +74,23 @@ const BYTESTRING: &str = "ByteString";
 struct FuncSig {
     params: Vec<&'static str>,
     return_type: &'static str,
+}
+/// F-0033: every built-in function name, in the one set all seven tiers share:
+/// the signature table plus the Go-only families this tier names only to
+/// refuse them (`go_only_builtin_family`).
+pub(crate) fn builtin_function_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = builtin_functions().keys().copied().collect();
+    names.extend([
+        "merkleRootPoseidon2KB",
+        "assertGroth16WitnessAssisted",
+        "assertGroth16WitnessAssistedWithMSM",
+        "groth16PublicInput",
+        "bn254Pairing",
+        "bn254MultiPairing3",
+        "bn254MultiPairing4",
+        "verifySP1FRI",
+    ]);
+    names
 }
 
 /// Allowed argument counts per builtin, for validating ANF IR that never went
@@ -570,10 +590,13 @@ struct TypeChecker<'a> {
     /// and aliased origins resolved via affine_aliases. 2026-04-30 audit
     /// finding F6.
     consumed_values: HashSet<String>,
-    /// Maps a local variable name to the canonical affine origin it
+    /// Maps a local variable name to the canonical affine origins it
     /// aliases. Populated when a variable_decl of affine type is
-    /// initialized from another affine origin.
-    affine_aliases: HashMap<String, String>,
+    /// initialized from another affine origin, and (F-0129) when any
+    /// local's initializer carries affine origins: `const b: ByteString =
+    /// sig`, `c ? sig : sig2`, `[sig, sig2]`. A key may repeat (an array
+    /// literal naming one Sig twice).
+    affine_aliases: HashMap<String, Vec<String>>,
     /// F-110: for every enclosing loop that may run two or more times, the
     /// env scope index its init/body bindings live at (innermost last). A
     /// bounded loop is unrolled `count` times, so consuming an affine value
@@ -789,6 +812,72 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// F-0034: a write (`=`, `op=`, `++`, `--`) whose target is not something
+    /// that can be written. ANF lowering writes exactly three target kinds: a
+    /// local or parameter (Identifier), a contract property (PropertyAccess)
+    /// and a FixedArray property element (IndexAccess, whose root the
+    /// validator checks). Every other target -- a ternary, an array pattern,
+    /// a call, an arithmetic expression, a literal, a member chain -- was
+    /// lowered as a READ of the target, so the write and, when it was the
+    /// method's only one, the whole state continuation were dropped. A write
+    /// to continuationAmount() keeps its own F-024 diagnostic.
+    ///
+    /// An index chain is an element only while it stays inside the root
+    /// property's declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D
+    /// `arr` indexes a bigint, which is not an lvalue, and was lowered as a
+    /// read the same way. Refused here when the root is a FixedArray
+    /// property; any other index root keeps the validator's N-002 diagnostic.
+    fn refuse_non_lvalue_write(&mut self, target: &Expression) {
+        match target {
+            Expression::IndexAccess { .. } => {
+                let mut depth = 0usize;
+                let mut root = target;
+                while let Expression::IndexAccess { object, .. } = root {
+                    depth += 1;
+                    root = object.as_ref();
+                }
+                if let Expression::PropertyAccess { property, .. } = root {
+                    let mut typ = self.prop_types.get(property).map(|t| t.as_str()).unwrap_or("");
+                    let mut nesting = 0usize;
+                    while let Some(inner) = typ.strip_suffix("[]") {
+                        nesting += 1;
+                        typ = inner;
+                    }
+                    if nesting > 0 && depth > nesting {
+                        self.add_error(INVALID_ASSIGNMENT_TARGET);
+                    }
+                }
+                return;
+            }
+            Expression::Identifier { .. } | Expression::PropertyAccess { .. } => return,
+            Expression::CallExpr { callee, .. }
+                if matches!(callee.as_ref(), Expression::Identifier { name, .. } if name == "continuationAmount") =>
+            {
+                return
+            }
+            _ => {}
+        }
+        self.add_error(INVALID_ASSIGNMENT_TARGET);
+    }
+
+    /// F-0030: a write whose target is a bare identifier that names no local
+    /// and no parameter but does name a contract property (`count =
+    /// this.count + 1n`, a forgotten `this.`). Reading such a name resolves to
+    /// the property, so the statement used to type as a property write, while
+    /// ANF lowering bound a fresh local and emitted no update_prop: the write
+    /// and, when it was the method's only one, the whole state continuation
+    /// were dropped. A name that is not a property either is refused by the
+    /// identifier arm ("Undefined variable"). `_` is the discard target.
+    fn refuse_bare_property_write(&mut self, target: &Expression, env: &TypeEnv) {
+        if let Expression::Identifier { name, .. } = target {
+            if name != "_" && env.lookup(name).is_none() && self.prop_types.contains_key(name) {
+                self.add_error(format!(
+                    "Assignment to undeclared variable '{name}': it is a contract property, not a local variable or parameter. Write the property with its qualified name (this.{name})."
+                ));
+            }
+        }
+    }
+
     /// N-234: a scalar property initializer whose literal type does not
     /// match the declared property type compiled without complaint on every
     /// tier (`readonly x: bigint = toByteString('ab')` emitted a locking
@@ -914,6 +1003,15 @@ impl<'a> TypeChecker<'a> {
                         self.errors.push(Diagnostic::error(msg, Some(method.source_location.clone())));
                     }
                 }
+            }
+        }
+
+        // F-0040: in a private method, a `return` must be in tail position.
+        if method.visibility != Visibility::Public {
+            let mut non_tail: Vec<SourceLocation> = Vec::new();
+            collect_non_tail_returns(&method.body, &mut non_tail);
+            for loc in non_tail {
+                self.errors.push(Diagnostic::error(non_tail_return_message(&method.name), Some(loc)));
             }
         }
 
@@ -1056,15 +1154,31 @@ terminal (no state mutation)",
                 // Record affine alias so a subsequent consume of the
                 // local resolves back to the original origin.
                 // 2026-04-30 audit finding F6.
-                if is_affine_type(&decl_type) {
+                // F-0129: also when the local is NOT affine-typed but its
+                // initializer carries affine origins (an upcast to
+                // ByteString, a ternary, an array literal), so the lineage
+                // survives the binding.
+                let mut origins = self.affine_origins_of_expr(init, env);
+                if origins.is_empty() && is_affine_type(&decl_type) {
                     if let Some(origin) = self.affine_origin_of_expr(init) {
-                        self.affine_aliases.insert(name.clone(), origin);
+                        origins = vec![origin];
                     }
+                }
+                // A local with no origins shadows any alias of the same name
+                // for the rest of its scope; the enclosing scope's alias comes
+                // back when the scope ends (aliases are saved and restored per
+                // block).
+                if origins.is_empty() {
+                    self.affine_aliases.remove(name);
+                } else {
+                    self.affine_aliases.insert(name.clone(), origins);
                 }
             }
 
             Statement::Assignment { target, value, .. } => {
                 self.refuse_continuation_amount_write(target);
+                self.refuse_bare_property_write(target, env);
+                self.refuse_non_lvalue_write(target);
                 let target_type = self.infer_expr_type(target, env);
                 let value_type = self.infer_expr_type(value, env);
                 if !is_subtype(&value_type, &target_type) {
@@ -1092,15 +1206,21 @@ terminal (no state mutation)",
                 // against the consumed set as it stood before the if;
                 // afterwards a value consumed in either arm counts as consumed.
                 let consumed_before = self.consumed_values.clone();
+                // F-0129: aliases follow lexical scope; each arm's
+                // declarations are dropped when the arm ends.
+                let aliases_before = self.affine_aliases.clone();
                 env.push_scope();
                 self.check_statements(then_branch, env);
                 env.pop_scope();
+                self.affine_aliases = aliases_before;
                 let consumed_after_then =
                     std::mem::replace(&mut self.consumed_values, consumed_before);
                 if let Some(else_stmts) = else_branch {
+                    let aliases_before_else = self.affine_aliases.clone();
                     env.push_scope();
                     self.check_statements(else_stmts, env);
                     env.pop_scope();
+                    self.affine_aliases = aliases_before_else;
                 }
                 self.consumed_values.extend(consumed_after_then);
             }
@@ -1114,6 +1234,7 @@ terminal (no state mutation)",
             } => {
                 let loop_scope = env.scopes.len() as i64;
                 let repeats = loop_may_run_twice(init, condition);
+                let aliases_before_loop = self.affine_aliases.clone();
                 env.push_scope();
                 self.check_statement(init, env);
                 let cond_type = self.infer_expr_type(condition, env);
@@ -1143,6 +1264,7 @@ terminal (no state mutation)",
                     self.repeating_loop_scopes.pop();
                 }
                 env.pop_scope();
+                self.affine_aliases = aliases_before_loop;
             }
 
             Statement::ExpressionStatement { expression, .. } => {
@@ -1367,6 +1489,8 @@ terminal (no state mutation)",
             Expression::IncrementExpr { operand, .. }
             | Expression::DecrementExpr { operand, .. } => {
                 self.refuse_continuation_amount_write(operand);
+                self.refuse_bare_property_write(operand, env);
+                self.refuse_non_lvalue_write(operand);
                 let operand_type = self.infer_expr_type(operand, env);
                 if !is_bigint_family(&operand_type) {
                     let op_str = if matches!(expr, Expression::IncrementExpr { .. }) {
@@ -1927,13 +2051,19 @@ terminal (no state mutation)",
             // or a missing import -- the one thing that is not wrong. Same
             // fix as Python's `GO_ONLY_BUILTINS` table (R-258/R-259).
             if let Some(family) = go_only_builtin_family(name) {
+                // F-0923: the Go compiler refuses verifySP1FRI too (F-007), so
+                // do not send the author there.
+                let where_to = if name == "verifySP1FRI" {
+                    "It is refused in every tier in v1 (F-007): the SP1 FRI verifier is not implemented and the Go compiler refuses it too, so there is no tier to compile this contract with. See docs/sp1-fri-verifier.md section 8.0."
+                } else {
+                    "Compile this contract with the Go compiler, or opt the fixture out of the \
+                     Rust tier via source.json's \"compilers\" allowlist."
+                };
                 self.add_error(format!(
                     "builtin '{}' belongs to the {} family, which is scoped to the Go tier by \
                      project policy — see CLAUDE.md (\"EVM/STARK proof-system primitives\") and \
-                     conformance/README.md (\"Per-fixture compiler allowlist\"). Compile this \
-                     contract with the Go compiler, or opt the fixture out of the Rust tier via \
-                     source.json's \"compilers\" allowlist.",
-                    name, family
+                     conformance/README.md (\"Per-fixture compiler allowlist\"). {}",
+                    name, family, where_to
                 ));
                 for arg in args {
                     self.infer_expr_type(arg, env);
@@ -1984,6 +2114,11 @@ terminal (no state mutation)",
         if let Expression::MemberExpr { object, property } = callee {
             // .clone() is a Rust idiom — allow it as a no-op
             if property == "clone" {
+                // F-0532: infer the (dropped) arguments too, so an unknown
+                // function among them is still refused.
+                for arg in args {
+                    self.infer_expr_type(arg, env);
+                }
                 return self.infer_expr_type(object, env);
             }
 
@@ -1993,6 +2128,15 @@ terminal (no state mutation)",
                 || matches!(object.as_ref(), Expression::Identifier { name, .. } if name == "this")
             {
                 if property == "getStateScript" {
+                    // F-0532: the same rule as the PropertyAccess branch, and
+                    // the arguments are inferred so an unknown function among
+                    // them is refused rather than dropped by ANF lowering.
+                    if !args.is_empty() {
+                        self.add_error("getStateScript() takes no arguments");
+                        for arg in args {
+                            self.infer_expr_type(arg, env);
+                        }
+                    }
                     return BYTESTRING.to_string();
                 }
 
@@ -2123,8 +2267,12 @@ terminal (no state mutation)",
                 // rather than the misleading "must be an integer literal"
                 // message.
                 use num_traits::ToPrimitive;
-                let idx_lit: Option<i128> = match &args[0] {
-                    Expression::BigIntLiteral { value } => value.to_i128(),
+                // F-0533: kept as the full literal (not narrowed to i128) so
+                // an index outside int64 gets the shared range diagnostic
+                // below instead of "must be an integer literal", and is
+                // refused as TS / Go / Java refuse it.
+                let idx_lit: Option<num_bigint::BigInt> = match &args[0] {
+                    Expression::BigIntLiteral { value } => Some(value.clone()),
                     Expression::UnaryExpr { op: UnaryOp::Neg, operand, .. } => {
                         if let Expression::BigIntLiteral { value } = operand.as_ref() {
                             // R-068: this arm exists ONLY to reach the
@@ -2137,7 +2285,7 @@ terminal (no state mutation)",
                             // and the covenant the intrinsic was supposed
                             // to install is silently absent. Report it as a
                             // non-literal index instead.
-                            (-value).to_i128().filter(|v| *v < 0)
+                            Some(-value).filter(|v| v.sign() == num_bigint::Sign::Minus)
                         } else {
                             None
                         }
@@ -2149,13 +2297,19 @@ terminal (no state mutation)",
                         "{}() argument 1 (index) must be an integer literal",
                         func_name
                     ));
-                } else if let Some(idx) = idx_lit {
+                } else if let Some(big_idx) = idx_lit {
                     // R-2: bound the index literal. For requireOutputP2PKH,
                     // the emitted Stack-IR computes byte-offset = idx * 34;
                     // require 0 <= idx <= 1000 to keep the offset well
                     // under script-int max and to reject obvious nonsense
                     // (e.g. negative or astronomically large).
-                    if idx < 0 {
+                    let idx = big_idx.to_i64().unwrap_or(0);
+                    if big_idx.to_i64().is_none() {
+                        self.add_error(format!(
+                            "{}() argument 1 (index) must fit in int64; got {}",
+                            func_name, big_idx
+                        ));
+                    } else if idx < 0 {
                         self.add_error(format!(
                             "{}() argument 1 (index) must be >= 0; got {}",
                             func_name, idx
@@ -2374,35 +2528,31 @@ terminal (no state mutation)",
             }
 
             let arg = &args[param_index];
-            let arg_type = match self.affine_expr_type(arg, env) {
-                Some(t) => t,
-                None => continue,
-            };
-            if !is_affine_type(&arg_type) {
-                continue;
-            }
+            // F-0129: every affine origin the argument carries is consumed
+            // -- each element of an array literal (`checkMultiSig([sig,
+            // sig], ..)`), an upcast alias, `toByteString(sig)`, either arm
+            // of a ternary.
+            for origin in self.affine_origins_of_expr(arg, env) {
+                // Render a short label (source-form) for the diagnostic.
+                let label = match arg {
+                    Expression::Identifier { name, .. } => name.clone(),
+                    Expression::PropertyAccess { property, .. } => format!("this.{}", property),
+                    _ => match origin.strip_prefix("prop:") {
+                        Some(prop) => format!("this.{}", prop),
+                        None => origin.clone(),
+                    },
+                };
 
-            let origin = match self.affine_origin_of_expr(arg) {
-                Some(o) => o,
-                None => continue,
-            };
-
-            // Render a short label (source-form) for the diagnostic.
-            let label = match arg {
-                Expression::Identifier { name, .. } => name.clone(),
-                Expression::PropertyAccess { property, .. } => format!("this.{}", property),
-                _ => origin.clone(),
-            };
-
-            if self.consumed_values.contains(&origin)
-                || self.consumed_per_loop_iteration(&origin, env)
-            {
-                self.add_error_at(
-                    format!("affine value '{}' has already been consumed", label),
-                    arg,
-                );
-            } else {
-                self.consumed_values.insert(origin);
+                if self.consumed_values.contains(&origin)
+                    || self.consumed_per_loop_iteration(&origin, env)
+                {
+                    self.add_error_at(
+                        format!("affine value '{}' has already been consumed", label),
+                        arg,
+                    );
+                } else {
+                    self.consumed_values.insert(origin);
+                }
             }
         }
 
@@ -2473,25 +2623,73 @@ terminal (no state mutation)",
     /// "prop:<name>" namespace; everything else returns None.
     fn affine_origin_of_expr(&self, expr: &Expression) -> Option<String> {
         match expr {
-            Expression::Identifier { name, .. } => Some(
-                self.affine_aliases
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| name.clone()),
-            ),
+            // Reached only for an identifier with no recorded alias
+            // (F-0129: aliased identifiers resolve through
+            // affine_origins_of_expr first).
+            Expression::Identifier { name, .. } => {
+                if self.affine_aliases.contains_key(name) {
+                    None
+                } else {
+                    Some(name.clone())
+                }
+            }
             Expression::PropertyAccess { property, .. } => Some(format!("prop:{}", property)),
             _ => None,
         }
     }
 
-    /// Look up the type of an expression for affine purposes.
-    /// Identifiers come from the env; property accesses from the
-    /// prop-types map.
-    fn affine_expr_type(&self, expr: &Expression, env: &TypeEnv) -> Option<TType> {
+    /// F-0129: the affine origin keys an expression carries, one entry per
+    /// affine value it can evaluate to (so a key may repeat):
+    ///   - an aliased local: its recorded origins;
+    ///   - an affine-typed identifier or property: its own origin;
+    ///   - an array literal: its elements' origins, concatenated;
+    ///   - a ternary: each origin at the larger of its counts in the two
+    ///     arms (one arm runs, so `c ? sig : sig` carries `sig` once);
+    ///   - `toByteString(x)`, an identity cast: x's origins.
+    /// Anything else carries none. Mirrors affineOriginsOfExpr in the TS
+    /// reference 03-typecheck.ts.
+    fn affine_origins_of_expr(&self, expr: &Expression, env: &TypeEnv) -> Vec<String> {
         match expr {
-            Expression::Identifier { name, .. } => env.lookup(name).cloned(),
-            Expression::PropertyAccess { property, .. } => self.prop_types.get(property).cloned(),
-            _ => None,
+            Expression::Identifier { name, .. } => {
+                if let Some(aliased) = self.affine_aliases.get(name) {
+                    return aliased.clone();
+                }
+                match env.lookup(name) {
+                    Some(t) if is_affine_type(t) => vec![name.clone()],
+                    _ => Vec::new(),
+                }
+            }
+            Expression::PropertyAccess { property, .. } => match self.prop_types.get(property) {
+                Some(t) if is_affine_type(t) => vec![format!("prop:{}", property)],
+                _ => Vec::new(),
+            },
+            Expression::ArrayLiteral { elements } => elements
+                .iter()
+                .flat_map(|e| self.affine_origins_of_expr(e, env))
+                .collect(),
+            Expression::TernaryExpr { consequent, alternate, .. } => {
+                let mut result = self.affine_origins_of_expr(consequent, env);
+                let alternate = self.affine_origins_of_expr(alternate, env);
+                let mut seen: HashSet<&String> = HashSet::new();
+                for origin in &alternate {
+                    if !seen.insert(origin) {
+                        continue;
+                    }
+                    let want = alternate.iter().filter(|o| *o == origin).count();
+                    let have = result.iter().filter(|o| *o == origin).count();
+                    for _ in have..want {
+                        result.push(origin.clone());
+                    }
+                }
+                result
+            }
+            Expression::CallExpr { callee, args, .. } => match callee.as_ref() {
+                Expression::Identifier { name, .. } if name == "toByteString" && args.len() == 1 => {
+                    self.affine_origins_of_expr(&args[0], env)
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
         }
     }
 }
@@ -2572,6 +2770,94 @@ pub fn missing_return_message(method: &str, declared: &str) -> String {
 /// N-511: the one wording every tier emits for a helper with no declared type.
 pub fn undeclared_missing_return_message(method: &str) -> String {
     format!("Method '{}' returns a value on some paths but not on every path", method)
+}
+
+/// F-0040: the one wording every tier emits.
+pub fn non_tail_return_message(method: &str) -> String {
+    format!(
+        "Method '{}': this `return` is not the last statement executed on its path. \
+         Rúnar has no early exit, so the statements after it would still run and a \
+         later `return` would replace its value. A `return` may only end the method, \
+         end an arm of a trailing if/else, or end the then-arm of a guard \
+         `if (c) {{ ... return x; }}` with no else that is itself in such a position. \
+         It may not appear in a loop body. Restructure the helper as an if/else.",
+        method
+    )
+}
+
+/// F-0040: every `return` in `stmts` that is not the last statement executed
+/// on its path.
+///
+/// The ANF lowerer gives a helper the value of its LAST lowered binding. It
+/// rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+/// ends in a `return`, followed by more statements (the rest becomes the
+/// else-arm). Any other `return` that is not last on its path is not an exit:
+/// the statements after it still run and a later `return` replaces its value,
+/// so a guard helper with `return false` nested two ifs deep and a trailing
+/// `return true` compiled to always-true.
+///
+/// This walk mirrors the lowerer's statement loop and reports every `return`
+/// the rewrite does not cover. It lives beside N-511 (not in the validator) so
+/// that it is reported together with the other per-method type errors.
+fn collect_non_tail_returns(stmts: &[Statement], out: &mut Vec<SourceLocation>) {
+    for (i, stmt) in stmts.iter().enumerate() {
+        let last = i + 1 == stmts.len();
+        if let Statement::IfStatement { then_branch, else_branch, .. } = stmt {
+            // The one early-exit shape the lowerer rewrites: the rest of the
+            // list becomes the else-arm, so both are in tail position.
+            // `else_branch.is_none()` is the lowerer's own test: an explicit
+            // empty `else {}` is NOT rewritten by this tier, so a return
+            // before it is not in tail position here.
+            if else_branch.is_none() && !last && ends_with_return(then_branch) {
+                collect_non_tail_returns(then_branch, out);
+                collect_non_tail_returns(&stmts[i + 1..], out);
+                return;
+            }
+        }
+        if !last {
+            collect_all_returns(std::slice::from_ref(stmt), out);
+            continue;
+        }
+        match stmt {
+            Statement::IfStatement { then_branch, else_branch, .. } => {
+                collect_non_tail_returns(then_branch, out);
+                if let Some(else_body) = else_branch {
+                    collect_non_tail_returns(else_body, out);
+                }
+            }
+            Statement::ForStatement { body, .. } => collect_all_returns(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// F-0040: every `return` in `stmts`, at any nesting depth.
+fn collect_all_returns(stmts: &[Statement], out: &mut Vec<SourceLocation>) {
+    for stmt in stmts {
+        match stmt {
+            Statement::ReturnStatement { source_location, .. } => out.push(source_location.clone()),
+            Statement::IfStatement { then_branch, else_branch, .. } => {
+                collect_all_returns(then_branch, out);
+                if let Some(else_body) = else_branch {
+                    collect_all_returns(else_body, out);
+                }
+            }
+            Statement::ForStatement { body, .. } => collect_all_returns(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// F-0040: the lowerer's `branch_ends_with_return`: the list ends in a
+/// `return`, or in an if/else whose arms both do.
+fn ends_with_return(stmts: &[Statement]) -> bool {
+    match stmts.last() {
+        Some(Statement::ReturnStatement { .. }) => true,
+        Some(Statement::IfStatement { then_branch, else_branch: Some(else_body), .. }) => {
+            ends_with_return(then_branch) && ends_with_return(else_body)
+        }
+        _ => false,
+    }
 }
 
 /// N-511: whether a statement list returns a value on every path. A list
@@ -3284,6 +3570,53 @@ class C extends SmartContract {
             let errs = f063_type_errors(&source);
             if want.is_empty() {
                 assert!(errs.is_empty(), "{}: got: {:?}", body, errs);
+            } else {
+                assert!(errs.iter().any(|e| e.contains(want)), "{}: expected {:?}, got: {:?}", body, want, errs);
+            }
+        }
+    }
+
+    /// F-0129: an affine Sig reaching the consuming call through an array
+    /// literal, a ByteString upcast alias, toByteString(..) or a ternary is
+    /// still consumed, while distinct Sigs, one consumption per arm, a ternary
+    /// of one Sig consumed once and an alias that is only read stay legal.
+    /// Proves the type checker's verdict only (this tier also refuses
+    /// ByteString -> Sig for a lattice reason, F-0975; the affine diagnostic
+    /// must appear regardless). The seven-tier CLI matrix is
+    /// conformance/runner/__tests__/f0129-affine-lineage.test.ts.
+    #[test]
+    fn f0129_affine_lineage() {
+        let cases: &[(&str, &str)] = &[
+            ("assert(checkMultiSig([sig, sig], [this.pk, this.pk2]));", "affine value 'sig' has already been consumed"),
+            ("assert(checkMultiSig([sig], [this.pk])); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"),
+            ("const sigs = [sig, sig]; assert(checkMultiSig(sigs, [this.pk, this.pk2]));", "affine value 'sigs' has already been consumed"),
+            ("const b: ByteString = sig; assert(checkSig(b, this.pk)); assert(checkSig(b, this.pk2));", "affine value 'b' has already been consumed"),
+            ("assert(checkSig(toByteString(sig), this.pk)); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"),
+            ("assert(checkSig(flag ? sig : sig, this.pk)); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"),
+            ("const s: Sig = flag ? sig : sig2; assert(checkSig(s, this.pk)); assert(checkSig(sig2, this.pk2));", "affine value 'sig2' has already been consumed"),
+            ("assert(checkMultiSig([sig, sig2], [this.pk, this.pk2]));", ""),
+            ("const sigs = [sig, sig2]; assert(checkMultiSig(sigs, [this.pk, this.pk2]));", ""),
+            ("if (flag) { assert(checkMultiSig([sig], [this.pk])); } else { assert(checkSig(sig, this.pk2)); }", ""),
+            ("assert(checkSig(flag ? sig : sig, this.pk));", ""),
+            ("const b: ByteString = sig; assert(len(b) > 0n); assert(checkSig(sig, this.pk));", ""),
+            ("const b: Sig = sig; const t: Sig = flag ? b : sig2; assert(len(t) > 0n); assert(checkSig(b, this.pk)); assert(checkSig(sig2, this.pk2));", ""),
+            ("if (flag) { const b: ByteString = sig; assert(len(b) > 0n); } else { const b: ByteString = other; assert(checkSig(b, this.pk)); } assert(checkSig(sig, this.pk2));", ""),
+            ("if (flag) { const b: ByteString = sig; assert(len(b) > 0n); } const b: ByteString = other; assert(checkSig(b, this.pk)); assert(checkSig(sig, this.pk2));", ""),
+            ("const b: ByteString = sig; if (flag) { const b: ByteString = other; assert(len(b) > 0n); } assert(checkSig(b, this.pk)); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"),
+            ("const b: ByteString = sig; if (flag) { const b: ByteString = sig2; assert(checkSig(b, this.pk)); assert(checkSig(sig2, this.pk2)); } assert(len(b) > 0n);", "affine value 'sig2' has already been consumed"),
+            ("assert(checkSig(flag ? sig : sig2, this.pk)); assert(checkSig(flag ? sig2 : sig, this.pk2));", "has already been consumed"),
+        ];
+        for (body, want) in cases {
+            let source = format!(
+                "class C extends SmartContract {{\n  readonly pk: PubKey;\n  readonly pk2: PubKey;\n  constructor(pk: PubKey, pk2: PubKey) {{ super(pk, pk2); this.pk = pk; this.pk2 = pk2; }}\n  public m(sig: Sig, sig2: Sig, flag: boolean, other: ByteString) {{\n    {}\n    assert(true);\n  }}\n}}\n",
+                body
+            );
+            let errs = f063_type_errors(&source);
+            if want.is_empty() {
+                // This tier also refuses ByteString -> Sig on its lattice
+                // (F-0975), so an allowed shape must only be free of the
+                // affine diagnostic.
+                assert!(!errs.iter().any(|e| e.contains("has already been consumed")), "{}: got: {:?}", body, errs);
             } else {
                 assert!(errs.iter().any(|e| e.contains(want)), "{}: expected {:?}, got: {:?}", body, want, errs);
             }

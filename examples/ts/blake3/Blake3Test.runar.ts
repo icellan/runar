@@ -41,14 +41,14 @@ import type { ByteString } from 'runar-lang';
  * **How blake3Hash works:**
  * `blake3Hash(message)` is a convenience wrapper for single-block hashing. It
  * zero-pads the message to 64 bytes and calls the compression function with
- * the BLAKE3 IV as the chaining value. The hardcoded parameters are:
- * - blockLen = 64 (full block, even if the message is shorter)
+ * the BLAKE3 IV as the chaining value. The parameters are:
+ * - blockLen = the real message length (0 to 64), as in standard BLAKE3
  * - flags = 11 (CHUNK_START | CHUNK_END | ROOT)
  * - counter = 0
  *
  * This means blake3Hash handles messages up to 64 bytes in a single
- * compression call. For longer messages, use blake3Compress directly with
- * appropriate chaining.
+ * compression call. Longer messages are not supported, and blake3Compress
+ * cannot extend it: its counter, blockLen and flags are fixed.
  *
  * **BLAKE3 IV (big-endian hex):**
  * `6a09e667 bb67ae85 3c6ef372 a54ff53a 510e527f 9b05688c 1f83d9ab 5be0cd19`
@@ -94,15 +94,15 @@ class Blake3Test extends SmartContract {
    * - blockLen = 64 (full block)
    * - flags = 11 (CHUNK_START | CHUNK_END | ROOT)
    *
-   * Use this method when you need full control over the chaining value, for
-   * example when verifying intermediate nodes in a BLAKE3 Merkle tree or
-   * when implementing multi-block BLAKE3 hashing with custom chaining.
+   * Use this method only for one full 64-byte block compressed as a
+   * single-chunk root. It cannot chain blocks or compress BLAKE3 tree parent
+   * nodes: the counter, block length and flags cannot be supplied.
    *
-   * @param chainingValue - 32-byte chaining value (typically the BLAKE3 IV
-   *   for the first block, or the output of a previous compression for
-   *   subsequent blocks)
-   * @param block - 64-byte message block (zero-padded if the message is
-   *   shorter than 64 bytes)
+   * @param chainingValue - 32-byte chaining value (the BLAKE3 IV gives the
+   *   standard digest of a 64-byte message; any other value gives a
+   *   non-standard result)
+   * @param block - 64-byte message block (padding a shorter message does not
+   *   give its standard digest, since blockLen stays 64; use blake3Hash)
    */
   public verifyCompress(chainingValue: ByteString, block: ByteString) {
     const result = blake3Compress(chainingValue, block);
@@ -125,14 +125,14 @@ class Blake3Test extends SmartContract {
    * provides the preimage (message) and the script verifies it hashes to
    * the expected digest baked into the locking script.
    *
-   * Equivalent to:
-   *   blake3Compress(BLAKE3_IV, zeroPad(message, 64))
+   * Equals blake3Compress(BLAKE3_IV, message) only for a 64-byte message;
+   * a shorter message uses its own length as blockLen.
    *
-   * Note: blockLen is hardcoded to 64 in the compiled script regardless of
-   * the actual message length. This means the hash output differs from a
-   * standard BLAKE3 implementation that uses the true message length as
-   * blockLen. For interoperability with off-chain BLAKE3 libraries, use
-   * blake3Compress directly with the correct blockLen encoding.
+   * Note: the real message length is used as blockLen, so for messages of 0
+   * to 64 bytes the digest equals the standard BLAKE3 digest and can be
+   * checked against off-chain BLAKE3 libraries. Longer messages are not
+   * supported; blake3Compress cannot extend this (it has fixed parameters
+   * and no blockLen argument).
    *
    * @param message - The message to hash (up to 64 bytes; will be zero-padded)
    */

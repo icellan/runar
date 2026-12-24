@@ -22,6 +22,7 @@
 
 require 'digest'
 require 'openssl'
+require 'securerandom'
 
 module Runar
   module SLHDSA
@@ -573,26 +574,24 @@ module Runar
     # Top-level: keygen / sign / verify (FIPS 205 Sections 9-10)
     # --------------------------------------------------------------------
 
-    # Generate a keypair. seed_hex must be exactly 3*n bytes (SK.seed || SK.prf || PK.seed).
+    # Generate a keypair. seed_hex, when given, must be exactly 3*n bytes
+    # (SK.seed || SK.prf || PK.seed) and must itself be secret and uniformly
+    # random. With no seed the 3*n bytes come from SecureRandom.
     # Returns { sk: hex (4*n bytes), pk: hex (2*n bytes) }.
     def self.keygen(params, seed_hex = nil)
       n = params[:n]
 
       s = if seed_hex
+            # F-0324: pack('H*') maps any character to a nibble, so non-hex
+            # seed text used to be accepted.
+            raise ArgumentError, 'seed must be even-length hex' unless seed_hex.match?(/\A(?:\h\h)*\z/)
+
             decoded = [seed_hex].pack('H*')
             raise ArgumentError, "seed must be #{3 * n} bytes" if decoded.bytesize != 3 * n
 
             decoded
           else
-            # Deterministic fallback: hash a fixed label and extend.
-            buf = String.new.b
-            h = Digest::SHA256.digest('slh-dsa-default-seed-for-keygen')
-            while buf.bytesize < 3 * n
-              block = Digest::SHA256.digest(h + [buf.bytesize].pack('N'))
-              take = [32, 3 * n - buf.bytesize].min
-              buf << block.byteslice(0, take)
-            end
-            buf
+            SecureRandom.bytes(3 * n)
           end
 
       sk_seed = s.byteslice(0, n)
@@ -621,7 +620,15 @@ module Runar
       a  = params[:a]
       h  = params[:h]
 
+      # F-0324: sk is SK.seed || SK.prf || PK.seed || PK.root. Any length used
+      # to be accepted: byteslice past the end returns a short string, so a
+      # 3n-byte key signed with no PK.root (a signature that never verifies),
+      # and an over-long key signed with its first 4n bytes.
+      raise ArgumentError, 'sk must be even-length hex' unless sk_hex.match?(/\A(?:\h\h)*\z/)
+
       sk_bytes = [sk_hex].pack('H*')
+      raise ArgumentError, "sk must be #{4 * n} bytes (4n), got #{sk_bytes.bytesize}" if sk_bytes.bytesize != 4 * n
+
       msg      = [msg_hex].pack('H*')
 
       sk_seed = sk_bytes.byteslice(0, n)

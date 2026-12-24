@@ -75,6 +75,7 @@ import {
   type KnownIssueEntry,
 } from './independent-oracle.js';
 import { findJavaJarPath } from '../runner/runner.js';
+import { isCiEnv, type Env } from '../env.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
@@ -323,7 +324,7 @@ function checkStructural(sm: SourceMap, opcodeCount: number): StructuralResult {
  * a single opcode each). This is a lower bound that's good enough for
  * the structural sanity check (mappings.length <= opcodeCount).
  */
-function approximateOpcodeCount(hex: string): number {
+export function approximateOpcodeCount(hex: string): number {
   let i = 0;
   let n = 0;
   while (i < hex.length) {
@@ -343,7 +344,12 @@ function approximateOpcodeCount(hex: string): number {
       i += 4 + 2 * len;
     } else if (op === 0x4e) { // OP_PUSHDATA4
       if (i + 8 > hex.length) break;
-      const len = parseInt(hex.slice(i, i + 8), 16);
+      // Little-endian, like OP_PUSHDATA2 above (F-0096: this read the length
+      // big-endian). `>>> 0` keeps a high-bit length unsigned (F-0078).
+      const len = (parseInt(hex.slice(i, i + 2), 16)
+        | (parseInt(hex.slice(i + 2, i + 4), 16) << 8)
+        | (parseInt(hex.slice(i + 4, i + 6), 16) << 16)
+        | (parseInt(hex.slice(i + 6, i + 8), 16) << 24)) >>> 0;
       i += 8 + 2 * len;
     }
   }
@@ -366,7 +372,44 @@ function loadFixtureSources(fixture: Fixture): Record<string, string> {
   return out;
 }
 
-interface CompileHexResult { hex: string; err?: string; }
+export interface CompileHexResult { hex: string; err?: string; }
+
+/**
+ * The opcode count the structural check is graded against, or a failure.
+ * Exported so the decision can be unit-tested without spawning a compiler.
+ *
+ * F-0096: this used to be `hexRes.hex ? count : Number.MAX_SAFE_INTEGER` with
+ * `hexRes.err` never read, so a tier whose `--hex` compile failed got an
+ * unbounded count and its row passed the structural bounds checks. Any error
+ * (including an empty stderr from a timeout or a missing binary) or an empty
+ * hex output is a failure of the pair.
+ */
+export function decideOpcodeCount(hexRes: CompileHexResult): { ok: true; count: number } | { ok: false; reason: string } {
+  if (hexRes.err !== undefined) {
+    return { ok: false, reason: '--hex compile failed: ' + (hexRes.err.split('\n').slice(0, 3).join(' / ') || '(no stderr)') };
+  }
+  if (hexRes.hex === '') return { ok: false, reason: '--hex compile printed no script' };
+  return { ok: true, count: approximateOpcodeCount(hexRes.hex) };
+}
+
+/**
+ * What to do with (fixture, tier) pairs that were SKIPPED (tier unavailable,
+ * or no source file for the tier's extension). Same convention as
+ * `decideMissingCompilerAction` (conformance/runner/runner.ts): fail under CI
+ * or RUNAR_CONFORMANCE_STRICT, warn on a local run. F-0096: a skip used to
+ * leave the exit code at 0 everywhere; the CI step's SKIP grep was the only
+ * guard.
+ */
+export function decideSkipAction(
+  skipped: string[],
+  env: Env & { RUNAR_CONFORMANCE_STRICT?: string },
+): 'ok' | 'warn' | 'fail' {
+  if (skipped.length === 0) return 'ok';
+  if (isCiEnv(env)) return 'fail';
+  const strict = env.RUNAR_CONFORMANCE_STRICT;
+  if (strict === '1' || strict === 'true') return 'fail';
+  return 'warn';
+}
 function compileHex(tier: Tier, sourcePath: string): CompileHexResult {
   // Each tier has a --hex flag (verified by inspection). Use it to get
   // the opcode count for the structural check.
@@ -541,8 +584,13 @@ function main() {
       const emitted = readFileSync(tmpOut, 'utf-8');
       const sm = JSON.parse(emitted) as SourceMap;
       const hexRes = compileHex(tier, sourcePath);
-      const opcodeCount = hexRes.hex ? approximateOpcodeCount(hexRes.hex) : Number.MAX_SAFE_INTEGER;
-      const structural = checkStructural(sm, opcodeCount);
+      const countDecision = decideOpcodeCount(hexRes);
+      if (!countDecision.ok) {
+        outcomes.push({ fixture, tier: tier.name, structural: 'fail', notes: countDecision.reason });
+        failed++;
+        continue;
+      }
+      const structural = checkStructural(sm, countDecision.count);
 
       // Independent source-anchor oracle (audit finding #22) — re-reads the
       // REAL source file, never the golden. See the module doc comment in
@@ -602,6 +650,12 @@ function main() {
   }
   console.log('');
   console.log(`Total: ${outcomes.length}, failed: ${failed}`);
+  const skipped = outcomes.filter(o => o.structural === 'skip').map(o => `${o.fixture}/${o.tier}`);
+  const skipAction = decideSkipAction(skipped, process.env);
+  if (skipAction !== 'ok') {
+    console.log(`${skipAction === 'fail' ? 'FAIL' : 'WARN'}: ${skipped.length} pair(s) skipped: ${skipped.join(', ')}`);
+  }
+  if (skipAction === 'fail') failed += skipped.length;
   const code = decideExitCode(failed, update);
   if (code !== 0) process.exit(code);
 }

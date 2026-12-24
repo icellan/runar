@@ -30,6 +30,7 @@ const types = @import("../ir/types.zig");
 const operand_loc = @import("operand_loc.zig");
 const loop_condition = @import("loop_condition.zig");
 const identifier_collision = @import("identifier_collision.zig");
+const builtin_arity = @import("../ir/builtin_arity.zig");
 
 const Allocator = std.mem.Allocator;
 const input_limits = @import("../frontend/input_limits.zig");
@@ -78,10 +79,22 @@ pub const ParseResult = struct {
 // goForeignReceiverMessage in packages/runar-compiler/src/passes/01-parse-go.ts).
 const go_no_contract_message = "no Rúnar contract struct found in Go source";
 const go_multiple_contracts_fmt = "multiple Rúnar contract structs found in Go source: '{s}' and '{s}'; exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+/// F-0274 -- every tier's .runar.go parser emits this verbatim.
+const go_predeclared_shadow_fmt = "'{s}' shadows the predeclared constant '{s}'; shadowing true or false is not supported in .runar.go source, rename it";
+/// F-0742 -- every tier's .runar.go parser emits this verbatim (second, first).
+const go_second_base_fmt = "a second Rúnar base embedding 'runar.{s}' (after 'runar.{s}'); a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract";
+/// F-0743 -- every tier's .runar.go parser emits this verbatim.
+const go_else_newline_msg = "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source (Go ends the if statement at a line break or ';')";
+/// F-0272 -- every tier's .runar.go parser emits this verbatim.
+const go_receiver_shadow_fmt = "'{s}' shadows the method receiver '{s}' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it";
 const go_foreign_receiver_fmt = "method '{s}' has receiver type '{s}', not the contract type '{s}'; methods on other types are not allowed";
 
 /// A parsed `func`: the method, the Go spelling of its name, and its receiver
 /// type (`*` stripped), or null for a free function.
+/// F-0187: the refusal for a contract function spelled like a
+/// `runar.`-qualified call. The same sentence in all seven tiers.
+const runar_qualified_capture_fmt = "Contract function '{s}' is spelled like 'runar.{s}' (ignoring case and underscores); a runar.-qualified call always names the runar package, never a contract function, so the call is ambiguous; rename the function.";
+
 const FuncDecl = struct {
     method: MethodNode,
     go_name: []const u8,
@@ -92,6 +105,11 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
     // DoS-bound size guard, enforced at every exported parser entry,
     // not just runPipeline's Pass 0. N-136.
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
+    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+    // allowed on this surface).
+    if (input_limits.separatorGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
     var parser = Parser.init(allocator, source, file_name);
@@ -110,6 +128,7 @@ pub fn parseGo(allocator: Allocator, source: []const u8, file_name: []const u8) 
         if (t.next().kind == .eof) break;
     }
     var errs = lex_diag.prepend(allocator, r.errors, file_name, lex_diag.UNTERMINATED_STRING_LITERAL, t.unterminated);
+    errs = lex_diag.prepend(allocator, errs, file_name, lex_diag.UNTERMINATED_BLOCK_COMMENT, t.unterminated_comment);
     // N-437: a string-literal escape Go refuses is refused here too.
     if (t.bad_escape) |be| {
         const msg = std.fmt.allocPrint(allocator, lex_diag.INVALID_ESCAPE_SEQUENCE_FMT, .{be.text}) catch lex_diag.UNTERMINATED_STRING_LITERAL;
@@ -295,6 +314,8 @@ const Tokenizer = struct {
     source: []const u8,
     /// F-011: the first unterminated quoted literal, if any.
     unterminated: ?lex_diag.Pos = null,
+    /// F-0741: the opening `/*` of a block comment still open at end of file.
+    unterminated_comment: ?lex_diag.Pos = null,
     /// N-214: the first unrecognised character, if any.
     unexpected: ?lex_diag.Unexpected = null,
     /// N-437: the first string-literal escape Go refuses (its text, located
@@ -341,16 +362,25 @@ const Tokenizer = struct {
                 // Single-line comment
                 while (self.pos < self.source.len and self.source[self.pos] != '\n') _ = self.advance();
             } else if (c == '/' and self.peekAt(1) == '*') {
-                // Multi-line comment
+                // Multi-line comment. F-0741: one still open at end of file is
+                // recorded and refused at its opening `/*`, as Go does. Go
+                // block comments do not nest.
+                const open_line = self.line;
+                const open_col = self.col;
                 _ = self.advance();
                 _ = self.advance();
+                var closed = false;
                 while (self.pos < self.source.len) {
                     if (self.source[self.pos] == '*' and self.peekAt(1) == '/') {
                         _ = self.advance();
                         _ = self.advance();
+                        closed = true;
                         break;
                     }
                     _ = self.advance();
+                }
+                if (!closed and self.unterminated_comment == null) {
+                    self.unterminated_comment = .{ .line = open_line, .col = open_col };
                 }
             } else break;
         }
@@ -938,6 +968,8 @@ const Parser = struct {
     /// ladder, so the N-056 refusal is anchored where the TS reference anchors
     /// it (the ambiguous expression's leftmost operand).
     go_starts: std.AutoHashMapUnmanaged(*BinaryOp, Token) = .empty,
+    /// F-0187: every `runar.<member>` expression reference, in source order.
+    runar_refs: std.ArrayListUnmanaged(Token) = .empty,
 
     /// N-093: the flag specs of the `//runar:sighash` directives attached to
     /// the declaration whose first token is at `line`/`col` (null for a
@@ -954,6 +986,37 @@ const Parser = struct {
             specs.append(self.allocator, if (ok) d.args else null) catch {};
         }
         return specs.items;
+    }
+
+    /// F-0187: a `runar.`-qualified call never binds a contract function. In
+    /// Go, `runar.X` can only be the runar package's `X`, but the parsers drop
+    /// the qualifier, so a contract function spelled `X` captured the call in
+    /// some tiers (`runar.PubKey(a)` next to `func PubKey`,
+    /// `runar.Bn254FieldNegP` next to `func Bn254FieldNegP`) and not in
+    /// others. Refuse every such pair, comparing names ignoring case and
+    /// underscores. A name spelled like a built-in is left to F-0033's
+    /// validator rule, which already refuses it.
+    fn checkRunarQualifiedCapture(self: *Parser, funcs: []const FuncDecl) void {
+        const refs = self.runar_refs.items;
+        for (refs, 0..) |ref, i| {
+            if (builtin_arity.isBuiltinLookalikeName(ref.text)) continue;
+            var func_name: ?[]const u8 = null;
+            for (funcs) |f| {
+                if (builtin_arity.lookalike(f.go_name, ref.text)) {
+                    func_name = f.go_name;
+                    break;
+                }
+            }
+            const name = func_name orelse continue;
+            // One diagnostic per spelling.
+            var repeat = false;
+            for (refs[0..i]) |prev| {
+                if (builtin_arity.lookalike(prev.text, ref.text)) repeat = true;
+            }
+            if (repeat) continue;
+            const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: " ++ runar_qualified_capture_fmt, .{ self.file_name, ref.line, lex_diag.diagCol(ref.col), name, ref.text }) catch continue;
+            self.errors.append(self.allocator, f) catch {};
+        }
     }
 
     /// N-093: refuse every directive that is unknown or attached to no func.
@@ -973,6 +1036,35 @@ const Parser = struct {
     /// rule (see identifier_collision.zig).
     fn declare(self: *Parser, raw: []const u8) []const u8 {
         return self.idents.declare(self.allocator, raw, goToCamelCase(self.allocator, raw));
+    }
+
+    /// F-0742: refuse a second recognized base embedding at its `runar` token.
+    fn reportSecondBase(self: *Parser, tok: Token, first: []const u8, second: []const u8) void {
+        const msg = std.fmt.allocPrint(self.allocator, go_second_base_fmt, .{ second, first }) catch return;
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, tok.line, lex_diag.diagCol(tok.col), msg }) catch return;
+        self.errors.append(self.allocator, f) catch {};
+    }
+
+    /// F-0272: refuse, at the binding, a parameter or local whose camelCase
+    /// name equals the receiver's. Selector resolution compares against one
+    /// method-wide receiver name, so a selector on such a binding would
+    /// otherwise be read as a contract property.
+    ///
+    /// F-0274: also refuses, in every func, a binding spelled `true` or
+    /// `false` (predeclared constants in Go, not keywords): every later
+    /// `true` / `false` would still be read as the literal.
+    fn checkReceiverShadow(self: *Parser, tok: Token) void {
+        if (std.mem.eql(u8, tok.text, "true") or std.mem.eql(u8, tok.text, "false")) {
+            const pmsg = std.fmt.allocPrint(self.allocator, go_predeclared_shadow_fmt, .{ tok.text, tok.text }) catch return;
+            const pf = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, tok.line, lex_diag.diagCol(tok.col), pmsg }) catch return;
+            self.errors.append(self.allocator, pf) catch {};
+        }
+        const recv = self.receiver_name;
+        if (recv.len == 0 or std.mem.eql(u8, recv, "_") or std.mem.eql(u8, tok.text, "_")) return;
+        if (!std.mem.eql(u8, goToCamelCase(self.allocator, tok.text), goToCamelCase(self.allocator, recv))) return;
+        const msg = std.fmt.allocPrint(self.allocator, go_receiver_shadow_fmt, .{ tok.text, recv }) catch return;
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, tok.line, lex_diag.diagCol(tok.col), msg }) catch return;
+        self.errors.append(self.allocator, f) catch {};
     }
 
     fn init(allocator: Allocator, source: []const u8, file_name: []const u8) Parser {
@@ -1111,7 +1203,81 @@ const Parser = struct {
 
     // ---- Top-level ----
 
+    /// F-0274 round 2: a package-scope `const` / `var` / `type` / `func`
+    /// whose name is `true` or `false` shadows the predeclared constant for
+    /// the whole file, and every later `true` / `false` would still be read as
+    /// the literal. The parser skips package-scope `const` / `var`, so they
+    /// are found here by a token scan at brace depth 0 over a fresh
+    /// tokenization of the source. Inside a `( ... )` group a spec starts at
+    /// the group's first token, after `;`, and at the first token of a line
+    /// when Go would have inserted a semicolon there.
+    fn checkPackageScopePredeclared(self: *Parser) void {
+        var toks: std.ArrayListUnmanaged(Token) = .empty;
+        var tk = Tokenizer.init(self.tokenizer.source);
+        var guard: usize = 0;
+        while (guard <= self.tokenizer.source.len) : (guard += 1) {
+            const t = tk.next();
+            if (t.kind == .eof) break;
+            toks.append(self.allocator, t) catch return;
+        }
+        const items = toks.items;
+        var depth: i64 = 0;
+        var i: usize = 0;
+        while (i < items.len) : (i += 1) {
+            const t = items[i];
+            if (t.kind == .lbrace) depth += 1;
+            if (t.kind == .rbrace) depth -= 1;
+            if (depth != 0 or t.kind != .ident) continue;
+            if (std.mem.eql(u8, t.text, "func")) {
+                self.checkPredeclaredNames(items, i + 1);
+            } else if (std.mem.eql(u8, t.text, "const") or std.mem.eql(u8, t.text, "var") or std.mem.eql(u8, t.text, "type")) {
+                if (i + 1 < items.len and items[i + 1].kind == .lparen) {
+                    var pd: usize = 1;
+                    var spec_start = true;
+                    var j: usize = i + 2;
+                    while (j < items.len and pd > 0) : (j += 1) {
+                        const u = items[j];
+                        const prev = items[j - 1];
+                        const ends = switch (prev.kind) {
+                            .ident, .number, .string_literal, .backtick_string, .rparen, .rbracket, .rbrace => true,
+                            else => false,
+                        };
+                        if (pd == 1 and (spec_start or (u.line > prev.line and ends))) self.checkPredeclaredNames(items, j);
+                        spec_start = false;
+                        switch (u.kind) {
+                            .lparen => pd += 1,
+                            .rparen => pd -= 1,
+                            .semicolon => {
+                                if (pd == 1) spec_start = true;
+                            },
+                            else => {},
+                        }
+                        i = j;
+                    }
+                } else {
+                    self.checkPredeclaredNames(items, i + 1);
+                }
+            }
+        }
+    }
+
+    fn checkPredeclaredNames(self: *Parser, items: []const Token, start: usize) void {
+        var j = start;
+        while (j < items.len and items[j].kind == .ident) {
+            const n = items[j];
+            if (std.mem.eql(u8, n.text, "true") or std.mem.eql(u8, n.text, "false")) {
+                const msg = std.fmt.allocPrint(self.allocator, go_predeclared_shadow_fmt, .{ n.text, n.text }) catch return;
+                const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, n.line, lex_diag.diagCol(n.col), msg }) catch return;
+                self.errors.append(self.allocator, f) catch {};
+            }
+            if (j + 2 < items.len and items[j + 1].kind == .comma and items[j + 2].kind == .ident) {
+                j += 2;
+            } else break;
+        }
+    }
+
     fn parse(self: *Parser) ParseResult {
+        self.checkPackageScopePredeclared();
         // Skip `package ...`
         self.skipPackageDecl();
         // Skip `import ...`
@@ -1154,6 +1320,7 @@ const Parser = struct {
             }
         }
         self.reportStrayDirectives();
+        self.checkRunarQualifiedCapture(funcs.items);
 
         if (!found_struct) {
             self.addError(go_no_contract_message);
@@ -1309,16 +1476,26 @@ const Parser = struct {
 
         var parent_class: ParentClass = .smart_contract;
         var found_parent = false;
+        // F-0742: the first recognized base embedding, to refuse a second one.
+        var first_base: ?[]const u8 = null;
         var properties: std.ArrayListUnmanaged(PropertyNode) = .empty;
 
         // Parse struct fields
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
             // Check for embedded parent class: runar.SmartContract or runar.StatefulSmartContract
             if (self.checkIdent("runar") and self.tokenizer.peek() == '.') {
-                _ = self.bump(); // consume 'runar'
+                const embed_tok = self.bump(); // consume 'runar'
                 _ = self.expect(.dot); // consume '.'
                 if (self.current.kind == .ident) {
                     const parent_name = self.bump().text;
+                    if (std.mem.eql(u8, parent_name, "SmartContract") or
+                        std.mem.eql(u8, parent_name, "StatefulSmartContract") or
+                        std.mem.eql(u8, parent_name, "UnsafeSmartContract"))
+                    {
+                        if (first_base) |first| {
+                            self.reportSecondBase(embed_tok, first, parent_name);
+                        } else first_base = parent_name;
+                    }
                     if (std.mem.eql(u8, parent_name, "SmartContract")) {
                         parent_class = .smart_contract;
                         found_parent = true;
@@ -1380,6 +1557,7 @@ const Parser = struct {
                 .fixed_array_element = parsed_type.fixed_array_element,
                 .fixed_array_nested_length = parsed_type.fixed_array_nested_length,
                 .fixed_array_leaf = parsed_type.fixed_array_leaf,
+                .fixed_array_depth = parsed_type.fixed_array_depth,
             }) catch {};
         }
 
@@ -1427,6 +1605,8 @@ const Parser = struct {
         fixed_array_nested_length: u32 = 0,
         /// D12 FE-F1: leaf type of a nested array (see PropertyNode).
         fixed_array_leaf: RunarType = .unknown,
+        /// F-0034: FixedArray nesting depth (see PropertyNode).
+        fixed_array_depth: u32 = 0,
     };
 
     /// Parse a Go field type, capturing FixedArray shape on outer + nested
@@ -1478,6 +1658,7 @@ const Parser = struct {
                 .fixed_array_element = inner.type_info,
                 .fixed_array_nested_length = nested,
                 .fixed_array_leaf = leaf,
+                .fixed_array_depth = 1 + inner.fixed_array_depth,
             };
         }
 
@@ -1554,6 +1735,10 @@ const Parser = struct {
         // Check for receiver: (c *Type)
         var has_receiver = false;
         var receiver_type: ?[]const u8 = null;
+        // F-0272: no receiver until one is read. The name used to carry over
+        // from the previous func (initially "c"), so a free function's
+        // parameter or local could be taken for the receiver.
+        self.receiver_name = "";
         if (self.current.kind == .lparen) {
             // This is a method with a receiver
             _ = self.bump(); // consume '('
@@ -1637,6 +1822,7 @@ const Parser = struct {
 
             while (self.current.kind == .ident) {
                 const name_tok = self.bump();
+                self.checkReceiverShadow(name_tok);
                 names.append(self.allocator, name_tok.text) catch {};
 
                 if (self.current.kind == .comma) {
@@ -1760,9 +1946,40 @@ const Parser = struct {
     }
 
     fn skipReturnType(self: *Parser) void {
-        // Skip everything between ')' and '{' -- the return type
+        // Skip everything between ')' and '{' -- the return type.
+        // F-0272 / F-0274 round 2: in a parenthesised result list, an
+        // identifier that starts an element (after `(` or `,`) and is
+        // followed by a type is a result NAME, a binding like a parameter,
+        // so the same checks apply.
+        var depth: usize = 0;
+        var element_start = false;
         while (self.current.kind != .lbrace and self.current.kind != .eof) {
-            _ = self.bump();
+            const tok = self.bump();
+            switch (tok.kind) {
+                .lparen => {
+                    depth += 1;
+                    element_start = depth == 1;
+                    continue;
+                },
+                .rparen => {
+                    if (depth > 0) depth -= 1;
+                },
+                .comma => {
+                    element_start = depth == 1;
+                    continue;
+                },
+                .ident => {
+                    // `(C, a T)`: an element followed by `,` may be a name
+                    // too; a bare type identifier there is never spelled
+                    // like the receiver or `true` / `false` in a valid
+                    // contract, so it is checked the same way.
+                    if (element_start and (self.current.kind == .ident or self.current.kind == .lbracket or self.current.kind == .star or self.current.kind == .comma)) {
+                        self.checkReceiverShadow(tok);
+                    }
+                },
+                else => {},
+            }
+            element_start = false;
         }
     }
 
@@ -1807,6 +2024,15 @@ const Parser = struct {
     }
 
     fn parseStatementInner(self: *Parser) ?Statement {
+        // F-0743: an `else` cannot start a statement. One that does was cut
+        // off from its if by a `;` (`}; else if ...`), and used to be read as
+        // an identifier expression statement followed by a separate if.
+        if (self.checkIdent("else")) {
+            self.addError(go_else_newline_msg);
+            _ = self.bump();
+            return self.parseStatement();
+        }
+
         // if statement (Go: no parens around condition)
         if (self.checkIdent("if")) return self.parseIfStmt();
 
@@ -1832,6 +2058,7 @@ const Parser = struct {
             return null;
         }
         const name_tok = self.bump();
+        self.checkReceiverShadow(name_tok);
         const var_name = self.declare(name_tok.text);
 
         // Type annotation (optional if initializer present)
@@ -1851,8 +2078,13 @@ const Parser = struct {
             return .{ .let_decl = .{ .name = var_name, .type_info = ti, .value = val, .source_loc = loc, .type_name = spelled } };
         }
 
-        // var with no initializer
-        return .{ .let_decl = .{ .name = var_name, .type_info = ti, .value = null, .source_loc = loc, .type_name = spelled } };
+        // F-0260 / F-0769: `var x T` with no initializer is refused at parse
+        // with a location (the Go reference refuses it too). It used to reach
+        // ANF with no binding and fail late and unlocated, or compile when
+        // assigned before use. The zero placeholder only keeps the AST
+        // well-formed after the error.
+        types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
+        return .{ .let_decl = .{ .name = var_name, .type_info = ti, .value = .{ .literal_int = 0 }, .source_loc = loc, .type_name = spelled } };
     }
 
     fn parseIfStmt(self: *Parser) ?Statement {
@@ -1866,6 +2098,11 @@ const Parser = struct {
 
         var else_body: ?[]Statement = null;
         if (self.checkIdent("else")) {
+            // F-0743: Go ends the if statement at a line break after `}`, so
+            // an `else` on a later line is not this statement's branch.
+            if (self.prev) |close| {
+                if (close.line != self.current.line) self.addError(go_else_newline_msg);
+            }
             _ = self.bump();
             if (self.checkIdent("if")) {
                 // else if ...
@@ -1900,6 +2137,7 @@ const Parser = struct {
         // N-137: a start that is not a compile-time literal cannot be unrolled.
         var init_is_const: bool = true;
         var bound: i64 = 0;
+        var cond_op: ?types.BinOperator = null;
         var descending: bool = false;
         var inclusive: bool = false;
         // W4: whether the condition's left-hand side is the iterator itself.
@@ -1910,6 +2148,12 @@ const Parser = struct {
         var bound_is_const: bool = false;
         var bound_ident: ?[]const u8 = null;
         var update: ?*const Statement = null;
+        // F-0189: the literal endpoints, for the oversize refusal.
+        var start_ep: ?loop_condition.Endpoint = null;
+        var bound_ep: ?loop_condition.Endpoint = null;
+        // F-0638: a literal bound too wide for an i64 (see `ForStmt.bound_oversize`).
+        var big_bound_ep: ?loop_condition.Endpoint = null;
+        var bound_oversize: ?[]const u8 = null;
         // R-065: did we actually parse a C-style three-part header? Everything
         // below depends on it — `bound` comes from the condition and `update`
         // from the post clause, and neither has a meaningful default. The flag
@@ -1932,6 +2176,7 @@ const Parser = struct {
             if (self.current.kind == .colon_assign) {
                 // for i := expr; ...
                 three_part = true;
+                self.checkReceiverShadow(name_tok);
                 var_name = self.declare(name_tok.text);
                 _ = self.bump(); // consume ':='
 
@@ -1951,7 +2196,11 @@ const Parser = struct {
                 // literal, so the fix is to look at what it returned instead of
                 // throwing it away.
                 if (self.current.kind == .number) {
-                    init_value = std.fmt.parseInt(i64, self.bump().text, 0) catch 0;
+                    // F-0189: a start that does not fit in an i64 is refused
+                    // below; it used to be read as 0.
+                    const ep = loop_condition.readEndpoint(self.bump().text, 0, false);
+                    start_ep = ep;
+                    init_value = ep.value orelse 0;
                 } else {
                     const init_expr = self.parseExpression();
                     if (init_expr) |e| {
@@ -1974,6 +2223,8 @@ const Parser = struct {
                         loop_condition.normalize(expr, var_name);
                         switch (expr) {
                             .binary_op => |bop| {
+                                // F-0257: the operator itself, for the validator.
+                                cond_op = bop.op;
                                 descending = bop.op == .gt or bop.op == .gte;
                                 // Issue #121: record inclusivity (`<=`/`>=`).
                                 inclusive = bop.op == .lte or bop.op == .gte;
@@ -1987,7 +2238,10 @@ const Parser = struct {
                                 // that runs zero times.
                                 if (loopStartLiteral(bop.right)) |v| {
                                     bound = v;
+                                    bound_ep = loop_condition.Endpoint.of(v);
                                     bound_is_const = true;
+                                } else if (loop_condition.oversizeLiteralEndpoint(bop.right)) |ep| {
+                                    big_bound_ep = ep;
                                 } else if (bop.right == .identifier) {
                                     bound_ident = bop.right.identifier;
                                 }
@@ -2091,8 +2345,16 @@ const Parser = struct {
             return null;
         }
 
+        if (loop_condition.oversizeRefusal(self.allocator, start_ep, bound_ep, descending, inclusive)) |m| {
+            const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, loc.line, lex_diag.diagCol(loc.column), m }) catch m;
+            self.errors.append(self.allocator, f) catch {};
+        }
+        if (big_bound_ep) |bep| {
+            bound_oversize = loop_condition.oversizeRefusal(self.allocator, start_ep, bep, descending, inclusive);
+        }
+
         const body = self.parseBlock();
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .header_requires_update = true } };
+        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .init_is_const = init_is_const, .bound = bound, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .descending = descending, .inclusive = inclusive, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .header_requires_update = true, .cond_op = cond_op } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {
@@ -2125,10 +2387,19 @@ const Parser = struct {
             // Extract the variable name from the LHS identifier
             switch (expr) {
                 .identifier => |id| {
-                    if (target_tok.kind == .ident) _ = self.idents.declare(self.allocator, target_tok.text, id);
+                    if (target_tok.kind == .ident) {
+                        self.checkReceiverShadow(target_tok);
+                        _ = self.idents.declare(self.allocator, target_tok.text, id);
+                    }
                     return .{ .let_decl = .{ .name = id, .type_info = null, .value = rhs, .source_loc = loc } };
                 },
                 else => {
+                    // F-0274: `true := x` declares a name in Go; refused
+                    // with the shared sentence.
+                    if (target_tok.kind == .ident and (std.mem.eql(u8, target_tok.text, "true") or std.mem.eql(u8, target_tok.text, "false"))) {
+                        self.checkReceiverShadow(target_tok);
+                        return null;
+                    }
                     self.addError("left side of := must be an identifier");
                     return null;
                 },
@@ -2170,7 +2441,10 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
-        _ = self;
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -2193,7 +2467,9 @@ const Parser = struct {
                 return .{ .assign = .{ .target = base, .value = value, .index_target = ia, .source_loc = loc, .target_is_property = is_prop } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }
@@ -2499,6 +2775,9 @@ const Parser = struct {
                 }
                 const member_tok = self.bump();
                 const member = member_tok.text;
+                if (expr == .identifier and std.mem.eql(u8, expr.identifier, "runar")) {
+                    self.runar_refs.append(self.allocator, member_tok) catch {};
+                }
 
                 // N-437: runar.ByteString() -- a raw string is its text
                 // verbatim as UTF-8, carriage returns discarded (Go spec).
@@ -2713,7 +2992,16 @@ const Parser = struct {
             locs.append(self.allocator, arg_loc) catch {};
             if (self.current.kind == .comma) {
                 _ = self.bump();
-            } else break;
+            } else {
+                // F-0749: Go inserts a `;` after the last argument when `)` is
+                // on a later line, so that argument needs a trailing `,`.
+                if (self.current.kind == .rparen) {
+                    if (self.prev) |last| {
+                        if (last.line != self.current.line) self.addError("missing ',' before newline in argument list");
+                    }
+                }
+                break;
+            }
         }
         _ = self.expect(.rparen);
         return args.items;
@@ -3458,4 +3746,150 @@ test "N-018: unnamed receiver's parameter named c is not self" {
     };
     try std.testing.expectEqualStrings("c", pa.object);
     try std.testing.expectEqualStrings("pubKey", pa.property);
+}
+
+// F-0272 (CX-BUG-039): a parameter or local whose camelCase name equals the
+// method receiver's is refused at the binding. Selector resolution compares
+// against one method-wide receiver name, so `c := a + 1; c.K` inside a branch
+// compiled as a read of the contract property K. The receiver name is also
+// reset at every `func`, so a free function never inherits the previous
+// method's receiver (it used to start as "c").
+// Proves: each binding form is refused with the shared sentence, and a free
+// function's parameter spelled like an earlier receiver is not.
+// Does NOT prove: the other tiers (conformance/negatives/
+// f0272-go-receiver-shadow-parity.test.ts).
+const f0272_head = "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" ++
+    "type Shadow struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n";
+
+fn f0272Src(comptime sig: []const u8, comptime body: []const u8) []const u8 {
+    return f0272_head ++ "func (c *Shadow) Unlock(" ++ sig ++ ") {\n" ++ body ++ "\n\trunar.Assert(c.K == a)\n}\n";
+}
+
+fn f0272Msg(comptime name: []const u8) []const u8 {
+    return "'" ++ name ++ "' shadows the method receiver 'c' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it";
+}
+
+fn f0272ExpectError(source: []const u8, want: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = parseGo(arena.allocator(), source, "Shadow.runar.go");
+    for (r.errors) |err| {
+        if (std.mem.endsWith(u8, err, want)) return;
+    }
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    return error.TestExpectedShadowDiagnostic;
+}
+
+test "F-0272: a binding that shadows the receiver is refused" {
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tc := a + 1\n\t\trunar.Assert(c.K == 2)\n\t}"), comptime f0272Msg("c"));
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tC := a + 1\n\t\trunar.Assert(C == 2)\n\t}"), comptime f0272Msg("C"));
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tvar c runar.Bigint = a\n\t\trunar.Assert(c == 2)\n\t}"), comptime f0272Msg("c"));
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint", "\tfor c := 0; c < 2; c++ {\n\t\trunar.Assert(a == a)\n\t}"), comptime f0272Msg("c"));
+    try f0272ExpectError(comptime f0272Src("a runar.Bigint, C runar.Bigint", "\trunar.Assert(C == 2)"), comptime f0272Msg("C"));
+}
+
+test "F-0272: a renamed binding and a free function's c are accepted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const source = comptime f0272Src("a runar.Bigint", "\tif a > 0 {\n\t\tx := a + 1\n\t\trunar.Assert(x == helper(x))\n\t}") ++
+        "\nfunc helper(c runar.Bigint) runar.Bigint {\n\treturn c\n}\n";
+    const r = parseGo(arena.allocator(), source, "Shadow.runar.go");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+}
+
+// F-0274 (CX-BUG-045): a binding spelled `true` or `false` is refused with
+// the shared sentence. In Go those are predeclared constants, not keywords,
+// so the binding is legal Go; this tier accepted it and then read every
+// later `true` / `false` as the literal.
+// Proves: each binding form is refused; a parameter `True` is an ordinary
+// name. Does NOT prove: the other tiers.
+const f0274_head = "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" ++
+    "type B struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n";
+
+fn f0274Src(comptime helper: []const u8, comptime body: []const u8) []const u8 {
+    return f0274_head ++ helper ++ "\nfunc (c *B) Unlock(a runar.Bigint, b runar.Bool) {\n" ++ body ++ "\n\trunar.Assert(a == c.K)\n}\n";
+}
+
+fn f0274Msg(comptime n: []const u8) []const u8 {
+    return "'" ++ n ++ "' shadows the predeclared constant '" ++ n ++ "'; shadowing true or false is not supported in .runar.go source, rename it";
+}
+
+test "F-0274: a binding spelled true or false is refused" {
+    try f0272ExpectError(comptime f0274Src("\nfunc pick(true runar.Bool) runar.Bool {\n\treturn true\n}\n", "\trunar.Assert(pick(b))"), comptime f0274Msg("true"));
+    try f0272ExpectError(comptime f0274Src("", "\tfalse := b\n\trunar.Assert(false)"), comptime f0274Msg("false"));
+    try f0272ExpectError(comptime f0274Src("", "\tvar true runar.Bool = b\n\trunar.Assert(true)"), comptime f0274Msg("true"));
+    try f0272ExpectError(comptime f0274Src("", "\tfor true := 0; true < 2; true++ {\n\t\trunar.Assert(b)\n\t}"), comptime f0274Msg("true"));
+}
+
+test "F-0274: a parameter named True is an ordinary name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = parseGo(arena.allocator(), comptime f0274Src("\nfunc pick(True runar.Bool) runar.Bool {\n\treturn True\n}\n", "\trunar.Assert(pick(b))"), "B.runar.go");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+}
+
+// F-0279 (CX-BUG-054): the unnamed POINTER receiver `(*T)` binds no name
+// either. This tier used to keep the previous func's receiver name (or the
+// initial "c") for that shape, so `c.PubKey` was read as the contract's own
+// property. The reset at the top of every func (F-0272) fixes it.
+// Proves: under `(*Guarded)`, a parameter named c is not self.
+// Does NOT prove: the other six tiers.
+test "F-0279: unnamed pointer receiver's parameter named c is not self" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const source = f010_prelude ++ f010_guarded ++
+        "\nfunc (*Guarded) CheckC(c runar.PubKey) {\n\trunar.Assert(c.PubKey)\n}\n";
+    const r = parseGo(arena.allocator(), source, "Guarded.runar.go");
+    for (r.errors) |err| std.debug.print("ERROR: {s}\n", .{err});
+    try std.testing.expectEqual(@as(usize, 0), r.errors.len);
+    var method: ?MethodNode = null;
+    for (r.contract.?.methods) |m| {
+        if (std.mem.eql(u8, m.name, "checkC")) method = m;
+    }
+    try std.testing.expect(method != null);
+    const call = switch (method.?.body[0]) {
+        .expr_stmt => |es| switch (es.expr) {
+            .call => |call| call,
+            else => return error.TestExpectedCall,
+        },
+        else => return error.TestExpectedExprStmt,
+    };
+    const pa = switch (call.args[0]) {
+        .property_access => |pa| pa,
+        else => return error.TestExpectedPropertyAccess,
+    };
+    try std.testing.expectEqualStrings("c", pa.object);
+}
+
+// F-0272 / F-0274 round 2: a named result is a binding like a parameter.
+// This tier skipped the result list, so `(C runar.Bigint) { return C.K }`
+// read the contract property and `(true runar.Bool) { return true }` returned
+// the literal. Proves: both are refused with the shared sentences.
+// Does NOT prove: the other tiers.
+test "F-0272/F-0274: a named result is checked like a parameter" {
+    try f0272ExpectError(f0272_head ++ "func (c *Shadow) Unlock(a runar.Bigint) {\n\trunar.Assert(c.pick(a) == a)\n}\n\n" ++
+        "func (c *Shadow) pick(x runar.Bigint) (C runar.Bigint) {\n\treturn C.K\n}\n", comptime f0272Msg("C"));
+    try f0272ExpectError(f0272_head ++ "func pick(x runar.Bool) (true runar.Bool) {\n\treturn true\n}\n\n" ++
+        "func (c *Shadow) Unlock(a runar.Bigint, b runar.Bool) {\n\trunar.Assert(pick(b) == b)\n\trunar.Assert(a == c.K)\n}\n", comptime f0274Msg("true"));
+}
+
+// F-0274 round 2 (review): a package-scope const, var, type or func spelled
+// `true` / `false` shadows the predeclared constant for the whole file. The
+// parser skipped package-scope const/var, so `const true = false` compiled
+// with every later `true` read as the literal.
+// Proves: each form is refused with the shared sentence. Does NOT prove: the
+// other tiers.
+fn f0274Pkg(comptime decl: []const u8, comptime body: []const u8) []const u8 {
+    return "package contract\n\nimport runar \"github.com/icellan/runar/packages/runar-go\"\n\n" ++ decl ++ "\n\n" ++
+        "type B struct {\n\trunar.SmartContract\n\tK runar.Bigint `runar:\"readonly\"`\n}\n\n" ++
+        "func (c *B) Unlock(a runar.Bigint, b runar.Bool) {\n" ++ body ++ "\n\trunar.Assert(a == c.K)\n}\n";
+}
+
+test "F-0274: a package-scope binding spelled true or false is refused" {
+    try f0272ExpectError(comptime f0274Pkg("const true = false", "\trunar.Assert(true == b)"), comptime f0274Msg("true"));
+    try f0272ExpectError(comptime f0274Pkg("var false = true", "\trunar.Assert(false == b)"), comptime f0274Msg("false"));
+    try f0272ExpectError(comptime f0274Pkg("const (\n\tx    = 1\n\ttrue = false\n)", "\trunar.Assert(true == b)"), comptime f0274Msg("true"));
+    try f0272ExpectError(comptime f0274Pkg("func true() runar.Bool {\n\treturn false\n}", "\trunar.Assert(b)"), comptime f0274Msg("true"));
 }

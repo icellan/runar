@@ -136,7 +136,7 @@ function makeVerifier(overrides: Record<string, unknown> = {}) {
 function verify(
   verifier: ReturnType<typeof makeVerifier>,
   parentTx: string,
-  opts: { tamperParent?: boolean; vout?: number; tamperPrevouts?: boolean } = {},
+  opts: { tamperParent?: boolean; vout?: number; tamperPrevouts?: boolean; suppliedOutputs?: string } = {},
 ) {
   const companionOutpoint = hash256hex(parentTx) + u32le(opts.vout ?? 0);
   const allPrevouts = MY_OUTPOINT + companionOutpoint;
@@ -158,7 +158,9 @@ function verify(
     sig: OWNER_SIG,
     allPrevouts: suppliedPrevouts,
     companionParentTx: suppliedParent,
-    expectedOutputs,
+    // F-1038: the preimage's outputHash above always commits to `expectedOutputs`;
+    // `suppliedOutputs` varies ONLY the bytes handed to the contract.
+    expectedOutputs: opts.suppliedOutputs ?? expectedOutputs,
   });
 }
 
@@ -230,7 +232,7 @@ describe('CompanionVerifier', () => {
       expect(r.success).toBe(true);
     });
 
-    it('a companion attested by the second allowlisted attestor', () => {
+    it('a companion naming the second allowlisted attestor', () => {
       const r = verify(makeVerifier(), buildParentTx(tokenFullScript(ATTESTOR2)));
       expect(r.success).toBe(true);
     });
@@ -279,6 +281,29 @@ describe('CompanionVerifier', () => {
     });
   });
 
+  // F-1038: the terminal step asserts hash256(expectedOutputs) === the preimage's
+  // outputHash. Every other test supplies the very bytes the preimage commits to, so
+  // deleting that assertion changed no verdict. Here the preimage commitment is kept
+  // fixed (the canonical 1000-sat P2PKH output) and ONLY the output bytes handed to the
+  // contract vary; everything else (sig, prevouts, parent tx, companion attributes) is
+  // the accepted baseline, so the output binding is the only thing that can reject.
+  // Interpreter level (checkSig real, checkPreimage mocked, preimage fields injected):
+  // proves the contract's assertion, not Script execution.
+  describe('output binding (F-1038)', () => {
+    const CANONICAL = 'e803000000000000' + '19' + '76a914' + '22'.repeat(20) + '88ac';
+    const rows: Array<[string, string, boolean]> = [
+      ['the committed output bytes are accepted (baseline)', CANONICAL, true],
+      ['a different amount in the supplied output', 'e903000000000000' + CANONICAL.slice(16), false],
+      ['a different recipient in the supplied output', CANONICAL.slice(0, 32) + '23' + CANONICAL.slice(34), false],
+      ['an extra output appended to the supplied set', CANONICAL + CANONICAL, false],
+      ['an empty supplied output set', '', false],
+    ];
+    it.each(rows)('%s', (_name, suppliedOutputs, accept) => {
+      const r = verify(makeVerifier(), buildParentTx(), { suppliedOutputs });
+      expect(r.success).toBe(accept);
+    });
+  });
+
   describe('rejects (structural walk bounds)', () => {
     it('a companion outpoint pointing at vout 1 (positional convention)', () => {
       const r = verify(makeVerifier(), buildParentTx(), { vout: 1 });
@@ -296,4 +321,52 @@ describe('CompanionVerifier', () => {
       expect(r.success).toBe(false);
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// F-0068 (CL-BUG-264 + CX-DOC-022): the documented trust model must match
+// what the verifier establishes.
+//
+// AttributedToken's `attestor` is an unconstrained constructor argument and
+// only `revoke` checks a signature against it, so anyone can deploy a
+// genuine-template token naming a public allowlisted key, with any amount and
+// status 1 (the 'accepts a valid companion' test above builds exactly such a
+// token from CHARLIE's PUBLIC key alone). Step 6a therefore proves allowlist
+// membership of the ENCODED key, not that the attestor authorised issuance.
+//
+// What this proves: the example's sources and the pattern doc no longer claim
+// issuance authorisation / counterfeit-proofing / a "tested" pattern, and
+// each states the limit explicitly.
+// What this does NOT prove: any on-chain issuance binding. That property does
+// not exist in this example; closing it needs a genesis-binding design.
+// ---------------------------------------------------------------------------
+
+describe('documented trust model (F-0068)', () => {
+  const repoRoot = join(__dirname, '..', '..', '..');
+  // Strip JSDoc / line-comment leaders so a phrase wrapped across comment
+  // lines still matches, then collapse whitespace.
+  const norm = (s: string) => s.replace(/\n\s*(\*(?!\/)|\/\/)/g, ' ').replace(/\s+/g, ' ');
+  const files: Record<string, string> = {
+    'AttributedToken.runar.ts': norm(tokenSource),
+    'CompanionVerifier.runar.ts': norm(verifierSource),
+    'docs/cross-covenant-pattern.md': norm(readFileSync(join(repoRoot, 'docs', 'cross-covenant-pattern.md'), 'utf8')),
+  };
+
+  const OVERCLAIMS: RegExp[] = [
+    /who attested\/minted this token/i,
+    /defeats attribute-planting counterfeits/i,
+    /indivisible provenance/i,
+    /hand-written, tested pattern/i,
+  ];
+
+  for (const [name, text] of Object.entries(files)) {
+    it(`${name} does not claim issuance authorisation or execution coverage it lacks`, () => {
+      const hits = OVERCLAIMS.filter((re) => re.test(text)).map(String);
+      expect(hits).toEqual([]);
+    });
+
+    it(`${name} states that the attestor check is not authenticated issuance`, () => {
+      expect(/not authenticated issuance/i.test(text), `${name} lacks the explicit limit statement`).toBe(true);
+    });
+  }
 });

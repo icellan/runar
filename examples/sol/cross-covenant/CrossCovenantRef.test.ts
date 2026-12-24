@@ -36,26 +36,39 @@ describe('CrossCovenantRef (Solidity)', () => {
       expect(r.success).toBe(true);
     });
 
-    it('rejects tampered output (wrong hash)', () => {
+    // F-1252: each row mismatches exactly ONE of the two conditions the contract
+    // checks (the hash256 digest, the extracted root) and keeps the other valid.
+    // That is established here from the bytes, independently of the contract, so
+    // a row cannot pass because both conditions were broken. `success === false`
+    // alone also accepts any interpreter failure; the interpreter reports a failed
+    // assert() as exactly 'assert failed', which an arity, type or substr error does not.
+    it.each([
+      {
+        name: 'rejects tampered output (wrong hash)',
+        output: 'ff' + referencedOutput.slice(2),
+        root: stateRoot,
+        digestMatches: false,
+        rootMatches: true,
+      },
+      {
+        name: 'rejects wrong state root expectation',
+        output: referencedOutput,
+        root: '00'.repeat(32),
+        digestMatches: true,
+        rootMatches: false,
+      },
+    ])('$name', ({ output, root, digestMatches, rootMatches }) => {
+      expect(hash256hex(output) === outputHash).toBe(digestMatches);
+      // the 32 root bytes sit at byte offset 16 == hex offset 32
+      expect(output.slice(32, 96) === root).toBe(rootMatches);
       const c = TestContract.fromSource(source, { sourceScriptHash: outputHash }, FILE_NAME);
-      const tampered = 'ff' + referencedOutput.slice(2);
       const r = c.call('verifyAndExtract', {
-        referencedOutput: tampered,
-        expectedStateRoot: stateRoot,
+        referencedOutput: output,
+        expectedStateRoot: root,
         stateRootOffset: 16n,
       });
       expect(r.success).toBe(false);
-    });
-
-    it('rejects wrong state root expectation', () => {
-      const c = TestContract.fromSource(source, { sourceScriptHash: outputHash }, FILE_NAME);
-      const wrongRoot = '0000000000000000000000000000000000000000000000000000000000000000';
-      const r = c.call('verifyAndExtract', {
-        referencedOutput,
-        expectedStateRoot: wrongRoot,
-        stateRootOffset: 16n,
-      });
-      expect(r.success).toBe(false);
+      expect(r.error).toBe('assert failed');
     });
   });
 });

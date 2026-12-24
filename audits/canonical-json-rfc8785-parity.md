@@ -149,6 +149,24 @@ Go interop test
 fixture's `input_value_utf16_units` to each tier's canonicalJson and
 asserts rejection.
 
+### D7 — RESOLVED: ill-formed UTF-8 (overlong, above U+10FFFF) is rejected (F-0247)
+
+Go and Zig, whose strings are byte strings, accepted overlong sequences
+(`E0 80..9F xx`, `F0 80..8F xx xx`) and sequences above U+10FFFF
+(`F4 90..BF`, leads `F5..F7`). Go decoded and re-encoded them, so
+`E0 80 AF` was signed as `"/"`; Zig emitted them verbatim. Go also let a
+malformed sequence with a `0xEF` lead (`EF 41`) through as U+FFFD. Both
+now refuse every sequence Unicode table 3-7 calls ill-formed. Ruby
+already did (`valid_encoding?`). TS and Java strings are UTF-16, and
+Python and Rust strings are always well-formed, so the input class cannot
+reach their canonicalJson. Gated by
+`conformance/sdk-envelope/canonical-json-utf8-vectors.json`, consumed by
+`packages/runar-go/sdk_envelope_f0247_test.go` and
+`packages/runar-rb/spec/runar/sdk/f0247_canonical_utf8_spec.rb`, and
+mirrored in the F-0247 tests in `packages/runar-zig/src/sdk_envelope.zig`.
+The cross-tier differential (`conformance/fuzzer/canonical-json-differential.ts`)
+has no raw-bytes request mode, so it does not exercise these vectors.
+
 ---
 
 ## 2. Open item (not reachable on the v1 wire schema)

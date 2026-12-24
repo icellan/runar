@@ -69,6 +69,22 @@ func TestBSV21Token_Unlock_WrongKey(t *testing.T) {
 	c.Unlock(runar.SignTestMessage(runar.Bob.PrivKey), runar.Bob.PubKey)
 }
 
+// F-1036: the wrong-key case above pairs Bob's key with Bob's own valid signature,
+// so only the pubKeyHash assertion can reject it. This one holds the owner key
+// fixed (hash160 matches) and supplies a signature made by another key, so only
+// checkSig can reject it. Both panic with the same message; the pairing, not the
+// text, is what attributes each rejection to one condition.
+func TestBSV21Token_Unlock_WrongSignature(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected assertion failure for an unrelated signature with the owner key")
+		}
+	}()
+	pk := runar.Alice.PubKey
+	c := &BSV21Token{PubKeyHash: runar.Hash160(pk)}
+	c.Unlock(runar.SignTestMessage(runar.Bob.PrivKey), pk)
+}
+
 // ---------------------------------------------------------------------------
 // Rúnar compile check
 // ---------------------------------------------------------------------------

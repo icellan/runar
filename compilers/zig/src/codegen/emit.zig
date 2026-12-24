@@ -959,6 +959,13 @@ pub fn emitArtifactStamped(
                 try w.writeAll(",\"type\":");
                 try writeJsonString(w, entry.type_str);
                 try w.print(",\"index\":{d}", .{entry.index});
+                // F-0182: the constructor-argument position, i.e. the count of
+                // deploy-time properties (no initial value) declared before
+                // this field. Emitted exactly when the field's property has no
+                // initial value; `index` counts initialized properties too.
+                if (entry.initial_value == null and anf_program.properties[entry.index].initial_value == null) {
+                    try w.print(",\"ctorParamIndex\":{d}", .{ctorParamIndexOf(anf_program.properties, entry.index)});
+                }
                 if (entry.initial_value) |iv| {
                     try w.writeAll(",\"initialValue\":");
                     try emitConstValueJson(w, iv);
@@ -2057,17 +2064,18 @@ test "emitArtifact — stateful contract with state fields" {
     defer allocator.free(json);
 
     // Stateful: only non-readonly properties are state fields
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0}]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"count\",\"type\":\"bigint\",\"index\":0,\"ctorParamIndex\":0}]") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"contractName\":\"Counter\"") != null);
     // Constructor params come from the ANF constructor method
     try std.testing.expect(std.mem.indexOf(u8, json, "\"constructor\":{\"params\":[{\"name\":\"count\",\"type\":\"bigint\"}]}") != null);
 }
 
 test "emitArtifact — state field index is the property's position, as in TS" {
-    // The SDKs read stateFields[].index as the constructor-arg position
-    // (TS assembler: "property position = constructor arg index"). A readonly
-    // property ahead of a mutable one used to give the mutable field index 0,
-    // so every SDK seeded it from the readonly arg (the PubKey bytes).
+    // `index` is the property's declaration position, as in the TS assembler
+    // (ordering only). A readonly property ahead of a mutable one used to give
+    // the mutable field index 0. The SDKs seed a field from
+    // stateFields[].ctorParamIndex (F-0182), its constructor-arg position,
+    // which here is also 1 (no initialized property precedes it).
     const allocator = std.testing.allocator;
 
     var body = [_]types.StackOp{.{ .opcode = "OP_1ADD" }};
@@ -2092,7 +2100,7 @@ test "emitArtifact — state field index is the property's position, as in TS" {
     const json = try emitArtifact(allocator, stack_program, anf_program);
     defer allocator.free(json);
 
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"balance\",\"type\":\"bigint\",\"index\":1}]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"stateFields\":[{\"name\":\"balance\",\"type\":\"bigint\",\"index\":1,\"ctorParamIndex\":1}]") != null);
 }
 
 test "emitArtifact — a state field carries its property's initialValue, as in TS" {
@@ -2124,7 +2132,7 @@ test "emitArtifact — a state field carries its property's initialValue, as in 
     const json = try emitArtifact(allocator, stack_program, anf_program);
     defer allocator.free(json);
 
-    try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"playerX\",\"type\":\"PubKey\",\"index\":0}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"playerX\",\"type\":\"PubKey\",\"index\":0,\"ctorParamIndex\":0}") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"playerO\",\"type\":\"PubKey\",\"index\":1,\"initialValue\":\"02" ++ "00" ** 32 ++ "\"}") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"turn\",\"type\":\"bigint\",\"index\":2,\"initialValue\":0}") != null);
 }
@@ -2227,10 +2235,41 @@ const RegroupEntry = struct {
     initial_value: ?types.ConstValue = null,
 };
 
+/// F-0182: the `abi.constructor.params` position of the argument that seeds
+/// the property at `index`: the deploy-time properties (no initial value)
+/// declared before it, counting the expanded leaves of one FixedArray
+/// (consecutive properties whose outermost chain level names the same base)
+/// as ONE grouped parameter. No source frontend makes a FixedArray
+/// deploy-time, so the grouping only matters for a hand-built IR.
+fn ctorParamIndexOf(props: []const types.ANFProperty, index: usize) usize {
+    var n: usize = 0;
+    var j: usize = 0;
+    while (j < index and j < props.len) : (j += 1) {
+        if (props[j].initial_value != null) continue;
+        if (chainBase(props[j])) |b| {
+            if (j > 0 and props[j - 1].initial_value == null) {
+                if (chainBase(props[j - 1])) |pb| {
+                    if (std.mem.eql(u8, pb, b)) continue;
+                }
+            }
+        }
+        n += 1;
+    }
+    return n;
+}
+
+fn chainBase(p: types.ANFProperty) ?[]const u8 {
+    const chain = p.synthetic_array_chain orelse return null;
+    if (chain.len == 0) return null;
+    return chain[0].base;
+}
+
 fn regroupStateFields(allocator: std.mem.Allocator, props: []const types.ANFProperty) ![]RegroupEntry {
     var flat: std.ArrayListUnmanaged(RegroupEntry) = .empty;
-    // `index` is the property's position (= its constructor-arg index), as in
-    // the TS assembler; the SDKs seed each state field from that arg.
+    // `index` is the property's declaration position among ALL properties,
+    // initialized ones included, as in the TS assembler. It is NOT the
+    // constructor-arg position (F-0182): that is `ctorParamIndex`, emitted
+    // alongside it.
     for (props, 0..) |p, prop_idx| {
         if (p.readonly) continue;
         const chain: []const types.SyntheticArrayLevel = if (p.synthetic_array_chain) |c| c else &.{};

@@ -540,8 +540,13 @@ function evalValue(
   bindingName: string = '<anonymous>',
   scriptBytes: Record<string, number[]> = {},
 ): unknown {
+  assertAnfShape(value, bindingName);
   switch (value.kind) {
     case 'load_param':
+      // F-0004: a private helper's parameter slot holds the caller's stack
+      // item, so its raw bytes (seeded under the param name by evalMethodCall)
+      // follow the load. A public method's params have no entry: this clears.
+      aliasScriptBytes(scriptBytes, value.name, bindingName);
       return env[value.name];
 
     case 'load_prop':
@@ -632,6 +637,13 @@ function evalValue(
         }
         return undefined;
       }
+      // X-0044: `verifyRabinSig` reads each operand's STACK BYTES (the script
+      // appends 0x00 and applies OP_BIN2NUM, F-144), so it takes the threaded
+      // bytes and is exempt from the minimal-operand gate below: OP_CAT does
+      // not require a minimal encoding.
+      if (value.func === 'verifyRabinSig') {
+        return verifyRabinSigFn(value.args.map((a) => rabinOperandBytes(env[a], scriptBytes[a])));
+      }
       // D12 BM-F6: a builtin's numeric operands are consumed by numeric
       // opcodes on chain, which abort on a non-minimal encoding (`1n >> 1n`
       // leaves [0x00]) exactly as bin_op/unary_op operands do. The one
@@ -658,6 +670,10 @@ function evalValue(
         rawOutputs,
         outputs,
         anf,
+        strict,
+        value.args,
+        bindingName,
+        scriptBytes,
       );
 
     case 'if': {
@@ -678,11 +694,19 @@ function evalValue(
     }
 
     case 'loop': {
-      const { count, body, iterVar } = value;
+      const { body, iterVar } = value;
       // Iteration `i` binds `iterVar = start + i*step` (issue #121). Older ANF
       // payloads without start/step describe zero-start counting-up loops.
-      const start = (value as { start?: bigint }).start ?? 0n;
-      const step = BigInt((value as { step?: number }).step ?? 1);
+      // The artifact is JSON on the wire: the TS/Ruby compilers write these
+      // as "Nn" strings, the canonical ANF and Go as JSON numbers (F-0079).
+      const raw = value as { start?: unknown; step?: unknown; count?: unknown };
+      const start = loopInt('start', raw.start, 0n);
+      const step = loopInt('step', raw.step, 1n);
+      const countBig = loopInt('count', raw.count, undefined);
+      if (countBig < 0n || countBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error(`ANF interpreter: loop count ${countBig} is out of range`);
+      }
+      const count = Number(countBig);
       let lastVal: unknown;
       for (let i = 0; i < count; i++) {
         env[iterVar] = start + BigInt(i) * step;
@@ -776,10 +800,10 @@ function evalValue(
     case 'add_data_output': {
       // Resolve the two arg refs from env and record the data output.
       const sats = toBigInt(env[value.satoshis]);
-      const script = env[value.scriptBytes];
+      const script = outputScript(env[value.scriptBytes], 'add_data_output', bindingName);
       dataOutputs.push({
         satoshis: sats,
-        script: typeof script === 'string' ? script : '',
+        script,
       });
       return undefined;
     }
@@ -791,17 +815,17 @@ function evalValue(
       // off-chain transaction builder can emit the output at the correct
       // index. Crypto built-ins remain mocked even in strict mode.
       const sats = toBigInt(env[value.satoshis]);
-      const script = env[value.scriptBytes];
+      const script = outputScript(env[value.scriptBytes], 'add_raw_output', bindingName);
       rawOutputs.push({
         satoshis: sats,
-        script: typeof script === 'string' ? script : '',
+        script,
       });
       // Also record in the ordered state-class output list so a transaction
       // builder can emit it at the correct source-order index (finding G1).
       outputs.push({
         kind: 'raw',
         satoshis: sats,
-        script: typeof script === 'string' ? script : '',
+        script,
       });
       return undefined;
     }
@@ -858,6 +882,59 @@ function evalValue(
           `(binding '${bindingName}'). Its result cannot be computed off-chain.`,
       );
   }
+}
+
+// ---------------------------------------------------------------------------
+// F-0161: malformed ANF fails closed
+// ---------------------------------------------------------------------------
+
+/**
+ * The fields each ANF kind's arm in `evalValue` READS, and their wire shape.
+ * A missing or mistyped one used to be defaulted (`env[undefined]` computed as
+ * 0n, a missing body iterated nothing) into a state or output the deployed
+ * script never produces. Optional fields (`result_type`, `stateValues`, loop
+ * `start`/`step`, which `loopInt` decodes) are not listed. Kinds absent here
+ * read no field, or are refused by `evalValue`'s own `default` arm.
+ */
+const ANF_REQUIRED_FIELDS: Record<string, ReadonlyArray<readonly [string, 'string' | 'array']>> = {
+  load_param: [['name', 'string']],
+  load_prop: [['name', 'string']],
+  bin_op: [['op', 'string'], ['left', 'string'], ['right', 'string']],
+  unary_op: [['op', 'string'], ['operand', 'string']],
+  call: [['func', 'string'], ['args', 'array']],
+  method_call: [['method', 'string'], ['args', 'array']],
+  if: [['cond', 'string'], ['then', 'array'], ['else', 'array']],
+  loop: [['iterVar', 'string'], ['body', 'array']],
+  update_prop: [['name', 'string'], ['value', 'string']],
+  add_output: [['satoshis', 'string']],
+  add_data_output: [['satoshis', 'string'], ['scriptBytes', 'string']],
+  add_raw_output: [['satoshis', 'string'], ['scriptBytes', 'string']],
+  array_literal: [['elements', 'array']],
+};
+
+function assertAnfShape(value: ANFValue, bindingName: string): void {
+  const fields = ANF_REQUIRED_FIELDS[(value as { kind: string }).kind];
+  if (!fields) return;
+  const v = value as unknown as Record<string, unknown>;
+  for (const [field, shape] of fields) {
+    const ok = shape === 'array' ? Array.isArray(v[field]) : typeof v[field] === 'string';
+    if (!ok) {
+      throw new Error(
+        `ANF interpreter: binding '${bindingName}' of kind '${value.kind}' has a malformed ` +
+          `'${field}' field (expected ${shape === 'array' ? 'an array' : 'a string'}, got ` +
+          `${JSON.stringify(v[field]) ?? String(v[field])}). Refusing rather than defaulting it.`,
+      );
+    }
+  }
+}
+
+/** F-0161: an output's script must be a ByteString; it used to default to ''. */
+function outputScript(script: unknown, kind: string, bindingName: string): string {
+  if (typeof script === 'string') return script;
+  throw new Error(
+    `ANF interpreter: ${kind} (binding '${bindingName}') script is not a ByteString ` +
+      `(got ${typeof script}). Refusing rather than recording an empty script.`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1397,6 +1474,11 @@ function evalCall(
       return current;
     }
 
+    // F-0712: the legacy (non-RFC) WOTS+ verify, as the compiled script
+    // (`wots-codegen.ts`) computes it. It has no state effect, but without
+    // this arm every stateful method calling it was refused.
+    case 'verifyWOTS': return verifyWotsFn(args[0], args[1], args[2]);
+
     // Preimage intrinsics — return dummy values in simulation
     case 'extractAmount':
       // F-024 (R14): the spent UTXO's satoshis when the caller supplied them.
@@ -1490,7 +1572,7 @@ function evalCall(
       // made the `try/catch` guard in `contract.ts` structurally unable to
       // fire for the 76 of runar-lang's 105 builtins this interpreter does
       // not model — every EC op, every NIST P-256/P-384 op, all six SLH-DSA
-      // verifies, Rabin, `merkleRootSha256` (D16 modelled `sha256Compress`; F-274 modelled
+      // verifies, Rabin (X-0044 modelled it, in the `call` arm), `merkleRootSha256` (D16 modelled `sha256Compress`; F-274 modelled
       // `left`/`right`, above; N-171 modelled `split` the same way, above).
       // `contract.ts` then spreads the result over the
       // real state and the `undefined` wins, so a `boolean` state field fed
@@ -1501,8 +1583,9 @@ function evalCall(
       throw new Error(
         `ANF interpreter does not model the builtin '${func}'. Its result cannot be ` +
           'computed off-chain, so any state field or data output derived from it would ' +
-          'be silently wrong. Pass an explicit `newState` to `call()` if you know the ' +
-          "post-state, or add an arm for this builtin to `evalCall` in " +
+          'be silently wrong. `RunarContract.call()` refuses such a method even when an ' +
+          'explicit `newState` is passed (NEW-006: the interpreter also derives the ' +
+          "method's data outputs), so the fix is an arm for this builtin in `evalCall` in " +
           'packages/runar-sdk/src/anf-interpreter.ts.',
       );
   }
@@ -1517,6 +1600,10 @@ function evalMethodCall(
   rawOutputs: RawOutputEntry[],
   outputs: OrderedOutputEntry[],
   anf?: ANFProgram,
+  strict: StrictCtx | null = null,
+  argNames: string[] = [],
+  bindingName = '',
+  callerScriptBytes: Record<string, number[]> = {},
 ): unknown {
   // Private method calls appear in the ANF with their bodies available
   // in anf.methods. Execute the method body to compute its return value.
@@ -1543,9 +1630,34 @@ function evalMethodCall(
         methodEnv[method.params[i]!.name] = args[i];
       }
 
+      // F-0004: the helper has its own binding-name scope (`t0`, `t1`, ...),
+      // so it gets its own stack-bytes map, never the caller's. The raw bytes
+      // of each argument cross the boundary under the parameter's name.
+      const methodScriptBytes: Record<string, number[]> = {};
+      for (let i = 0; i < method.params.length && i < argNames.length; i++) {
+        const bytes = callerScriptBytes[argNames[i]!];
+        if (bytes !== undefined) methodScriptBytes[method.params[i]!.name] = bytes;
+      }
+
       // Execute the method body — pass real stateDelta so update_prop
-      // mutations in private methods are captured
-      evalBindings(method.body, methodEnv, stateDelta, dataOutputs, rawOutputs, outputs, anf);
+      // mutations in private methods are captured. F-0004: the helper runs
+      // under the CALLER's mode. Dropping `strict` here ran every helper
+      // lenient: its asserts were skipped and, with `realCrypto` gone, its
+      // checkSig / checkMultiSig / checkPreimage returned the mock `true`.
+      evalBindings(
+        method.body, methodEnv, stateDelta, dataOutputs, rawOutputs, outputs, anf, strict, methodScriptBytes,
+      );
+
+      // The call's value IS the helper's last binding: carry its raw bytes out
+      // (or clear a stale entry under the caller's binding name).
+      const returnBytes = method.body.length > 0
+        ? methodScriptBytes[method.body[method.body.length - 1]!.name]
+        : undefined;
+      if (returnBytes !== undefined) {
+        callerScriptBytes[bindingName] = returnBytes;
+      } else {
+        delete callerScriptBytes[bindingName];
+      }
 
       // Propagate property changes back to the caller's env
       for (const prop of anf.properties) {
@@ -1572,6 +1684,63 @@ function evalMethodCall(
 // Hash helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * X-0044: the exact stack bytes of a `verifyRabinSig` operand. A numeric value
+ * is its threaded bytes when a byte-array op produced it, else its minimal
+ * Script-number encoding; a ByteString is its raw bytes (a digit-only hex
+ * padding such as "10" is bytes, never decimal).
+ */
+function rabinOperandBytes(v: unknown, threaded: number[] | undefined): number[] {
+  if (threaded !== undefined) return threaded;
+  if (typeof v === 'string' && !/^-?\d+n$/.test(v)) {
+    const bytes = toByteArray(v);
+    if (bytes === null) throw new Error(`verifyRabinSig: operand ${JSON.stringify(v)} is not hex-encoded bytes`);
+    return bytes;
+  }
+  if (v === undefined) throw new Error('verifyRabinSig: missing operand');
+  // N1 (X-0044 round 2): anything but a number or a hex string (a Uint8Array,
+  // a number[]) used to fall through to toBigInt and read as 0. Refuse it.
+  if (typeof v !== 'bigint' && typeof v !== 'number' && typeof v !== 'boolean' && typeof v !== 'string') {
+    throw new Error(`verifyRabinSig: unsupported operand of type ${Object.prototype.toString.call(v)}`);
+  }
+  return minimalScriptNumberBytes(toBigInt(v));
+}
+
+/**
+ * X-0044: real Rabin verification, as the compiled script computes it
+ * (`rabin-codegen.ts`) and as the runar-testing reference interpreter answers:
+ * `(sig^2 + padding) mod n == SHA256(msg) mod n`, with sig, padding and n read
+ * as UNSIGNED little-endian integers of their stack bytes (F-144).
+ *
+ * Round 2 (review B1): where the compiled script ABORTS this throws, in every
+ * mode, instead of answering false. Measured on the real Spend engine, the
+ * script aborts at exactly two OP_VERIFY gates, in this order: padding >=
+ * 65536 (BUG-010) and sig >= n (F-368; n = 0 always trips it, so OP_MOD never
+ * sees a zero modulus). Answering false let `!verifyRabinSig(..)` and the
+ * any-of-N `verifyRabinSig(k1) || verifyRabinSig(k2)` report a spend valid that
+ * the chain rejects.
+ */
+function verifyRabinSigFn(operands: number[][]): boolean {
+  if (operands.length !== 4) throw new Error(`verifyRabinSig: expected 4 operands, got ${operands.length}`);
+  const [msg, sigBytes, padBytes, nBytes] = operands as [number[], number[], number[], number[]];
+  const unsignedLE = (b: number[]): bigint => {
+    let r = 0n;
+    for (let i = b.length - 1; i >= 0; i--) r = (r << 8n) | BigInt(b[i]!);
+    return r;
+  };
+  const n = unsignedLE(nBytes);
+  const padding = unsignedLE(padBytes);
+  if (padding >= 65536n) {
+    throw new Error('verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)');
+  }
+  const sig = unsignedLE(sigBytes);
+  if (sig >= n) {
+    throw new Error('verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)');
+  }
+  const digest = unsignedLE(Hash.sha256(msg));
+  return (sig * sig + padding) % n === digest % n;
+}
+
 function hashFn(
   name: 'sha256' | 'hash256' | 'hash160' | 'ripemd160',
   input: unknown,
@@ -1586,6 +1755,70 @@ function hashFn(
     case 'ripemd160': result = Hash.ripemd160(bytes); break;
   }
   return Utils.toHex(result);
+}
+
+// ---------------------------------------------------------------------------
+// F-0712: verifyWOTS (legacy simplified WOTS+, w=16, n=32, len=67), the same
+// algorithm as runar-testing/src/crypto/wots.ts and the compiled script
+// (packages/runar-compiler/src/passes/wots-codegen.ts). Where the script
+// ABORTS this throws instead of answering false, so `!verifyWOTS(..)` or an
+// any-of-N `||` can never report a spend the chain rejects:
+//   - the public key is OP_SPLIT at 32: shorter than 32 bytes aborts;
+//   - the signature size is pinned by OP_SIZE <2144> OP_EQUALVERIFY (R-135).
+// Otherwise the verdict is OP_EQUAL of the recomputed root against pk[32..],
+// so a key of any other length (>= 32) is a plain false.
+// ---------------------------------------------------------------------------
+
+const WOTS_W = 16;
+const WOTS_N = 32;
+const WOTS_LEN1 = 64;
+const WOTS_LEN2 = 3;
+const WOTS_LEN = WOTS_LEN1 + WOTS_LEN2;
+
+function wotsOperandBytes(v: unknown, what: string): number[] {
+  if (typeof v !== 'string' || v.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(v)) {
+    throw new Error(`verifyWOTS: ${what} must be hex-encoded bytes`);
+  }
+  return Utils.toArray(v, 'hex');
+}
+
+function verifyWotsFn(msgArg: unknown, sigArg: unknown, pkArg: unknown): boolean {
+  const msg = wotsOperandBytes(msgArg, 'msg');
+  const sig = wotsOperandBytes(sigArg, 'sig');
+  const pk = wotsOperandBytes(pkArg, 'pubkey');
+  if (pk.length < WOTS_N) {
+    throw new Error(
+      `verifyWOTS: public key is ${pk.length} bytes, shorter than the ${WOTS_N}-byte pubSeed split, the script aborts here (OP_SPLIT)`,
+    );
+  }
+  if (sig.length !== WOTS_LEN * WOTS_N) {
+    throw new Error(
+      `verifyWOTS: signature is ${sig.length} bytes, not ${WOTS_LEN * WOTS_N}, the script aborts here (OP_EQUALVERIFY)`,
+    );
+  }
+  const pubSeed = pk.slice(0, WOTS_N);
+  const pkRoot = pk.slice(WOTS_N);
+  const msgHash = Hash.sha256(msg);
+  const digits: number[] = [];
+  for (const b of msgHash) digits.push((b >> 4) & 0x0f, b & 0x0f);
+  let csum = 0;
+  for (const d of digits) csum += WOTS_W - 1 - d;
+  const csumDigits: number[] = [];
+  for (let i = WOTS_LEN2 - 1; i >= 0; i--) {
+    csumDigits[i] = csum % WOTS_W;
+    csum = Math.floor(csum / WOTS_W);
+  }
+  digits.push(...csumDigits);
+  const endpoints: number[] = [];
+  for (let i = 0; i < WOTS_LEN; i++) {
+    let x = sig.slice(i * WOTS_N, (i + 1) * WOTS_N);
+    for (let j = digits[i]!; j < WOTS_W - 1; j++) {
+      x = Hash.sha256([...pubSeed, i, j, ...x]);
+    }
+    endpoints.push(...x);
+  }
+  const root = Hash.sha256(endpoints);
+  return root.length === pkRoot.length && root.every((b, i) => b === pkRoot[i]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1689,6 +1922,21 @@ function sha256FinalizeFn(stateArg: unknown, remainingArg: unknown, bitLenArg: u
 // Numeric helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Strictly decode a loop field (`start` / `step` / `count`) from its wire
+ * shape: a bigint, a safe-integer JSON number, or a decimal string with an
+ * optional `n` suffix. `undefined` (field absent) takes `fallback`; anything
+ * else, including null, a float, or a number past 2^53 whose precision
+ * JSON.parse already lost, is refused rather than coerced (F-0079).
+ */
+function loopInt(field: string, v: unknown, fallback: bigint | undefined): bigint {
+  if (v === undefined && fallback !== undefined) return fallback;
+  if (typeof v === 'bigint') return v;
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
+  if (typeof v === 'string' && /^-?\d+n?$/.test(v)) return BigInt(v.endsWith('n') ? v.slice(0, -1) : v);
+  throw new Error(`ANF interpreter: loop ${field} ${JSON.stringify(v) ?? String(v)} is not an integer`);
+}
+
 function toBigInt(v: unknown): bigint {
   if (typeof v === 'bigint') return v;
   if (typeof v === 'number') return BigInt(v);
@@ -1698,7 +1946,9 @@ function toBigInt(v: unknown): bigint {
     if (/^-?\d+n$/.test(v)) return BigInt(v.slice(0, -1));
     // Handle plain numeric strings
     if (/^-?\d+$/.test(v)) return BigInt(v);
-    return 0n;
+    // F-0161: a non-numeric string read as a number used to become 0n, a
+    // value the script never computes. Refuse it.
+    throw new Error(`ANF interpreter: ${JSON.stringify(v)} is not a number and cannot be read as one`);
   }
   return 0n;
 }

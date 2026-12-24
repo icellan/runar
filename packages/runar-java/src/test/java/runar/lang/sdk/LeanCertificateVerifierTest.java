@@ -83,7 +83,7 @@ class LeanCertificateVerifierTest {
                 List.of()
             ),
             "517551", "OP_1 OP_DROP OP_1", "",
-            List.of(new RunarArtifact.StateField("count", "bigint", 0, null, null)),
+            List.of(new RunarArtifact.StateField("count", "bigint", 0, 0, null, null)),
             List.of(), List.of(), null, List.of(), null, List.of(), List.of(), null,
             new RunarArtifact.LeanCertificate(cert.theorem(), "direct", "fold-off", 0, false, stSha)
         );

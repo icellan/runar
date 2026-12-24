@@ -522,7 +522,7 @@ module RunarCompiler
         15.times do
           emit.call(_make_stack_op(op: "over"))
           emit.call(_make_stack_op(op: "opcode", code: "OP_0NOTEQUAL"))
-          emit.call(_make_stack_op(op: "if", then_ops: then_ops))
+          emit.call(_make_stack_op(op: "if", then: then_ops))
         end
 
         emit.call(_make_stack_op(op: "drop"))
@@ -708,7 +708,7 @@ module RunarCompiler
           then_branch = [_make_stack_op(op: "opcode", code: "OP_CAT")] + mk_tweak_ops
           else_branch = [_make_stack_op(op: "swap"), _make_stack_op(op: "opcode", code: "OP_CAT")] + mk_tweak_ops
 
-          emit.call(_make_stack_op(op: "if", then_ops: then_branch, else_: else_branch))
+          emit.call(_make_stack_op(op: "if", then: then_branch, else_: else_branch))
         end
 
         emit.call(_make_stack_op(op: "opcode", code: "OP_FROMALTSTACK"))
@@ -849,7 +849,7 @@ module RunarCompiler
             then_branch = [_make_stack_op(op: "opcode", code: "OP_CAT")] + mk_fors_ops
             else_branch = [_make_stack_op(op: "swap"), _make_stack_op(op: "opcode", code: "OP_CAT")] + mk_fors_ops
 
-            emit.call(_make_stack_op(op: "if", then_ops: then_branch, else_: else_branch))
+            emit.call(_make_stack_op(op: "if", then: then_branch, else_: else_branch))
           end
 
           # Drop idx from alt
@@ -880,9 +880,13 @@ module RunarCompiler
       # =================================================================
       # 8. Hmsg -- Message Digest (MGF1-SHA-256)
       # =================================================================
-      # FIPS 205 Section 11.2.1:
+      # FIPS 205 Section 11.2.1 (the 128s/128f sets only):
       #   H_msg(R, PK.seed, PK.root, M) =
       #     MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M), m)
+      # For the 192/256 sets FIPS 205 Section 11.2.2 uses MGF1-SHA-512 and SHA-512
+      # here. This emitter uses the SHA-256 formula for them too (SHA-256-only
+      # variant, not FIPS 205, #137: Bitcoin Script has no OP_SHA512), so a standard
+      # 192/256 signature will not verify. See docs/language-reference.md.
       # The `R || PK.seed` prefix on the MGF1 seed is mandatory -- it mitigates
       # multi-target long-message second-preimage attacks. Omitting it was half
       # of issue #137 (the other half was the WOTS_PK key-pair address).

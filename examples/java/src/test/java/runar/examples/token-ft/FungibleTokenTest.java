@@ -72,4 +72,46 @@ class FungibleTokenTest {
         sim.call("transfer", SIG, BOB, Bigint.of(250), Bigint.of(1));
         assertEquals(2, sim.outputs().size());
     }
+
+    // F-1157: the funding guard (outputSatoshis >= 1). Each rejection is paired with
+    // the accepted call that differs only in outputSatoshis. Merge is not covered
+    // here: it needs a valid companion-parent fixture, which this suite has none of.
+    @Test
+    void transferRejectsZeroAndNegativeFunding() {
+        FungibleToken ok = new FungibleToken(ALICE, Bigint.of(1000), Bigint.ZERO, TOKEN_ID);
+        ContractSimulator okSim = ContractSimulator.stateful(ok);
+        okSim.call("transfer", SIG, BOB, Bigint.of(300), Bigint.of(1));
+        for (ContractSimulator.Output out : okSim.outputs()) {
+            assertEquals(java.math.BigInteger.ONE, out.satoshis);
+        }
+
+        for (long funding : new long[] {0, -1}) {
+            FungibleToken c = new FungibleToken(ALICE, Bigint.of(1000), Bigint.ZERO, TOKEN_ID);
+            ContractSimulator sim = ContractSimulator.stateful(c);
+            assertThrows(
+                AssertionError.class,
+                () -> sim.call("transfer", SIG, BOB, Bigint.of(300), Bigint.of(funding)),
+                "funding " + funding
+            );
+        }
+    }
+
+    @Test
+    void sendRejectsZeroAndNegativeFunding() {
+        FungibleToken ok = new FungibleToken(ALICE, Bigint.of(500), Bigint.ZERO, TOKEN_ID);
+        ContractSimulator okSim = ContractSimulator.stateful(ok);
+        okSim.call("send", SIG, BOB, Bigint.of(1));
+        assertEquals(1, okSim.outputs().size());
+        assertEquals(java.math.BigInteger.ONE, okSim.outputs().get(0).satoshis);
+
+        for (long funding : new long[] {0, -1}) {
+            FungibleToken c = new FungibleToken(ALICE, Bigint.of(500), Bigint.ZERO, TOKEN_ID);
+            ContractSimulator sim = ContractSimulator.stateful(c);
+            assertThrows(
+                AssertionError.class,
+                () -> sim.call("send", SIG, BOB, Bigint.of(funding)),
+                "funding " + funding
+            );
+        }
+    }
 }

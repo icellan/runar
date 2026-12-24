@@ -63,6 +63,7 @@ def pin_fixture_contract(script: str) -> RunarContract:
                 'name': 'memo',
                 'type': 'ByteString',
                 'index': 0,
+                'ctorParamIndex': 0,
                 'encoding': 'pushdata',
                 'byteOffset': 0,
             },

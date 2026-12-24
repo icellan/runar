@@ -72,8 +72,15 @@ module Runar
     # +fixed_array+ mirrors +ABIParam#fixed_array+ — it is set when the field
     # represents an expanded +FixedArray<T, N>+ so the SDK can flatten/unflatten
     # values across the underlying scalar slots during state (de)serialisation.
-    StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, keyword_init: true) do
-      def initialize(name:, type:, index:, initial_value: nil, fixed_array: nil)
+    #
+    # +index+ is the declaration position among ALL (expanded) properties,
+    # initialized ones included: ordering only, not a constructor-argument
+    # position. +ctor_param_index+ (F-0182) is the position in
+    # +abi.constructor_params+ of the argument that seeds the field at deploy;
+    # the compiler sets it exactly when +initial_value+ is absent.
+    StateField = Struct.new(:name, :type, :index, :initial_value, :fixed_array, :ctor_param_index,
+                            keyword_init: true) do
+      def initialize(name:, type:, index:, initial_value: nil, fixed_array: nil, ctor_param_index: nil)
         super
       end
     end
@@ -226,7 +233,8 @@ module Runar
             type: sf['type'],
             index: sf['index'],
             initial_value: sf['initialValue'],
-            fixed_array: _parse_fixed_array(sf['fixedArray'])
+            fixed_array: _parse_fixed_array(sf['fixedArray']),
+            ctor_param_index: sf['ctorParamIndex']
           )
         end
 

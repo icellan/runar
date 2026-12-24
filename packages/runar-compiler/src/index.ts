@@ -124,7 +124,8 @@ import { expandFixedArrays } from './passes/03b-expand-fixed-arrays.js';
 import { injectContinuationBinding } from './passes/continuation-binding.js';
 import { lowerToANF } from './passes/04-anf-lower.js';
 import { assertIrPreimageRules, assertIrUniqueMethodNames } from './passes/ir-preimage-rules.js';
-import { lowerToStack, bakedPropPushOrigin } from './passes/05-stack-lower.js';
+import { assertIrSighashUsage } from './passes/ir-sighash-usage.js';
+import { lowerToStack, bakedPropPushOrigin, methodCallTargetMessage } from './passes/05-stack-lower.js';
 import { emit } from './passes/06-emit.js';
 import { optimizeStackIR } from './optimizer/peephole.js';
 import { optimizeEC } from './optimizer/anf-ec.js';
@@ -137,8 +138,9 @@ import { MAX_LOOP_COUNT } from './ir/index.js';
 import { assertRequiredIrFields } from './ir/anf-required-fields.js';
 import { assertSyntheticArrayChains } from './ir/synthetic-array-chain.js';
 import { assertRabinKeyProvenance } from './ir/rabin-key-provenance.js';
+import { assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
 import { builtinArityViolation } from './ir/builtin-arity.js';
-import { isReservedIrName, reservedNameMessage } from './passes/reserved-names.js';
+import { isReservedIrName, reservedNameMessage, isInjectedParamName } from './passes/reserved-names.js';
 import { assertIrContinuationBinding, assertIrStatefulScaffolding } from './passes/stateful-scaffold.js';
 import { assertIrNoDroppedContinuation } from './passes/continuation-rules.js';
 import { assertIrLocktimeDomain } from './passes/locktime-domain.js';
@@ -675,6 +677,9 @@ export function compileFromANF(
   // a method up by name (the source path's validator already refuses it).
   assertIrUniqueMethodNames(anf);
 
+  // F-0173: a method_call must name a private method.
+  assertIrMethodCallTargets(anf);
+
   // N-071: IR input skips 02-validate, whose endsWithAssert rule is what makes
   // a public method's script a covenant. Stack lowering leaves the method's
   // last binding as the script result, so a body of [] compiled to an EMPTY
@@ -717,10 +722,20 @@ export function compileFromANF(
   // stateful programs alike); see locktime-domain.ts.
   assertIrLocktimeDomain(anf);
 
+  // F-0128: IR input skips 02-validate's @sighash field-usage rules (#123):
+  // a relaxed sigHashType must not read a preimage field it zeroes or bind an
+  // output it does not commit to; see ir-sighash-usage.ts.
+  assertIrSighashUsage(anf, irParentClass);
+
   // D25: a StatefulSmartContract's continuations must be bound to their input
   // (SINGLE, or the hidden spent-outpoint field); checked last among the IR
   // frontend rules so every earlier, more specific diagnostic keeps precedence.
   if (irParentClass === 'StatefulSmartContract') assertIrContinuationBinding(anf);
+
+  // F-0164 S2: every operand names an earlier binding on its path. Last among
+  // the IR rules, so every earlier one keeps its own diagnostic; see
+  // ir/ir-ref-scope.ts. (S1, unique property names, runs after lowering.)
+  assertIrRefScope(anf);
 
   // Bake constructor args into ANF properties so stack lowering emits real
   // values instead of OP_0 placeholders.
@@ -756,6 +771,9 @@ export function compileFromANF(
   const optimizedAnf = opts.disableEcOptimizer ? anf : optimizeEC(anf);
 
   const stackProgram = lowerToStack(optimizedAnf);
+  // F-0164 S1: unique property names, after lowering so a refusal lowering
+  // raises (an unknown builtin such as bn254MultiPairing3) keeps its message.
+  assertIrUniquePropertyNames(anf);
   if (!opts.disablePeephole) {
     for (const method of stackProgram.methods) {
       method.ops = optimizeStackIR(method.ops);
@@ -808,6 +826,32 @@ function forEachIrBinding(bindings: ANFBinding[], fn: (v: ANFBinding['value']) =
     fn(b.value);
     const v = b.value as { then?: ANFBinding[]; else?: ANFBinding[]; body?: ANFBinding[] };
     for (const nested of [v.then, v.else, v.body]) if (nested) forEachIrBinding(nested, fn);
+  }
+}
+
+/**
+ * F-0173 (CL-BUG-078): stack lowering used to resolve a `method_call` that
+ * names no private method as the BUILTIN of that name, as if the node were a
+ * `call`. Every IR rule that guards a builtin (F-286 Rabin key provenance, D14
+ * extractors, D26 locktime pin, arity, `super` only in the constructor) is
+ * keyed on kind `call`, so the `method_call` spelling compiled past all of
+ * them to the same bytes (a spender-supplied Rabin modulus forged any
+ * signature). The lowerer now refuses that fall-through itself (the source
+ * path reaches it through `this.<publicName>(...)`); this gate refuses it
+ * earlier on IR input, at any depth, in every method, naming the method. No
+ * name is exempt: `this.getStateScript()` lowers to the `get_state_script`
+ * kind, never to a `method_call`. Shared diagnostic, 7 tiers.
+ */
+function assertIrMethodCallTargets(program: ANFProgram): void {
+  const privates = new Set(
+    program.methods.filter((m) => !m.isPublic && m.name !== 'constructor').map((m) => m.name),
+  );
+  for (const m of program.methods) {
+    forEachIrBinding(m.body, (v) => {
+      if (v.kind === 'method_call' && !privates.has(v.method)) {
+        throw new Error(`IR validation: method '${m.name}': ${methodCallTargetMessage(v.method)}`);
+      }
+    });
   }
 }
 
@@ -1009,6 +1053,24 @@ function assertIrParentClassRules(program: ANFProgram): NonNullable<ANFProgram['
       }
     });
   }
+
+  // F-0171: a binding NAMED like a compiler-injected parameter is how a write
+  // to that parameter lowers (`txPreimage = fake` binds `txPreimage`), and
+  // every later `load_param` of it then reads the binding -- the auto-injected
+  // continuation check included. No lowering mints such a binding.
+  const stateful = pc === 'StatefulSmartContract';
+  const refuseInjectedBindings = (method: string, bindings: ANFBinding[]): void => {
+    for (const b of bindings) {
+      if (isInjectedParamName(b.name, stateful)) {
+        throw new Error(
+          `IR validation: method '${method}': cannot assign to compiler-injected parameter '${b.name}'; it is read-only`,
+        );
+      }
+      const v = b.value as { then?: ANFBinding[]; else?: ANFBinding[]; body?: ANFBinding[] };
+      for (const nested of [v.then, v.else, v.body]) if (nested) refuseInjectedBindings(method, nested);
+    }
+  };
+  for (const m of program.methods) refuseInjectedBindings(m.name, m.body);
   return pc;
 }
 

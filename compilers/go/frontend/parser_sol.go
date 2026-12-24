@@ -18,6 +18,10 @@ func ParseSolidity(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+	if res := loneCRGuardResult(source); res != nil {
+		return res
+	}
 	return withNestingLimit(func() *ParseResult { return parseSolSurface(source, fileName) })
 }
 
@@ -1358,6 +1362,10 @@ func (p *solParser) parseSolVarDecl(loc SourceLocation) Statement {
 	if p.match(solTokAssign) {
 		init = p.parseSolExpression()
 	} else {
+		// F-0260: refused (spec/grammar.md requires an initializer); the
+		// zero placeholder only keeps the AST well-formed after the error.
+		declLoc := loc
+		p.errors = append(p.errors, Diagnostic{Message: MissingInitializerMsg(varName), Severity: SeverityError, Loc: &declLoc})
 		init = BigIntLiteral{Value: big.NewInt(0)}
 	}
 

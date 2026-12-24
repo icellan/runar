@@ -79,7 +79,35 @@ describe('LoopShapes (a non-zero loop start)', () => {
       constructorArgs: { target: SUM },
     });
     expect(r.agrees, `interpreter=${r.interpreterAccepted} vm=${r.vmAccepted}`).toBe(true);
+    // F-0850: agreement alone is satisfied by BOTH engines rejecting. Pin the
+    // expected verdict of each.
+    expect(r.interpreterAccepted, 'the interpreter must accept seed + 18').toBe(true);
+    expect(r.vmAccepted, 'the compiled script must accept seed + 18 on ScriptVM').toBe(true);
   });
+
+  // F-0850: each engine pinned independently on accepting and rejecting
+  // targets, including the two named wrong answers (dropped start: 6, dropped
+  // init: 21) and an off-by-one either side.
+  it.each([
+    ['seed + 18 is accepted', SUM, true],
+    ['seed + 17 is rejected', SUM - 1n, false],
+    ['seed + 19 is rejected', SUM + 1n, false],
+    ['6 is rejected (dropped start)', 6n, false],
+    ['21 is rejected (dropped init)', 21n, false],
+  ] as Array<[string, bigint, boolean]>)(
+    'differential: %s by BOTH the interpreter and the ScriptVM',
+    (_name, target, accepted) => {
+      const r = runDifferentialExecution({
+        source,
+        fileName: FILE,
+        method: 'verify',
+        args: [0n],
+        constructorArgs: { target },
+      });
+      expect(r.interpreterAccepted, `interpreter (vm=${r.vmAccepted})`).toBe(accepted);
+      expect(r.vmAccepted, `vm (interpreter=${r.interpreterAccepted})`).toBe(accepted);
+    },
+  );
 });
 
 /**

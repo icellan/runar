@@ -27,7 +27,7 @@
 //!
 //! ### Important Notes
 //!   - No Sig param — pure mathematical proof, not ECDSA
-//!   - s is a 256-bit scalar, passed as SdkValue::Bytes (script number hex)
+//!   - s is a 256-bit scalar, passed as SdkValue::BigInt
 //!     since SdkValue::Int only supports i64
 //!   - Uses k256 crate for EC arithmetic in the test helper
 //!
@@ -38,7 +38,7 @@
 //! Tests without the gate (pure compile/script-size checks) run by default.
 
 use crate::helpers::*;
-use crate::helpers::crypto::{ec_mul_gen_point, generate_schnorr_proof_fs};
+use crate::helpers::crypto::{ec_mul_gen_point, generate_schnorr_proof_fs, script_num_hex_to_bigint};
 use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
 
 #[test]
@@ -147,13 +147,13 @@ fn test_schnorr_zkp_spend_valid_proof() {
         .expect("deploy failed");
 
     // Spend by calling verify(rPoint, s)
-    // s is a 256-bit scalar — use SdkValue::Bytes with script number encoding
+    // s is a 256-bit scalar — pass it as SdkValue::BigInt
     let (spend_txid, _tx) = contract
         .call(
             "verify",
             &[
                 SdkValue::Bytes(r_point_hex),   // R point (64-byte hex)
-                SdkValue::Bytes(s_script_hex),  // s as LE signed-magnitude script number
+                SdkValue::BigInt(script_num_hex_to_bigint(&s_script_hex)),  // s
             ],
             &mut provider,
             &*signer,
@@ -190,14 +190,14 @@ fn test_schnorr_zkp_invalid_s_rejected() {
         .expect("deploy failed");
 
     // Tamper: use a completely wrong s value
-    let tampered_s = "0100".to_string(); // s=1 (very wrong)
+    let tampered_s: i64 = 1; // s=1 (very wrong)
 
     let probe = provider.rejection_probe();
     let result = contract.call(
         "verify",
         &[
             SdkValue::Bytes(r_point_hex),
-            SdkValue::Bytes(tampered_s),
+            SdkValue::Int(tampered_s),
         ],
         &mut provider,
         &*signer,

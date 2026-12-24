@@ -358,7 +358,7 @@ test "TicTacToe_JoinAfterPlayingRejected" {
         },
         rpc_provider.provider(),
         signer_intruder.signer(),
-        .{ .satoshis = 3 * bet_amount }, // paid (N-027): only the status guard can reject it
+        .{ .satoshis = 3 * bet_amount }, // paid (N-027); rejected by the status guard and by F-0097 (input 2 * bet != bet)
     );
 
     if (second_join_result) |txid| {

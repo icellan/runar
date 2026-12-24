@@ -67,4 +67,43 @@ module CodegenTestHelpers
     end
     opcodes
   end
+
+  # F-0015: count OP_IF structures whose then-arm emitted NO bytes at all, i.e.
+  # an OP_IF directly followed by OP_ELSE or OP_ENDIF. Returns
+  # [OP_IF count, empty-then-arm count]. Push-data is walked (not skipped
+  # silently) so that `OP_IF <push> OP_ELSE` is not mistaken for an empty arm.
+  def if_arm_census(hex)
+    bytes = hex.scan(/../).map { |b| b.to_i(16) }
+    ifs = 0
+    empty = 0
+    i = 0
+    while i < bytes.length
+      b = bytes[i]
+      if b >= 1 && b <= 75
+        i += 1 + b
+      elsif b == 0x4c
+        i += 2 + bytes[i + 1]
+      elsif b == 0x4d
+        i += 3 + (bytes[i + 1] | (bytes[i + 2] << 8))
+      elsif b == 0x4e
+        i += 5 + (bytes[i + 1] | (bytes[i + 2] << 8) | (bytes[i + 3] << 16) | (bytes[i + 4] << 24))
+      else
+        if b == 0x63 # OP_IF
+          ifs += 1
+          empty += 1 if [0x67, 0x68].include?(bytes[i + 1]) # OP_ELSE / OP_ENDIF
+        end
+        i += 1
+      end
+    end
+    [ifs, empty]
+  end
+
+  # F-0015: every key used by any StackOp at any nesting depth.
+  def stack_op_keys(ops, acc = {})
+    ops.each do |op|
+      op.each_key { |k| acc[k] = true }
+      %i[then then_ops else_ops].each { |k| stack_op_keys(op[k], acc) if op[k].is_a?(Array) }
+    end
+    acc.keys
+  end
 end

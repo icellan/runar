@@ -15,6 +15,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"fmt"
 	"math"
 )
 
@@ -657,7 +658,15 @@ func SLHKeygen(params SLHParams, seed []byte) SLHKeyPair {
 	s := seed
 	if s == nil {
 		s = make([]byte, 3*n)
-		rand.Read(s)
+		// F-0324: the error used to be discarded, leaving an all-zero seed.
+		if _, err := rand.Read(s); err != nil {
+			panic(fmt.Sprintf("SLHKeygen: reading a random seed failed: %v", err))
+		}
+	}
+	// F-0324: a short seed used to panic with an unrelated slice-bounds error,
+	// and a long one was silently truncated (two seeds, one key).
+	if len(s) != 3*n {
+		panic(fmt.Sprintf("SLHKeygen: seed must be %d bytes (3n), got %d", 3*n, len(s)))
 	}
 
 	skSeed := s[0:n]
@@ -681,6 +690,13 @@ func SLHSign(params SLHParams, msg, sk []byte) []byte {
 	hp := params.HP
 	k := params.K
 	a := params.A
+
+	// F-0324: sk is SK.seed || SK.prf || PK.seed || PK.root. A short one used
+	// to panic with an unrelated slice-bounds error (or, with spare capacity,
+	// read past its length), and a long one signed with its first 4n bytes.
+	if len(sk) != 4*n {
+		panic(fmt.Sprintf("SLHSign: sk must be %d bytes (4n), got %d", 4*n, len(sk)))
+	}
 
 	skSeed := sk[0:n]
 	skPrf := sk[n : 2*n]

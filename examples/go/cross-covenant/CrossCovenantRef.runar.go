@@ -9,10 +9,10 @@ import runar "github.com/icellan/runar/packages/runar-go"
 //
 // How it works:
 //  1. The unlocking script passes the referenced output data as a parameter
-//  2. The covenant hashes it and compares against a known script hash
-//  3. If the hash matches, the data is authentic — extract fields from it
+//  2. The covenant hashes it and compares against a digest fixed at construction
+//  3. A match is byte authentication against that digest only; it does not show where the bytes came from
 //
-// Use cases:
+// Use cases (each also needs the digest bound to a real output, which this contract cannot check):
 //   - Bridge covenant reading state covenant's state root
 //   - Side-chain anchor verifying main-chain commitments
 //   - Oracle covenant referencing price feed covenant's data
@@ -23,11 +23,11 @@ type CrossCovenantRef struct {
 
 // VerifyAndExtract verifies a referenced output and extracts a 32-byte state root.
 func (c *CrossCovenantRef) VerifyAndExtract(referencedOutput, expectedStateRoot runar.ByteString, stateRootOffset runar.Bigint) {
-	// Step 1: Hash the referenced output and verify it matches the known script hash.
+	// Step 1: Hash the referenced output and verify it matches the committed hash256 digest. The digest is the hash256 of the whole argument, every byte of it.
 	outputHash := runar.Hash256(referencedOutput)
 	runar.Assert(outputHash == c.SourceScriptHash)
 
-	// Step 2: Extract the state root from the referenced output.
+	// Step 2: Extract the state root from the referenced output. Offsets count from byte 0 of the hashed bytes (not script-relative); no output framing is parsed.
 	stateRoot := runar.Substr(referencedOutput, stateRootOffset, 32)
 
 	// Step 3: Verify the extracted state root matches the expected value.

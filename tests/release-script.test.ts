@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -149,6 +149,108 @@ describe('scripts/release.sh — dry-run command plan', () => {
   });
 });
 
+// F-0735 (CX-BUG-025): the test above checks the tag push with
+// `toContain(`v${VERSION}`)` on the same string that it checks for
+// `compilers/go/v${VERSION}` and `packages/runar-go/v${VERSION}`. Both Go
+// refs CONTAIN the main `v${VERSION}` substring, so a push of the two Go tags
+// alone satisfies all three assertions and the main release tag could go
+// missing unnoticed. It also asserts the Go tags are created, but not that
+// they are created BEFORE the push that publishes them.
+//
+// `tagPushProblems` compares the push's complete ref arguments against the
+// exact expected set and checks the creation order. What this proves: the real
+// plan satisfies it, and synthetic plans that (a) push both Go refs and omit
+// the main ref, (b) push an extra or duplicated ref, (c) create a Go tag after
+// the push, or (d) never create one, are each reported. What it does not
+// prove: that the tags point at the right commit, or that bump-version.sh
+// really creates the main tag (the delegation test above pins that).
+function tagPushProblems(steps: string[], version: string): string[] {
+  const problems: string[] = [];
+  const goTags = [`compilers/go/v${version}`, `packages/runar-go/v${version}`];
+  const expected = [`v${version}`, ...goTags].sort();
+
+  const pushes = steps
+    .map((s, i) => [i, s] as const)
+    .filter(([, s]) => /^git push origin(\s|$)/.test(s));
+  if (pushes.length !== 1) {
+    problems.push(`expected exactly one tag push, found ${pushes.length}`);
+    return problems;
+  }
+  const [pushIdx, pushStep] = pushes[0]!;
+  const refs = pushStep.split(/\s+/).slice(3).sort();
+  if (JSON.stringify(refs) !== JSON.stringify(expected)) {
+    problems.push(`tag push refs [${refs.join(', ')}] != expected [${expected.join(', ')}]`);
+  }
+  for (const tag of goTags) {
+    const created = steps.map((s, i) => (s === `git tag ${tag}` ? i : -1)).filter((i) => i >= 0);
+    if (created.length !== 1) {
+      problems.push(`expected exactly one \`git tag ${tag}\`, found ${created.length}`);
+    } else if (created[0]! >= pushIdx) {
+      problems.push(`\`git tag ${tag}\` (step ${created[0]}) does not precede the tag push (step ${pushIdx})`);
+    }
+  }
+  return problems;
+}
+
+describe('scripts/release.sh — the tag push carries exactly the three release tags (F-0735)', () => {
+  const V = VERSION;
+  const good = [
+    'scripts/bump-version.sh ' + V,
+    `git tag compilers/go/v${V}`,
+    `git tag packages/runar-go/v${V}`,
+    'git push',
+    `git push origin v${V} compilers/go/v${V} packages/runar-go/v${V}`,
+    'scripts/publish-all.sh',
+  ];
+
+  it('the real dry-run plan pushes exactly {v, compilers/go/v, packages/runar-go/v}, after creating both Go tags', () => {
+    const r = plan('--dry-run', V);
+    expect(r.status, r.stdout).toBe(0);
+    expect(tagPushProblems(r.steps, V)).toEqual([]);
+  });
+
+  it('accepts a well-formed plan whatever the ref order', () => {
+    expect(tagPushProblems(good, V)).toEqual([]);
+    const reordered = [...good];
+    reordered[4] = `git push origin packages/runar-go/v${V} v${V} compilers/go/v${V}`;
+    expect(tagPushProblems(reordered, V)).toEqual([]);
+  });
+
+  it('rejects a push of both Go refs that omits the main release ref', () => {
+    const broken = [...good];
+    broken[4] = `git push origin compilers/go/v${V} packages/runar-go/v${V}`;
+    // The old assertions (substring checks on the same string) all pass here.
+    expect(broken[4]).toContain(`v${V}`);
+    expect(broken[4]).toContain(`compilers/go/v${V}`);
+    expect(broken[4]).toContain(`packages/runar-go/v${V}`);
+    const problems = tagPushProblems(broken, V);
+    expect(problems.length).toBeGreaterThan(0);
+    expect(problems.join('\n')).toMatch(/!= expected/);
+  });
+
+  it('rejects a push with an extra or duplicated ref', () => {
+    const extra = [...good];
+    extra[4] = `${good[4]} v0.0.1`;
+    expect(tagPushProblems(extra, V)).not.toEqual([]);
+    const dup = [...good];
+    dup[4] = `${good[4]} compilers/go/v${V}`;
+    expect(tagPushProblems(dup, V)).not.toEqual([]);
+  });
+
+  it('rejects a Go tag created after the push, or never created', () => {
+    const late = [good[0]!, good[2]!, good[3]!, good[4]!, good[1]!, good[5]!];
+    expect(tagPushProblems(late, V).join('\n')).toMatch(/does not precede/);
+    const never = good.filter((s) => s !== `git tag packages/runar-go/v${V}`);
+    expect(tagPushProblems(never, V).join('\n')).toMatch(/exactly one `git tag packages\/runar-go/);
+  });
+
+  it('rejects a plan with no tag push, or two', () => {
+    expect(tagPushProblems(good.filter((s) => !s.startsWith('git push origin')), V)).not.toEqual([]);
+    expect(tagPushProblems([...good, good[4]!], V)).not.toEqual([]);
+  });
+});
+
+
 describe('scripts/release.sh — flags', () => {
   it('--skip-tests drops only the test gate, keeps the rest of the plan, and warns', () => {
     const withTests = plan('--dry-run', VERSION);
@@ -270,6 +372,81 @@ describe('scripts/release.sh — the gates R-049 added', () => {
     }
     expect(status, `gate_toolchains passed with an empty PATH:\n${out}`).not.toBe(0);
     expect(out).toMatch(/missing toolchains/);
+  });
+});
+
+/**
+ * F-0154. The 28 runar-testing files that drive the Go / Zig / Java / Rust CLIs
+ * skip on a dev clone where those binaries are not built, and fail only when
+ * CI=true / GITHUB_ACTIONS=true / RUNAR_REQUIRE_NATIVE_COMPILERS=1 says skipping
+ * is not allowed. Before that gate existed they were this release's only HARD
+ * check that the native CLIs were built (Step 2 builds TS + Rust only, the
+ * toolchain gate checks commands, not outputs, and the conformance runner only
+ * warns). So the release must refuse missing outputs itself, and must run the
+ * suite with the require flag set.
+ */
+function nativeGateAt(root: string): { status: number; out: string } {
+  try {
+    const out = execFileSync(
+      'bash',
+      ['-c', 'RUNAR_RELEASE_LIB=1 . "$1"; gate_native_outputs', 'bash', RELEASE_SH],
+      { cwd: ROOT, encoding: 'utf8', env: { ...process.env, RUNAR_RELEASE_ROOT: root } },
+    );
+    return { status: 0, out };
+  } catch (err) {
+    const e = err as { status?: number; stdout?: string; stderr?: string };
+    return { status: e.status ?? 1, out: (e.stdout ?? '') + (e.stderr ?? '') };
+  }
+}
+
+describe('scripts/release.sh — the native compiler outputs gate (F-0154)', () => {
+  it('runs the native-output check and the require-flagged test suite before mutating', () => {
+    const { steps, status, stdout } = plan('--dry-run', VERSION);
+    expect(status, stdout).toBe(0);
+    const bump = indexOfStep(steps, 'scripts/bump-version.sh');
+    const check = indexOfStep(steps, /test -e .*compilers\/go\/runar-go/);
+    const suite = indexOfStep(steps, /pnpm run test:all/);
+    expect(check, `no native-output check in plan:\n${steps.join('\n')}`).toBeGreaterThanOrEqual(0);
+    expect(check, 'the native-output check must precede the test suite').toBeLessThan(suite);
+    expect(suite).toBeLessThan(bump);
+    expect(steps[suite], 'test:all must run with the native gate held shut').toMatch(
+      /RUNAR_REQUIRE_NATIVE_COMPILERS=1 pnpm run test:all/,
+    );
+  });
+
+  it('aborts, naming each build command, when the native outputs are missing', () => {
+    const empty = mkdtempSync(join(tmpdir(), 'runar-f0154-release-'));
+    const r = nativeGateAt(empty);
+    expect(r.status, `gate_native_outputs passed on an empty tree:\n${r.out}`).not.toBe(0);
+    for (const needle of [
+      'compilers/go/runar-go',
+      'cd compilers/go && go build -o runar-go .',
+      'compilers/rust/target/release/runar-compiler-rust',
+      'cd compilers/rust && cargo build --release',
+      'compilers/zig/zig-out/bin/runar-zig',
+      'cd compilers/zig && zig build -Doptimize=ReleaseSafe',
+      'compilers/java/build/libs',
+      'cd compilers/java && ./gradlew jar',
+    ]) {
+      expect(r.out).toContain(needle);
+    }
+  });
+
+  it('passes when all four outputs exist (control: the gate is not stuck shut)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'runar-f0154-release-'));
+    for (const p of ['compilers/go', 'compilers/rust/target/release', 'compilers/zig/zig-out/bin', 'compilers/java/build/libs']) {
+      mkdirSync(join(root, p), { recursive: true });
+    }
+    for (const p of [
+      'compilers/go/runar-go',
+      'compilers/rust/target/release/runar-compiler-rust',
+      'compilers/zig/zig-out/bin/runar-zig',
+      'compilers/java/build/libs/runar-java-compiler.jar',
+    ]) {
+      writeFileSync(join(root, p), '');
+    }
+    const r = nativeGateAt(root);
+    expect(r.status, r.out).toBe(0);
   });
 });
 
@@ -525,5 +702,21 @@ describe('scripts/release.sh — the script-size gate runs something', () => {
     );
     expect(silent.status, 'the exact output the broken gate produced must not pass').not.toBe(0);
     expect(silent.out).toMatch(/no Summary line/);
+  });
+
+  // F-0825 / CX-BUG-020: the grep stopped at `missing=N`, so a summary with no
+  // `(total=N)` matched, sed left the whole line in $total, `[ "$total" -lt ... ]`
+  // errored (status 2, which `if` reads as false) and the gate echoed "ok".
+  // Proves a malformed summary fails and says so, distinct from a short run.
+  // Does not prove the real checker never emits such a line.
+  it('rejects a malformed summary with no (total=N) instead of passing it', () => {
+    const r = lib(
+      'assert_script_size_summary',
+      logWith('no-total.log', 'Summary: ok=4 warn=0 fail=0 missing=0\n'),
+      '4',
+    );
+    expect(r.status, `a summary with no total was accepted:\n${r.out}`).not.toBe(0);
+    expect(r.out).toMatch(/malformed/);
+    expect(r.out).not.toMatch(/fixtures within the size baseline/);
   });
 });

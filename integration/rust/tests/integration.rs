@@ -40,3 +40,6 @@ mod nullfail_multimethod;
 mod message_board;
 mod phase_a_residuals;
 mod ordinals;
+
+// F-0239: wallet key-index allocation under concurrency (offline, no node).
+mod wallet_index;

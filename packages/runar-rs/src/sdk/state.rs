@@ -977,6 +977,7 @@ mod tests {
                 name: name.to_string(),
                 field_type: typ.to_string(),
                 index: *index,
+                ctor_param_index: Some(*index as i64),
                 initial_value: None,
                 fixed_array: None,
             })
@@ -995,6 +996,7 @@ mod tests {
             name: name.to_string(),
             field_type: field_type.to_string(),
             index,
+            ctor_param_index: None,
             initial_value: None,
             fixed_array: Some(super::super::types::FixedArrayInfo {
                 element_type: element_type.to_string(),
@@ -1634,6 +1636,7 @@ mod state_range_guard_tests {
             name: "count".to_string(),
             field_type: "bigint".to_string(),
             index: 0,
+            ctor_param_index: Some(0),
             initial_value: None,
             fixed_array: None,
         }]
@@ -1733,6 +1736,7 @@ mod state_range_guard_tests {
             name: "slots".to_string(),
             field_type: "FixedArray<bigint, 2>".to_string(),
             index: 0,
+            ctor_param_index: Some(0),
             initial_value: None,
             fixed_array: Some(crate::sdk::types::FixedArrayInfo {
                 element_type: "bigint".to_string(),

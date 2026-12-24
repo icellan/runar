@@ -77,6 +77,75 @@ def _unsupported_directive_error(
     return None
 
 
+# X-0007: the surfaces on which a lone carriage return (\r not followed by \n)
+# is refused. Most of their tokenizers ended a ``//`` / ``#`` comment at \n
+# only, so a lone CR after a comment hid the next statement (a checkSig assert
+# vanished from the script) while an editor showed it on its own line; the
+# seven tiers disagreed per format. ``.runar.py`` is absent (X-0006: a line
+# break there) and so is ``.runar.go`` (N-439/N-440: discarded inside a
+# backtick raw literal; open for a user decision). Same list and message in all
+# seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+_LONE_CR_SURFACES = (".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java")
+
+
+# X-0008: the surfaces on which a lone CR is allowed but the separators are not.
+_LONE_CR_EXEMPT_SURFACES = (".runar.py", ".runar.go")
+
+# X-0008: VT, FF, NEL, U+2028 and U+2029 may be rendered as line breaks by an
+# editor (U+2028/U+2029 are ECMAScript line terminators) while the surface
+# tokenizers do not break there, so a statement after a comment was hidden.
+# Refused anywhere in a source of every format.
+_SEPARATOR_OR_LONE_CR = re.compile("[\x0b\x0c\x85\u2028\u2029]|\r(?!\n)")
+_SEPARATOR = re.compile("[\x0b\x0c\x85\u2028\u2029]")
+
+
+def line_break_guard_message(source: str, lone_cr_allowed: bool = False) -> str | None:
+    """The shared diagnostic for the first refused character in ``source``, or
+    ``None``: a lone CR (X-0007; not when ``lone_cr_allowed``, i.e. on
+    .runar.py / .runar.go) or one of the X-0008 separators. Line is 1 + the
+    number of ``\\n`` before it; column is 1 + the UTF-8 bytes between the last
+    ``\\n`` and it. One regex scan, no copy on a clean source."""
+    m = (_SEPARATOR if lone_cr_allowed else _SEPARATOR_OR_LONE_CR).search(source)
+    if m is None:
+        return None
+    i = m.start()
+    line = 1 + source.count("\n", 0, i)
+    col = len(source[source.rfind("\n", 0, i) + 1:i].encode("utf-8", "surrogatepass")) + 1
+    if source[i] == "\r":
+        return (
+            f"lone carriage return (\\r not followed by \\n) at line {line}, column {col} "
+            "is not allowed in a source file; use \\n or \\r\\n line endings"
+        )
+    return f"line separator U+{ord(source[i]):04X} at line {line}, column {col} is not allowed in a source file"
+
+
+def lone_carriage_return_message(source: str) -> str | None:
+    """The shared diagnostic for the first lone CR (X-0007) or line separator
+    (X-0008) in ``source``, or ``None`` (see ``line_break_guard_message``)."""
+    return line_break_guard_message(source)
+
+
+def lone_cr_guard_result(source: str) -> "ParseResult | None":
+    """X-0007 / X-0008 refusal for the per-format entries of the
+    ``_LONE_CR_SURFACES`` (``parse_ts``, ``parse_sol``, ``parse_move``,
+    ``parse_rust``, ``parse_ruby``, ``parse_zig``, ``parse_java``), which
+    ``parse_source`` also guards: like the size guard (N-136), a direct call
+    must not get around it. ``None`` when there is nothing to refuse."""
+    lone = lone_carriage_return_message(source)
+    if lone is None:
+        return None
+    return ParseResult(errors=[Diagnostic(message=lone, severity=Severity.ERROR)])
+
+
+def separator_guard_result(source: str) -> "ParseResult | None":
+    """X-0008 refusal for ``parse_go`` and ``parse_python``: the separators
+    only, a lone CR stays allowed there."""
+    msg = line_break_guard_message(source, lone_cr_allowed=True)
+    if msg is None:
+        return None
+    return ParseResult(errors=[Diagnostic(message=msg, severity=Severity.ERROR)])
+
+
 def unsupported_extension_message(file_name: str) -> str:
     """GK-GAP-005: the diagnostic every tier gives an unrecognised suffix."""
     return (
@@ -122,6 +191,18 @@ def _parse_source_dispatch(source: str, file_name: str) -> ParseResult:
     if not file_name:
         file_name = "contract.runar.ts"
     lower = file_name.lower()
+
+    # X-0007: a lone CR is refused before any tokenizer sees it (see
+    # lone_carriage_return_message). Not on .runar.py (X-0006 reads it as a
+    # line break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+    # X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+    # every surface, .runar.py and .runar.go included (same scan, same position
+    # rule; the lone-CR part stays off there).
+    lone_cr_allowed = lower.endswith(_LONE_CR_EXEMPT_SURFACES)
+    if lone_cr_allowed or lower.endswith(_LONE_CR_SURFACES):
+        lone = line_break_guard_message(source, lone_cr_allowed)
+        if lone is not None:
+            return ParseResult(errors=[Diagnostic(message=lone, severity=Severity.ERROR)])
 
     # Fail-closed directive guard: reject ``@sighash`` / ``@embedAlways`` on any
     # non-TS surface (whose parser ignores comments) before dispatching. The

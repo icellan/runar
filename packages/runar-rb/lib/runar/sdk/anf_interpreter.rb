@@ -585,6 +585,19 @@ module Runar
           end
 
         when 'call'
+          # X-0044: verifyRabinSig reads each operand's STACK BYTES (the
+          # script appends 0x00 and applies OP_BIN2NUM, F-144), so it takes
+          # the threaded bytes and skips the minimal-operand gate below:
+          # OP_CAT does not require a minimal encoding.
+          if value['func'] == 'verifyRabinSig'
+            return verify_rabin_sig(Array(value['args']), env, Thread.current[:runar_script_bytes] || {})
+          end
+
+          # F-0712: verifyWOTS as the compiled script computes it. Its
+          # operands are ByteStrings, so the minimal-operand gate below does
+          # not apply.
+          return verify_wots(Array(value['args']).map { |a| env[a] }) if value['func'] == 'verifyWOTS'
+
           # The single funnel every numeric builtin (+abs+, +min+, +max+,
           # +within+, +safediv+, +clamp+, +sign+, +bool+, ...) reads its
           # operands through. Only a NUMERIC byte-op result ever carries
@@ -807,8 +820,20 @@ module Runar
           # included.
           (value['elements'] || []).map { |ref| env[ref] }
 
+        # F-0161 (TS F-145): an opaque asm span. With out_arity 0 it produces
+        # no value (a check, like a lenient-mode assert); with out_arity >= 1
+        # its result cannot be computed off-chain, so it is refused.
+        when 'raw_script'
+          return nil if value['out_arity'] == 0
+
+          raise "ANF interpreter does not model the ANF binding kind 'raw_script' (binding '#{binding_name}', " \
+                "out_arity #{value['out_arity']}). Its result cannot be computed off-chain."
+
+        # F-0161 (TS F-145): FAIL CLOSED. This returned nil, which let an ANF
+        # kind this interpreter does not model flow silently into state.
         else
-          nil
+          raise "ANF interpreter does not model the ANF binding kind '#{kind}' " \
+                "(binding '#{binding_name}'). Its result cannot be computed off-chain."
         end
       end
       # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
@@ -862,7 +887,9 @@ module Runar
         # simulator matches the on-chain semantics byte-for-byte.
         when '&', '|', '^' then scriptnum_bitwise(op, l, r)
         when '<<', '>>'    then scriptnum_shift(op, l, r)
-        else 0
+        # F-0161 (TS F-145): fail closed instead of inventing 0.
+        else
+          raise "ANF interpreter does not model the binary operator '#{op}' on numeric operands"
         end
       end
       # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength
@@ -955,7 +982,9 @@ module Runar
         # bytes, not native Ruby ~val (e.g. ~5 is -122 on-chain, not -6; ~0 is
         # 0 because 0 encodes to the empty byte string).
         when '~'      then scriptnum_invert(val)
-        else val
+        # F-0161 (TS F-145): fail closed instead of passing the operand through.
+        else
+          raise "ANF interpreter does not model the unary operator '#{op}' on numeric operands"
         end
       end
 
@@ -965,7 +994,10 @@ module Runar
       # @param operand [Object]
       # @return [Object]
       def eval_bytes_unary_op(op, operand)
-        return operand unless op == '~'
+        # F-0161 (TS F-145): fail closed instead of passing the operand through.
+        unless op == '~'
+          raise "ANF interpreter does not model the unary operator '#{op}' on ByteString operands"
+        end
 
         hex_str = (operand || '').to_s
         [hex_str].pack('H*').bytes.map { |b| (~b) & 0xff }.pack('C*').unpack1('H*')
@@ -1263,12 +1295,32 @@ module Runar
         when 'computeStateOutput', 'buildChangeOutput', 'buildDataOutput', 'buildRawOutput', 'super'
           nil
 
-        # An unmodelled builtin (e.g. the Go-scoped BabyBear family, used only
-        # inside asserts) yields nil, as in the Go and Rust interpreters. A nil
-        # that reaches a state field produces a continuation the covenant
-        # refuses, so the call fails closed at broadcast.
+        # Baby Bear (p = 2^31 - 2^27 + 1), as the TS reference models it:
+        # StateCovenant.advanceState needs it to derive its continuation state.
+        # JS bigint `%` truncates toward zero, hence truncate_mod.
+        when 'bbFieldMul'
+          truncate_mod(to_int(args[0]) * to_int(args[1]), 2_013_265_921)
+
+        # Port of the TS reference's merkleRootSha256(leaf, proof, index, depth):
+        # fold `depth` 32-byte siblings from +proof+, bit i of +index+ choosing
+        # which side the sibling goes on.
+        when 'merkleRootSha256'
+          current = (args[0] || '').to_s
+          proof   = (args[1] || '').to_s
+          index   = to_int(args[2])
+          to_int(args[3]).times do |i|
+            sibling = proof[i * 64, 64] || ''
+            current = hash_fn('sha256', ((index >> i) & 1) == 1 ? sibling + current : current + sibling)
+          end
+          current
+
+        # F-0161 (TS A-3 / F-145): FAIL CLOSED. This returned nil, so a state
+        # field or data output derived from an unmodelled builtin (EC, NIST
+        # P-256/P-384, SLH-DSA, WOTS, Rabin, BLAKE3, ...) was silently wrong.
         else
-          nil
+          raise "ANF interpreter does not model the builtin '#{func}'. Its result cannot be " \
+                'computed off-chain, so any state field or data output derived from it would ' \
+                'be silently wrong.'
         end
       end
       # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
@@ -1296,13 +1348,16 @@ module Runar
       # @param anf          [Hash, nil]
       # @return [Object]
       def eval_method_call(_obj, method_name, args, caller_env = nil, state_delta = nil, data_outputs = [], raw_outputs = [], ordered_outputs = [], anf = nil)
-        return nil unless anf && method_name
-
-        private_method = Array(anf['methods']).find do |m|
+        private_method = anf && method_name && Array(anf['methods']).find do |m|
           m['name'] == method_name && !m['isPublic']
         end
 
-        return nil unless private_method
+        # F-0161 (TS F-145): fail closed. No private method of that name exists
+        # in the ANF, so its return value and any state it would mutate are unknown.
+        unless private_method
+          raise "ANF interpreter cannot resolve method_call '#{method_name}': " \
+                'no private method of that name in the ANF IR'
+        end
 
         # Build a new env seeded with property values from the caller.
         new_env = {}
@@ -1589,7 +1644,9 @@ module Runar
           elsif v.match?(/\A-?\d+\z/)
             v.to_i
           else
-            0
+            # F-0161: a non-numeric string read as a number used to become 0,
+            # a value the script never computes. Refuse it.
+            raise "ANF interpreter: #{v.inspect} is not a number and cannot be read as one"
           end
         else
           0
@@ -1831,6 +1888,80 @@ module Runar
         raise "#{opcode}: non-minimally encoded script number " \
               "(operand bytes #{hexify_scriptnum_bytes(raw)} decode to #{decoded}, " \
               "minimal encoding is #{hexify_scriptnum_bytes(minimal)})"
+      end
+
+      # X-0044: the exact stack bytes of a verifyRabinSig operand, as hex. A
+      # numeric value is its threaded byte-op bytes when it has them, else its
+      # minimal Script-number encoding; a ByteString is its raw bytes (a
+      # digit-only hex padding such as "10" is bytes, never decimal).
+      #
+      # @param ref    [String] binding name of the operand
+      # @param env    [Hash] binding environment
+      # @param sbytes [Hash{String=>Array<Integer>}] raw-stack-byte side-map
+      # @return [String] hex
+      def rabin_operand_hex(ref, env, sbytes)
+        return hexify_scriptnum_bytes(sbytes[ref]) if sbytes[ref]
+        raise "verifyRabinSig: operand '#{ref}' is not bound" unless env.key?(ref) && !env[ref].nil?
+
+        v = env[ref]
+        if v.is_a?(String) && !v.match?(/\A-?\d+n\z/)
+          raise "verifyRabinSig: operand #{v.inspect} is not hex-encoded bytes" unless v.match?(/\A(?:[0-9a-fA-F]{2})*\z/)
+
+          return v
+        end
+        # X-0044 round 2: anything but an Integer, a boolean or a String (an
+        # Array, a Float, ...) is refused instead of being read as a number.
+        unless v.is_a?(Integer) || v.is_a?(String) || v == true || v == false
+          raise "verifyRabinSig: unsupported operand of type #{v.class}"
+        end
+
+        hexify_scriptnum_bytes(encode_scriptnum_bytes(to_int(v)))
+      end
+
+      # X-0044: verifyRabinSig as the compiled script computes it:
+      # (sig^2 + padding) mod n == SHA256(msg) mod n, with sig, padding and n
+      # read as unsigned little-endian integers of their stack bytes (F-144).
+      #
+      # Round 2 (review B1): where the compiled script ABORTS this raises, in
+      # every mode, instead of answering false. The script aborts at exactly
+      # two OP_VERIFY gates, in this order (measured on the real Spend engine):
+      # padding >= 65536 (BUG-010) and sig >= n (F-368; n = 0 always trips it).
+      # Answering false let !verifyRabinSig(..) and the any-of-N || pattern
+      # report a spend valid that the chain rejects.
+      def verify_rabin_sig(refs, env, sbytes)
+        raise "verifyRabinSig: expected 4 operands, got #{refs.length}" unless refs.length == 4
+
+        msg, sig, padding, n = refs.map { |r| rabin_operand_hex(r, env, sbytes) }
+        unsigned = ->(h) { [h].pack('H*').bytes.each_with_index.sum { |b, i| b << (8 * i) } }
+        raise 'verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)' if unsigned.call(padding) >= 65_536
+        raise 'verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)' if unsigned.call(sig) >= unsigned.call(n)
+
+        Runar::RabinSig.rabin_verify(msg, sig, padding, n)
+      end
+
+      # F-0712: verifyWOTS (the legacy, non-RFC WOTS+) as the compiled script
+      # computes it. Where the script ABORTS this raises instead of answering
+      # false: the public key is OP_SPLIT at 32 (a shorter key aborts) and the
+      # signature size is pinned to 2144 by OP_SIZE / OP_EQUALVERIFY (R-135).
+      # Otherwise the verdict is OP_EQUAL of the recomputed root against
+      # pk[32..], so a key of any other length (at least 32) is a plain false,
+      # which is what Runar::WOTS.verify answers for it.
+      def verify_wots(args)
+        raise "verifyWOTS: expected 3 operands, got #{args.length}" unless args.length == 3
+
+        %w[msg sig pubkey].zip(args).each do |name, v|
+          raise "verifyWOTS: #{name} must be hex-encoded bytes" unless v.is_a?(String) && v.match?(/\A(?:[0-9a-fA-F]{2})*\z/)
+        end
+        msg, sig, pk = args
+        if pk.length / 2 < 32
+          raise "verifyWOTS: public key is #{pk.length / 2} bytes, shorter than the 32-byte pubSeed split, " \
+                'the script aborts here (OP_SPLIT)'
+        end
+        unless sig.length / 2 == 67 * 32
+          raise "verifyWOTS: signature is #{sig.length / 2} bytes, not 2144, the script aborts here (OP_EQUALVERIFY)"
+        end
+
+        Runar::WOTS.verify(msg, sig, pk)
       end
 
       # Render raw stack bytes as a hex string for abort messages.

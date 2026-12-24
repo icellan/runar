@@ -42,7 +42,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{invalid_escape_sequence_message, lex_error, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{invalid_escape_sequence_message, lex_error, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_go_directive_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -62,6 +62,11 @@ pub fn parse_go_contract(source: &str, file_name: Option<&str>) -> ParseResult {
             errors: vec![Diagnostic::error(sse.to_string(), None)],
             source_size_err: Some(sse),
         };
+    }
+    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+    // allowed on this surface).
+    if let Some(r) = super::parser::separator_guard_result(source) {
+        return r;
     }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
@@ -99,6 +104,45 @@ fn parse_go_contract_on_parse_stack(source: &str, file_name: Option<&str>) -> Pa
 /// Convert a Go exported identifier to camelCase.
 /// e.g., "PubKeyHash" -> "pubKeyHash", "Unlock" -> "unlock"
 /// Lowercase identifiers pass through unchanged.
+/// F-0274 — every tier's .runar.go parser emits this verbatim (TS reference:
+/// goPredeclaredShadowMessage in 01-parse-go.ts).
+pub(crate) fn go_predeclared_shadow_message(name: &str) -> String {
+    format!(
+        "'{}' shadows the predeclared constant '{}'; \
+         shadowing true or false is not supported in .runar.go source, rename it",
+        name, name
+    )
+}
+
+/// F-0272 — every tier's .runar.go parser emits this verbatim (TS reference:
+/// goReceiverShadowMessage in 01-parse-go.ts).
+pub(crate) fn go_receiver_shadow_message(name: &str, receiver: &str) -> String {
+    format!(
+        "'{}' shadows the method receiver '{}' (names are compared after camelCase conversion); \
+         shadowing the receiver is not supported in .runar.go source, rename it",
+        name, receiver
+    )
+}
+
+/// F-0743 — every tier's .runar.go parser emits this verbatim (TS reference:
+/// goElseNewlineMessage in 01-parse-go.ts).
+pub(crate) fn go_else_newline_message() -> String {
+    "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source \
+     (Go ends the if statement at a line break or ';')"
+        .to_string()
+}
+
+/// F-0742 — every tier's .runar.go parser emits this verbatim at the second
+/// recognized base embedding of a struct (TS reference: goSecondBaseMessage
+/// in 01-parse-go.ts).
+pub(crate) fn go_second_base_message(first: &str, second: &str) -> String {
+    format!(
+        "a second Rúnar base embedding 'runar.{}' (after 'runar.{}'); \
+         a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract",
+        second, first
+    )
+}
+
 fn go_to_camel(name: &str) -> String {
     if name.is_empty() {
         return name.to_string();
@@ -507,6 +551,8 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
 
         // Block comments
         if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '*' {
+            let (l, c) = (line, col);
+            let mut closed = false;
             pos += 2;
             col += 2;
             while pos + 1 < chars.len() {
@@ -517,10 +563,17 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>, directives: 
                 if chars[pos] == '*' && chars[pos + 1] == '/' {
                     pos += 2;
                     col += 2;
+                    closed = true;
                     break;
                 }
                 pos += 1;
                 col += 1;
+            }
+            if !closed {
+                // F-0016: a `/*` that reaches end of input is refused. It used
+                // to be skipped silently, taking every statement after it.
+                errors.push(lex_error(UNTERMINATED_BLOCK_COMMENT, file, l, c - 1));
+                pos = chars.len();
             }
             continue;
         }
@@ -816,6 +869,15 @@ fn go_ambiguous_precedence_message(first: &BinaryOp, second: &BinaryOp) -> Strin
     )
 }
 
+/// F-0187: the refusal for a contract function spelled like a
+/// `runar.`-qualified call. The same sentence in all seven tiers.
+fn runar_qualified_capture_message(func: &str, member: &str) -> String {
+    format!(
+        "Contract function '{}' is spelled like 'runar.{}' (ignoring case and underscores); a runar.-qualified call always names the runar package, never a contract function, so the call is ambiguous; rename the function.",
+        func, member
+    )
+}
+
 struct GoParser<'a> {
     tokens: Vec<Token>,
     pos: usize,
@@ -841,6 +903,8 @@ struct GoParser<'a> {
     /// N-448: token indexes of string literals whose bare use is legal (the
     /// opcode body of `runar.Asm`).
     bare_literal_ok: std::collections::HashSet<usize>,
+    /// F-0187: every `runar.<member>` expression reference, in source order.
+    runar_refs: Vec<(String, SourceLocation)>,
 }
 
 impl<'a> GoParser<'a> {
@@ -858,6 +922,7 @@ impl<'a> GoParser<'a> {
             consumed: Vec::new(),
             composite_miss: None,
             bare_literal_ok: std::collections::HashSet::new(),
+            runar_refs: Vec::new(),
         }
     }
 
@@ -1033,7 +1098,109 @@ impl<'a> GoParser<'a> {
     // Top-level parse
     // ---------------------------------------------------------------------------
 
+    /// F-0187: a `runar.`-qualified call never binds a contract function. In
+    /// Go, `runar.X` can only be the runar package's `X`, but the parsers drop
+    /// the qualifier, so a contract function spelled `X` captured the call in
+    /// some tiers (`runar.PubKey(a)` next to `func PubKey`,
+    /// `runar.Bn254FieldNegP` next to `func Bn254FieldNegP`) and not in
+    /// others. Refuse every such pair, comparing names ignoring case and
+    /// underscores. A name spelled like a built-in is left to F-0033's
+    /// validator rule, which already refuses it.
+    fn check_runar_qualified_capture(&mut self, func_names: &[String]) {
+        let key = super::validator::builtin_lookalike_key;
+        let builtin_keys = super::validator::builtin_lookalike_keys();
+        let mut funcs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for name in func_names {
+            funcs.entry(key(name)).or_insert_with(|| name.clone());
+        }
+        let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let refs = std::mem::take(&mut self.runar_refs);
+        for (member, loc) in refs {
+            let k = key(&member);
+            let Some(func) = funcs.get(&k) else { continue };
+            if builtin_keys.contains(&k) || !reported.insert(k) {
+                continue;
+            }
+            self.errors.push(Diagnostic::error(runar_qualified_capture_message(func, &member), Some(loc)));
+        }
+    }
+
+    /// F-0274 round 2: a package-scope `const` / `var` / `type` / `func`
+    /// whose name is `true` or `false` shadows the predeclared constant for
+    /// the whole file, and every later `true` / `false` would still be read as
+    /// the literal. The parser skips package-scope `const` / `var`, so they
+    /// are found here by a token scan at brace depth 0. Inside a `( ... )`
+    /// group a spec starts at the group's first token, after `;`, and at the
+    /// first token of a line when Go would have inserted a semicolon there
+    /// (the previous token is an identifier, literal, `)`, `]` or `}`).
+    fn check_package_scope_predeclared(&mut self) {
+        let toks: Vec<(TokenType, usize, usize)> = self.tokens.iter().map(|t| (t.typ.clone(), t.line, t.col)).collect();
+        let is_name = |j: usize| matches!(toks.get(j).map(|t| &t.0), Some(TokenType::Ident(_) | TokenType::True | TokenType::False));
+        let ends_statement = |t: &TokenType| matches!(t,
+            TokenType::Ident(_) | TokenType::Number(_) | TokenType::StringLit(_) | TokenType::True | TokenType::False
+            | TokenType::RParen | TokenType::RBracket | TokenType::RBrace);
+        let mut hits: Vec<(String, usize, usize)> = Vec::new();
+        let mut check_names = |mut j: usize, hits: &mut Vec<(String, usize, usize)>| {
+            if !is_name(j) { return; }
+            loop {
+                match &toks[j].0 {
+                    TokenType::True => hits.push(("true".to_string(), toks[j].1, toks[j].2)),
+                    TokenType::False => hits.push(("false".to_string(), toks[j].1, toks[j].2)),
+                    _ => {}
+                }
+                if matches!(toks.get(j + 1).map(|t| &t.0), Some(TokenType::Comma)) && is_name(j + 2) {
+                    j += 2;
+                } else {
+                    break;
+                }
+            }
+        };
+        let mut depth: i64 = 0;
+        let mut i = 0usize;
+        while i < toks.len() {
+            match toks[i].0 {
+                TokenType::LBrace => depth += 1,
+                TokenType::RBrace => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                if matches!(toks[i].0, TokenType::Func) && is_name(i + 1) {
+                    check_names(i + 1, &mut hits);
+                } else if matches!(toks[i].0, TokenType::Const | TokenType::Var | TokenType::Type) {
+                    if !matches!(toks.get(i + 1).map(|t| &t.0), Some(TokenType::LParen)) {
+                        check_names(i + 1, &mut hits);
+                    } else {
+                        let mut pd = 1usize;
+                        let mut spec_start = true;
+                        let mut j = i + 2;
+                        while j < toks.len() && pd > 0 {
+                            let new_line = toks[j].1 > toks[j - 1].1 && ends_statement(&toks[j - 1].0);
+                            if pd == 1 && (spec_start || new_line) {
+                                check_names(j, &mut hits);
+                            }
+                            spec_start = false;
+                            match toks[j].0 {
+                                TokenType::LParen => pd += 1,
+                                TokenType::RParen => pd -= 1,
+                                TokenType::Semi if pd == 1 => spec_start = true,
+                                _ => {}
+                            }
+                            i = j;
+                            j += 1;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        for (name, line, col) in hits {
+            let loc = Self::loc_at(&self.file, line, col);
+            self.errors.push(Diagnostic::error(go_predeclared_shadow_message(&name), Some(loc)));
+        }
+    }
+
     fn parse(&mut self) -> Option<ContractNode> {
+        self.check_package_scope_predeclared();
         // Skip `package <name>`
         if matches!(self.current().typ, TokenType::Package) {
             self.advance();
@@ -1124,6 +1291,8 @@ impl<'a> GoParser<'a> {
         }
 
         self.report_stray_directives();
+        let func_names: Vec<String> = funcs.iter().map(|(_, go_name, _)| go_name.clone()).collect();
+        self.check_runar_qualified_capture(&func_names);
 
         if contract_name.is_empty() {
             self.errors.push(Diagnostic::error(GO_NO_CONTRACT_MESSAGE, None));
@@ -1274,6 +1443,8 @@ impl<'a> GoParser<'a> {
 
         let mut parent_class: Option<String> = None;
         let mut properties: Vec<PropertyNode> = Vec::new();
+        // F-0742: the first recognized base embedding, to refuse a second one.
+        let mut first_base: Option<String> = None;
 
         while !matches!(self.current().typ, TokenType::RBrace | TokenType::Eof) {
             self.skip_semis();
@@ -1310,6 +1481,15 @@ impl<'a> GoParser<'a> {
                 };
 
                 if first_name == "runar" {
+                    if matches!(second.as_str(), "SmartContract" | "StatefulSmartContract" | "UnsafeSmartContract") {
+                        match &first_base {
+                            Some(first) => self.errors.push(Diagnostic::error(
+                                go_second_base_message(first, &second),
+                                Some(SourceLocation { file: self.file.clone(), line, column: col_start }),
+                            )),
+                            None => first_base = Some(second.clone()),
+                        }
+                    }
                     match second.as_str() {
                         "SmartContract" => {
                             parent_class = Some("SmartContract".to_string());
@@ -1375,7 +1555,8 @@ impl<'a> GoParser<'a> {
             self.skip_semis();
         }
 
-        self.match_tok(&TokenType::RBrace);
+        // F-0016: `}` is required; end of input does not close the body.
+        self.expect_tok(&TokenType::RBrace);
 
         (parent_class, properties)
     }
@@ -1409,16 +1590,44 @@ impl<'a> GoParser<'a> {
                 return TypeNode::Custom(format!("[]{}", elem));
             }
             // Fixed-size array [N]T
+            // F-0748: the dimension is an integer literal no larger than
+            // 2147483647 (the Go tier's bound, F-0277), followed by `]`. An
+            // out-of-range or non-numeric dimension used to become length 0
+            // and a missing `]` passed unnoticed (`[3 runar.Bigint` compiled).
+            let dim_loc = self.loc();
             let size = if let TokenType::Number(n) = self.current().typ.clone() {
                 self.advance();
-                n.to_usize().unwrap_or(0)
+                match n.to_usize() {
+                    Some(v) if v <= 2147483647 => Some(v),
+                    _ => {
+                        self.errors.push(Diagnostic::error(
+                            format!(
+                                "array length {} is out of range for a compile-time integer (maximum 2147483647)",
+                                n
+                            ),
+                            Some(dim_loc),
+                        ));
+                        None
+                    }
+                }
             } else {
-                0
+                self.errors.push(Diagnostic::error(
+                    "array length must be an integer literal in .runar.go source (a named or computed length is not supported)",
+                    Some(dim_loc),
+                ));
+                // Consume the one-token dimension (`[N]`) so `]` is matched.
+                if !matches!(self.current().typ, TokenType::RBracket | TokenType::Eof) {
+                    self.advance();
+                }
+                None
             };
-            self.match_tok(&TokenType::RBracket);
+            self.expect_tok(&TokenType::RBracket);
             // F-213: a nested element type is one level deeper (+1).
             let inner = self.nested(TypeNode::Custom("_error".to_string()), |p| p.parse_type());
-            return TypeNode::FixedArray { element: Box::new(inner), length: size };
+            return match size {
+                Some(length) => TypeNode::FixedArray { element: Box::new(inner), length },
+                None => TypeNode::Custom("unknown".to_string()),
+            };
         }
 
         // `runar.TypeName` or plain ident
@@ -1453,12 +1662,16 @@ impl<'a> GoParser<'a> {
         // (recv *Type)
         self.expect_tok(&TokenType::LParen);
 
+        // F-0279: an unnamed pointer receiver `(*Type)` binds no name, like
+        // the unnamed value receiver below. This used to default to "c", so
+        // `c.Field` in such a method -- `c` being undefined in Go -- was read
+        // as a contract property.
         let mut recv_name = if let TokenType::Ident(n) = self.current().typ.clone() {
             let n_clone = n.clone();
             self.advance();
             n_clone
         } else {
-            "c".to_string()
+            String::new()
         };
 
         // *Type or Type
@@ -1557,6 +1770,40 @@ impl<'a> GoParser<'a> {
     }
 
     /// Parse parameter list: `(a runar.Type, b runar.Type, ...)`
+    /// F-0272: refuse, at the binding, a parameter or local whose camelCase
+    /// name equals the receiver's. Selector resolution compares against one
+    /// method-wide receiver name, so a selector on such a binding would
+    /// otherwise be read as a contract property.
+    ///
+    /// F-0274: also refuses, in every func, a binding spelled `true` or
+    /// `false`. Those are predeclared constants in Go, not keywords, so the
+    /// binding is legal Go, but every later `true` / `false` is the literal.
+    fn check_receiver_shadow(&mut self, raw: &str, loc: SourceLocation) {
+        if raw == "true" || raw == "false" {
+            self.errors.push(Diagnostic::error(go_predeclared_shadow_message(raw), Some(loc.clone())));
+        }
+        if self.receiver_name.is_empty() || self.receiver_name == "_" || raw == "_" {
+            return;
+        }
+        if go_to_camel(raw) == go_to_camel(&self.receiver_name) {
+            let msg = go_receiver_shadow_message(raw, &self.receiver_name);
+            self.errors.push(Diagnostic::error(msg, Some(loc)));
+        }
+    }
+
+    /// F-0274: the name of a binding. `true` / `false` are lexed as keywords,
+    /// but in Go they are names that a binding may (and here must not) shadow.
+    fn binding_name(&mut self) -> Option<String> {
+        let name = match self.current().typ.clone() {
+            TokenType::Ident(n) => n,
+            TokenType::True => "true".to_string(),
+            TokenType::False => "false".to_string(),
+            _ => return None,
+        };
+        self.advance();
+        Some(name)
+    }
+
     fn parse_params(&mut self) -> Vec<ParamNode> {
         self.expect_tok(&TokenType::LParen);
         let mut params = Vec::new();
@@ -1573,12 +1820,13 @@ impl<'a> GoParser<'a> {
             // have type `runar.Bigint`.
             let mut param_names: Vec<String> = Vec::new();
 
-            let first = if let TokenType::Ident(n) = self.current().typ.clone() {
-                self.advance();
+            let first_loc = self.loc();
+            let first = if let Some(n) = self.binding_name() {
                 n
             } else {
                 break;
             };
+            self.check_receiver_shadow(&first, first_loc);
             param_names.push(first);
 
             // While the next tokens look like another grouped name followed
@@ -1610,8 +1858,10 @@ impl<'a> GoParser<'a> {
                 // Otherwise, the ident is another grouped name. Consume the
                 // comma and the ident, then loop to check for more.
                 self.advance(); // `,`
+                let name_loc = self.loc();
                 if let TokenType::Ident(n) = self.current().typ.clone() {
                     self.advance();
+                    self.check_receiver_shadow(&n, name_loc);
                     param_names.push(n);
                 } else {
                     break;
@@ -1649,10 +1899,15 @@ impl<'a> GoParser<'a> {
             self.advance();
             while !matches!(self.current().typ, TokenType::RParen | TokenType::LBrace | TokenType::Eof) {
                 let next = self.tokens.get(self.pos + 1).map(|t| t.typ.clone());
-                if matches!(self.current().typ, TokenType::Ident(_))
+                if matches!(self.current().typ, TokenType::Ident(_) | TokenType::True | TokenType::False)
                     && !matches!(next, Some(TokenType::Dot) | Some(TokenType::Comma) | Some(TokenType::RParen))
                 {
-                    self.advance(); // result name
+                    // result name. F-0272 / F-0274 round 2: a named result is
+                    // a binding like a parameter, so the same checks apply.
+                    let name_loc = self.loc();
+                    if let Some(name) = self.binding_name() {
+                        self.check_receiver_shadow(&name, name_loc);
+                    }
                 }
                 let ret = self.parse_type();
                 if let Some(msg) = unknown_return_type_message(&ret, method_name, is_public) {
@@ -1739,7 +1994,8 @@ impl<'a> GoParser<'a> {
             self.skip_statement_separators();
         }
 
-        self.match_tok(&TokenType::RBrace);
+        // F-0016: `}` is required; end of input does not close the body.
+        self.expect_tok(&TokenType::RBrace);
         stmts
     }
 
@@ -1772,12 +2028,30 @@ impl<'a> GoParser<'a> {
     fn parse_statement_inner(&mut self) -> Option<Statement> {
         let loc = self.loc();
 
+        // F-0274: `true := x` / `false := x` declares a name in Go; refused.
+        if matches!(self.current().typ, TokenType::True | TokenType::False)
+            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.typ), Some(TokenType::ColonEq))
+        {
+            let raw = self.binding_name().unwrap_or_default();
+            self.advance(); // `:=`
+            self.check_receiver_shadow(&raw, loc.clone());
+            let init = self.parse_expr()?;
+            let name = self.idents.declare(&raw, go_to_camel(&raw));
+            return Some(Statement::VariableDecl { name, var_type: None, mutable: true, init, source_location: loc });
+        }
+
         match self.current().typ.clone() {
             TokenType::If => {
                 self.advance();
                 let cond = self.parse_expr()?;
                 let then_branch = self.parse_block();
                 let else_branch = if matches!(self.current().typ, TokenType::Else) {
+                    // F-0743: Go ends the if statement at a line break after
+                    // `}`, so an `else` on a later line is not its branch.
+                    let close_line = self.tokens[self.pos.saturating_sub(1)].line;
+                    if self.current().line != close_line {
+                        self.errors.push(Diagnostic::error(go_else_newline_message(), Some(self.loc())));
+                    }
                     self.advance();
                     if matches!(self.current().typ, TokenType::If) {
                         // else if → wrap in a single-statement else branch
@@ -1814,7 +2088,12 @@ impl<'a> GoParser<'a> {
                 // var/const Name Type = Expr
                 let is_var = matches!(self.current().typ, TokenType::Var);
                 self.advance();
-                let name_raw = self.expect_ident();
+                let name_loc = self.loc();
+                let name_raw = match self.binding_name() {
+                    Some(n) => n,
+                    None => self.expect_ident(),
+                };
+                self.check_receiver_shadow(&name_raw, name_loc);
                 let name = self.idents.declare(&name_raw, go_to_camel(&name_raw));
 
                 // Optional type
@@ -1891,6 +2170,7 @@ impl<'a> GoParser<'a> {
                 let rhs = self.parse_expr()?;
                 let name = if let Expression::Identifier { name, .. } = &lhs {
                     if let TokenType::Ident(raw) = &lhs_tok {
+                        self.check_receiver_shadow(raw, loc.clone());
                         self.idents.declare(raw, name.clone());
                     }
                     name.clone()
@@ -2076,11 +2356,20 @@ impl<'a> GoParser<'a> {
     fn parse_for_init_statement(&mut self) -> Option<Statement> {
         let loc = self.loc();
         // `i := 0` or `var i int = 0`
-        if let TokenType::Ident(name_raw) = self.current().typ.clone() {
+        let next_is_define = matches!(self.tokens.get(self.pos + 1).map(|t| &t.typ), Some(TokenType::ColonEq));
+        let for_name = match self.current().typ.clone() {
+            TokenType::Ident(n) => Some(n),
+            // F-0274: `true` / `false` only as the name of a `:=` declaration.
+            TokenType::True if next_is_define => Some("true".to_string()),
+            TokenType::False if next_is_define => Some("false".to_string()),
+            _ => None,
+        };
+        if let Some(name_raw) = for_name {
             let name = go_to_camel(&name_raw);
             self.advance();
             if matches!(self.current().typ, TokenType::ColonEq) {
                 self.advance();
+                self.check_receiver_shadow(&name_raw, loc.clone());
                 let name = self.idents.declare(&name_raw, name);
                 let init = self.parse_expr()?;
                 return Some(Statement::VariableDecl {
@@ -2596,6 +2885,7 @@ impl<'a> GoParser<'a> {
                 if name == "runar" && matches!(self.current().typ, TokenType::Dot) {
                     self.advance(); // consume '.'
                     let member_raw = self.expect_ident();
+                    self.runar_refs.push((member_raw.clone(), ident_loc.clone()));
 
                     // Type conversion: runar.Int(x), runar.Bigint(x), runar.BigintBig(x), runar.Bool(x)
                     if matches!(member_raw.as_str(), "Int" | "Bigint" | "BigintBig" | "Bool") {
@@ -2605,6 +2895,14 @@ impl<'a> GoParser<'a> {
                             if args.len() == 1 {
                                 return Some(args.into_iter().next().unwrap());
                             }
+                            // F-0749: a wrong-arity conversion is reported on
+                            // the call. It used to fall through to a bare
+                            // identifier with its arguments already consumed.
+                            self.errors.push(Diagnostic::error(
+                                format!("runar.{}() expects exactly 1 argument, got {}", member_raw, args.len()),
+                                Some(ident_loc.clone()),
+                            ));
+                            return Some(Expression::BigIntLiteral { value: BigInt::from(0) });
                         }
                     }
 
@@ -2631,6 +2929,12 @@ impl<'a> GoParser<'a> {
                                     source_location: None,
                                 });
                             }
+                            // F-0749: wrong arity is reported on the call.
+                            self.errors.push(Diagnostic::error(
+                                format!("runar.{}() expects exactly 2 arguments, got {}", member_raw, args.len()),
+                                Some(ident_loc.clone()),
+                            ));
+                            return Some(Expression::BigIntLiteral { value: BigInt::from(0) });
                         }
                     }
 
@@ -2779,25 +3083,66 @@ impl<'a> GoParser<'a> {
         Expression::ArrayLiteral { elements }
     }
 
+    /// F-0749: arguments are separated by exactly one `,` (a single trailing
+    /// `,` before `)` is Go and is accepted). Adjacent arguments, a leading or
+    /// repeated `,`, and an argument that does not parse are errors located
+    /// at the offending token. They used to be skipped or silently dropped,
+    /// so `f(x x)` and `f(, x)` compiled and `f(a, b +)` lost `b`.
     fn parse_call_args(&mut self) -> Vec<Expression> {
         self.expect_tok(&TokenType::LParen);
         let mut args = Vec::new();
 
         while !matches!(self.current().typ, TokenType::RParen | TokenType::Eof) {
-            if matches!(self.current().typ, TokenType::Comma) {
-                self.advance();
+            let before = self.errors.len();
+            match self.parse_expr() {
+                Some(arg) => args.push(arg),
+                None => {
+                    if self.errors.len() == before {
+                        self.errors.push(Diagnostic::error(
+                            format!("Unexpected token in expression: {:?}", self.current().typ),
+                            Some(self.loc()),
+                        ));
+                    }
+                    self.skip_to_call_close();
+                    break;
+                }
+            }
+            if self.match_tok(&TokenType::Comma) {
                 continue;
             }
-            if let Some(arg) = self.parse_expr() {
-                args.push(arg);
-            } else {
+            // Go inserts a `;` after the last argument when `)` is on a later
+            // line, so that argument needs a trailing `,`.
+            if matches!(self.current().typ, TokenType::RParen)
+                && self.current().line != self.tokens[self.pos.saturating_sub(1)].line
+            {
+                self.errors.push(Diagnostic::error("missing ',' before newline in argument list", Some(self.loc())));
+            }
+            if !matches!(self.current().typ, TokenType::RParen | TokenType::Eof) {
+                self.errors.push(Diagnostic::error("missing ',' in argument list", Some(self.loc())));
+                self.skip_to_call_close();
                 break;
             }
-            self.match_tok(&TokenType::Comma);
         }
 
         self.expect_tok(&TokenType::RParen);
         args
+    }
+
+    /// Advance to the `)` that closes the current argument list (not past it),
+    /// skipping nested brackets, so a malformed argument does not derail the
+    /// rest of the parse.
+    fn skip_to_call_close(&mut self) {
+        let mut depth = 0usize;
+        loop {
+            match self.current().typ {
+                TokenType::Eof => return,
+                TokenType::RParen if depth == 0 => return,
+                TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
+                TokenType::RParen | TokenType::RBracket | TokenType::RBrace => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            self.advance();
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -2824,6 +3169,10 @@ impl<'a> GoParser<'a> {
                 }
                 _ => { self.advance(); }
             }
+        }
+        if depth > 0 {
+            // F-0016: the skipped body ran to end of input without its `}`.
+            self.expect_tok(&TokenType::RBrace);
         }
     }
 }

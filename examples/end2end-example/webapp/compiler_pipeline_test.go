@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,17 +64,83 @@ export class P2PKH extends SmartContract {
   }
 }`
 
+// officialHex compiles through gocompiler.CompileFromSource — the entry point
+// `runar-go --source` reaches — not through the *WithResult variant the
+// playground itself calls. F-0101: comparing the playground against
+// CompileFromSourceStrWithResult compared it against itself, so a refusal the
+// CLI made and the WithResult path skipped could never show up here.
 func officialHex(t *testing.T, source, fileName string) string {
 	t.Helper()
-	result := gocompiler.CompileFromSourceStrWithResult(source, fileName)
-	if !result.Success {
-		var msgs []string
-		for _, d := range result.Diagnostics {
-			msgs = append(msgs, d.Message)
-		}
-		t.Fatalf("official pipeline failed for %s: %s", fileName, strings.Join(msgs, "; "))
+	path := filepath.Join(t.TempDir(), fileName)
+	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
 	}
-	return result.ScriptHex
+	artifact, err := gocompiler.CompileFromSource(path)
+	if err != nil {
+		t.Fatalf("official pipeline failed for %s: %v", fileName, err)
+	}
+	return artifact.Script
+}
+
+// F-0101 (CL-BUG-435 / AG-BUG-034): the playground showed a green "Compiled"
+// for contracts `runar-go --source` refuses, because the *WithResult entry
+// point it calls skipped the compiler's ANF refusal gate
+// (checkIRFrontendRules). Each source below is refused by the CLI; the test
+// asserts /api/compile refuses it too, with a 4xx carrying the CLI's message.
+//
+//   - LtBare: an unpinned block-height gate `extractLocktime(p) >= 800000n` in
+//     a private helper called bare. Any timestamp-domain nLockTime passes it
+//     at once (D26), so the gate is fail-open.
+//   - StNoAssert: a terminal StatefulSmartContract method with no assert, so
+//     nothing in the script decides the spend.
+//
+// Proves: the HTTP handler refuses both, with the same rule text as the CLI.
+// Does not prove: every other rule in checkIRFrontendRules is reachable via
+// the playground (they share the one gate, covered in compilers/go/compiler).
+const ltBareSource = `import { SmartContract, assert, checkPreimage, extractLocktime } from 'runar-lang';
+import type { SigHashPreimage } from 'runar-lang';
+export class LtBare extends SmartContract {
+  constructor() { super(); }
+  private gate(p: SigHashPreimage): void { assert(extractLocktime(p) >= 800000n); }
+  public unlock(p: SigHashPreimage) {
+    assert(checkPreimage(p));
+    gate(p);
+    assert(true);
+  }
+}`
+
+const stNoAssertSource = `import { StatefulSmartContract, assert } from 'runar-lang';
+export class StNoAssert extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public bump(x: bigint) { const y = x + 1n; }
+}`
+
+func TestPlaygroundRefusesWhatTheCLIRefuses_F0101(t *testing.T) {
+	cases := []struct{ fileName, source, want string }{
+		{"LtBare.runar.ts", ltBareSource, "without pinning the locktime domain"},
+		{"StNoAssert.runar.ts", stNoAssertSource, "must end with an assert() call"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.fileName, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tc.fileName)
+			if err := os.WriteFile(path, []byte(tc.source), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := gocompiler.CompileFromSource(path); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("precondition: CLI path must refuse with %q, got %v", tc.want, err)
+			}
+
+			code, resp := postCompile(t, map[string]string{"source": tc.source, "filename": tc.fileName})
+			if code < 400 || code >= 500 {
+				t.Fatalf("/api/compile returned %d for a contract the CLI refuses (scriptHex=%.40v)", code, resp["scriptHex"])
+			}
+			msg, _ := resp["error"].(string)
+			if !strings.Contains(msg, tc.want) {
+				t.Errorf("/api/compile error %q does not carry the CLI's refusal %q", msg, tc.want)
+			}
+		})
+	}
 }
 
 func TestPlaygroundMatchesOfficialPipeline_FoldSensitive(t *testing.T) {

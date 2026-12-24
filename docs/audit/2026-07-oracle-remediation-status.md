@@ -1,5 +1,12 @@
 # Correctness-oracle remediation — status (2026-07)
 
+> **Historical snapshot (2026-07-05).** This records the state of the
+> 2026-07-04 correctness-oracle audit's remediation when it closed. It is not
+> maintained and is not current status: later work has changed some of what it
+> describes (for example, the TypeScript `ScriptVM` now wraps `@bsv/sdk` with
+> real secp256k1 and has no mock `checkSig`; see `CLAUDE.md` → "Off-chain Script
+> VM"). Check the code and the CI workflows before relying on any claim below.
+
 Durable record that every finding from the 2026-07-04 correctness-oracle audit
 now maps to a landed, CI-gated oracle or test. The central asymmetry the audit
 flagged — nothing executed the **fold-ON deployed bytes** against an independent

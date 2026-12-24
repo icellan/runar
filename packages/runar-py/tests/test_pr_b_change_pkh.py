@@ -48,7 +48,7 @@ def _counter_artifact() -> RunarArtifact:
             ])],
         ),
         script='51',
-        state_fields=[StateField(name='count', type='bigint', index=0)],
+        state_fields=[StateField(name='count', type='bigint', index=0, ctor_param_index=0)],
         code_separator_index=0,
     )
 

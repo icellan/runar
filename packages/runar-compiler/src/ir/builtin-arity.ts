@@ -169,3 +169,60 @@ export function builtinArityViolation(func: string, args: number): string | null
   if (allowed.length === 1) return String(allowed[0]);
   return `${allowed.slice(0, -1).join(', ')} or ${allowed[allowed.length - 1]}`;
 }
+
+/** Case- and underscore-insensitive spelling of a name (F-0033). */
+export function builtinLookalikeKey(name: string): string {
+  return name.replace(/_/g, '').toLowerCase();
+}
+
+// `int_to_str` is the one snake_case spelling of a builtin (`int2str`) that
+// the key above does not already fold onto it.
+const BUILTIN_LOOKALIKE_KEYS: ReadonlySet<string> = new Set(
+  [...Object.keys(BUILTIN_ARITY), 'merkleRootPoseidon2KB', 'intToStr'].map(builtinLookalikeKey),
+);
+
+/**
+ * F-0033: whether `name` is spelled like a built-in function, ignoring case
+ * and underscores. The builtin set is the one all seven tiers share (this
+ * table plus the variadic `merkleRootPoseidon2KB`). The comparison is loose
+ * because the snake_case surfaces spell builtins differently (`safe_div`,
+ * `verify_wots`) and the tiers do not agree on the AST name such a spelling
+ * gets as a METHOD name (`safediv` in some, `safeDiv` in others); folding
+ * both onto one key is what makes the seven verdicts agree.
+ */
+export function isBuiltinLookalikeName(name: string): boolean {
+  return BUILTIN_LOOKALIKE_KEYS.has(builtinLookalikeKey(name));
+}
+
+/**
+ * F-0187: builtin aliases that a surface parser resolves at a call site but
+ * that `builtinLookalikeKey` does not fold onto their built-in, keyed by
+ * source format and then by lookalike key. A helper declared with one of
+ * these spellings (`fun reverse_byte_string`) is declared under the generic
+ * snake->camel name (`reverseByteString`) in some tiers while a bare call of
+ * it resolves to the built-in (`reverseBytes`) in others. Only the call-site
+ * formats carry entries: on `.runar.rb` / `.zig` / `.sol` / `.java` these
+ * spellings are not aliases and every tier compiles the helper.
+ */
+const SURFACE_BUILTIN_ALIAS_KEYS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  py: { inttostr: 'int2str' },
+  rs: { reversebytestring: 'reversebytes', boolcast: 'bool', bin2numbig: 'bin2num', num2binbig: 'num2bin' },
+  move: { reversebytestring: 'reversebytes', boolcast: 'bool' },
+};
+
+/**
+ * F-0033 / F-0187: the lookalike key of `name` on a `.runar.<format>` source,
+ * with that format's alias spellings folded onto their built-in.
+ */
+export function surfaceBuiltinLookalikeKey(name: string, format: string): string {
+  const key = builtinLookalikeKey(name);
+  return SURFACE_BUILTIN_ALIAS_KEYS[format]?.[key] ?? key;
+}
+
+/**
+ * F-0033 / F-0187: whether `name` is spelled like a built-in, or like one of
+ * the built-in aliases of the `.runar.<format>` surface.
+ */
+export function isSurfaceBuiltinLookalikeName(name: string, format: string): boolean {
+  return isBuiltinLookalikeName(name) || SURFACE_BUILTIN_ALIAS_KEYS[format]?.[builtinLookalikeKey(name)] !== undefined;
+}

@@ -24,6 +24,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, SourceNestingEr
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
     with_lex_errors,
@@ -320,23 +321,36 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 pos += 1
             continue
 
-        # Block comments
+        # Block comments. F-0183: they nest, as in rustc: each `/*` opens a
+        # level and each `*/` closes one, so a method commented out around an
+        # inner comment stays commented out. A comment still open at end of
+        # file is refused, never ended silently.
         if ch == "/" and pos + 1 < n and chars[pos + 1] == "*":
+            open_line, open_col = line, col
             pos += 2
             col += 2
-            while pos + 1 < n:
+            depth = 1
+            while depth > 0 and pos < n:
                 # N-406: a newline resets the column; it is not counted again.
                 if chars[pos] == "\n":
                     line += 1
                     col = 0
                     pos += 1
                     continue
-                if chars[pos] == "*" and chars[pos + 1] == "/":
+                if pos + 1 < n and chars[pos] == "/" and chars[pos + 1] == "*":
+                    depth += 1
                     pos += 2
                     col += 2
-                    break
+                    continue
+                if pos + 1 < n and chars[pos] == "*" and chars[pos + 1] == "/":
+                    depth -= 1
+                    pos += 2
+                    col += 2
+                    continue
                 pos += 1
                 col += 1
+            if depth > 0:
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col))
             continue
 
         l = line
@@ -1591,6 +1605,11 @@ def parse_rust(source: str, file_name: str) -> ParseResult:
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
+    # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    from runar_compiler.frontend.parser_dispatch import lone_cr_guard_result
+    lone_cr = lone_cr_guard_result(source)
+    if lone_cr is not None:
+        return lone_cr
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_rust_tokens(source, file_name, lex)), lex

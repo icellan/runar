@@ -328,6 +328,36 @@ fn user_sig_digest(
     Ok(compute_bip143_sighash(&all_preimage))
 }
 
+/// F-0083: a stateless Sig method with no checkPreimage has no covenant
+/// preimage, but its user Sigs still need a digest to sign: BIP-143
+/// ALL|FORKID of input 0 over the subscript `call()` signs with (full locking
+/// script unless the contract is `parent_stateful`).
+/// The `parent_stateful` arm is not reached by any test: a stateful method
+/// always carries a covenant preimage, so it never gets here.
+/// F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig needs a
+/// post-separator subscript the SDK cannot determine without a covenant
+/// preimage — fail closed with no digest.
+fn no_covenant_user_sig_digest(
+    artifact: &RunarArtifact,
+    method_name: &str,
+    tx_hex: &str,
+    script: &str,
+    satoshis: i64,
+    code_sep_idx: i64,
+    parent_stateful: bool,
+) -> Result<String, String> {
+    if !parent_stateful {
+        let public: Vec<&AbiMethod> = artifact.abi.methods.iter().filter(|m| m.is_public).collect();
+        match public.iter().position(|m| m.name == method_name) {
+            Some(idx) if !method_may_execute_code_separator(script, public.len(), idx) => {}
+            _ => return Ok(String::new()),
+        }
+    }
+    let sep = if parent_stateful { code_sep_idx } else { -1 };
+    let pre = compute_op_push_tx_preimage_with_code_sep_sighash(tx_hex, 0, script, satoshis, sep, 0x41)?;
+    Ok(compute_bip143_sighash(&pre))
+}
+
 fn compute_bip143_sighash(preimage_hex: &str) -> String {
     if preimage_hex.is_empty() {
         return String::new();
@@ -403,6 +433,34 @@ pub(crate) fn is_sdk_supplied_param(p: &AbiParam, is_stateful: bool) -> bool {
             || p.name == "_newAmount")
 }
 
+/// F-0182: where a scalar state field's deploy-time value comes from:
+/// `Ok(None)` for its `initial_value`, `Ok(Some(i))` for constructor argument
+/// `i` (its `ctor_param_index`). A field carrying both, neither, or an index
+/// that is not an argument position is malformed, and the error says why.
+fn state_field_seed(field: &StateField, arg_count: usize) -> Result<Option<usize>, String> {
+    let has_init = field.initial_value.is_some();
+    match (has_init, field.ctor_param_index) {
+        (true, Some(_)) => Err("carries both initialValue and ctorParamIndex; the artifact is malformed".to_string()),
+        (true, None) => Ok(None),
+        (false, None) => Err(
+            "has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it \
+             is unknown (artifact predates ctorParamIndex: recompile the contract)"
+                .to_string(),
+        ),
+        (false, Some(cpi)) => {
+            if cpi < 0 || (cpi as u64) >= arg_count as u64 {
+                Err(format!(
+                    "has ctorParamIndex {}, which is not a constructor argument position (0..{})",
+                    cpi,
+                    arg_count as i64 - 1
+                ))
+            } else {
+                Ok(Some(cpi as usize))
+            }
+        }
+    }
+}
+
 impl RunarContract {
     /// Create a new RunarContract from an artifact and constructor arguments.
     pub fn new(artifact: RunarArtifact, constructor_args: Vec<SdkValue>) -> Self {
@@ -412,7 +470,9 @@ impl RunarContract {
     /// `new` with the ByteString-family arg check switchable. `from_utxo`
     /// passes `false`: `restore_constructor_args` fills params that have no
     /// constructor slot with an `Int(0)` placeholder, which is an internal
-    /// value, not user input (N-330).
+    /// value, not user input (N-330). `false` also marks a restore for the
+    /// F-0182 state seeding: unseedable state fields are skipped, not
+    /// refused, because `from_utxo` overwrites the state from the chain.
     fn new_inner(artifact: RunarArtifact, constructor_args: Vec<SdkValue>, validate_byte_strings: bool) -> Self {
         let expected = artifact.abi.constructor.params.len();
         if constructor_args.len() != expected {
@@ -424,25 +484,81 @@ impl RunarContract {
 
         if validate_byte_strings {
             check_byte_string_ctor_args(&artifact, &constructor_args);
+            // F-0162: numeric / boolean params take native values; Auto is refused for every type.
+            for (param, arg) in artifact.abi.constructor.params.iter().zip(&constructor_args) {
+                if let Some(problem) = typed_arg_problem(&param.param_type, arg, true) {
+                    panic!(
+                        "RunarContract: constructor arg '{}' ({}) of {} {}",
+                        param.name, param.param_type, artifact.contract_name, problem
+                    );
+                }
+            }
             check_pq_pub_key_ctor_args(&artifact, &constructor_args);
         }
 
         // Initialize state from constructor args for stateful contracts.
-        // Properties with initial_value use their compile-time default;
-        // others are matched to constructor args by their declaration
-        // index, not by name, since the constructor param name may differ
-        // from the state field name (e.g., "initialHash" → "rollingHash").
+        // F-0182: a field with initial_value takes its compile-time default;
+        // any other field is seeded from constructor_args[ctor_param_index],
+        // the compiler-declared argument position. Neither `index` (a
+        // declaration position that counts initialized properties) nor a name
+        // match (the constructor parameter may be named differently, e.g.
+        // "initialHash" -> "rollingHash", or cross another property)
+        // identifies the argument, so a field carrying neither is refused
+        // rather than guessed. A restore (validate_byte_strings == false:
+        // from_utxo / from_txid) replaces the whole state with what it decodes
+        // from the chain, so it seeds what it can and refuses nothing.
+        let restoring = !validate_byte_strings;
         let mut state = HashMap::new();
         if let Some(ref state_fields) = artifact.state_fields {
-            if !state_fields.is_empty() {
-                for field in state_fields {
+            for field in state_fields {
+                // "Both" is checked before the FixedArray branch so the rule
+                // is the same for every field shape (and in every tier).
+                if field.initial_value.is_some() && field.ctor_param_index.is_some() {
+                    if !restoring {
+                        panic!(
+                            "RunarContract: state field '{}' of {} carries both initialValue and \
+                             ctorParamIndex; the artifact is malformed",
+                            field.name, artifact.contract_name
+                        );
+                    }
+                    continue;
+                }
+                if field.fixed_array.is_some() {
                     if let Some(ref init_val) = field.initial_value {
+                        if let Some(v) = revive_initial_value(&artifact, field, init_val, restoring) {
+                            state.insert(field.name.clone(), v);
+                        }
+                    } else if !restoring {
+                        // A constructor parameter can never be a FixedArray, so
+                        // no constructor argument can seed one.
+                        panic!(
+                            "RunarContract: FixedArray state field '{}' of {} has no array initialValue; \
+                             a constructor parameter cannot be a FixedArray, so no constructor argument can seed it",
+                            field.name, artifact.contract_name
+                        );
+                    }
+                    continue;
+                }
+                match state_field_seed(field, constructor_args.len()) {
+                    Ok(None) => {
                         // Property has a compile-time default value.
                         // Revive BigInt strings ("0n") that occur when artifacts
                         // are loaded via plain JSON import (without a BigInt reviver).
-                        state.insert(field.name.clone(), revive_json_value(init_val, &field.field_type));
-                    } else if field.index < constructor_args.len() {
-                        state.insert(field.name.clone(), constructor_args[field.index].clone());
+                        let init_val = field.initial_value.as_ref().expect("seed: initial_value present");
+                        if let Some(v) = revive_initial_value(&artifact, field, init_val, restoring) {
+                            state.insert(field.name.clone(), v);
+                        }
+                    }
+                    Ok(Some(arg_idx)) => {
+                        state.insert(field.name.clone(), constructor_args[arg_idx].clone());
+                    }
+                    Err(problem) => {
+                        if !restoring {
+                            panic!(
+                                "RunarContract: state field '{}' of {} {}",
+                                field.name, artifact.contract_name, problem
+                            );
+                        }
                     }
                 }
             }
@@ -552,25 +668,35 @@ impl RunarContract {
         Ok(hex_out)
     }
 
+    /// Move the connected provider and signer out of `self` for the duration
+    /// of one call, so the callee can borrow `self` mutably without aliasing
+    /// them. The caller MUST hand both back through `restore_connected` on
+    /// every return path. Nothing is taken unless both are connected.
+    fn take_connected(&mut self) -> Result<(Box<dyn Provider>, Box<dyn Signer>), String> {
+        if self.connected_provider.is_none() {
+            return Err("No provider connected. Call connect() first.".to_string());
+        }
+        match (self.connected_provider.take(), self.connected_signer.take()) {
+            (Some(provider), Some(signer)) => Ok((provider, signer)),
+            (provider, signer) => {
+                self.connected_provider = provider;
+                self.connected_signer = signer;
+                Err("No signer connected. Call connect() first.".to_string())
+            }
+        }
+    }
+
+    fn restore_connected(&mut self, provider: Box<dyn Provider>, signer: Box<dyn Signer>) {
+        self.connected_provider = Some(provider);
+        self.connected_signer = Some(signer);
+    }
+
     /// Deploy using the connected provider and signer.
     pub fn deploy_connected(&mut self, options: &DeployOptions) -> Result<(String, TransactionData), String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
-            "No provider connected. Call connect() first.".to_string()
-        })?;
-        let signer = self.connected_signer.as_ref().ok_or_else(|| {
-            "No signer connected. Call connect() first.".to_string()
-        })?;
-        // We need to borrow provider mutably and signer immutably.
-        // Since both are behind Option<Box<...>>, we can use raw pointer tricks,
-        // but it's simpler to just take them out temporarily.
-        // Actually, let's just delegate to the explicit method.
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        let signer_ptr: *const dyn Signer = &**signer;
-        // SAFETY: We hold &mut self, so no other references exist.
-        // provider_ptr and signer_ptr are both derived from fields of self.
-        unsafe {
-            self.deploy_inner(&mut *provider_ptr, &*signer_ptr, options)
-        }
+        let (mut provider, signer) = self.take_connected()?;
+        let result = self.deploy_inner(&mut *provider, &*signer, options);
+        self.restore_connected(provider, signer);
+        result
     }
 
     /// Call a method using the connected provider and signer.
@@ -580,17 +706,10 @@ impl RunarContract {
         args: &[SdkValue],
         options: Option<&CallOptions>,
     ) -> Result<(String, TransactionData), String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
-            "No provider connected. Call connect() first.".to_string()
-        })?;
-        let signer = self.connected_signer.as_ref().ok_or_else(|| {
-            "No signer connected. Call connect() first.".to_string()
-        })?;
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        let signer_ptr: *const dyn Signer = &**signer;
-        unsafe {
-            self.call_inner(&mut *provider_ptr, &*signer_ptr, method_name, args, options)
-        }
+        let (mut provider, signer) = self.take_connected()?;
+        let result = self.call_inner(&mut *provider, &*signer, method_name, args, options);
+        self.restore_connected(provider, signer);
+        result
     }
 
     /// Prepare a method call using the connected provider and signer.
@@ -600,17 +719,10 @@ impl RunarContract {
         args: &[SdkValue],
         options: Option<&CallOptions>,
     ) -> Result<PreparedCall, String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
-            "No provider connected. Call connect() first.".to_string()
-        })?;
-        let signer = self.connected_signer.as_ref().ok_or_else(|| {
-            "No signer connected. Call connect() first.".to_string()
-        })?;
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        let signer_ptr: *const dyn Signer = &**signer;
-        unsafe {
-            self.prepare_call(method_name, args, &mut *provider_ptr, &*signer_ptr, options)
-        }
+        let (mut provider, signer) = self.take_connected()?;
+        let result = self.prepare_call(method_name, args, &mut *provider, &*signer, options);
+        self.restore_connected(provider, signer);
+        result
     }
 
     /// Finalize a prepared call using the connected provider.
@@ -619,13 +731,12 @@ impl RunarContract {
         prepared: &PreparedCall,
         signatures: &HashMap<usize, String>,
     ) -> Result<(String, TransactionData), String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
+        let mut provider = self.connected_provider.take().ok_or_else(|| {
             "No provider connected. Call connect() first.".to_string()
         })?;
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        unsafe {
-            self.finalize_call(prepared, signatures, &mut *provider_ptr)
-        }
+        let result = self.finalize_call(prepared, signatures, &mut *provider);
+        self.connected_provider = Some(provider);
+        result
     }
 
     // -----------------------------------------------------------------------
@@ -957,6 +1068,17 @@ impl RunarContract {
             // `Auto`, so it is never added to `sig_indices` and never signed. It
             // stays `SdkValue::EmptySig` in `resolved_args` and `encode_arg`
             // emits OP_0 for it.
+        }
+
+        // F-0162: numeric / boolean args take native values, and no Auto
+        // survives auto-resolution.
+        for (i, param) in user_params.iter().enumerate() {
+            if let Some(problem) = typed_arg_problem(&param.param_type, &resolved_args[i], true) {
+                return Err(format!(
+                    "RunarContract.prepareCall: method '{}' arg '{}' ({}) {}",
+                    method_name, param.name, param.param_type, problem
+                ));
+            }
         }
 
         // N-045 (defence in depth): a fixed-width method arg must have its
@@ -1478,6 +1600,13 @@ impl RunarContract {
                                     resolved[i] = SdkValue::Bytes("00".repeat(36 * estimated_inputs));
                                 }
                             }
+                            // F-0162: numeric / boolean args take native values.
+                            if let Some(problem) = resolved.get(i).and_then(|v| typed_arg_problem(&param.param_type, v, false)) {
+                                return Err(format!(
+                                    "RunarContract.prepareCall (additional contract input): method '{}' arg '{}' ({}) {}",
+                                    method_name, param.name, param.param_type, problem
+                                ));
+                            }
                         }
                         all.push(resolved);
                     }
@@ -1691,7 +1820,12 @@ impl RunarContract {
         // Issue #123: build the OP_PUSH_TX preimage under the method's declared
         // @sighash mode (default 0x41 = ALL|FORKID).
         let sig_hash_type = self.get_sig_hash_type(method_index);
-        let code_part_for_prefix = if method_has_continuation && self.has_code_separator() {
+        // F-0143: gate `_codePart` on the same flag finalize_call uses
+        // (`method_uses_code_part`), not on `method_has_continuation`. A terminal
+        // var-length-state reader (issue #100) has no continuation yet pushes
+        // `_codePart`; sizing the change against an unlock without it made the
+        // broadcast tx (which finalize rebuilds WITH it) underpay its fee.
+        let code_part_for_prefix = if method_uses_code_part && self.has_code_separator() {
             Some(self.get_code_part_hex())
         } else {
             None
@@ -2054,10 +2188,15 @@ impl RunarContract {
         // signers must sign — hash256(preimage), NOT sha256(preimage)).
         // D25: user Sigs are ALL|FORKID, so under another covenant mode the
         // digest is recomputed over the same tx under ALL|FORKID.
-        let sighash = user_sig_digest(
+        let mut sighash = user_sig_digest(
             &final_preimage, &signed_tx, &current_utxo.script, current_utxo.satoshis,
             code_sep_idx, sig_hash_type,
         )?;
+        if final_preimage.is_empty() && !sig_indices.is_empty() {
+            sighash = no_covenant_user_sig_digest(
+                &self.artifact, method_name, &signed_tx, &current_utxo.script, current_utxo.satoshis, code_sep_idx, parent_stateful,
+            )?;
+        }
 
         // Convert contract_outputs to ContractOutputEntry for PreparedCall
         let prepared_contract_outputs: Vec<ContractOutputEntry> = contract_outputs
@@ -2119,13 +2258,13 @@ impl RunarContract {
         signatures: &HashMap<usize, String>,
         late_args: &HashMap<usize, String>,
     ) -> Result<(String, TransactionData), String> {
-        let provider = self.connected_provider.as_mut().ok_or_else(|| {
+        let mut provider = self.connected_provider.take().ok_or_else(|| {
             "No provider connected. Call connect() first.".to_string()
         })?;
-        let provider_ptr: *mut dyn Provider = &mut **provider;
-        unsafe {
-            self.finalize_call_with_late_args(prepared, signatures, late_args, &mut *provider_ptr)
-        }
+        let result =
+            self.finalize_call_with_late_args(prepared, signatures, late_args, &mut *provider);
+        self.connected_provider = Some(provider);
+        result
     }
 
     /// `finalize_call` plus late arguments: a map from user-arg index to hex,
@@ -2449,11 +2588,12 @@ impl RunarContract {
         // Build placeholder unlocking script (witness_hex in its ABI slot,
         // before the selector — N-412; the real unlock is built by
         // build_unlock below for stateful methods).
-        // Terminal never needs code part (needsCodePart = false)
+        // F-0143: `_codePart` iff the method's ABI says so (issue #100:
+        // terminal var-length-state readers push it), as finalize_call does.
         let term_unlock_script = if needs_op_push_tx {
             format!(
                 "{}{}",
-                self.build_stateful_prefix(&"00".repeat(72), false),
+                self.build_stateful_prefix(&"00".repeat(72), method_uses_code_part),
                 self.build_unlocking_script_with_witness(method_name, resolved_args, witness_hex)?,
             )
         } else {
@@ -2515,10 +2655,12 @@ impl RunarContract {
                     change_hex.push_str(&super::state::encode_change_pkh(change_pkh_hex)?);
                     change_hex.push_str(&encode_arg(&SdkValue::Int(0)));
                 }
-                // Terminal never needs code part. BUG-100: no op_sig pushed —
-                // the signature is derived on-chain from the preimage.
+                // F-0143: `_codePart` iff the method's ABI says so, matching
+                // finalize_call. BUG-100: no op_sig pushed — the signature is
+                // derived on-chain from the preimage.
                 let unlock = format!(
-                    "{}{}{}{}{}",
+                    "{}{}{}{}{}{}",
+                    self.build_stateful_prefix("", method_uses_code_part),
                     args_hex,
                     change_hex,
                     encode_push_data(&preimage),
@@ -2596,10 +2738,15 @@ impl RunarContract {
         // Compute sighash from preimage (C19: the true BIP-143 digest external
         // signers must sign — hash256(preimage), NOT sha256(preimage)).
         // D25: the ALL|FORKID digest for user Sigs (see user_sig_digest).
-        let sighash = user_sig_digest(
+        let mut sighash = user_sig_digest(
             &final_preimage, &term_tx, &current_utxo.script, current_utxo.satoshis,
             term_code_sep_idx, term_sig_hash_type,
         )?;
+        if final_preimage.is_empty() && !sig_indices.is_empty() {
+            sighash = no_covenant_user_sig_digest(
+                &self.artifact, method_name, &term_tx, &current_utxo.script, current_utxo.satoshis, term_code_sep_idx, parent_stateful,
+            )?;
+        }
 
         Ok(PreparedCall {
             sighash,
@@ -2804,8 +2951,16 @@ impl RunarContract {
             .code_sep_index_slots
             .as_ref()
             .map_or(false, |s| !s.is_empty());
+        // F-0141: a codePartLenSlots-only artifact still needs its length pins
+        // patched; skipping this block deployed the template placeholder and
+        // made every spend fail (matches Java ContractScript.buildCodeScript).
+        let has_code_part_len_slots = self
+            .artifact
+            .code_part_len_slots
+            .as_ref()
+            .map_or(false, |s| !s.is_empty());
 
-        if has_constructor_slots || has_code_sep_slots {
+        if has_constructor_slots || has_code_sep_slots || has_code_part_len_slots {
             // Build a unified list of all template slot substitutions, then process
             // them in descending byte-offset order so each splice doesn't invalidate
             // the positions of earlier (higher-offset) entries.
@@ -3234,7 +3389,7 @@ impl RunarContract {
 /// when the in-memory constructor args don't reflect what was actually
 /// baked into the locking script (e.g. after `from_txid` populates dummy
 /// `Int(0)` placeholders).
-fn find_codesep_offsets(script_hex: &str) -> Vec<usize> {
+pub(crate) fn find_codesep_offsets(script_hex: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let mut off = 0usize;
     let len = script_hex.len();
@@ -3564,6 +3719,46 @@ fn check_byte_string_ctor_args(artifact: &RunarArtifact, args: &[SdkValue]) {
     }
 }
 
+/// F-0162: param types whose arg is encoded as a Script number / as OP_0 or OP_1.
+const NUMERIC_ARG_TYPES: &[&str] = &["bigint", "int", "RabinSig", "RabinPubKey"];
+const BOOLEAN_ARG_TYPES: &[&str] = &["boolean", "bool"];
+
+/// F-0162: check a constructor / method arg against its numeric or boolean
+/// ABI type. `encode_arg` dispatches on the value, not the type, and pushes
+/// every `SdkValue::Bytes` as hex: `Bytes("800001")` for a bigint deadline was
+/// baked as 03 80 00 01 (65664), and a Rabin modulus passed as `Bytes` became
+/// raw bytes. A numeric param takes `Int` / `BigInt`, a boolean param `Bool`
+/// (bool/int cross-typing is byte-identical and left alone); `Bytes`, `Auto`,
+/// `EmptySig` and a non-FixedArray `Array` are refused, never parsed. With
+/// `refuse_auto_all`, an unresolved `Auto` (this tier's null) is refused for
+/// every type (callers that auto-resolve `Auto` slots run this after resolving
+/// them). FixedArray leaves are checked one by one. Returns the problem, or
+/// None. Same rule in all seven SDKs.
+fn typed_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool) -> Option<&'static str> {
+    let mut leaf = param_type.trim();
+    let fixed_array = leaf.starts_with("FixedArray<");
+    while let Some(inner) = leaf.strip_prefix("FixedArray<").and_then(|r| r.strip_suffix('>')) {
+        match inner.rfind(',') {
+            Some(i) => leaf = inner[..i].trim(),
+            None => break,
+        }
+    }
+    fn check(v: &SdkValue, leaf: &str, fixed_array: bool, refuse_auto_all: bool) -> Option<&'static str> {
+        if let (true, SdkValue::Array(items)) = (fixed_array, v) {
+            return items.iter().find_map(|x| check(x, leaf, fixed_array, refuse_auto_all));
+        }
+        let native = matches!(v, SdkValue::Int(_) | SdkValue::BigInt(_) | SdkValue::Bool(_));
+        if NUMERIC_ARG_TYPES.contains(&leaf) {
+            return (!native).then_some("must be an integer (SdkValue::Int or SdkValue::BigInt), not bytes or another value");
+        }
+        if BOOLEAN_ARG_TYPES.contains(&leaf) {
+            return (!native).then_some("must be a boolean (SdkValue::Bool), not bytes or another value");
+        }
+        (refuse_auto_all && matches!(v, SdkValue::Auto)).then_some("must not be SdkValue::Auto")
+    }
+    check(value, leaf, fixed_array, refuse_auto_all)
+}
+
 /// Encode an argument value as a Bitcoin Script push data element.
 fn encode_arg(value: &SdkValue) -> String {
     match value {
@@ -3591,6 +3786,95 @@ fn encode_arg(value: &SdkValue) -> String {
             panic!("encode_arg: SdkValue::Array must be flattened before encoding")
         }
     }
+}
+
+/// F-0083/F1: may public method `method_index` execute an OP_CODESEPARATOR of
+/// `script_hex`? False only when every separator provably sits inside ANOTHER
+/// public method's dispatch branch (`OP_DUP <k> OP_NUMEQUAL OP_IF OP_DROP ..
+/// OP_ELSE` for k < n-1, `<n-1> OP_NUMEQUALVERIFY .. OP_ENDIF` for the last).
+/// Separators outside every branch (e.g. a prologue), a single-method script,
+/// a malformed push or an unrecognised dispatch shape all answer true, so the
+/// caller fails closed.
+fn method_may_execute_code_separator(script_hex: &str, num_public: usize, method_index: usize) -> bool {
+    let b: Vec<u8> = match (0..script_hex.len())
+        .step_by(2)
+        .map(|i| script_hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect::<Option<Vec<u8>>>()
+    {
+        Some(v) if script_hex.len() % 2 == 0 => v,
+        _ => return true,
+    };
+    let mut ops: Vec<(u8, usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let o = b[i];
+        let (hdr, n) = match o {
+            0x01..=0x4b => (1, o as usize),
+            0x4c if i + 1 < b.len() => (2, b[i + 1] as usize),
+            0x4d if i + 2 < b.len() => (3, b[i + 1] as usize | (b[i + 2] as usize) << 8),
+            0x4e if i + 4 < b.len() => (5, u32::from_le_bytes([b[i + 1], b[i + 2], b[i + 3], b[i + 4]]) as usize),
+            0x4c..=0x4e | 0x65 | 0x66 => return true, // truncated push / OP_VERIF / OP_VERNOTIF
+            _ => (1, 0),
+        };
+        let e = i + hdr + n;
+        if e > b.len() {
+            return true;
+        }
+        ops.push((o, i, e));
+        i = e;
+    }
+    let seps: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| o.0 == 0xab).map(|(j, _)| j).collect();
+    if seps.is_empty() {
+        return false;
+    }
+    if num_public <= 1 {
+        return true;
+    }
+    let eq = |j: usize, h: &str| j < ops.len() && script_hex[ops[j].1 * 2..ops[j].2 * 2] == *h;
+    let body_end = |from: usize| -> Option<usize> {
+        let mut depth = 0usize;
+        for j in from..ops.len() {
+            match ops[j].0 {
+                0x63 | 0x64 => depth += 1,
+                0x68 if depth == 0 => return Some(j),
+                0x68 => depth -= 1,
+                0x67 if depth == 0 => return Some(j),
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut others: Vec<(usize, usize)> = Vec::new();
+    let mut p = 0usize;
+    while p < ops.len() && (ops[p].0 == 0x61 || ops[p].0 == 0xab) {
+        p += 1; // OP_NOP / OP_CODESEPARATOR prologue
+    }
+    for k in 0..num_public - 1 {
+        if !(eq(p, "76") && eq(p + 1, &encode_script_number(k as i64)) && eq(p + 2, "9c") && eq(p + 3, "63") && eq(p + 4, "75")) {
+            return true;
+        }
+        match body_end(p + 5) {
+            Some(end) if ops[end].0 == 0x67 => {
+                if k != method_index {
+                    others.push((p + 5, end));
+                }
+                p = end + 1;
+            }
+            _ => return true,
+        }
+    }
+    if !(eq(p, &encode_script_number((num_public - 1) as i64)) && eq(p + 1, "9d")) {
+        return true;
+    }
+    match body_end(p + 2) {
+        Some(end) if ops[end].0 == 0x68 => {
+            if num_public - 1 != method_index {
+                others.push((p + 2, end));
+            }
+        }
+        _ => return true,
+    }
+    seps.iter().any(|&j| !others.iter().any(|&(a, z)| j >= a && j < z))
 }
 
 /// Encode an integer as a Bitcoin Script number opcode or push data.
@@ -3736,23 +4020,95 @@ fn read_varint_hex(hex: &str, pos: usize) -> (u64, usize) {
     }
 }
 
-/// Revive a JSON value that may have been serialized as a BigInt string
-/// ("0n", "1000n", "-42n") when the artifact JSON was loaded without a
-/// BigInt reviver (e.g. via standard `serde_json::from_str`).
-fn revive_json_value(value: &serde_json::Value, field_type: &str) -> SdkValue {
+/// Revive a state field's compile-time `initialValue` for `RunarContract::new`.
+/// A value that does not fit the declared type is refused (the artifact is
+/// malformed); a restore (`from_utxo` / `from_tx_id`) replaces the state from
+/// the chain, so there it is skipped rather than refused.
+fn revive_initial_value(
+    artifact: &RunarArtifact,
+    field: &StateField,
+    value: &serde_json::Value,
+    restoring: bool,
+) -> Option<SdkValue> {
+    match revive_json_value(value, &field.field_type) {
+        Ok(v) => Some(v),
+        Err(_) if restoring => None,
+        Err(problem) => panic!(
+            "RunarContract: state field '{}' of {} has an initialValue that does not fit its type {}: {}",
+            field.name, artifact.contract_name, field.field_type, problem
+        ),
+    }
+}
+
+/// Split `FixedArray<Elem, N>` into `(Elem, N)`; `None` for any other type.
+fn split_fixed_array_type(t: &str) -> Option<(&str, usize)> {
+    let inner = t.trim().strip_prefix("FixedArray<")?.strip_suffix('>')?;
+    let mut depth = 0i32;
+    for (i, ch) in inner.char_indices().rev() {
+        match ch {
+            '>' => depth += 1,
+            '<' => depth -= 1,
+            ',' if depth == 0 => {
+                let n = inner[i + 1..].trim().parse::<usize>().ok()?;
+                return Some((inner[..i].trim(), n));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Revive a JSON `initialValue` against its declared type. Integers may be
+/// JSON numbers or BigInt strings ("0n", "-42n") as the TS compiler writes
+/// them; booleans are JSON booleans; byte-string types are hex strings; a
+/// FixedArray is a JSON array of exactly its length, revived element-wise
+/// (F-0208). Anything else is an error, never a silent 0.
+fn revive_json_value(value: &serde_json::Value, field_type: &str) -> Result<SdkValue, String> {
+    if field_type.trim_start().starts_with("FixedArray<") {
+        let (elem, len) = split_fixed_array_type(field_type)
+            .ok_or_else(|| format!("cannot parse the FixedArray type {field_type:?}"))?;
+        let items = value
+            .as_array()
+            .ok_or_else(|| format!("expected an array of {len} elements, got {value}"))?;
+        if items.len() != len {
+            return Err(format!("expected an array of {len} elements, got {} in {value}", items.len()));
+        }
+        return items
+            .iter()
+            .map(|v| revive_json_value(v, elem))
+            .collect::<Result<Vec<_>, _>>()
+            .map(SdkValue::Array);
+    }
     match (field_type, value) {
-        ("int" | "bigint", serde_json::Value::String(s)) => {
-            let num_str = if s.ends_with('n') { &s[..s.len() - 1] } else { s.as_str() };
-            let n: i64 = num_str.parse().unwrap_or(0);
-            SdkValue::Int(n)
+        ("int" | "bigint" | "RabinSig" | "RabinPubKey", serde_json::Value::String(s)) => {
+            let num_str = s.strip_suffix('n').unwrap_or(s);
+            let digits = num_str.strip_prefix('-').unwrap_or(num_str);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("{value} is not an integer"));
+            }
+            match num_str.parse::<i64>() {
+                Ok(n) => Ok(SdkValue::Int(n)),
+                Err(_) => num_str
+                    .parse::<num_bigint::BigInt>()
+                    .map(SdkValue::BigInt)
+                    .map_err(|_| format!("{value} is not an integer")),
+            }
         }
-        ("int" | "bigint", serde_json::Value::Number(n)) => {
-            SdkValue::Int(n.as_i64().unwrap_or(0))
+        ("int" | "bigint" | "RabinSig" | "RabinPubKey", serde_json::Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                Ok(SdkValue::Int(i))
+            } else if let Some(u) = n.as_u64() {
+                Ok(SdkValue::BigInt(num_bigint::BigInt::from(u)))
+            } else {
+                Err(format!("{value} is not an integer"))
+            }
         }
-        ("bool", serde_json::Value::Bool(b)) => SdkValue::Bool(*b),
-        ("bool", serde_json::Value::String(s)) => SdkValue::Bool(s == "true"),
-        (_, serde_json::Value::String(s)) => SdkValue::Bytes(s.clone()),
-        _ => SdkValue::Int(0),
+        ("bool" | "boolean", serde_json::Value::Bool(b)) => Ok(SdkValue::Bool(*b)),
+        ("int" | "bigint" | "RabinSig" | "RabinPubKey" | "bool" | "boolean", _) => {
+            Err(format!("{value} is not a {field_type}"))
+        }
+        (_, serde_json::Value::String(s)) => Ok(SdkValue::Bytes(s.clone())),
+        _ => Err(format!("{value} is not a hex string")),
     }
 }
 
@@ -4414,11 +4770,15 @@ mod tests {
                 sig_hash_type: None,
             }]),
         );
+        // F-0182: the ABI has no constructor params, so `count` cannot be
+        // seeded from an argument; it carries an initial value instead (a
+        // field with neither is refused at construction).
         artifact.state_fields = Some(vec![StateField {
             name: "count".to_string(),
             field_type: "bigint".to_string(),
             index: 0,
-            initial_value: None,
+            ctor_param_index: None,
+            initial_value: Some(serde_json::json!(0)),
             fixed_array: None,
         }]);
         artifact.anf = Some(anf_interpreter::ANFProgram {
@@ -4564,6 +4924,182 @@ mod tests {
         assert!(result.unwrap_err().contains("not deployed"));
     }
 
+    // -----------------------------------------------------------------------
+    // F-0005: the `*_connected` methods must not alias `&mut self`
+    // -----------------------------------------------------------------------
+    //
+    // What these prove: `contract.rs` reaches the connected provider/signer
+    // without any raw-pointer escape hatch (source assertion, the red test),
+    // and the connected path still deploys, calls, prepares and finalizes,
+    // stays connected after both a success and an error, and reports the
+    // same "not connected" errors. Run under Miri
+    // (`cargo +nightly miri test --lib f0005`) they also exercise all four
+    // methods under Stacked / Tree Borrows.
+    //
+    // What they do NOT prove: spendability (synthetic OP_TRUE artifact,
+    // MockSigner, always-ack provider — SDK wiring only), nor that the
+    // connection survives a PANIC inside the callee (it does not: the boxes
+    // are restored on return, not by a drop guard).
+
+    fn f0005_spend_artifact() -> RunarArtifact {
+        make_artifact(
+            "51",
+            abi_with_methods(vec![AbiMethod {
+                name: "spend".to_string(),
+                params: vec![],
+                is_public: true, is_terminal: None, uses_code_part: None,
+                sig_hash_type: None,
+            }]),
+        )
+    }
+
+    fn f0005_connected_contract() -> RunarContract {
+        let mut contract = RunarContract::new(f0005_spend_artifact(), vec![]);
+        let signer = MockSigner::new();
+        let mut provider = MockProvider::always_ack("testnet");
+        let address = signer.get_address().unwrap();
+        for txid_byte in ["aa", "bb", "cc"] {
+            provider.add_utxo(&address, Utxo {
+                txid: txid_byte.repeat(32),
+                output_index: 0,
+                satoshis: 100_000,
+                script: format!("76a914{}88ac", "00".repeat(20)),
+            });
+        }
+        contract.connect(Box::new(provider), Box::new(signer));
+        contract
+    }
+
+    fn f0005_deploy_options() -> DeployOptions {
+        DeployOptions {
+            satoshis: 50_000,
+            change_address: None,
+            funding_signer: None,
+            acknowledge_unsound: vec![],
+        }
+    }
+
+    /// The red test: before the fix `contract.rs` held four blocks that
+    /// turned `self.connected_provider` / `self.connected_signer` into raw
+    /// pointers and dereferenced them while `&mut self` was reborrowed.
+    #[test]
+    fn f0005_contract_rs_has_no_raw_pointer_escape_hatch() {
+        // Built at compile time so this test's own source never matches.
+        let keyword = concat!("un", "safe");
+        let source = include_str!("contract.rs");
+        let offenders: Vec<String> = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                let code = line.split("//").next().unwrap_or("");
+                code.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|word| word == keyword)
+            })
+            .map(|(i, line)| format!("contract.rs:{}: {}", i + 1, line.trim()))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "contract.rs must reach the connected provider/signer through safe borrows:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    /// Guard (green before and after the fix): deploy + call over the
+    /// connected pair, and the pair is still connected afterwards.
+    #[test]
+    fn f0005_deploy_and_call_connected_keep_the_connection() {
+        let mut contract = f0005_connected_contract();
+
+        let (txid, _tx) = contract.deploy_connected(&f0005_deploy_options()).unwrap();
+        assert_eq!(txid.len(), 64);
+        assert_eq!(contract.get_utxo().unwrap().txid, txid);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+
+        let (call_txid, _tx) = contract.call_connected("spend", &[], None).unwrap();
+        assert_eq!(call_txid.len(), 64);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+    }
+
+    /// Guard: prepare + finalize over the connected pair.
+    #[test]
+    fn f0005_prepare_and_finalize_connected_keep_the_connection() {
+        let mut contract = f0005_connected_contract();
+        contract.deploy_connected(&f0005_deploy_options()).unwrap();
+
+        let prepared = contract.prepare_call_connected("spend", &[], None).unwrap();
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+
+        let (txid, _tx) = contract
+            .finalize_call_connected(&prepared, &HashMap::new())
+            .unwrap();
+        assert_eq!(txid.len(), 64);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+    }
+
+    /// Guard: prepare + finalize with late arguments over the connected
+    /// provider, and the pair is still connected afterwards.
+    #[test]
+    fn f0005_finalize_with_late_args_connected_keeps_the_connection() {
+        let mut contract = f0005_connected_contract();
+        contract.deploy_connected(&f0005_deploy_options()).unwrap();
+
+        let prepared = contract.prepare_call_connected("spend", &[], None).unwrap();
+        let (txid, _tx) = contract
+            .finalize_call_with_late_args_connected(&prepared, &HashMap::new(), &HashMap::new())
+            .unwrap();
+        assert_eq!(txid.len(), 64);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+    }
+
+    /// Guard: an `Err` from the callee must not drop the connection.
+    #[test]
+    fn f0005_connection_survives_a_failing_connected_call() {
+        let mut contract = f0005_connected_contract();
+
+        // Not deployed yet, so the call is refused.
+        let err = contract.call_connected("spend", &[], None).unwrap_err();
+        assert!(err.contains("not deployed"), "{}", err);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+
+        let err = contract.prepare_call_connected("spend", &[], None).unwrap_err();
+        assert!(err.contains("not deployed"), "{}", err);
+        assert!(contract.connected_provider.is_some());
+        assert!(contract.connected_signer.is_some());
+
+        // The same pair still deploys and calls afterwards.
+        contract.deploy_connected(&f0005_deploy_options()).unwrap();
+        contract.call_connected("spend", &[], None).unwrap();
+    }
+
+    /// Guard: the "not connected" errors are unchanged.
+    #[test]
+    fn f0005_connected_methods_require_connect() {
+        let mut contract = RunarContract::new(f0005_spend_artifact(), vec![]);
+        let no_provider = "No provider connected. Call connect() first.";
+
+        assert_eq!(contract.deploy_connected(&f0005_deploy_options()).unwrap_err(), no_provider);
+        assert_eq!(contract.call_connected("spend", &[], None).unwrap_err(), no_provider);
+        assert_eq!(
+            contract.prepare_call_connected("spend", &[], None).unwrap_err(),
+            no_provider
+        );
+
+        // finalize needs a PreparedCall; build one over an explicit pair.
+        let mut other = f0005_connected_contract();
+        other.deploy_connected(&f0005_deploy_options()).unwrap();
+        let prepared = other.prepare_call_connected("spend", &[], None).unwrap();
+        assert_eq!(
+            contract.finalize_call_connected(&prepared, &HashMap::new()).unwrap_err(),
+            no_provider
+        );
+    }
+
     #[test]
     fn call_fails_unknown_method() {
         let artifact = make_artifact(
@@ -4650,8 +5186,8 @@ mod tests {
     #[test]
     fn from_txid_stateful_extracts_state() {
         let state_fields = vec![
-            StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, initial_value: None, fixed_array: None },
-            StateField { name: "active".to_string(), field_type: "bool".to_string(), index: 1, initial_value: None, fixed_array: None },
+            StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None },
+            StateField { name: "active".to_string(), field_type: "bool".to_string(), index: 1, ctor_param_index: Some(1), initial_value: None, fixed_array: None },
         ];
 
         let code_hex = "76a988ac";
@@ -4769,7 +5305,7 @@ mod tests {
             },
             script: "51".to_string(),
             asm: None,
-            state_fields: Some(vec![StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, initial_value: None, fixed_array: None }]),
+            state_fields: Some(vec![StateField { name: "count".to_string(), field_type: "bigint".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None }]),
             constructor_slots: None,
             code_sep_index_slots: None,
             code_part_len_slots: None,
@@ -4795,8 +5331,9 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn initializes_state_by_index_not_name() {
-        // Constructor param "initialHash" maps to state field "rollingHash" by index
+    fn initializes_state_by_ctor_param_index_not_name() {
+        // Constructor param "initialHash" maps to state field "rollingHash" by
+        // ctor_param_index (F-0182: the compiler-declared argument position)
         let artifact = RunarArtifact {
             version: "runar-v0.1.0".to_string(),
             contract_name: "Test".to_string(),
@@ -4814,9 +5351,9 @@ mod tests {
             script: "51".to_string(),
             asm: None,
             state_fields: Some(vec![
-                StateField { name: "genesisOutpoint".to_string(), field_type: "ByteString".to_string(), index: 0, initial_value: None, fixed_array: None },
-                StateField { name: "rollingHash".to_string(), field_type: "ByteString".to_string(), index: 1, initial_value: None, fixed_array: None },
-                StateField { name: "metadata".to_string(), field_type: "ByteString".to_string(), index: 2, initial_value: None, fixed_array: None },
+                StateField { name: "genesisOutpoint".to_string(), field_type: "ByteString".to_string(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None },
+                StateField { name: "rollingHash".to_string(), field_type: "ByteString".to_string(), index: 1, ctor_param_index: Some(1), initial_value: None, fixed_array: None },
+                StateField { name: "metadata".to_string(), field_type: "ByteString".to_string(), index: 2, ctor_param_index: Some(2), initial_value: None, fixed_array: None },
             ]),
             constructor_slots: None,
             code_sep_index_slots: None,
@@ -5051,6 +5588,7 @@ mod tests {
                 name: "count".to_string(),
                 field_type: "bigint".to_string(),
                 index: 0,
+                ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("0n".to_string())), fixed_array: None ,
             }]),
             constructor_slots: None,
@@ -5084,6 +5622,7 @@ mod tests {
                 name: "amount".to_string(),
                 field_type: "bigint".to_string(),
                 index: 0,
+                ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("1000n".to_string())), fixed_array: None ,
             }]),
             constructor_slots: None,
@@ -5117,6 +5656,7 @@ mod tests {
                 name: "offset".to_string(),
                 field_type: "bigint".to_string(),
                 index: 0,
+                ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("-42n".to_string())), fixed_array: None ,
             }]),
             constructor_slots: None,
@@ -5150,6 +5690,7 @@ mod tests {
                 name: "count".to_string(),
                 field_type: "bigint".to_string(),
                 index: 0,
+                ctor_param_index: None,
                 initial_value: Some(serde_json::Value::String("0n".to_string())), fixed_array: None ,
             }]),
             constructor_slots: None,
@@ -5208,6 +5749,7 @@ mod tests {
             asm: None,
             state_fields: Some(vec![StateField {
                 name: "count".to_string(), field_type: "bigint".to_string(), index: 0,
+                ctor_param_index: Some(0),
                 initial_value: None, fixed_array: None,
             }]),
             constructor_slots: None,

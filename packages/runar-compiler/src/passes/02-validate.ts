@@ -17,10 +17,12 @@ import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
 import { validateSighashUsage } from './sighash-validate.js';
 import { resolveContinuationBinding } from './continuation-binding.js';
-import { isReservedSourceName } from './reserved-names.js';
+import { isReservedSourceName, isInjectedParamName } from './reserved-names.js';
 import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { releaseTrapWarning } from './continuation-rules.js';
+import { findLoopVariableWrites } from './loop-var-write.js';
+import { isSurfaceBuiltinLookalikeName, surfaceBuiltinLookalikeKey } from '../ir/builtin-arity.js';
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -48,10 +50,13 @@ export function validate(contract: ContractNode): ValidationResult {
   validateProperties(ctx);
   validateConstructor(ctx);
   validateMethods(ctx);
+  checkInjectedParamWrites(ctx);
   const callDepthExceeded = checkNoRecursion(ctx);
   checkReservedNames(ctx);
   checkRedeclarations(ctx);
   checkDuplicateMethods(ctx);
+  checkDuplicatePropertiesAndParams(ctx);
+  checkBuiltinCapturedByPrivateMethod(ctx);
   // N-180: the Rabin-provenance and sighash passes walk the private-method
   // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
   // refuses, so stop here.
@@ -181,6 +186,108 @@ function checkDuplicateMethods(ctx: ValidationContext): void {
   }
 }
 
+/**
+ * F-0176: a contract cannot declare two properties with the same name, and a
+ * method (constructor and private helpers included) cannot declare two
+ * parameters with the same name. Both are resolved by name after the parser,
+ * so the second declaration silently stood in for the first: `unlock(sig: Sig,
+ * sig: Sig)` checked only the second argument while the ABI advertised two,
+ * and two initialised `a` properties baked the first value. Anchored on each
+ * repeat (a parameter on its method).
+ */
+function checkDuplicatePropertiesAndParams(ctx: ValidationContext): void {
+  const props = new Set<string>();
+  for (const prop of ctx.contract.properties) {
+    if (props.has(prop.name)) {
+      ctx.errors.push(makeDiagnostic(
+        `property '${prop.name}' is already declared in this contract and cannot be re-declared`,
+        'error',
+        prop.sourceLocation,
+      ));
+    }
+    props.add(prop.name);
+  }
+  for (const method of [ctx.contract.constructor, ...ctx.contract.methods]) {
+    const params = new Set<string>();
+    for (const p of method.params) {
+      if (params.has(p.name)) {
+        ctx.errors.push(makeDiagnostic(
+          `parameter '${p.name}' is already declared in method '${method.name}' and cannot be re-declared`,
+          'error',
+          method.sourceLocation,
+        ));
+      }
+      params.add(p.name);
+    }
+  }
+}
+
+/**
+ * F-0033: a private method cannot capture a call the source spells as a
+ * built-in. The type checker resolves a bare call `f(...)` to the builtin;
+ * ANF lowering resolves the same name to a private method when one exists.
+ * Surface parsers make the two names collide where the author wrote them
+ * differently (`def _check_sig` vs `check_sig(...)`, a method `checkSig` vs
+ * `runar.CheckSig(...)`), and the contract compiled to the helper's body with
+ * no OP_CHECKSIG. Names are compared ignoring case and underscores (see
+ * `isBuiltinLookalikeName`). Two rules, keyed on the source format:
+ *
+ *   - `.runar.py` / `.runar.rs` / `.runar.go` / `.runar.move`: a method is
+ *     called through its receiver there, so a bare callee is the built-in.
+ *     Refuse the bare call when a private method is spelled the same way. The
+ *     helper stays legal while it is only called through the receiver.
+ *   - `.runar.zig` / `.runar.rb` / `.runar.sol` / `.runar.java`: a bare name
+ *     there can also call an own method, and several parsers rewrite it into
+ *     a receiver call before this pass, so the call cannot be told apart
+ *     here. Refuse the private method at its declaration.
+ *
+ * F-0187: on the call-site formats a surface's builtin alias spellings
+ * (`reverse_byte_string`, `bool_cast`, `int_to_str`, ...) are folded onto
+ * their built-in before comparing (see `surfaceBuiltinLookalikeKey`), so a
+ * helper spelled like an alias is refused the same way in every tier.
+ *
+ * `.runar.ts` is not covered: a private method named exactly like a built-in
+ * there is F-0029.
+ */
+function checkBuiltinCapturedByPrivateMethod(ctx: ValidationContext): void {
+  // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+  const format = /\.runar\.([a-z]+)$/.exec((ctx.contract.sourceFile ?? '').toLowerCase())?.[1] ?? '';
+  const atCall = format === 'py' || format === 'rs' || format === 'go' || format === 'move';
+  const atDeclaration = format === 'zig' || format === 'rb' || format === 'sol' || format === 'java';
+  if (!atCall && !atDeclaration) return;
+
+  const lookalikes = new Map<string, MethodNode>();
+  for (const method of ctx.contract.methods) {
+    if (method.visibility !== 'private' || !isSurfaceBuiltinLookalikeName(method.name, format)) continue;
+    const key = surfaceBuiltinLookalikeKey(method.name, format);
+    if (!lookalikes.has(key)) lookalikes.set(key, method);
+    if (atDeclaration) {
+      ctx.errors.push(makeDiagnostic(
+        `Private method '${method.name}' is named like a built-in function (ignoring case and underscores), which a .runar.${format} source cannot tell apart from the built-in; rename the method.`,
+        'error',
+        method.sourceLocation,
+      ));
+    }
+  }
+  if (!atCall || lookalikes.size === 0) return;
+
+  const reported = new Set<string>();
+  for (const method of ctx.contract.methods) {
+    walkExpressionsInBodyDeep(method.body, (expr) => {
+      if (expr.kind !== 'call_expr' || expr.callee.kind !== 'identifier') return;
+      const key = surfaceBuiltinLookalikeKey(expr.callee.name, format);
+      const shadow = lookalikes.get(key);
+      if (!shadow || reported.has(key)) return;
+      reported.add(key);
+      ctx.errors.push(makeDiagnostic(
+        `Private method '${shadow.name}' is named like a built-in function (ignoring case and underscores), so the call to '${expr.callee.name}' is ambiguous; rename the method.`,
+        'error',
+        expr.sourceLocation,
+      ));
+    });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Internal types
 // ---------------------------------------------------------------------------
@@ -189,6 +296,12 @@ interface ValidationContext {
   errors: CompilerDiagnostic[];
   warnings: CompilerDiagnostic[];
   contract: ContractNode;
+  /**
+   * F-0172: how many conditional-expression arms (a ternary's consequent or
+   * alternate, the right operand of `&&` / `||`) enclose the expression being
+   * validated.
+   */
+  conditionalArmDepth?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1141,10 +1254,36 @@ function validateForStatement(
 
   validateNoOutputIntrinsicInLoop(stmt, ctx);
 
+  // F-0028: the loop variable is read-only in the body (see loop-var-write.ts).
+  for (const loc of findLoopVariableWrites(stmt.body, stmt.init.name)) {
+    ctx.errors.push(loopVariableReadOnlyDiagnostic(stmt.init.name, loc));
+  }
+
   // Validate body
   for (const s of stmt.body) {
     validateStatement(s, ctx);
   }
+}
+
+/**
+ * The F-0028 diagnostic, shared verbatim with the other six tiers and with the
+ * pass-4 backstop in `04-anf-lower.ts`. The message stays an inline template
+ * at this `makeDiagnostic` call so the diagnostic-coverage extractor
+ * (`__tests__/support/diagnostic-sites.ts`) can reduce it to a template.
+ */
+function loopVariableReadOnlyDiagnostic(name: string, loc?: SourceLocation): CompilerDiagnostic {
+  return makeDiagnostic(
+    `Cannot assign to '${name}' inside the loop body: the loop variable is read-only. `
+    + 'The unrolled loop binds it to start + k*step on every lap and takes its trip count '
+    + 'from the loop header alone, so a write to it in the body would not change which laps run',
+    'error',
+    loc,
+  );
+}
+
+/** The F-0028 message text, for the pass-4 backstop. */
+export function loopVariableReadOnlyMessage(name: string): string {
+  return loopVariableReadOnlyDiagnostic(name).message;
 }
 
 /**
@@ -1372,6 +1511,9 @@ function subExpressions(expr: Expression): Expression[] {
     case 'binary_expr':
       return [expr.left, expr.right];
     case 'unary_expr':
+    // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+    case 'increment_expr':
+    case 'decrement_expr':
       return [expr.operand];
     case 'ternary_expr':
       return [expr.condition, expr.consequent, expr.alternate];
@@ -1715,6 +1857,101 @@ function checkReadonlyWrites(method: MethodNode, ctx: ValidationContext): void {
 }
 
 // ---------------------------------------------------------------------------
+// Writes to compiler-injected parameters
+// ---------------------------------------------------------------------------
+
+/**
+ * F-0171 (CL-BUG-059): refuse a write (`=`, `op=`, `++`, `--`) to a parameter
+ * the compiler injects into a method (`isInjectedParamName`), in the
+ * constructor and in every method.
+ *
+ * The readonly rule only knows DECLARED properties, and `txPreimage` is not
+ * one, so `this.txPreimage = fake` lowered to `update_prop txPreimage` and
+ * every later read of the parameter saw `fake` -- including the auto-injected
+ * state-continuation check, which then compared the outputs against a
+ * preimage the spender chose rather than the one checkPreimage verified.
+ *
+ * The target is resolved through any `index_access` chain to an identifier
+ * (a bare write) or a `property_access` (`this.<name>`). A name the contract
+ * declares as a property is left to the rules that already refuse declaring
+ * it, so a program carries one diagnostic per mistake.
+ */
+function checkInjectedParamWrites(ctx: ValidationContext): void {
+  const stateful = ctx.contract.parentClass === 'StatefulSmartContract';
+  const declared = new Set(ctx.contract.properties.map(p => p.name));
+
+  const injectedTarget = (target: Expression): string | undefined => {
+    let node: Expression = target;
+    while (node.kind === 'index_access') node = node.object;
+    const name =
+      node.kind === 'identifier' ? node.name :
+      node.kind === 'property_access' ? node.property :
+      undefined;
+    if (name === undefined || declared.has(name) || !isInjectedParamName(name, stateful)) return undefined;
+    return name;
+  };
+
+  const report = (name: string, loc: SourceLocation | undefined): void => {
+    // One sentence, shared verbatim by all seven tiers.
+    ctx.errors.push(makeDiagnostic(
+      `cannot assign to compiler-injected parameter '${name}'; it is read-only`,
+      'error',
+      loc,
+    ));
+  };
+
+  const visitExpr = (expr: Expression, loc: SourceLocation | undefined): void => {
+    walkExpr(expr, (e) => {
+      if (e.kind !== 'increment_expr' && e.kind !== 'decrement_expr') return;
+      const name = injectedTarget(e.operand);
+      if (name !== undefined) report(name, e.sourceLocation ?? loc);
+    });
+  };
+
+  const visitStatements = (stmts: Statement[]): void => {
+    for (const stmt of stmts) {
+      switch (stmt.kind) {
+        case 'assignment': {
+          const name = injectedTarget(stmt.target);
+          if (name !== undefined) report(name, stmt.sourceLocation);
+          visitExpr(stmt.target, stmt.sourceLocation);
+          visitExpr(stmt.value, stmt.sourceLocation);
+          break;
+        }
+
+        case 'variable_decl':
+          visitExpr(stmt.init, stmt.sourceLocation);
+          break;
+
+        case 'expression_statement':
+          visitExpr(stmt.expression, stmt.sourceLocation);
+          break;
+
+        case 'return_statement':
+          if (stmt.value) visitExpr(stmt.value, stmt.sourceLocation);
+          break;
+
+        case 'if_statement':
+          visitExpr(stmt.condition, stmt.sourceLocation);
+          visitStatements(stmt.then);
+          if (stmt.else) visitStatements(stmt.else);
+          break;
+
+        case 'for_statement':
+          visitStatements([stmt.init, stmt.update]);
+          visitExpr(stmt.condition, stmt.sourceLocation);
+          visitStatements(stmt.body);
+          break;
+      }
+    }
+  };
+
+  for (const method of [ctx.contract.constructor, ...ctx.contract.methods]) {
+    visitStatements(method.body);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Expression validation
 // ---------------------------------------------------------------------------
 
@@ -1722,7 +1959,13 @@ function validateExpression(expr: Expression, ctx: ValidationContext): void {
   switch (expr.kind) {
     case 'binary_expr':
       validateExpression(expr.left, ctx);
-      validateExpression(expr.right, ctx);
+      if (expr.op === '&&' || expr.op === '||') {
+        // F-0172: the right operand is only evaluated conditionally; pass 04
+        // lowers it as a ternary arm.
+        validateInConditionalArm(expr.right, ctx);
+      } else {
+        validateExpression(expr.right, ctx);
+      }
       break;
 
     case 'unary_expr':
@@ -1747,8 +1990,8 @@ function validateExpression(expr: Expression, ctx: ValidationContext): void {
     case 'ternary_expr':
       validateNoOutputIntrinsicInTernaryArm(expr, ctx);
       validateExpression(expr.condition, ctx);
-      validateExpression(expr.consequent, ctx);
-      validateExpression(expr.alternate, ctx);
+      validateInConditionalArm(expr.consequent, ctx);
+      validateInConditionalArm(expr.alternate, ctx);
       break;
 
     case 'index_access':
@@ -1757,9 +2000,16 @@ function validateExpression(expr: Expression, ctx: ValidationContext): void {
       break;
 
     case 'increment_expr':
-    case 'decrement_expr':
+    case 'decrement_expr': {
+      const local = writtenLocal(expr.operand);
+      if (local !== undefined && (ctx.conditionalArmDepth ?? 0) > 0) {
+        // Anchored at the written local's own token (prefix `++x` included),
+        // the one position every tier's AST records for it.
+        ctx.errors.push(localWriteInConditionalArmDiagnostic(local.name, local.sourceLocation));
+      }
       validateExpression(expr.operand, ctx);
       break;
+    }
 
     case 'array_literal':
       for (const el of expr.elements) validateExpression(el, ctx);
@@ -1792,6 +2042,55 @@ function validateExpression(expr: Expression, ctx: ValidationContext): void {
       break;
     }
   }
+}
+
+/** Validate `expr` as (part of) a conditional-expression arm (F-0172). */
+function validateInConditionalArm(expr: Expression, ctx: ValidationContext): void {
+  ctx.conditionalArmDepth = (ctx.conditionalArmDepth ?? 0) + 1;
+  try {
+    validateExpression(expr, ctx);
+  } finally {
+    ctx.conditionalArmDepth -= 1;
+  }
+}
+
+/**
+ * The local (or parameter) a `++` / `--` operand writes: a bare identifier,
+ * or the identifier at the root of an index chain. A property operand
+ * (`this.x`, `this.arr[i]`) is not a local write and gives undefined.
+ */
+function writtenLocal(operand: Expression): Extract<Expression, { kind: 'identifier' }> | undefined {
+  let e = operand;
+  while (e.kind === 'index_access') e = e.object;
+  return e.kind === 'identifier' ? e : undefined;
+}
+
+/**
+ * The F-0172 diagnostic, shared verbatim with the other six tiers.
+ *
+ * Pass 04 lowers a ternary arm (and the right operand of `&&` / `||`, which
+ * desugars to one) into its own sub-scope, and unlike `lowerIfStatement` it
+ * does not merge a local rebound there back into the enclosing scope. Before
+ * F-0170, `const y = c ? x++ : 0n` therefore compiled to a script whose arm
+ * yielded the new value and whose later reads of `x` saw the old one, so it
+ * accepted a spend the source rejects and rejected the honest one. After
+ * F-0170 such a write outside a loop died with an internal stack-lowering
+ * error instead, and inside a loop body it compiled; no merge exists either way.
+ * Refusal is the fix (fail-closed, as N-049): an if/else statement already
+ * expresses a conditional write, with a real merge. Reads and pure arm
+ * expressions are untouched; a write in the ternary's CONDITION or the left
+ * operand of `&&` / `||` is evaluated unconditionally and stays accepted.
+ * Inline template at the `makeDiagnostic` call for the diagnostic-coverage
+ * extractor.
+ */
+function localWriteInConditionalArmDiagnostic(name: string, loc?: SourceLocation): CompilerDiagnostic {
+  return makeDiagnostic(
+    `Local variable '${name}' cannot be changed by ++/-- inside a conditional (ternary) expression arm `
+    + `or the right operand of && / ||: a write there is not merged back into the enclosing scope, `
+    + `so the code after the expression would not see it. Use an if/else statement instead`,
+    'error',
+    loc,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2166,6 +2465,9 @@ function checkRabinPubKeyProvenance(ctx: ValidationContext): void {
     let name: string | undefined;
     if (c.kind === 'property_access') name = c.property;
     else if (c.kind === 'member_expr' && c.object.kind === 'identifier' && c.object.name === 'this') name = c.property;
+    // F-0025: ANF lowering resolves a bare `f(...)` naming a private method to
+    // that method, so a bare site is a call site like `this.f(...)`.
+    else if (c.kind === 'identifier') name = c.name;
     return name !== undefined && privateMethods.has(name) ? name : undefined;
   };
 
@@ -2271,6 +2573,18 @@ function checkRabinPubKeyProvenance(ctx: ValidationContext): void {
   interface PropWrite { prop: string; value: Expression | undefined; scope: Scope; loc: SourceLocation }
   const writes: PropWrite[] = [];
   const mutableProps = contract.properties.filter((p) => !p.readonly).map((p) => p.name);
+  // F-0075: addOutput values are positional over the EXPANDED state slots
+  // (pass 03b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+  // each slot carries the name of the declared property it belongs to.
+  const addOutputSlots: string[] = [];
+  const pushSlots = (name: string, type: TypeNode): void => {
+    if (type.kind === 'fixed_array_type' && type.length > 0) {
+      for (let i = 0; i < type.length; i++) pushSlots(name, type.element);
+    } else {
+      addOutputSlots.push(name);
+    }
+  };
+  for (const p of contract.properties) if (!p.readonly) pushSlots(p.name, p.type);
   const writtenProp = (target: Expression, scope: Scope): string | undefined => {
     if (target.kind === 'property_access') return target.property;
     if (target.kind === 'member_expr' && target.object.kind === 'identifier' && target.object.name === 'this') {
@@ -2315,12 +2629,12 @@ function checkRabinPubKeyProvenance(ctx: ValidationContext): void {
         if (prop !== undefined) writes.push({ prop, value: undefined, scope, loc });
       } else if (outputIntrinsicCallName(e) === 'addOutput' && e.kind === 'call_expr') {
         // addOutput(satoshis, ...values): values are positional over the
-        // mutable properties in declaration order. A single array-literal
+        // expanded mutable state slots in declaration order. A single array-literal
         // value list (`addOutput(sats, [a, b])`, the Zig tuple form) is
         // unpacked, as ANF lowering's flattenAddOutputArgs does.
         const values = e.args.length === 2 && e.args[1]!.kind === 'array_literal' ? e.args[1].elements : e.args.slice(1);
         values.forEach((value, i) => {
-          const prop = mutableProps[i];
+          const prop = addOutputSlots[i];
           if (prop !== undefined) writes.push({ prop, value, scope, loc });
         });
       }
@@ -2523,9 +2837,10 @@ function warnLocktimeWithoutSequenceGuard(method: MethodNode, ctx: ValidationCon
       }
     });
     // Follow calls into private helpers so a guard (or locktime read) supplied
-    // by an inlined helper is seen by the public entry point.
+    // by an inlined helper is seen by the public entry point. Bare `h(...)`
+    // calls too (F-0175); only private-method names are followed below.
     const calls = new Set<string>();
-    collectMethodCalls(current.body, calls);
+    collectMethodCalls(current.body, calls, true);
     for (const callee of calls) {
       if (!visited.has(callee) && privateMethods.has(callee)) {
         visited.add(callee);

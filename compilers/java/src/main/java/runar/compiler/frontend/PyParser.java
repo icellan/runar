@@ -81,6 +81,12 @@ public final class PyParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+        // allowed on this surface).
+        String separator = ParserDispatch.lineBreakGuardMessage(source, true);
+        if (separator != null) {
+            throw new ParseException(separator);
+        }
         PyParserImpl impl = new PyParserImpl(filename);
         List<String> lex = new ArrayList<>();
         List<Token> raw = tokenizeRaw(source, filename, lex);
@@ -816,6 +822,22 @@ public final class PyParser {
          * Ruby parser's declaredLocals.
          */
         Set<String> declaredLocals = new HashSet<>();
+        /** F-0035: the current method's parameters (AST names). */
+        Set<String> methodParams = new HashSet<>();
+        /**
+         * F-0428 (round 2): every `for` loop variable of the class, as
+         * {AST name, source spelling, line, column}, checked against the
+         * property names once the whole class is parsed.
+         */
+        List<Object[]> loopVars = new ArrayList<>();
+        /** F-0035: statement-list nesting; 1 is the method body itself. */
+        int blockDepth = 0;
+
+        /** F-0035: record the parameters of the method being parsed. */
+        void setMethodParams(List<ParamNode> params) {
+            methodParams = new HashSet<>();
+            for (ParamNode p : params) methodParams.add(p.name());
+        }
 
         PyParserImpl(String fileName) {
             this.fileName = fileName;
@@ -825,9 +847,14 @@ public final class PyParser {
          * N-046: {@code name = init} is an assignment when the method already
          * bound {@code name}, otherwise a declaration.
          */
-        Statement bindLocal(String name, TypeNode type, Expression init, SourceLocation location) {
+        Statement bindLocal(String name, String rawName, TypeNode type, Expression init, SourceLocation location) {
             if (declaredLocals.contains(name)) {
                 return new AssignmentStatement(new Identifier(name), init, location);
+            }
+            // F-0035: a block-local declaration that shadows a parameter is refused.
+            if (blockDepth > 1 && methodParams.contains(name)) {
+                errors.add(LexDiag.at(fileName, location.line(), location.column(),
+                    LexDiag.parameterRebindInBlock(rawName)));
             }
             declaredLocals.add(name);
             return new VariableDeclStatement(name, type, init, location);
@@ -1130,6 +1157,18 @@ public final class PyParser {
                     "constructor", ctorParams, ctorBody, Visibility.PUBLIC, ctorLoc);
             }
 
+            // F-0428 (round 2): a loop variable named like a property (a
+            // bare name that is not a local reads the property here).
+            for (Object[] lv : loopVars) {
+                for (PropertyNode pn : properties) {
+                    if (pn.name().equals(lv[0])) {
+                        errors.add(LexDiag.at(fileName, (Integer) lv[2], (Integer) lv[3],
+                            LexDiag.loopVariableRebind((String) lv[1])));
+                        break;
+                    }
+                }
+            }
+
             return new ContractNode(contractName, parentClass, properties, constructor, methods, fileName);
         }
 
@@ -1242,6 +1281,7 @@ public final class PyParser {
             declaredLocals = new HashSet<>();
 
             List<ParamNode> params = parseParams();
+            setMethodParams(params);
 
             if (match(TokKind.ARROW)) {
                 advance(); // skip return type
@@ -1284,6 +1324,7 @@ public final class PyParser {
             declaredLocals = new HashSet<>();
 
             List<ParamNode> params = parseParams();
+            setMethodParams(params);
 
             TypeNode declaredReturn = null;
             if (match(TokKind.ARROW)) {
@@ -1340,6 +1381,7 @@ public final class PyParser {
             expect(TokKind.INDENT);
 
             List<Statement> stmts = new ArrayList<>();
+            blockDepth++;
             while (!check(TokKind.DEDENT) && !check(TokKind.EOF)) {
                 skipNewlines();
                 if (check(TokKind.DEDENT) || check(TokKind.EOF)) break;
@@ -1347,6 +1389,7 @@ public final class PyParser {
                 if (s != null) stmts.add(s);
                 expectStatementEnd();
             }
+            blockDepth--;
             match(TokKind.DEDENT);
             return stmts;
         }
@@ -1519,6 +1562,16 @@ public final class PyParser {
             expectIdent("for");
             Token varTok = expect(TokKind.IDENT);
             String varName = idents.declare(varTok.value, pyConvertName(varTok.value));
+            // F-0428: Python keeps the loop variable bound after the loop;
+            // Rúnar scopes it to the body. A loop variable that names an
+            // existing local or parameter would leave reads after the loop
+            // on the old value: refuse it.
+            if (declaredLocals.contains(varName) || methodParams.contains(varName)) {
+                errors.add(LexDiag.at(fileName, varTok.line, varTok.col,
+                    LexDiag.loopVariableRebind(varTok.value)));
+            } else {
+                loopVars.add(new Object[] {varName, varTok.value, varTok.line, varTok.col});
+            }
 
             expectIdent("in");
             expectIdent("range");
@@ -1616,11 +1669,16 @@ public final class PyParser {
                 if (match(TokKind.ASSIGN)) {
                     init = parseExpression();
                 } else {
+                    // F-0260: a bare annotation `fee: Bigint` binds nothing in
+                    // Python and is refused (spec/grammar.md requires an
+                    // initializer); the zero placeholder only keeps the AST
+                    // well-formed after the error.
+                    addError(LexDiag.missingInitializer(location, nameTok.value));
                     init = new BigIntLiteral(BigInteger.ZERO);
                 }
                 skipNewlines();
                 // N-046: rebinding a local of this method is an assignment in Python.
-                return bindLocal(varName, typeNode, init, location);
+                return bindLocal(varName, nameTok.value, typeNode, init, location);
             }
 
             Token targetTok = peek();
@@ -1639,7 +1697,8 @@ public final class PyParser {
                     if (targetTok.kind == TokKind.IDENT) idents.declare(targetTok.value, id.name());
                     // N-046: rebinding a local of this method is an assignment
                     // in Python (function-scoped).
-                    return bindLocal(id.name(), null, value, location);
+                    return bindLocal(id.name(), targetTok.kind == TokKind.IDENT ? targetTok.value : id.name(),
+                        null, value, location);
                 }
                 return new AssignmentStatement(expr, value, location);
             }
@@ -1925,7 +1984,12 @@ public final class PyParser {
                 String name = tok.value;
                 if (name.equals("True") || name.equals("true")) return new BoolLiteral(true);
                 if (name.equals("False") || name.equals("false")) return new BoolLiteral(false);
-                if (name.equals("None")) return new BigIntLiteral(BigInteger.ZERO);
+                if (name.equals("None")) {
+                    // X-0014: None as a value is refused (it used to read as
+                    // 0); the zero placeholder only keeps the AST well-formed.
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.PY_NONE_VALUE));
+                    return new BigIntLiteral(BigInteger.ZERO);
+                }
                 if (name.equals("self")) return new Identifier("self");
                 if (name.equals("super")) return new Identifier("super");
 
@@ -1963,9 +2027,20 @@ public final class PyParser {
             Token methodTok = expect(TokKind.IDENT);
             if (methodTok.value.equals("fromhex")) {
                 expect(TokKind.LPAREN);
-                Token strTok = expect(TokKind.STRING);
+                Token strTok = peek();
+                SourceLocation strLoc = new SourceLocation(fileName, strTok.line, strTok.col);
+                // F-0432: only a str literal. A bytes literal used to be taken
+                // as hex text (CPython raises TypeError); anything else is
+                // refused too.
+                if (strTok.kind != TokKind.STRING || strTok.isBytes) {
+                    errors.add(LexDiag.at(fileName, strTok.line, strTok.col, LexDiag.PY_FROMHEX_STRING_LITERAL));
+                    if (strTok.kind != TokKind.RPAREN) advance();
+                    expect(TokKind.RPAREN);
+                    return new ByteStringLiteral("", strLoc);
+                }
+                advance();
                 expect(TokKind.RPAREN);
-                return new ByteStringLiteral(strTok.value, new SourceLocation(fileName, strTok.line, strTok.col));
+                return new ByteStringLiteral(strTok.value, strLoc);
             }
             if (check(TokKind.LPAREN)) {
                 List<Expression> args = parseCallArgs();

@@ -43,6 +43,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compile } from 'runar-compiler';
 import { runStatelessSigned, testKey } from '../oracle/real-crypto-execution.js';
+import { describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const NEG = join(REPO, 'conformance', 'negatives');
@@ -179,7 +180,7 @@ describe('N-050 — the pre-fix static entry point was an unsigned spend path (S
 });
 
 for (const tier of TIERS) {
-  describe(`N-050 [${tier.name}] refuses every static spelling with the shared diagnostic`, () => {
+  describeNative([tier.name], `N-050 [${tier.name}] refuses every static spelling with the shared diagnostic`, () => {
     for (const [fixture, name] of FIXTURES) {
       it(fixture, () => {
         expect(tier.diagnostics(join(NEG, fixture))).toContain(MSG(name));

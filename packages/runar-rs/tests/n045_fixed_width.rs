@@ -37,7 +37,7 @@ fn panic_message<F: FnOnce() -> R, R>(f: F) -> Option<String> {
 }
 
 fn field(t: &str) -> Vec<StateField> {
-    vec![StateField { name: "k".into(), field_type: t.into(), index: 0, initial_value: None, fixed_array: None }]
+    vec![StateField { name: "k".into(), field_type: t.into(), index: 0, ctor_param_index: Some(0), initial_value: None, fixed_array: None }]
 }
 
 #[test]

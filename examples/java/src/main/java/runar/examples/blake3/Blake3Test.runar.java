@@ -32,11 +32,11 @@ import static runar.lang.Builtins.blake3Hash;
  * <h2>Spending methods</h2>
  * <ul>
  *   <li>{@link #verifyCompress} -- raw compression primitive over a 32-byte
- *       chaining value and a 64-byte block. Use when you need full control
- *       (e.g. verifying intermediate nodes in a BLAKE3 Merkle tree).</li>
+ *       chaining value and a 64-byte block with fixed {@code counter = 0},
+ *       {@code blockLen = 64}, {@code flags = 11}; it cannot chain blocks.</li>
  *   <li>{@link #verifyHash} -- single-block convenience hash for messages up
- *       to 64 bytes. Hardcodes {@code blockLen = 64}, {@code counter = 0},
- *       and {@code flags = 11} (CHUNK_START | CHUNK_END | ROOT).</li>
+ *       to 64 bytes. Uses the real message length as {@code blockLen}, with
+ *       {@code counter = 0}, {@code flags = 11} (CHUNK_START | CHUNK_END | ROOT).</li>
  * </ul>
  *
  * <p>Ports {@code examples/go/blake3/Blake3Test.runar.go}; peer

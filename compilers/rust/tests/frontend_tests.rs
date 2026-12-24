@@ -509,16 +509,11 @@ class HashCheck extends SmartContract {
 "#;
     let result = compile_ts(source);
     // PubKey is a subtype of ByteString; sha256 accepts ByteString.
-    // The result should either succeed or fail for reasons unrelated to PubKey subtyping.
+    // F-0376: this contract is valid, so it must compile. The old `if let Err`
+    // chain had no else arm: a failure for any reason not mentioning both
+    // "pubkey" and "argument" passed silently.
     if let Err(ref err) = result {
-        let err_lower = err.to_lowercase();
-        // Fail only if the error specifically complains about PubKey being
-        // incompatible with ByteString
-        assert!(
-            !err_lower.contains("pubkey") || !err_lower.contains("argument"),
-            "PubKey should be acceptable as ByteString argument; got: {}",
-            err
-        );
+        panic!("PubKey should be acceptable as ByteString argument, but compiling failed: {err}");
     }
 }
 
@@ -1515,17 +1510,16 @@ class Bad extends SmartContract {
 }
 "#;
     // The contract accesses a property that doesn't exist.
-    // The compiler should either produce an error or succeed gracefully — it must NOT panic.
+    // F-0376: the single expected outcome is a type-check error naming the
+    // property. A successful compile would mean unknown properties silently
+    // resolve, so it must fail the test (it used to be an "acceptable" arm).
     let result = compile_ts(source);
-    // Either outcome is acceptable — just no panic.
     match result {
-        Ok(_) => { /* no error on unknown property access — acceptable */ }
+        Ok(_) => panic!("accessing this.nonExistentProperty must be refused, but it compiled"),
         Err(e) => {
-            // Error is fine; it should mention the property name
-            let err = e.to_lowercase();
             assert!(
-                err.contains("nonexistent") || err.contains("property") || err.contains("does not exist") || err.contains("unknown"),
-                "expected error about nonexistent property, got: {e}"
+                e.contains("Property 'nonExistentProperty' does not exist on the contract"),
+                "expected the nonexistent-property diagnostic, got: {e}"
             );
         }
     }
@@ -3499,9 +3493,10 @@ class MultiOut extends StatefulSmartContract {
                 param_names
             );
         }
-        Err(_) => {
-            // If the contract doesn't compile cleanly, the test is inconclusive
-            // (addOutput syntax may differ). This is acceptable.
+        Err(e) => {
+            // F-0376: an explicit addOutput contract is valid and compiles today; an
+            // error here is a regression, not an "inconclusive" run.
+            panic!("explicit addOutput contract should lower to ANF, got error: {e}");
         }
     }
 }

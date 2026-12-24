@@ -1392,6 +1392,63 @@ describe('Pass 3: Type-Check', () => {
         expect(result.errors).toEqual([]);
       });
     });
+
+    // F-0129: an affine value reaching the consuming call through an array
+    // literal, a ByteString upcast alias, toByteString(..) or a ternary is
+    // still consumed. Proves the TS checker's rule; the seven-tier CLI
+    // matrix is conformance/runner/__tests__/f0129-affine-lineage.test.ts.
+    describe('F-0129: lineage through arrays, upcasts, toByteString and ternaries', () => {
+      const wrap = (params: string, body: string) => `
+        class C extends SmartContract {
+          readonly pk1: PubKey;
+          readonly pk2: PubKey;
+          readonly psig: Sig;
+          constructor(pk1: PubKey, pk2: PubKey, psig: Sig) {
+            super(pk1, pk2, psig); this.pk1 = pk1; this.pk2 = pk2; this.psig = psig;
+          }
+          public m(sig: Sig${params}) {
+            ${body}
+          }
+        }
+      `;
+      const DOUBLE = "affine value 'sig' has already been consumed";
+
+      const refused: Array<[string, string, string, string]> = [
+        ['the same Sig twice in one checkMultiSig array', '', 'assert(checkMultiSig([sig, sig], [this.pk1, this.pk2]));', DOUBLE],
+        ['checkMultiSig([sig]) then checkSig(sig)', '', 'assert(checkMultiSig([sig], [this.pk1])); assert(checkSig(sig, this.pk2));', DOUBLE],
+        ['a local array literal naming one Sig twice', '', 'const sigs = [sig, sig]; assert(checkMultiSig(sigs, [this.pk1, this.pk2]));', "affine value 'sigs' has already been consumed"],
+        ['an upcast ByteString alias consumed twice', '', 'const b: ByteString = sig; assert(checkSig(b, this.pk1)); assert(checkSig(b, this.pk2));', "affine value 'b' has already been consumed"],
+        ['toByteString(sig) then sig', '', 'assert(checkSig(toByteString(sig), this.pk1)); assert(checkSig(sig, this.pk2));', DOUBLE],
+        ['a ternary of sig then sig', ', c: boolean', 'assert(checkSig(c ? sig : sig, this.pk1)); assert(checkSig(sig, this.pk2));', DOUBLE],
+        ['a ternary-bound local then the other arm', ', sig2: Sig, c: boolean', 'const s: Sig = c ? sig : sig2; assert(checkSig(s, this.pk1)); assert(checkSig(sig2, this.pk2));', "affine value 'sig2' has already been consumed"],
+        ['a property twice in one checkMultiSig array', '', 'assert(checkMultiSig([this.psig, this.psig], [this.pk1, this.pk2])); assert(checkSig(sig, this.pk1));', "affine value 'this.psig' has already been consumed"],
+        ["outerAliasAfterLoopShadow", ', sig2: Sig, flag: boolean, other: ByteString', "const b: ByteString = sig; for (let i = 0n; i < 1n; i++) { const b: ByteString = other; assert(len(b) > 0n); } assert(checkSig(b, this.pk1)); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"],
+        ["outerAliasAfterInnerShadow", ', sig2: Sig, flag: boolean, other: ByteString', "const b: ByteString = sig; if (flag) { const b: ByteString = other; assert(len(b) > 0n); } assert(checkSig(b, this.pk1)); assert(checkSig(sig, this.pk2));", "affine value 'sig' has already been consumed"],
+        ["innerShadowAlias", ', sig2: Sig, flag: boolean, other: ByteString', "const b: ByteString = sig; if (flag) { const b: ByteString = sig2; assert(checkSig(b, this.pk1)); assert(checkSig(sig2, this.pk2)); } assert(len(b) > 0n);", "affine value 'sig2' has already been consumed"],
+        ["ternaryCrossedConservative", ', sig2: Sig, flag: boolean, other: ByteString', "assert(checkSig(flag ? sig : sig2, this.pk1)); assert(checkSig(flag ? sig2 : sig, this.pk2));", "has already been consumed"],
+      ];
+      for (const [name, params, body, diag] of refused) {
+        it(`refuses ${name}`, () => {
+          expect(hasError(typecheckSource(wrap(params, body)), diag)).toBe(true);
+        });
+      }
+
+      const accepted: Array<[string, string, string]> = [
+        ['distinct Sigs in one checkMultiSig array', ', sig2: Sig', 'assert(checkMultiSig([sig, sig2], [this.pk1, this.pk2]));'],
+        ['checkMultiSig in one if arm and checkSig in the other', ', c: boolean', 'if (c) { assert(checkMultiSig([sig], [this.pk1])); } else { assert(checkSig(sig, this.pk2)); }'],
+        ['a ternary of the same Sig consumed once', ', c: boolean', 'assert(checkSig(c ? sig : sig, this.pk1));'],
+        ['an upcast alias that is only read', '', 'const b: ByteString = sig; assert(len(b) > 0n); assert(checkSig(sig, this.pk1));'],
+        ["loopAliasNotAfter", ', sig2: Sig, flag: boolean, other: ByteString', "for (let i = 0n; i < 1n; i++) { const b: ByteString = sig; assert(len(b) > 0n); } const b: ByteString = other; assert(checkSig(b, this.pk1)); assert(checkSig(sig, this.pk2));"],
+        ["ternaryOverAlias", ', sig2: Sig, flag: boolean, other: ByteString', "const b: Sig = sig; const t: Sig = flag ? b : sig2; assert(len(t) > 0n); assert(checkSig(b, this.pk1)); assert(checkSig(sig2, this.pk2));"],
+        ["siblingArmName", ', sig2: Sig, flag: boolean, other: ByteString', "if (flag) { const b: ByteString = sig; assert(len(b) > 0n); } else { const b: ByteString = other; assert(checkSig(b, this.pk1)); } assert(checkSig(sig, this.pk2));"],
+        ["armAliasNotAfter", ', sig2: Sig, flag: boolean, other: ByteString', "if (flag) { const b: ByteString = sig; assert(len(b) > 0n); } const b: ByteString = other; assert(checkSig(b, this.pk1)); assert(checkSig(sig, this.pk2));"],
+      ];
+      for (const [name, params, body] of accepted) {
+        it(`allows ${name}`, () => {
+          expect(typecheckSource(wrap(params, `${body} assert(checkSig(this.psig, this.pk2));`)).errors).toEqual([]);
+        });
+      }
+    });
   });
 
   // ---------------------------------------------------------------------------

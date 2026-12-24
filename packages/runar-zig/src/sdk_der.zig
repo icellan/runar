@@ -37,6 +37,10 @@ pub fn canonicalizeDer(der: bsvz.crypto.DerSignature) bsvz.crypto.DerSignature {
 
     // Parse R
     const orig_r_len: usize = raw[3];
+    // F-0668: a zero-length INTEGER is malformed DER. minimalIntStart needs at
+    // least one byte (`buf.len - 1` wraps on an empty slice), so refuse it here
+    // the same way every other malformed shape is refused: return the input.
+    if (orig_r_len == 0) return der;
     const r_start: usize = 4;
     if (r_start + orig_r_len + 2 > raw.len) return der;
     const r_bytes = raw[r_start .. r_start + orig_r_len];
@@ -45,6 +49,7 @@ pub fn canonicalizeDer(der: bsvz.crypto.DerSignature) bsvz.crypto.DerSignature {
     const s_tag_pos = r_start + orig_r_len;
     if (raw[s_tag_pos] != 0x02) return der;
     const orig_s_len: usize = raw[s_tag_pos + 1];
+    if (orig_s_len == 0) return der; // F-0668: see the R check above
     const s_start = s_tag_pos + 2;
     if (s_start + orig_s_len > raw.len) return der;
     const s_bytes = raw[s_start .. s_start + orig_s_len];
@@ -154,6 +159,29 @@ test "canonicalizeDer strips leading zeros from R" {
     try std.testing.expectEqual(@as(u8, 0x02), c[2]);
     try std.testing.expectEqual(@as(u8, 31), c[3]); // R is 31 bytes (stripped 1 leading zero)
     try std.testing.expectEqual(@as(u8, 0x42), c[4]); // First R byte is 0x42
+}
+
+// F-0668: a zero-length R or S used to reach minimalIntStart with an empty
+// slice, where `buf.len - 1` wraps (integer-overflow panic in Debug and
+// ReleaseSafe, an out-of-bounds read in ReleaseFast). Both shapes are malformed
+// DER, so canonicalizeDer must hand them back unchanged, as it does for every
+// other malformed input. Proves: no panic and no rewrite for these two shapes.
+// Does not prove: anything about other malformed encodings, and nothing here
+// makes a downstream verifier accept the result (isStrictDerSignature rejects
+// both, which the last assertions pin).
+test "canonicalizeDer leaves a zero-length R or S unchanged instead of panicking (F-0668)" {
+    // 30 06 | 02 00 | 02 02 01 01 : R has length 0
+    const zero_r = [_]u8{ 0x30, 0x06, 0x02, 0x00, 0x02, 0x02, 0x01, 0x01 };
+    // 30 06 | 02 02 01 01 | 02 00 : S has length 0
+    const zero_s = [_]u8{ 0x30, 0x06, 0x02, 0x02, 0x01, 0x01, 0x02, 0x00 };
+    for ([_][]const u8{ &zero_r, &zero_s }) |input| {
+        var buf: [72]u8 = .{0} ** 72;
+        @memcpy(buf[0..input.len], input);
+        const der = bsvz.crypto.DerSignature{ .bytes = buf, .len = input.len };
+        const out = canonicalizeDer(der);
+        try std.testing.expectEqualSlices(u8, input, out.asSlice());
+        try std.testing.expect(!isStrictDerSignature(out.asSlice()));
+    }
 }
 
 test "canonicalizeDer enforces low-S" {

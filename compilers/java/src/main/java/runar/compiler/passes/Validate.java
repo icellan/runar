@@ -103,10 +103,13 @@ public final class Validate {
         ctx.validateProperties();
         ctx.validateConstructor();
         ctx.validateMethods();
+        ctx.checkInjectedParamWrites();
         boolean callDepthExceeded = ctx.checkNoRecursion();
         ctx.checkReservedNames();
         ctx.checkRedeclarations();
         ctx.checkDuplicateMethods();
+        ctx.checkDuplicatePropertiesAndParams();
+        ctx.checkBuiltinCapturedByPrivateMethod();
         ctx.warnStrippedReadonlyFields();
         // N-180: the Rabin-provenance and sighash passes walk the private-method
         // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
@@ -198,6 +201,21 @@ public final class Validate {
             + " list, so the continuation hash would commit to fewer outputs than the transaction"
             + " actually creates: a spender can drop the output and the honest spend is rejected."
             + " Use an if/else statement instead.";
+    }
+
+    /**
+     * The F-0172 diagnostic, shared verbatim with the other six tiers (TS
+     * reference: {@code localWriteInConditionalArmDiagnostic} in
+     * 02-validate.ts). AnfLower lowers a ternary arm (and the right operand of
+     * {@code &&} / {@code ||}, which desugars to one) into its own sub-scope
+     * and, unlike the if-statement lowering, does not merge a local rebound
+     * there back into the enclosing scope.
+     */
+    static String localWriteInConditionalArmMessage(String name) {
+        return "Local variable '" + name + "' cannot be changed by ++/-- inside a conditional (ternary)"
+            + " expression arm or the right operand of && / ||: a write there is not merged back into"
+            + " the enclosing scope, so the code after the expression would not see it. Use an if/else"
+            + " statement instead";
     }
 
     /**
@@ -382,6 +400,20 @@ public final class Validate {
 
             List<String> mutableProps = new ArrayList<>();
             for (PropertyNode p : contract.properties()) if (!p.readonly()) mutableProps.add(p.name());
+            // F-0075: addOutput values are positional over the EXPANDED state
+            // slots (pass 3b turns `arr: FixedArray<T, N>` into N leaves,
+            // recursively), so each slot carries its declared property's name.
+            List<String> addOutputSlots = new ArrayList<>();
+            for (PropertyNode p : contract.properties()) {
+                if (p.readonly()) continue;
+                int leaves = 1;
+                TypeNode t = p.type();
+                while (t instanceof FixedArrayType fa && fa.length() > 0) {
+                    leaves *= fa.length();
+                    t = fa.element();
+                }
+                for (int k = 0; k < leaves; k++) addOutputSlots.add(p.name());
+            }
             List<PropWrite> writes = new ArrayList<>();
             for (Scope scope : scopes) {
                 if (scope.isConstructor) continue;
@@ -396,7 +428,7 @@ public final class Validate {
                         if (prop != null) writes.add(new PropWrite(prop, null, scope, loc));
                     } else if (e instanceof CallExpr c && "addOutput".equals(calleeProperty(c))) {
                         // addOutput(satoshis, ...values): positional over the
-                        // mutable properties in declaration order. A single
+                        // expanded mutable state slots in declaration order. A single
                         // array-literal value list (the Zig tuple form) is
                         // unpacked, as AnfLower.flattenAddOutputArgs does.
                         List<Expression> args = c.args();
@@ -405,8 +437,8 @@ public final class Validate {
                             args.addAll(al.elements());
                         }
                         for (int i = 1; i < args.size(); i++) {
-                            if (i - 1 < mutableProps.size()) {
-                                writes.add(new PropWrite(mutableProps.get(i - 1), args.get(i), scope, loc));
+                            if (i - 1 < addOutputSlots.size()) {
+                                writes.add(new PropWrite(addOutputSlots.get(i - 1), args.get(i), scope, loc));
                             }
                         }
                     }
@@ -522,6 +554,10 @@ public final class Validate {
                 && me.object() instanceof Identifier obj
                 && "this".equals(obj.name())) {
                 name = me.property();
+            } else if (c.callee() instanceof Identifier id) {
+                // F-0025: ANF lowering resolves a bare `f(...)` naming a private
+                // method to that method, so a bare site is a call site too.
+                name = id.name();
             }
             return name != null && privateMethods.containsKey(name) ? name : null;
         }
@@ -593,6 +629,12 @@ public final class Validate {
         final ContractNode contract;
         final List<String> errors = new ArrayList<>();
         final List<String> warnings = new ArrayList<>();
+        /**
+         * F-0172: how many conditional-expression arms (a ternary's consequent
+         * or alternate, the right operand of {@code &&} / {@code ||}) enclose
+         * the expression being validated.
+         */
+        int conditionalArmDepth = 0;
 
         Ctx(ContractNode contract) {
             this.contract = contract;
@@ -682,7 +724,7 @@ public final class Validate {
                     warn(
                         "StatefulSmartContract has no mutable properties; "
                             + "consider using SmartContract instead",
-                        contract.constructor().sourceLocation()
+                        contract.constructor() == null ? null : contract.constructor().sourceLocation()
                     );
                 }
             }
@@ -1009,6 +1051,18 @@ public final class Validate {
                     );
                 }
                 rejectUnknownParamType(p, "method '" + m.name() + "'", m.sourceLocation());
+                // F-0036: a parameter with no type annotation. Only the Python
+                // and Ruby surfaces can spell one (`def m(this)`, `def m(x)`
+                // with no `runar_public x: T`); it used to reach the ABI as a
+                // parameter of type "" that no SDK can encode.
+                if (p.type() == null
+                    || (p.type() instanceof CustomType ct && ct.name().equals("unknown"))) {
+                    error(
+                        "Parameter '" + p.name() + "' in method '" + m.name()
+                            + "' must have a type annotation",
+                        m.sourceLocation()
+                    );
+                }
             }
 
             // `return` is a PRIVATE-helper construct only (NEW-012).
@@ -1193,6 +1247,105 @@ public final class Validate {
                 node = ia.object();
             }
             return node instanceof PropertyAccessExpr pa ? pa.property() : null;
+        }
+
+        // --------------------------------------------------------------
+        // Writes to compiler-injected parameters
+        // --------------------------------------------------------------
+
+        /**
+         * F-0171 (CL-BUG-059): refuse a write ({@code =}, {@code op=},
+         * {@code ++}, {@code --}) to a parameter the compiler injects into a
+         * method, in the constructor and in every method.
+         *
+         * <p>The readonly rule only knows DECLARED properties, and
+         * {@code txPreimage} is not one, so {@code this.txPreimage = fake}
+         * lowered to {@code update_prop txPreimage} and every later read of the
+         * parameter saw {@code fake} -- including the auto-injected
+         * state-continuation check, which then compared the outputs against a
+         * preimage the spender chose rather than the one checkPreimage verified.
+         *
+         * <p>The target is resolved through any {@code IndexAccessExpr} chain
+         * to an {@code Identifier} (a bare write) or a
+         * {@code PropertyAccessExpr} ({@code this.<name>}). A name the contract
+         * declares as a property is left to the rules that refuse declaring it.
+         */
+        void checkInjectedParamWrites() {
+            boolean stateful = contract.parentClass() == ParentClass.STATEFUL_SMART_CONTRACT;
+            Set<String> declared = new HashSet<>();
+            for (PropertyNode p : contract.properties()) {
+                declared.add(p.name());
+            }
+            if (contract.constructor() != null) {
+                visitInjectedWrites(contract.constructor().body(), stateful, declared);
+            }
+            for (MethodNode m : contract.methods()) {
+                visitInjectedWrites(m.body(), stateful, declared);
+            }
+        }
+
+        private void visitInjectedWrites(List<Statement> stmts, boolean stateful, Set<String> declared) {
+            for (Statement s : stmts) {
+                if (s instanceof AssignmentStatement a) {
+                    reportIfInjected(a.target(), stateful, declared, a.sourceLocation());
+                    visitInjectedMutations(a.target(), stateful, declared, a.sourceLocation());
+                    visitInjectedMutations(a.value(), stateful, declared, a.sourceLocation());
+                } else if (s instanceof VariableDeclStatement v) {
+                    visitInjectedMutations(v.init(), stateful, declared, v.sourceLocation());
+                } else if (s instanceof ExpressionStatement e) {
+                    visitInjectedMutations(e.expression(), stateful, declared, e.sourceLocation());
+                } else if (s instanceof ReturnStatement r) {
+                    visitInjectedMutations(r.value(), stateful, declared, r.sourceLocation());
+                } else if (s instanceof IfStatement i) {
+                    visitInjectedMutations(i.condition(), stateful, declared, i.sourceLocation());
+                    visitInjectedWrites(i.thenBody(), stateful, declared);
+                    if (i.elseBody() != null) {
+                        visitInjectedWrites(i.elseBody(), stateful, declared);
+                    }
+                } else if (s instanceof ForStatement f) {
+                    List<Statement> head = new ArrayList<>();
+                    if (f.init() != null) head.add(f.init());
+                    if (f.update() != null) head.add(f.update());
+                    visitInjectedWrites(head, stateful, declared);
+                    visitInjectedMutations(f.condition(), stateful, declared, f.sourceLocation());
+                    visitInjectedWrites(f.body(), stateful, declared);
+                }
+            }
+        }
+
+        /** Flag {@code ++} / {@code --} of an injected parameter anywhere inside an expression. */
+        private void visitInjectedMutations(
+            Expression expr, boolean stateful, Set<String> declared, SourceLocation loc
+        ) {
+            walkExpression(expr, e -> {
+                if (e instanceof IncrementExpr ie) {
+                    reportIfInjected(ie.operand(), stateful, declared, loc);
+                } else if (e instanceof DecrementExpr de) {
+                    reportIfInjected(de.operand(), stateful, declared, loc);
+                }
+            });
+        }
+
+        private void reportIfInjected(
+            Expression target, boolean stateful, Set<String> declared, SourceLocation loc
+        ) {
+            Expression node = target;
+            while (node instanceof IndexAccessExpr ia) {
+                node = ia.object();
+            }
+            String name;
+            if (node instanceof Identifier id) {
+                name = id.name();
+            } else if (node instanceof PropertyAccessExpr pa) {
+                name = pa.property();
+            } else {
+                return;
+            }
+            if (declared.contains(name) || !ReservedNames.isInjectedParamName(name, stateful)) {
+                return;
+            }
+            // One sentence, shared verbatim by all seven tiers.
+            error("cannot assign to compiler-injected parameter '" + name + "'; it is read-only", loc);
         }
 
         // --------------------------------------------------------------
@@ -1486,6 +1639,14 @@ public final class Validate {
             }
             validateForUpdate(f);
             validateNoOutputIntrinsicInLoop(f);
+            // F-0028: the loop variable is read-only in the body (see
+            // frontend/LoopVarWrite.java).
+            if (f.init() != null) {
+                for (SourceLocation loc
+                        : runar.compiler.frontend.LoopVarWrite.find(f.body(), f.init().name())) {
+                    error(runar.compiler.frontend.LoopVarWrite.message(f.init().name()), loc);
+                }
+            }
             for (Statement s : f.body()) {
                 validateStatement(s);
             }
@@ -1730,6 +1891,13 @@ public final class Validate {
             if (expr instanceof UnaryExpr u) {
                 return List.of(u.operand());
             }
+            // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+            if (expr instanceof IncrementExpr ie) {
+                return List.of(ie.operand());
+            }
+            if (expr instanceof DecrementExpr de) {
+                return List.of(de.operand());
+            }
             if (expr instanceof TernaryExpr t) {
                 return List.of(t.condition(), t.consequent(), t.alternate());
             }
@@ -1817,7 +1985,13 @@ public final class Validate {
             }
             if (e instanceof BinaryExpr be) {
                 validateExpression(be.left());
-                validateExpression(be.right());
+                if (be.op() == Expression.BinaryOp.AND || be.op() == Expression.BinaryOp.OR) {
+                    // F-0172: the right operand is only evaluated conditionally;
+                    // AnfLower lowers it as a ternary arm.
+                    validateInConditionalArm(be.right());
+                } else {
+                    validateExpression(be.right());
+                }
             } else if (e instanceof UnaryExpr ue) {
                 validateExpression(ue.operand());
             } else if (e instanceof CallExpr c) {
@@ -1827,14 +2001,16 @@ public final class Validate {
             } else if (e instanceof TernaryExpr te) {
                 validateNoOutputIntrinsicInTernaryArm(te);
                 validateExpression(te.condition());
-                validateExpression(te.consequent());
-                validateExpression(te.alternate());
+                validateInConditionalArm(te.consequent());
+                validateInConditionalArm(te.alternate());
             } else if (e instanceof IndexAccessExpr ia) {
                 validateExpression(ia.object());
                 validateExpression(ia.index());
             } else if (e instanceof IncrementExpr ie) {
+                checkLocalWriteInConditionalArm(ie.operand());
                 validateExpression(ie.operand());
             } else if (e instanceof DecrementExpr de) {
+                checkLocalWriteInConditionalArm(de.operand());
                 validateExpression(de.operand());
             } else if (e instanceof ByteStringLiteral bsl) {
                 validateByteString(bsl);
@@ -1842,6 +2018,35 @@ public final class Validate {
                 for (Expression el : al.elements()) {
                     validateExpression(el);
                 }
+            }
+        }
+
+        /** Validates {@code e} as (part of) a conditional-expression arm (F-0172). */
+        private void validateInConditionalArm(Expression e) {
+            conditionalArmDepth++;
+            try {
+                validateExpression(e);
+            } finally {
+                conditionalArmDepth--;
+            }
+        }
+
+        /**
+         * F-0172: refuses a {@code ++} / {@code --} of a local (or parameter)
+         * inside a conditional-expression arm. The operand's root through any
+         * index chain must be a bare identifier; a property operand
+         * ({@code this.x}, {@code this.arr[i]}) is not a local write.
+         */
+        private void checkLocalWriteInConditionalArm(Expression operand) {
+            if (conditionalArmDepth == 0) {
+                return;
+            }
+            Expression node = operand;
+            while (node instanceof IndexAccessExpr ia) {
+                node = ia.object();
+            }
+            if (node instanceof Identifier id) {
+                error(localWriteInConditionalArmMessage(id.name()), Typecheck.exprLoc(id));
             }
         }
 
@@ -1938,6 +2143,104 @@ public final class Validate {
                     error("method '" + m.name() + "' is already declared in this contract and cannot be re-declared",
                         m.sourceLocation());
                 }
+            }
+        }
+
+        /**
+         * F-0176: a contract cannot declare two properties with the same
+         * name, and a method (constructor and private helpers included)
+         * cannot declare two parameters with the same name. Both are resolved
+         * by name after the parser, so the second declaration silently stood
+         * in for the first. Anchored on each repeat (a parameter on its
+         * method).
+         */
+        void checkDuplicatePropertiesAndParams() {
+            Set<String> props = new HashSet<>();
+            for (PropertyNode p : contract.properties()) {
+                if (!props.add(p.name())) {
+                    error("property '" + p.name() + "' is already declared in this contract and cannot be re-declared",
+                        p.sourceLocation());
+                }
+            }
+            List<MethodNode> methods = new ArrayList<>();
+            if (contract.constructor() != null) methods.add(contract.constructor());
+            methods.addAll(contract.methods());
+            for (MethodNode m : methods) {
+                Set<String> params = new HashSet<>();
+                for (ParamNode p : m.params()) {
+                    if (!params.add(p.name())) {
+                        error("parameter '" + p.name() + "' is already declared in method '" + m.name()
+                            + "' and cannot be re-declared", m.sourceLocation());
+                    }
+                }
+            }
+        }
+
+        /**
+         * F-0033: a private method cannot capture a call the source spells as
+         * a built-in. The type checker resolves a bare call {@code f(...)} to
+         * the builtin; ANF lowering resolves the same name to a private method
+         * when one exists. Surface parsers make the two names collide where
+         * the author wrote them differently ({@code def _check_sig} vs
+         * {@code check_sig(...)}, a method {@code checkSig} vs
+         * {@code runar.CheckSig(...)}), and the contract compiled to the
+         * helper's body with no OP_CHECKSIG. Names are compared ignoring case
+         * and underscores (see {@link BuiltinArity#isBuiltinLookalikeName}).
+         * Two rules, keyed on the source format:
+         * <ul>
+         *   <li>{@code .runar.py} / {@code .runar.rs} / {@code .runar.go} /
+         *       {@code .runar.move}: a method is called through its receiver
+         *       there, so a bare callee is the built-in. Refuse the bare call
+         *       when a private method is spelled the same way. The helper
+         *       stays legal while it is only called through the receiver.</li>
+         *   <li>{@code .runar.zig} / {@code .runar.rb} / {@code .runar.sol} /
+         *       {@code .runar.java}: a bare name there can also call an own
+         *       method, and several parsers rewrite it into a receiver call
+         *       before this pass, so the call cannot be told apart here.
+         *       Refuse the private method at its declaration.</li>
+         * </ul>
+         * F-0187: on the call-site formats a surface's builtin alias
+         * spellings ({@code reverse_byte_string}, {@code bool_cast},
+         * {@code int_to_str}, ...) are folded onto their built-in before
+         * comparing (see {@link BuiltinArity#surfaceLookalikeKey}), so a
+         * helper spelled like an alias is refused the same way in every tier.
+         * {@code .runar.ts} is not covered: a private method named exactly
+         * like a built-in there is F-0029.
+         */
+        void checkBuiltinCapturedByPrivateMethod() {
+            // The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+            String sourceFile = contract.sourceFile() == null ? "" : contract.sourceFile().toLowerCase(java.util.Locale.ROOT);
+            int i = sourceFile.lastIndexOf(".runar.");
+            String format = i >= 0 ? sourceFile.substring(i + ".runar.".length()) : "";
+            boolean atCall = format.equals("py") || format.equals("rs") || format.equals("go") || format.equals("move");
+            boolean atDeclaration = format.equals("zig") || format.equals("rb") || format.equals("sol") || format.equals("java");
+            if (!atCall && !atDeclaration) return;
+
+            Map<String, String> lookalikes = new HashMap<>();
+            for (MethodNode m : contract.methods()) {
+                if (m.visibility() != Visibility.PRIVATE || !BuiltinArity.isSurfaceBuiltinLookalikeName(m.name(), format)) continue;
+                lookalikes.putIfAbsent(BuiltinArity.surfaceLookalikeKey(m.name(), format), m.name());
+                if (atDeclaration) {
+                    error("Private method '" + m.name() + "' is named like a built-in function "
+                        + "(ignoring case and underscores), which a .runar." + format + " source cannot "
+                        + "tell apart from the built-in; rename the method.",
+                        m.sourceLocation());
+                }
+            }
+            if (!atCall || lookalikes.isEmpty()) return;
+
+            Set<String> reported = new HashSet<>();
+            for (MethodNode m : contract.methods()) {
+                walkExpressionsInBody(m.body(), expr -> {
+                    if (!(expr instanceof CallExpr c) || !(c.callee() instanceof Identifier id)) return;
+                    String key = BuiltinArity.surfaceLookalikeKey(id.name(), format);
+                    String shadow = lookalikes.get(key);
+                    if (shadow == null || !reported.add(key)) return;
+                    error("Private method '" + shadow + "' is named like a built-in function "
+                        + "(ignoring case and underscores), so the call to '" + id.name() + "' "
+                        + "is ambiguous; rename the method.",
+                        id.sourceLocation() != null ? id.sourceLocation() : m.sourceLocation());
+                });
             }
         }
 
@@ -2610,8 +2913,10 @@ public final class Validate {
             });
             // Follow calls into private helpers so a guard (or locktime read)
             // supplied by an inlined helper is seen by the public entry point.
+            // Bare h(...) calls too (F-0175); only private-method names are
+            // followed below.
             Set<String> calls = new HashSet<>();
-            collectMethodCalls(current.body(), calls);
+            collectMethodCalls(current.body(), calls, true);
             for (String callee : calls) {
                 if (!visited.contains(callee) && privateMethods.containsKey(callee)) {
                     visited.add(callee);

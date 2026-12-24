@@ -70,11 +70,15 @@ def test_blake3_compress_differs_from_zero_stub():
 
 
 def test_blake3_hash_matches_typescript_reference():
-    """Byte-identical output against the TS interpreter reference.
+    """Pinned BLAKE3 digests, which the TS interpreter reference also yields.
 
-    These expected hex strings were produced by running the exact algorithm
-    in the TS interpreter (packages/runar-testing/src/interpreter/interpreter.ts
-    :blake3CompressImpl) and are pinned here so any divergence is caught.
+    The empty-input value is the official BLAKE3 known answer (the same
+    literal examples/ts/blake3 and packages/runar-go pin as the KAT), so this
+    is not only cross-tier agreement; the other two are pinned agreement
+    values that were not re-derived from an upstream source. The same strings
+    are pinned for every tier in conformance/runtime-vectors/hashes.json and
+    match the TS interpreter (packages/runar-testing/src/interpreter/
+    interpreter.ts :blake3CompressImpl).
     """
     assert (
         blake3_hash(b"").hex()

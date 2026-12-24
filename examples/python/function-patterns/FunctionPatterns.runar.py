@@ -83,8 +83,8 @@ class FunctionPatterns(StatefulSmartContract):
 
     @public
     def normalize(self, sig: Sig, lo: Bigint, hi: Bigint, step: Bigint):
-        """Normalize clamps the balance to a range and rounds down.
-
+        """Normalize clamps the balance to [lo, hi] and rounds it toward zero to a multiple of
+        a positive step: -40, [-100, 100], step 16 gives -32.
         Demonstrates composing multiple private helper methods.
         """
         self._require_owner(sig)
@@ -116,6 +116,6 @@ class FunctionPatterns(StatefulSmartContract):
         return clamp(value, lo, hi)
 
     def _round_down(self, value: Bigint, step: Bigint) -> Bigint:
-        """Round down to the nearest multiple of step."""
+        """Round toward zero to a multiple of a positive step: 7777 gives 7000 (step 1000), -40 gives -32 (step 16)."""
         remainder = safemod(value, step)
         return value - remainder

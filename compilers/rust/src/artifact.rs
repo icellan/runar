@@ -73,7 +73,19 @@ pub struct StateField {
     pub name: String,
     #[serde(rename = "type")]
     pub field_type: String,
+    /// Declaration position among ALL (expanded) properties, initialized
+    /// ones included. Ordering only: it is not a constructor-argument
+    /// position (F-0182).
     pub index: usize,
+    /// F-0182: position in `abi.constructor.params` of the argument that
+    /// seeds this field at deploy: its position among the deploy-time
+    /// properties (no `initial_value`), the leaves of one FixedArray counted
+    /// once (see `ctor_param_index_of`); for source-compiled contracts the
+    /// same list constructor slots'
+    /// `param_index` also counts. Present exactly when `initial_value` is
+    /// absent.
+    #[serde(rename = "ctorParamIndex", skip_serializing_if = "Option::is_none")]
+    pub ctor_param_index: Option<usize>,
     #[serde(rename = "initialValue", skip_serializing_if = "Option::is_none")]
     pub initial_value: Option<serde_json::Value>,
     #[serde(rename = "fixedArray", skip_serializing_if = "Option::is_none")]
@@ -254,6 +266,35 @@ pub struct LeanCertificate {
 // ---------------------------------------------------------------------------
 
 const SCHEMA_VERSION: &str = "runar-v1.0.0-rc.1";
+/// F-0182: the `abi.constructor.params` position of the argument that seeds
+/// the property at `index`: the deploy-time properties (no `initial_value`)
+/// declared before it, counting the expanded leaves of one FixedArray
+/// (consecutive properties whose outermost chain level names the same base)
+/// as ONE grouped parameter. No source frontend makes a FixedArray
+/// deploy-time, so the grouping only matters for a hand-built IR.
+fn ctor_param_index_of(props: &[crate::ir::ANFProperty], index: usize) -> usize {
+    let base = |j: usize| -> Option<&str> {
+        props[j]
+            .synthetic_array_chain
+            .as_ref()
+            .and_then(|c| c.first())
+            .map(|l| l.base.as_str())
+    };
+    let mut n = 0;
+    for j in 0..index.min(props.len()) {
+        if props[j].initial_value.is_some() {
+            continue;
+        }
+        if let Some(b) = base(j) {
+            if j > 0 && props[j - 1].initial_value.is_none() && base(j - 1) == Some(b) {
+                continue;
+            }
+        }
+        n += 1;
+    }
+    n
+}
+
 const COMPILER_VERSION: &str = "1.0.0-rc.1-rust";
 
 /// Build a RunarArtifact from the compilation products.
@@ -292,7 +333,9 @@ pub fn assemble_artifact(
         .collect();
 
     // Build state fields for stateful contracts.
-    // Index = property position (matching constructor arg order), not sequential mutable index.
+    // Index = declaration position among ALL (expanded) properties,
+    // initialized ones included; ordering only. The constructor-argument
+    // position is ctor_param_index (F-0182), set below.
     let state_entries: Vec<RegroupEntry> = program
         .properties
         .iter()
@@ -311,6 +354,11 @@ pub fn assemble_artifact(
             name: e.name.clone(),
             field_type: e.r#type.clone(),
             index: e.index.unwrap_or(0),
+            ctor_param_index: if e.initial_value.is_none() {
+                Some(ctor_param_index_of(&program.properties, e.index.unwrap_or(0)))
+            } else {
+                None
+            },
             initial_value: e.initial_value.clone(),
             fixed_array: e.fixed_array.clone(),
         })

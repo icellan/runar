@@ -741,6 +741,37 @@ fn check_no_readonly_writes(
     Ok(())
 }
 
+/// F-0171: a binding NAMED like a compiler-injected parameter is how a write
+/// to that parameter lowers (`txPreimage = fake` binds `txPreimage`), and
+/// every later `load_param` of it then reads the binding, the auto-injected
+/// continuation check included. No lowering mints one. Port of the TS
+/// reference's rule in `assertIrParentClassRules`, diagnostic verbatim.
+fn check_ir_no_injected_param_bindings(program: &ir::ANFProgram, stateful: bool) -> Result<(), String> {
+    fn walk(bindings: &[ir::ANFBinding], method_name: &str, stateful: bool) -> Result<(), String> {
+        for b in bindings {
+            if frontend::validator::is_injected_param_name(&b.name, stateful) {
+                return Err(format!(
+                    "IR validation: method '{}': cannot assign to compiler-injected parameter '{}'; it is read-only",
+                    method_name, b.name
+                ));
+            }
+            match &b.value {
+                ir::ANFValue::If { then, else_branch, .. } => {
+                    walk(then, method_name, stateful)?;
+                    walk(else_branch, method_name, stateful)?;
+                }
+                ir::ANFValue::Loop { body, .. } => walk(body, method_name, stateful)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    for m in &program.methods {
+        walk(&m.body, &m.name, stateful)?;
+    }
+    Ok(())
+}
+
 /// N-265: `--ir` skips `frontend::validator`'s `check_no_recursion`, which
 /// enforces both the call-graph cycle rule and N-180's `MAX_CALL_DEPTH` (128)
 /// bound. Stack lowering (codegen/stack.rs's `inline_method_call`) inlines
@@ -1026,6 +1057,27 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     refusal::init();
     reject_unsupported_stop_after_pass_options(opts)?;
 
+    // F-0090: a program that did not come from this tier's frontend is held to
+    // the IR loader's program rules first, in the loader's order, so a
+    // caller-built program is refused exactly as the same program read from
+    // an IR file is (the loader path runs them twice; they are pure checks).
+    // The float-syntax (N-131), required-fields (N-069, which also carries the
+    // value rules: check_preimage sighashFlag set, flag vs the method's
+    // declared sigHashType, bindingVariant, the parentClass enum, non-empty
+    // identifiers) and reserved-name walks read JSON, so they run over the
+    // program's own serialization (the shape the loader reads), with the
+    // loader's own functions and diagnostics. The size and nesting bounds are
+    // not run: they guard the JSON decoder, which this path never enters.
+    if preimage_rules_apply {
+        let json = serde_json::to_string(program).map_err(|e| format!("IR validation: {e}"))?;
+        if let Some(e) = ir::input_limits::assert_no_json_floats(json.as_bytes()) {
+            return Err(e.to_string());
+        }
+        ir::required_fields::assert_required_ir_fields(&json)?;
+        ir::loader::assert_no_reserved_ir_names(&json)?;
+        ir::loader::validate_ir(program)?;
+    }
+
     // N-265: the source validator's `check_no_recursion` (cycle rule + N-180's
     // MAX_CALL_DEPTH bound) never runs on the `--ir` path either. Stack
     // lowering (codegen/stack.rs's `inline_method_call`) inlines every
@@ -1041,6 +1093,8 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     // validator). Same check and wording as Go F-004's checkIRFrontendRules.
     let parent_class = check_ir_parent_class_rules(program)?;
     check_ir_no_readonly_writes(program)?;
+    // F-0171: see check_ir_no_injected_param_bindings.
+    check_ir_no_injected_param_bindings(program, parent_class == "StatefulSmartContract")?;
     // N-101: a StatefulSmartContract (declared or inferred) must carry exactly
     // the scaffolding the frontend injects. See stateful_scaffold.rs.
     if parent_class == "StatefulSmartContract" {
@@ -1061,6 +1115,9 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
         // D26: IR input skips typecheck's locktime-domain rule (stateless and
         // stateful programs alike); see frontend/locktime_domain.rs.
         frontend::locktime_domain::assert_ir_locktime_domain(program)?;
+        // F-0128: IR input skips the validator's @sighash field-usage rules
+        // (#123); see ir/sighash_usage.rs.
+        ir::sighash_usage::assert_ir_sighash_usage(program, &parent_class)?;
         // D25: a StatefulSmartContract's continuations must be bound to their
         // input (SINGLE, or the hidden spent-outpoint field); checked last
         // among the IR frontend rules so every earlier, more specific
@@ -1068,6 +1125,10 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
         if parent_class == "StatefulSmartContract" {
             stateful_scaffold::check_ir_continuation_binding(program)?;
         }
+        // F-0164 S2: every operand names an earlier binding on its path
+        // (ir/ref_scope.rs). Last among the IR rules, so every earlier one
+        // keeps its own diagnostic. S1 runs after stack lowering below.
+        ir::ref_scope::assert_ir_ref_scope(program)?;
     }
 
     let mut program = program.clone();
@@ -1099,6 +1160,11 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
 
     // Pass 5: Stack lowering
     let mut stack_methods = lower_to_stack(&optimized)?;
+    // F-0164 S1: unique property names, after lowering so a refusal lowering
+    // raises (an unknown builtin such as bn254MultiPairing3) keeps its message.
+    if preimage_rules_apply {
+        ir::ref_scope::assert_ir_unique_property_names(&optimized)?;
+    }
 
     // Peephole optimization — runs on Stack IR before emission. Uses the
     // source-loc-preserving variant so the artifact's sourceMap survives

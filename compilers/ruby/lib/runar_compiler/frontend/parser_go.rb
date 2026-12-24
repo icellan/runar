@@ -433,12 +433,16 @@ module RunarCompiler
 
         # Multi-line comment /* ... */
         if ch == "/" && i + 1 < n && source[i + 1] == "*"
+          open_line = line
+          open_col = col
           i += 2
           col += 2
-          while i + 1 < n
-            if source[i] == "*" && source[i + 1] == "/"
+          closed = false
+          while i < n
+            if source[i] == "*" && i + 1 < n && source[i + 1] == "/"
               i += 2
               col += 2
+              closed = true
               break
             end
             if source[i] == "\n"
@@ -449,6 +453,9 @@ module RunarCompiler
             end
             i += 1
           end
+          # F-0741: an unclosed comment is reported at its opening `/*`, as
+          # Go does. Go block comments do not nest.
+          lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col) unless closed
           next
         end
 
@@ -582,6 +589,30 @@ module RunarCompiler
         "exactly one struct may embed runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract"
     end
 
+    # F-0274 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_predeclared_shadow_message(name)
+      "'#{name}' shadows the predeclared constant '#{name}'; " \
+        "shadowing true or false is not supported in .runar.go source, rename it"
+    end
+
+    # F-0272 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_receiver_shadow_message(name, receiver)
+      "'#{name}' shadows the method receiver '#{receiver}' (names are compared after camelCase conversion); " \
+        "shadowing the receiver is not supported in .runar.go source, rename it"
+    end
+
+    # F-0743 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_else_newline_message
+      "'else' must directly follow the closing '}' of the if block on the same line in .runar.go source " \
+        "(Go ends the if statement at a line break or ';')"
+    end
+
+    # F-0742 -- every tier's .runar.go parser emits this verbatim.
+    def self.go_second_base_message(first, second)
+      "a second Rúnar base embedding 'runar.#{second}' (after 'runar.#{first}'); " \
+        "a contract struct embeds exactly one of runar.SmartContract, runar.StatefulSmartContract or runar.UnsafeSmartContract"
+    end
+
     def self.go_foreign_receiver_message(method, receiver_type, contract)
       "method '#{method}' has receiver type '#{receiver_type}', not the contract type '#{contract}'; " \
         "methods on other types are not allowed"
@@ -648,6 +679,7 @@ module RunarCompiler
         # expression's leftmost operand).
         @go_starts = {}.compare_by_identity
         @bare_literal_ok = Set.new # N-448: token indexes of legal bare literals
+        @runar_refs = [] # F-0187: every `runar.<member>` expression reference
       end
 
       attr_accessor :tokens, :pos, :errors
@@ -720,9 +752,137 @@ module RunarCompiler
         @errors << Diagnostic.new(message: msg, severity: Severity::ERROR)
       end
 
+      # F-0272: declare a parameter or local of the current method. A binding
+      # whose camelCase name equals the receiver's is refused at the binding:
+      # the receiver set has no lexical scope, so a selector on that binding
+      # would otherwise be read as a contract property.
+      #
+      # F-0274: also refuses, in every func, a binding spelled `true` or
+      # `false` (predeclared constants in Go, not keywords): every later
+      # `true` / `false` would still be read as the literal.
+      def declare_local(tok)
+        if %w[true false].include?(tok.value)
+          @errors << Diagnostic.new(
+            message: Frontend.go_predeclared_shadow_message(tok.value),
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+          )
+        end
+        recv = @receiver_name.to_s
+        if !recv.empty? && recv != "_" && tok.value != "_" &&
+           Frontend.go_to_camel(tok.value) == Frontend.go_to_camel(recv)
+          @errors << Diagnostic.new(
+            message: Frontend.go_receiver_shadow_message(tok.value, recv),
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+          )
+        end
+        declare(tok.value)
+      end
+
+      # F-0187: the refusal for a contract function spelled like a
+      # runar.-qualified call. The same sentence in all seven tiers.
+      def self.runar_qualified_capture_message(func, member)
+        "Contract function '#{func}' is spelled like 'runar.#{member}' (ignoring case and underscores); " \
+          "a runar.-qualified call always names the runar package, never a contract function, " \
+          "so the call is ambiguous; rename the function."
+      end
+
+      # F-0187: a runar.-qualified call never binds a contract function. In
+      # Go, runar.X can only be the runar package's X, but the parsers drop
+      # the qualifier, so a contract function spelled X captured the call in
+      # some tiers (runar.PubKey(a) next to func PubKey, runar.Bn254FieldNegP
+      # next to func Bn254FieldNegP) and not in others. Refuse every such
+      # pair, comparing names ignoring case and underscores. A name spelled
+      # like a built-in is left to F-0033's validator rule, which already
+      # refuses it.
+      def check_runar_qualified_capture(func_names)
+        require_relative "validator"
+        key = ->(name) { name.to_s.delete("_").downcase }
+        builtin_keys = Frontend.builtin_lookalike_keys
+        funcs = {}
+        func_names.compact.each { |n| funcs[key.call(n)] ||= n }
+        reported = Set.new
+        @runar_refs.each do |member, loc|
+          k = key.call(member)
+          next unless funcs.key?(k) && !reported.include?(k) && !builtin_keys.include?(k)
+
+          reported << k
+          @errors << Diagnostic.new(message: self.class.runar_qualified_capture_message(funcs[k], member),
+                                    severity: Severity::ERROR, loc: loc)
+        end
+      end
+
       # -- Top-level parsing -----------------------------------------------
 
+      # F-0274 round 2: a package-scope `const` / `var` / `type` / `func` whose
+      # name is `true` or `false` shadows the predeclared constant for the
+      # whole file, and every later `true` / `false` would still be read as the
+      # literal. The parser skips package-scope `const` / `var`, so they are
+      # found here by a token scan at brace depth 0. Inside a `( ... )` group a
+      # spec starts at the group's first token, after `;`, and at the first
+      # token of a line when Go would have inserted a semicolon there.
+      def check_package_scope_predeclared
+        toks = @tokens
+        is_name = ->(j) { j < toks.length && toks[j].kind == TOK_IDENT }
+        ends_statement = lambda do |t|
+          [TOK_IDENT, TOK_NUMBER, TOK_HEXSTRING, TOK_STRING, TOK_BACKTICK, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE].include?(t.kind)
+        end
+        check_names = lambda do |j|
+          next unless is_name.call(j)
+          loop do
+            if %w[true false].include?(toks[j].value)
+              @errors << Diagnostic.new(
+                message: Frontend.go_predeclared_shadow_message(toks[j].value),
+                severity: Severity::ERROR,
+                loc: SourceLocation.new(file: @file_name, line: toks[j].line, column: toks[j].col)
+              )
+            end
+            break unless j + 2 < toks.length && toks[j + 1].kind == TOK_COMMA && is_name.call(j + 2)
+
+            j += 2
+          end
+        end
+        depth = 0
+        i = 0
+        while i < toks.length
+          t = toks[i]
+          depth += 1 if t.kind == TOK_LBRACE
+          depth -= 1 if t.kind == TOK_RBRACE
+          if depth.zero? && t.kind == TOK_IDENT
+            if t.value == "func" && is_name.call(i + 1)
+              check_names.call(i + 1)
+            elsif %w[const var type].include?(t.value)
+              if i + 1 < toks.length && toks[i + 1].kind == TOK_LPAREN
+                pd = 1
+                spec_start = true
+                j = i + 2
+                while j < toks.length && pd.positive?
+                  u = toks[j]
+                  prev = toks[j - 1]
+                  check_names.call(j) if pd == 1 && (spec_start || (u.line > prev.line && ends_statement.call(prev)))
+                  spec_start = false
+                  if u.kind == TOK_LPAREN
+                    pd += 1
+                  elsif u.kind == TOK_RPAREN
+                    pd -= 1
+                  elsif u.kind == TOK_SEMICOLON && pd == 1
+                    spec_start = true
+                  end
+                  i = j
+                  j += 1
+                end
+              else
+                check_names.call(i + 1)
+              end
+            end
+          end
+          i += 1
+        end
+      end
+
       def parse_contract
+        check_package_scope_predeclared
         # Skip `package contract`
         if check_ident("package")
           advance
@@ -746,6 +906,7 @@ module RunarCompiler
           end
         end
         report_stray_directives
+        check_runar_qualified_capture(funcs.map { |f| f[:go_name] })
 
         # F-010: the contract is THE struct embedding a Rúnar base class --
         # never "the last struct in the file". Any other struct is ignored,
@@ -883,6 +1044,7 @@ module RunarCompiler
 
         parent_class = "SmartContract"
         embeds_base = false
+        first_base = nil # F-0742
         properties = []
 
         while !check(TOK_RBRACE) && !check(TOK_EOF)
@@ -896,7 +1058,19 @@ module RunarCompiler
             embed_name = expect(TOK_IDENT).value
             parent_class = "StatefulSmartContract" if embed_name == "StatefulSmartContract"
             parent_class = "UnsafeSmartContract" if embed_name == "UnsafeSmartContract"
-            embeds_base = true if %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(embed_name)
+            if %w[SmartContract StatefulSmartContract UnsafeSmartContract].include?(embed_name)
+              embeds_base = true
+              # F-0742: a second recognized base embedding is refused.
+              if first_base
+                @errors << Diagnostic.new(
+                  message: Frontend.go_second_base_message(first_base, embed_name),
+                  severity: Severity::ERROR,
+                  loc: prop_loc
+                )
+              else
+                first_base = embed_name
+              end
+            end
             next
           end
 
@@ -1055,6 +1229,7 @@ module RunarCompiler
 
         # Set receiver name for this method
         @self_names = has_receiver ? Set.new([recv_name]) : Set.new
+        @receiver_name = recv_name
 
         # Parameters
         expect(TOK_LPAREN)
@@ -1062,7 +1237,7 @@ module RunarCompiler
         while !check(TOK_RPAREN) && !check(TOK_EOF)
           # Handle grouped params: x, y runar.Bigint
           param_names = []
-          param_names << expect(TOK_IDENT).value
+          param_names << expect(TOK_IDENT)
 
           while check(TOK_COMMA)
             saved_pos = @pos
@@ -1078,9 +1253,9 @@ module RunarCompiler
               # Check what follows: if it's a comma or ), it's another name
               next_tok_kind = peek_next.kind
               if next_tok_kind == TOK_COMMA || next_tok_kind == TOK_RPAREN
-                param_names << expect(TOK_IDENT).value
+                param_names << expect(TOK_IDENT)
               else
-                param_names << expect(TOK_IDENT).value
+                param_names << expect(TOK_IDENT)
               end
             else
               @pos = saved_pos
@@ -1091,8 +1266,8 @@ module RunarCompiler
           # Parse type
           p_type = parse_go_type
 
-          param_names.each do |p_name|
-            params << ParamNode.new(name: declare(p_name), type: p_type)
+          param_names.each do |p_tok|
+            params << ParamNode.new(name: declare_local(p_tok), type: p_type)
           end
 
           match_tok(TOK_COMMA)
@@ -1181,6 +1356,20 @@ module RunarCompiler
       def parse_statement_inner
         location = loc
 
+        # F-0743: an `else` cannot start a statement. One that does was cut off
+        # from its if by a `;` (`}; else if ...`), and used to be read as an
+        # identifier statement `else` followed by a separate if.
+        if check_ident("else")
+          else_tok = peek
+          @errors << Diagnostic.new(
+            message: Frontend.go_else_newline_message,
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: else_tok.line, column: else_tok.col)
+          )
+          advance
+          return parse_statement
+        end
+
         # N-153: a `{` cannot start a statement (no block statement, and not a
         # brace composite literal). Refuse it, as the TS reference does, and
         # skip the balanced braces.
@@ -1220,7 +1409,7 @@ module RunarCompiler
         # var declaration: var name Type = expr
         if check_ident("var")
           advance
-          var_name = declare(expect(TOK_IDENT).value)
+          var_name = declare_local(expect(TOK_IDENT))
           var_type = parse_go_type
           expect(TOK_ASSIGN)
           init = parse_expression
@@ -1235,7 +1424,7 @@ module RunarCompiler
 
         # Short variable declaration: name := expr
         if check(TOK_IDENT) && peek_next.kind == TOK_COLONEQ
-          var_name = declare(advance.value)
+          var_name = declare_local(advance)
           advance # skip ':='
           init = parse_expression
           return VariableDeclStmt.new(
@@ -1309,6 +1498,19 @@ module RunarCompiler
 
         else_block = []
         if check_ident("else")
+          # F-0743: Go ends the if statement at a line break after `}` (an
+          # inserted `;`, if any, sits between them), so an `else` on a later
+          # line is not this statement's branch.
+          j = @pos - 1
+          j -= 1 while j > 0 && @tokens[j].kind == TOK_SEMICOLON
+          else_tok = peek
+          if else_tok.line != @tokens[j].line
+            @errors << Diagnostic.new(
+              message: Frontend.go_else_newline_message,
+              severity: Severity::ERROR,
+              loc: SourceLocation.new(file: @file_name, line: else_tok.line, column: else_tok.col)
+            )
+          end
           advance
           if check_ident("if")
             # else if -- parse as nested if_statement in the else branch
@@ -1342,7 +1544,7 @@ module RunarCompiler
           init_stmt = parse_statement
         else
           # Short variable declaration: name := expr
-          init_name = declare(expect(TOK_IDENT).value)
+          init_name = declare_local(expect(TOK_IDENT))
           expect(TOK_COLONEQ)
           init_value = parse_expression
           init_stmt = VariableDeclStmt.new(
@@ -1602,17 +1804,46 @@ module RunarCompiler
         expr
       end
 
+      # F-0749: one call-argument list, from `(` through `)`, for every call
+      # form (ordinary calls, type conversions and the BigintBig helpers).
+      # Arguments are separated by one `,`; a single trailing `,` is Go; a `)`
+      # on a later line than the last argument needs that trailing `,`,
+      # because Go inserts a `;` at the line break.
+      def parse_go_call_args
+        expect(TOK_LPAREN)
+        args = []
+        while !check(TOK_RPAREN) && !check(TOK_EOF)
+          args << parse_expression
+          next if match_tok(TOK_COMMA)
+          if check(TOK_RPAREN) && peek.line != @tokens[@pos - 1].line
+            t = peek
+            @errors << Diagnostic.new(
+              message: "missing ',' before newline in argument list",
+              severity: Severity::ERROR,
+              loc: SourceLocation.new(file: @file_name, line: t.line, column: t.col)
+            )
+          end
+          next if check(TOK_RPAREN) || check(TOK_EOF)
+
+          # Arguments need a `,` between them, as in Go. `f(x x)` used to
+          # parse as a two-argument call.
+          t = peek
+          @errors << Diagnostic.new(
+            message: "missing ',' in argument list",
+            severity: Severity::ERROR,
+            loc: SourceLocation.new(file: @file_name, line: t.line, column: t.col)
+          )
+          break
+        end
+        expect(TOK_RPAREN)
+        args
+      end
+
       def parse_postfix_chain(expr)
         loop do
           if check(TOK_LPAREN)
             # Function call
-            advance
-            args = []
-            while !check(TOK_RPAREN) && !check(TOK_EOF)
-              args << parse_expression
-              match_tok(TOK_COMMA)
-            end
-            expect(TOK_RPAREN)
+            args = parse_go_call_args
             expr = CallExpr.new(callee: expr, args: args)
           elsif match_tok(TOK_DOT)
             raw_prop = peek.value
@@ -1768,6 +1999,7 @@ module RunarCompiler
           if tok.value == "runar" && check(TOK_DOT)
             advance # skip '.'
             member_name = expect(TOK_IDENT).value
+            @runar_refs << [member_name, SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)]
 
             # Special-case runar.ByteString("literal") -> ByteStringLiteral
             # with hex-encoded raw bytes. Any other arg form (e.g. a variable)
@@ -1811,21 +2043,35 @@ module RunarCompiler
 
             # Check for type cast: runar.Bigint(expr), runar.Bool(expr), etc.
             if GO_CAST_TYPES.include?(member_name) && check(TOK_LPAREN)
-              advance # '('
-              inner = parse_expression
-              expect(TOK_RPAREN)
-              return inner # unwrap type cast
+              # F-0749: the shared argument loop, then the count, as the other
+              # tiers do. A hand-written `(` expr `)` here skipped the newline
+              # rule and refused a valid trailing comma.
+              args = parse_go_call_args
+              unless args.length == 1
+                @errors << Diagnostic.new(
+                  message: "runar.#{member_name}() expects exactly 1 argument, got #{args.length}",
+                  severity: Severity::ERROR,
+                  loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+                )
+                return BigIntLiteral.new(value: 0)
+              end
+              return args[0] # unwrap type cast
             end
 
             # BigintBig operator helper: runar.BigintBigEqual(a, b) is `a === b`.
             big_op = GO_BIGINTBIG_OPS[member_name]
             if big_op && check(TOK_LPAREN)
-              advance # '('
-              left = parse_expression
-              expect(TOK_COMMA)
-              right = parse_expression
-              expect(TOK_RPAREN)
-              return BinaryExpr.new(op: big_op, left: left, right: right)
+              # F-0749: the shared argument loop, then the count.
+              args = parse_go_call_args
+              unless args.length == 2
+                @errors << Diagnostic.new(
+                  message: "runar.#{member_name}() expects exactly 2 arguments, got #{args.length}",
+                  severity: Severity::ERROR,
+                  loc: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col)
+                )
+                return BigIntLiteral.new(value: 0)
+              end
+              return BinaryExpr.new(op: big_op, left: args[0], right: args[1])
             end
 
             # Map to builtin name
@@ -1842,9 +2088,14 @@ module RunarCompiler
           return Identifier.new(name: Frontend.go_to_camel(tok.value), source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end
 
-        # Fallback
+        # F-0724: nothing in this surface can start an expression with this
+        # token. It used to become an Identifier named after it (`b := )`
+        # failed later as "Undefined variable ')'", and .runar.zig `_ = ;`
+        # compiled). Reported as the TS reference does.
+        @errors << Frontend.lex_error("Unexpected token in expression: '#{tok.value.to_s.empty? ? tok.kind : tok.value}'",
+                                      @file_name, tok.line, tok.col)
         advance
-        Identifier.new(name: tok.value)
+        BigIntLiteral.new(value: 0)
       end
     end
 
@@ -1862,6 +2113,11 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+      # allowed on this surface).
+      sep = RunarCompiler::Frontend::InputLimits.separator_guard_result(source)
+      return sep unless sep.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_go_tokens(source, file_name, lex) }, lex

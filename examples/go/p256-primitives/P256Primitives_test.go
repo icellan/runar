@@ -47,8 +47,16 @@ func TestP256Primitives_VerifyMulGen(t *testing.T) {
 func TestP256Primitives_VerifyMulGen_WrongScalarIsRefused(t *testing.T) {
 	k := wideScalar(t)
 	c := &P256Primitives{ExpectedPoint: runar.P256MulGen(k)}
+	kPlusOne := new(big.Int).Add(k, big.NewInt(1))
+	// Outside the refusal boundary (F-1269): (k+1)G is on the curve and differs
+	// from the expected point, so the on-curve assertion passes and only the
+	// equality assertion can refuse.
+	wrong := runar.P256MulGen(kPlusOne)
+	if !runar.P256OnCurve(wrong) || wrong == c.ExpectedPoint {
+		t.Fatal("fixture error: (k+1)G must be a different on-curve point")
+	}
 	mustRefuse(t, "VerifyMulGen with k+1", func() {
-		c.VerifyMulGen(new(big.Int).Add(k, big.NewInt(1)))
+		c.VerifyMulGen(kPlusOne)
 	})
 }
 
@@ -57,8 +65,12 @@ func TestP256Primitives_Verify(t *testing.T) {
 	base := runar.P256MulGen(big.NewInt(7))
 	c := &P256Primitives{ExpectedPoint: runar.P256Mul(base, k)}
 	c.Verify(k, base)
+	other := runar.P256MulGen(big.NewInt(8))
+	if wrong := runar.P256Mul(other, k); !runar.P256OnCurve(wrong) || wrong == c.ExpectedPoint {
+		t.Fatal("fixture error: k*(8G) must be a different on-curve point")
+	}
 	mustRefuse(t, "Verify against another base point", func() {
-		c.Verify(k, runar.P256MulGen(big.NewInt(8)))
+		c.Verify(k, other)
 	})
 }
 
@@ -67,19 +79,59 @@ func TestP256Primitives_VerifyAdd(t *testing.T) {
 	b := runar.P256MulGen(big.NewInt(3))
 	c := &P256Primitives{ExpectedPoint: runar.P256Add(a, b)}
 	c.VerifyAdd(a, b)
+	otherAddend := runar.P256MulGen(big.NewInt(4))
+	if wrong := runar.P256Add(a, otherAddend); !runar.P256OnCurve(wrong) || wrong == c.ExpectedPoint {
+		t.Fatal("fixture error: a + 4G must be a different on-curve point")
+	}
 	mustRefuse(t, "VerifyAdd with a different addend", func() {
-		c.VerifyAdd(a, runar.P256MulGen(big.NewInt(4)))
+		c.VerifyAdd(a, otherAddend)
 	})
 }
 
-// mustRefuse requires fn to fail the contract's assert. Without it every test
-// above would pass against a contract whose methods did nothing.
-func mustRefuse(t *testing.T, what string, fn func()) {
-	t.Helper()
+// assertionFailed is the panic value runar.Assert raises on a false condition.
+const assertionFailed = "runar: assertion failed"
+
+// refusalOf runs fn and classifies how it ended: refused is true only for the
+// contract assertion, unrelated carries any other panic value (F-1269).
+func refusalOf(fn func()) (refused bool, unrelated any) {
 	defer func() {
-		if recover() == nil {
-			t.Fatalf("%s: the contract ACCEPTED it", what)
+		if r := recover(); r != nil {
+			if r == assertionFailed {
+				refused = true
+			} else {
+				unrelated = r
+			}
 		}
 	}()
 	fn()
+	return false, nil
+}
+
+// mustRefuse requires fn to be refused by the contract's own assertion. The
+// callbacks passed to it contain ONLY the contract call: every expected value is
+// built before it, so a fixture fault panics the test instead of satisfying it,
+// and an unrelated panic inside the method (a malformed point, a bad length)
+// fails it instead of counting as a rejection.
+func mustRefuse(t *testing.T, what string, fn func()) {
+	t.Helper()
+	refused, unrelated := refusalOf(fn)
+	if unrelated != nil {
+		t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", what, unrelated)
+	}
+	if !refused {
+		t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+	}
+}
+
+// The helper itself: an unrelated panic must not be classed as a refusal.
+func TestRefusalOf_ClassifiesPanics(t *testing.T) {
+	if refused, unrelated := refusalOf(func() { panic("index out of range") }); refused || unrelated != "index out of range" {
+		t.Fatalf("an unrelated panic must not count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() { runar.Assert(false) }); !refused || unrelated != nil {
+		t.Fatalf("runar.Assert(false) must count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() {}); refused || unrelated != nil {
+		t.Fatalf("a normal return is neither: refused=%v unrelated=%v", refused, unrelated)
+	}
 }

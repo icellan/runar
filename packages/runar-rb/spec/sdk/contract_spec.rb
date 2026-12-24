@@ -60,9 +60,10 @@ RSpec.describe Runar::SDK::RunarContract do
       methods:     [{ name: 'increment', params: [], isPublic: true }]
     },
     # Placeholder script — content is not interpreted by contract.rb unit tests.
-    script:          'aabbcc',
+    # X-0043: codeSeparatorIndex 0 must point at a real OP_CODESEPARATOR (0xab).
+    script:          'abaabbcc',
     asm:             '',
-    stateFields:     [{ name: 'count', type: 'bigint', index: 0 }],
+    stateFields:     [{ name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 }],
     constructorSlots: [],
     codeSeparatorIndex: 0
   ).freeze
@@ -84,9 +85,10 @@ RSpec.describe Runar::SDK::RunarContract do
       constructor: { params: [{ name: 'count', type: 'bigint' }] },
       methods:     [{ name: 'increment', params: [], isPublic: true }]
     },
-    script:             'aabbcc',
+    # X-0043: codeSeparatorIndex 0 must point at a real OP_CODESEPARATOR (0xab).
+    script:             'abaabbcc',
     asm:                '',
-    stateFields:        [{ name: 'count', type: 'bigint', index: 0 }],
+    stateFields:        [{ name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 }],
     constructorSlots:   [],
     codeSeparatorIndex: 0,
     anf:                {
@@ -769,9 +771,10 @@ RSpec.describe Runar::SDK::RunarContract do
           constructor: { params: [{ name: 'counter', type: 'bigint' }] },
           methods:     [{ name: 'emit', params: [], isPublic: true }]
         },
-        script:             'aabbcc',
+        # X-0043: codeSeparatorIndex 0 must point at a real OP_CODESEPARATOR.
+        script:             'abaabbcc',
         asm:                '',
-        stateFields:        [{ name: 'counter', type: 'bigint', index: 0 }],
+        stateFields:        [{ name: 'counter', type: 'bigint', index: 0, ctorParamIndex: 0 }],
         constructorSlots:   [],
         codeSeparatorIndex: 0,
         anf:                {

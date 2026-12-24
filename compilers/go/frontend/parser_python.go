@@ -21,6 +21,11 @@ func ParsePython(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+	// allowed on this surface).
+	if res := separatorGuardResult(source); res != nil {
+		return res
+	}
 	return withNestingLimit(func() *ParseResult { return parsePythonSurface(source, fileName) })
 }
 
@@ -141,6 +146,44 @@ type pyParser struct {
 	// binding's name. Snapshot/restored around if-branches and loop bodies
 	// exactly as the Ruby parser's declaredLocals.
 	declaredLocals map[string]bool
+	// F-0035: the current method's parameters (AST names), and the
+	// statement-list nesting (1 is the method body itself).
+	methodParams map[string]bool
+	blockDepth   int
+	// F-0428 (round 2): every `for` loop variable of the class, checked
+	// against the property names once the whole class is parsed.
+	loopVars []loopVarRef
+}
+
+// loopVarRef (F-0428, round 2) is one `for` loop variable: its AST name, its
+// source spelling and where it was written.
+type loopVarRef struct {
+	name, raw string
+	loc       SourceLocation
+}
+
+// refuseLoopVarProperties (F-0428, round 2) refuses each loop variable named
+// like a property: a bare name that is not a local reads the property on the
+// .runar.py / .runar.rb surfaces, so a read after the loop would see it.
+func refuseLoopVarProperties(errs []Diagnostic, loopVars []loopVarRef, properties []PropertyNode) []Diagnostic {
+	for _, lv := range loopVars {
+		for _, prop := range properties {
+			if prop.Name == lv.name {
+				loc := lv.loc
+				errs = append(errs, Diagnostic{Message: LoopVariableRebindMsg(lv.raw), Severity: SeverityError, Loc: &loc})
+				break
+			}
+		}
+	}
+	return errs
+}
+
+// setMethodParams (F-0035) records the parameters of the method being parsed.
+func (p *pyParser) setMethodParams(params []ParamNode) {
+	p.methodParams = make(map[string]bool, len(params))
+	for _, param := range params {
+		p.methodParams[param.Name] = true
+	}
 }
 
 func (p *pyParser) snapshotLocals() map[string]bool {
@@ -162,9 +205,13 @@ func (p *pyParser) restoreLocals(saved map[string]bool) {
 
 // bindLocal (N-046) returns the statement for `name = init`: an assignment
 // when the method already bound name, otherwise a declaration.
-func (p *pyParser) bindLocal(name string, typ TypeNode, init Expression, loc SourceLocation) Statement {
+func (p *pyParser) bindLocal(name string, rawName string, typ TypeNode, init Expression, loc SourceLocation) Statement {
 	if p.declaredLocals[name] {
 		return AssignmentStmt{Target: Identifier{Name: name}, Value: init, SourceLocation: loc}
+	}
+	// F-0035: a block-local declaration that shadows a parameter is refused.
+	if p.blockDepth > 1 && p.methodParams[name] {
+		p.errors = append(p.errors, Diagnostic{Message: ParameterRebindInBlockMsg(rawName), Severity: SeverityError, Loc: &loc})
 	}
 	if p.declaredLocals == nil {
 		p.declaredLocals = make(map[string]bool)
@@ -1203,6 +1250,9 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 		}
 	}
 
+	// F-0428 (round 2): a loop variable named like a property.
+	p.errors = refuseLoopVarProperties(p.errors, p.loopVars, properties)
+
 	return &ContractNode{
 		Name:        contractName,
 		ParentClass: parentClass,
@@ -1353,6 +1403,7 @@ func (p *pyParser) parsePyConstructor(properties []PropertyNode) MethodNode {
 	p.declaredLocals = make(map[string]bool)
 
 	params := p.parsePyParams()
+	p.setMethodParams(params)
 
 	// Parse optional return type annotation
 	if p.match(pyTokArrow) {
@@ -1416,6 +1467,7 @@ func (p *pyParser) parsePyMethod(visibility string) MethodNode {
 	p.declaredLocals = make(map[string]bool)
 
 	params := p.parsePyParams()
+	p.setMethodParams(params)
 
 	// Parse optional return type annotation: -> Type
 	var returnType TypeNode
@@ -1491,6 +1543,8 @@ func (p *pyParser) parsePyBlock() []Statement {
 	p.skipNewlines()
 	p.expect(pyTokIndent)
 
+	p.blockDepth++
+	defer func() { p.blockDepth-- }()
 	var stmts []Statement
 	for !p.check(pyTokDedent) && !p.check(pyTokEOF) {
 		p.skipNewlines()
@@ -1692,6 +1746,15 @@ func (p *pyParser) parsePyFor(loc SourceLocation) Statement {
 
 	varTok := p.expect(pyTokIdent)
 	varName := p.idents.declare(varTok.value, pyConvertName(varTok.value))
+	// F-0428: Python keeps the loop variable bound after the loop; Rúnar
+	// scopes it to the body. A loop variable that names an existing local or
+	// parameter would leave reads after the loop on the old value: refuse it.
+	if p.declaredLocals[varName] || p.methodParams[varName] {
+		varLoc := SourceLocation{File: p.fileName, Line: varTok.line, Column: varTok.col}
+		p.errors = append(p.errors, Diagnostic{Message: LoopVariableRebindMsg(varTok.value), Severity: SeverityError, Loc: &varLoc})
+	} else {
+		p.loopVars = append(p.loopVars, loopVarRef{name: varName, raw: varTok.value, loc: SourceLocation{File: p.fileName, Line: varTok.line, Column: varTok.col}})
+	}
 
 	p.expectIdent("in")
 	p.expectIdent("range")
@@ -1815,11 +1878,17 @@ func (p *pyParser) parsePyExprOrAssignStatement(loc SourceLocation) Statement {
 		if p.match(pyTokAssign) {
 			init = p.parsePyExpression()
 		} else {
+			// F-0260: a bare annotation `fee: Bigint` binds nothing in
+			// Python and is refused (spec/grammar.md requires an
+			// initializer); the zero placeholder only keeps the AST
+			// well-formed after the error.
+			declLoc := loc
+			p.errors = append(p.errors, Diagnostic{Message: MissingInitializerMsg(nameTok.value), Severity: SeverityError, Loc: &declLoc})
 			init = BigIntLiteral{Value: big.NewInt(0)}
 		}
 		p.skipNewlines()
 		// N-046: rebinding a local of this method is an assignment in Python.
-		return p.bindLocal(varName, typNode, init, loc)
+		return p.bindLocal(varName, nameTok.value, typNode, init, loc)
 	}
 
 	targetTok := p.peek()
@@ -1843,7 +1912,11 @@ func (p *pyParser) parsePyExprOrAssignStatement(loc SourceLocation) Statement {
 			// Treat bare "name = expr" as a variable declaration for simple
 			// identifiers — or, N-046, an assignment when the method already
 			// bound the name (Python is function-scoped).
-			return p.bindLocal(ident.Name, nil, value, loc)
+			rawName := ident.Name
+			if targetTok.kind == pyTokIdent {
+				rawName = targetTok.value
+			}
+			return p.bindLocal(ident.Name, rawName, nil, value, loc)
 		}
 		return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 	}
@@ -2158,6 +2231,10 @@ func (p *pyParser) parsePyPrimary() Expression {
 			return BoolLiteral{Value: false}
 		}
 		if name == "None" {
+			// X-0014: None as a value is refused (it used to read as 0); the
+			// zero placeholder only keeps the AST well-formed after the error.
+			noneLoc := SourceLocation{File: p.fileName, Line: tok.line, Column: tok.col}
+			p.errors = append(p.errors, Diagnostic{Message: PyNoneValueMsg, Severity: SeverityError, Loc: &noneLoc})
 			return BigIntLiteral{Value: big.NewInt(0)}
 		}
 		if name == "true" {
@@ -2213,9 +2290,21 @@ func (p *pyParser) parsePyBytesMethod() Expression {
 	methodTok := p.expect(pyTokIdent)
 	if methodTok.value == "fromhex" {
 		p.expect(pyTokLParen)
-		strTok := p.expect(pyTokString)
+		strTok := p.peek()
+		strLoc := SourceLocation{File: p.fileName, Line: strTok.line, Column: strTok.col}
+		// F-0432: only a str literal. A bytes literal used to be taken as
+		// hex text (CPython raises TypeError); anything else is refused too.
+		if strTok.kind != pyTokString || strTok.isBytes {
+			p.errors = append(p.errors, lexDiag(PyFromhexStringLiteralMsg, p.fileName, strTok.line, strTok.col))
+			if strTok.kind != pyTokRParen {
+				p.advance()
+			}
+			p.expect(pyTokRParen)
+			return ByteStringLiteral{Value: "", SourceLocation: strLoc}
+		}
+		p.advance()
 		p.expect(pyTokRParen)
-		return ByteStringLiteral{Value: strTok.value, SourceLocation: SourceLocation{File: p.fileName, Line: strTok.line, Column: strTok.col}}
+		return ByteStringLiteral{Value: strTok.value, SourceLocation: strLoc}
 	}
 	// Unknown bytes method — return as a member call
 	if p.check(pyTokLParen) {

@@ -61,7 +61,8 @@ def test_code_separator_on_last_byte_is_refused():
 
 def test_in_range_index_still_trims_and_changes_the_preimage():
     s = _scenario()
-    subscript = s["prevScriptHex"]
+    # X-0043: index 0 must be a real OP_CODESEPARATOR, so prefix one (0xab).
+    subscript = "ab" + s["prevScriptHex"]
 
     _sig, trimmed = compute_op_push_tx(
         s["unsignedTxHex"], s["inputIndex"], subscript,

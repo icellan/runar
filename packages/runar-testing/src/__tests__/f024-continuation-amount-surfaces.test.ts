@@ -37,6 +37,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-f024-surfaces-'));
@@ -319,12 +320,12 @@ if (!REFERENCE.ok) throw new Error(`reference compile failed: ${REFERENCE.error}
 describe('F-024 continuationAmount() — nine surfaces x seven tiers, one script', () => {
   for (const ext of Object.keys(SURFACES)) {
     for (const [tier, run] of Object.entries(TIERS)) {
-      it(`.runar.${ext} in ${tier} compiles to the reference script`, () => {
+      itNative([tier], `.runar.${ext} in ${tier} compiles to the reference script`, () => {
         const o = run(`Pot.runar.${ext}`, render(ext, false));
         expect(o.ok ? '' : o.error).toBe('');
         expect((o as { script: string }).script).toBe((REFERENCE as { script: string }).script);
       });
-      it(`.runar.${ext} in ${tier} refuses a write to continuationAmount()`, () => {
+      itNative([tier], `.runar.${ext} in ${tier} refuses a write to continuationAmount()`, () => {
         const o = run(`Pot.runar.${ext}`, render(ext, true));
         expect(o.ok, 'a write to continuationAmount() compiled').toBe(false);
       });

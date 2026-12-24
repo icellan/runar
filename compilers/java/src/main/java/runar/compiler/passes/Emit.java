@@ -933,11 +933,24 @@ public final class Emit {
         if ((hex.length() & 1) == 1) throw new RuntimeException("odd-length hex: " + hex);
         byte[] out = new byte[hex.length() / 2];
         for (int i = 0; i < out.length; i++) {
-            int hi = Character.digit(hex.charAt(i * 2), 16);
-            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            int hi = asciiHexDigit(hex.charAt(i * 2));
+            int lo = asciiHexDigit(hex.charAt(i * 2 + 1));
             if (hi < 0 || lo < 0) throw new RuntimeException("invalid hex: " + hex);
             out[i] = (byte) ((hi << 4) | lo);
         }
         return out;
+    }
+
+    /**
+     * F-0528: {@code Character.digit(c, 16)} also accepts the full-width forms
+     * (U+FF10..U+FF19, U+FF21..U+FF26, U+FF41..U+FF46), so an {@code --ir}
+     * byte literal written in them compiled to the ASCII-equivalent bytes
+     * while every other tier refused it. Only ASCII hex digits are hex.
+     */
+    private static int asciiHexDigit(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
     }
 }

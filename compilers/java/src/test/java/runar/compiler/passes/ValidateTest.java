@@ -652,4 +652,38 @@ class ValidateTest {
             "expected output-intrinsic-in-loop error, got " + e.errors()
         );
     }
+
+    /**
+     * F-0592: a StatefulSmartContract with no mutable property made
+     * validateProperties read {@code contract.constructor().sourceLocation()}
+     * for its advisory before validateConstructor's null check, so a null
+     * constructor (reachable through the API only) threw an NPE instead of
+     * yielding the "no constructor" diagnostic. Proves runCollecting reports
+     * it and does not throw; does not prove any frontend can produce such a
+     * node (the .ts, .sol, .py and .move surfaces were probed by the reviewer).
+     */
+    @Test
+    void aNullConstructorIsADiagnosticNotANullPointerException() {
+        String src = """
+            class Vault extends StatefulSmartContract {
+                @Readonly Addr owner;
+
+                Vault(Addr owner) {
+                    super(owner);
+                    this.owner = owner;
+                }
+
+                @Public
+                void spend(Sig sig, PubKey pk) {
+                    assertThat(checkSig(sig, pk));
+                }
+            }
+            """;
+        ContractNode parsed = JavaParser.parse(src, "Vault.runar.java");
+        ContractNode noCtor = new ContractNode(
+            parsed.name(), parsed.parentClass(), parsed.properties(), null, parsed.methods(), parsed.sourceFile());
+        Validate.Result r = Validate.runCollecting(noCtor);
+        assertTrue(r.errors().stream().anyMatch(m -> m.contains("contract has no constructor")),
+            "expected the no-constructor diagnostic, got " + r.errors());
+    }
 }

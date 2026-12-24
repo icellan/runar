@@ -4,7 +4,9 @@
 //! order, same words (`conformance/negatives/ir-rabin-key-provenance.test.ts`).
 //!
 //! A ref is trusted when EVERY binding of that name in the method is:
-//!   - `load_prop`;
+//!   - `load_prop` of a name `properties` declares (F-0017: stack lowering
+//!     resolves an undeclared property by name on the stack, where a spender's
+//!     parameter or a local can sit under it);
 //!   - `load_const` holding an integer;
 //!   - `load_const "@ref:<x>"` with `<x>` trusted (a local alias);
 //!   - `load_param` of a PRIVATE method whose every `method_call` site (at
@@ -16,7 +18,10 @@
 //! `load_prop` names a verifyRabinSig 4th argument can come from, closed under
 //! "a trusted value written into a key property comes from it". Writes are,
 //! outside the constructor only, `update_prop` and `add_output.stateValues[i]`
-//! (the i-th non-readonly property). Method by method, the first refusal wins:
+//! (the i-th non-readonly property). The loader has already refused a
+//! verifyRabinSig call that does not have exactly four arguments
+//! (builtin_arity.zig, F-0018), so `args[3]` below is the modulus the emitted
+//! script pops. Method by method, the first refusal wins:
 //!   1. every verifyRabinSig call whose 4th argument is untrusted;
 //!   2. every write of a MUTABLE key property whose value is untrusted.
 //! The message travels on required_fields' thread-local diagnostic channel.
@@ -39,6 +44,7 @@ const Write = struct { prop: []const u8, value: []const u8, method: usize };
 const Ctx = struct {
     a: Allocator,
     methods: []const types.ANFMethod,
+    properties: []const types.ANFProperty,
     flat: []std.ArrayListUnmanaged(types.ANFBinding),
     by_name: []NameMap,
     /// Private method name -> index into `methods`.
@@ -58,6 +64,13 @@ const Ctx = struct {
         return null;
     }
 
+    fn isDeclaredProp(self: *const Ctx, name: []const u8) bool {
+        for (self.properties) |p| {
+            if (std.mem.eql(u8, p.name, name)) return true;
+        }
+        return false;
+    }
+
     fn isTrusted(self: *Ctx, ref: []const u8, m: usize, visiting: *StringSet) Allocator.Error!bool {
         const values = self.by_name[m].get(ref) orelse return false;
         if (visiting.get(ref) != null) return false;
@@ -65,7 +78,7 @@ const Ctx = struct {
         defer _ = visiting.remove(ref);
         for (values.items) |v| {
             const ok: bool = switch (v) {
-                .load_prop => true,
+                .load_prop => |p| self.isDeclaredProp(p.name),
                 .load_const => |c| switch (c.value) {
                     .integer, .big_integer => true,
                     .string => |s| std.mem.startsWith(u8, s, "@ref:") and try self.isTrusted(s[5..], m, visiting),
@@ -154,6 +167,7 @@ pub fn check(allocator: Allocator, properties: []const types.ANFProperty, method
     var ctx = Ctx{
         .a = a,
         .methods = methods,
+        .properties = properties,
         .flat = try a.alloc(std.ArrayListUnmanaged(types.ANFBinding), methods.len),
         .by_name = try a.alloc(NameMap, methods.len),
     };

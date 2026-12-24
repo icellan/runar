@@ -265,3 +265,123 @@ func TestECOptimizer_MulDistributiveSkipsRuntimeScalars(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// F-0880: degenerate scalars for the three scalar-fusing rules.
+//
+// The suite above only fuses 3 and 5 (plus one (n-1)*2 fold). These rows pin
+// the cases where the fused scalar wraps to 0 or 1 (identity, generator), where
+// k1 == k2 (a doubling) and where the product is 0 mod n. The expectations are
+// the TypeScript reference tier's rewrite values for the same inputs, so a Go
+// divergence is a cross-tier hex divergence. The execution check (the
+// optimized script accepts exactly what the unoptimized one accepts) lives in
+// packages/runar-testing/src/__tests__/f0880-ec-optimizer-degenerate-execution.test.ts;
+// these tests do not execute anything.
+// ---------------------------------------------------------------------------
+
+const f0880GeneratorHex = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" +
+	"483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+
+func f0880BigConst(name string, v *big.Int) ir.ANFBinding {
+	raw, _ := json.Marshal(v.String() + "n")
+	return ir.ANFBinding{Name: name, Value: ir.ANFValue{Kind: "load_const", RawValue: raw, ConstBigInt: new(big.Int).Set(v)}}
+}
+
+// f0880MulGenAdd builds ecAdd(ecMulGen(k1), ecMulGen(k2)) bound to t4 and returns the optimized body.
+func f0880MulGenAdd(k1, k2 *big.Int) []ir.ANFBinding {
+	return getMethodBody(OptimizeEC(makeTestProgram([]ir.ANFBinding{
+		f0880BigConst("t0", k1),
+		callBinding("t1", "ecMulGen", []string{"t0"}),
+		f0880BigConst("t2", k2),
+		callBinding("t3", "ecMulGen", []string{"t2"}),
+		callBinding("t4", "ecAdd", []string{"t1", "t3"}),
+		assertBinding("t5", "t4"),
+	})))
+}
+
+// f0880SamePointAdd builds ecAdd(ecMul(p, k1), ecMul(p, k2)) over ONE point binding.
+func f0880SamePointAdd(k1, k2 *big.Int) []ir.ANFBinding {
+	return getMethodBody(OptimizeEC(makeTestProgram([]ir.ANFBinding{
+		loadParamBinding("p", "pt"),
+		f0880BigConst("t0", k1),
+		callBinding("t1", "ecMul", []string{"p", "t0"}),
+		f0880BigConst("t2", k2),
+		callBinding("t3", "ecMul", []string{"p", "t2"}),
+		callBinding("t4", "ecAdd", []string{"t1", "t3"}),
+		assertBinding("t5", "t4"),
+	})))
+}
+
+func f0880ExpectConstHex(t *testing.T, body []ir.ANFBinding, name, want, what string) {
+	t.Helper()
+	b := findBinding(body, name)
+	if b == nil {
+		t.Fatalf("%s: binding %s missing after optimization", what, name)
+	}
+	if b.Value.Kind != "load_const" || b.Value.ConstString == nil || *b.Value.ConstString != want {
+		t.Fatalf("%s: expected %s to be the constant %s, got %+v", what, name, want, b.Value)
+	}
+}
+
+func f0880ExpectMulGenScalar(t *testing.T, body []ir.ANFBinding, name string, want *big.Int, what string) {
+	t.Helper()
+	b := findBinding(body, name)
+	if b == nil || b.Value.Kind != "call" || b.Value.Func != "ecMulGen" || len(b.Value.Args) != 1 {
+		t.Fatalf("%s: expected %s to be a 1-arg ecMulGen, got %+v", what, name, b)
+	}
+	got := helperConst(body, b.Value.Args[0])
+	if got == nil || got.Cmp(want) != 0 {
+		t.Fatalf("%s: expected the fused ecMulGen scalar %s, got %v", what, want, got)
+	}
+}
+
+// k1 + k2 = n: the fused scalar wraps to 0, so the whole expression is the identity.
+func TestECOptimizer_MulGenLinearWrapsToIdentityWhenSumIsN(t *testing.T) {
+	five := big.NewInt(5)
+	body := f0880MulGenAdd(new(big.Int).Sub(curveN, five), five)
+	f0880ExpectConstHex(t, body, "t4", infinityHex, "(n-5)G + 5G")
+}
+
+// k1 + k2 = n + 1: the fused scalar wraps to 1, so the whole expression is G.
+func TestECOptimizer_MulGenLinearWrapsToGeneratorWhenSumIsNPlusOne(t *testing.T) {
+	body := f0880MulGenAdd(new(big.Int).Sub(curveN, big.NewInt(1)), big.NewInt(2))
+	f0880ExpectConstHex(t, body, "t4", f0880GeneratorHex, "(n-1)G + 2G")
+}
+
+// k1 == k2: a doubling spelled as an add fuses to ecMulGen(2k).
+func TestECOptimizer_MulGenLinearFusesEqualScalars(t *testing.T) {
+	body := f0880MulGenAdd(big.NewInt(5), big.NewInt(5))
+	f0880ExpectMulGenScalar(t, body, "t4", big.NewInt(10), "5G + 5G")
+}
+
+// ecMul(p, k1) + ecMul(p, k2) with k1 == k2 over one point fuses to ecMul(p, 2k).
+func TestECOptimizer_MulDistributiveFusesEqualScalars(t *testing.T) {
+	body := f0880SamePointAdd(big.NewInt(5), big.NewInt(5))
+	t4 := findBinding(body, "t4")
+	if t4 == nil || t4.Value.Kind != "call" || t4.Value.Func != "ecMul" || len(t4.Value.Args) != 2 || t4.Value.Args[0] != "p" {
+		t.Fatalf("expected t4 to be ecMul(p, <10>), got %+v", t4)
+	}
+	if got := helperConst(body, t4.Value.Args[1]); got == nil || got.Cmp(big.NewInt(10)) != 0 {
+		t.Fatalf("expected the fused scalar 10, got %v", got)
+	}
+}
+
+// Same point, k1 + k2 = n: the fused scalar wraps to 0, so the result is the identity.
+func TestECOptimizer_MulDistributiveWrapsToIdentityWhenSumIsN(t *testing.T) {
+	five := big.NewInt(5)
+	body := f0880SamePointAdd(new(big.Int).Sub(curveN, five), five)
+	f0880ExpectConstHex(t, body, "t4", infinityHex, "ecMul(p, n-5) + ecMul(p, 5)")
+}
+
+// k1 * k2 = 0 mod n: ecMul(ecMul(p, n), 3) is the identity.
+func TestECOptimizer_MulAssociativeWrapsToIdentityWhenProductIsZeroModN(t *testing.T) {
+	body := getMethodBody(OptimizeEC(makeTestProgram([]ir.ANFBinding{
+		loadParamBinding("p", "pt"),
+		f0880BigConst("t0", curveN),
+		callBinding("t1", "ecMul", []string{"p", "t0"}),
+		loadConstBigInt("t2", 3),
+		callBinding("t3", "ecMul", []string{"t1", "t2"}),
+		assertBinding("t5", "t3"),
+	})))
+	f0880ExpectConstHex(t, body, "t3", infinityHex, "ecMul(ecMul(p, n), 3)")
+}

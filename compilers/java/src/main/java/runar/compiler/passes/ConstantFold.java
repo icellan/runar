@@ -268,6 +268,10 @@ public final class ConstantFold {
             // the body, nor after the loop.
             Map<String, ConstSlot> bodyEnv = new HashMap<>(env);
             removeBoundNames(bodyEnv, orEmpty(lp.body()));
+            // F-0092: the iteration variable shadows any outer binding of the
+            // same name inside the body (stack lowering resolves a body read of
+            // it to the per-iteration slot), so an outer constant must not fold it.
+            bodyEnv.remove(lp.iterVar());
             List<AnfBinding> foldedBody = foldBindings(orEmpty(lp.body()), bodyEnv);
             removeBoundNames(env, orEmpty(lp.body()));
             return new Loop(lp.count(), foldedBody, lp.iterVar(), lp.start(), lp.step());

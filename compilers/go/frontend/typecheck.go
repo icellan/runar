@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/icellan/runar/compilers/go/codegen"
 )
 
 // ---------------------------------------------------------------------------
@@ -275,6 +277,84 @@ func (tc *typeChecker) refuseContinuationAmountWrite(target Expression) {
 	}
 }
 
+// InvalidAssignmentTarget is the one diagnostic every tier emits for a write
+// to a non-lvalue (F-0034).
+const InvalidAssignmentTarget = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned."
+
+// refuseNonLvalueWrite (F-0034): a write (`=`, `op=`, `++`, `--`) whose target
+// is not something that can be written. ANF lowering writes exactly three
+// target kinds: a local or parameter (Identifier), a contract property
+// (PropertyAccessExpr) and a FixedArray property element (IndexAccessExpr,
+// whose root the validator checks). Every other target -- a ternary, an array
+// pattern, a call, an arithmetic expression, a literal, a member chain -- was
+// lowered as a READ of the target, so the write and, when it was the method's
+// only one, the whole state continuation were dropped. A write to
+// continuationAmount() keeps its own F-024 diagnostic.
+//
+// An index chain is an element only while it stays inside the root property's
+// declared FixedArray nesting: `this.arr[i][0n] = v` on a 1-D `arr` indexes a
+// bigint, which is not an lvalue, and was lowered as a read the same way.
+// Refused here when the root is a FixedArray property; any other index root
+// keeps the validator's N-002 diagnostic.
+func (tc *typeChecker) refuseNonLvalueWrite(target Expression) {
+	switch t := target.(type) {
+	case IndexAccessExpr:
+		depth := 0
+		var root Expression = t
+		for {
+			ia, ok := root.(IndexAccessExpr)
+			if !ok {
+				break
+			}
+			depth++
+			root = ia.Object
+		}
+		pa, ok := root.(PropertyAccessExpr)
+		if !ok {
+			return
+		}
+		typ := tc.propTypes[pa.Property]
+		nesting := 0
+		for strings.HasSuffix(typ, "[]") {
+			nesting++
+			typ = strings.TrimSuffix(typ, "[]")
+		}
+		if nesting > 0 && depth > nesting {
+			tc.addError(InvalidAssignmentTarget)
+		}
+		return
+	case Identifier, PropertyAccessExpr:
+		return
+	case CallExpr:
+		if id, ok := t.Callee.(Identifier); ok && id.Name == "continuationAmount" {
+			return
+		}
+	}
+	tc.addError(InvalidAssignmentTarget)
+}
+
+// refuseBarePropertyWrite (F-0030): a write whose target is a bare identifier
+// that names no local and no parameter but does name a contract property
+// (`count = this.count + 1n`, a forgotten `this.`). Reading such a name resolves
+// to the property, so the statement used to type as a property write, while ANF
+// lowering bound a fresh local and emitted no update_prop: the write and, when
+// it was the method's only one, the whole state continuation were dropped. A
+// name that is not a property either is refused by the identifier arm
+// ("Undefined variable"). `_` is the discard target.
+func (tc *typeChecker) refuseBarePropertyWrite(target Expression, env *typeEnv) {
+	id, ok := target.(Identifier)
+	if !ok || id.Name == "_" {
+		return
+	}
+	if _, declared := env.lookup(id.Name); declared {
+		return
+	}
+	if _, isProp := tc.propTypes[id.Name]; !isProp {
+		return
+	}
+	tc.addError(fmt.Sprintf("Assignment to undeclared variable '%s': it is a contract property, not a local variable or parameter. Write the property with its qualified name (this.%s).", id.Name, id.Name))
+}
+
 // ---------------------------------------------------------------------------
 // Subtyping
 // ---------------------------------------------------------------------------
@@ -498,9 +578,12 @@ type typeChecker struct {
 	// F6.
 	consumedValues   map[string]bool
 	// affineAliases maps a local variable name to the canonical
-	// affine origin it aliases. Populated when a variable_decl of
-	// affine type is initialized from another affine origin.
-	affineAliases    map[string]string
+	// affine origins it aliases. Populated when a variable_decl of
+	// affine type is initialized from another affine origin, and
+	// (F-0129) when any local's initializer carries affine origins:
+	// `const b: ByteString = sig`, `c ? sig : sig2`, `[sig, sig2]`.
+	// A key may repeat (an array literal naming one Sig twice).
+	affineAliases    map[string][]string
 	// repeatingLoopScopes holds, for every enclosing loop that may run two or
 	// more times, the env scope index its init/body bindings live at
 	// (innermost last). A bounded loop is unrolled count times, so consuming
@@ -557,7 +640,7 @@ func newTypeChecker(contract *ContractNode) *typeChecker {
 		propTypes:      make(map[string]string),
 		methodSigs:     make(map[string]funcSig),
 		consumedValues: make(map[string]bool),
-		affineAliases:  make(map[string]string),
+		affineAliases:  make(map[string][]string),
 		privateMethods: make(map[string]*MethodNode),
 		inferredReturns: make(map[string]string),
 	}
@@ -706,6 +789,58 @@ func MissingReturnMsg(method, declared string) string {
 // return type; one wording in every tier.
 func UndeclaredMissingReturnMsg(method string) string {
 	return fmt.Sprintf("Method '%s' returns a value on some paths but not on every path", method)
+}
+
+// NonTailReturnMsg is F-0040's refusal; one wording in every tier.
+func NonTailReturnMsg(method string) string {
+	return fmt.Sprintf(
+		"Method '%s': this `return` is not the last statement executed on its path. "+
+			"Rúnar has no early exit, so the statements after it would still run and a "+
+			"later `return` would replace its value. A `return` may only end the method, "+
+			"end an arm of a trailing if/else, or end the then-arm of a guard "+
+			"`if (c) { ... return x; }` with no else that is itself in such a position. "+
+			"It may not appear in a loop body. Restructure the helper as an if/else.",
+		method)
+}
+
+// nonTailReturns is F-0040's rule: it returns every `return` in stmts that is
+// not the last statement executed on its path.
+//
+// The ANF lowerer gives a helper the value of its LAST lowered binding. It
+// rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+// ends in a `return`, followed by more statements (the rest becomes the
+// else-arm; see lowerStatements). Any other `return` that is not last on its
+// path is not an exit: the statements after it still run and a later `return`
+// replaces its value. `if (a > 0) { if (b != s) { return false } } return true`
+// compiled to a helper that is always true.
+//
+// This walk mirrors lowerStatements and reports every `return` the rewrite
+// does not cover. It lives beside N-511 (not in the validator) so that it is
+// reported together with the other per-method type errors.
+func nonTailReturns(stmts []Statement) []ReturnStmt {
+	var found []ReturnStmt
+	for i, stmt := range stmts {
+		last := i == len(stmts)-1
+		ifStmt, isIf := stmt.(IfStmt)
+		// The one early-exit shape the lowerer rewrites: the rest of the
+		// list becomes the else-arm, so both are in tail position.
+		if isIf && len(ifStmt.Else) == 0 && !last && branchEndsWithReturn(ifStmt.Then) {
+			found = append(found, nonTailReturns(ifStmt.Then)...)
+			found = append(found, nonTailReturns(stmts[i+1:])...)
+			return found
+		}
+		if !last {
+			found = append(found, findReturnStatements([]Statement{stmt})...)
+			continue
+		}
+		if isIf {
+			found = append(found, nonTailReturns(ifStmt.Then)...)
+			found = append(found, nonTailReturns(ifStmt.Else)...)
+		} else if forStmt, ok := stmt.(ForStmt); ok {
+			found = append(found, findReturnStatements(forStmt.Body)...)
+		}
+	}
+	return found
 }
 
 // returnsOnEveryPath is N-511's rule: a statement list returns a value on
@@ -905,7 +1040,7 @@ func (tc *typeChecker) checkConstructor() {
 
 	// Reset affine tracking for this scope
 	tc.consumedValues = make(map[string]bool)
-	tc.affineAliases = make(map[string]string)
+	tc.affineAliases = make(map[string][]string)
 
 	for _, param := range ctor.Params {
 		env.define(param.Name, typeNodeToString(param.Type))
@@ -926,7 +1061,7 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 
 	// Reset affine tracking for this method
 	tc.consumedValues = make(map[string]bool)
-	tc.affineAliases = make(map[string]string)
+	tc.affineAliases = make(map[string][]string)
 
 	for _, param := range method.Params {
 		env.define(param.Name, typeNodeToString(param.Type))
@@ -968,6 +1103,14 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 					break
 				}
 			}
+		}
+	}
+
+	// F-0040: in a private method, a `return` must be in tail position.
+	if method.Visibility != "public" {
+		for _, ret := range nonTailReturns(method.Body) {
+			loc := ret.SourceLocation
+			tc.addErrorWithLoc(NonTailReturnMsg(method.Name), &loc)
 		}
 	}
 
@@ -1092,14 +1235,28 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 		// Record affine alias when the new local is affine-typed and
 		// its initializer is itself an affine origin (param or
 		// contract property). 2026-04-30 audit finding F6.
-		if affineTypes[declType] {
+		// F-0129: also when the local is NOT affine-typed but its
+		// initializer carries affine origins (an upcast to ByteString, a
+		// ternary, an array literal), so the lineage survives the binding.
+		origins := tc.affineOriginsOfExpr(s.Init, env)
+		if len(origins) == 0 && affineTypes[declType] {
 			if origin := tc.affineOriginOfExpr(s.Init); origin != "" {
-				tc.affineAliases[s.Name] = origin
+				origins = []string{origin}
 			}
+		}
+		// A local with no origins shadows any alias of the same name for
+		// the rest of its scope; the enclosing scope's alias comes back when
+		// the scope ends (see snapshotAffineAliases).
+		if len(origins) > 0 {
+			tc.affineAliases[s.Name] = origins
+		} else {
+			delete(tc.affineAliases, s.Name)
 		}
 
 	case AssignmentStmt:
 		tc.refuseContinuationAmountWrite(s.Target)
+		tc.refuseBarePropertyWrite(s.Target, env)
+		tc.refuseNonLvalueWrite(s.Target)
 		targetType := tc.inferExprType(s.Target, env)
 		valueType := tc.inferExprType(s.Value, env)
 		if !isSubtype(valueType, targetType) {
@@ -1118,15 +1275,19 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 		for origin := range tc.consumedValues {
 			consumedBefore[origin] = true
 		}
+		aliasesBefore := tc.snapshotAffineAliases()
 		env.pushScope()
 		tc.checkStatements(s.Then, env)
 		env.popScope()
+		tc.affineAliases = aliasesBefore
 		consumedAfterThen := tc.consumedValues
 		tc.consumedValues = consumedBefore
 		if len(s.Else) > 0 {
+			aliasesBeforeElse := tc.snapshotAffineAliases()
 			env.pushScope()
 			tc.checkStatements(s.Else, env)
 			env.popScope()
+			tc.affineAliases = aliasesBeforeElse
 		}
 		for origin := range consumedAfterThen {
 			tc.consumedValues[origin] = true
@@ -1135,6 +1296,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 	case ForStmt:
 		loopScope := len(env.scopes)
 		repeats := loopMayRunTwice(s)
+		aliasesBeforeLoop := tc.snapshotAffineAliases()
 		env.pushScope()
 		tc.checkStatement(s.Init, env)
 		condType := tc.inferExprType(s.Condition, env)
@@ -1157,6 +1319,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 			tc.repeatingLoopScopes = tc.repeatingLoopScopes[:len(tc.repeatingLoopScopes)-1]
 		}
 		env.popScope()
+		tc.affineAliases = aliasesBeforeLoop
 
 	case ExpressionStmt:
 		tc.inferExprType(s.Expr, env)
@@ -1377,6 +1540,8 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 
 	case IncrementExpr:
 		tc.refuseContinuationAmountWrite(e.Operand)
+		tc.refuseBarePropertyWrite(e.Operand, env)
+		tc.refuseNonLvalueWrite(e.Operand)
 		operandType := tc.inferExprType(e.Operand, env)
 		if !isBigintFamily(operandType) {
 			tc.addError(fmt.Sprintf("++ operator requires bigint, got '%s'", operandType))
@@ -1385,6 +1550,8 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 
 	case DecrementExpr:
 		tc.refuseContinuationAmountWrite(e.Operand)
+		tc.refuseBarePropertyWrite(e.Operand, env)
+		tc.refuseNonLvalueWrite(e.Operand)
 		operandType := tc.inferExprType(e.Operand, env)
 		if !isBigintFamily(operandType) {
 			tc.addError(fmt.Sprintf("-- operator requires bigint, got '%s'", operandType))
@@ -1727,6 +1894,29 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 				tc.inferExprType(arg, env)
 			}
 			return "void"
+		}
+		// F-0159: bn254Pairing returns 12 Fp limbs that no Rúnar type can
+		// hold, so every source-level call is refused here. For IR input,
+		// compiler.checkProgramRules refuses the `call` and the unshadowed
+		// `method_call` spellings (checkIRNoBn254Pairing). Stack lowering
+		// itself does NOT refuse: hand-built ANF passed straight to the
+		// exported codegen.LowerToStack still reaches the 12-limb arm.
+		if id.Name == "bn254Pairing" {
+			tc.addError(codegen.BN254PairingRefusal)
+			for _, arg := range e.Args {
+				tc.inferExprType(arg, env)
+			}
+			return "bigint"
+		}
+		// F-0160: bn254MultiPairing3 multiplies the pairing product by twelve
+		// limbs nothing constrains; refused outright in every source surface,
+		// and on IR by compiler.checkProgramRules (checkIRNoBn254Pairing).
+		if id.Name == "bn254MultiPairing3" {
+			tc.addError(codegen.BN254MultiPairing3Refusal)
+			for _, arg := range e.Args {
+				tc.inferExprType(arg, env)
+			}
+			return "boolean"
 		}
 		if sig, ok := builtinFunctions[id.Name]; ok {
 			return tc.checkCallArgs(id.Name, sig, e.Args, env)
@@ -2086,28 +2276,25 @@ func (tc *typeChecker) checkAffineConsumption(funcName string, args []Expression
 		}
 
 		arg := args[paramIndex]
-		argType := tc.affineExprType(arg, env)
-		if argType == "" || !affineTypes[argType] {
-			continue
-		}
+		// F-0129: every affine origin the argument carries is consumed --
+		// each element of an array literal (`checkMultiSig([sig, sig], ..)`),
+		// an upcast alias, `toByteString(sig)`, either arm of a ternary.
+		for _, origin := range tc.affineOriginsOfExpr(arg, env) {
+			// Render a short label (source-form) for the diagnostic.
+			label := origin
+			if id, ok := arg.(Identifier); ok {
+				label = id.Name
+			} else if pa, ok := arg.(PropertyAccessExpr); ok {
+				label = "this." + pa.Property
+			} else if strings.HasPrefix(origin, "prop:") {
+				label = "this." + strings.TrimPrefix(origin, "prop:")
+			}
 
-		origin := tc.affineOriginOfExpr(arg)
-		if origin == "" {
-			continue
-		}
-
-		// Render a short label (source-form) for the diagnostic.
-		label := origin
-		if id, ok := arg.(Identifier); ok {
-			label = id.Name
-		} else if pa, ok := arg.(PropertyAccessExpr); ok {
-			label = "this." + pa.Property
-		}
-
-		if tc.consumedValues[origin] || tc.consumedPerLoopIteration(origin, env) {
-			tc.addErrorAt(fmt.Sprintf("affine value '%s' has already been consumed", label), arg)
-		} else {
-			tc.consumedValues[origin] = true
+			if tc.consumedValues[origin] || tc.consumedPerLoopIteration(origin, env) {
+				tc.addErrorAt(fmt.Sprintf("affine value '%s' has already been consumed", label), arg)
+			} else {
+				tc.consumedValues[origin] = true
+			}
 		}
 	}
 
@@ -2163,7 +2350,7 @@ func (tc *typeChecker) consumedParamIndices(method MethodNode) methodConsumption
 	env := newTypeEnv()
 	tc.currentMethodLoc = &method.SourceLocation
 	tc.consumedValues = make(map[string]bool)
-	tc.affineAliases = make(map[string]string)
+	tc.affineAliases = make(map[string][]string)
 	for _, param := range method.Params {
 		env.define(param.Name, typeNodeToString(param.Type))
 	}
@@ -2235,8 +2422,10 @@ func loopMayRunTwice(s ForStmt) bool {
 // expression has no traceable affine origin.
 func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
 	if id, ok := expr.(Identifier); ok {
-		if aliased, exists := tc.affineAliases[id.Name]; exists {
-			return aliased
+		// Reached only for an identifier with no recorded alias (F-0129:
+		// aliased identifiers resolve through affineOriginsOfExpr first).
+		if _, exists := tc.affineAliases[id.Name]; exists {
+			return ""
 		}
 		return id.Name
 	}
@@ -2246,20 +2435,83 @@ func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
 	return ""
 }
 
-// affineExprType returns the type of an expression for affine
-// purposes (env lookup for identifiers; property-type map for
-// `this.x`). Returns "" when no type can be resolved.
-func (tc *typeChecker) affineExprType(expr Expression, env *typeEnv) string {
-	if id, ok := expr.(Identifier); ok {
-		if t, found := env.lookup(id.Name); found {
-			return t
+// snapshotAffineAliases copies the alias map (F-0129). Aliases follow
+// lexical scope: the copy taken before a block is restored after it, so a
+// same-named local in a sibling arm, or after the block, does not inherit an
+// alias recorded inside it, and an enclosing alias is honoured again after an
+// inner shadow. The lists are never mutated in place, so a shallow copy is
+// enough.
+func (tc *typeChecker) snapshotAffineAliases() map[string][]string {
+	saved := make(map[string][]string, len(tc.affineAliases))
+	for name, origins := range tc.affineAliases {
+		saved[name] = origins
+	}
+	return saved
+}
+
+// affineOriginsOfExpr returns the affine origin keys an expression
+// carries, one entry per affine value it can evaluate to (so a key may
+// repeat) (F-0129):
+//   - an aliased local: its recorded origins;
+//   - an affine-typed identifier or property: its own origin;
+//   - an array literal: its elements' origins, concatenated;
+//   - a ternary: each origin at the larger of its counts in the two arms
+//     (one arm runs, so `c ? sig : sig` carries `sig` once);
+//   - `toByteString(x)`, an identity cast: x's origins.
+//
+// Anything else carries none. Mirrors affineOriginsOfExpr in the TS
+// reference 03-typecheck.ts.
+func (tc *typeChecker) affineOriginsOfExpr(expr Expression, env *typeEnv) []string {
+	switch e := expr.(type) {
+	case Identifier:
+		if aliased, exists := tc.affineAliases[e.Name]; exists {
+			return append([]string(nil), aliased...)
 		}
-		return ""
+		if t, found := env.lookup(e.Name); found && affineTypes[t] {
+			return []string{e.Name}
+		}
+		return nil
+	case PropertyAccessExpr:
+		if affineTypes[tc.propTypes[e.Property]] {
+			return []string{"prop:" + e.Property}
+		}
+		return nil
+	case ArrayLiteralExpr:
+		var result []string
+		for _, el := range e.Elements {
+			result = append(result, tc.affineOriginsOfExpr(el, env)...)
+		}
+		return result
+	case TernaryExpr:
+		result := tc.affineOriginsOfExpr(e.Consequent, env)
+		alternate := tc.affineOriginsOfExpr(e.Alternate, env)
+		count := func(list []string, origin string) int {
+			n := 0
+			for _, o := range list {
+				if o == origin {
+					n++
+				}
+			}
+			return n
+		}
+		seen := map[string]bool{}
+		for _, origin := range alternate {
+			if seen[origin] {
+				continue
+			}
+			seen[origin] = true
+			for extra := count(alternate, origin) - count(result, origin); extra > 0; extra-- {
+				result = append(result, origin)
+			}
+		}
+		return result
+	case CallExpr:
+		if id, ok := e.Callee.(Identifier); ok && id.Name == "toByteString" && len(e.Args) == 1 {
+			return tc.affineOriginsOfExpr(e.Args[0], env)
+		}
+		return nil
 	}
-	if pa, ok := expr.(PropertyAccessExpr); ok {
-		return tc.propTypes[pa.Property]
-	}
-	return ""
+	return nil
 }
 
 // ---------------------------------------------------------------------------

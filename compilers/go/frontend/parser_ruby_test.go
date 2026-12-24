@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -291,6 +292,80 @@ end
 	if len(result.Contract.Methods[0].Body) < 2 {
 		t.Fatal("expected at least 2 statements in method body (variable decl + for loop)")
 	}
+	// F-0368: pin the lowering. `0...n` is EXCLUSIVE, so the loop condition is
+	// `i < n` (a `<=` would run one extra iteration), and the parse is clean.
+	if len(result.Errors) != 0 {
+		t.Fatalf("expected no parse errors, got %v", result.Errors)
+	}
+	f, ok := result.Contract.Methods[0].Body[1].(ForStmt)
+	if !ok {
+		t.Fatalf("Body[1] is %T, want ForStmt", result.Contract.Methods[0].Body[1])
+	}
+	assertRubyForBound(t, f, "i", "<", "n")
+}
+
+// F-0368: `for j in 0..3` is INCLUSIVE, so the condition is `j <= 3`, one more
+// iteration than `0...3`. The two spellings must not be confused.
+func TestParseRuby_ForLoop_InclusiveRange(t *testing.T) {
+	source := []byte(`require 'runar'
+
+class LoopTest < Runar::SmartContract
+  prop :value, Bigint
+
+  runar_public n: Bigint
+  def compute(n)
+    total = 0
+    for j in 0..3 do
+      total += j
+    end
+    assert total == @value
+  end
+end
+`)
+	result := ParseSource(source, "LoopTest.runar.rb")
+	if result.Contract == nil {
+		t.Fatalf("expected contract, got nil (errors: %v)", result.Errors)
+	}
+	if len(result.Errors) != 0 {
+		t.Fatalf("expected no parse errors, got %v", result.Errors)
+	}
+	f, ok := result.Contract.Methods[0].Body[1].(ForStmt)
+	if !ok {
+		t.Fatalf("Body[1] is %T, want ForStmt", result.Contract.Methods[0].Body[1])
+	}
+	assertRubyForBound(t, f, "j", "<=", "3")
+}
+
+// assertRubyForBound checks `for <v> ...` lowered to a counting loop from the
+// declared start, with condition `<v> <op> <bound>` where bound is either an
+// identifier name or an integer literal.
+func assertRubyForBound(t *testing.T, f ForStmt, v, op, bound string) {
+	t.Helper()
+	if f.Init.Name != v {
+		t.Errorf("loop variable = %q, want %q", f.Init.Name, v)
+	}
+	cond, ok := f.Condition.(BinaryExpr)
+	if !ok {
+		t.Fatalf("loop condition is %T, want BinaryExpr", f.Condition)
+	}
+	if cond.Op != op {
+		t.Errorf("loop condition operator = %q, want %q", cond.Op, op)
+	}
+	if left, ok := cond.Left.(Identifier); !ok || left.Name != v {
+		t.Errorf("loop condition left = %#v, want identifier %q", cond.Left, v)
+	}
+	switch r := cond.Right.(type) {
+	case Identifier:
+		if r.Name != bound {
+			t.Errorf("loop bound = %q, want %q", r.Name, bound)
+		}
+	case BigIntLiteral:
+		if r.Value.String() != bound {
+			t.Errorf("loop bound = %s, want %s", r.Value, bound)
+		}
+	default:
+		t.Errorf("loop bound is %T, want identifier or integer literal", cond.Right)
+	}
 }
 
 func TestParseRuby_ReadonlyProp(t *testing.T) {
@@ -418,6 +493,29 @@ end
 	if len(result.Contract.Methods[0].Body) == 0 {
 		t.Error("expected non-empty method body for unless statement")
 	}
+	// F-0368: `unless c` is `if !c`. Dropping the negation would run the body
+	// exactly when it must not, and a non-empty body cannot tell.
+	if len(result.Errors) != 0 {
+		t.Fatalf("expected no parse errors, got %v", result.Errors)
+	}
+	ifs, ok := result.Contract.Methods[0].Body[0].(IfStmt)
+	if !ok {
+		t.Fatalf("Body[0] is %T, want IfStmt", result.Contract.Methods[0].Body[0])
+	}
+	neg, ok := ifs.Condition.(UnaryExpr)
+	if !ok || neg.Op != "!" {
+		t.Fatalf("unless condition = %#v, want UnaryExpr{Op: \"!\"}", ifs.Condition)
+	}
+	cmp, ok := neg.Operand.(BinaryExpr)
+	if !ok || cmp.Op != "===" {
+		t.Fatalf("negated operand = %#v, want BinaryExpr{Op: \"===\"}", neg.Operand)
+	}
+	if len(ifs.Then) != 1 {
+		t.Errorf("unless body has %d statements, want 1", len(ifs.Then))
+	}
+	if len(ifs.Else) != 0 {
+		t.Errorf("unless has %d else statements, want none", len(ifs.Else))
+	}
 }
 
 func TestRubyParser_UnknownParentClass(t *testing.T) {
@@ -479,5 +577,195 @@ func TestRubyParser_EmptySource(t *testing.T) {
 	result := ParseSource([]byte(""), "Test.runar.rb")
 	if result.Contract != nil && len(result.Errors) == 0 {
 		t.Error("expected errors or nil contract for empty source, got neither")
+	}
+}
+
+// F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`), only the
+// keyword `not` sits below `==`, and `x!=y` lexes as `x != y`. The parser used
+// to read `!a == b` as `!(a == b)` and lex `x!=y` as `x!` `=` `y`. Cross-tier
+// bytes are checked in conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts.
+func f0133AssertArg(t *testing.T, body string) Expression {
+	t.Helper()
+	source := []byte(`class Bang < Runar::SmartContract
+  prop :k, Bigint
+  def initialize(k)
+    super(k)
+    @k = k
+  end
+  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint
+  def check(a, b, x, y)
+` + body + `
+  end
+end
+`)
+	result := ParseSource(source, "Bang.runar.rb")
+	if len(result.Errors) > 0 || result.Contract == nil {
+		t.Fatalf("parse errors for %q: %v", body, result.Errors)
+	}
+	for _, m := range result.Contract.Methods {
+		if m.Name == "check" {
+			call := m.Body[0].(ExpressionStmt).Expr.(CallExpr)
+			return call.Args[0]
+		}
+	}
+	t.Fatalf("no check method")
+	return nil
+}
+
+func TestParseRuby_BangBindsTighterThanEq_F0133(t *testing.T) {
+	e, ok := f0133AssertArg(t, "    assert !a == b").(BinaryExpr)
+	if !ok || e.Op != "===" {
+		t.Fatalf("`!a == b`: want BinaryExpr ===, got %#v", f0133AssertArg(t, "    assert !a == b"))
+	}
+	left, ok := e.Left.(UnaryExpr)
+	if !ok || left.Op != "!" || left.Operand.(Identifier).Name != "a" {
+		t.Fatalf("`!a == b`: want left (!a), got %#v", e.Left)
+	}
+	if e.Right.(Identifier).Name != "b" {
+		t.Fatalf("`!a == b`: want right b, got %#v", e.Right)
+	}
+}
+
+func TestParseRuby_TightNotEqualLexes_F0133(t *testing.T) {
+	e, ok := f0133AssertArg(t, "    assert x!=y").(BinaryExpr)
+	if !ok || e.Op != "!==" || e.Left.(Identifier).Name != "x" || e.Right.(Identifier).Name != "y" {
+		t.Fatalf("`x!=y`: want x !== y, got %#v", e)
+	}
+}
+
+func TestParseRuby_NotKeywordStaysLow_F0133(t *testing.T) {
+	e, ok := f0133AssertArg(t, "    assert not a == b").(UnaryExpr)
+	if !ok || e.Op != "!" {
+		t.Fatalf("`not a == b`: want UnaryExpr !, got %#v", e)
+	}
+	if inner, ok := e.Operand.(BinaryExpr); !ok || inner.Op != "===" {
+		t.Fatalf("`not a == b`: want !(a === b), got %#v", e.Operand)
+	}
+}
+
+// F-0186: in Ruby, `assert(x) || y` asserts only x. A token after the
+// argument of an assert statement is refused at that token, never folded
+// into the condition or parsed as a new statement (`assert(x) - c` used to
+// compile here as assert(x) plus a discarded `-c`, and a modifier `if` as a
+// block `if`). Cross-tier gate: conformance/negatives/f0186-*.test.ts.
+func f0186Src(body string) string {
+	return "require 'runar'\n\nclass AParOr < Runar::SmartContract\n  prop :k, Bigint\n\n" +
+		"  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" +
+		"  runar_public a: Bigint, b: Boolean, c: Bigint\n  def unlock(a, b, c)\n    " + body + "\n  end\nend\n"
+}
+
+func TestF0186_RubyAssertTrailingTokenRefused(t *testing.T) {
+	for body, tok := range map[string]string{
+		"assert(a == @k) || b": "||",
+		"assert(a == @k) - c":  "-",
+		"assert(a == @k) if b": "if",
+		"assert a == @k if b":  "if",
+	} {
+		res := ParseRuby([]byte(f0186Src(body)), "AParOr.runar.rb")
+		if len(res.Errors) == 0 {
+			t.Errorf("%s: parsed with no errors", body)
+			continue
+		}
+		e := res.Errors[0]
+		want := "Unsupported statement starting with '" + tok + "'"
+		col := strings.Index(body, " "+tok+" ") + 1 + 4
+		if e.Message != want || e.Loc == nil || e.Loc.Line != 13 || e.Loc.Column != col {
+			t.Errorf("%s: first error %q at %+v, want %q at 13:%d", body, e.Message, e.Loc, want, col)
+		}
+	}
+	for _, body := range []string{"assert(a == @k)", "assert a == @k || b", "assert(a == @k) # || b"} {
+		if res := ParseRuby([]byte(f0186Src(body)), "AParOr.runar.rb"); len(res.Errors) != 0 {
+			t.Errorf("%s: unexpected errors %v", body, res.Errors)
+		}
+	}
+}
+
+// X-0029: Ruby binds `or` / `and` looser than a command call, so
+// `assert a == @k or b` natively asserts only `a == @k`. A keyword `or` /
+// `and` at depth 0 of a command-form assert argument is refused at the
+// keyword (it compiled as assert((a == k) || b), weaker than native).
+// Inside parentheses, and in the adjacent call form, it keeps its
+// whole-expression meaning. Cross-tier gate:
+// conformance/negatives/x0029-rb-assert-keyword-or-and-parity.test.ts.
+func TestX0029_RubyAssertKeywordOrAndRefused(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		col  int
+		tok  string
+	}{
+		{"assert a == @k or b", 19, "or"},
+		{"assert a == @k and b", 19, "and"},
+		{"assert (a == @k) or b", 21, "or"},
+		{"assert b or a == @k", 13, "or"},
+		{"assert a == @k || b or b", 24, "or"},
+	} {
+		res := ParseRuby([]byte(f0186Src(c.body)), "AParOr.runar.rb")
+		if len(res.Errors) == 0 {
+			t.Errorf("%s: parsed with no errors", c.body)
+			continue
+		}
+		e := res.Errors[0]
+		want := "Unsupported statement starting with '" + c.tok + "'"
+		if e.Message != want || e.Loc == nil || e.Loc.Line != 13 || e.Loc.Column != c.col {
+			t.Errorf("%s: first error %q at %+v, want %q at 13:%d", c.body, e.Message, e.Loc, want, c.col)
+		}
+	}
+	for _, body := range []string{"assert (a == @k or b)", "assert(a == @k or b)", "assert a == @k || (b and b)"} {
+		if res := ParseRuby([]byte(f0186Src(body)), "AParOr.runar.rb"); len(res.Errors) != 0 {
+			t.Errorf("%s: unexpected errors %v", body, res.Errors)
+		}
+	}
+}
+
+// X-0030: Ruby gives `or` / `and` equal precedence below `=`, `?:`, `||` and
+// `&&`, and gives `not` an operand that runs up to the next `or` / `and`.
+// Where this parser's reading (`||` / `&&` / `!` at their own levels) can
+// differ, the keyword is refused at the stated token: `x = a == @k or b` is
+// `(x = a == @k) or b`, `b or d and e` is `(b or d) and e`, `b or d ? e : b`
+// is `b or (d ? e : b)`, `not b || d` is `not (b || d)`. Shapes that mean the
+// same either way keep parsing. Cross-tier gate:
+// conformance/negatives/x0030-rb-keyword-precedence-parity.test.ts.
+func x0030Src(body string) string {
+	return "require 'runar'\n\nclass KwMix < Runar::SmartContract\n  prop :k, Bigint\n\n" +
+		"  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n" +
+		"  runar_public a: Bigint, b: Boolean, d: Boolean, e: Boolean\n" +
+		"  def unlock(a, b, d, e)\n    " + body + "\n  end\nend\n"
+}
+
+func TestX0030_RubyKeywordPrecedenceRefused(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		col  int
+		tok  string
+	}{
+		{"x = a == @k or b", 16, "or"},
+		{"assert (b or d and e)", 19, "and"},
+		{"assert (b || d and e)", 19, "and"},
+		{"assert (b or d ? e : b)", 14, "or"},
+		{"assert not b || d", 11, "not"},
+		{"assert (not b ? d : e)", 12, "not"},
+		{"x = not b || d", 8, "not"},
+	} {
+		res := ParseRuby([]byte(x0030Src(c.body)), "KwMix.runar.rb")
+		if len(res.Errors) != 1 {
+			t.Errorf("%s: want exactly one error, got %v", c.body, res.Errors)
+			continue
+		}
+		e := res.Errors[0]
+		want := "Unsupported statement starting with '" + c.tok + "'"
+		if e.Message != want || e.Loc == nil || e.Loc.Line != 13 || e.Loc.Column != c.col {
+			t.Errorf("%s: error %q at %+v, want %q at 13:%d", c.body, e.Message, e.Loc, want, c.col)
+		}
+	}
+	for _, body := range []string{
+		"if b and d or e\n      assert e\n    end",
+		"assert (not b == d)",
+		"assert (not b or d)",
+		"x = (b or d)",
+		"assert not b",
+	} {
+		if res := ParseRuby([]byte(x0030Src(body)), "KwMix.runar.rb"); len(res.Errors) != 0 {
+			t.Errorf("%s: unexpected errors %v", body, res.Errors)
+		}
 	}
 }

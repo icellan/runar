@@ -618,8 +618,10 @@ module RunarCompiler
             while pos < line.length && ident_part?(line[pos])
               pos += 1
             end
-            # Ruby trailing ? or ! (e.g. empty?, include!)
-            if pos < line.length && (line[pos] == "?" || line[pos] == "!")
+            # Ruby trailing ? or ! (e.g. empty?, include!). F-0133: a `!`
+            # followed by `=` is the `!=` operator, not part of the name
+            # (`x!=y` is `x != y` in Ruby).
+            if pos < line.length && (line[pos] == "?" || (line[pos] == "!" && line[pos + 1] != "="))
               pos += 1
             end
             word = line[name_start...pos]
@@ -731,8 +733,47 @@ module RunarCompiler
         @errors = []
         # Track locally declared variables per method scope
         @declared_locals = Set.new
+        # F-0035: the current method's parameters (AST names), and the
+        # statement-list nesting (1 is the method body itself).
+        @method_params = Set.new
+        # F-0428 (round 2): every `for` loop variable of the class (AST name,
+        # source spelling, line, column), checked against the property names
+        # once the whole class is parsed.
+        @loop_vars = []
+        @block_depth = 0
         # F-017: (source spelling, Rúnar name) of every declared identifier.
         @declared = []
+        # X-0029: while a command-form assert argument is parsed, the index
+        # of its first token (else nil), and the first keyword `or` / `and`
+        # met at parenthesis/bracket depth 0 of it. Ruby binds those looser
+        # than a command call (`assert x or y` is `(assert x) or y`), so they
+        # never belong to the argument; the keyword is refused after it.
+        @cmd_assert_arg_start = nil
+        @cmd_assert_keyword = nil
+        # Bracket depth of tokens [start, @cmd_assert_scanned): each token is
+        # scanned once, so the check stays linear.
+        @cmd_assert_scanned = 0
+        @cmd_assert_depth = 0
+        # X-0030: true while a statement-level expression is parsed (nested
+        # parse_expression calls are part of it), and whether the next
+        # statement-level expression is an assignment right-hand side.
+        @kw_scan_active = false
+        @kw_strict_next = false
+      end
+
+      # X-0029: record the keyword `or` / `and` at the current token when it
+      # sits at depth 0 of a command-form assert argument.
+      def note_cmd_assert_keyword
+        return if @cmd_assert_arg_start.nil? || !@cmd_assert_keyword.nil?
+
+        while @cmd_assert_scanned < @pos && @cmd_assert_scanned < @tokens.length
+          case @tokens[@cmd_assert_scanned].kind
+          when TOK_LPAREN, TOK_LBRACKET then @cmd_assert_depth += 1
+          when TOK_RPAREN, TOK_RBRACKET then @cmd_assert_depth -= 1
+          end
+          @cmd_assert_scanned += 1
+        end
+        @cmd_assert_keyword = peek if @cmd_assert_depth.zero?
       end
 
       # -------------------------------------------------------------------
@@ -881,6 +922,19 @@ module RunarCompiler
         # N-093: pending +runar_sighash+ macros for the next +def+, each
         # {spec: String or nil (malformed), loc: SourceLocation}.
         pending_sighash = []
+        # F-0429: the pending +runar_public+ / +params+ directive and where it
+        # was written. Only a +def+ (or another directive) may follow it;
+        # anything else refuses it.
+        pending_directive = nil
+        refuse_dangling_directive = lambda do
+          if pending_directive
+            @errors << located_message(pending_directive[:loc],
+                                       Frontend.dangling_ruby_method_directive_message(pending_directive[:name]))
+          end
+          pending_directive = nil
+          pending_visibility = nil
+          pending_param_types = nil
+        end
 
         while peek.kind != TOK_END && peek.kind != TOK_EOF
           skip_newlines
@@ -888,6 +942,7 @@ module RunarCompiler
 
           # +prop :name, Type [, readonly: true]+
           if check_ident("prop")
+            refuse_dangling_directive.call
             prop = parse_prop(parent_class)
             properties << prop unless prop.nil?
             skip_newlines
@@ -913,6 +968,7 @@ module RunarCompiler
 
           # +runar_public [key: Type, ...]+
           if check_ident("runar_public")
+            pending_directive ||= { name: "runar_public", loc: loc }
             advance # 'runar_public'
             pending_visibility = "public"
             pending_param_types = parse_optional_param_types
@@ -922,6 +978,7 @@ module RunarCompiler
 
           # +params key: Type, ...+
           if check_ident("params")
+            pending_directive ||= { name: "params", loc: loc }
             advance # 'params'
             pending_param_types = parse_optional_param_types
             skip_newlines
@@ -950,6 +1007,7 @@ module RunarCompiler
             end
             pending_visibility = nil
             pending_param_types = nil
+            pending_directive = nil
             pending_sighash = []
             skip_newlines
             next
@@ -958,6 +1016,7 @@ module RunarCompiler
           # Ruby's bare visibility markers are no-ops here (visibility comes
           # from +runar_public+); examples/ruby uses them.
           if check_ident("private") || check_ident("public")
+            refuse_dangling_directive.call
             advance
             next
           end
@@ -966,6 +1025,9 @@ module RunarCompiler
           stray = advance
           @errors << "#{@file}:#{stray.line}:#{stray.col}: #{Frontend.unexpected_class_body_token_message(stray.value)}"
         end
+
+        # F-0429: a +runar_public+ / +params+ with no +def+ after it.
+        refuse_dangling_directive.call
 
         # N-093: a +runar_sighash+ with no +def+ after it annotates nothing.
         pending_sighash.each do |p|
@@ -976,6 +1038,13 @@ module RunarCompiler
         unless match_tok(TOK_END)
           eof_tok = peek
           @errors << "#{@file}:#{eof_tok.line}:#{eof_tok.col}: unterminated class: missing closing 'end'"
+        end
+
+        # F-0428 (round 2): a loop variable named like a property (a bare
+        # name that is not a local reads the property on this surface).
+        prop_names = properties.map(&:name)
+        @loop_vars.each do |name, raw, line, col|
+          @errors << "#{@file}:#{line}:#{col}: #{Frontend.loop_variable_rebind_message(raw)}" if prop_names.include?(name)
         end
 
         # Auto-generate constructor if not provided
@@ -1213,6 +1282,7 @@ module RunarCompiler
         else
           params = []
         end
+        @method_params = Set.new(params.map(&:name))
 
         skip_newlines
 
@@ -1320,6 +1390,7 @@ module RunarCompiler
         # Parse statements until +end+, +elsif+, +else+, or EOF.
         stmts = []
 
+        @block_depth += 1
         while peek.kind != TOK_END && peek.kind != TOK_ELSIF &&
               peek.kind != TOK_ELSE && peek.kind != TOK_EOF
           skip_newlines
@@ -1330,6 +1401,7 @@ module RunarCompiler
           stmts << stmt unless stmt.nil?
           skip_newlines
         end
+        @block_depth -= 1
 
         stmts
       end
@@ -1364,8 +1436,41 @@ module RunarCompiler
       end
 
       def parse_assert_statement(current_loc)
-        advance # 'assert'
-        expr = parse_expression
+        kw = advance # 'assert'
+        # F-0186: `assert(` with no space is a call -- its argument is the
+        # parenthesised expression alone, as in Ruby, where `assert(x) || y`
+        # asserts only x. `assert (x) || y` and `assert x || y` are command
+        # calls whose argument is the whole expression.
+        open_tok = peek
+        if open_tok.kind == TOK_LPAREN && open_tok.line == kw.line && open_tok.col == kw.col + "assert".length
+          advance
+          expr = parse_expression
+          expect(TOK_RPAREN, ")")
+        else
+          # X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+          # argument is noted while parsing (note_cmd_assert_keyword) and
+          # refused below at that keyword.
+          @cmd_assert_arg_start = @pos
+          @cmd_assert_scanned = @pos
+          @cmd_assert_depth = 0
+          @cmd_assert_keyword = nil
+          begin
+            expr = parse_expression
+          ensure
+            @cmd_assert_arg_start = nil
+          end
+        end
+        keyword = @cmd_assert_keyword
+        @cmd_assert_keyword = nil
+        # Nothing may follow the argument on the same line except a block
+        # closer (`end` / `else` / `elsif`): a trailing operator, modifier or
+        # statement would otherwise apply to assert's result (or be
+        # mis-parsed as a block `if`), never to the condition.
+        nxt = keyword || peek
+        if keyword || ![TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF].include?(nxt.kind)
+          @errors << "#{@file}:#{nxt.line}:#{nxt.col}: #{Frontend.unsupported_statement_message(nxt.value)}"
+          advance until peek.kind == TOK_NEWLINE || peek.kind == TOK_EOF
+        end
         ExpressionStmt.new(
           expr: CallExpr.new(
             callee: Identifier.new(name: "assert"),
@@ -1489,6 +1594,14 @@ module RunarCompiler
 
         iter_tok = advance # loop variable name
         var_name = declare(iter_tok.value)
+        # F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+        # scopes it to the body. A loop variable that names an existing local
+        # or parameter would leave reads after the loop on the old value.
+        if @declared_locals.include?(var_name) || @method_params.include?(var_name)
+          @errors << "#{@file}:#{iter_tok.line}:#{iter_tok.col}: #{Frontend.loop_variable_rebind_message(iter_tok.value)}"
+        else
+          @loop_vars << [var_name, iter_tok.value, iter_tok.line, iter_tok.col]
+        end
 
         expect(TOK_IN, "in")
 
@@ -1537,7 +1650,16 @@ module RunarCompiler
         match_tok(TOK_DO)
         skip_newlines
 
+        # Snapshot/restore @declared_locals around the loop body so locals declared inside
+        # the loop do not leak into the surrounding scope, and pre-declare the
+        # loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+        # rather than a shadowing declaration (F-0028: the loop variable is
+        # read-only, and a shadow here hid the write from that rule). Mirrors
+        # 01-parse-ruby.ts.
+        locals_before_body = @declared_locals.dup
+        @declared_locals << var_name
         body = parse_statements
+        @declared_locals = locals_before_body
         expect(TOK_END, "end")
 
         # Construct a C-style for loop AST node (same as TS reference)
@@ -1634,7 +1756,7 @@ module RunarCompiler
 
         # Simple assignment: @var = expr | @var[i] = expr
         if match_tok(TOK_ASSIGN)
-          value = parse_expression
+          value = parse_assigned_value
           return AssignmentStmt.new(target: target, value: value, source_location: current_loc)
         end
 
@@ -1642,7 +1764,7 @@ module RunarCompiler
         op_kind = peek.kind
         if COMPOUND_OPS.key?(op_kind)
           advance
-          right = parse_expression
+          right = parse_assigned_value
           value = BinaryExpr.new(op: COMPOUND_OPS[op_kind], left: target, right: right)
           return AssignmentStmt.new(target: target, value: value, source_location: current_loc)
         end
@@ -1664,7 +1786,7 @@ module RunarCompiler
         if peek_ahead(1).kind == TOK_ASSIGN
           advance # consume ident
           advance # consume '='
-          value = parse_expression
+          value = parse_assigned_value
           camel_name = declare(raw_name)
 
           if @declared_locals.include?(camel_name)
@@ -1673,6 +1795,10 @@ module RunarCompiler
               value: value,
               source_location: current_loc
             )
+          end
+          # F-0035: a block-local declaration that shadows a parameter is refused.
+          if @block_depth > 1 && @method_params.include?(camel_name)
+            @errors << "#{@file}:#{name_tok.line}:#{name_tok.col}: #{Frontend.parameter_rebind_in_block_message(raw_name)}"
           end
           @declared_locals << camel_name
           return VariableDeclStmt.new(
@@ -1688,7 +1814,7 @@ module RunarCompiler
 
         # Simple assignment (e.g. +a.b = expr+)
         if match_tok(TOK_ASSIGN)
-          value = parse_expression
+          value = parse_assigned_value
           return AssignmentStmt.new(target: expr, value: value, source_location: current_loc)
         end
 
@@ -1696,7 +1822,7 @@ module RunarCompiler
         op_kind = peek.kind
         if COMPOUND_OPS.key?(op_kind)
           advance
-          right = parse_expression
+          right = parse_assigned_value
           value = BinaryExpr.new(op: COMPOUND_OPS[op_kind], left: expr, right: right)
           return AssignmentStmt.new(target: expr, value: value, source_location: current_loc)
         end
@@ -1709,7 +1835,95 @@ module RunarCompiler
       # -------------------------------------------------------------------
 
       def parse_expression
-        nested { parse_ternary }
+        return nested { parse_ternary } if @kw_scan_active
+
+        # X-0030: a statement-level expression; scanned once it is parsed. A
+        # command-form assert argument whose depth-0 keyword X-0029 already
+        # refuses is left to that one diagnostic.
+        start = @pos
+        strict = @kw_strict_next
+        @kw_strict_next = false
+        armed = @cmd_assert_arg_start == start
+        @kw_scan_active = true
+        begin
+          expr = nested { parse_ternary }
+        ensure
+          @kw_scan_active = false
+        end
+        check_keyword_mix(start, @pos, strict) unless armed && !@cmd_assert_keyword.nil?
+        expr
+      end
+
+      # X-0030: parse an assignment right-hand side (rule R1 of
+      # check_keyword_mix).
+      def parse_assigned_value
+        @kw_strict_next = true
+        parse_expression
+      end
+
+      # X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
+      # reading can differ from Ruby's. Ruby gives `or` / `and` equal
+      # precedence (left-associative) below `=`, `?:`, `||` and `&&`, and
+      # `not` an operand that runs up to the next `or` / `and`; this parser
+      # reads them as `||` / `&&` / `!` at their levels. Scanned over the
+      # tokens [start, end) of one statement-level expression, per
+      # parenthesis/bracket group, a `,` starting a new group:
+      #   R1 (strict, an assignment right-hand side): an `or` / `and` at
+      #      depth 0 (`x = a or b` is `(x = a) or b` in Ruby);
+      #   R2: an `and` to the right of an `or` (`b or d and e` is
+      #      `(b or d) and e`);
+      #   R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the
+      #      group's first keyword (`b || d and e`, `b or d ? e : f`);
+      #   R4: a `not` followed in its group by `||`, `&&` or `?` before the
+      #      next `or` / `and` (`not b || d` is `not (b || d)`).
+      # The earliest offending token is reported with the X-0029 sentence.
+      def check_keyword_mix(start, finish, strict)
+        fresh = -> { { first_kw: -1, saw_or: false, and_after_or: -1, saw_sym: false, pending_not: -1, not_hit: -1 } }
+        best = -1
+        take = ->(i) { best = i if i >= 0 && (best.negative? || i < best) }
+        judge = lambda do |g, depth0|
+          take.call(g[:first_kw]) if depth0 && strict
+          take.call(g[:first_kw]) if g[:saw_sym]
+          take.call(g[:and_after_or])
+          take.call(g[:not_hit])
+        end
+        stack = [fresh.call]
+        i = start
+        while i < finish && i < @tokens.length
+          g = stack.last
+          kind = @tokens[i].kind
+          case kind
+          when TOK_LPAREN, TOK_LBRACKET
+            stack << fresh.call
+          when TOK_RPAREN, TOK_RBRACKET
+            judge.call(stack.pop, false) if stack.length > 1
+          when TOK_COMMA
+            judge.call(g, stack.length == 1)
+            stack[-1] = fresh.call
+          when TOK_OR, TOK_AND
+            g[:first_kw] = i if g[:first_kw].negative?
+            if kind == TOK_OR
+              g[:saw_or] = true
+            elsif g[:saw_or] && g[:and_after_or].negative?
+              g[:and_after_or] = i
+            end
+            g[:pending_not] = -1
+          when TOK_NOT
+            g[:pending_not] = i if g[:pending_not].negative?
+          when TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION
+            g[:saw_sym] = true
+            g[:not_hit] = g[:pending_not] if g[:pending_not] >= 0 && g[:not_hit].negative?
+          end
+          i += 1
+        end
+        until stack.empty?
+          g = stack.pop
+          judge.call(g, stack.empty?)
+        end
+        return if best.negative?
+
+        t = @tokens[best]
+        @errors << "#{@file}:#{t.line}:#{t.col}: #{Frontend.unsupported_statement_message(t.value)}"
       end
 
       def parse_ternary
@@ -1728,6 +1942,7 @@ module RunarCompiler
         start = loc
         left = parse_and
         while peek.kind == TOK_OR || peek.kind == TOK_PIPEPIPE
+          note_cmd_assert_keyword if peek.kind == TOK_OR
           advance
           right = parse_and
           left = BinaryExpr.new(op: "||", left: left, right: right, source_location: start)
@@ -1739,6 +1954,7 @@ module RunarCompiler
         start = loc
         left = parse_not
         while peek.kind == TOK_AND || peek.kind == TOK_AMPAMP
+          note_cmd_assert_keyword if peek.kind == TOK_AND
           advance
           right = parse_not
           left = BinaryExpr.new(op: "&&", left: left, right: right, source_location: start)
@@ -1748,7 +1964,10 @@ module RunarCompiler
 
       def parse_not
         op_loc = loc
-        if peek.kind == TOK_NOT || peek.kind == TOK_BANG
+        # F-0133: only the keyword `not` binds below `==`/`<`. `!` binds tighter
+        # than every binary operator (`!a == b` is `(!a) == b` in Ruby), so it
+        # is parsed in parse_unary.
+        if peek.kind == TOK_NOT
           advance
           operand = nested { parse_not }
           return UnaryExpr.new(op: "!", operand: operand, source_location: op_loc)
@@ -2110,6 +2329,10 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+      lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
+      return lone_cr unless lone_cr.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_ruby_tokens(source, file_name, lex) }, lex

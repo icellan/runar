@@ -958,6 +958,13 @@ public final class AnfInterpreter {
             case "call": {
                 String func = (String) value.get("func");
                 List<String> argNames = stringList(value.get("args"));
+                // X-0044: verifyRabinSig reads each operand's STACK BYTES (the
+                // script appends 0x00 and applies OP_BIN2NUM, F-144), so it
+                // takes the threaded bytes and skips the minimal-operand gate
+                // below: OP_CAT does not require a minimal encoding.
+                if ("verifyRabinSig".equals(func)) {
+                    return verifyRabinSig(argNames, env, scriptBytes);
+                }
                 // The single funnel every numeric builtin (`abs`, `min`, `max`,
                 // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
                 // operands through. Only a NUMERIC byte-op result ever carries
@@ -1436,6 +1443,73 @@ public final class AnfInterpreter {
     }
 
     /**
+     * X-0044: the exact stack bytes of a {@code verifyRabinSig} operand. A
+     * numeric value is its threaded byte-op bytes when it has them, else its
+     * minimal Script-number encoding; a ByteString is its raw bytes (a
+     * digit-only hex padding such as {@code "10"} is bytes, never decimal).
+     */
+    private static byte[] rabinOperandBytes(String ref, Map<String, Object> env, Map<String, byte[]> scriptBytes) {
+        byte[] raw = scriptBytes.get(ref);
+        if (raw != null) return raw;
+        Object v = env.get(ref);
+        if (v == null) {
+            throw new InterpreterException("verifyRabinSig: operand '" + ref + "' is not bound");
+        }
+        if (v instanceof String s && !BIGINT_LITERAL.matcher(s).matches()) {
+            try {
+                return HexFormat.of().parseHex(s);
+            } catch (IllegalArgumentException e) {
+                throw new InterpreterException("verifyRabinSig: operand \"" + s + "\" is not hex-encoded bytes");
+            }
+        }
+        if (v instanceof byte[] b) return b;
+        // X-0044 round 2: anything but a number, a boolean, bytes or a string
+        // (a List, a Map, ...) used to read as 0 through toBigInt. Refuse it.
+        if (!(v instanceof BigInteger || v instanceof Long || v instanceof Integer
+                || v instanceof Boolean || v instanceof String)) {
+            throw new InterpreterException("verifyRabinSig: unsupported operand of type " + v.getClass().getName());
+        }
+        return MockCrypto.encodeScriptNumber(toBigInt(v));
+    }
+
+    /**
+     * X-0044: {@code verifyRabinSig} as the compiled script computes it:
+     * {@code (sig^2 + padding) mod n == SHA256(msg) mod n}, with sig, padding
+     * and n read as unsigned little-endian integers of their stack bytes
+     * (F-144).
+     *
+     * <p>Round 2 (review B1): where the compiled script ABORTS this throws, in
+     * every mode, instead of answering false. The script aborts at exactly two
+     * OP_VERIFY gates, in this order (measured on the real Spend engine):
+     * padding &gt;= 65536 (BUG-010) and sig &gt;= n (F-368; n = 0 always trips
+     * it). Answering false let {@code !verifyRabinSig(..)} and the any-of-N
+     * {@code ||} pattern report a spend valid that the chain rejects.
+     */
+    private static boolean verifyRabinSig(List<String> refs, Map<String, Object> env, Map<String, byte[]> scriptBytes) {
+        if (refs.size() != 4) {
+            throw new InterpreterException("verifyRabinSig: expected 4 operands, got " + refs.size());
+        }
+        byte[] msg = rabinOperandBytes(refs.get(0), env, scriptBytes);
+        BigInteger sig = unsignedLE(rabinOperandBytes(refs.get(1), env, scriptBytes));
+        byte[] padding = rabinOperandBytes(refs.get(2), env, scriptBytes);
+        BigInteger n = unsignedLE(rabinOperandBytes(refs.get(3), env, scriptBytes));
+        if (unsignedLE(padding).compareTo(BigInteger.valueOf(65536)) >= 0) {
+            throw new InterpreterException("verifyRabinSig: padding >= 65536, the script aborts here (OP_VERIFY)");
+        }
+        if (sig.compareTo(n) >= 0) {
+            throw new InterpreterException("verifyRabinSig: sig >= n, the script aborts here (OP_VERIFY)");
+        }
+        return MockCrypto.verifyRabinSig(
+            new runar.lang.types.ByteString(msg), sig, new runar.lang.types.ByteString(padding), n);
+    }
+
+    private static BigInteger unsignedLE(byte[] le) {
+        byte[] be = new byte[le.length];
+        for (int i = 0; i < le.length; i++) be[le.length - 1 - i] = le[i];
+        return new BigInteger(1, be);
+    }
+
+    /**
      * Abort if {@code ref}'s threaded stack bytes are a NON-minimal encoding of
      * its decoded value — the exact case a numeric consumer rejects on chain
      * ("non-minimally encoded script number"). Only byte-array ops thread bytes,
@@ -1744,10 +1818,15 @@ public final class AnfInterpreter {
                     ? HEX.formatHex(witness.mockBytes("scriptCode", new byte[0]))
                     : "";
 
+            // F-0712: the legacy (non-RFC) WOTS+ verify, as the compiled
+            // script computes it. It has no state effect, but refusing it
+            // refused every stateful method that calls it.
+            case "verifyWOTS":
+                return verifyWots(args);
+
             // Post-quantum / proof-system primitives — delegate to MockCrypto
             // so they raise UnsupportedOperationException loudly. Never silently
             // truthy.
-            case "verifyWOTS":
             case "verifySLHDSA_SHA2_128s":
             case "verifySLHDSA_SHA2_128f":
             case "verifySLHDSA_SHA2_192s":
@@ -1785,6 +1864,41 @@ public final class AnfInterpreter {
     // ------------------------------------------------------------------
     // Hash / number helpers
     // ------------------------------------------------------------------
+
+    /**
+     * F-0712: {@code verifyWOTS(msg, sig, pubkey)} as the compiled script
+     * ({@code wots-codegen.ts} and its Java peer {@code Wots.java}) computes
+     * it. Where the script ABORTS this throws instead of answering false, so
+     * {@code !verifyWOTS(..)} or an any-of-N {@code ||} can never report a
+     * spend the chain rejects: the key is OP_SPLIT at 32 (shorter aborts) and
+     * the signature size is pinned to 2144 by OP_SIZE / OP_EQUALVERIFY
+     * (R-135). Otherwise the verdict is OP_EQUAL of the recomputed root
+     * against pk[32..], so a key of any other length (at least 32) is a plain
+     * false, which is what {@link MockCrypto#verifyWOTS} answers for it.
+     */
+    private static boolean verifyWots(List<Object> args) {
+        if (args.size() != 3) {
+            throw new InterpreterException("verifyWOTS: expected 3 operands, got " + args.size());
+        }
+        byte[] msg = toBytes(args.get(0));
+        byte[] sig = toBytes(args.get(1));
+        byte[] pk = toBytes(args.get(2));
+        if (msg == null) throw new InterpreterException("verifyWOTS: msg must be hex-encoded bytes");
+        if (sig == null) throw new InterpreterException("verifyWOTS: sig must be hex-encoded bytes");
+        if (pk == null) throw new InterpreterException("verifyWOTS: pubkey must be hex-encoded bytes");
+        if (pk.length < 32) {
+            throw new InterpreterException("verifyWOTS: public key is " + pk.length
+                + " bytes, shorter than the 32-byte pubSeed split, the script aborts here (OP_SPLIT)");
+        }
+        if (sig.length != 67 * 32) {
+            throw new InterpreterException("verifyWOTS: signature is " + sig.length
+                + " bytes, not 2144, the script aborts here (OP_EQUALVERIFY)");
+        }
+        return MockCrypto.verifyWOTS(
+            new runar.lang.types.ByteString(msg),
+            new runar.lang.types.ByteString(sig),
+            new runar.lang.types.ByteString(pk));
+    }
 
     /**
      * D16: {@code sha256Compress(state, block)} as the compiled script computes

@@ -53,6 +53,9 @@ const SIGHASH_ALL_FORKID: u32 = 0x41;
 /// ExternalSigner with hardware wallet callbacks instead.
 pub struct LocalSigner {
     signing_key: SigningKey,
+    /// P2PKH version byte for `get_address`: 0x00 mainnet (default),
+    /// 0x6f testnet/regtest.
+    address_version: u8,
 }
 
 impl LocalSigner {
@@ -72,7 +75,29 @@ impl LocalSigner {
         let signing_key = SigningKey::from_slice(&key_bytes)
             .map_err(|e| format!("LocalSigner: invalid private key: {}", e))?;
 
-        Ok(LocalSigner { signing_key })
+        Ok(LocalSigner {
+            signing_key,
+            address_version: 0x00,
+        })
+    }
+
+    /// `new` with an explicit address network: `"mainnet"` (0x00, `1...`),
+    /// or `"testnet"` / `"regtest"` (0x6f, `m...`/`n...`). Any other value
+    /// is refused.
+    pub fn with_network(key_input: &str, network: &str) -> Result<Self, String> {
+        let address_version = match network {
+            "mainnet" => 0x00u8,
+            "testnet" | "regtest" => 0x6fu8,
+            other => {
+                return Err(format!(
+                    "LocalSigner: unsupported network {:?} (expected \"mainnet\", \"testnet\" or \"regtest\")",
+                    other
+                ))
+            }
+        };
+        let mut signer = Self::new(key_input)?;
+        signer.address_version = address_version;
+        Ok(signer)
     }
 }
 
@@ -88,11 +113,11 @@ impl Signer for LocalSigner {
         let point = verifying_key.to_sec1_point(true);
         let pubkey_bytes = point.as_bytes();
 
-        // P2PKH address = Base58Check(0x00 + RIPEMD160(SHA256(compressed_pubkey)))
+        // P2PKH address = Base58Check(version + RIPEMD160(SHA256(compressed_pubkey)))
         let sha_hash = Sha256::digest(pubkey_bytes);
         let pkh = Ripemd160::digest(sha_hash);
 
-        let mut payload = vec![0x00u8]; // mainnet version byte
+        let mut payload = vec![self.address_version]; // 0x00 mainnet, 0x6f testnet/regtest
         payload.extend_from_slice(&pkh);
 
         Ok(bs58::encode(&payload).with_check().into_string())

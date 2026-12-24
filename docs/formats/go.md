@@ -82,6 +82,8 @@ func (c *P2PKH) Unlock(sig runar.Sig, pubKey runar.PubKey) {
 
 - The receiver is always a pointer to the contract struct (`*P2PKH`).
 - The receiver variable name (`c` above) is conventional but any name works.
+- A parameter, named result or local may not shadow the receiver: a binding whose camelCase name equals the receiver's (`c`, or `C`, inside a branch or loop) is refused with `'<name>' shadows the method receiver '<recv>' (names are compared after camelCase conversion); shadowing the receiver is not supported in .runar.go source, rename it`. Selectors are resolved against the receiver name for the whole method, so a selector on such a local would otherwise read a contract property.
+- `true` and `false` are Go's predeclared constants. A parameter, named result, local, or package-scope `const`, `var`, `type` or `func` spelled `true` or `false` is refused with `'<name>' shadows the predeclared constant '<name>'; shadowing true or false is not supported in .runar.go source, rename it`. Only those exact spellings are boolean literals: `True` or `False` is an ordinary name.
 - Public methods must not return a value.
 - Private methods may return a value.
 
@@ -471,6 +473,8 @@ Built-in functions are accessed through the `runar` package with PascalCase name
 | `runar.VerifySLHDSA_SHA2_192f(msg, sig, pubkey)` | `verifySLHDSA_SHA2_192f(msg, sig, pubkey)` |
 | `runar.VerifySLHDSA_SHA2_256s(msg, sig, pubkey)` | `verifySLHDSA_SHA2_256s(msg, sig, pubkey)` |
 | `runar.VerifySLHDSA_SHA2_256f(msg, sig, pubkey)` | `verifySLHDSA_SHA2_256f(msg, sig, pubkey)` |
+
+> **The 192/256 SLH-DSA functions are SHA-256-only, not FIPS 205.** FIPS 205 needs SHA-512 for those parameter sets, which Bitcoin Script cannot express (issue #137). A standard SLH-DSA-SHA2-192/256 signature will not verify; see [language-reference.md](../language-reference.md). The 128s/128f functions are FIPS 205 (SHA-256).
 
 ### Names that are both a type and a function
 

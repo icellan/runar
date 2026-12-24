@@ -40,11 +40,11 @@ require 'runar'
 # For multi-block messages, process full 64-byte blocks with sha256_compress
 # and pass the last partial block to sha256_finalize.
 #
-# Use cases:
-#   - On-chain SHA-256 hash verification with automatic padding
-#   - Final step in multi-block incremental SHA-256 hashing
-#   - Hash-locked payments where the preimage is up to 55 bytes
-#   - Commitment schemes with automatic padding
+# Scope: a demonstration of the raw sha256_finalize intrinsic, not a standalone SHA-256 hash lock. The spender supplies
+#   the chaining state, the remaining bytes and the total bit length, and the contract only compares the result with @expected,
+#   so the IV and the length are caller conventions. A hash lock needs a verifier whose only input is the raw message (IV fixed,
+#   length derived inside the contract). Uses of the intrinsic: the final step of incremental multi-block hashing; checking the
+#   padding and the one- and two-block paths.
 
 class Sha256FinalizeTest < Runar::SmartContract
   # The expected 32-byte SHA-256 digest. Set at deployment time as part of

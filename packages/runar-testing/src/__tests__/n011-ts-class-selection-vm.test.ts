@@ -51,6 +51,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-n011-'));
@@ -307,7 +308,7 @@ describe('N-011 — the TS reference itself', () => {
 });
 
 for (const tier of NATIVE) {
-  describe(`N-011 [${tier.name}] — the class extending a valid base is the contract`, () => {
+  describeNative([tier.name], `N-011 [${tier.name}] — the class extending a valid base is the contract`, () => {
     for (const shape of SHAPES) {
       it(`${shape.name}: same verdict and ${shape.reject ? 'diagnostic' : 'bytes'} as the TS reference`, () => {
         const got = tier.compile(shape.src);

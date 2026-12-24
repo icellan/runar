@@ -212,11 +212,14 @@ export function decodePushData(
     if (offset + 5 > bytes.length) {
       throw new Error('decodePushData: truncated OP_PUSHDATA4 length');
     }
+    // F-0078: unsigned. A signed `b3 << 24` made lengths >= 0x80000000
+    // negative, so `end` passed the truncation check and `next` went backwards.
     const len =
-      bytes[offset + 1]! |
-      (bytes[offset + 2]! << 8) |
-      (bytes[offset + 3]! << 16) |
-      (bytes[offset + 4]! << 24);
+      (bytes[offset + 1]! |
+        (bytes[offset + 2]! << 8) |
+        (bytes[offset + 3]! << 16) |
+        (bytes[offset + 4]! << 24)) >>>
+      0;
     const end = offset + 5 + len;
     if (end > bytes.length) {
       throw new Error('decodePushData: truncated OP_PUSHDATA4 payload');

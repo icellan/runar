@@ -30,3 +30,22 @@ test "CrossCovenantRef verifyAndExtract accepts valid output with correct state 
     const contract = CrossCovenantRef.init(output_hash);
     contract.verifyAndExtract(referenced_output, state_root, 16);
 }
+
+// F-1252: the example only had the accepting case. The two rejection probes in
+// assert_probe.zig each break exactly ONE of the two conditions (digest, root)
+// and keep the other valid; the control probe runs the same helper with both
+// valid, so an abort in the attacked probes is the attacked condition and not the
+// helper. Each probe checks its own preconditions from the bytes and exits with a
+// non-assertion error when they do not hold. `expectAssertFailure` requires the
+// Runar assertion marker.
+test "CrossCovenantRef verifyAndExtract probe accepts when digest and root both match (control)" {
+    try root.expectProbeSucceeds("cross-covenant-valid-control");
+}
+
+test "CrossCovenantRef verifyAndExtract rejects a tampered output whose root bytes are intact (digest mismatch only)" {
+    try root.expectAssertFailure("cross-covenant-tampered-output");
+}
+
+test "CrossCovenantRef verifyAndExtract rejects a wrong expected root under a matching digest (root mismatch only)" {
+    try root.expectAssertFailure("cross-covenant-wrong-root");
+}

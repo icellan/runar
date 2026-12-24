@@ -2,7 +2,8 @@
 // runar-lang/runtime/builtins.ts — Runtime-safe builtin implementations
 // ---------------------------------------------------------------------------
 // Working implementations of all Rúnar builtins for off-chain simulation.
-// Crypto hashes use @bsv/sdk; signature verification returns true (mock);
+// Crypto hashes use @bsv/sdk; checkSig, Rabin, WOTS+ and SLH-DSA verification
+// are real; the NIST P-256/P-384 section below is still mocked;
 // math uses native bigint; byte ops use hex string manipulation.
 // ---------------------------------------------------------------------------
 
@@ -20,6 +21,16 @@ import type {
   P256Point,
   P384Point,
 } from '../types.js';
+import {
+  wotsVerify,
+  slhVerify,
+  SLH_SHA2_128s,
+  SLH_SHA2_128f,
+  SLH_SHA2_192s,
+  SLH_SHA2_192f,
+  SLH_SHA2_256s,
+  SLH_SHA2_256f,
+} from './pq.js';
 
 /** Fixed test message for real ECDSA verification in tests. */
 const TEST_MESSAGE = Array.from(
@@ -428,25 +439,41 @@ export function verifyRabinSig(
   const padBytes = hexToBytes(padding as string);
   const padBN = rabinBytesToUnsignedLE(padBytes);
   if (padBN >= RABIN_PADDING_LIMIT) return false;
+  // F-0045: a RabinSig bigint is pushed as a Script number and the script's
+  // F-144 normalization reads those sign-magnitude bytes as UNSIGNED, so a
+  // negative sig means that unsigned value on chain (-s is NOT s).
+  let sigU: bigint = sig;
+  if (sigU < 0n) {
+    const m = -sigU;
+    const bits = BigInt(m.toString(2).length);
+    const len = (bits + 7n) / 8n;
+    sigU = bits % 8n === 0n ? m + (0x80n << (8n * len)) : m + (1n << (8n * len - 1n));
+  }
   // Mirrors the on-chain `sig < n` gate (F-368): `sig + k*n` aborts in the script.
-  if (sig >= pubkey) return false;
-  const lhs = ((sig * sig + padBN) % pubkey + pubkey) % pubkey;
+  if (sigU >= pubkey) return false;
+  const lhs = ((sigU * sigU + padBN) % pubkey + pubkey) % pubkey;
   const rhs = (hashBN % pubkey + pubkey) % pubkey;
   return lhs === rhs;
 }
 
 // ---------------------------------------------------------------------------
-// Post-quantum signature verification (mocked)
+// Post-quantum signature verification (real)
 // ---------------------------------------------------------------------------
+// F-0010: these seven were `return true`. They now run the same verification
+// as the compiled script and the TestContract interpreter — see ./pq.ts.
 
-export function verifyWOTS(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
-  return true;
+function pqBytes(value: ByteString): Uint8Array {
+  return Uint8Array.from(hexToBytes(value as string));
+}
+
+export function verifyWOTS(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
+  return wotsVerify(pqBytes(msg), pqBytes(sig), pqBytes(pubkey));
 }
 
 /**
- * Real RFC 8391 WOTS+ verification (see `./wots-plus.ts`) — not a stub like
- * `verifyWOTS` above, so a native test of a contract that uses it can fail on
- * a bad signature. Malformed hex or wrong lengths return false.
+ * Real RFC 8391 WOTS+ verification (see `./wots-plus.ts`) — a separate
+ * primitive from `verifyWOTS` above, so a native test of a contract that uses
+ * it can fail on a bad signature. Malformed hex or wrong lengths return false.
  */
 export function verifyWOTSPlus(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
   const isHex = (h: string): boolean => h.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(h);
@@ -454,28 +481,28 @@ export function verifyWOTSPlus(msg: ByteString, sig: ByteString, pubkey: ByteStr
   return wotsPlusVerifyBytes(hexToBytes(msg), hexToBytes(sig), hexToBytes(pubkey));
 }
 
-export function verifySLHDSA_SHA2_128s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
-  return true;
+export function verifySLHDSA_SHA2_128s(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
+  return slhVerify(SLH_SHA2_128s, pqBytes(msg), pqBytes(sig), pqBytes(pubkey));
 }
 
-export function verifySLHDSA_SHA2_128f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
-  return true;
+export function verifySLHDSA_SHA2_128f(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
+  return slhVerify(SLH_SHA2_128f, pqBytes(msg), pqBytes(sig), pqBytes(pubkey));
 }
 
-export function verifySLHDSA_SHA2_192s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
-  return true;
+export function verifySLHDSA_SHA2_192s(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
+  return slhVerify(SLH_SHA2_192s, pqBytes(msg), pqBytes(sig), pqBytes(pubkey));
 }
 
-export function verifySLHDSA_SHA2_192f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
-  return true;
+export function verifySLHDSA_SHA2_192f(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
+  return slhVerify(SLH_SHA2_192f, pqBytes(msg), pqBytes(sig), pqBytes(pubkey));
 }
 
-export function verifySLHDSA_SHA2_256s(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
-  return true;
+export function verifySLHDSA_SHA2_256s(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
+  return slhVerify(SLH_SHA2_256s, pqBytes(msg), pqBytes(sig), pqBytes(pubkey));
 }
 
-export function verifySLHDSA_SHA2_256f(_msg: ByteString, _sig: ByteString, _pubkey: ByteString): boolean {
-  return true;
+export function verifySLHDSA_SHA2_256f(msg: ByteString, sig: ByteString, pubkey: ByteString): boolean {
+  return slhVerify(SLH_SHA2_256f, pqBytes(msg), pqBytes(sig), pqBytes(pubkey));
 }
 
 // ---------------------------------------------------------------------------

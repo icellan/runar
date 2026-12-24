@@ -208,19 +208,6 @@ func toLittleEndian64(n int64) string {
 	return toLittleEndian32(lo) + toLittleEndian32(hi)
 }
 
-func encodeVarInt(n int) string {
-	if n < 0xfd {
-		return fmt.Sprintf("%02x", n)
-	} else if n <= 0xffff {
-		lo := n & 0xff
-		hi := (n >> 8) & 0xff
-		return fmt.Sprintf("fd%02x%02x", lo, hi)
-	} else if n <= 0xffffffff {
-		return "fe" + toLittleEndian32(n)
-	}
-	return "ff" + toLittleEndian64(int64(n))
-}
-
 func reverseHex(h string) string {
 	pairs := make([]string, len(h)/2)
 	for i := 0; i < len(h); i += 2 {

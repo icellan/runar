@@ -128,6 +128,19 @@ type expandContext struct {
 	orderCond   int
 }
 
+// isPrivateMethod reports whether name is a private method of the contract,
+// by the same test as anf_lower.go's isPrivateMethod. ANF lowering resolves a bare-identifier call `name(...)` to that method when
+// it exists, so for the N-048 order guard such a call may write state.
+// F-0412.
+func (ctx *expandContext) isPrivateMethod(name string) bool {
+	for _, m := range ctx.contract.Methods {
+		if m.Name == name && m.Visibility != "public" && m.Name != "constructor" {
+			return true
+		}
+	}
+	return false
+}
+
 func (ctx *expandContext) resetOrder() {
 	ctx.orderEffect = false
 	ctx.orderRead = false
@@ -312,7 +325,15 @@ func familyOfLiteral(expr Expression) string {
 	if call, ok := expr.(CallExpr); ok && isToByteStringLiteral(call) {
 		return "ByteString"
 	}
-	switch expr.(type) {
+	switch e := expr.(type) {
+	case UnaryExpr:
+		// F-0405: `-<bigint literal>` is a literal initializer too
+		// (validator.go's isLiteralExpression); without this arm it had no
+		// family and a negated element in a boolean or ByteString slot was
+		// never judged.
+		if _, ok := e.Operand.(BigIntLiteral); ok && e.Op == "-" {
+			return "bigint"
+		}
 	case BigIntLiteral:
 		return "bigint"
 	case BoolLiteral:
@@ -386,6 +407,24 @@ func (ctx *expandContext) expandArrayMeta(
 			// `FixedArray<bigint, 2> = [1n, true]` and emitted a DIFFERENT
 			// program (the boolean became the number 1, a hex literal became a
 			// byte string under OP_ADD).
+			// F-0406: an array literal has no literal family, so the check
+			// below never judged one in a scalar slot; the slot kept it as an
+			// initializer ANF lowering cannot read, and silently became a
+			// constructor parameter.
+			if _, ok := slotInit.(ArrayLiteralExpr); ok {
+				declared := "FixedArray"
+				if prim, ok := meta.elementType.(PrimitiveType); ok {
+					declared = prim.Name
+				}
+				ctx.pushError(
+					fmt.Sprintf(
+						"Property '%s' initializer element %d is an array literal, but the FixedArray element type is '%s'",
+						meta.rootName, i, declared,
+					),
+					loc,
+				)
+				continue
+			}
 			if slotInit != nil {
 				want := familyOfElementType(meta.elementType)
 				got := familyOfLiteral(slotInit)
@@ -759,7 +798,7 @@ func (ctx *expandContext) rewriteExpression(expr Expression, prelude *[]Statemen
 		for i, a := range e.Args {
 			args[i] = ctx.rewriteExpression(a, prelude)
 		}
-		if isEffectfulCall(e) {
+		if ctx.isEffectfulCall(e) {
 			ctx.orderEffect = true
 		}
 		e.Callee = callee
@@ -950,6 +989,10 @@ func (ctx *expandContext) tryRewriteReadAsStatements(
 		}
 	}
 
+	// F-0168: only a dispatch compares the index, so the copy is made only
+	// past the length-1 return above.
+	indexRef = ctx.hoistIfNamesTarget(indexRef, target, &prelude, loc)
+
 	fallbackInit := PropertyAccessExpr{Property: meta.slotNames[N-1]}
 
 	// Build `if (idx === 0) target = board__0; else if (idx === 1) ...`
@@ -1029,7 +1072,7 @@ func (ctx *expandContext) rewriteArrayWrite(stmt AssignmentStmt, prelude *[]Stat
 	// hoisted names are allocated as before; for the N-048 order checks the
 	// value's nested reads are judged as if the target index had already
 	// been evaluated. The target index itself is evaluated first.
-	ctx.orderEffect = exprHasEffect(idxAccess.Index)
+	ctx.orderEffect = ctx.exprHasEffect(idxAccess.Index)
 	ctx.orderRead = exprHasRead(idxAccess.Index)
 	rewrittenValue := ctx.rewriteExpression(stmt.Value, prelude)
 	ctx.resetOrder()
@@ -1066,7 +1109,7 @@ func (ctx *expandContext) rewriteArrayWrite(stmt AssignmentStmt, prelude *[]Stat
 	// A side-effecting value is hoisted to `__val_K` in front of the
 	// dispatch, which reads a pure (unhoisted) index only afterwards: that
 	// would move the value's effect ahead of the index read (N-048).
-	if isPureReference(rewrittenIndex) && exprHasEffect(stmt.Value) {
+	if isPureReference(rewrittenIndex) && ctx.exprHasEffect(stmt.Value) {
 		ctx.pushError(hoistOrderDiagnostic, loc)
 	}
 
@@ -1255,6 +1298,37 @@ func (ctx *expandContext) hoistIfImpure(
 	return Identifier{Name: name}
 }
 
+// hoistIfNamesTarget copies a bare identifier or property index into a fresh
+// `__idx_K` when it names the target of a statement-form read (F-0168). The
+// fallback assignment writes the target before the dispatch compares the
+// index, so `x = this.arr[x]` and `this.st = this.next[this.st]` would compare
+// the overwritten value, and a shadowing `const x = this.arr[x]` the new
+// binding. Mirrors the TS reference.
+func (ctx *expandContext) hoistIfNamesTarget(indexRef Expression, target Expression, prelude *[]Statement, loc SourceLocation) Expression {
+	same := false
+	switch ir := indexRef.(type) {
+	case Identifier:
+		if t, ok := target.(Identifier); ok && t.Name == ir.Name {
+			same = true
+		}
+	case PropertyAccessExpr:
+		if t, ok := target.(PropertyAccessExpr); ok && t.Property == ir.Property {
+			same = true
+		}
+	}
+	if !same {
+		return indexRef
+	}
+	name := ctx.freshIdxName()
+	*prelude = append(*prelude, VariableDeclStmt{
+		Name:           name,
+		Mutable:        false,
+		Init:           indexRef,
+		SourceLocation: loc,
+	})
+	return Identifier{Name: name}
+}
+
 // hoistOrderDiagnostic is the one diagnostic every tier emits when hoisting a
 // computed FixedArray index would reorder evaluation (N-048). Shared verbatim
 // with the TS reference.
@@ -1265,42 +1339,46 @@ const hoistOrderDiagnostic = "FixedArray index would be evaluated out of source 
 	"a local variable in a separate statement first"
 
 // isEffectfulCall treats a call as side-effecting unless its callee is a bare
-// identifier (a built-in function). Method calls — output intrinsics and
+// identifier naming a built-in function. Method calls — output intrinsics and
 // inlined private methods, which may write state — count as effects.
-func isEffectfulCall(e CallExpr) bool {
-	_, isIdent := e.Callee.(Identifier)
-	return !isIdent
+//
+// F-0412: a bare identifier that names a private method is such a method call
+// (ANF lowering resolves it to the method before any builtin), so it counts
+// as an effect too, exactly like `this.name(...)`.
+func (ctx *expandContext) isEffectfulCall(e CallExpr) bool {
+	ident, isIdent := e.Callee.(Identifier)
+	return !isIdent || ctx.isPrivateMethod(ident.Name)
 }
 
 // exprHasEffect reports, syntactically, whether evaluating expr performs a
 // side effect.
-func exprHasEffect(expr Expression) bool {
+func (ctx *expandContext) exprHasEffect(expr Expression) bool {
 	switch e := expr.(type) {
 	case IncrementExpr, DecrementExpr:
 		return true
 	case CallExpr:
-		if isEffectfulCall(e) {
+		if ctx.isEffectfulCall(e) {
 			return true
 		}
 		for _, a := range e.Args {
-			if exprHasEffect(a) {
+			if ctx.exprHasEffect(a) {
 				return true
 			}
 		}
 		return false
 	case BinaryExpr:
-		return exprHasEffect(e.Left) || exprHasEffect(e.Right)
+		return ctx.exprHasEffect(e.Left) || ctx.exprHasEffect(e.Right)
 	case UnaryExpr:
-		return exprHasEffect(e.Operand)
+		return ctx.exprHasEffect(e.Operand)
 	case MemberExpr:
-		return exprHasEffect(e.Object)
+		return ctx.exprHasEffect(e.Object)
 	case TernaryExpr:
-		return exprHasEffect(e.Condition) || exprHasEffect(e.Consequent) || exprHasEffect(e.Alternate)
+		return ctx.exprHasEffect(e.Condition) || ctx.exprHasEffect(e.Consequent) || ctx.exprHasEffect(e.Alternate)
 	case IndexAccessExpr:
-		return exprHasEffect(e.Object) || exprHasEffect(e.Index)
+		return ctx.exprHasEffect(e.Object) || ctx.exprHasEffect(e.Index)
 	case ArrayLiteralExpr:
 		for _, el := range e.Elements {
-			if exprHasEffect(el) {
+			if ctx.exprHasEffect(el) {
 				return true
 			}
 		}

@@ -350,6 +350,35 @@ fn propagates(op: types.BinOperator) bool {
     return false;
 }
 
+/// Bare callees anf_lower.zig's lowerCallExpr takes as an intrinsic BEFORE it
+/// looks the name up among the contract's methods: a private helper of that
+/// name called bare is never emitted, the intrinsic is (F-0175). Kept equal to
+/// the lowerer by conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+const lowerer_first = [_][]const u8{
+    // F-0175 lowerer-first: begin
+    "toByteString", // only with one byte-string literal argument
+    "super",
+    "asm",
+    "assert",
+    "checkPreimage", // only with at least one argument
+    "extractPrevOutputScript",
+    "requireOutputP2PKH",
+    "continuationAmount",
+    "currentBlockHeight",
+    // F-0175 lowerer-first: end
+};
+
+/// True when the lowerer emits the intrinsic for this bare call, not a private helper.
+fn lowersAsIntrinsic(name: []const u8, args: []const Expression) bool {
+    for (lowerer_first) |n| {
+        if (!std.mem.eql(u8, n, name)) continue;
+        if (std.mem.eql(u8, name, "toByteString")) return args.len == 1 and args[0] == .literal_bytes;
+        if (std.mem.eql(u8, name, "checkPreimage")) return args.len >= 1;
+        return true;
+    }
+    return false;
+}
+
 /// Taint level of a source expression, given the taint of the names in scope.
 /// `g` (when given) resolves a private helper's return level.
 fn exprLevel(e: Expression, names: *const Levels, g: ?*SourceGates) u2 {
@@ -359,8 +388,21 @@ fn exprLevel(e: Expression, names: *const Levels, g: ?*SourceGates) u2 {
         .binary_op => |b| return if (propagates(b.op) and (exprLevel(b.left, names, g) != NONE or exprLevel(b.right, names, g) != NONE)) DERIVED else NONE,
         .unary_op => |u| return if ((u.op == .negate or u.op == .bitnot) and exprLevel(u.operand, names, g) != NONE) DERIVED else NONE,
         .ternary => |t| return if (exprLevel(t.then_expr, names, g) != NONE or exprLevel(t.else_expr, names, g) != NONE) DERIVED else NONE,
-        // A builtin (bare callee) derives from its arguments.
+        // F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+        .increment => |inc| return if (exprLevel(inc.operand, names, g) != NONE) DERIVED else NONE,
+        .decrement => |dec| return if (exprLevel(dec.operand, names, g) != NONE) DERIVED else NONE,
         .call => |c| {
+            // A bare `h(...)` naming a private method is that helper (F-0175),
+            // as the ANF lowerer resolves it: its return carries the taint
+            // exactly as `this.h(...)`'s does (below).
+            if (g) |gg| {
+                if (if (lowersAsIntrinsic(c.callee, c.args)) null else gg.lookupPrivate(c.callee)) |h| {
+                    const levels = gg.a.alloc(u2, c.args.len) catch @panic("out of memory");
+                    for (c.args, 0..) |x, i| levels[i] = exprLevel(x, names, g);
+                    return gg.helperReturn(h, levels) catch @panic("out of memory");
+                }
+            }
+            // A builtin (bare callee) derives from its arguments.
             for (c.args) |x| if (exprLevel(x, names, g) != NONE) return DERIVED;
             return NONE;
         },
@@ -419,7 +461,9 @@ const SourceTaintCtx = struct {
         return switch (b) {
             .level => |lv| lv == DIRECT,
             .expr => |e| isLocktimeRead(e) or (e == .identifier and d.contains(e.identifier)) or
-                (e == .method_call and exprLevel(e, d, c.g) == DIRECT),
+                // A builtin call is never DIRECT (exprLevel derives it); a
+                // helper call, bare or `this.`, is DIRECT when its return is.
+                ((e == .method_call or e == .call) and exprLevel(e, d, c.g) == DIRECT),
         };
     }
 };
@@ -456,10 +500,11 @@ const SourceGates = struct {
         if (g.return_levels.get(key.items)) |lv| return lv;
         if (g.return_in_progress.contains(key.items)) return NONE;
         try g.return_in_progress.put(g.a, key.items, {});
-        const locals = try collectLocals(g.a, m.body, params, g);
+        const body = try scopedBody(g.a, m, g.contract.properties);
+        const locals = try collectLocals(g.a, body, try seedParams(g.a, m, params), g);
         var all_none = true;
         var all_direct = true;
-        for (try returnExpressions(g.a, m.body)) |r| {
+        for (try returnExpressions(g.a, body)) |r| {
             const lv = exprLevel(r, &locals, g);
             if (lv != NONE) all_none = false;
             if (lv != DIRECT) all_direct = false;
@@ -479,8 +524,9 @@ const SourceGates = struct {
 
     fn exits(g: *SourceGates, method: MethodNode, params: Levels) Allocator.Error!u4 {
         const saved = g.locals;
-        g.locals = try collectLocals(g.a, method.body, params, g);
-        const f = try g.stmts(method.body, ZERO);
+        const body = try scopedBody(g.a, method, g.contract.properties);
+        g.locals = try collectLocals(g.a, body, try seedParams(g.a, method, params), g);
+        const f = try g.stmts(body, ZERO);
         g.locals = saved;
         return f.live | f.returned;
     }
@@ -556,7 +602,16 @@ const SourceGates = struct {
                 var s = states;
                 for (c.args) |x| s = try g.expr(x, s);
                 if (std.mem.eql(u8, c.callee, "assert") and c.args.len > 0 and g.assertedPin(c.args[0])) return orAll(s, P);
-                return s;
+                // A bare `h(...)` resolves to the private method first, as the
+                // ANF lowerer resolves it (F-0175): it is how the Solidity,
+                // Move, Java, Go, Rust, Python and Zig surfaces spell a helper call.
+                // Not when the lowerer takes that bare call as an intrinsic
+                // first: then the helper is never emitted.
+                if (lowersAsIntrinsic(c.callee, c.args)) return s;
+                const h = g.lookupPrivate(c.callee) orelse return s;
+                var levels = try g.a.alloc(u2, c.args.len);
+                for (c.args, 0..) |x, i| levels[i] = g.level(x);
+                return compose(s, try g.helper(h, levels));
             },
             .method_call => |mc| {
                 var s = states;
@@ -567,6 +622,14 @@ const SourceGates = struct {
                 return compose(s, try g.helper(h, levels));
             },
             .binary_op => |b| {
+                // The right operand of && / || runs on some paths only: union
+                // the paths that skip it with the paths through it, as the
+                // ternary case does (F-0175 review B2). Otherwise a pin helper
+                // there pinned every path.
+                if (b.op == .and_op or b.op == .or_op) {
+                    const l = try g.expr(b.left, states);
+                    return l | (try g.expr(b.right, l));
+                }
                 const s = try g.expr(b.right, try g.expr(b.left, states));
                 return if (g.compare(e) == .gate) orAll(s, G) else s;
             },
@@ -609,9 +672,222 @@ const SourceGates = struct {
     }
 };
 
+/// F-0178: every parameter of `m`, at the level its call passes it (NONE for a
+/// public method's, or an untainted argument). Each is one binding of its
+/// name, so a parameter that is also assigned a locktime read is DERIVED
+/// (bound to both), never DIRECT. Mirrors `seedParams` in locktime-domain.ts.
+fn seedParams(a: Allocator, m: MethodNode, params: Levels) Allocator.Error!Levels {
+    var out: Levels = .empty;
+    for (m.params) |p| try out.put(a, p.name, params.get(p.name) orelse NONE);
+    return out;
+}
+
+/// F-0178: the method body with every shadowing declaration alpha-renamed, as
+/// the ANF lowerer's `declareLocal` renames it (N-046): a declaration (a
+/// `const`, a `let` with a value, or a loop variable) whose name is already in
+/// scope (a parameter, a local of an enclosing block or declared earlier in
+/// this one, a loop variable) is bound under the fresh `<name>@<n>` for the
+/// rest of its block, and every use it binds is renamed with it. A declaration
+/// that collides with nothing keeps its name, as the lowerer keeps it; so does
+/// a valueless `let`, which the lowerer never renames. Without this a
+/// block-scoped `const y = extractLocktime(p)` lent its taint to the parameter
+/// `y` it shadows, and an assert on the spender's `y` counted as the domain
+/// pin. Callees and property names are strings, never renamed. Mirrors
+/// `scopedBody` in locktime-domain.ts.
+///
+/// Round 2 (N-016 `localName`): a declaration that collides with nothing in
+/// scope but shares a contract PROPERTY's name is bound as `<name>@local`, as
+/// the lowerer binds it, so a bare read of the property outside the
+/// declaration's block is not mistaken for the local (and its locktime taint).
+fn scopedBody(a: Allocator, m: MethodNode, props: []const types.PropertyNode) Allocator.Error![]Statement {
+    const Scope = std.StringHashMapUnmanaged([]const u8);
+    const Scoper = struct {
+        a: Allocator,
+        props: []const types.PropertyNode,
+        scopes: std.ArrayListUnmanaged(Scope) = .empty,
+        seq: usize = 0,
+
+        fn isProperty(sc: *@This(), name: []const u8) bool {
+            for (sc.props) |p| {
+                if (std.mem.eql(u8, p.name, name)) return true;
+            }
+            return false;
+        }
+
+        fn lookup(sc: *@This(), name: []const u8) []const u8 {
+            var i = sc.scopes.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (sc.scopes.items[i].get(name)) |b| return b;
+            }
+            return name;
+        }
+
+        fn declare(sc: *@This(), name: []const u8) Allocator.Error![]const u8 {
+            var binding = name;
+            if (sc.isProperty(name)) binding = try std.fmt.allocPrint(sc.a, "{s}@local", .{name});
+            for (sc.scopes.items) |s_| {
+                if (s_.contains(name)) {
+                    sc.seq += 1;
+                    binding = try std.fmt.allocPrint(sc.a, "{s}@{d}", .{ name, sc.seq });
+                    break;
+                }
+            }
+            try sc.scopes.items[sc.scopes.items.len - 1].put(sc.a, name, binding);
+            return binding;
+        }
+
+        fn exprs(sc: *@This(), es: []const Expression) Allocator.Error![]Expression {
+            const out = try sc.a.alloc(Expression, es.len);
+            for (es, 0..) |x, i| out[i] = try sc.expr(x);
+            return out;
+        }
+
+        fn expr(sc: *@This(), e: Expression) Allocator.Error!Expression {
+            switch (e) {
+                .identifier => |n| return .{ .identifier = sc.lookup(n) },
+                .binary_op => |b| {
+                    const p = try sc.a.create(types.BinaryOp);
+                    p.* = b.*;
+                    p.left = try sc.expr(b.left);
+                    p.right = try sc.expr(b.right);
+                    return .{ .binary_op = p };
+                },
+                .unary_op => |u| {
+                    const p = try sc.a.create(types.UnaryOp);
+                    p.* = u.*;
+                    p.operand = try sc.expr(u.operand);
+                    return .{ .unary_op = p };
+                },
+                .call => |c| {
+                    const p = try sc.a.create(types.CallExpr);
+                    p.* = c.*;
+                    p.args = try sc.exprs(c.args);
+                    return .{ .call = p };
+                },
+                .method_call => |mc| {
+                    const p = try sc.a.create(types.MethodCall);
+                    p.* = mc.*;
+                    p.args = try sc.exprs(mc.args);
+                    return .{ .method_call = p };
+                },
+                .ternary => |t| {
+                    const p = try sc.a.create(types.Ternary);
+                    p.* = t.*;
+                    p.condition = try sc.expr(t.condition);
+                    p.then_expr = try sc.expr(t.then_expr);
+                    p.else_expr = try sc.expr(t.else_expr);
+                    return .{ .ternary = p };
+                },
+                .index_access => |ia| return .{ .index_access = try sc.indexAccess(ia) },
+                .increment => |inc| {
+                    const p = try sc.a.create(types.IncrementExpr);
+                    p.* = inc.*;
+                    p.operand = try sc.expr(inc.operand);
+                    return .{ .increment = p };
+                },
+                .decrement => |dec| {
+                    const p = try sc.a.create(types.DecrementExpr);
+                    p.* = dec.*;
+                    p.operand = try sc.expr(dec.operand);
+                    return .{ .decrement = p };
+                },
+                .array_literal => |els| return .{ .array_literal = try sc.exprs(els) },
+                else => return e,
+            }
+        }
+
+        fn indexAccess(sc: *@This(), ia: *types.IndexAccess) Allocator.Error!*types.IndexAccess {
+            const p = try sc.a.create(types.IndexAccess);
+            p.* = .{ .object = try sc.expr(ia.object), .index = try sc.expr(ia.index) };
+            return p;
+        }
+
+        fn block(sc: *@This(), list: []const Statement) Allocator.Error![]Statement {
+            try sc.scopes.append(sc.a, .empty);
+            const out = try sc.a.alloc(Statement, list.len);
+            for (list, 0..) |st, i| out[i] = try sc.stmt(st);
+            _ = sc.scopes.pop();
+            return out;
+        }
+
+        fn stmt(sc: *@This(), st: Statement) Allocator.Error!Statement {
+            switch (st) {
+                .const_decl => |cd| {
+                    // The initializer is read before the new name is bound.
+                    var out = cd;
+                    out.value = try sc.expr(cd.value);
+                    out.name = try sc.declare(cd.name);
+                    return .{ .const_decl = out };
+                },
+                .let_decl => |ld| {
+                    var out = ld;
+                    if (ld.value) |v| {
+                        out.value = try sc.expr(v);
+                        out.name = try sc.declare(ld.name);
+                    }
+                    return .{ .let_decl = out };
+                },
+                .assign => |as_| {
+                    var out = as_;
+                    if (!as_.target_is_property and as_.index_target == null) out.target = sc.lookup(as_.target);
+                    if (as_.index_target) |it| out.index_target = try sc.indexAccess(it);
+                    out.value = try sc.expr(as_.value);
+                    return .{ .assign = out };
+                },
+                .expr_stmt => |es| {
+                    var out = es;
+                    out.expr = try sc.expr(es.expr);
+                    return .{ .expr_stmt = out };
+                },
+                .assert_stmt => |as_s| {
+                    var out = as_s;
+                    out.condition = try sc.expr(as_s.condition);
+                    return .{ .assert_stmt = out };
+                },
+                .return_stmt => |r| {
+                    var out = r;
+                    if (r.value) |v| out.value = try sc.expr(v);
+                    return .{ .return_stmt = out };
+                },
+                .if_stmt => |if_s| {
+                    var out = if_s;
+                    out.condition = try sc.expr(if_s.condition);
+                    out.then_body = try sc.block(if_s.then_body);
+                    if (if_s.else_body) |eb| out.else_body = try sc.block(eb);
+                    return .{ .if_stmt = out };
+                },
+                .for_stmt => |fs| {
+                    // The loop variable is scoped to the loop (header and body).
+                    try sc.scopes.append(sc.a, .empty);
+                    var out = fs;
+                    out.var_name = try sc.declare(fs.var_name);
+                    out.body = try sc.block(fs.body);
+                    if (fs.update) |u| {
+                        const p = try sc.a.create(Statement);
+                        p.* = try sc.stmt(u.*);
+                        out.update = p;
+                    }
+                    _ = sc.scopes.pop();
+                    return .{ .for_stmt = out };
+                },
+            }
+        }
+    };
+    var sc: Scoper = .{ .a = a, .props = props };
+    var root: Scope = .empty;
+    for (m.params) |p| try root.put(a, p.name, p.name);
+    try sc.scopes.append(a, root);
+    const out = try a.alloc(Statement, m.body.len);
+    for (m.body, 0..) |st, i| out[i] = try sc.stmt(st);
+    return out;
+}
+
 /// Taint of the method's locals and parameters, from every binding in the
-/// body (declaration or assignment, anywhere) plus one binding per tainted
-/// parameter (the level its call passes it). Order-blind on purpose.
+/// body (declaration or assignment, anywhere) plus one binding per parameter
+/// (F-0178: every parameter, NONE included; the level its call passes it),
+/// run on the alpha-renamed body (`scopedBody`). Order-blind on purpose
+/// within a name.
 fn collectLocals(a: Allocator, body: []const Statement, params: Levels, g: ?*SourceGates) Allocator.Error!Levels {
     var names: std.ArrayListUnmanaged([]const u8) = .empty;
     var binds: std.ArrayListUnmanaged(SourceBind) = .empty;
@@ -645,6 +921,78 @@ fn collectLocals(a: Allocator, body: []const Statement, params: Levels, g: ?*Sou
         }
     };
     try Visit.run(a, body, &names, &binds);
+    // F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
+    // local `t`, derived from it, exactly as `t = t + 1n` is.
+    const Incs = struct {
+        al: Allocator,
+        ns: *std.ArrayListUnmanaged([]const u8),
+        bs: *std.ArrayListUnmanaged(SourceBind),
+        fn stmts(w: @This(), list: []const Statement) Allocator.Error!void {
+            for (list) |st| try w.stmt(st);
+        }
+        fn stmt(w: @This(), st: Statement) Allocator.Error!void {
+            switch (st) {
+                .const_decl => |cd| try w.expr(cd.value),
+                .let_decl => |ld| if (ld.value) |v| try w.expr(v),
+                .assign => |as_| {
+                    if (as_.index_target) |it_| {
+                        try w.expr(it_.object);
+                        try w.expr(it_.index);
+                    }
+                    try w.expr(as_.value);
+                },
+                .expr_stmt => |es| try w.expr(es.expr),
+                .assert_stmt => |as_s| try w.expr(as_s.condition),
+                .if_stmt => |if_s| {
+                    try w.expr(if_s.condition);
+                    try w.stmts(if_s.then_body);
+                    if (if_s.else_body) |eb| try w.stmts(eb);
+                },
+                .for_stmt => |fs| {
+                    if (fs.update) |u| try w.stmt(u.*);
+                    try w.stmts(fs.body);
+                },
+                .return_stmt => |r| if (r.value) |v| try w.expr(v),
+            }
+        }
+        fn expr(w: @This(), e: Expression) Allocator.Error!void {
+            switch (e) {
+                .increment => |inc| {
+                    if (inc.operand == .identifier) {
+                        try w.ns.append(w.al, inc.operand.identifier);
+                        try w.bs.append(w.al, .{ .expr = e });
+                    }
+                    try w.expr(inc.operand);
+                },
+                .decrement => |dec| {
+                    if (dec.operand == .identifier) {
+                        try w.ns.append(w.al, dec.operand.identifier);
+                        try w.bs.append(w.al, .{ .expr = e });
+                    }
+                    try w.expr(dec.operand);
+                },
+                .call => |c| for (c.args) |x| try w.expr(x),
+                .method_call => |mc| for (mc.args) |x| try w.expr(x),
+                .binary_op => |b| {
+                    try w.expr(b.left);
+                    try w.expr(b.right);
+                },
+                .unary_op => |u| try w.expr(u.operand),
+                .ternary => |t| {
+                    try w.expr(t.condition);
+                    try w.expr(t.then_expr);
+                    try w.expr(t.else_expr);
+                },
+                .index_access => |ia| {
+                    try w.expr(ia.object);
+                    try w.expr(ia.index);
+                },
+                .array_literal => |els| for (els) |x| try w.expr(x),
+                else => {},
+            }
+        }
+    };
+    try (Incs{ .al = a, .ns = &names, .bs = &binds }).stmts(body);
     return solveTaint(SourceBind, a, names.items, binds.items, SourceTaintCtx{ .g = g });
 }
 

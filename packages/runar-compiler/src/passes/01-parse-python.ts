@@ -31,10 +31,10 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, makeDiagnostic, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, loopVariableRebindMessage, makeDiagnostic, missingInitializerMessage, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_FROMHEX_STRING_LITERAL, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
-import { assertSourceWithinLimits, NestingCounter, withNestingLimit } from './source-limits.js';
+import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 
 // ---------------------------------------------------------------------------
@@ -157,7 +157,11 @@ function scanPyQuoted(line: string, start: number, quote: string): { body: strin
 
 function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Token[] {
   const tokens: Token[] = [];
-  const lines = source.split('\n');
+  // X-0006: a lone CR (not followed by LF) is a line break, as in CPython and
+  // the Go, Python, Zig and Java tiers. Splitting on '\n' alone let a lone CR
+  // extend a `#` comment over the next statement, which was then dropped.
+  // LF and CRLF sources are unchanged by this rewrite.
+  const lines = source.replace(/\r(?!\n)/g, '\n').split('\n');
   const indentStack: number[] = [0];
 
   // Track state for multi-line expressions (parentheses nesting)
@@ -173,6 +177,19 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
     errors.push(makeDiagnostic(UNTERMINATED_STRING_LITERAL, 'error', { file, line, column }));
   }
 
+  // F-0185: only whitespace or a `#` comment may follow a closing triple
+  // quote on its line. These lines are skipped whole, so any code there would
+  // otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
+  // Whitespace here is ' ' and '\t' only (the same set in every tier); any
+  // other character, Unicode spaces included, is refused.
+  function refuseCodeAfterClose(line: string, afterClose: number, lineNum: number) {
+    let column = afterClose;
+    while (column < line.length && (line[column] === ' ' || line[column] === '\t')) column++;
+    if (column < line.length && line[column] !== '#') {
+      errors.push(makeDiagnostic(PY_STATEMENT_LINE_BREAK, 'error', { file, line: lineNum, column }));
+    }
+  }
+
   function add(type: TokenType, value: string, line: number, col: number) {
     tokens.push({ type, value, line, column: col });
   }
@@ -186,7 +203,9 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
 
     // If we're inside a multi-line triple-quoted string, skip until closing.
     if (inTripleQuote !== null) {
-      if (line.includes(inTripleQuote)) {
+      const closeAt = line.indexOf(inTripleQuote);
+      if (closeAt !== -1) {
+        refuseCodeAfterClose(line, closeAt + 3, lineNum);
         inTripleQuote = null;
       }
       continue;
@@ -209,6 +228,8 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
         // Multi-line docstring: skip until closing quote found
         inTripleQuote = quote;
         tripleStart = { line: lineNum, column: line.length - stripped.length };
+      } else {
+        refuseCodeAfterClose(line, line.length - stripped.length + closeIdx + 3, lineNum);
       }
       // Either way, skip this line (it's a docstring, not code)
       continue;
@@ -557,7 +578,9 @@ function mapBuiltinName(name: string): string {
     'add_data_output': 'addDataOutput',
     'get_state_script': 'getStateScript',
   };
-  const special = SPECIAL[name];
+  // F-0738: own entries only; a plain-object index also finds inherited members
+  // (`constructor`, `toString`, ...) and returned a function as a name.
+  const special = Object.hasOwn(SPECIAL, name) ? SPECIAL[name] : undefined;
   if (special) return special;
 
   // Names that pass through unchanged
@@ -657,6 +680,24 @@ class PyParser {
    * first bound inside a branch stays branch-local as before.
    */
   private declaredLocals: Set<string> = new Set();
+  /** F-0035: the current method's parameters (AST names). */
+  private methodParams: Set<string> = new Set();
+  /**
+   * F-0428 (round 2): every `for` loop variable of the class, checked against
+   * the property names once the whole class is parsed (a bare name that is not
+   * a local reads the property, so a read after the loop would see it).
+   */
+  private loopVars: Array<{ name: string; raw: string; loc: SourceLocation }> = [];
+  /** F-0035: statement-list nesting; 1 is the method body itself. */
+  private blockDepth = 0;
+
+  /** F-0035: refuse a block-local declaration that shadows a parameter. */
+  private refuseParameterRebindInBlock(name: string, rawName: string, loc: SourceLocation): void {
+    if (this.blockDepth > 1 && this.methodParams.has(name) && !this.declaredLocals.has(name)) {
+      this.errors.push(makeDiagnostic(parameterRebindInBlockMessage(rawName), 'error', loc));
+    }
+  }
+
 
   constructor(tokens: Token[], file: string, errors: CompilerDiagnostic[] = []) {
     this.tokens = tokens;
@@ -883,6 +924,14 @@ class PyParser {
       ));
     }
 
+    // F-0428 (round 2): a loop variable named like a property.
+    const propNames = new Set(properties.map((p) => p.name));
+    for (const lv of this.loopVars) {
+      if (propNames.has(lv.name)) {
+        this.errors.push(makeDiagnostic(loopVariableRebindMessage(lv.raw), 'error', lv.loc));
+      }
+    }
+
     // Auto-generate constructor if not provided
     if (!constructor) {
       constructor = this.autoGenerateConstructor(properties);
@@ -1041,6 +1090,7 @@ class PyParser {
     this.expect('(');
     const params = this.parseParams();
     this.expect(')');
+    this.methodParams = new Set(params.map(p => p.name));
 
     // Optional return type annotation: -> Type
     let declaredReturn: TypeNode | undefined;
@@ -1178,6 +1228,7 @@ class PyParser {
   private parseStatements(): Statement[] {
     const stmts: Statement[] = [];
 
+    this.blockDepth++;
     while (this.peek().type !== 'DEDENT' && this.peek().type !== 'eof') {
       this.skipNewlines();
       if (this.peek().type === 'DEDENT' || this.peek().type === 'eof') break;
@@ -1187,6 +1238,7 @@ class PyParser {
       this.expectStatementEnd();
       this.skipNewlines();
     }
+    this.blockDepth--;
 
     return stmts;
   }
@@ -1362,6 +1414,18 @@ class PyParser {
 
     const iterVar = this.advance(); // loop variable
     const varName = this.declareBinding(iterVar.value);
+    // F-0428: Python keeps the loop variable bound after the loop; Rúnar
+    // scopes it to the body. A loop variable that names an existing local or
+    // parameter would leave reads after the loop on the old value: refuse it.
+    if (this.declaredLocals.has(varName) || this.methodParams.has(varName)) {
+      this.errors.push(makeDiagnostic(
+        loopVariableRebindMessage(iterVar.value),
+        'error',
+        { file: this.file, line: iterVar.line, column: iterVar.column },
+      ));
+    } else {
+      this.loopVars.push({ name: varName, raw: iterVar.value, loc: { file: this.file, line: iterVar.line, column: iterVar.column } });
+    }
 
     this.expect('in');
     this.expect('range');
@@ -1550,6 +1614,10 @@ class PyParser {
       if (this.match('=')) {
         init = this.parseExpression();
       } else {
+        // F-0260: a bare annotation `fee: Bigint` binds nothing in Python and
+        // is refused (spec/grammar.md requires an initializer); the zero
+        // placeholder only keeps the AST well-formed after the error.
+        this.errors.push(makeDiagnostic(missingInitializerMessage(rawName), 'error', loc));
         init = { kind: 'bigint_literal', value: 0n };
       }
       const name = this.declareBinding(rawName);
@@ -1557,6 +1625,7 @@ class PyParser {
       if (this.declaredLocals.has(name)) {
         return { kind: 'assignment', target: { kind: 'identifier', name }, value: init, sourceLocation: loc };
       }
+      this.refuseParameterRebindInBlock(name, rawName, loc);
       this.declaredLocals.add(name);
       return {
         kind: 'variable_decl',
@@ -1580,6 +1649,7 @@ class PyParser {
       if (this.declaredLocals.has(name)) {
         return { kind: 'assignment', target: { kind: 'identifier', name }, value, sourceLocation: loc };
       }
+      this.refuseParameterRebindInBlock(name, rawName, loc);
       this.declaredLocals.add(name);
       return {
         kind: 'variable_decl',
@@ -1968,9 +2038,19 @@ class PyParser {
         this.advance(); // '.'
         this.advance(); // 'fromhex'
         this.expect('(');
-        const strTok = this.advance(); // string literal
+        const strTok = this.current();
+        const strLoc = { file: this.file, line: strTok.line, column: strTok.column };
+        // F-0432: only a str literal. An identifier, a number, a bytes
+        // literal or an empty call used to be taken as hex text.
+        if (strTok.type !== 'string') {
+          this.errors.push(makeDiagnostic(PY_FROMHEX_STRING_LITERAL, 'error', strLoc));
+          if (strTok.type !== ')') this.advance();
+          this.expect(')');
+          return { kind: 'bytestring_literal', value: '', sourceLocation: strLoc };
+        }
+        this.advance(); // string literal
         this.expect(')');
-        return { kind: 'bytestring_literal', value: strTok.value, sourceLocation: { file: this.file, line: strTok.line, column: strTok.column } };
+        return { kind: 'bytestring_literal', value: strTok.value, sourceLocation: strLoc };
       }
     }
 
@@ -1996,8 +2076,12 @@ class PyParser {
       return { kind: 'identifier', name, sourceLocation: { file: this.file, line: tok.line, column: tok.column } };
     }
 
-    // None -> 0
+    // X-0014: None as a value is refused (it used to read as 0, so
+    // `fee = None` made `assert(paid >= fee)` into `paid >= 0`); the zero
+    // placeholder only keeps the AST well-formed after the error. The `-> None`
+    // return annotation is parsed as a type, not here.
     if (tok.type === 'None') {
+      this.errors.push(makeDiagnostic(PY_NONE_VALUE, 'error', { file: this.file, line: tok.line, column: tok.column }));
       this.advance();
       return { kind: 'bigint_literal', value: 0n };
     }
@@ -2031,6 +2115,10 @@ export function parsePythonSource(source: string, fileName: string): ParseResult
   // R-146: this function is exported from the package index, so the
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
   assertSourceWithinLimits(source, 'parsePythonSource');
+  // X-0008: the dispatcher's separator refusal, here too (a lone CR stays a
+  // line break on .runar.py: X-0006).
+  const sep = loneCarriageReturnResult(source, fileName, true);
+  if (sep) return sep;
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, fileName, errors);
   const parser = new PyParser(tokens, fileName, errors);

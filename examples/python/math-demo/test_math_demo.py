@@ -66,7 +66,7 @@ def test_safediv_rejects_zero():
     # On-chain the script VERIFYs the divisor is non-zero, so the call fails;
     # the Python mock refuses too rather than inventing a value (F-134).
     c = MathDemo(value=10)
-    with pytest.raises(ZeroDivisionError):
+    with pytest.raises(ZeroDivisionError, match="safediv: division by zero"):
         c.divide_by(0)
     assert c.value == 10
 

@@ -32,7 +32,7 @@ export { txToTransactionData } from './providers/provider.js';
 
 // Signers
 export { LocalSigner, MockSigner, ExternalSigner, WalletSigner } from './signers/index.js';
-export type { Signer, SignCallback, WalletSignerOptions } from './signers/index.js';
+export type { Signer, SignCallback, WalletSignerOptions, LocalSignerNetwork, LocalSignerOptions } from './signers/index.js';
 
 // Contract
 export {
@@ -40,6 +40,7 @@ export {
   encodeArg,
   encodePushData,
   encodeScriptNumber,
+  patchCodePartLenSlots,
   EMPTY_SIG,
   isEmptySig,
   isLikelyOrCheckSigMethod,
@@ -85,6 +86,7 @@ export { buildP2PKHScript, extractConstructorArgs, matchesArtifact, pubkeyToPKH 
 // Spend-safety (NEW-005): @bsv/sdk's `Spend` mutates the scripts it executes,
 // so any harness that replays a live transaction must detach them first.
 export { detachLockingScript, detachUnlockingScript } from './spend-safety.js';
+export { NullFailSpend } from './nullfail-spend.js';
 
 // Verification-descriptor resolution (value-dependent half of the artifact's
 // constructorSlots/stateFields/templateDigest descriptors)

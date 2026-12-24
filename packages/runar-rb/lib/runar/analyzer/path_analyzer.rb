@@ -84,8 +84,10 @@ module Runar
         out
       end
 
-      # For a path-traversal: given the opcodes and a choices vector (in
-      # source order of IF/NOTIF), collect the opcodes that execute. The
+      # For a path-traversal: given the opcodes and a choices vector,
+      # collect the opcodes that execute. Per spec §7.4 the vector is
+      # consumed by a serial cursor in the order IF/NOTIFs are dynamically
+      # encountered; IF/NOTIFs inside a skipped body consume nothing. The
       # IF/NOTIF/ELSE/ENDIF themselves are NOT included.
       def self.collect_path_opcodes(ops, choices)
         result = []
@@ -145,11 +147,9 @@ module Runar
                   end
                 end
               end
-              # Still need to skip past any IF/NOTIF inside the THEN
-              # body for the choice_idx counter. Count nested IFs in
-              # the skipped THEN region.
-              then_end = else_idx >= 0 ? else_idx : endif_idx
-              choice_idx += count_ifs(ops, i + 1, then_end)
+              # IF/NOTIFs inside the skipped THEN body are never
+              # encountered, so they do NOT advance choice_idx
+              # (spec §7.4 consumption model; F-0151).
               i = endif_idx + 1
             end
           else
@@ -159,16 +159,6 @@ module Runar
         end
 
         result
-      end
-
-      # Helper: count IF/NOTIF in range [from, to).
-      def self.count_ifs(ops, from, to)
-        c = 0
-        (from...to).each do |k|
-          b = ops[k][:opcode]
-          c += 1 if b == 0x63 || b == 0x64
-        end
-        c
       end
 
       # Helper: is this op a control-flow marker?
@@ -217,8 +207,7 @@ module Runar
               end
             end
           end
-          then_end = else_idx >= 0 ? else_idx : endif_idx
-          consumed += count_ifs(ops, i + 1, then_end)
+          # Skipped THEN-body IF/NOTIFs consume no choice (spec §7.4; F-0151).
         end
         [result, consumed]
       end

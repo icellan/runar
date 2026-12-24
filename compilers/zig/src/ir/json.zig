@@ -11,8 +11,10 @@ const reserved_names = @import("../passes/reserved_names.zig");
 const sighash_directive = @import("../frontend/sighash_directive.zig");
 const stateful_scaffold = @import("stateful_scaffold.zig");
 const synthetic_array_chain = @import("synthetic_array_chain.zig");
+const builtin_arity = @import("builtin_arity.zig");
 const rabin_key_provenance = @import("rabin_key_provenance.zig");
 const preimage_rules = @import("preimage_rules.zig");
+const sighash_usage = @import("sighash_usage.zig");
 const continuation_rules = @import("continuation_rules.zig");
 const locktime_domain = @import("locktime_domain.zig");
 const call_depth = @import("call_depth.zig");
@@ -67,6 +69,11 @@ const ParseError = error{
     // because Zig's IR loader carries no message payload, so the name is the
     // whole diagnostic.
     InvalidLoopStart,
+    // F-0415: a `loop.step` other than 1 or -1. This tier used to coerce any
+    // integer to its sign (0 to 1, 2 to 1, -2 to -1), compiling a different
+    // script from the one its peers compiled for the same input; no frontend
+    // can produce a non-unit step.
+    InvalidLoopStep,
     // N-071: a public method whose body does not END with an assert (or an if
     // whose arms both do, or a terminal raw_script with out_arity 1). The
     // shared message is in required_fields.lastDiagnostic().
@@ -92,6 +99,9 @@ const ParseError = error{
     // leaves that are not one expansion). Message in lastDiagnostic().
     SyntheticArrayChainMalformed,
     RabinKeyProvenance,
+    // F-0018: a builtin call whose argument count the builtin does not take
+    // (the peers' loader arity table). Message in lastDiagnostic().
+    BuiltinArityMismatch,
     PreimageRuleViolation,
     // D18: a stateful public method writes state behind raw outputs only.
     // Message in lastDiagnostic().
@@ -99,6 +109,10 @@ const ParseError = error{
     // D26: a public method compares the locktime against a lower bound on
     // a path with no asserted domain pin. Message in lastDiagnostic().
     LocktimeDomain,
+    // F-0128: a public method's declared sigHashType zeroes a preimage field
+    // it reads, or does not commit to outputs it binds. Message in
+    // lastDiagnostic().
+    SighashUsageViolation,
     /// D25: a StatefulSmartContract continuation not bound to its input
     /// (stateful_scaffold.checkContinuationBinding).
     ContinuationUnbound,
@@ -157,6 +171,18 @@ fn floatToInt(comptime T: type, f: f64) ParseError!T {
     const limit: f64 = @floatFromInt(@as(u128, 1) << (bits - 1));
     if (!(f >= -limit and f < limit)) return ParseError.InvalidConstValue;
     return @intFromFloat(f);
+}
+
+/// Narrow a JSON integer to `T`, or refuse it. F-0003.
+///
+/// The integer twin of `floatToInt`. std.json hands every in-range integer
+/// over as an `i64`, and the fields it lands in are narrower (`i32` arities,
+/// `u32` chain indices). `@intCast` on a value outside the destination is
+/// illegal behaviour — a safety-checked abort in Debug/ReleaseSafe, undefined
+/// behaviour in ReleaseFast — and `"out_arity": 4294967296` is an ordinary
+/// JSON integer, so the range has to be checked BEFORE the narrowing.
+fn narrowInt(comptime T: type, i: i64, comptime refusal: ParseError) ParseError!T {
+    return std.math.cast(T, i) orelse refusal;
 }
 
 /// Walks the raw JSON bytes and returns ParseError.MaxRecursionDepthExceeded
@@ -427,6 +453,14 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
     // N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
     try checkReservedIrNames(properties, method_list.items);
 
+    // F-0018 (peers: R-163 / R-165): builtin call arity. --ir skips typecheck,
+    // and stack lowering pushes every argument while the emitter consumes a
+    // fixed number, so a surplus argument shifts every later stack pick. See
+    // builtin_arity.zig.
+    for (method_list.items) |m| {
+        builtin_arity.check(m.name, m.body) catch return ParseError.BuiltinArityMismatch;
+    }
+
     // N-071: --ir skips passes/validate.zig, whose ends-with-assert rule is
     // what makes a public method's script a covenant. Stack lowering leaves
     // the method's last binding as the script result, so `"body": []`
@@ -521,6 +555,10 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
 
     const effective_class = try checkParentClassRules(parent_class, properties, method_list.items);
     try checkNoIllegalPropertyWrites(properties, method_list.items);
+    // F-0171: see checkNoInjectedParamBindings.
+    for (method_list.items) |m| {
+        try checkNoInjectedParamBindings(m.body, m.name, effective_class == .stateful_smart_contract);
+    }
     // N-101: a StatefulSmartContract (declared or inferred) must carry exactly
     // the scaffolding the frontend injects. See stateful_scaffold.zig.
     if (effective_class == .stateful_smart_contract) {
@@ -557,6 +595,12 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
     // stateful programs alike; see locktime_domain.zig).
     locktime_domain.check(allocator, method_list.items) catch |err| switch (err) {
         error.LocktimeDomain => return ParseError.LocktimeDomain,
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    // F-0128: IR input skips the validator's @sighash field-usage rules
+    // (#123); see sighash_usage.zig.
+    sighash_usage.check(allocator, method_list.items, effective_class == .stateful_smart_contract) catch |err| switch (err) {
+        error.SighashUsageViolation => return ParseError.SighashUsageViolation,
         error.OutOfMemory => return error.OutOfMemory,
     };
     // D25: a StatefulSmartContract's continuations must be bound to their
@@ -699,6 +743,82 @@ fn checkWrites(bindings: []const types.ANFBinding, method: []const u8, propertie
                 try checkWrites(v.@"else", method, properties);
             },
             .loop => |v| try checkWrites(v.body, method, properties),
+            else => {},
+        }
+    }
+}
+
+/// F-0171: a binding NAMED like a compiler-injected parameter is how a write
+/// to that parameter lowers (`txPreimage = fake` binds `txPreimage`), and
+/// every later load_param of it then reads the binding, the auto-injected
+/// continuation check included. No lowering mints one. Shared sentence with
+/// passes/validate.zig.
+fn checkNoInjectedParamBindings(bindings: []const types.ANFBinding, method: []const u8, stateful: bool) ParseError!void {
+    for (bindings) |b| {
+        if (types.isInjectedParamName(b.name, stateful)) {
+            required_fields.setDiag(
+                "IR validation: method '{s}': cannot assign to compiler-injected parameter '{s}'; it is read-only",
+                .{ method, b.name },
+            );
+            return ParseError.IllegalPropertyWrite;
+        }
+        switch (b.value) {
+            .@"if" => |v| {
+                try checkNoInjectedParamBindings(v.then, method, stateful);
+                try checkNoInjectedParamBindings(v.@"else", method, stateful);
+            },
+            .loop => |v| try checkNoInjectedParamBindings(v.body, method, stateful),
+            else => {},
+        }
+    }
+}
+
+/// F-0173 (CL-BUG-078): stack lowering used to resolve a `method_call` that
+/// names no private method as the BUILTIN of that name, as if the node were a
+/// `call`. Every IR rule that guards a builtin (F-286 Rabin key provenance, D14
+/// extractors, D26 locktime pin, arity, `super` only in the constructor) is
+/// keyed on kind `call`, so the `method_call` spelling compiled past all of
+/// them to the same bytes (a spender-supplied Rabin modulus forged any
+/// signature). The lowerer now refuses that fall-through itself (the source
+/// path reaches it through `this.<publicName>(...)`); this gate refuses it
+/// earlier on IR input, at any depth, in every method, naming the method. No
+/// name is exempt: `this.getStateScript()` lowers to the `get_state_script`
+/// kind, never to a `method_call`. Shared diagnostic, 7 tiers.
+/// The error tag only routes the diagnostic to main.zig's printer (as F-0171
+/// reuses IllegalPropertyWrite); the text is in required_fields' channel.
+/// Run by main.zig's compileFromIR beside F-0164's ref-scope rule, not inside
+/// parseANFProgram, whose unit tests parse semantically incomplete fragments.
+pub fn assertMethodCallTargets(methods: []const types.ANFMethod) ParseError!void {
+    for (methods) |m| {
+        try checkMethodCallTargets(m.body, m.name, methods);
+    }
+}
+
+fn checkMethodCallTargets(bindings: []const types.ANFBinding, method: []const u8, methods: []const types.ANFMethod) ParseError!void {
+    for (bindings) |b| {
+        switch (b.value) {
+            .method_call => |mc| {
+                var private = false;
+                for (methods) |m| {
+                    if (!m.is_public and !std.mem.eql(u8, m.name, "constructor") and std.mem.eql(u8, m.name, mc.method)) {
+                        private = true;
+                        break;
+                    }
+                }
+                if (!private) {
+                    required_fields.setDiag(
+                        "IR validation: method '{s}': method_call '{s}' does not name a private method of this contract; " ++
+                            "a builtin is a 'call', where the IR rules that guard it apply",
+                        .{ method, mc.method },
+                    );
+                    return ParseError.BuiltinArityMismatch;
+                }
+            },
+            .@"if" => |v| {
+                try checkMethodCallTargets(v.then, method, methods);
+                try checkMethodCallTargets(v.@"else", method, methods);
+            },
+            .loop => |v| try checkMethodCallTargets(v.body, method, methods),
             else => {},
         }
     }
@@ -989,12 +1109,12 @@ fn parseRawScript(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !types.
 
     const in_arity_val = obj.get("in_arity") orelse return ParseError.MissingField;
     const in_arity: i32 = switch (in_arity_val) {
-        .integer => |i| @intCast(i),
+        .integer => |i| try narrowInt(i32, i, ParseError.InvalidConstValue),
         .float => |f| blk: {
             const i: i64 = try floatToInt(i64, f);
             const roundtrip: f64 = @floatFromInt(i);
             if (roundtrip != f) return ParseError.InvalidConstValue;
-            break :blk @intCast(i);
+            break :blk try narrowInt(i32, i, ParseError.InvalidConstValue);
         },
         else => return ParseError.UnexpectedValueType,
     };
@@ -1002,12 +1122,12 @@ fn parseRawScript(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !types.
 
     const out_arity_val = obj.get("out_arity") orelse return ParseError.MissingField;
     const out_arity: i32 = switch (out_arity_val) {
-        .integer => |i| @intCast(i),
+        .integer => |i| try narrowInt(i32, i, ParseError.InvalidConstValue),
         .float => |f| blk: {
             const i: i64 = try floatToInt(i64, f);
             const roundtrip: f64 = @floatFromInt(i);
             if (roundtrip != f) return ParseError.InvalidConstValue;
-            break :blk @intCast(i);
+            break :blk try narrowInt(i32, i, ParseError.InvalidConstValue);
         },
         else => return ParseError.UnexpectedValueType,
     };
@@ -1130,6 +1250,9 @@ fn parseBinOp(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !types.ANFV
 fn parseUnaryOp(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !types.ANFValue {
     const op_str = try getString(obj, "op");
     const operand = try getString(obj, "operand");
+    // F-0414: only `-`, `!` and `~` exist. Anything else used to load and
+    // then lower as the identity (no opcode), dropping a negation.
+    if (types.UnaryOperator.fromTsString(op_str) == null) return ParseError.InvalidOperator;
 
     return .{ .unary_op = .{
         .op = try allocator.dupe(u8, op_str),
@@ -1299,9 +1422,12 @@ fn parseLoop(allocator: std.mem.Allocator, obj: std.json.ObjectMap, depth: u32, 
     // `null` still means "absent", matching Go (a JSON null into a
     // non-pointer `int` field leaves it at the zero value, which this
     // tier's own post-unmarshal default then turns into 1).
+    // F-0415: only 1 and -1 are steps. Any other integer (and the float arm,
+    // which can only see 1.0 / -1.0 if anything) is refused rather than
+    // reduced to its sign.
     const step: i8 = if (obj.get("step")) |v| switch (v) {
-        .integer => |i| if (i < 0) @as(i8, -1) else 1,
-        .float => |f| if (f < 0) @as(i8, -1) else 1,
+        .integer => |i| if (i == 1) @as(i8, 1) else if (i == -1) @as(i8, -1) else return ParseError.InvalidLoopStep,
+        .float => |f| if (f == 1) @as(i8, 1) else if (f == -1) @as(i8, -1) else return ParseError.InvalidLoopStep,
         .null => 1,
         else => return ParseError.UnexpectedValueType,
     } else 1;
@@ -1430,7 +1556,7 @@ fn getOptionalI32(obj: std.json.ObjectMap, key: []const u8) i32 {
 fn getU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
     const val = obj.get(key) orelse return ParseError.MissingField;
     return switch (val) {
-        .integer => |i| if (i < 0) ParseError.UnexpectedValueType else @intCast(i),
+        .integer => |i| narrowInt(u32, i, ParseError.UnexpectedValueType),
         else => ParseError.UnexpectedValueType,
     };
 }

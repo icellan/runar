@@ -44,11 +44,12 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     bare_java_property_assignment_message,
+    UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -295,6 +296,7 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
 
         # Block comments (including /** ... */ javadoc)
         if ch == "/" and pos + 1 < n and source[pos + 1] == "*":
+            cl, cc = line, col
             pos += 2
             col += 2
             while pos + 1 < n and not (source[pos] == "*" and source[pos + 1] == "/"):
@@ -307,6 +309,11 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
             if pos + 1 < n:
                 pos += 2  # consume */
                 col += 2
+            else:
+                # F-0386: an unclosed comment swallows the rest of the file
+                # and is reported at its opening `/*` (it used to end silently).
+                pos = n
+                lex.append(lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, cl, cc))
             continue
 
         l = line
@@ -498,6 +505,36 @@ _COMPOUND_OPS = {
 }
 
 
+# F-0363: the Rúnar byte-string types that carry a static ``fromHex`` in the
+# Java surface (runar.lang.types.*).
+_JAVA_BYTESTRING_FACTORY_TYPES = frozenset({
+    "ByteString", "PubKey", "Sig", "Addr", "Sha256", "Sha256Digest", "Ripemd160",
+    "Point", "P256Point", "P384Point", "SigHashPreimage", "RabinSig", "RabinPubKey", "OpCodeType",
+})
+
+
+def _is_bytestring_factory_receiver(obj) -> bool:
+    """F-0363: ``T`` or ``runar.lang.types.T`` with ``T`` a byte-string type."""
+    if isinstance(obj, Identifier):
+        return obj.name in _JAVA_BYTESTRING_FACTORY_TYPES
+    return (isinstance(obj, MemberExpr)
+            and obj.property in _JAVA_BYTESTRING_FACTORY_TYPES
+            and isinstance(obj.object, MemberExpr) and obj.object.property == "types"
+            and isinstance(obj.object.object, MemberExpr) and obj.object.object.property == "lang"
+            and isinstance(obj.object.object.object, Identifier)
+            and obj.object.object.object.name == "runar")
+
+
+class _JavaConstructorMember:
+    """F-0358: marks the member parsed from the class-name constructor
+    syntax, so an ordinary method named ``constructor`` cannot become it."""
+
+    __slots__ = ("node",)
+
+    def __init__(self, node: MethodNode):
+        self.node = node
+
+
 class _JavaParseError(Exception):
     """Raised on unrecoverable parse errors; bubbles up to parse_java."""
 
@@ -609,11 +646,11 @@ class _JavaParser:
                 "StatefulSmartContract, or UnsafeSmartContract"
             )
 
-        # Ignore implements clause entirely.
+        # Ignore the `implements T, U` clause. F-0360: the list is parsed,
+        # not skipped to the next `{`, so stray tokens are refused.
         if self.check(TOK_IMPLEMENTS):
             self.advance()
-            while not self.check(TOK_LBRACE) and not self.check(TOK_EOF):
-                self.advance()
+            self._skip_type_name_list(generics=True)
 
         self.expect(TOK_LBRACE, "'{'")
 
@@ -627,17 +664,25 @@ class _JavaParser:
                 continue
             if isinstance(member, PropertyNode):
                 properties.append(member)
+            elif isinstance(member, _JavaConstructorMember):
+                if constructor is not None:
+                    raise _JavaParseError(
+                        f"{class_name} has more than one constructor"
+                    )
+                constructor = member.node
             elif isinstance(member, MethodNode):
-                if member.name == "constructor":
-                    if constructor is not None:
-                        raise _JavaParseError(
-                            f"{class_name} has more than one constructor"
-                        )
-                    constructor = member
-                else:
-                    methods.append(member)
+                # F-0358: an ordinary method, even one spelled `constructor`
+                # (refused at its declaration), never becomes the constructor.
+                methods.append(member)
 
         self.expect(TOK_RBRACE, "'}'")
+
+        # F-0758: one class per file. A stray `;` declares nothing (as in javac).
+        while self.check(TOK_SEMI):
+            self.advance()
+        if not self.check(TOK_EOF):
+            self.errors.append(Diagnostic(
+                message=JAVA_EXTRA_TOP_LEVEL_DECLARATION, severity=Severity.ERROR, loc=self.loc()))
 
         if constructor is None:
             constructor = self._synthetic_constructor(properties, class_loc)
@@ -798,6 +843,13 @@ class _JavaParser:
                     self.advance()
             if records is not None and name:
                 records.append((name, self.tokens[arg_start:self.pos], start_loc))
+            if not validate and name == "Sighash":
+                # F-0763: validate=False is the class-level and parameter
+                # position, which carries no sighash metadata; a `@Sighash`
+                # there annotates no method.
+                self.errors.append(Diagnostic(
+                    message=lost_directive_message("@sighash"),
+                    severity=Severity.ERROR, loc=start_loc))
             if validate and name and name not in self._KNOWN_ANNOTATIONS:
                 self.errors.append(Diagnostic(
                     message=f"unsupported annotation @{name}",
@@ -854,11 +906,14 @@ class _JavaParser:
             if embed_loc is not None:
                 self.errors.append(Diagnostic(
                     message=lost_directive_message("@embedAlways"), severity=Severity.ERROR, loc=embed_loc))
-            return ctor
+            # F-0358: the member kind travels with the node; the class loop
+            # must not re-derive it from the name.
+            return _JavaConstructorMember(ctor)
 
         # Otherwise it's a field or method. Both start with a type then a name.
         # If the token after the type+name is `(`, it's a method; else a field.
         start_pos = self.pos
+        type_tok = self.peek()
         try:
             type_node = self._parse_type()
         except _JavaParseError:
@@ -885,6 +940,16 @@ class _JavaParser:
                 self.errors.append(Diagnostic(
                     message=static_method_message(member_name),
                     severity=Severity.ERROR, loc=loc))
+            if member_name == "constructor":
+                # F-0358: `constructor` is the AST name of the real constructor.
+                self.errors.append(Diagnostic(
+                    message=JAVA_METHOD_NAMED_CONSTRUCTOR,
+                    severity=Severity.ERROR, loc=loc))
+            if type_tok.kind in (TOK_INT_KW, TOK_LONG_KW):
+                # F-0761: `int` / `long` is not a Rúnar return type (the other
+                # six tiers refuse it); _parse_type maps it to bigint, which
+                # used to let a helper declared `int` compile.
+                type_node = CustomType(name=type_tok.value)
             method = self._parse_method(
                 member_name, type_node, is_public_ann, loc
             )
@@ -901,6 +966,12 @@ class _JavaParser:
             self.errors.append(Diagnostic(
                 message=lost_directive_message("@sighash"), severity=Severity.ERROR, loc=sighash_loc))
 
+        # F-0359: a static field is not a contract property.
+        if is_static:
+            self.errors.append(Diagnostic(
+                message=static_field_message(member_name),
+                severity=Severity.ERROR, loc=loc))
+
         # Field declaration: optional `= initializer`, then `;`.
         init_expr: Expression | None = None
         if self.match_tok(TOK_EQ):
@@ -916,10 +987,80 @@ class _JavaParser:
             source_location=loc,
         )
 
+    def _skip_type_name_list(self, generics: bool) -> None:
+        """F-0360: consume a declaration-header type list (``implements`` /
+        ``throws``): one or more comma-separated, optionally dot-qualified
+        type names, with a type-argument list when ``generics`` is set."""
+        self._pending_type_arg_closers = 0
+        while True:
+            self._skip_header_type(generics, in_args=False)
+            if self._pending_type_arg_closers > 0:
+                # `Foo<Bar>>`: a closer with no type-argument list to close.
+                self._pending_type_arg_closers = 0
+                tok = self.peek()
+                raise _JavaParseError(
+                    f"line {tok.line}:{tok.col}: unexpected '>' after a type-argument list")
+            if not self.match_tok(TOK_COMMA):
+                return
+
+    def _skip_header_type(self, generics: bool, in_args: bool) -> None:
+        """F-0360 round 2: one header type, ``Name(.Name)*`` with an optional
+        type-argument list and, inside type arguments, ``[]`` suffixes."""
+        self.expect(TOK_IDENT, "a type name")
+        while self.check(TOK_DOT) and self.peek(1).kind == TOK_IDENT:
+            self.advance()
+            self.advance()
+        if generics and self.check(TOK_LT):
+            # F-213: one counted nesting level per type-argument list
+            # (security review: `implements A<A<A<...` recursed unbounded).
+            with self._nest.nested(self.loc):
+                self._skip_type_args()
+        while (in_args and self._pending_type_arg_closers == 0
+               and self.check(TOK_LBRACKET) and self.peek(1).kind == TOK_RBRACKET):
+            self.advance()
+            self.advance()
+
+    def _skip_type_args(self) -> None:
+        """F-0360 round 2: a type-argument list ``<A, ? extends B, C<D>[]>``.
+        The first-round version counted angle brackets and stepped over every
+        other token, braces included; now each argument must be a type or a
+        wildcard. ``>>`` closes two lists (the second is owed)."""
+        self.advance()  # '<'
+        while True:
+            if self.check(TOK_QUESTION):
+                self.advance()
+                if self.check(TOK_EXTENDS) or self.check(TOK_SUPER):
+                    self.advance()
+                    self._skip_header_type(True, in_args=True)
+            else:
+                self._skip_header_type(True, in_args=True)
+            if self._pending_type_arg_closers > 0 or not self.match_tok(TOK_COMMA):
+                break
+        if self._pending_type_arg_closers > 0:
+            self._pending_type_arg_closers -= 1
+            return
+        if self.check(TOK_GT):
+            self.advance()
+            return
+        if self.check(TOK_RSHIFT):
+            self.advance()
+            self._pending_type_arg_closers = 1
+            return
+        self.expect(TOK_GT, "'>' to close a type-argument list")
+
+    def _parse_throws_clause(self) -> None:
+        """F-0360: an optional ``throws X, Y`` clause (javac accepts it; this
+        tier used to refuse every ``throws``)."""
+        tok = self.peek()
+        if tok.kind == TOK_IDENT and tok.value == "throws":
+            self.advance()
+            self._skip_type_name_list(generics=False)
+
     def _parse_constructor(self, class_name: str, loc: SourceLocation) -> MethodNode:
         # Consume class name token.
         self.advance()
         params = self._parse_params()
+        self._parse_throws_clause()
         body = self._parse_block()
         return MethodNode(
             name="constructor",
@@ -937,7 +1078,12 @@ class _JavaParser:
         loc: SourceLocation,
     ) -> MethodNode:
         params = self._parse_params()
+        self._parse_throws_clause()
         visibility = "public" if is_public_ann else "private"
+        if self.check(TOK_SEMI):
+            # F-0760: a method must have a body.
+            raise _JavaParseError(f"{self.file_name}:{self.peek().line}:{self.peek().col}: "
+                                  + java_method_without_body_message(name))
         body = self._parse_block()
         # N-331 refuses an unknown return type name; D12 FE-F4 keeps the
         # declared type on the method for the type checker.
@@ -1492,6 +1638,9 @@ class _JavaParser:
         return self._parse_postfix()
 
     def _parse_postfix(self) -> Expression:
+        # F-0363 (round 3): True while the expression so far is written with
+        # identifiers and dots alone (no parentheses, call or index anywhere).
+        name_chain = self.check(TOK_IDENT)
         expr = self._parse_primary()
         while True:
             if self.check(TOK_DOT):
@@ -1503,23 +1652,27 @@ class _JavaParser:
                 else:
                     expr = MemberExpr(object=expr, property=name_tok.value)
             elif self.check(TOK_LPAREN):
-                expr = self._parse_call(expr)
+                expr = self._parse_call(expr, name_chain)
+                name_chain = False
             elif self.check(TOK_LBRACKET):
+                name_chain = False
                 self.advance()
                 index = self._parse_expression()
                 self.expect(TOK_RBRACKET, "']'")
                 expr = IndexAccessExpr(object=expr, index=index)
             elif self.check(TOK_PLUSPLUS):
+                name_chain = False
                 self.advance()
                 expr = IncrementExpr(operand=expr, prefix=False)
             elif self.check(TOK_MINUSMINUS):
+                name_chain = False
                 self.advance()
                 expr = DecrementExpr(operand=expr, prefix=False)
             else:
                 break
         return expr
 
-    def _parse_call(self, callee: Expression) -> Expression:
+    def _parse_call(self, callee: Expression, name_chain: bool = False) -> Expression:
         # Special-case `<expr>.fromHex("...")` — the string literal is only
         # legal in this position, so we intercept it before the generic
         # expression parser rejects bare strings.
@@ -1530,7 +1683,17 @@ class _JavaParser:
             self.advance()  # (
             hex_tok = self.advance()  # string
             self.advance()  # )
-            return ByteStringLiteral(value=hex_tok.value, source_location=SourceLocation(file=self.file_name, line=hex_tok.line, column=hex_tok.col))
+            lit = ByteStringLiteral(value=hex_tok.value, source_location=SourceLocation(file=self.file_name, line=hex_tok.line, column=hex_tok.col))
+            # F-0363: only a Rúnar byte-string type may be the receiver; the
+            # fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+            # Round 3: the receiver must also be written with identifiers and
+            # dots alone, so a parenthesis anywhere in it is not dropped.
+            if not name_chain or not _is_bytestring_factory_receiver(callee.object):
+                self.errors.append(Diagnostic(
+                    message=JAVA_FROM_HEX_RECEIVER, severity=Severity.ERROR,
+                    loc=lit.source_location))
+                return CallExpr(callee=callee, args=[lit])
+            return lit
 
         # Special-case `asm("<hex>", in_arity, out_arity)` — the asm() intrinsic
         # body is the only call position where a bare String literal is legal.
@@ -1708,7 +1871,12 @@ class _JavaParser:
                 self.advance()
                 seg = self.expect(TOK_IDENT, "qualified type segment")
                 final_name = seg.value
-            # generic parameters
+            # F-0362 (round 2): `new T<...>` is generic array creation, which
+            # javac refuses; the arguments used to be skipped, so the verdict
+            # depended on the spelling of a nested `>>` closer.
+            if self.check(TOK_LT):
+                lt = self.peek()
+                raise _JavaParseError(f"line {lt.line}:{lt.col}: {JAVA_GENERIC_NEW}")
             if self.check(TOK_LT):
                 self.advance()
                 depth = 1
@@ -1729,14 +1897,27 @@ class _JavaParser:
                     self.advance()
                     radix = 10
                     if self.match_tok(TOK_COMMA):
+                        # F-0757: the radix is an integer literal from 2 to 36
+                        # (java.math.BigInteger's range). Radix 0 used to mean
+                        # int()'s prefix auto-detection, and a bare comma or a
+                        # non-literal kept radix 10.
                         num_tok = self.peek()
+                        r = None
                         if num_tok.kind == TOK_NUMBER:
-                            self.advance()
                             try:
-                                radix = int(num_tok.value, 0)
+                                r = int(num_tok.value, 0)
                             except ValueError:
-                                radix = 10
-                    self.match_tok(TOK_RPAREN)
+                                r = None
+                        if r is None or r < 2 or r > 36:
+                            raise _JavaParseError(
+                                f"line {num_tok.line}:{num_tok.col}: cannot parse "
+                                f"'new BigInteger(\"{str_tok.value}\", {num_tok.value})': "
+                                "the radix must be an integer literal from 2 to 36"
+                            )
+                        self.advance()
+                        radix = r
+                    # F-0757: the argument list must close here.
+                    self.expect(TOK_RPAREN, "')'")
                     cleaned = str_tok.value.replace("_", "")
                     try:
                         value = int(cleaned, radix)
@@ -1866,6 +2047,11 @@ def parse_java(source: str, file_name: str) -> ParseResult:
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
+    # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    from runar_compiler.frontend.parser_dispatch import lone_cr_guard_result
+    lone_cr = lone_cr_guard_result(source)
+    if lone_cr is not None:
+        return lone_cr
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_java_tokens(source, file_name, lex)), lex

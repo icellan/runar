@@ -20,6 +20,10 @@ describe('MathDemo (Move)', () => {
     const c = TestContract.fromSource(source, { value: 10n }, FILE_NAME);
     const r = c.call('divideBy', { divisor: 0n });
     expect(r.success).toBe(false);
+    // F-1262: success === false alone also accepts any unrelated failure. The
+    // interpreter names the safediv guard, and the refused call leaves the value alone.
+    expect(r.error).toBe('safediv: division by zero');
+    expect(c.state.value).toBe(10n);
   });
 
   it('percentOf computes fee correctly', () => {

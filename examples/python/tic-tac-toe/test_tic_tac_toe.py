@@ -15,7 +15,7 @@ from runar import ALICE, BOB, set_mock_continuation_amount
 PLAYER_X = ALICE.pub_key.hex()
 PLAYER_O = BOB.pub_key.hex()
 ZERO_PK = "00" * 33
-BET_AMOUNT = 1000
+BET_AMOUNT = 10000  # F-0097: join requires the input (mock extract_amount = 10000) to equal the bet
 
 
 def wrap_hash_outputs_n246(hash_bytes):

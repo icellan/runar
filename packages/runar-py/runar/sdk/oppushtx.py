@@ -27,6 +27,9 @@ SIGHASH_ALL_FORKID = 0x41
 # hashSequence / hashOutputs) with this under the relaxed sighash flags.
 _ZERO32 = b'\x00' * 32
 
+# F-0321: the largest satoshis value any tier accepts (int64 max).
+_MAX_SATOSHIS = (1 << 63) - 1
+
 
 def compute_op_push_tx(
     tx_hex: str,
@@ -94,6 +97,14 @@ def _op_push_tx_preimage_bytes(
     code_separator_index: int,
     sig_hash_type: int,
 ) -> bytes:
+    # F-0321: the sighash type must be one byte with the FORKID bit set. A type
+    # without FORKID (e.g. 0x01) can never satisfy a BSV node, and a value above
+    # 0xff used to be accepted with its appended flag byte masked (0x141 -> 0x41).
+    if (not isinstance(sig_hash_type, int) or sig_hash_type < 0
+            or sig_hash_type > 0xFF or not sig_hash_type & 0x40):
+        raise ValueError(
+            f"compute_op_push_tx: sighash type {sig_hash_type!r} is not a one-byte FORKID type"
+        )
     # N-041: the subscript is the locking script of the UTXO being spent (e.g.
     # a provider's contract UTXO). An empty one can never match the script the
     # node executes, so refuse it.
@@ -101,6 +112,13 @@ def _op_push_tx_preimage_bytes(
         raise ValueError(
             f"compute_op_push_tx: refusing to build a preimage for input {input_index} "
             "with an empty subscript (scriptCode)"
+        )
+    # F-0322: -1 is the only "no separator" value. Anything below it used to be
+    # treated as "no separator" too, signing the untrimmed subscript.
+    if code_separator_index < -1:
+        raise ValueError(
+            f"compute_op_push_tx: code_separator_index {code_separator_index} is "
+            "negative (use -1 for no separator)"
         )
     # If OP_CODESEPARATOR is present, use only the script after it as scriptCode.
     effective_subscript = subscript
@@ -127,6 +145,18 @@ def _op_push_tx_preimage_bytes(
             raise ValueError(
                 f"compute_op_push_tx: refusing to build a preimage for input {input_index} "
                 "with an empty subscript (scriptCode)"
+            )
+
+        # X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+        # subscript at a place the node never does, so the preimage commits to
+        # a scriptCode the node never computes. The index must be one of the
+        # separators the opcode walk finds (a 0xab inside push data is data).
+        # Imported here because contract.py imports this module.
+        from runar.sdk.contract import _find_codesep_offsets
+        if code_separator_index not in _find_codesep_offsets(subscript):
+            raise ValueError(
+                f"compute_op_push_tx: code_separator_index {code_separator_index} "
+                "is not an OP_CODESEPARATOR in the subscript"
             )
     tx_bytes = bytes.fromhex(tx_hex)
     tx = _parse_raw_tx(tx_bytes)
@@ -232,6 +262,21 @@ def _bip143_preimage(
     satoshis: int,
     sig_hash_type: int = SIGHASH_ALL_FORKID,
 ) -> bytes:
+    # F-0321: a negative index used to alias the LAST input (Python negative
+    # indexing) and build -- and sign -- that input's preimage instead.
+    if not 0 <= input_index < len(tx['inputs']):
+        raise ValueError(
+            f"BIP-143 preimage: input index {input_index} out of range "
+            f"({len(tx['inputs'])} inputs)"
+        )
+    # F-0321: one rule in every tier: 0 <= satoshis <= 2^63 - 1 (the int64
+    # range the typed tiers take). A negative amount, or one at or above 2^64,
+    # used to die in struct.pack with struct.error.
+    if not 0 <= satoshis <= _MAX_SATOSHIS:
+        raise ValueError(
+            f"BIP-143 preimage: satoshis {satoshis} is outside [0, 2^63 - 1]"
+        )
+
     base = sig_hash_type & 0x1F
     acp = (sig_hash_type & 0x80) != 0
 
@@ -301,10 +346,23 @@ def _bip143_preimage(
 # ---------------------------------------------------------------------------
 
 def _parse_raw_tx(data: bytes) -> dict:
+    """The SDK's one raw-transaction parser (F-0332).
+
+    Used by the OP_PUSH_TX builder, MockProvider's structural broadcast check,
+    LocalSigner's fallback backend and the wallet module. Every read is
+    bounds-checked and every byte must be consumed: a short read raises
+    "transaction hex too short", and bytes after the locktime raise "trailing".
+    The wallet and local_signer modules used to carry their own copies; the
+    wallet one (like this one) sliced without checking and so read a SHORT
+    script when the declared length ran past the end, and all three accepted
+    trailing bytes.
+    """
     offset = 0
 
     def read(n: int) -> bytes:
         nonlocal offset
+        if n > len(data) - offset:
+            raise ValueError('raw transaction: transaction hex too short')
         result = data[offset:offset + n]
         offset += n
         return result
@@ -351,6 +409,10 @@ def _parse_raw_tx(data: bytes) -> dict:
         outputs.append({'satoshis': sats, 'script': script})
 
     locktime = read_u32()
+    if offset != len(data):
+        raise ValueError(
+            f'raw transaction: {len(data) - offset} trailing byte(s) after the locktime'
+        )
 
     return {
         'version': version,

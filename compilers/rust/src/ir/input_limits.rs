@@ -237,9 +237,12 @@ pub fn assert_no_json_floats(data: &[u8]) -> Option<IRFloatValueError> {
 /// and `parse_const_value` then saturated the double to `i128::MAX`.
 ///
 /// This rewrites, in the raw text, every bare integer that is the value of a
-/// `"value"` or `"initialValue"` member and does not fit an `i64` into the
-/// sanctioned `"<decimal>n"` string, which `parse_const_value` already reads
-/// exactly. Narrower than enabling `arbitrary_precision`, which is
+/// `"value"`, `"initialValue"` or (loop) `"start"` member and does not fit an
+/// `i64` into the sanctioned `"<decimal>n"` string, which `parse_const_value`
+/// already reads exactly. F-0090: `start` was missing, so a bare 2^70+1 loop
+/// start was rounded to 2^70 (Go and Python keep every digit), and once the
+/// object entry's checks ran over the program's re-serialization the IR-file
+/// path refused it as a "floating-point number" the file did not contain. Narrower than enabling `arbitrary_precision`, which is
 /// crate-wide and breaks numbers inside serde's internally tagged and
 /// untagged enums — the shape `ANFValue` uses.
 ///
@@ -293,7 +296,7 @@ pub fn quote_wide_integer_constants(json: &str) -> Option<String> {
                 };
                 let token = &json[start..i];
                 let digits = token.strip_prefix('-').unwrap_or(token);
-                if matches!(key, Some("value") | Some("initialValue"))
+                if matches!(key, Some("value") | Some("initialValue") | Some("start"))
                     && !digits.is_empty()
                     && digits.bytes().all(|c| c.is_ascii_digit())
                     && token.parse::<i64>().is_err()

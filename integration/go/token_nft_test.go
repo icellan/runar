@@ -10,8 +10,6 @@ import (
 	"runar-integration/helpers"
 
 	runar "github.com/icellan/runar/packages/runar-go"
-
-	"github.com/bsv-blockchain/go-sdk/script"
 )
 
 var nftArtifact *runar.RunarArtifact
@@ -311,49 +309,13 @@ func TestNFT_WrongOwner_Rejected(t *testing.T) {
 	}
 	t.Logf("deployed: %s", deployTxid)
 
-	// --- Raw spending path: attacker tries to burn ---
-
-	contractUTXO := contract.GetCurrentUtxo()
-	if contractUTXO == nil {
-		t.Fatalf("no current UTXO after deploy")
-	}
-
-	// Attacker tries to burn — should fail checkSig
-	spendTx, err := helpers.BuildSpendTx(
-		&helpers.UTXO{
-			Txid:     contractUTXO.Txid,
-			Vout:     contractUTXO.OutputIndex,
-			Satoshis: contractUTXO.Satoshis,
-			Script:   contractUTXO.Script,
+	// burn(sig) through the SDK, exactly as TestNFT_Burn does it, paying the
+	// attacker. The attacker's signature must be refused and the owner's
+	// accepted for the SAME transaction: see assertOnlyOwnerSigSpends (F-0013).
+	callOpts := &runar.CallOptions{
+		TerminalOutputs: []runar.TerminalOutput{
+			{ScriptHex: attacker.P2PKHScript(), Satoshis: 4500},
 		},
-		attacker.P2PKHScript(),
-		4500,
-	)
-	if err != nil {
-		t.Fatalf("build spend: %v", err)
 	}
-
-	sigHex, err := helpers.SignInput(spendTx, 0, attacker.PrivKey)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	sigBytes, _ := hex.DecodeString(sigHex)
-
-	opPushTxSigHex, preimageHex, err := helpers.SignOpPushTx(spendTx, 0)
-	if err != nil {
-		t.Fatalf("op_push_tx: %v", err)
-	}
-	opPushTxSigBytes, _ := hex.DecodeString(opPushTxSigHex)
-	preimageBytes, _ := hex.DecodeString(preimageHex)
-
-	// Unlocking: <opPushTxSig> <sig> <txPreimage> <methodIndex=1>
-	unlockHex := helpers.EncodePushBytes(opPushTxSigBytes) +
-		helpers.EncodePushBytes(sigBytes) +
-		helpers.EncodePushBytes(preimageBytes) +
-		helpers.EncodeMethodIndex(1)
-
-	unlockScript, _ := script.NewFromHex(unlockHex)
-	spendTx.Inputs[0].UnlockingScript = unlockScript
-
-	helpers.AssertTxRejected(t, spendTx.Hex())
+	assertOnlyOwnerSigSpends(t, contract, provider, "burn", []interface{}{nil}, callOpts, owner, attacker)
 }

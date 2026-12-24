@@ -397,6 +397,51 @@ const TEST_SPECS: TestSpec[] = [
       { type: 'boolean', value: 'false' },
     ],
   },
+  // F-0473: mutable `boolean` state fields seeded by INITIALIZERS (true and
+  // false in one contract, a constructor-seeded bigint between them). The
+  // Zig SDK refused this shape (it matched only the spelling `bool`).
+  {
+    name: 'state-boolean-initializer',
+    source: 'conformance/sdk-output/contracts/StatefulFlagInitializer.runar.ts',
+    constructorArgs: [{ type: 'bigint', value: '7' }],
+  },
+  // F-0182: a constructor-seeded state field must be seeded from the argument
+  // at `stateFields[].ctorParamIndex`, never from `index` (a declaration
+  // position that counts initialized properties) nor by name (the parameter
+  // can be renamed, or cross another property). Each deploys count = 1 /
+  // owner = A; the pre-fix SDKs deployed 99 / the backup key.
+  {
+    name: 'state-index-after-initializer',
+    source: 'conformance/sdk-output/contracts/StateIndexAfterInitializer.runar.ts',
+    constructorArgs: [
+      { type: 'bigint', value: '1' },
+      { type: 'bigint', value: '99' },
+    ],
+  },
+  {
+    name: 'state-index-owner-backup',
+    source: 'conformance/sdk-output/contracts/StateIndexOwnerBackup.runar.ts',
+    constructorArgs: [
+      { type: 'PubKey', value: '02' + '11'.repeat(32) },
+      { type: 'PubKey', value: '03' + '22'.repeat(32) },
+    ],
+  },
+  {
+    name: 'state-index-renamed-param',
+    source: 'conformance/sdk-output/contracts/StateIndexRenamedParam.runar.ts',
+    constructorArgs: [
+      { type: 'bigint', value: '1' },
+      { type: 'bigint', value: '99' },
+    ],
+  },
+  {
+    name: 'state-index-crossed-param',
+    source: 'conformance/sdk-output/contracts/StateIndexCrossedParam.runar.ts',
+    constructorArgs: [
+      { type: 'bigint', value: '99' },
+      { type: 'bigint', value: '1' },
+    ],
+  },
   // F-035: the corpus's only MUTABLE RabinPubKey / RabinSig state fields.
   // Every compiler stores both as a bare 8-byte OP_NUM2BIN word (they are
   // bigint aliases); the SDKs used to push-data frame them. The values are
@@ -771,6 +816,22 @@ const TEST_SPECS: TestSpec[] = [
     constructorArgs: [
       { type: 'bigint', value: '-9999999999' },
       { type: 'bigint', value: '9999999999' },
+    ],
+  },
+  // F-0145: the Java static deploy builder (TransactionBuilder.
+  // buildDeployTransaction) used to render a stateful artifact with no state
+  // section. The Java driver now deploys every plain fixture through it; this
+  // one is the contract and args of the builder's own TS-reference vector
+  // (packages/runar-java/src/test/resources/artifacts/
+  // f0145-stateful-bytes.ts-locking.hex): bigint + ByteString + PubKey state.
+  {
+    name: 'f0145-stateful-bytes',
+    source: 'conformance/sdk-output/contracts/F0145StatefulBytes.runar.ts',
+    constructorArgs: [
+      { type: 'PubKey', value: '02' + '11'.repeat(32) },
+      { type: 'bigint', value: '7' },
+      { type: 'ByteString', value: 'deadbeefcafe' },
+      { type: 'PubKey', value: '03' + '22'.repeat(32) },
     ],
   },
 ];

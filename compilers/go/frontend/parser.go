@@ -82,6 +82,19 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 
 	lower := strings.ToLower(fileName)
 
+	// X-0007: a lone CR is refused before any tokenizer sees it (see
+	// LoneCarriageReturnMessage). Not on .runar.py (X-0006 reads it as a line
+	// break) or .runar.go (N-439/N-440: discarded inside a raw literal).
+	// X-0008: the separators VT, FF, NEL, U+2028 and U+2029 are refused on
+	// every surface, .runar.py and .runar.go included (same scan, same position
+	// rule; the lone-CR part stays off there).
+	loneCRAllowed := hasAnySuffix(lower, loneCRExemptSurfaces)
+	if fileName == "" || loneCRAllowed || hasAnySuffix(lower, loneCRSurfaces) {
+		if msg := lineBreakGuardMessage(source, loneCRAllowed); msg != "" {
+			return directiveGuardResult(msg)
+		}
+	}
+
 	// The TypeScript surface parser (Parse, the default branch) reads the
 	// `@sighash` (#123, per-method sighash type) and `@embedAlways` (#109,
 	// readonly-field DCE opt-out) directives from COMMENTS. The eight non-TS
@@ -120,6 +133,98 @@ func parseSourceDispatch(source []byte, fileName string) *ParseResult {
 		result.Errors = append(result.Errors, checkConstReassignment(result.Contract)...)
 	}
 	return result
+}
+
+// loneCRSurfaces are the surfaces on which X-0007 refuses a lone carriage
+// return (\r not followed by \n). Most of their tokenizers ended a `//` / `#`
+// comment at \n only, so a lone CR after a comment hid the next statement (a
+// checkSig assert vanished from the script) while an editor showed it on its
+// own line; the seven tiers disagreed per format. .runar.py is absent (X-0006:
+// a line break there) and so is .runar.go (N-439/N-440: discarded inside a
+// backtick raw literal; open for a user decision). Same list and message in
+// all seven tiers (TS reference: 01-parse.ts LONE_CR_SURFACES).
+var loneCRSurfaces = []string{".runar.ts", ".runar.sol", ".runar.move", ".runar.rs", ".runar.zig", ".runar.rb", ".runar.java"}
+
+// loneCRExemptSurfaces (X-0008): a lone CR is allowed there, the separators are
+// not.
+var loneCRExemptSurfaces = []string{".runar.py", ".runar.go"}
+
+func hasAnySuffix(s string, suffixes []string) bool {
+	for _, x := range suffixes {
+		if strings.HasSuffix(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// LoneCarriageReturnMessage returns the shared diagnostic for the first lone
+// CR (X-0007) or line separator (X-0008, see lineBreakGuardMessage) in source,
+// or "" when there is none.
+func LoneCarriageReturnMessage(source []byte) string {
+	return lineBreakGuardMessage(source, false)
+}
+
+// lineBreakGuardMessage scans source once for the first refused character: a
+// lone CR (\r not followed by \n; skipped when loneCRAllowed, i.e. on .runar.py
+// and .runar.go) or one of VT, FF, NEL (C2 85), U+2028 (E2 80 A8), U+2029
+// (E2 80 A9). Editors may render these as line breaks while the surface
+// tokenizers do not, which hid a statement after a comment (X-0007, X-0008).
+// Line is 1 + the number of '\n' before it; column is 1 + the bytes between
+// the last '\n' and it. "" when there is none.
+func lineBreakGuardMessage(source []byte, loneCRAllowed bool) string {
+	i, n := 0, len(source)
+	lone := false
+	var cp rune
+scan:
+	for ; i < n; i++ {
+		switch b := source[i]; {
+		case b == '\r':
+			if !loneCRAllowed && (i+1 >= n || source[i+1] != '\n') {
+				lone = true
+				break scan
+			}
+		case b == 0x0b || b == 0x0c:
+			cp = rune(b)
+			break scan
+		case b == 0xc2 && i+1 < n && source[i+1] == 0x85:
+			cp = 0x85
+			break scan
+		case b == 0xe2 && i+2 < n && source[i+1] == 0x80 && (source[i+2] == 0xa8 || source[i+2] == 0xa9):
+			cp = 0x2000 + rune(source[i+2]-0xa8) + 0x28
+			break scan
+		}
+	}
+	if i >= n {
+		return ""
+	}
+	line := 1 + bytes.Count(source[:i], []byte("\n"))
+	col := i - (bytes.LastIndexByte(source[:i], '\n') + 1) + 1
+	if lone {
+		return fmt.Sprintf(`lone carriage return (\r not followed by \n) at line %d, column %d is not allowed in a source file; use \n or \r\n line endings`, line, col)
+	}
+	return fmt.Sprintf("line separator U+%04X at line %d, column %d is not allowed in a source file", cp, line, col)
+}
+
+// loneCRGuardResult is the X-0007 / X-0008 refusal for the exported
+// per-format parsers of the loneCRSurfaces (Parse, ParseSolidity, ParseMove,
+// ParseRustMacro, ParseRuby, ParseZig, ParseJava), which ParseSource also
+// guards: like the size guard (F-177), a direct call must not get around it.
+// Nil when there is nothing to refuse.
+func loneCRGuardResult(source []byte) *ParseResult {
+	if msg := LoneCarriageReturnMessage(source); msg != "" {
+		return directiveGuardResult(msg)
+	}
+	return nil
+}
+
+// separatorGuardResult is the X-0008 refusal for ParseGoContract and
+// ParsePython: the separators only, a lone CR stays allowed there.
+func separatorGuardResult(source []byte) *ParseResult {
+	if msg := lineBreakGuardMessage(source, true); msg != "" {
+		return directiveGuardResult(msg)
+	}
+	return nil
 }
 
 // Directive markers for the fail-closed guard. `@embedAlways` is word-boundary
@@ -188,6 +293,10 @@ func Parse(source []byte, fileName string) *ParseResult {
 	// touches it, even when Parse is called directly instead of via
 	// ParseSource. F-177.
 	if res := sourceSizeGuardResult(source); res != nil {
+		return res
+	}
+	// X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+	if res := loneCRGuardResult(source); res != nil {
 		return res
 	}
 	return withNestingLimit(func() *ParseResult { return parseTsSurface(source, fileName) })
@@ -711,6 +820,18 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 			}
 		case "method_definition":
 			name := p.getMethodName(member)
+			// F-0255: a get/set accessor is not a contract method (the TS
+			// reference's getMethods() returns none). It used to become a
+			// method here: `public get x() { ... }` a spending entry point.
+			// It is ignored, and refused when `public`: its author means a
+			// spending path, which would silently not exist.
+			if accessorKind(member) != "" {
+				if hasPublicModifier(p, member) {
+					loc := p.loc(member)
+					p.errors = append(p.errors, Diagnostic{Message: PublicAccessorMsg(name), Severity: SeverityError, Loc: &loc})
+				}
+				continue
+			}
 			if name == "constructor" {
 				ctor := p.parseConstructor(member)
 				constructor = &ctor
@@ -745,6 +866,27 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 	}
 }
 
+// accessorKind returns "get" or "set" for a get/set accessor
+// method_definition, and "" for any other method.
+func accessorKind(member *sitter.Node) string {
+	for i := 0; i < int(member.ChildCount()); i++ {
+		if t := member.Child(i).Type(); t == "get" || t == "set" {
+			return t
+		}
+	}
+	return ""
+}
+
+// hasPublicModifier reports an explicit `public` on a class member.
+func hasPublicModifier(p *parseContext, member *sitter.Node) bool {
+	for i := 0; i < int(member.ChildCount()); i++ {
+		if c := member.Child(i); c.Type() == "accessibility_modifier" && p.nodeText(c) == "public" {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------------------------------------------------------------------------
 // Properties
 // ---------------------------------------------------------------------------
@@ -756,14 +898,27 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 	var typeNode TypeNode
 
 	var initializer Expression
+	isStatic := false
+	nonIdentName := false
 
 	for i := 0; i < int(node.ChildCount()); i++ {
 		child := node.Child(i)
 		switch child.Type() {
 		case "readonly":
 			isReadonly = true
+		case "static":
+			isStatic = true
 		case "property_identifier":
 			nameStr = p.nodeText(child)
+		case "string", "number", "computed_property_name":
+			// F-0176: a quoted, numeric or computed name. It used to leave
+			// nameStr empty, so the property was dropped without a word
+			// (`'count'` next to `count`).
+			if nameStr == "" && typeNode == nil {
+				nonIdentName = true
+			} else if nameStr != "" && typeNode != nil && initializer == nil {
+				initializer = p.parseExpression(child)
+			}
 		case "type_annotation":
 			typeNode = p.parseTypeAnnotation(child)
 		default:
@@ -774,6 +929,11 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 		}
 	}
 
+	if nonIdentName {
+		loc := p.loc(node)
+		p.errors = append(p.errors, Diagnostic{Message: NonIdentifierMemberNameMsg, Severity: SeverityError, Loc: &loc})
+		return nil
+	}
 	if nameStr == "" {
 		return nil
 	}
@@ -781,6 +941,13 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 	if typeNode == nil {
 		p.addError(fmt.Sprintf("property '%s' must have an explicit type annotation", nameStr))
 		typeNode = CustomType{Name: "unknown"}
+	}
+
+	// F-0176: a `static` property is not a contract property (it lives on the
+	// class; `this.x` does not read it). Dropped after its type is checked,
+	// as the TS reference does.
+	if isStatic {
+		return nil
 	}
 
 	// Issue #109: `/** @embedAlways */` (or `// @embedAlways`) directive in the
@@ -1077,6 +1244,18 @@ func (p *parseContext) parseParam(node *sitter.Node) *ParamNode {
 	var name string
 	var typ TypeNode
 
+	// F-0108: spec/grammar.md §7 allows only `Identifier ':' Type`. Every
+	// other parameter form is refused at the parameter. Before this, a default
+	// value or `?` was dropped, a modifier was skipped, and a rest or binding
+	// pattern (no `identifier` child) made the parameter vanish from the ABI.
+	loc := p.loc(node)
+	refused := false
+	refuse := func(msg string) {
+		refused = true
+		p.errors = append(p.errors, Diagnostic{Message: msg, Severity: SeverityError, Loc: &loc})
+	}
+	paramText := p.nodeText(node)
+
 	for i := 0; i < int(node.ChildCount()); i++ {
 		child := node.Child(i)
 		switch child.Type() {
@@ -1084,10 +1263,34 @@ func (p *parseContext) parseParam(node *sitter.Node) *ParamNode {
 			name = p.nodeText(child)
 		case "type_annotation":
 			typ = p.parseTypeAnnotation(child)
+		case "rest_pattern":
+			refuse(fmt.Sprintf("Parameter '%s': rest parameters are not supported in Rúnar contracts", p.nodeText(child)))
+		case "object_pattern", "array_pattern":
+			refuse(fmt.Sprintf("Parameter '%s': destructuring (binding pattern) parameters are not supported in Rúnar contracts", p.nodeText(child)))
+		case "?":
+			refuse(fmt.Sprintf("Parameter '%s': optional parameters ('?') are not supported in Rúnar contracts", paramText))
+		case "=":
+			refuse(fmt.Sprintf("Parameter '%s': default parameter values are not supported in Rúnar contracts", paramText))
+		case "accessibility_modifier", "readonly", "override_modifier":
+			refuse(fmt.Sprintf("Parameter '%s': parameter modifiers (%s) are not supported in Rúnar contracts; declare the property and assign it in the constructor", paramText, p.nodeText(child)))
+		case "this":
+			refuse(fmt.Sprintf("Parameter '%s': 'this' parameter is not supported in Rúnar contracts", paramText))
+		case "comment":
+			// Trivia inside a parameter is harmless.
+		default:
+			// Anything else (a `decorator`, or any node kind not modelled
+			// here) is not `Identifier ':' Type`: refuse it rather than
+			// ignore it.
+			refuse(fmt.Sprintf("Parameter '%s': unsupported parameter syntax (%s); Rúnar parameters must be 'name: Type'", paramText, child.Type()))
 		}
 	}
 
 	if name == "" {
+		// Rest / binding patterns are diagnosed above; any other form without
+		// a plain identifier is refused rather than silently dropped.
+		if !refused {
+			refuse(fmt.Sprintf("Parameter '%s': unsupported parameter form; Rúnar parameters must be 'name: Type'", paramText))
+		}
 		return nil
 	}
 
@@ -1194,14 +1397,21 @@ func (p *parseContext) parseGenericType(node *sitter.Node) TypeNode {
 
 	elemType := p.parseTypeExpr(typeArgs[0])
 	sizeText := p.nodeText(typeArgs[1])
+	// F-0737: the size is plain decimal digits. strconv.Atoi also takes a
+	// sign, so `FixedArray<bigint, +3>` compiled here as length 3 while the
+	// other six tiers refuse it.
 	size, err := strconv.Atoi(sizeText)
-	if err != nil || size < 0 {
+	if !fixedArraySizeDigitsRE.MatchString(sizeText) || err != nil || size < 0 {
 		p.addError(fmt.Sprintf("FixedArray size must be a positive integer literal, got '%s'", sizeText))
 		return CustomType{Name: typeName}
 	}
 
 	return FixedArrayType{Element: elemType, Length: size}
 }
+
+// fixedArraySizeDigitsRE — F-0737: a .runar.ts FixedArray size is decimal
+// digits only (no sign, no prefix, no separator).
+var fixedArraySizeDigitsRE = regexp.MustCompile(`^[0-9]+$`)
 
 // ---------------------------------------------------------------------------
 // Method body / statements
@@ -1427,6 +1637,10 @@ func (p *parseContext) parseVariableDecl(node *sitter.Node) Statement {
 		return nil
 	}
 	if initExpr == nil {
+		// F-0260: refused, as the TS reference does. The zero placeholder
+		// only keeps the AST well-formed after the error.
+		declLoc := p.loc(declarator)
+		p.errors = append(p.errors, Diagnostic{Message: MissingInitializerMsg(name), Severity: SeverityError, Loc: &declLoc})
 		initExpr = BigIntLiteral{Value: big.NewInt(0)}
 	}
 
@@ -1870,7 +2084,21 @@ func (p *parseContext) parseExpression(node *sitter.Node) Expression {
 	case "as_expression":
 		// Type assertion: ignore type, parse expression -- except that an
 		// asserted `number` is refused like a `: number` annotation (N-365).
-		if t := node.Child(int(node.ChildCount()) - 1); t != nil && t.Type() == "predefined_type" && p.nodeText(t) == "number" {
+		t := node.Child(int(node.ChildCount()) - 1)
+		// F-0806: `x as (number)` used to skip the check; unwrap parentheses.
+		for t != nil && t.Type() == "parenthesized_type" {
+			// F-0806 round 2: a comment inside the parentheses is a named
+			// `comment` child; the inner type is the first non-comment one.
+			var inner *sitter.Node
+			for i := 0; i < int(t.NamedChildCount()); i++ {
+				if c := t.NamedChild(i); c.Type() != "comment" {
+					inner = c
+					break
+				}
+			}
+			t = inner
+		}
+		if t != nil && t.Type() == "predefined_type" && p.nodeText(t) == "number" {
 			p.parseTypeExpr(t)
 		}
 		return p.parseExpression(node.Child(0))
@@ -2543,6 +2771,15 @@ func (p *parseContext) parseMemberExpression(node *sitter.Node) Expression {
 	object := p.parseExpression(objNode)
 	if object == nil {
 		object = Identifier{Name: "unknown"}
+	}
+
+	// F-0039: `(this).x`, `(this as T).x`, `this!.x`. parseExpression erases
+	// the wrappers, so a receiver that comes back as `this` IS the contract
+	// receiver. Left as a MemberExpr, a write through it was not a property
+	// write and every rule that names a property access (readonly, affine
+	// use) did not see the read.
+	if id, ok := object.(Identifier); ok && id.Name == "this" {
+		return PropertyAccessExpr{Property: propName, SourceLocation: p.loc(objNode)}
 	}
 
 	return MemberExpr{Object: object, Property: propName}

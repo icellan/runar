@@ -225,7 +225,8 @@ const STATEFUL: { name: string; src: string; headSha?: { off: string; on: string
     // folds to OP_ROT (745 -> 744 B, opcode diff is that fold only).
     // PR B (#180/#213): re-pinned, +7 B (entry width gate on `_changePKH`; 738 -> 745 B).
     // D25: re-pinned; a mutate-only contract commits under SIGHASH_SINGLE (no change segment or gate).
-    headSha: { off: 'ff46c58e02bae062', on: 'ff46c58e02bae062' },
+    // F-0027 (a2f5eb9ff): re-pinned, 703 -> 696 B; ANF no longer lifts arms that rebind a parameter.
+    headSha: { off: 'f3f4f46af02d2a4a', on: 'f3f4f46af02d2a4a' },
   },
   {
     name: 'Out',
@@ -259,8 +260,12 @@ function accepts(lockingHex: string, unlockingHex: string): boolean {
       otherInputs: [],
       outputs: [],
     }).validate();
-  } catch {
-    return false; // a thrown validation error is a failed spend
+  } catch (e) {
+    // F-0881: only the engine's own verdict counts as a refused spend. Any
+    // other throw (malformed hex, a missing context field, a harness bug) was
+    // silently scored as "the script rejected it".
+    if (e instanceof Error && /^Script evaluation error/.test(e.message)) return false;
+    throw e;
   }
 }
 

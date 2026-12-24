@@ -21,7 +21,7 @@ import (
 )
 
 func makeArtifactWithIntentWitness(prevOutInputs []int, serialised bool) *RunarArtifact {
-	stateFields := []StateField{{Name: "count", Type: "bigint", Index: 0}}
+	stateFields := []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
 
 	params := []ABIParam{
 		// One ordinary user param
@@ -54,11 +54,12 @@ func makeArtifactWithIntentWitness(prevOutInputs []int, serialised bool) *RunarA
 		},
 	}
 
-	return makeArtifact("51", abi, func(a *RunarArtifact) {
+	return makeArtifact("ab51", abi, func(a *RunarArtifact) {
 		a.ContractName = "IntentWitnessTest"
 		a.StateFields = stateFields
 		// Stateful artifact: codeSeparatorIndex=0 keeps the stateful branch
-		// active in PrepareCall without requiring real OP_CODESEPARATOR ops.
+		// active in PrepareCall. X-0043: the index must point at a real
+		// OP_CODESEPARATOR, so the script starts with one (0xab).
 		csi := 0
 		a.CodeSeparatorIndex = &csi
 	})

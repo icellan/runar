@@ -177,8 +177,8 @@ The compilation artifact (`RunarArtifact`) is the output of the full pipeline:
 
 ```json
 {
-  "version": "runar-v0.1.0",
-  "compilerVersion": "0.1.0",
+  "version": "runar-v1.0.0-rc.1",
+  "compilerVersion": "1.0.0-rc.1",
   "contractName": "P2PKH",
   "abi": { "constructor": { "params": [...] }, "methods": [...] },
   "script": "76a97c7e7e87a988ac",

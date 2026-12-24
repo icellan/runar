@@ -46,13 +46,37 @@ class MathDemoTest {
         assertEquals(BigInteger.valueOf(4), c.value);
     }
 
+    /**
+     * Fee-sensitive overdraft (F-1262): the amount alone (100) fits the balance
+     * (100); only the 10-satoshi fee (1000 bps) pushes the total to 110 > 100.
+     * Dropping the fee from the guard would make this call succeed, which the
+     * amount-exceeds-balance case below cannot detect.
+     */
+    @Test
+    void withdrawRejectsAnOverdraftThatOnlyTheFeeCauses() {
+        MathDemo c = new MathDemo(BigInteger.valueOf(100));
+        ContractSimulator sim = ContractSimulator.stateful(c);
+        AssertionError err = assertThrows(
+            AssertionError.class,
+            () -> sim.call("withdrawWithFee", BigInteger.valueOf(100), BigInteger.valueOf(1000))
+        );
+        assertEquals("Rúnar contract assertion failed", err.getMessage());
+        assertEquals(BigInteger.valueOf(100), c.value);
+        // neighbouring valid call through the same simulator: 90 + 9 <= 100
+        sim.call("withdrawWithFee", BigInteger.valueOf(90), BigInteger.valueOf(1000));
+        assertEquals(BigInteger.ONE, c.value);
+    }
+
     @Test
     void withdrawRejectsOverdraft() {
         MathDemo c = new MathDemo(BigInteger.valueOf(100));
         ContractSimulator sim = ContractSimulator.stateful(c);
-        assertThrows(
+        AssertionError err = assertThrows(
             AssertionError.class,
             () -> sim.call("withdrawWithFee", BigInteger.valueOf(200), BigInteger.valueOf(100))
         );
+        // Builtins.assertThat raises exactly this message; any other AssertionError is not the contract's check.
+        assertEquals("Rúnar contract assertion failed", err.getMessage());
+        assertEquals(BigInteger.valueOf(100), c.value);
     }
 }

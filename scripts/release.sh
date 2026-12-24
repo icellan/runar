@@ -6,8 +6,9 @@ set -euo pipefail
 # Full release flow: verify, bump versions, tag the Go modules, push, publish.
 #
 # --- Composition contract with scripts/bump-version.sh -----------------------
-# bump-version.sh OWNS `git add -A`, `git commit` and `git tag v<version>`; see
-# its bump_version() tail. This script must NOT repeat them. It used to, and
+# bump-version.sh OWNS `git add -u` (after refusing a tree with tracked
+# changes, so it stages only its own rewrites), `git commit` and
+# `git tag v<version>`; see its bump_version() tail. This script must NOT repeat them. It used to, and
 # under `set -euo pipefail` the duplicate `git commit` exits 1 ("nothing to
 # commit, working tree clean") and the duplicate `git tag` exits 128 ("tag
 # already exists") — aborting the release *after* the bump was committed and
@@ -39,7 +40,11 @@ set -euo pipefail
 #                  conformance/script-size-baseline.json), invoked directly and
 #                  count-asserted — see assert_script_size_summary for why the
 #                  `pnpm --filter` form was a no-op.
-#   6. test:all    build + unit + conformance + examples + e2e + wallet-client
+#   6. test:all    build + unit + conformance + examples + e2e + wallet-client,
+#                  after gate_native_outputs has checked that the Go / Rust /
+#                  Zig / Java compiler outputs exist, and with
+#                  RUNAR_REQUIRE_NATIVE_COMPILERS=1 so no cross-tier block
+#                  can skip (F-0154).
 #
 # Gate 6 is `pnpm run test:all`, not `pnpm run test:ci`. test:ci additionally
 # requires a live regtest node (`RUNAR_INTEGRATION_STRICT=1 integration:all`)
@@ -140,6 +145,111 @@ gate_toolchains() {
   echo "  ok: toolchains present (${GATE_TOOLCHAINS[*]})"
 }
 
+# --- Gate: native compiler outputs -------------------------------------------
+# F-0154. The runar-testing files that drive the Go / Rust / Zig / Java CLIs
+# SKIP a block whose binary is not built, unless CI=true, GITHUB_ACTIONS=true or
+# RUNAR_REQUIRE_NATIVE_COMPILERS=1 says skipping is not allowed. Before that gate
+# existed they were this release's only hard check that the native CLIs were
+# built: Step 2 builds TS + Rust only, gate_toolchains checks commands rather
+# than outputs, and the conformance runner only warns on a missing binary. So
+# check the four outputs here, and run the suite with the require flag set
+# (turbo forwards it; see turbo.json).
+NATIVE_OUTPUTS=(
+  "compilers/go/runar-go|cd compilers/go && go build -o runar-go ."
+  "compilers/rust/target/release/runar-compiler-rust|cd compilers/rust && cargo build --release"
+  "compilers/zig/zig-out/bin/runar-zig|cd compilers/zig && zig build -Doptimize=ReleaseSafe"
+  "compilers/java/build/libs/*.jar|cd compilers/java && ./gradlew jar"
+)
+
+gate_native_outputs() {
+  local entry path build missing=()
+  if [ -n "$DRY_RUN" ]; then
+    for entry in "${NATIVE_OUTPUTS[@]}"; do
+      echo "[dry-run] test -e ${entry%%|*}  # else abort: ${entry#*|}"
+    done
+    return 0
+  fi
+  for entry in "${NATIVE_OUTPUTS[@]}"; do
+    path="${entry%%|*}"
+    build="${entry#*|}"
+    # compgen -G expands the jar glob; a plain path matches itself if it exists.
+    compgen -G "$ROOT/$path" >/dev/null || missing+=("$path (build: $build)")
+  done
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "FAIL: native compiler outputs not built:" >&2
+    for entry in "${missing[@]}"; do echo "      $entry" >&2; done
+    echo "      The cross-tier test files would skip them; a skipped tier is" >&2
+    echo "      UNMEASURED, not passing — aborting rather than releasing on it." >&2
+    return 1
+  fi
+  echo "  ok: native compiler outputs present (go, rust, zig, java)"
+}
+
+# --- Gate: release checkout --------------------------------------------------
+# F-0088. What gets tagged and published is HEAD plus the version bump, so HEAD
+# must be exactly what the operator means to release:
+#   * a clean tree (tracked AND untracked: anything untracked would sit next to
+#     the build the gates verify, and used to be swept into the release commit);
+#   * on the release branch (RUNAR_RELEASE_BRANCH, default main);
+#   * identical to its upstream after a fetch. Ahead means unreviewed local
+#     commits ship; behind means `git push` is rejected AFTER bump-version.sh
+#     has already committed and tagged locally (the half-finished release the
+#     composition contract above warns about);
+#   * no v$NEW / Go-module tag yet: bump-version.sh would commit, then die on
+#     `git tag`.
+# Runs first, under --skip-tests too: it is integrity, not a test gate.
+RELEASE_BRANCH="${RUNAR_RELEASE_BRANCH:-main}"
+
+gate_release_checkout() {
+  local new="$1"
+  local dirty branch remote head upstream t
+  if [ -n "$DRY_RUN" ]; then
+    echo "[dry-run] git fetch, then require: clean tree, branch $RELEASE_BRANCH, HEAD == its upstream, no v$new tags  # abort otherwise"
+    return 0
+  fi
+  if ! dirty=$(git -C "$ROOT" status --porcelain); then
+    echo "FAIL: $ROOT is not a git checkout." >&2
+    return 1
+  fi
+  if [ -n "$dirty" ]; then
+    echo "FAIL: the working tree is not clean:" >&2
+    echo "$dirty" >&2
+    echo "      Commit, discard or remove these before releasing." >&2
+    return 1
+  fi
+  branch=$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || true)
+  if [ "$branch" != "$RELEASE_BRANCH" ]; then
+    echo "FAIL: HEAD is on '${branch:-detached HEAD}', not the release branch '$RELEASE_BRANCH'." >&2
+    echo "      (override with RUNAR_RELEASE_BRANCH=<branch>)" >&2
+    return 1
+  fi
+  remote=$(git -C "$ROOT" config "branch.$branch.remote" || true)
+  if [ -z "$remote" ] || ! git -C "$ROOT" rev-parse --verify --quiet '@{upstream}' >/dev/null; then
+    echo "FAIL: branch '$branch' has no upstream; the release would push and tag an unpublished commit." >&2
+    return 1
+  fi
+  if ! git -C "$ROOT" fetch --quiet "$remote"; then
+    echo "FAIL: could not fetch '$remote' to compare HEAD with its upstream." >&2
+    return 1
+  fi
+  head=$(git -C "$ROOT" rev-parse HEAD)
+  upstream=$(git -C "$ROOT" rev-parse '@{upstream}')
+  if [ "$head" != "$upstream" ]; then
+    echo "FAIL: HEAD ($head) is not its upstream ($upstream)." >&2
+    echo "      Pull or push first; release only a commit the upstream already has." >&2
+    return 1
+  fi
+  # A bare `--check` labels its plan with the current, already-released
+  # version, whose tags exist by design; only a real target must be untagged.
+  for t in "v$new" "compilers/go/v$new" "packages/runar-go/v$new"; do
+    if { [ -z "$CHECK" ] || [ "$new" != "$OLD" ]; } && git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$t" >/dev/null; then
+      echo "FAIL: tag $t already exists." >&2
+      return 1
+    fi
+  done
+  echo "  ok: clean $RELEASE_BRANCH at $head, in sync with its upstream, no v$new tags"
+}
+
 # --- Gate: 7-tier golden conformance ----------------------------------------
 # Number of fixtures on disk. Every one of them must land in the passed column;
 # a run that quietly matched fewer is a filtered run, and a filtered run is not
@@ -231,11 +341,18 @@ assert_script_size_summary() {
   local log="$1" expected="$2"
   local summary fail missing total
 
-  summary=$(sed -e $'s/\033\\[[0-9;]*m//g' "$log" \
-    | grep -E '^Summary: ok=[0-9]+ warn=[0-9]+ fail=[0-9]+ missing=[0-9]+' | tail -1 || true)
+  summary=$(sed -e $'s/\033\\[[0-9;]*m//g' "$log" | grep -E '^Summary:' | tail -1 || true)
 
   if [ -z "$summary" ]; then
     echo "FAIL: the script-size check printed no Summary line — no verdict." >&2
+    return 1
+  fi
+
+  # The whole line must match, total included: a summary that stops at
+  # `missing=N` would leave the unparsed line in $total, and the numeric
+  # comparison below would then error out instead of failing the gate.
+  if ! echo "$summary" | grep -Eq '^Summary: ok=[0-9]+ warn=[0-9]+ fail=[0-9]+ missing=[0-9]+ \(total=[0-9]+\)$'; then
+    echo "FAIL: the script-size check printed a malformed Summary line: $summary" >&2
     return 1
   fi
 
@@ -310,6 +427,13 @@ cd "$ROOT"
 
 OLD=$(grep '"version"' package.json | head -1 | sed 's/.*"version": "\([^"]*\)".*/\1/')
 
+# F-0088: bump-version.sh strips one leading `v` and tags v<stripped>. Strip it
+# here too, before Step 0, so the tag-exists gate, the Go module tags, the push
+# and the bump all name the same version. Unnormalised, `release.sh v1.2.3`
+# checked for tag `vv1.2.3`, missed an existing `v1.2.3`, and bump-version.sh
+# committed and then died on `git tag`.
+NEW="${NEW#v}"
+
 # --check exists to answer "would a release pass right now?", which needs no
 # target version. Anything else does.
 if [ -z "$NEW" ]; then
@@ -321,6 +445,23 @@ if [ -z "$NEW" ]; then
   fi
 fi
 
+# Plain semver (optional -prerelease / +build), as Cargo.toml and
+# pyproject.toml require. Rejects `vv1.2.3` (still prefixed after the strip).
+# The semver.org grammar, identical to bump-version.sh's SEMVER_ERE (a test pins
+# that they match): no leading zeros in numeric identifiers, hyphens allowed
+# inside identifiers. A newline is refused separately (grep is line-based), so
+# `--check` cannot pass a version the real release then dies on (F-0828).
+SEMVER_ERE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+case "$NEW" in
+  *$'\n'*) NEW_HAS_NEWLINE=1 ;;
+  *) NEW_HAS_NEWLINE= ;;
+esac
+if [ -n "$NEW_HAS_NEWLINE" ] || ! printf '%s\n' "$NEW" | grep -Eq "$SEMVER_ERE"; then
+  echo "Error: '$NEW' is not a version (expected e.g. 1.2.3 or 1.2.3-rc.1)." >&2
+  usage >&2
+  exit 1
+fi
+
 echo "=== Release v$NEW (current: v$OLD) ==="
 if [ -n "$DRY_RUN" ]; then
   echo "=== DRY RUN — no command below is executed ==="
@@ -328,6 +469,11 @@ fi
 if [ -n "$CHECK" ]; then
   echo "=== CHECK — gates run for real; nothing is committed, tagged, pushed or published ==="
 fi
+echo ""
+
+# --- Step 0: Release checkout ------------------------------------------------
+echo "--- Step 0: Release checkout ---"
+gate_release_checkout "$NEW"
 echo ""
 
 # --- Step 1: Toolchains ------------------------------------------------------
@@ -364,7 +510,8 @@ else
   gate pnpm run typecheck
   gate_conformance_golden
   gate_script_size
-  gate pnpm run test:all
+  gate_native_outputs
+  gate env RUNAR_REQUIRE_NATIVE_COMPILERS=1 pnpm run test:all
 fi
 echo ""
 

@@ -1231,7 +1231,7 @@ def emit_ec_mul(emit: Callable) -> None:
     Stack in: [point, scalar] (scalar on top)
     Stack out: [result_point]
 
-    Uses 256-iteration double-and-add with Jacobian coordinates.
+    Uses a 257-iteration double-and-add ladder with Jacobian coordinates.
     """
     # R-157: the ladder's +3n trick is a no-op only for ord(P) | n.
     _ec_emit_point_gate(emit, emit_ec_on_curve, 32)

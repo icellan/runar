@@ -125,4 +125,27 @@ class TestSlhDsaCodegen < Minitest::Test
                    "conformance golden #{fixture}/expected-script.hex"
     end
   end
+
+  # F-0015: same key mismatch as WOTS+ (see test_wots.rb). SLH-DSA built its
+  # WOTS chain-step, Merkle auth-path and FORS `if` ops under `:then_ops`, which
+  # Codegen.emit never reads, so an un-optimized emit dropped every then-arm
+  # (the conditional hash step, and the left/right `OP_CAT` ordering arm).
+  #
+  # Proves: un-optimized emission of every parameter set has no empty then-arm
+  # and no StackOp carries `:then_ops`.
+  # Does NOT prove: that the script verifies a real signature (no VM run), nor
+  # cross-tier parity of un-optimized output.
+  def test_unoptimized_emit_keeps_every_then_arm
+    require 'runar_compiler/codegen/emit'
+    FIPS205_TABLE2.each_key do |key|
+      ops = []
+      RunarCompiler::Codegen::SLHDSA.emit_verify_slh_dsa(->(op) { ops << op }, key)
+      hex = RunarCompiler::Codegen.emit_method({ name: 't', ops: ops }).script_hex
+      ifs, empty = if_arm_census(hex)
+      assert_operator ifs, :>, 0, "#{key}: expected OP_IF structures"
+      assert_equal 0, empty, "#{key}: #{empty} of #{ifs} OP_IF then-arms were emitted empty"
+      refute_includes stack_op_keys(ops), :then_ops,
+                      "#{key}: SLH-DSA if-ops must use :then, the only key emit.rb reads"
+    end
+  end
 end

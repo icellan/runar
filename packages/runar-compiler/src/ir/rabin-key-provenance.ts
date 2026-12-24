@@ -10,7 +10,9 @@
  * The rule is F-286's trust relation, expressed on ANF, so every program the
  * frontend accepts still loads after an `--emit-ir` round trip. A ref is
  * trusted when EVERY binding of that name in the method is:
- *   - `load_prop`;
+ *   - `load_prop` of a name `properties` declares (F-0017: stack lowering
+ *     resolves an undeclared property by name on the stack, where a spender's
+ *     parameter or a local can sit under it);
  *   - `load_const` holding an integer;
  *   - `load_const "@ref:<x>"` with `<x>` trusted (a local alias);
  *   - `load_param` of a PRIVATE method whose every `method_call` site (at
@@ -76,6 +78,8 @@ export function assertRabinKeyProvenance(program: ANFProgram): void {
     }
   }
 
+  const declaredProps = new Set(program.properties.map((p) => p.name));
+
   const trustedParams = new Map<string, Set<number>>();
   for (const name of privates.keys()) trustedParams.set(name, new Set());
 
@@ -86,7 +90,7 @@ export function assertRabinKeyProvenance(program: ANFProgram): void {
     const ok = values.every((v) => {
       switch (v.kind) {
         case 'load_prop':
-          return true;
+          return declaredProps.has(v.name);
         case 'load_const':
           if (typeof v.value === 'bigint') return true;
           return typeof v.value === 'string' && v.value.startsWith('@ref:') && isTrusted(v.value.slice(5), m, visiting);

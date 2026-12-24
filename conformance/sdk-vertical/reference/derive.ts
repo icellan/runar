@@ -251,6 +251,28 @@ export function checkTemplateClaims(artifact: RefArtifact): Violation[] {
       });
     }
   }
+  // The converse (F-1187): every equality pin `OP_DUP <04 ..> OP_BIN2NUM
+  // OP_NUMEQUAL OP_VERIFY` has a declared slot at its 4-byte length field. A
+  // pin with no descriptor is never respliced, so any deployment whose
+  // constructor args change the code-part length fails OP_NUMEQUALVERIFY on
+  // every spend, while the reference (like every SDK) leaves the compile-time
+  // length in place and the gate stays green.
+  const declaredLenSlots = new Set((artifact.codePartLenSlots ?? []).map((s) => s.byteOffset));
+  for (const o of ops) {
+    if (o.opcode !== 0x04) continue;
+    const tail = script.slice((o.offset + 5) * 2, (o.offset + 8) * 2);
+    if (tail === '819c69' && o.offset > 0 && byOffset.get(o.offset - 1)?.opcode === 0x76) {
+      if (!declaredLenSlots.has(o.offset + 1)) {
+        v.push({
+          code: 'T9-codepart-len-slot-missing',
+          message:
+            `SIZE(_codePart) equality pin at byteOffset ${o.offset - 1} has its 4-byte length field at ` +
+            `byteOffset ${o.offset + 1}, but artifact.codePartLenSlots declares no slot there — the pin ` +
+            `would never be respliced and every spend would fail once constructor args change the code-part length`,
+        });
+      }
+    }
+  }
   for (const s of artifact.codePartLenSlots ?? []) {
     const push = byOffset.get(s.byteOffset - 1);
     const tail = script.slice((s.byteOffset + 4) * 2, (s.byteOffset + 7) * 2);

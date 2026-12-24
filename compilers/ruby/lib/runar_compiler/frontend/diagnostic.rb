@@ -50,6 +50,11 @@ module RunarCompiler
     # end of file counts.
     UNTERMINATED_STRING_LITERAL = "unterminated string literal"
 
+    # F-0183: a .runar.rs or .runar.move block comment still open at end of
+    # file (those block comments nest, as in rustc and the Move compiler),
+    # reported at the outermost opener.
+    UNTERMINATED_BLOCK_COMMENT = "unterminated block comment"
+
     # N-448 (user decision R174): a bare, non-empty string literal used as a
     # ByteString value on .runar.go / .runar.zig is refused -- natively it is
     # ASCII text but the compiler reads it as hex. Every tier emits these
@@ -128,6 +133,65 @@ module RunarCompiler
       "Unexpected token after class end: '#{token}'"
     end
 
+    # F-0035's refusal (the TS reference's parameterRebindInBlockMessage).
+    # `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
+    # `name = expr` whose name is not yet a local of the method declares one.
+    # F-0260: a local declaration with no initializer (`let fee: bigint;`,
+    # Solidity `int fee;`, Python `fee: Bigint`) is refused. spec/grammar.md's
+    # VariableDeclaration production requires `= Expression`; the text is the
+    # TS reference's verbatim. Defaulting the local to 0 instead turned
+    # `assert(paid >= fee)` into `paid >= 0`. `name` is the name as written.
+    def self.missing_initializer_message(name)
+      "Variable '#{name}' must have an initializer"
+    end
+
+    # X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
+    # `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
+    # null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
+    # into `paid >= 0`. The `-> None` return annotation is not a value and
+    # stays legal.
+    PY_NONE_VALUE = "None is not supported: R\u00FAnar has no null value; initialise with an explicit value"
+
+    # When the name is a parameter and the statement sits in an if branch or a
+    # loop body, that declaration is block-local and reads after the block see
+    # the caller's argument. `name` is the parameter as written in the source.
+    def self.parameter_rebind_in_block_message(name)
+      "'#{name}' is a method parameter, and this format has no declaration keyword: " \
+        "assigning to it inside an if branch or loop body would declare a new block-local variable " \
+        "and leave the parameter unchanged after the block. " \
+        "Copy the parameter into a local variable before the block and assign to that instead."
+    end
+
+    # F-0432's refusal (the TS reference's PY_FROMHEX_STRING_LITERAL):
+    # `.runar.py` `bytes.fromhex(...)` takes exactly one str literal; a bytes
+    # literal (CPython raises TypeError) or any other argument is refused.
+    PY_FROMHEX_STRING_LITERAL = "expected a string literal in bytes.fromhex()"
+
+    # F-0429's refusal (the TS reference's danglingRubyMethodDirectiveMessage).
+    # A `.runar.rb` `runar_public` or `params` line that is not followed by the
+    # `def` it describes: kept pending across a `prop`, a bare `private` /
+    # `public` marker or the end of the class, it made a later helper a public
+    # spending path. `directive` is `runar_public` or `params`.
+    def self.dangling_ruby_method_directive_message(directive)
+      "'#{directive}' must be followed directly by the 'def' of the method it describes " \
+        "(only 'runar_public', 'params' or 'runar_sighash' may come between); " \
+        "a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. " \
+        "Move it to the line above the method it describes."
+    end
+
+    # F-0428's refusal (the TS reference's loopVariableRebindMessage). A
+    # `.runar.py` / `.runar.rb` `for` loop whose variable already names a
+    # parameter or a local of the method: Python and Ruby keep the last
+    # iterated value bound after the loop, while Rúnar scopes the loop variable
+    # to the unrolled body, so a read after the loop saw the old value. `name`
+    # is the loop variable as written in the source.
+    def self.loop_variable_rebind_message(name)
+      "for-loop variable '#{name}' already names a parameter or local variable of this method, or a property of the contract: " \
+        "Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable " \
+        "to the loop body, so a read after the loop would see the old value. " \
+        "Give the loop variable a name of its own."
+    end
+
     # N-050's refusal of a static or class-level method (the TS reference's
     # staticMethodMessage): `static` on .runar.ts / .runar.java,
     # `@staticmethod` / `@classmethod` on .runar.py, `def self.m` on
@@ -135,6 +199,76 @@ module RunarCompiler
     # .runar.zig. `name` is the method name as written in the source.
     def self.static_method_message(name)
       "static methods are not allowed in Rúnar contracts; method '#{name}' is declared static"
+    end
+
+    # F-0358: an ordinary .runar.java method named `constructor`.
+    # `constructor` is the AST name of the real constructor, so such a method
+    # was installed as the constructor (Go, Python) or dropped from the method
+    # list (TS, Rust, Ruby, Java) while Zig kept it. The constructor is
+    # declared with the class name.
+    # F-0362 (round 2): type arguments after `new` in .runar.java. Generic
+    # array creation is not legal Java (javac: "generic array creation"), and
+    # the arguments used to be skipped.
+    JAVA_GENERIC_NEW =
+      "type arguments are not supported after 'new' (generic array creation is not legal Java)"
+
+    # F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
+    # byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
+    # erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")`
+    # compiled as the bare literal.
+    JAVA_FROM_HEX_RECEIVER =
+      'fromHex("...") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex("...")'
+
+    # F-0760: a .runar.java method declared without a body (`void f(...);`,
+    # abstract or not). It used to be given an empty body by TS, Go, Zig and Java.
+    def self.java_method_without_body_message(name)
+      "method '#{name}' has no body; a .runar.java method must be declared with a body"
+    end
+
+    # F-0758: a top-level declaration after the .runar.java contract class. A
+    # .runar.java file declares exactly one class; anything after the contract
+    # class's closing brace used to be silently discarded.
+    JAVA_EXTRA_TOP_LEVEL_DECLARATION =
+      "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class"
+
+    JAVA_METHOD_NAMED_CONSTRUCTOR =
+      "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name"
+
+    # F-0340 / F-0359: a `static` field on .runar.java. A static field lives
+    # on the class, not the instance, so it is not a contract property; it
+    # used to become an ordinary property (a synthesized constructor
+    # parameter, or mutable state when stateful). `name` is the field name as
+    # written in the source.
+    def self.static_field_message(name)
+      "static fields are not allowed in Rúnar contracts; field '#{name}' is declared static"
+    end
+
+    # F-0255's refusal of a `public` get/set accessor on .runar.ts (the TS
+    # reference's publicAccessorMessage). An accessor is never a contract
+    # method; a `public` one reads as a spending path that would not exist.
+    def self.public_accessor_message(name)
+      "accessor '#{name}' is declared public: a get/set accessor is not a contract method " \
+        "and never a spending entry point; declare a public method instead"
+    end
+
+    # F-0193's refusal of a class member keyword (`public` / `private` /
+    # `protected` followed by a name) inside a .runar.ts get/set accessor's
+    # brackets: the accessor was not closed before the next member.
+    def self.member_in_accessor_message(word)
+      "'#{word}' inside a get/set accessor starts a class member; " \
+        "close the accessor's brackets before it"
+    end
+
+    # F-0176: a .runar.ts class member whose name is quoted, numeric or
+    # computed. Shared wording with the six other tiers.
+    NON_IDENTIFIER_MEMBER_NAME =
+      "a class member name must be an identifier: " \
+      "quoted, numeric and computed member names are not supported"
+
+    # F-0193's refusal of a .runar.ts class member of no shape the
+    # hand-written parser reads (a property, a method or the constructor).
+    def self.unsupported_member_message(name)
+      "unsupported class member '#{name}': expected a property, a method or the constructor"
     end
 
     # N-331's refusal of a method whose RETURN-type annotation names a type

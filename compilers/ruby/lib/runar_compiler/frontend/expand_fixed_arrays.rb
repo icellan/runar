@@ -326,6 +326,11 @@ module RunarCompiler
       def family_of_literal(expr)
         return "ByteString" if Frontend.to_byte_string_literal?(expr)
         return "bigint" if expr.is_a?(BigIntLiteral)
+        # F-0405: `-<bigint literal>` is a literal initializer too
+        # (validator.rb's `literal_expression?`); without this it had no
+        # family and a negated element in a boolean or ByteString slot was
+        # never judged.
+        return "bigint" if expr.is_a?(UnaryExpr) && expr.op == "-" && expr.operand.is_a?(BigIntLiteral)
         return "boolean" if expr.is_a?(BoolLiteral)
         return "ByteString" if expr.is_a?(ByteStringLiteral)
 
@@ -375,6 +380,19 @@ module RunarCompiler
             # +FixedArray<bigint, 2> = [1n, true]+ and emitted a DIFFERENT
             # program (the boolean became the number 1, a hex literal became a
             # byte string under OP_ADD).
+            # F-0406: an array literal has no literal family, so the check
+            # below never judged one in a scalar slot; the slot kept it as an
+            # initializer ANF lowering cannot read, and silently became a
+            # constructor parameter.
+            if slot_init.is_a?(ArrayLiteralExpr)
+              declared = meta.element_type.is_a?(PrimitiveType) ? meta.element_type.name : "FixedArray"
+              add_error(
+                "Property '#{meta.root_name}' initializer element #{i} is an array literal, " \
+                "but the FixedArray element type is '#{declared}'",
+                loc: loc
+              )
+              next
+            end
             unless slot_init.nil?
               want = family_of_element_type(meta.element_type)
               got = family_of_literal(slot_init)
@@ -882,6 +900,10 @@ module RunarCompiler
           return { prelude: prelude, fallback_init: fallback_init, dispatch: [] }
         end
 
+        # F-0168: only a dispatch compares the index, so the copy is made
+        # only past the length-1 return above.
+        index_ref = hoist_if_names_target(index_ref, target, prelude, loc)
+
         fallback_init = PropertyAccessExpr.new(property: meta.slot_names[n - 1])
 
         dispatch = []
@@ -1097,6 +1119,30 @@ module RunarCompiler
         nil
       end
 
+      # F-0168: copy a bare identifier or property index into a fresh
+      # +__idx_K+ when it names the target of a statement-form read. The
+      # fallback assignment writes the target before the dispatch compares the
+      # index, so +x = this.arr[x]+ and +this.st = this.next[this.st]+ would
+      # compare the overwritten value, and a shadowing +const x = this.arr[x]+
+      # the new binding. Mirrors the TS reference.
+      def hoist_if_names_target(index_ref, target, prelude, loc)
+        same =
+          (index_ref.is_a?(Identifier) && target.is_a?(Identifier) && index_ref.name == target.name) ||
+          (index_ref.is_a?(PropertyAccessExpr) && target.is_a?(PropertyAccessExpr) &&
+            index_ref.property == target.property)
+        return index_ref unless same
+
+        name = fresh_idx_name
+        prelude << VariableDeclStmt.new(
+          name: name,
+          type: nil,
+          mutable: false,
+          init: index_ref,
+          source_location: loc || SourceLocation.new
+        )
+        Identifier.new(name: name)
+      end
+
       def hoist_if_impure(expr, prelude, loc, tag)
         return expr if pure_reference?(expr)
 
@@ -1113,11 +1159,18 @@ module RunarCompiler
         Identifier.new(name: name)
       end
 
-      # A call is side-effecting unless its callee is a bare identifier (a
-      # built-in function). Method calls — output intrinsics and inlined
+      # A call is side-effecting unless its callee is a bare identifier naming
+      # a built-in function. Method calls — output intrinsics and inlined
       # private methods, which may write state — count as effects.
+      #
+      # F-0412: a bare identifier that names a private method is such a method
+      # call (ANF lowering resolves it to the method before any builtin), so
+      # it counts as an effect too, exactly like `this.name(...)`.
       def effectful_call?(expr)
-        !expr.callee.is_a?(Identifier)
+        return true unless expr.callee.is_a?(Identifier)
+
+        name = expr.callee.name
+        @contract.methods.any? { |m| m.name == name && m.name != "constructor" && m.visibility != "public" }
       end
 
       # Syntactic: does evaluating +expr+ perform a side effect?

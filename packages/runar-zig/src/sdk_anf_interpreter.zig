@@ -157,6 +157,10 @@ pub const ANFNode = union(enum) {
     array_literal: struct {
         elements: []const []const u8 = &.{},
     },
+    /// F-0161: an opaque `asm` span. Only `out_arity` matters off-chain: 0 is
+    /// a check that produces no value; anything else (or a malformed arity,
+    /// null) has a result this interpreter cannot compute.
+    raw_script: struct { out_arity: ?i64 = null },
     unknown: void,
 };
 
@@ -194,6 +198,13 @@ pub const StrictError = error{
     /// does not verify (N-198), and where `OP_CHECKMULTISIG` aborts or a node
     /// applies NULLFAIL to a failing multisig (N-259).
     ScriptNumberError,
+    /// F-0161 (TS F-145): the ANF reached a construct this interpreter does
+    /// not model -- an unknown ANF kind (or `raw_script` with out_arity >= 1),
+    /// an unknown builtin, an unknown binary / unary operator, or a
+    /// `method_call` naming no private method. It used to evaluate to a
+    /// fabricated value (none / 0 / "" / the operand / 32 zero bytes), so a
+    /// state field or output derived from it was silently wrong.
+    NotModelled,
 };
 
 /// Context for strict-mode evaluation. Carries the public method name being
@@ -725,6 +736,8 @@ fn runMethod(
     // Arena-backed — freed with everything else at arena.deinit.
     var script_bytes_map = std.StringHashMap([]const u8).init(arena_alloc);
     const eval_ctx: EvalCtx = .{ .strict = strict_ctx_ptr, .mock_env = mock_env, .script_bytes = &script_bytes_map, .ordered_outputs = &ordered_outputs_arena };
+    // F-0161 (N1): no stale non-numeric-read flag from an earlier call.
+    non_numeric_read = false;
     evalBindings(arena_alloc, meth.body, &env, &state_delta, &data_outputs_arena, &raw_outputs_arena, anf, eval_ctx) catch |err| {
         // On strict-mode AssertionFailure, populate the caller-supplied
         // out_failure_info (if any) so the driver can emit a structured
@@ -857,7 +870,7 @@ fn evalBindings(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
-) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError }!void {
+) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!void {
     // F-164 (round 2): computed ONCE per bindings slice (cheap — bails out
     // at the first mismatched binding for every non-prologue slice,
     // including every nested if/loop body). See detectAutoInjectedPrologue.
@@ -868,6 +881,11 @@ fn evalBindings(
             ctx.mock_this_prologue_assert = is_prologue and ctx.real_crypto == null and (idx == 2 or idx == 7);
         }
         const val = try evalNode(allocator, binding.value, binding.name, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
+        // F-0161 (N1): this binding read a non-numeric ByteString as a number.
+        if (non_numeric_read) {
+            non_numeric_read = false;
+            return error.NotModelled;
+        }
         try env.put(binding.name, val);
     }
 }
@@ -885,7 +903,7 @@ fn evalNode(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
-) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError }!ANFValue {
+) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!ANFValue {
     const strict_ctx = eval_ctx.strict;
     switch (node) {
         .load_param => |lp| {
@@ -1007,6 +1025,9 @@ fn evalNode(
             if (std.mem.eql(u8, uo.op, "-") and toInt(operand) == std.math.minInt(i64)) {
                 return error.ScriptNumberError;
             }
+            // F-0161 (TS F-145): an operator `evalUnaryOp` does not model is
+            // refused instead of passing the operand through.
+            if (!unaryOpModelled(uo.op, uo.result_type)) return error.NotModelled;
             return evalUnaryOp(allocator, uo.op, operand, uo.result_type);
         },
         .call => |c| {
@@ -1021,6 +1042,26 @@ fn evalNode(
                 for (c.args) |arg_ref| {
                     if (isWide(env.get(arg_ref) orelse anf_none)) return error.ScriptNumberError;
                 }
+            }
+            // X-0044: `verifyRabinSig` reads each operand's STACK BYTES (the
+            // script appends 0x00 and applies OP_BIN2NUM, F-144), so it takes
+            // the threaded bytes and skips the minimal-operand gate below:
+            // OP_CAT does not require a minimal encoding.
+            if (std.mem.eql(u8, c.func, "verifyRabinSig")) {
+                if (c.args.len != 4) return error.NotModelled;
+                var ops: [4][]const u8 = undefined;
+                for (c.args, 0..) |arg_ref, i| {
+                    ops[i] = try rabinOperandBytes(allocator, eval_ctx, arg_ref, env.get(arg_ref) orelse anf_none);
+                }
+                // Round 2 (review B1): where the compiled script ABORTS this
+                // aborts too (error.ScriptNumberError, the abort channel), in
+                // every mode, instead of answering false. The script aborts
+                // at exactly two OP_VERIFY gates, in this order (measured on
+                // the real Spend engine): padding >= 65536 (BUG-010) and
+                // sig >= n (F-368; n = 0 always trips it).
+                if (leTrimmed(ops[2]).len > 2) return error.ScriptNumberError;
+                if (leUnsignedOrder(ops[1], ops[3]) != .lt) return error.ScriptNumberError;
+                return .{ .boolean = runar_builtins.verifyRabinSig(ops[0], ops[1], ops[2], ops[3]) };
             }
             // The single funnel every numeric builtin (`abs`, `min`, `max`,
             // `within`, `safediv`, `clamp`, `sign`, `bool`, ...) reads its
@@ -1046,6 +1087,14 @@ fn evalNode(
             // on-chain-abort channel as sha256Finalize.
             if (std.mem.eql(u8, c.func, "sha256Compress")) {
                 return sha256CompressVal(allocator, getArg(c.args, 0, env), getArg(c.args, 1, env));
+            }
+            // F-0712: verifyWOTS as the compiled script computes it. It used
+            // to fall through to the NotModelled refusal, so every stateful
+            // method that calls it was refused. A script abort takes the same
+            // on-chain-abort channel as sha256Compress.
+            if (std.mem.eql(u8, c.func, "verifyWOTS")) {
+                if (c.args.len != 3) return error.NotModelled;
+                return verifyWotsVal(allocator, getArg(c.args, 0, env), getArg(c.args, 1, env), getArg(c.args, 2, env));
             }
             // Strict mode: a `call(assert, x)` lowering path must enforce the
             // predicate the same way the dedicated `assert` ANF node does.
@@ -1092,7 +1141,7 @@ fn evalNode(
                     return .{ .boolean = ok };
                 }
             }
-            const result = evalCall(allocator, c.func, c.args, env, real_crypto, eval_ctx.mock_env);
+            const result = try evalCall(allocator, c.func, c.args, env, real_crypto, eval_ctx.mock_env);
             // N-198: NULLFAIL (BIP146). On a node, a NON-EMPTY signature that
             // does not verify aborts the script; only an empty one pushes
             // false. So the arm of `checkSig(a, A) || checkSig(b, B)` that must
@@ -1274,9 +1323,15 @@ fn evalNode(
             }
             return .{ .array = elems };
         },
-        .unknown => {
-            return anf_none;
+        // F-0161 (TS F-145): with out_arity 0 an asm span is a check and
+        // produces no value; otherwise its result cannot be computed off-chain.
+        .raw_script => |rs| {
+            if (rs.out_arity) |n| if (n == 0) return anf_none;
+            return error.NotModelled;
         },
+        // F-0161 (TS F-145): FAIL CLOSED on an ANF kind this interpreter does
+        // not model (it used to evaluate to none).
+        .unknown => return error.NotModelled,
     }
 }
 
@@ -1445,6 +1500,84 @@ fn aliasScriptBytes(
     }
 }
 
+/// X-0044: the exact stack bytes of a `verifyRabinSig` operand. A numeric
+/// value is its threaded byte-op bytes when it has them, else its minimal
+/// Script-number encoding (a `.wide` value included); a ByteString is its raw
+/// bytes (a digit-only hex padding such as "10" is bytes, never decimal).
+fn rabinOperandBytes(allocator: std.mem.Allocator, eval_ctx: EvalCtx, ref: []const u8, v: ANFValue) error{ OutOfMemory, NotModelled }![]const u8 {
+    if (eval_ctx.script_bytes.get(ref)) |raw| return raw;
+    switch (v) {
+        .int => |n| return try minimalBytesArena(allocator, n),
+        .boolean => |b| return try minimalBytesArena(allocator, @intFromBool(b)),
+        .wide => |text| return try decimalToScriptNum(allocator, text),
+        .bytes => |hex| {
+            if (hex.len >= 2 and hex[hex.len - 1] == 'n') return try decimalToScriptNum(allocator, hex[0 .. hex.len - 1]);
+            if (hex.len % 2 != 0) return error.NotModelled;
+            for (hex) |ch| {
+                if (!std.ascii.isHex(ch)) return error.NotModelled;
+            }
+            const out = try allocator.alloc(u8, hex.len / 2);
+            for (out, 0..) |*o, i| o.* = hexByteDecode(hex[2 * i], hex[2 * i + 1]);
+            return out;
+        },
+        .array, .none => return error.NotModelled,
+    }
+}
+
+/// `b` without its most-significant zero bytes: the same unsigned
+/// little-endian value (X-0044).
+fn leTrimmed(b: []const u8) []const u8 {
+    var len = b.len;
+    while (len > 0 and b[len - 1] == 0) len -= 1;
+    return b[0..len];
+}
+
+/// Unsigned little-endian order of two stack-byte operands (X-0044).
+fn leUnsignedOrder(a: []const u8, b: []const u8) std.math.Order {
+    const at = leTrimmed(a);
+    const bt = leTrimmed(b);
+    if (at.len != bt.len) return std.math.order(at.len, bt.len);
+    var i = at.len;
+    while (i > 0) {
+        i -= 1;
+        if (at[i] != bt[i]) return std.math.order(at[i], bt[i]);
+    }
+    return .eq;
+}
+
+/// Minimal Script-number bytes of a decimal integer of any width (X-0044:
+/// a `.wide` Rabin modulus or signature).
+fn decimalToScriptNum(allocator: std.mem.Allocator, text: []const u8) error{ OutOfMemory, NotModelled }![]u8 {
+    const negative = text.len > 0 and text[0] == '-';
+    const digits = if (negative) text[1..] else text;
+    if (digits.len == 0) return error.NotModelled;
+    // 10^d < 256^(d/2 + 1); one more byte for the sign.
+    const mag = try allocator.alloc(u8, digits.len / 2 + 2);
+    @memset(mag, 0);
+    var used: usize = 0;
+    for (digits) |ch| {
+        if (ch < '0' or ch > '9') return error.NotModelled;
+        var carry: u16 = ch - '0';
+        for (mag[0..used]) |*byte| {
+            const acc: u16 = @as(u16, byte.*) * 10 + carry;
+            byte.* = @truncate(acc);
+            carry = acc >> 8;
+        }
+        while (carry > 0) : (used += 1) {
+            mag[used] = @truncate(carry);
+            carry >>= 8;
+        }
+    }
+    if (used == 0) return mag[0..0];
+    if (mag[used - 1] & 0x80 != 0) {
+        mag[used] = if (negative) 0x80 else 0x00;
+        used += 1;
+    } else if (negative) {
+        mag[used - 1] |= 0x80;
+    }
+    return mag[0..used];
+}
+
 /// Minimal little-endian sign-magnitude bytes of an i64, duped onto `allocator`.
 fn minimalBytesArena(allocator: std.mem.Allocator, n: i64) error{OutOfMemory}![]u8 {
     var buf: [9]u8 = undefined;
@@ -1541,7 +1674,7 @@ fn shiftBytes(allocator: std.mem.Allocator, op: u8, val: []const u8, shift: i64)
 // Binary operations
 // ---------------------------------------------------------------------------
 
-fn evalBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right: ANFValue, result_type: []const u8) error{ScriptNumberError}!ANFValue {
+fn evalBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right: ANFValue, result_type: []const u8) error{ ScriptNumberError, NotModelled }!ANFValue {
     // Bytes operations
     if (std.mem.eql(u8, result_type, "bytes") or (left == .bytes and right == .bytes)) {
         return evalBytesBinOp(allocator, op, left, right);
@@ -1583,10 +1716,11 @@ fn evalBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right
     if (std.mem.eql(u8, op, "<<")) return .{ .int = try scriptNumShift('<', l, r) };
     if (std.mem.eql(u8, op, ">>")) return .{ .int = try scriptNumShift('>', l, r) };
 
-    return .{ .int = 0 };
+    // F-0161 (TS F-145): fail closed instead of inventing 0.
+    return error.NotModelled;
 }
 
-fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right: ANFValue) ANFValue {
+fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, right: ANFValue) error{NotModelled}!ANFValue {
     const l_str = switch (left) {
         .bytes => |b| b,
         else => "",
@@ -1607,7 +1741,16 @@ fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, 
     if (std.mem.eql(u8, op, "!=") or std.mem.eql(u8, op, "!==")) {
         return .{ .boolean = !std.mem.eql(u8, l_str, r_str) };
     }
-    return .{ .bytes = "" };
+    // F-0161 (TS F-145): fail closed instead of inventing "". ByteString
+    // `& | ^` are not modelled here (nor in TS); they are refused too.
+    return error.NotModelled;
+}
+
+/// F-0161: true when `evalUnaryOp` has an arm for `op`. Must list exactly the
+/// operators `evalUnaryOp` handles (it keeps its non-error signature).
+fn unaryOpModelled(op: []const u8, result_type: []const u8) bool {
+    if (std.mem.eql(u8, result_type, "bytes")) return std.mem.eql(u8, op, "~");
+    return std.mem.eql(u8, op, "-") or std.mem.eql(u8, op, "!") or std.mem.eql(u8, op, "~");
 }
 
 // ---------------------------------------------------------------------------
@@ -1683,8 +1826,11 @@ fn mathBuiltinAborts(func: []const u8, arg_names: []const []const u8, env: *cons
 /// 0..32 here.
 fn mathBuiltinOverflowsI64(func: []const u8, arg_names: []const []const u8, env: *const std.StringHashMap(ANFValue)) bool {
     const eql = std.mem.eql;
-    const a = toInt(getArg(arg_names, 0, env));
-    const b = toInt(getArg(arg_names, 1, env));
+    // F-0161 (N1): read for every builtin, before the name is matched, so a
+    // ByteString argument of a non-numeric builtin (checkSig, sha256, ...) must
+    // not count as a numeric read. The numeric builtins re-read through toInt.
+    const a = toIntQuiet(getArg(arg_names, 0, env));
+    const b = toIntQuiet(getArg(arg_names, 1, env));
     // N-281: `abs(minInt(i64))` has no i64 representation (`-minInt(i64)`
     // overflows); `evalCall`'s `-v` would panic (Debug/ReleaseSafe) or wrap
     // (ReleaseFast) rather than return the on-chain value.
@@ -1704,6 +1850,14 @@ fn mathBuiltinOverflowsI64(func: []const u8, arg_names: []const []const u8, env:
     }
     if (eql(u8, func, "percentOf")) {
         return std.math.cast(i64, @divTrunc(@as(i128, a) * b, 10000)) == null;
+    }
+    // F-0639: `safediv(minInt(i64), -1)` and `divmod(minInt(i64), -1)` are 2^63
+    // on chain, outside i64; `evalCall`'s `@divTrunc` would panic (Debug,
+    // ReleaseSafe) or wrap (ReleaseFast). The `/` operator refuses the same
+    // case in `evalBinOp`. `safemod(minInt, -1)` is 0 (computed in
+    // `evalCall` without `@rem`, which would trap) and needs no arm here.
+    if (eql(u8, func, "safediv") or eql(u8, func, "divmod")) {
+        return a == std.math.minInt(i64) and b == -1;
     }
     return false;
 }
@@ -1732,15 +1886,19 @@ fn mathBuiltinOverflowsI64(func: []const u8, arg_names: []const []const u8, env:
 fn splitBuiltinAborts(func: []const u8, arg_names: []const []const u8, env: *const std.StringHashMap(ANFValue)) bool {
     const eql = std.mem.eql;
     if (eql(u8, func, "left") or eql(u8, func, "right") or eql(u8, func, "split")) {
-        const hex = asHex(getArg(arg_names, 0, env));
+        // F-0639: compared in bytes, not hex characters: `length * 2` and
+        // `(start + length) * 2` overflowed i64 for a caller-supplied length
+        // near 2^62, panicking (Debug/ReleaseSafe) or wrapping to "in range"
+        // (ReleaseFast) so the slice in `evalCall` read out of bounds.
+        const size: i64 = @intCast(asHex(getArg(arg_names, 0, env)).len / 2);
         const length = toInt(getArg(arg_names, 1, env));
-        return length < 0 or length * 2 > @as(i64, @intCast(hex.len));
+        return length < 0 or length > size;
     }
     if (eql(u8, func, "substr")) {
-        const hex = asHex(getArg(arg_names, 0, env));
+        const size: i64 = @intCast(asHex(getArg(arg_names, 0, env)).len / 2);
         const start = toInt(getArg(arg_names, 1, env));
         const length = toInt(getArg(arg_names, 2, env));
-        return start < 0 or length < 0 or (start + length) * 2 > @as(i64, @intCast(hex.len));
+        return start < 0 or length < 0 or start > size or length > size - start;
     }
     return false;
 }
@@ -1769,7 +1927,7 @@ fn evalCall(
     env: *const std.StringHashMap(ANFValue),
     real_crypto: ?*const RealCryptoCtx,
     mock_env: ?*const MockEnv,
-) ANFValue {
+) error{NotModelled}!ANFValue {
     // Crypto — mocked unless real_crypto context is present.
     if (std.mem.eql(u8, func, "checkSig")) {
         if (real_crypto) |rc| {
@@ -1804,6 +1962,11 @@ fn evalCall(
     // On-chain-only — skip
     if (std.mem.eql(u8, func, "buildChangeOutput")) return anf_none;
     if (std.mem.eql(u8, func, "computeStateOutput")) return anf_none;
+    // Compiler scaffolding / prologue calls whose none is the right off-chain
+    // answer (the TS A-3 carve-out). These used to reach the none fallthrough
+    // at the end; F-0161 turned that into a refusal, so they are named here.
+    if (std.mem.eql(u8, func, "super")) return anf_none;
+    if (std.mem.eql(u8, func, "extractSigHashType")) return anf_none;
 
     // Crypto — real hashes
     if (std.mem.eql(u8, func, "sha256")) return hashFn(allocator, "sha256", getArg(arg_names, 0, env));
@@ -1840,7 +2003,10 @@ fn evalCall(
     if (std.mem.eql(u8, func, "safemod")) {
         const a = toInt(getArg(arg_names, 0, env));
         const b = toInt(getArg(arg_names, 1, env));
-        return .{ .int = if (b == 0) 0 else @rem(a, b) };
+        // F-0639: `x % -1` is 0 for every x, and `@rem(minInt, -1)` is a
+        // bare `srem` that traps on x86_64 (idiv #DE, SIGFPE) in every build
+        // mode. `evalBinOp`'s `%` guards the same case.
+        return .{ .int = if (b == 0 or b == -1) 0 else @rem(a, b) };
     }
     if (std.mem.eql(u8, func, "clamp")) {
         const v = toInt(getArg(arg_names, 0, env));
@@ -2020,10 +2186,11 @@ fn evalCall(
         return .{ .int = modPow(a, bb_p - 2, bb_p) };
     }
 
-    // Merkle root computation
-    if (std.mem.eql(u8, func, "merkleRootSha256") or std.mem.eql(u8, func, "merkleRootHash256")) {
-        const use_double = std.mem.eql(u8, func, "merkleRootHash256");
-        return computeMerkleRoot(allocator, arg_names, env, use_double);
+    // Merkle root: modelled for merkleRootSha256 (TS parity). merkleRootHash256
+    // is not modelled (TS refuses it too) and falls through to the refusal; it
+    // used to return 32 zero bytes.
+    if (std.mem.eql(u8, func, "merkleRootSha256")) {
+        return computeMerkleRootSha256(allocator, arg_names, env);
     }
 
     // Preimage intrinsics — surface MockEnv overrides if present, else
@@ -2090,7 +2257,10 @@ fn evalCall(
         return .{ .bytes = "" };
     }
 
-    return anf_none;
+    // F-0161 (TS A-3 / F-145): FAIL CLOSED. This returned none, so a state
+    // field or output derived from an unmodelled builtin (EC, NIST
+    // P-256/P-384, SLH-DSA, WOTS, BLAKE3, ...) was silently wrong.
+    return error.NotModelled;
 }
 
 fn evalMethodCall(
@@ -2103,7 +2273,7 @@ fn evalMethodCall(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
-) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError }!ANFValue {
+) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!ANFValue {
     // Find the private method
     for (anf.methods) |*m| {
         if (!m.is_public and std.mem.eql(u8, m.name, method_name)) {
@@ -2165,7 +2335,9 @@ fn evalMethodCall(
             return anf_none;
         }
     }
-    return anf_none;
+    // F-0161 (TS F-145): fail closed. No private method of that name exists in
+    // the ANF, so its return value and any state it would mutate are unknown.
+    return error.NotModelled;
 }
 
 // ---------------------------------------------------------------------------
@@ -2197,6 +2369,37 @@ fn sha256CompressVal(allocator: std.mem.Allocator, state_v: ANFValue, block_v: A
     const hex_out = try allocator.alloc(u8, 64);
     _ = bsvz.primitives.hex.encodeLower(&out, hex_out) catch return error.OutOfMemory;
     return .{ .bytes = hex_out };
+}
+
+/// F-0712: `verifyWOTS` (the legacy, non-RFC WOTS+) as the compiled script
+/// computes it. `error.ScriptNumberError` where the script ABORTS: a public key
+/// shorter than the 32-byte OP_SPLIT, or a signature that is not exactly 2144
+/// bytes (R-135 OP_SIZE / OP_EQUALVERIFY). Otherwise the verdict is OP_EQUAL of
+/// the recomputed root against pk[32..], so a key of any other length (at
+/// least 32) is a plain false, which is what `runar_builtins.verifyWOTS`
+/// answers for it. A non-hex operand is refused (NotModelled).
+fn verifyWotsVal(allocator: std.mem.Allocator, msg_v: ANFValue, sig_v: ANFValue, pk_v: ANFValue) error{ OutOfMemory, ScriptNumberError, NotModelled }!ANFValue {
+    const msg_hex = switch (msg_v) {
+        .bytes => |b| b,
+        else => return error.NotModelled,
+    };
+    const sig_hex = switch (sig_v) {
+        .bytes => |b| b,
+        else => return error.NotModelled,
+    };
+    const pk_hex = switch (pk_v) {
+        .bytes => |b| b,
+        else => return error.NotModelled,
+    };
+    const msg = bsvz.primitives.hex.decode(allocator, msg_hex) catch return error.NotModelled;
+    defer allocator.free(msg);
+    const sig = bsvz.primitives.hex.decode(allocator, sig_hex) catch return error.NotModelled;
+    defer allocator.free(sig);
+    const pk = bsvz.primitives.hex.decode(allocator, pk_hex) catch return error.NotModelled;
+    defer allocator.free(pk);
+    if (pk.len < 32) return error.ScriptNumberError;
+    if (sig.len != 67 * 32) return error.ScriptNumberError;
+    return .{ .boolean = runar_builtins.verifyWOTS(msg, sig, pk) };
 }
 
 /// D11: `sha256Finalize(state, remaining, msgBitLen)` as the compiled script
@@ -2481,16 +2684,44 @@ fn getArg(arg_names: []const []const u8, idx: usize, env: *const std.StringHashM
     return env.get(arg_names[idx]) orelse anf_none;
 }
 
+/// F-0161 (N1): set by `toInt` when a ByteString that is not a decimal number
+/// is read as a number. `toInt` has many callers and no error channel, so it
+/// records the refusal here; evalBindings returns error.NotModelled after the
+/// binding that read it. Cleared at the start of every runMethod and whenever
+/// it is reported.
+threadlocal var non_numeric_read: bool = false;
+
+/// `-?[0-9]+n?` within i64, else null.
+fn parseDecimalBytes(b: []const u8) ?i64 {
+    const t = if (b.len > 0 and b[b.len - 1] == 'n') b[0 .. b.len - 1] else b;
+    const digits = if (t.len > 0 and t[0] == '-') t[1..] else t;
+    if (digits.len == 0) return null;
+    for (digits) |c| if (c < '0' or c > '9') return null;
+    return std.fmt.parseInt(i64, t, 10) catch null;
+}
+
+/// `toInt` without recording a non-numeric read (F-0161 N1), for speculative
+/// reads whose value is only used if the builtin turns out to be numeric.
+fn toIntQuiet(v: ANFValue) i64 {
+    const saved = non_numeric_read;
+    defer non_numeric_read = saved;
+    return toInt(v);
+}
+
 fn toInt(v: ANFValue) i64 {
     return switch (v) {
         .int => |n| n,
         .boolean => |b| if (b) @as(i64, 1) else @as(i64, 0),
         .bytes => |b| {
-            // Handle "42n" format from JSON
-            if (b.len > 0 and b[b.len - 1] == 'n') {
-                return std.fmt.parseInt(i64, b[0 .. b.len - 1], 10) catch 0;
-            }
-            return std.fmt.parseInt(i64, b, 10) catch 0;
+            // F-0161 (N1): a ByteString read as a number. A digit-only string
+            // (optionally `n`-suffixed, as JSON bigints are) is read as decimal,
+            // as the TS and Ruby interpreters read it; anything else used to
+            // become 0, a value the script never computes. It is flagged here
+            // and refused by evalBindings (error.NotModelled).
+            return parseDecimalBytes(b) orelse {
+                non_numeric_read = true;
+                return 0;
+            };
         },
         // Arrays and none have no numeric coercion — fall through to 0 to
         // mirror how `asHex` returns "" and the rest of the lenient
@@ -2681,14 +2912,37 @@ fn modPow(base_val: i64, exp_val: i64, modulus: i64) i64 {
 // Merkle root computation
 // ---------------------------------------------------------------------------
 
-fn computeMerkleRoot(allocator: std.mem.Allocator, arg_names: []const []const u8, env: *const std.StringHashMap(ANFValue), use_double: bool) ANFValue {
-    // merkleRootSha256(leaf, path, flags) or merkleRootHash256(leaf, path, flags)
-    // For the interpreter, return a dummy 32-byte hash
-    _ = allocator;
-    _ = arg_names;
-    _ = env;
-    _ = use_double;
-    return .{ .bytes = "00" ** 32 };
+/// Port of the TS reference's merkleRootSha256(leaf, proof, index, depth):
+/// fold `depth` 32-byte siblings from `proof`, bit i of `index` choosing which
+/// side the sibling goes on. F-0161: this used to return 32 zero bytes.
+fn computeMerkleRootSha256(allocator: std.mem.Allocator, arg_names: []const []const u8, env: *const std.StringHashMap(ANFValue)) ANFValue {
+    var current: []const u8 = switch (getArg(arg_names, 0, env)) {
+        .bytes => |b| b,
+        else => "",
+    };
+    const proof: []const u8 = switch (getArg(arg_names, 1, env)) {
+        .bytes => |b| b,
+        else => "",
+    };
+    const index = toInt(getArg(arg_names, 2, env));
+    const depth = toInt(getArg(arg_names, 3, env));
+    var i: i64 = 0;
+    while (i < depth) : (i += 1) {
+        const iu: usize = @intCast(i);
+        const start = @min(iu * 64, proof.len);
+        const end = @min((iu + 1) * 64, proof.len);
+        const sibling = proof[start..end];
+        const bit: i64 = if (i < 64) (index >> @intCast(i)) & 1 else (if (index < 0) 1 else 0);
+        const preimage = (if (bit == 1)
+            std.mem.concat(allocator, u8, &[_][]const u8{ sibling, current })
+        else
+            std.mem.concat(allocator, u8, &[_][]const u8{ current, sibling })) catch return .{ .bytes = "" };
+        current = switch (hashFn(allocator, "sha256", .{ .bytes = preimage })) {
+            .bytes => |b| b,
+            else => "",
+        };
+    }
+    return .{ .bytes = current };
 }
 
 // ---------------------------------------------------------------------------
@@ -2996,9 +3250,14 @@ fn parseANFNode(allocator: std.mem.Allocator, val: std.json.Value) ANFParseError
             .step = step,
         } };
     }
-    // nop — skip
-    if (std.mem.eql(u8, kind, "nop")) return .{ .unknown = {} };
-
+    // F-0161: parsed so evalNode can apply the TS out_arity==0 carve-out; it
+    // used to fall through to `.unknown` (evaluated as none).
+    if (std.mem.eql(u8, kind, "raw_script")) {
+        const out_arity: ?i64 = if (obj.get("out_arity")) |v| (if (v == .integer) v.integer else null) else null;
+        return .{ .raw_script = .{ .out_arity = out_arity } };
+    }
+    // Any other kind (including "nop", which no compiler emits) is `.unknown`,
+    // which evalNode refuses (F-0161).
     return .{ .unknown = {} };
 }
 
@@ -3019,10 +3278,14 @@ fn parseJSONToANFValue(allocator: std.mem.Allocator, val: std.json.Value) ANFPar
                     break :blk .{ .wide = try allocator.dupe(u8, digits) };
                 }
             }
-            // Plain numeric string
-            if (std.fmt.parseInt(i64, s, 10)) |n| {
-                break :blk .{ .int = n };
-            } else |_| {}
+            // cifix7: any other JSON string is a ByteString literal. The
+            // compiler emits integers as JSON numbers or "<digits>n", and
+            // ByteString hex as JSON strings, so a digit-only string such as
+            // "0000" is hex bytes. A plain-numeric `parseInt` fallback here
+            // read it as int 0 (whose stack bytes are empty), which handed
+            // `verifyRabinSig` the wrong message and padding. Rust removed
+            // the same fallback; Go keeps the string. A digit-only ByteString
+            // read as a NUMBER is still decimal (`toInt`, F-0161 N1).
             // Dupe the string — the source std.json.Parsed is deinit'd by the
             // caller, so we can't hold a slice into its arena.
             break :blk .{ .bytes = try allocator.dupe(u8, s) };
@@ -4857,6 +5120,66 @@ test "F-134 math builtins match the compiled script" {
         } else {
             std.testing.expectError(error.ScriptNumberError, got) catch |e| {
                 std.debug.print("F-134: {s}{any} script aborts, interpreter did not\n", .{ v.func, v.args });
+                return e;
+            };
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// F-0639: caller-supplied extreme operands are refused, not a panic.
+//
+// `safediv(minInt(i64), -1)` and `divmod(minInt(i64), -1)` are 2^63 on chain,
+// outside i64: `evalCall`'s `@divTrunc` panicked (Debug, ReleaseSafe) or
+// wrapped (ReleaseFast). `left`/`right`/`split`/`substr` with a length near
+// 2^62 overflowed `length * 2` in `splitBuiltinAborts` (a panic, or in
+// ReleaseFast a wrap to "in range" and an out-of-bounds slice); on chain those
+// OP_SPLITs abort. `safemod(minInt, -1)` is 0 on chain and must stay 0; it
+// used to reach a bare `@rem(minInt, -1)`, which traps (SIGFPE) on x86_64.
+//
+// Proves: computeNewState returns error.ScriptNumberError for each refused
+// vector and the on-chain value for safemod. Does not prove: ReleaseFast
+// behaviour (the suite runs Debug), or any other builtin's extremes.
+// ---------------------------------------------------------------------------
+
+test "F-0639: extreme operands are refused through ScriptNumberError, not a panic" {
+    const min = std.math.minInt(i64);
+    const big: i64 = 1 << 62;
+    const V = struct { func: []const u8, data: ?[]const u8, args: []const i64, want: ?i64 };
+    const vectors = [_]V{
+        .{ .func = "safediv", .data = null, .args = &.{ min, -1 }, .want = null },
+        .{ .func = "divmod", .data = null, .args = &.{ min, -1 }, .want = null },
+        .{ .func = "safemod", .data = null, .args = &.{ min, -1 }, .want = 0 },
+        .{ .func = "left", .data = "aabb", .args = &.{big}, .want = null },
+        .{ .func = "right", .data = "aabb", .args = &.{big}, .want = null },
+        .{ .func = "split", .data = "aabb", .args = &.{big}, .want = null },
+        .{ .func = "substr", .data = "aabb", .args = &.{ 1, big }, .want = null },
+        .{ .func = "substr", .data = "aabb", .args = &.{ big, 1 }, .want = null },
+        .{ .func = "substr", .data = "aabb", .args = &.{ std.math.maxInt(i64), std.math.maxInt(i64) }, .want = null },
+    };
+    const names = [_][]const u8{ "a", "b", "c" };
+    for (vectors) |v| {
+        var body: [6]ANFBinding = undefined;
+        var n: usize = 0;
+        if (v.data) |d| {
+            body[n] = .{ .name = names[n], .value = .{ .load_const = .{ .value = .{ .bytes = d } } } };
+            n += 1;
+        }
+        for (v.args) |arg| {
+            body[n] = .{ .name = names[n], .value = .{ .load_const = .{ .value = .{ .int = arg } } } };
+            n += 1;
+        }
+        body[n] = .{ .name = "r", .value = .{ .call = .{ .func = v.func, .args = names[0..n] } } };
+        body[n + 1] = .{ .name = "u", .value = .{ .update_prop = .{ .name = "result", .value = "r" } } };
+        const got = runAliasBody(std.testing.allocator, body[0 .. n + 2]);
+        if (v.want) |w| {
+            std.testing.expectEqual(w, try got) catch |e| {
+                std.debug.print("F-0639: {s}{any} diverges from the script\n", .{ v.func, v.args });
+                return e;
+            };
+        } else {
+            std.testing.expectError(error.ScriptNumberError, got) catch |e| {
+                std.debug.print("F-0639: {s}{any} was not refused\n", .{ v.func, v.args });
                 return e;
             };
         }

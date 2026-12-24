@@ -28,3 +28,12 @@ test "Stateful.reset clears count back to zero" {
     c.reset();
     try std.testing.expectEqual(@as(i64, 0), c.count);
 }
+
+// F-1148: the ceiling assertion itself. Runs in the shared assert probe (a
+// failing `runar.assert` is a panic, so it cannot be caught in-process); the
+// helper checks that the process died with the Runar assertion marker, not just
+// any non-zero exit. The control is the same call shape one unit lower.
+test "Stateful.increment past the ceiling aborts through the ceiling assertion" {
+    try root.expectProbeSucceeds("stateful-increment-at-ceiling-control");
+    try root.expectAssertFailure("stateful-increment-past-ceiling");
+}

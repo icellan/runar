@@ -56,9 +56,17 @@ func TestPostQuantumWOTSNaiveInsecure_RefusesForgeries(t *testing.T) {
 		{"truncated signature", msg, sig[:len(sig)-32]},
 	} {
 		t.Run(k.name, func(t *testing.T) {
+			// F-0856: a bare `recover() == nil` accepts ANY panic, so an
+			// incidental runtime panic inside the verifier (index out of
+			// range on a short signature, nil deref) would pass as a
+			// rejection. Only the contract's own assertion failure counts.
 			defer func() {
-				if recover() == nil {
+				r := recover()
+				if r == nil {
 					t.Fatalf("%s was ACCEPTED", k.name)
+				}
+				if r != "runar: assertion failed" {
+					t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", k.name, r)
 				}
 			}()
 			c.Spend(runar.ByteString(k.msg), runar.ByteString(k.sig))

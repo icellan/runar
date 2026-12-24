@@ -20,6 +20,8 @@ const continuation_binding = @import("continuation_binding.zig");
 const reserved_names = @import("reserved_names.zig");
 const input_limits = @import("../frontend/input_limits.zig");
 const continuation_rules = @import("continuation_rules.zig");
+const loop_var_write = @import("loop_var_write.zig");
+const builtin_arity = @import("../ir/builtin_arity.zig");
 
 const Allocator = std.mem.Allocator;
 const ContractNode = types.ContractNode;
@@ -55,19 +57,28 @@ const ConstructorValidationMode = enum {
 /// (continuation_binding.zig; idempotent).
 /// Caller owns the returned slices and must free them with the same allocator.
 pub fn validate(allocator: Allocator, contract: ContractNode) !ValidationResult {
-    return validateWithMode(allocator, contract, .generic);
+    return validateWithMode(allocator, contract, .generic, "");
 }
 
 /// Validate a Zig AST against Runar language subset constraints.
 /// Zig constructors use `init` field assignment, not `super(...)`.
 pub fn validateZig(allocator: Allocator, contract: ContractNode) !ValidationResult {
-    return validateWithMode(allocator, contract, .zig);
+    return validateWithMode(allocator, contract, .zig, "zig");
+}
+
+/// Validate an AST parsed from a `.runar.<format>` source (`format` is the
+/// lower-case suffix: "ts", "py", "zig", ...). Same as `validate` /
+/// `validateZig`, plus the rules that depend on the source format (F-0033).
+pub fn validateForFormat(allocator: Allocator, contract: ContractNode, format: []const u8) !ValidationResult {
+    const mode: ConstructorValidationMode = if (std.mem.eql(u8, format, "zig")) .zig else .generic;
+    return validateWithMode(allocator, contract, mode, format);
 }
 
 fn validateWithMode(
     allocator: Allocator,
     contract: ContractNode,
     mode: ConstructorValidationMode,
+    format: []const u8,
 ) !ValidationResult {
     var errors: std.ArrayListUnmanaged(CompilerDiagnostic) = .empty;
     defer errors.deinit(allocator);
@@ -75,12 +86,16 @@ fn validateWithMode(
     defer warnings.deinit(allocator);
 
     try validateProperties(allocator, contract, &errors, &warnings);
-    try validateConstructor(allocator, contract, mode, &errors);
+    try validateConstructor(allocator, contract, mode, format, &errors);
     try validateMethods(allocator, contract, &errors, &warnings);
+    try checkInjectedParamWrites(allocator, contract, &errors);
+    try checkLocalWritesInConditionalArms(allocator, contract, &errors);
     const call_depth_exceeded = try checkNoRecursion(allocator, contract, &errors);
     try checkReservedNames(allocator, contract, &errors);
     try checkRedeclarations(allocator, contract, &errors);
     try checkDuplicateMethods(allocator, contract, &errors);
+    try checkDuplicatePropertiesAndParams(allocator, contract, &errors);
+    try checkBuiltinCapturedByPrivateMethod(allocator, contract, format, &errors);
     // N-180: the Rabin-provenance and sighash passes walk the private-method
     // call graph; past MAX_CALL_DEPTH that walk is the very depth the limit
     // refuses, so stop here.
@@ -200,6 +215,198 @@ fn checkDuplicateMethods(
     }
 }
 
+/// F-0176: a contract cannot declare two properties with the same name, and a
+/// method (constructor and private helpers included) cannot declare two
+/// parameters with the same name. Both are resolved by name after the parser,
+/// so the second declaration silently stood in for the first. Anchored on each
+/// repeat (a parameter on its method; the constructor on its super() call).
+fn checkDuplicatePropertiesAndParams(
+    allocator: Allocator,
+    contract: ContractNode,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    var props: std.StringHashMapUnmanaged(void) = .empty;
+    defer props.deinit(allocator);
+    for (contract.properties) |p| {
+        const gop = try props.getOrPut(allocator, p.name);
+        if (!gop.found_existing) continue;
+        const msg = try std.fmt.allocPrint(allocator, "property '{s}' is already declared in this contract and cannot be re-declared", .{p.name});
+        try errors.append(allocator, .{ .message = msg, .location = p.source_loc, .severity = .@"error", .owned_message = true });
+    }
+    try checkDuplicateParams(allocator, "constructor", contract.constructor.params, contract.constructor.super_loc, errors);
+    for (contract.methods) |m| {
+        try checkDuplicateParams(allocator, m.name, m.params, m.source_loc, errors);
+    }
+}
+
+fn checkDuplicateParams(
+    allocator: Allocator,
+    method_name: []const u8,
+    params: []const types.ParamNode,
+    loc: ?SourceLocation,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(allocator);
+    for (params) |p| {
+        const gop = try seen.getOrPut(allocator, p.name);
+        if (!gop.found_existing) continue;
+        const msg = try std.fmt.allocPrint(allocator, "parameter '{s}' is already declared in method '{s}' and cannot be re-declared", .{ p.name, method_name });
+        try errors.append(allocator, .{ .message = msg, .location = loc, .severity = .@"error", .owned_message = true });
+    }
+}
+
+/// F-0033: a private method cannot capture a call the source spells as a
+/// built-in. The type checker resolves a bare call `f(...)` to the builtin;
+/// ANF lowering resolves the same name to a method when one exists. Surface
+/// parsers make the two names collide where the author wrote them differently
+/// (`def _check_sig` vs `check_sig(...)`, a method `checkSig` vs
+/// `runar.CheckSig(...)`), and the contract compiled to the helper's body with
+/// no OP_CHECKSIG. Names are compared ignoring case and underscores (see
+/// `builtin_arity.isBuiltinLookalikeName`). Two rules, keyed on the source
+/// format:
+///
+///   - `.runar.py` / `.runar.rs` / `.runar.go` / `.runar.move`: a method is
+///     called through its receiver there, so a bare callee is the built-in.
+///     Refuse the bare call when a private method is spelled the same way.
+///     The helper stays legal while it is only called through the receiver.
+///   - `.runar.zig` / `.runar.rb` / `.runar.sol` / `.runar.java`: a bare name
+///     there can also call an own method, and several tiers' parsers rewrite
+///     it into a receiver call before this pass, so the call cannot be told
+///     apart there. Refuse the private method at its declaration.
+///
+/// F-0187: on the call-site formats a surface's builtin alias spellings
+/// (`reverse_byte_string`, `bool_cast`, `int_to_str`, ...) are folded onto
+/// their built-in before comparing (see `builtin_arity.surfaceLookalike`), so
+/// a helper spelled like an alias is refused the same way in every tier.
+///
+/// `.runar.ts` is not covered: a private method named exactly like a built-in
+/// there is F-0029.
+fn checkBuiltinCapturedByPrivateMethod(
+    allocator: Allocator,
+    contract: ContractNode,
+    format: []const u8,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    const eql = std.mem.eql;
+    const at_call = eql(u8, format, "py") or eql(u8, format, "rs") or eql(u8, format, "go") or eql(u8, format, "move");
+    const at_declaration = eql(u8, format, "zig") or eql(u8, format, "rb") or eql(u8, format, "sol") or eql(u8, format, "java");
+    if (!at_call and !at_declaration) return;
+
+    for (contract.methods, 0..) |m, idx| {
+        if (m.is_public or !builtin_arity.isSurfaceBuiltinLookalikeName(m.name, format)) continue;
+        if (at_declaration) {
+            const msg = try std.fmt.allocPrint(allocator, "Private method '{s}' is named like a built-in function (ignoring case and underscores), which a .runar.{s} source cannot tell apart from the built-in; rename the method.", .{ m.name, format });
+            try errors.append(allocator, .{ .message = msg, .location = m.source_loc, .severity = .@"error", .owned_message = true });
+            continue;
+        }
+        // One diagnostic per spelling: skip a later method spelled like an earlier one.
+        var repeat = false;
+        for (contract.methods[0..idx]) |prev| {
+            if (!prev.is_public and builtin_arity.surfaceLookalike(prev.name, m.name, format)) repeat = true;
+        }
+        if (repeat) continue;
+        for (contract.methods) |caller| {
+            var hit: BareCallHit = .{ .location = caller.source_loc, .format = format };
+            if (!findBareCallSpelledLike(caller.body, m.name, &hit)) continue;
+            const msg = try std.fmt.allocPrint(allocator, "Private method '{s}' is named like a built-in function (ignoring case and underscores), so the call to '{s}' is ambiguous; rename the method.", .{ m.name, hit.callee });
+            try errors.append(allocator, .{ .message = msg, .location = hit.location, .severity = .@"error", .owned_message = true });
+            break;
+        }
+    }
+}
+
+const BareCallHit = struct { callee: []const u8 = "", location: ?SourceLocation = null, format: []const u8 = "" };
+
+/// The first bare call (`f(...)`, not `x.f(...)`) in `stmts` whose callee is
+/// spelled like `name`, ignoring case and underscores (and, F-0187, the
+/// `hit.format` surface's builtin alias spellings).
+fn findBareCallSpelledLike(stmts: []const Statement, name: []const u8, hit: *BareCallHit) bool {
+    for (stmts) |stmt| {
+        switch (stmt) {
+            .expr_stmt => |e| {
+                if (e.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(e.expr, name, hit)) return true;
+            },
+            .const_decl => |cd| {
+                if (cd.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(cd.value, name, hit)) return true;
+            },
+            .let_decl => |ld| {
+                if (ld.source_loc) |l| hit.location = l;
+                if (ld.value) |v| {
+                    if (exprHasBareCallSpelledLike(v, name, hit)) return true;
+                }
+            },
+            .assign => |a| {
+                if (a.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(a.value, name, hit)) return true;
+            },
+            .if_stmt => |if_s| {
+                if (if_s.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(if_s.condition, name, hit)) return true;
+                if (findBareCallSpelledLike(if_s.then_body, name, hit)) return true;
+                if (if_s.else_body) |eb| {
+                    if (findBareCallSpelledLike(eb, name, hit)) return true;
+                }
+            },
+            .for_stmt => |fs| {
+                if (fs.update) |u| {
+                    if (findBareCallSpelledLike(&.{u.*}, name, hit)) return true;
+                }
+                if (findBareCallSpelledLike(fs.body, name, hit)) return true;
+            },
+            .assert_stmt => |a| {
+                if (a.source_loc) |l| hit.location = l;
+                if (exprHasBareCallSpelledLike(a.condition, name, hit)) return true;
+            },
+            .return_stmt => |r| {
+                if (r.source_loc) |l| hit.location = l;
+                if (r.value) |v| {
+                    if (exprHasBareCallSpelledLike(v, name, hit)) return true;
+                }
+            },
+        }
+    }
+    return false;
+}
+
+fn exprHasBareCallSpelledLike(expr: Expression, name: []const u8, hit: *BareCallHit) bool {
+    switch (expr) {
+        .call => |c| {
+            if (builtin_arity.surfaceLookalike(c.callee, name, hit.format)) {
+                hit.callee = c.callee;
+                return true;
+            }
+            for (c.args) |arg| {
+                if (exprHasBareCallSpelledLike(arg, name, hit)) return true;
+            }
+            return false;
+        },
+        .method_call => |mc| {
+            for (mc.args) |arg| {
+                if (exprHasBareCallSpelledLike(arg, name, hit)) return true;
+            }
+            return false;
+        },
+        .binary_op => |b| return exprHasBareCallSpelledLike(b.left, name, hit) or exprHasBareCallSpelledLike(b.right, name, hit),
+        .unary_op => |u| return exprHasBareCallSpelledLike(u.operand, name, hit),
+        .ternary => |t| return exprHasBareCallSpelledLike(t.condition, name, hit) or
+            exprHasBareCallSpelledLike(t.then_expr, name, hit) or
+            exprHasBareCallSpelledLike(t.else_expr, name, hit),
+        .index_access => |ia| return exprHasBareCallSpelledLike(ia.object, name, hit) or exprHasBareCallSpelledLike(ia.index, name, hit),
+        .increment => |inc| return exprHasBareCallSpelledLike(inc.operand, name, hit),
+        .decrement => |dec| return exprHasBareCallSpelledLike(dec.operand, name, hit),
+        .array_literal => |al| {
+            for (al) |e| {
+                if (exprHasBareCallSpelledLike(e, name, hit)) return true;
+            }
+            return false;
+        },
+        .literal_int, .literal_bigint, .literal_bool, .literal_bytes, .identifier, .property_access => return false,
+    }
+}
+
 /// N-509: a local cannot be re-declared in the same scope (spec/grammar.md,
 /// Statement Restrictions). A scope is one statement list -- a method or
 /// constructor body, an if branch, an else branch, a loop body -- and a
@@ -284,12 +491,17 @@ fn isValidPropertyType(t: RunarType) bool {
 /// The diagnostic every tier shares (R3-GK010-GAPS, generalised by D9).
 pub const PREIMAGE_PROPERTY_FMT = "property '{s}' cannot hold a SigHashPreimage: a preimage stored in a property was fixed before the spending transaction existed, so it can never pass checkPreimage() and every field an extractor reads from it is unverified";
 
-/// `SigHashPreimage`, or a (nested) FixedArray of it. A nested FixedArray
-/// property records its leaf type in `fixed_array_element` (the inner length
-/// lives in `fixed_array_nested_length`).
+/// `SigHashPreimage`, or a FixedArray of it nested up to two levels. A flat
+/// FixedArray records its element type in `fixed_array_element`; a nested
+/// `FixedArray<FixedArray<T, M>, N>` records `.fixed_array` there and the leaf
+/// `T` in `fixed_array_leaf` (F-0634: only the element used to be checked, so
+/// a grid of preimages passed). Deeper nesting records no leaf (`.unknown`)
+/// and is not covered here.
 fn holdsSigHashPreimage(prop: PropertyNode) bool {
     return prop.type_info == .sig_hash_preimage or
-        (prop.type_info == .fixed_array and prop.fixed_array_element == .sig_hash_preimage);
+        (prop.type_info == .fixed_array and
+            (prop.fixed_array_element == .sig_hash_preimage or
+                prop.fixed_array_leaf == .sig_hash_preimage));
 }
 
 // ============================================================================
@@ -668,10 +880,17 @@ fn validateConstructor(
     allocator: Allocator,
     contract: ContractNode,
     mode: ConstructorValidationMode,
+    format: []const u8,
     errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
 ) !void {
     const ctor = contract.constructor;
-    const is_zig_constructor = mode == .zig or isZigConstructor(ctor);
+    // F-0635: when the source format is known, it alone decides Zig
+    // constructor mode. The parameter-annotation guess (`isZigConstructor`)
+    // is kept only for format-less callers (`validate`); applied to a known
+    // non-Zig format it let one untyped parameter (`def __init__(self, a:
+    // Bigint, b):`, Ruby's `def initialize(x)`) switch off the super()
+    // requirement that the six other tiers enforce.
+    const is_zig_constructor = mode == .zig or (format.len == 0 and isZigConstructor(ctor));
 
     if (!is_zig_constructor and ctor.params.len > 0 and ctor.super_args.len == 0) {
         try errors.append(allocator, .{
@@ -1000,6 +1219,19 @@ fn validateMethods(
                 });
             }
             try rejectUnknownParamType(allocator, errors, p, "method", method.name, method.source_loc);
+            // F-0036: a parameter with no type annotation. Only the Python and
+            // Ruby surfaces can spell one (`def m(this)`, `def m(x)` with no
+            // `runar_public x: T`); it used to reach the ABI as a parameter of
+            // type "" that no SDK can encode. `spelled_type` is empty when no
+            // annotation was written and "unknown" when that word was.
+            if (p.type_info == .unknown and (p.spelled_type.len == 0 or std.mem.eql(u8, p.spelled_type, "unknown"))) {
+                try errors.append(allocator, .{
+                    .message = try std.fmt.allocPrint(allocator, "Parameter '{s}' in method '{s}' must have a type annotation", .{ p.name, method.name }),
+                    .owned_message = true,
+                    .severity = .@"error",
+                    .location = method.source_loc,
+                });
+            }
         }
 
         // `return` is a PRIVATE-helper construct only (NEW-012).
@@ -1138,7 +1370,25 @@ fn walkReadonlyWrites(
     for (stmts) |stmt| {
         switch (stmt) {
             .assign => |a| {
-                if (a.target_is_property and isReadonlyPropertyName(contract, a.target)) {
+                // F-0195: the parsers set `target` to the base property only
+                // for a single index (`this.arr[i] = v`); for a nested one
+                // (`this.grid[0][1] = v`) it is "unknown", so a write to a
+                // readonly grid passed this check. Resolve the root of the
+                // index chain instead.
+                //
+                // F-0195 round 2: a Solidity element write is bare
+                // (`grid[0][1] = v`). Its parser rewrites the root of
+                // `index_target` to `this.grid` but leaves
+                // `target_is_property` false (the flag follows `target`,
+                // "unknown" here), so the rule keys off a property root too.
+                // A local array shadowing the property keeps an identifier
+                // root and is not matched.
+                const root_prop: ?[]const u8 = if (a.index_target) |ia|
+                    mutatedPropertyName(.{ .index_access = ia })
+                else
+                    null;
+                const written: []const u8 = root_prop orelse a.target;
+                if ((a.target_is_property or root_prop != null) and isReadonlyPropertyName(contract, written)) {
                     // Name the offending property, as the other six tiers do
                     // ("cannot assign to readonly property 'x' ..."). A generic
                     // message is correct but makes a developer hunt for which
@@ -1149,7 +1399,7 @@ fn walkReadonlyWrites(
                         allocator,
                         "cannot assign to readonly property '{s}' outside the constructor; " ++
                             "readonly properties may only be assigned in the constructor",
-                        .{a.target},
+                        .{written},
                     );
                     try errors.append(allocator, .{
                         .message = msg,
@@ -1234,6 +1484,153 @@ fn walkExprForReadonlyMutation(
         },
         .array_literal => |els| {
             for (els) |e| try walkExprForReadonlyMutation(allocator, contract, e, errors);
+        },
+        else => {},
+    }
+}
+
+const InjectedWriteCtx = struct {
+    allocator: Allocator,
+    contract: ContractNode,
+    stateful: bool,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+
+    fn isDeclared(self: InjectedWriteCtx, name: []const u8) bool {
+        for (self.contract.properties) |p| {
+            if (std.mem.eql(u8, p.name, name)) return true;
+        }
+        return false;
+    }
+
+    /// One sentence, shared verbatim by all seven tiers.
+    fn report(self: InjectedWriteCtx, name: []const u8) !void {
+        if (self.isDeclared(name) or !types.isInjectedParamName(name, self.stateful)) return;
+        const msg = try std.fmt.allocPrint(
+            self.allocator,
+            "cannot assign to compiler-injected parameter '{s}'; it is read-only",
+            .{name},
+        );
+        try self.errors.append(self.allocator, .{
+            .message = msg,
+            .severity = .@"error",
+            .owned_message = true,
+        });
+    }
+};
+
+/// F-0171 (CL-BUG-059): refuse a write (`=`, `op=`, `++`, `--`) to a
+/// parameter the compiler injects into a method, in the constructor and in
+/// every method.
+///
+/// The readonly rule only knows DECLARED properties, and `txPreimage` is not
+/// one, so `this.txPreimage = fake` lowered to `update_prop txPreimage` and
+/// every later read of the parameter saw `fake` -- including the auto-injected
+/// state-continuation check, which then compared the outputs against a
+/// preimage the spender chose rather than the one checkPreimage verified.
+///
+/// `Assign.target` is the bare name for both a bare write and `this.<name>`
+/// (index chains already resolved to their root), so it is checked by name. A
+/// `++` / `--` operand is resolved through index access to an identifier or a
+/// `this.<name>` property access. A name the contract declares as a property
+/// is left to the rules that refuse declaring it.
+fn checkInjectedParamWrites(
+    allocator: Allocator,
+    contract: ContractNode,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    const ctx = InjectedWriteCtx{
+        .allocator = allocator,
+        .contract = contract,
+        .stateful = contract.parent_class == .stateful_smart_contract,
+        .errors = errors,
+    };
+    // Surfaces with a constructor body carry it in `body`; the synthesized
+    // constructors carry only `assignments`.
+    if (contract.constructor.body.len > 0) {
+        try walkInjectedWrites(ctx, contract.constructor.body);
+    } else {
+        for (contract.constructor.assignments) |a| {
+            try ctx.report(a.target);
+            try walkExprForInjectedMutation(ctx, a.value);
+        }
+    }
+    for (contract.methods) |m| try walkInjectedWrites(ctx, m.body);
+}
+
+fn walkInjectedWrites(ctx: InjectedWriteCtx, stmts: []const Statement) !void {
+    for (stmts) |stmt| {
+        switch (stmt) {
+            .assign => |a| {
+                try ctx.report(a.target);
+                if (a.index_target) |it| try walkExprForInjectedMutation(ctx, it.index);
+                try walkExprForInjectedMutation(ctx, a.value);
+            },
+            .const_decl => |d| try walkExprForInjectedMutation(ctx, d.value),
+            .let_decl => |d| {
+                if (d.value) |v| try walkExprForInjectedMutation(ctx, v);
+            },
+            .expr_stmt => |e| try walkExprForInjectedMutation(ctx, e.expr),
+            .assert_stmt => |a| try walkExprForInjectedMutation(ctx, a.condition),
+            .return_stmt => |v_r| {
+                if (v_r.value) |e| try walkExprForInjectedMutation(ctx, e);
+            },
+            .if_stmt => |if_s| {
+                try walkExprForInjectedMutation(ctx, if_s.condition);
+                try walkInjectedWrites(ctx, if_s.then_body);
+                if (if_s.else_body) |eb| try walkInjectedWrites(ctx, eb);
+            },
+            .for_stmt => |f| {
+                if (f.update) |u| try walkInjectedWrites(ctx, u[0..1]);
+                try walkInjectedWrites(ctx, f.body);
+            },
+        }
+    }
+}
+
+/// The name a `++` / `--` operand writes, unwrapping index access: a bare
+/// identifier or a `this.<name>` property access.
+fn mutatedName(operand: Expression) ?[]const u8 {
+    var node = operand;
+    while (node == .index_access) node = node.index_access.object;
+    return switch (node) {
+        .identifier => |name| name,
+        .property_access => |pa| if (std.mem.eql(u8, pa.object, "this") or std.mem.eql(u8, pa.object, "self")) pa.property else null,
+        else => null,
+    };
+}
+
+fn walkExprForInjectedMutation(ctx: InjectedWriteCtx, expr: Expression) !void {
+    switch (expr) {
+        .increment => |inc| {
+            if (mutatedName(inc.operand)) |name| try ctx.report(name);
+            try walkExprForInjectedMutation(ctx, inc.operand);
+        },
+        .decrement => |dec| {
+            if (mutatedName(dec.operand)) |name| try ctx.report(name);
+            try walkExprForInjectedMutation(ctx, dec.operand);
+        },
+        .binary_op => |b| {
+            try walkExprForInjectedMutation(ctx, b.left);
+            try walkExprForInjectedMutation(ctx, b.right);
+        },
+        .unary_op => |u| try walkExprForInjectedMutation(ctx, u.operand),
+        .call => |c| {
+            for (c.args) |a| try walkExprForInjectedMutation(ctx, a);
+        },
+        .method_call => |mc| {
+            for (mc.args) |a| try walkExprForInjectedMutation(ctx, a);
+        },
+        .ternary => |t| {
+            try walkExprForInjectedMutation(ctx, t.condition);
+            try walkExprForInjectedMutation(ctx, t.then_expr);
+            try walkExprForInjectedMutation(ctx, t.else_expr);
+        },
+        .index_access => |ia| {
+            try walkExprForInjectedMutation(ctx, ia.object);
+            try walkExprForInjectedMutation(ctx, ia.index);
+        },
+        .array_literal => |els| {
+            for (els) |e| try walkExprForInjectedMutation(ctx, e);
         },
         else => {},
     }
@@ -1418,6 +1815,11 @@ fn checkAsmCall(
             if (i < 0) try errors.append(allocator, .{
                 .message = "asm() in_arity must be a non-negative integer literal",
                 .severity = .@"error",
+            }) else if (i > std.math.maxInt(i32)) try errors.append(allocator, .{
+                // F-0003: the raw_script node carries an i32 arity; refuse
+                // here rather than abort on the narrowing in ANF lowering.
+                .message = "asm() in_arity is out of range for a compile-time integer (maximum 2147483647)",
+                .severity = .@"error",
             });
         },
         else => try errors.append(allocator, .{
@@ -1432,6 +1834,10 @@ fn checkAsmCall(
         .literal_int => |i| {
             if (i < 0) try errors.append(allocator, .{
                 .message = "asm() out_arity must be a non-negative integer literal",
+                .severity = .@"error",
+            }) else if (i > std.math.maxInt(i32)) try errors.append(allocator, .{
+                // F-0003: see in_arity above.
+                .message = "asm() out_arity is out of range for a compile-time integer (maximum 2147483647)",
                 .severity = .@"error",
             }) else {
                 out_arity_val = i;
@@ -1506,10 +1912,17 @@ fn endsWithAssert(body: []const Statement) bool {
 }
 
 /// Check if an expression is a call to assert().
+///
+/// F-0636: only the bare built-in call counts, as in the six other tiers
+/// (TS `isAssertCall`: a call whose callee is the identifier `assert`). Every
+/// surface parser lowers its own spelling of the built-in (`runar.assert`,
+/// `runar.Assert`, `assert_`, `assertThat`, ...) to that call or to an
+/// `assert_stmt`. A method call named `assert` (`this.assert(...)`, a private
+/// helper) used to count too, so such a method passed here and was refused
+/// only later, by the ANF-level check, with a different message.
 fn isAssertCall(expr: Expression) bool {
     return switch (expr) {
         .call => |c| std.mem.eql(u8, c.callee, "assert"),
-        .method_call => |mc| std.mem.eql(u8, mc.method, "assert"),
         else => false,
     };
 }
@@ -1633,6 +2046,124 @@ fn validateNoOutputIntrinsicInTernaryArmsOfStatement(
         .return_stmt => |r| if (r.value) |v| try validateNoOutputIntrinsicInTernaryArm(allocator, contract, v, null, errors),
         .if_stmt => |i| try validateNoOutputIntrinsicInTernaryArm(allocator, contract, i.condition, i.source_loc, errors),
         .for_stmt => {},
+    }
+}
+
+/// The F-0172 diagnostic (`{name}`), shared verbatim with the other six tiers
+/// (TS reference: `localWriteInConditionalArmDiagnostic` in 02-validate.ts).
+pub const LOCAL_WRITE_IN_CONDITIONAL_ARM_FMT =
+    "Local variable '{s}' cannot be changed by ++/-- inside a conditional (ternary) expression arm " ++
+    "or the right operand of && / ||: a write there is not merged back into the enclosing scope, " ++
+    "so the code after the expression would not see it. Use an if/else statement instead";
+
+/// F-0172: refuse a `++` / `--` of a local (or parameter) inside a
+/// conditional-expression arm -- a ternary's then/else arm or the right
+/// operand of `&&` / `||`, at any depth below one. `anf_lower` lowers such an
+/// arm (the `&&` / `||` operand desugars to a ternary) into its own
+/// sub-context and, unlike the if-statement lowering, does not merge a local
+/// rebound there back into the enclosing scope. The operand's root through any
+/// index chain must be a bare identifier; a `this.<name>` property operand is
+/// not a local write. Reads, pure arm expressions and a write in the ternary
+/// CONDITION or the left operand of `&&` / `||` stay accepted.
+fn validateNoLocalWriteInConditionalArm(
+    allocator: Allocator,
+    expr: Expression,
+    in_arm: bool,
+    loc: ?SourceLocation,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) Allocator.Error!void {
+    switch (expr) {
+        .ternary => |t| {
+            try validateNoLocalWriteInConditionalArm(allocator, t.condition, in_arm, loc, errors);
+            try validateNoLocalWriteInConditionalArm(allocator, t.then_expr, true, loc, errors);
+            try validateNoLocalWriteInConditionalArm(allocator, t.else_expr, true, loc, errors);
+        },
+        .binary_op => |b| {
+            try validateNoLocalWriteInConditionalArm(allocator, b.left, in_arm, loc, errors);
+            const right_in_arm = in_arm or b.op == .and_op or b.op == .or_op;
+            try validateNoLocalWriteInConditionalArm(allocator, b.right, right_in_arm, loc, errors);
+        },
+        .increment, .decrement => {
+            const operand = switch (expr) {
+                .increment => |inc| inc.operand,
+                .decrement => |dec| dec.operand,
+                else => unreachable,
+            };
+            if (in_arm) {
+                var node = operand;
+                while (node == .index_access) node = node.index_access.object;
+                if (node == .identifier) {
+                    try errors.append(allocator, .{
+                        .owned_message = true,
+                        .message = try std.fmt.allocPrint(allocator, LOCAL_WRITE_IN_CONDITIONAL_ARM_FMT, .{node.identifier}),
+                        .severity = .@"error",
+                        .location = loc,
+                    });
+                }
+            }
+            try validateNoLocalWriteInConditionalArm(allocator, operand, in_arm, loc, errors);
+        },
+        .call => |c| for (c.args) |a| try validateNoLocalWriteInConditionalArm(allocator, a, in_arm, loc, errors),
+        .method_call => |mc| for (mc.args) |a| try validateNoLocalWriteInConditionalArm(allocator, a, in_arm, loc, errors),
+        .unary_op => |u| try validateNoLocalWriteInConditionalArm(allocator, u.operand, in_arm, loc, errors),
+        .index_access => |ia| {
+            try validateNoLocalWriteInConditionalArm(allocator, ia.object, in_arm, loc, errors);
+            try validateNoLocalWriteInConditionalArm(allocator, ia.index, in_arm, loc, errors);
+        },
+        .array_literal => |els| for (els) |el| try validateNoLocalWriteInConditionalArm(allocator, el, in_arm, loc, errors),
+        else => {},
+    }
+}
+
+/// The F-0172 check over every statement of the constructor and of every
+/// method, nested bodies included (the TS validator walks both).
+fn checkLocalWritesInConditionalArms(
+    allocator: Allocator,
+    contract: ContractNode,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) Allocator.Error!void {
+    // The `super(...)` arguments live in `super_args`, outside `body`; the
+    // other six tiers validate them as part of the constructor body.
+    for (contract.constructor.super_args) |a| {
+        try validateNoLocalWriteInConditionalArm(allocator, a, false, contract.constructor.super_loc, errors);
+    }
+    // Surfaces with a constructor body carry it in `body`; the synthesized
+    // constructors carry only `assignments`.
+    if (contract.constructor.body.len > 0) {
+        try walkLocalWritesInConditionalArms(allocator, contract.constructor.body, errors);
+    } else {
+        for (contract.constructor.assignments) |a| {
+            try validateNoLocalWriteInConditionalArm(allocator, a.value, false, null, errors);
+        }
+    }
+    for (contract.methods) |m| try walkLocalWritesInConditionalArms(allocator, m.body, errors);
+}
+
+fn walkLocalWritesInConditionalArms(
+    allocator: Allocator,
+    stmts: []const Statement,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) Allocator.Error!void {
+    for (stmts) |stmt| {
+        switch (stmt) {
+            .expr_stmt => |e| try validateNoLocalWriteInConditionalArm(allocator, e.expr, false, e.source_loc, errors),
+            .const_decl => |d| try validateNoLocalWriteInConditionalArm(allocator, d.value, false, d.source_loc, errors),
+            .let_decl => |d| if (d.value) |v| try validateNoLocalWriteInConditionalArm(allocator, v, false, d.source_loc, errors),
+            .assign => |a| {
+                // The outermost IndexAccess of the target: walk object AND
+                // index, so an inner index of a nested target is reached.
+                if (a.index_target) |it| try validateNoLocalWriteInConditionalArm(allocator, .{ .index_access = it }, false, a.source_loc, errors);
+                try validateNoLocalWriteInConditionalArm(allocator, a.value, false, a.source_loc, errors);
+            },
+            .assert_stmt => |a| try validateNoLocalWriteInConditionalArm(allocator, a.condition, false, a.source_loc, errors),
+            .return_stmt => |r| if (r.value) |v| try validateNoLocalWriteInConditionalArm(allocator, v, false, r.source_loc, errors),
+            .if_stmt => |i| {
+                try validateNoLocalWriteInConditionalArm(allocator, i.condition, false, i.source_loc, errors);
+                try walkLocalWritesInConditionalArms(allocator, i.then_body, errors);
+                if (i.else_body) |eb| try walkLocalWritesInConditionalArms(allocator, eb, errors);
+            },
+            .for_stmt => |f| try walkLocalWritesInConditionalArms(allocator, f.body, errors),
+        }
     }
 }
 
@@ -1802,6 +2333,13 @@ fn findOutputIntrinsicInExpr(
         .unary_op => |u| {
             if (try findOutputIntrinsicInExpr(allocator, contract, u.operand, loc, seen)) |site| return site;
         },
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        .increment => |inc| {
+            if (try findOutputIntrinsicInExpr(allocator, contract, inc.operand, loc, seen)) |site| return site;
+        },
+        .decrement => |dec| {
+            if (try findOutputIntrinsicInExpr(allocator, contract, dec.operand, loc, seen)) |site| return site;
+        },
         .ternary => |t| {
             if (try findOutputIntrinsicInExpr(allocator, contract, t.condition, loc, seen)) |site| return site;
             if (try findOutputIntrinsicInExpr(allocator, contract, t.then_expr, loc, seen)) |site| return site;
@@ -1966,11 +2504,17 @@ fn validateStatement(
             // `iterVar = start + i*step` on each unrolled iteration).
             if (!f.bound_is_const) {
                 try errors.append(allocator, .{
-                    .message = if (f.bound_ident != null)
+                    // F-0638: a literal bound too wide for an i64 is a
+                    // constant; its refusal names the loop count or the
+                    // range (`ForStmt.bound_oversize`), not this rule.
+                    .message = if (f.bound_oversize) |m|
+                        m
+                    else if (f.bound_ident != null)
                         loop_bound_ident_diagnostic
                     else
                         "For loop bound must be a compile-time constant (literal or const variable)",
                     .severity = .@"error",
+                    .location = if (f.bound_oversize != null) f.source_loc else null,
                 });
             }
             // N-137: the START, same rule and the same reason. The unrolled
@@ -2034,7 +2578,34 @@ fn validateStatement(
             // the locking script with no diagnostic -- the same silent
             // zero-iteration collapse the Move countdown fold was fixed for.
             // The message is the other six tiers' sentence, word for word.
-            if (loopUpdateAscends(f)) |ascends| {
+            // F-0257: a C-style header whose condition operator is not a
+            // direction comparison (`i == 0n`, `i != 3n`) carries no bound the
+            // unrolled loop can count to. `descending` / `inclusive` are
+            // derived from the operator, so it read as `i < bound` and unrolled
+            // zero times, dropping every assert in the body; the other six
+            // tiers refuse it with the direction sentence below. Reported
+            // instead of the direction check, whose `got` would name an
+            // operator the source does not contain.
+            const bad_cond_op: ?types.BinOperator = if (f.cond_op) |op| switch (op) {
+                .lt, .lte, .gt, .gte => null,
+                else => op,
+            } else null;
+            if (bad_cond_op) |op| {
+                const ascends = loopUpdateAscends(f) orelse true;
+                try errors.append(allocator, .{
+                    .message = try std.fmt.allocPrint(
+                        allocator,
+                        "For loop counting {s} must use {s} (got '{s}').",
+                        .{
+                            if (ascends) "up (i++)" else "down (i--)",
+                            if (ascends) "'<' or '<='" else "'>' or '>='",
+                            op.toTsString(),
+                        },
+                    ),
+                    .severity = .@"error",
+                    .location = f.source_loc,
+                });
+            } else if (loopUpdateAscends(f)) |ascends| {
                 if (ascends and f.descending) {
                     try errors.append(allocator, .{
                         .message = try std.fmt.allocPrint(
@@ -2100,6 +2671,21 @@ fn validateStatement(
             // fewer outputs than the transaction creates. This tier was one of
             // the two that silently emitted the wrong covenant.
             try validateNoOutputIntrinsicInLoop(allocator, contract, f, errors);
+            // F-0028: the loop variable is read-only in the body (see
+            // loop_var_write.zig).
+            {
+                var writes: loop_var_write.Writes = .empty;
+                defer writes.deinit(allocator);
+                try loop_var_write.find(allocator, f.body, f.var_name, &writes);
+                for (writes.items) |loc| {
+                    try errors.append(allocator, .{
+                        .owned_message = true,
+                        .message = try std.fmt.allocPrint(allocator, loop_var_write.MESSAGE_FMT, .{f.var_name}),
+                        .severity = .@"error",
+                        .location = loc orelse f.source_loc,
+                    });
+                }
+            }
             for (f.body) |s| try validateStatement(allocator, contract, s, errors);
         },
         .if_stmt => |if_s| {
@@ -2129,7 +2715,10 @@ fn validateIndexAssignmentTarget(
     const ia = a.index_target orelse return;
     var root = ia.object;
     while (root == .index_access) root = root.index_access.object;
-    if (root == .property_access) {
+    // F-0034: the receiver must be the contract. `x.arr[0] = v` names a
+    // FixedArray property through some other value; it used to be written as
+    // `this.arr[0]`.
+    if (root == .property_access and std.mem.eql(u8, root.property_access.object, "this")) {
         for (contract.properties) |p| {
             if (std.mem.eql(u8, p.name, root.property_access.property) and p.type_info == .fixed_array) return;
         }
@@ -2887,11 +3476,26 @@ fn checkRabinPubKeyProvenance(
     for (contract.properties) |p| {
         if (!p.readonly) try mutable_props.append(a, p.name);
     }
+    // F-0075: addOutput values are positional over the EXPANDED state slots
+    // (pass 3b turns `arr: FixedArray<T, N>` into N leaves, nested arrays
+    // included), so each slot carries the name of the declared property it
+    // belongs to. Leaf count mirrors typecheck's collectStateSlots.
+    var add_output_slots: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (contract.properties) |p| {
+        if (p.readonly) continue;
+        var leaves: u32 = 1;
+        if (p.type_info == .fixed_array and p.fixed_array_length > 0) {
+            leaves = p.fixed_array_length;
+            if (p.fixed_array_element == .fixed_array and p.fixed_array_nested_length > 0) leaves *= p.fixed_array_nested_length;
+        }
+        var k: u32 = 0;
+        while (k < leaves) : (k += 1) try add_output_slots.append(a, p.name);
+    }
     const WriteCollector = struct {
         a: Allocator,
         contract: ContractNode,
         scope: *const RabinScope,
-        mutable_props: []const []const u8,
+        add_output_slots: []const []const u8,
         writes: *std.ArrayListUnmanaged(RabinPropWrite),
         fn visit(self: @This(), expr: Expression, loc: ?SourceLocation) !void {
             const where = loc orelse self.scope.loc;
@@ -2905,13 +3509,13 @@ fn checkRabinPubKeyProvenance(
                 .method_call => |mc| {
                     if (!std.mem.eql(u8, mc.method, "addOutput") or mc.args.len < 1) return;
                     // addOutput(satoshis, ...values): values are positional
-                    // over the mutable properties in declaration order.
+                    // over the expanded mutable state slots in declaration order.
                     // The `.{a, b}` tuple form carries them in one array
                     // literal, as ANF lowering (`lowerAddOutputArgs`) reads it.
                     const values: []const Expression = if (mc.args.len == 2 and mc.args[1] == .array_literal) mc.args[1].array_literal else mc.args[1..];
                     for (values, 0..) |value, i| {
-                        if (i < self.mutable_props.len) {
-                            try self.writes.append(self.a, .{ .prop = self.mutable_props[i], .value = value, .scope = self.scope, .loc = where });
+                        if (i < self.add_output_slots.len) {
+                            try self.writes.append(self.a, .{ .prop = self.add_output_slots[i], .value = value, .scope = self.scope, .loc = where });
                         }
                     }
                 },
@@ -2921,7 +3525,7 @@ fn checkRabinPubKeyProvenance(
     };
     for (scopes[1..]) |*sc| {
         try rabinCollectAssignments(a, contract, sc, sc.body, sc.loc, &writes);
-        try rabinWalkStmts(sc.body, sc.loc, WriteCollector{ .a = a, .contract = contract, .scope = sc, .mutable_props = mutable_props.items, .writes = &writes });
+        try rabinWalkStmts(sc.body, sc.loc, WriteCollector{ .a = a, .contract = contract, .scope = sc, .add_output_slots = add_output_slots.items, .writes = &writes });
     }
 
     var grew = true;

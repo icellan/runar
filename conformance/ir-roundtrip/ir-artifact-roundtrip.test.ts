@@ -181,11 +181,12 @@ describe('F-038: --emit-ir -> --ir reproduces the --source artifact', () => {
   async function funded() {
     const signer = new LocalSigner(PRIV);
     const pubKeyHex = await signer.getPublicKey();
-    // Fee floor off: the SDK under-pays the 100 sat/KB relay floor on a
-    // zero-mutable-field StatefulSmartContract call (57 of 99 sats, on the
-    // --source artifact too: a separate SDK fee-estimation gap, not this
-    // item). Script validation under strict Spend is unaffected.
-    const provider = new MockProvider('testnet', { enforceFeeFloor: false });
+    // Fee floor ON (MockProvider's default). It was switched off here when
+    // the TS SDK under-paid a zero-mutable-field StatefulSmartContract call
+    // (57 of 99 sats); N-085 fixed that, so the opt-out only hid a possible
+    // regression (F-0095). Every broadcast is also checked explicitly by
+    // assertPaysFeeFloor below.
+    const provider = new MockProvider('testnet');
     provider.addUtxo(await signer.getAddress(), {
       txid: 'aa'.repeat(32),
       outputIndex: 0,
@@ -195,6 +196,38 @@ describe('F-038: --emit-ir -> --ir reproduces the --source artifact', () => {
     return { signer, provider, pubKeyHex };
   }
 
+  /**
+   * F-0095: every tx the provider accepted (deploy and call) pays at least
+   * ceil(size * feeRate / 1000). Input values are resolved from the seeded
+   * funding UTXO or an earlier broadcast's outputs; an input that resolves
+   * from neither fails the test, so the check cannot pass vacuously the way
+   * MockProvider's own floor skips a tx with an unknown input.
+   *
+   * Proves: the TS SDK's deploy and call fees on each tier's artifacts meet
+   * the floor. Does not prove anything about the other six SDKs' fee paths.
+   */
+  async function assertPaysFeeFloor(provider: MockProvider): Promise<void> {
+    const feeRate = await provider.getFeeRate();
+    const values = new Map<string, number>([[`${'aa'.repeat(32)}:0`, 1_000_000]]);
+    const txs = provider.getBroadcastedTxObjects();
+    expect(txs.length).toBeGreaterThanOrEqual(2);
+    for (const tx of txs) {
+      let totalIn = 0;
+      for (const input of tx.inputs) {
+        const key = `${input.sourceTXID ?? input.sourceTransaction!.id('hex')}:${input.sourceOutputIndex}`;
+        const v = values.get(key);
+        expect(v, `input ${key} has no known value`).toBeDefined();
+        totalIn += v!;
+      }
+      const totalOut = tx.outputs.reduce((s, o) => s + o.satoshis!, 0);
+      const size = tx.toHex().length / 2;
+      const required = Math.ceil((size * feeRate) / 1000);
+      expect(totalIn - totalOut, `fee of ${tx.id('hex')} (${size}B @ ${feeRate} sat/KB)`).toBeGreaterThanOrEqual(required);
+      const txid = tx.id('hex');
+      tx.outputs.forEach((o, i) => values.set(`${txid}:${i}`, o.satoshis!));
+    }
+  }
+
   // A StatefulSmartContract with zero mutable fields has empty stateFields, so
   // the SDK treats its txPreimage as a caller arg (null = SDK-computed).
   async function spendZeroMutable(art: RunarArtifact) {
@@ -202,13 +235,17 @@ describe('F-038: --emit-ir -> --ir reproduces the --source artifact', () => {
     const contract = new RunarContract(art, [pubKeyHex]);
     await contract.deploy(provider, signer, { satoshis: 50_000 });
     // MockProvider validates every broadcast with @bsv/sdk Spend (strict).
-    return contract.call('claim', [null, null], provider, signer);
+    const result = await contract.call('claim', [null, null], provider, signer);
+    await assertPaysFeeFloor(provider);
+    return result;
   }
   async function spendCounter(art: RunarArtifact) {
     const { signer, provider } = await funded();
     const contract = new RunarContract(art, [0n]);
     await contract.deploy(provider, signer, { satoshis: 50_000 });
-    return contract.call('increment', [], provider, signer);
+    const result = await contract.call('increment', [], provider, signer);
+    await assertPaysFeeFloor(provider);
+    return result;
   }
   const TXID = { txid: expect.stringMatching(/^[0-9a-f]{64}$/) };
 

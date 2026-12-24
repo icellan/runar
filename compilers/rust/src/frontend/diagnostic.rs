@@ -71,7 +71,27 @@ impl fmt::Display for Diagnostic {
 /// literal that reaches a line break or end of file before its closing quote.
 /// On `.runar.rs`, for Python triple-quoted strings and for `.runar.go`
 /// backtick raw strings, which may span lines, only end of file counts.
+/// F-0260: a local declaration with no initializer (Solidity `int fee;`,
+/// Python bare annotation `fee: Bigint`) is refused. spec/grammar.md's
+/// VariableDeclaration production requires `= Expression`; the text is the
+/// TS reference's verbatim. Defaulting the local to 0 instead turned
+/// `assert(paid >= fee)` into `paid >= 0`.
+pub fn missing_initializer_message(name: &str) -> String {
+    format!("Variable '{}' must have an initializer", name)
+}
+
+/// X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
+/// `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
+/// null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
+/// into `paid >= 0`. The `-> None` return annotation is not a value and stays
+/// legal.
+pub const PY_NONE_VALUE: &str = "None is not supported: Rúnar has no null value; initialise with an explicit value";
+
 pub const UNTERMINATED_STRING_LITERAL: &str = "unterminated string literal";
+
+/// F-0016: a `/*` comment that reaches end of input without its `*/`, on the
+/// hand-written .runar.go and .runar.java surfaces.
+pub const UNTERMINATED_BLOCK_COMMENT: &str = "unterminated block comment";
 
 /// N-121's refusal (user decision R85; the TS reference's `OPTIONAL_CHAINING`)
 /// of a `.runar.ts` `?.`, located at the `?`. Only the first `?.` in a file is
@@ -134,6 +154,57 @@ pub fn unexpected_token_after_class_message(token: &str) -> String {
     format!("Unexpected token after class end: '{}'", token)
 }
 
+/// F-0035's refusal (the TS reference's `parameterRebindInBlockMessage`).
+/// `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
+/// `name = expr` whose name is not yet a local of the method declares one. When
+/// the name is a parameter and the statement sits in an if branch or a loop
+/// body, that declaration is block-local and reads after the block see the
+/// caller's argument. `name` is the parameter as written in the source.
+pub fn parameter_rebind_in_block_message(name: &str) -> String {
+    format!(
+        "'{}' is a method parameter, and this format has no declaration keyword: \
+         assigning to it inside an if branch or loop body would declare a new block-local variable \
+         and leave the parameter unchanged after the block. \
+         Copy the parameter into a local variable before the block and assign to that instead.",
+        name
+    )
+}
+
+/// F-0429's refusal (the TS reference's `danglingRubyMethodDirectiveMessage`).
+/// A `.runar.rb` `runar_public` or `params` line that is not followed by the
+/// `def` it describes: kept pending across a `prop`, a bare `private` /
+/// `public` marker or the end of the class, it made a later helper a public
+/// spending path. `directive` is `runar_public` or `params`.
+pub fn dangling_ruby_method_directive_message(directive: &str) -> String {
+    format!(
+        "'{}' must be followed directly by the 'def' of the method it describes \
+         (only 'runar_public', 'params' or 'runar_sighash' may come between); \
+         a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. \
+         Move it to the line above the method it describes.",
+        directive
+    )
+}
+
+/// F-0432's refusal (the TS reference's `PY_FROMHEX_STRING_LITERAL`):
+/// `.runar.py` `bytes.fromhex(...)` takes exactly one str literal.
+pub const PY_FROMHEX_STRING_LITERAL: &str = "expected a string literal in bytes.fromhex()";
+
+/// F-0428's refusal (the TS reference's `loopVariableRebindMessage`). A
+/// `.runar.py` / `.runar.rb` `for` loop whose variable already names a
+/// parameter or a local of the method: Python and Ruby keep the last iterated
+/// value bound after the loop, while Rúnar scopes the loop variable to the
+/// unrolled body, so a read after the loop saw the old value. `name` is the
+/// loop variable as written in the source.
+pub fn loop_variable_rebind_message(name: &str) -> String {
+    format!(
+        "for-loop variable '{}' already names a parameter or local variable of this method, or a property of the contract: \
+         Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable \
+         to the loop body, so a read after the loop would see the old value. \
+         Give the loop variable a name of its own.",
+        name
+    )
+}
+
 /// N-050's refusal of a static or class-level method (the TS reference's
 /// `staticMethodMessage`): `static` on .runar.ts / .runar.java,
 /// `@staticmethod` / `@classmethod` on .runar.py, `def self.m` on .runar.rb,
@@ -141,6 +212,58 @@ pub fn unexpected_token_after_class_message(token: &str) -> String {
 /// the method name as written in the source.
 pub fn static_method_message(name: &str) -> String {
     format!("static methods are not allowed in Rúnar contracts; method '{}' is declared static", name)
+}
+
+/// F-0362 (round 2): type arguments after `new` in .runar.java. Generic array
+/// creation is not legal Java (javac: "generic array creation"), and the
+/// arguments used to be skipped.
+pub const JAVA_GENERIC_NEW: &str =
+    "type arguments are not supported after 'new' (generic array creation is not legal Java)";
+
+/// F-0363: a .runar.java `x.fromHex("...")` whose receiver is not a Rúnar
+/// byte-string type (`T` or `runar.lang.types.T`). The literal fold used to
+/// erase any receiver, so `pk.fromHex("..")` or `Foo.fromHex("..")` compiled
+/// as the bare literal.
+pub const JAVA_FROM_HEX_RECEIVER: &str =
+    "fromHex(\"...\") is only supported on a Rúnar byte-string type, e.g. ByteString.fromHex(\"...\")";
+
+/// F-0760: a .runar.java method declared without a body (`void f(...);`,
+/// abstract or not). It used to be given an empty body by TS, Go, Zig and Java.
+pub fn java_method_without_body_message(name: &str) -> String {
+    format!("method '{}' has no body; a .runar.java method must be declared with a body", name)
+}
+
+/// F-0758: a top-level declaration after the .runar.java contract class. A
+/// .runar.java file declares exactly one class; anything after the contract
+/// class's closing brace used to be silently discarded.
+pub const JAVA_EXTRA_TOP_LEVEL_DECLARATION: &str =
+    "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
+
+/// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
+/// is the AST name of the real constructor, so such a method was installed as
+/// the constructor (Go, Python) or dropped from the method list (TS, Rust,
+/// Ruby, Java) while Zig kept it. The constructor is declared with the class
+/// name.
+pub const JAVA_METHOD_NAMED_CONSTRUCTOR: &str =
+    "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
+
+/// F-0340 / F-0359: a `static` field on .runar.java. A static field lives on
+/// the class, not the instance, so it is not a contract property; it used to
+/// become an ordinary property (a synthesized constructor parameter, or
+/// mutable state when stateful). `name` is the field name as written.
+pub fn static_field_message(name: &str) -> String {
+    format!("static fields are not allowed in Rúnar contracts; field '{}' is declared static", name)
+}
+
+/// F-0255: a `public` get/set accessor on .runar.ts (the TS reference's
+/// publicAccessorMessage). An accessor is never a contract method; a `public`
+/// one reads as a spending path that would not exist.
+pub fn public_accessor_message(name: &str) -> String {
+    format!(
+        "accessor '{}' is declared public: a get/set accessor is not a contract method \
+         and never a spending entry point; declare a public method instead",
+        name
+    )
 }
 
 /// N-331's refusal of a method whose RETURN-type annotation names a type that

@@ -1,9 +1,17 @@
 package sp1fri
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 )
+
+// ErrZeroLogArity is returned (wrapped) when a FRI commit-phase round declares
+// log_arity 0 (F-0136). Such a round folds nothing, yet it still absorbs a
+// prover-chosen commitment and PoW witness and draws a challenge, so it hands
+// the prover a free re-roll of every later Fiat-Shamir challenge (including
+// the query indices). The honest prover never emits one.
+var ErrZeroLogArity = errors.New("fri: commit-phase round has log_arity 0")
 
 // FRI verifier for the SP1 v6.0.2 minimal-guest config.
 //
@@ -69,6 +77,12 @@ func verifyFriWithConfig(proof *FriProof, chal *DuplexChallenger, input []commit
 	// fed the unchecked value — each of which panics when it is out of range.
 	totalLogReduction := 0
 	for i, la := range logArities {
+		// F-0136: every round must fold. A log_arity-0 round adds nothing to
+		// totalLogReduction, so the height check below cannot bound how many
+		// of them a proof carries.
+		if la < 1 {
+			return fmt.Errorf("%w (round %d)", ErrZeroLogArity, i)
+		}
 		if la > cfg.maxLogArity {
 			return fmt.Errorf("fri: log_arity[%d] %d > max_log_arity %d", i, la, cfg.maxLogArity)
 		}
@@ -204,9 +218,15 @@ func openInput(
 		for i, m := range commit.matrices {
 			batchHeights[i] = 1 << m.logHeightAfterBlowup
 		}
+		// A matrix's width is the number of evaluations the verifier expects
+		// at each of its points. One opened at no point has no columns to read.
 		batchDims := make([]Dimensions, len(batchHeights))
 		for i, h := range batchHeights {
-			batchDims[i] = Dimensions{Width: 0, Height: h}
+			width := 0
+			if pts := commit.matrices[i].points; len(pts) > 0 {
+				width = len(pts[0].values)
+			}
+			batchDims[i] = Dimensions{Width: width, Height: h}
 		}
 
 		// reduced_index = index >> (log_global_max_height - log2(max_h))

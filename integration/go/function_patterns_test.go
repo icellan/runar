@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"encoding/hex"
 	"sync"
 	"testing"
 
@@ -227,33 +226,16 @@ func TestFunctionPatterns_DepositThenWithdraw(t *testing.T) {
 func TestFunctionPatterns_WrongOwner_Rejected(t *testing.T) {
 	owner := helpers.NewWallet()
 	attacker := helpers.NewWallet()
-	contract, _, _ := deployFunctionPatterns(t, owner, 100)
+	contract, provider, _ := deployFunctionPatterns(t, owner, 100)
 
-	// Attacker tries to deposit -- requireOwner(sig) should fail
-	spendTx := buildFPSpendTx(t, contract, 200)
-
-	sigHex, err := helpers.SignInput(spendTx, 0, attacker.PrivKey)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
+	// deposit(sig, amount=100) through the SDK, as TestFunctionPatterns_Deposit
+	// does it. requireOwner(sig) must refuse the attacker's signature and
+	// accept the owner's for the SAME transaction: see
+	// assertOnlyOwnerSigSpends (F-0013).
+	batch, ok := provider.(*helpers.BatchRPCProvider)
+	if !ok {
+		t.Fatalf("deployFunctionPatterns returned a %T, expected *helpers.BatchRPCProvider", provider)
 	}
-	sigBytes, _ := hex.DecodeString(sigHex)
-
-	opPushTxSigHex, preimageHex, err := helpers.SignOpPushTx(spendTx, 0)
-	if err != nil {
-		t.Fatalf("op_push_tx: %v", err)
-	}
-	opPushTxSigBytes, _ := hex.DecodeString(opPushTxSigHex)
-	preimageBytes, _ := hex.DecodeString(preimageHex)
-
-	// Unlocking: <opPushTxSig> <sig> <amount> <txPreimage> <methodIndex>
-	unlockHex := helpers.EncodePushBytes(opPushTxSigBytes) +
-		helpers.EncodePushBytes(sigBytes) +
-		helpers.EncodePushInt(100) +
-		helpers.EncodePushBytes(preimageBytes) +
-		helpers.EncodeMethodIndex(0)
-
-	unlockScript, _ := script.NewFromHex(unlockHex)
-	spendTx.Inputs[0].UnlockingScript = unlockScript
-
-	helpers.AssertTxRejected(t, spendTx.Hex())
+	defer batch.MineAll()
+	assertOnlyOwnerSigSpends(t, contract, batch, "deposit", []interface{}{nil, int64(100)}, nil, owner, attacker)
 }

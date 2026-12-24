@@ -2,8 +2,10 @@
 WOTS+ integration tests -- compile + deploy smoke tests for the
 hybrid ECDSA+WOTS+ wallet contract.
 
-Ported from integration/go/wots_test.go. The deeper end-to-end spend
-flow with full WOTS+ signing is exercised by ``test_post_quantum_wallet.py``;
+Ported from integration/go/wots_test.go, deploy leg only. The end-to-end
+spend with full WOTS+ signing is ``test_spend_valid_sig`` (and its rejection
+control) in ``test_post_quantum_wallet.py``, and ``TestWOTS_ValidSpend`` /
+``TestWOTS_TamperedSig_Rejected`` in ``integration/go/wots_test.go``;
 this module exists to satisfy the per-case test gap (the audit lists
 ``wots`` as a regtest case that must have a dedicated Python test file)
 and to give a quick deploy smoke test against the real regtest node.

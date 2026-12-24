@@ -601,8 +601,8 @@ jobs:
       # ./compiler's all-fixture tests (bn254-pairing) and the F-058 /
       # WA-MSM Groth16 tests each peak at ~8 GB RSS under -race on their own;
       # they are sequential, so they run without the race detector.
-      - run: cd compilers/go && go test -race -timeout 20m -skip 'AllConformance|TestF058|TestGroth16WAMSM|TestR2MSMUnbound_BoundCompiles|TestR2MSMUnbound_IntegrationContractsCompile|TestGKBUG005|TestPinnedPublicInputs|TestCompileGroth16WA_|TestSP1v6_MSMVerifier' ./compiler
-      - run: cd compilers/go && go test -timeout 20m -run 'AllConformance|TestF058|TestGroth16WAMSM|TestR2MSMUnbound_BoundCompiles|TestR2MSMUnbound_IntegrationContractsCompile|TestGKBUG005|TestPinnedPublicInputs|TestCompileGroth16WA_|TestSP1v6_MSMVerifier' ./compiler
+      - run: cd compilers/go && go test -race -timeout 20m -skip 'AllConformance|TestF058|TestGroth16WAMSM|TestR2MSMUnbound_BoundCompiles|TestR2MSMUnbound_IntegrationContractsCompile|TestGKBUG005|TestPinnedPublicInputs|TestCompileGroth16WA_|TestSP1v6_MSMVerifier|TestF0159_Bn254MultiPairing4StillCompiles' ./compiler
+      - run: cd compilers/go && go test -timeout 20m -run 'AllConformance|TestF058|TestGroth16WAMSM|TestR2MSMUnbound_BoundCompiles|TestR2MSMUnbound_IntegrationContractsCompile|TestGKBUG005|TestPinnedPublicInputs|TestCompileGroth16WA_|TestSP1v6_MSMVerifier|TestF0159_Bn254MultiPairing4StillCompiles' ./compiler
       - run: cd compilers/go && go test -timeout 20m ./codegen
       - uses: actions/upload-artifact@v4
         with:
@@ -772,8 +772,15 @@ jobs:
       - name: Ruby compiler unit tests
         run: cd compilers/ruby && bundle exec rake test
       - name: Ruby compiler conformance (IR -> hex)
+        # F-0823: success needs exit 0 AND the expected bytes on stdout (stderr
+        # is kept apart, so a warning cannot corrupt the comparison and a
+        # nonzero exit cannot hide behind matching bytes). A fixture whose
+        # allowlist excludes ruby may be refused, but only with the compiler's
+        # own unsupported-feature diagnostic; any other nonzero exit (crash,
+        # missing file, bad argument) fails the step.
         run: |
           fail=0
+          errf=$(mktemp)
           for test in conformance/tests/*/expected-ir.json; do
             dir=$(dirname "$test")
             name=$(basename "$dir")
@@ -782,17 +789,19 @@ jobs:
             # the go-only-parity rule (R-037): refuse it, or match byte for byte.
             targeted=$(jq -r 'if has("compilers") then (.compilers | index("ruby") != null) else true end' "$dir/source.json")
             rc=0
-            raw=$(ruby compilers/ruby/bin/runar-compiler-ruby --ir "$test" --hex --disable-constant-folding 2>&1) || rc=$?
+            raw=$(ruby compilers/ruby/bin/runar-compiler-ruby --ir "$test" --hex --disable-constant-folding 2>"$errf") || rc=$?
             actual=$(printf '%s' "$raw" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-            if [ "$expected" = "$actual" ]; then
+            if [ "$rc" -eq 0 ] && [ "$expected" = "$actual" ]; then
               echo "PASS $name"
-            elif [ "$targeted" = "false" ] && [ "$rc" -ne 0 ]; then
+            elif [ "$rc" -ne 0 ] && [ "$targeted" = "false" ] && grep -Eq '^Compilation error: .*call to unknown function' "$errf"; then
               echo "PASS $name (refused; not a ruby target)"
             else
-              echo "FAIL $name"
+              echo "FAIL $name (exit $rc)"
+              head -c 400 "$errf"
               fail=1
             fi
           done
+          rm -f "$errf"
           exit $fail
       # Note: cross-compiler multi-format source conformance lives in the
       # dedicated `conformance` job below, which depends on every
@@ -1118,12 +1127,14 @@ jobs:
           conformance/subtype-parity
           conformance/sdk-vertical
           conformance/sdk-call
+          conformance/sdk-multi-contract
           conformance/sdk-output/runner/sdk-runner-refusal-build-isolation.test.ts
           conformance/sdk-output/runner/sdk-runner-stale-tool.test.ts
           conformance/sdk-output/runner/sdk-output-coverage-audit.test.ts
           conformance/runner/__tests__
           conformance/anf-interpreter/num2bin-engine-parity.test.ts
           conformance/anf-interpreter/driver-gate.test.ts
+          conformance/anf-interpreter/golden-bootstrap.test.ts
           conformance/anf-interpreter/add-output-env.test.ts
           conformance/wire-primitives.test.ts
           conformance/analyzer/__tests__
@@ -1274,10 +1285,13 @@ jobs:
         # rules (N-370), so a regression in a live compile that was never
         # re-stamped into a golden is invisible without it. Known anchor rows in
         # anchor-known-issues.json stay tolerated exactly as the runner decides.
-        # run.ts reports an unavailable tier as a SKIP row and still exits 0, so
-        # this step also fails on any SKIP row: all seven compilers are
-        # downloaded in this job and must actually have run.
-        run: out=$(mktemp) && npx tsx conformance/source-map/run.ts > "$out" 2>&1; rc=$?; cat "$out"; test $rc -eq 0 && ! grep -Eq ' SKIP( |$)' "$out"
+        # run.ts reports an unavailable tier as a SKIP row; under CI it also
+        # exits non-zero on any SKIP (F-0096), and this step keeps failing on
+        # any SKIP row as well: all seven compilers are downloaded in this job
+        # and must actually have run.
+        # F-0830: `|| rc=$?` keeps a failing runner from ending the shell under
+        # bash -e before `cat "$out"` prints its table.
+        run: out=$(mktemp); rc=0; npx tsx conformance/source-map/run.ts > "$out" 2>&1 || rc=$?; cat "$out"; test $rc -eq 0 && ! grep -Eq ' SKIP( |$)' "$out"
       - name: Derived-artifact freshness
         # Analyzer reports, sdk-output input.json / locking hex, source-map
         # goldens, decompiler templates + coverage, and the script-size

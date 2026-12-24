@@ -40,6 +40,7 @@
     "fixed-array-write": 831,
     "function-patterns": 2725,
     "go-dsl-bytestring-literal": 8,
+    "helper-loop-iterator-shadow": 28,
     "hex-to-bytes-initializer": 18,
     "if-else": 28,
     "if-without-else": 27,

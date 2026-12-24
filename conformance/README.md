@@ -144,6 +144,8 @@ tests/
 
 `source.json` may carry an optional `"compilers"` field that restricts which compilers run against that fixture. **When the field is absent, the contract is implicit: every tier (TypeScript, Go, Rust, Python, Zig, Ruby, Java) must produce byte-identical IR + script output.** When present, only the listed tiers are exercised — both the IR-stage and hex-stage golden checks honour the allowlist (see `runner/runner.ts`).
 
+Only an OMITTED `"compilers"` field means "every tier" (F-0731): a present value that is not a non-empty array of known compiler ids (a string, an object, `null`, an empty list) is rejected with an error naming the fixture. The same holds for `fold-on-allowlist.json`: an entry's `formats`, when present, must be a non-empty array of known source extensions, and `skip` must be an array; a malformed entry fails the load instead of widening the exception to every format.
+
 Allowlists are reserved for fixtures whose underlying Stack-IR primitives are intentionally not yet implemented in every tier. They are not a place to hide ordinary cross-compiler bugs — the lone supported reasons are documented below.
 
 Every `source.json` carrying a `compilers` allowlist must ALSO carry a non-empty `compilersJustification` string explaining WHY the listed tiers are scoped (e.g. `"Codegen for {primitive} is Go-only by project policy — see CLAUDE.md"` or `"Java Stack-IR pass for {feature} is deferred — see HANDOFF"`). The `allowlist-audit.test.ts` test fails if any allowlist is missing its rationale.
@@ -162,7 +164,7 @@ cd conformance && npx tsx runner/index.ts --parser-only
 
 #### Cross-tier IR → hex parity (`--ir-parity`) — the single source of truth
 
-The runner's `--ir-parity` mode (CI step "Run IR -> hex cross-tier parity") compiles every fixture's checked-in `expected-ir.json` with all six **non-TS** tiers and requires byte-identical script hex plus equality with `expected-script.hex`. It gates each tier's `--ir` loader + Stack-IR + emit path, complementing the source-driven `--multi-format` mode (which is where the TypeScript tier is covered).
+The runner's `--ir-parity` mode (CI step "Run IR -> hex cross-tier parity") compiles every fixture's checked-in `expected-ir.json` with all six **non-TS** tiers and requires byte-identical script hex plus equality with `expected-script.hex`. It gates each tier's `--ir` loader + Stack-IR + emit path, complementing the source-driven `--multi-format` mode (which is where the TypeScript tier is covered). Every selected fixture gets a row: a fixture whose `expected-ir.json` or `expected-script.hex` is missing, empty or whitespace-only fails the gate with an error naming the fixture and the file (F-0113), because on a one-tier fixture the golden is the only oracle. Gated by `runner/__tests__/ir-parity-missing-golden.test.ts`.
 
 Unlike `--parser-only`, this gate **is** scoped by the per-fixture `compilers` allowlist — hex parity is exactly what the allowlist governs. A fixture whose allowlist has no overlap with the six non-TS tiers is skipped. The mode always runs fold-OFF (`--disable-constant-folding`), regardless of `RUNAR_DISABLE_CONSTANT_FOLDING`, because the goldens were stamped fold-OFF; fold-ON parity is `--multi-format`'s job.
 
@@ -298,8 +300,8 @@ looked like a successful compile and its half-drained stdout became that tier's
 
 Both blamed six innocent tiers for a resource problem. The invariant now pinned
 in `runner/__tests__/subprocess-integrity.test.ts`: **a child that did not exit
-under its own control has no output worth reading**, and neither `--hex` stdout
-nor a `tolerateHexFailure` fallback may be taken from one.
+under its own control has no output worth reading**, and no `--hex` stdout may
+be taken from one.
 
 Tuning knobs when a loaded host trips this:
 
@@ -577,12 +579,13 @@ Goldens are **self-produced** by the very implementation under test — `pnpm ru
 - `conformance/sdk-vertical/artifacts/*.json` (the compiled artifacts those cases splice; `constructorSlots[].byteOffset` and `codeSeparatorIndices` live here)
 - `conformance/analyzer/**/expected-analyzer-report.json`
 - `conformance/source-map/**/expected-source-map.json`
-- `conformance/anf-interpreter/expected-strict/*.json` (strict-mode ANF-interpreter execution goldens, registered F-164 round 2)
+- `conformance/anf-interpreter/expected*/*.json` (ANF-interpreter execution goldens: `expected-strict/` registered F-164 round 2; `expected/` and `expected-real-crypto/` registered F-0124)
 - `conformance/sdk-call/*.{json,hex}` (cross-SDK call vectors and the compiler pins they are derived from, registered N-038; the `.runar.ts` contract source beside them is input and not guarded)
+- `conformance/sdk-multi-contract/vectors.json` (the TS multi-contract call vector, registered F-0158; the contracts, generator and test beside it are not guarded)
 - `conformance/script-size-baseline.json`
 - `packages/decompiler/coverage-baseline.json`
 
-(The authoritative matcher list lives in `GOLDEN_MATCHERS` in `conformance/scripts/check-golden-provenance.mjs` — extend it there when a new golden family is added.) Pure **deletions** are ignored (removing a golden is not a regeneration risk); non-golden changes are a no-op.
+(The authoritative matcher list lives in `GOLDEN_MATCHERS` in `conformance/scripts/check-golden-provenance.mjs` — extend it there when a new golden family is added.) **Deletions count** (F-0123): every runner golden read sits behind `existsSync`, so deleting a golden silently turns its fixture's rows vacuous while the suite stays green. The diff runs with `--no-renames`, so renaming a golden away is a deletion of the old path. A deleted golden is justified only by an allowlist **tombstone** — `{"path", "deleted": true, "verified-against", "reason", "reviewer", "review-status": "reviewed"}` with **no** `sha256` (there is no content to pin; `review-status` is mandatory here, not optional). A tombstone justifies nothing while the file still exists. Non-golden changes are a no-op.
 
 > The sdk-vertical goldens are guarded **even though** `expected-code-part.hex` and `expected-vertical.json` are written from an independent re-implementation (`sdk-vertical/reference/`, which imports nothing from `packages/**`). "Derived from an independent oracle" is a reason to *trust* a regeneration, not a reason to skip *reviewing* one: that reference lives in this repo and can be changed by the same PR that moves the bytes. `sdk-vertical/cases/*/input.json` is deliberately **not** guarded — it is a verbatim copy of the guarded `artifacts/*.json` plus literal constructor args, written by the same `generate.ts` run, and a lone hand-edit turns the vertical runner red against derived goldens it cannot also move.
 
@@ -648,7 +651,7 @@ A brand-new family of self-produced goldens is a two-step obligation, and step 2
 
 1. **Register the family.** Add a matcher to `GOLDEN_MATCHERS` in `conformance/scripts/check-golden-provenance.mjs`, add the glob to the guarded list in this README, and state in the matcher's comment why any *near*-golden in the same directory is deliberately excluded (the way `sdk-vertical/cases/*/input.json` is). An unregistered family is not "provisionally trusted"; it is ungated.
 
-2. **Stamp every file in it.** Additions count as changes (`--diff-filter=ACMRT`), so the introducing PR must justify each new golden exactly like a regeneration. There is no grandfather clause, and that is deliberate: the first version of a golden is the one nobody has ever compared against anything.
+2. **Stamp every file in it.** Additions count as changes (`--diff-filter=ACMRTD`), so the introducing PR must justify each new golden exactly like a regeneration. There is no grandfather clause, and that is deliberate: the first version of a golden is the one nobody has ever compared against anything.
 
 ```bash
 # List every changed/added golden with its sha256, ready to paste into
@@ -703,11 +706,13 @@ The golden-provenance gate above asks *"you changed a golden — prove the new b
 changed ∩ wire-format paths ≠ ∅   ∧   changed ∩ STRONG pin paths = ∅   ⇒   CI fails
 ```
 
+The rule is applied **per wire family**: every family that moved needs a strong pin from the globs `WIRE_FAMILY_PIN_GLOBS` (in `scripts/wire-format-pr-audit.ts`) declares for *that* family, with the reason. A strong pin of an unrelated family does not count — a compiler golden says nothing about a hand-rolled BIP-143 serializer — and a family with no declared mapping (today `sdk-transaction-assembly`, which now holds only `sdk_call.zig`: `TransactionBuilder.java` and `multi-contract.ts` were split out into `java-deploy-builder` and `sdk-multi-contract-assembly` once a strong pin executed each) fails closed until one is added (F-0125). A real-crypto witness counts only for the witness kinds `WITNESS_KIND_REQUIREMENTS` allows (a `stateless-signed` witness runs no SDK, a `precompiled-hex` one runs neither compiler nor SDK), and a witness whose content the gate cannot read counts for no family.
+
 **Why "strong" (2026-08-06).** The rule used to accept *any* pin, weak ones included, and only print a `⚠` when every pin was weak. Replaying the literal changed set of `bd7ec284` — the incident commit this whole section exists for — through the gate exited **0**: that commit co-added `packages/runar-sdk/src/__tests__/encode-push-data-minimaldata.test.ts`, whose name matches the `*minimaldata*` tier-local pin glob, and one weak pin was enough. A round-trip-class test added in the *same* commit as the encoder it exercises is not independent evidence of anything — it is the encoder graded against its own inverse, and it asserted the wrong framing as correct. The weak-pin allowance had been granted because `conformance/sdk-vertical/**` did not exist yet; it does now (39 cases × 7 tiers of absolute compiler↔SDK pins), so a strong pin is available to every wire-format change. `conformance/scripts/__tests__/wire-format-pr-audit.test.ts` carries the replay as a named regression (`bd7ec284 (the incident this gate exists for)`).
 
 **Before you push a change to any wire-format path, do one of these:**
 
-1. **Move a pinned byte artifact** (preferred) — `conformance/tests/<fixture>/expected-script.hex`, `conformance/sdk-output/tests/*/expected-*.hex`, `conformance/sdk-vertical/cases/*/expected-*`, `conformance/anf-interpreter/expected*/*.json`, `conformance/sdk-bip143/fixtures.json`, `conformance/sdk-wots-plus-wallet/fixture.json` (the cross-SDK WOTS+ wallet helper fixture, which also covers the finalize late-argument path), or a `conformance/witnesses/real-crypto/*.json` witness. If no existing fixture exercises the value class you changed, **add one**. "No fixture covers it" is the hole, not the excuse — that is precisely why the 1-byte OP_N-range ByteString state bug shipped.
+1. **Move a pinned byte artifact** (preferred) — `conformance/tests/<fixture>/expected-script.hex`, `conformance/sdk-output/tests/*/expected-*.hex`, `conformance/sdk-vertical/cases/*/expected-*`, `conformance/anf-interpreter/expected*/*.json`, `conformance/sdk-bip143/fixtures.json`, `conformance/sdk-multi-contract/vectors.json` (the TS multi-contract call vector), `conformance/sdk-wots-plus-wallet/fixture.json` (the cross-SDK WOTS+ wallet helper fixture, which also covers the finalize late-argument path), or a `conformance/witnesses/real-crypto/*.json` witness. If no existing fixture exercises the value class you changed, **add one**. "No fixture covers it" is the hole, not the excuse — that is precisely why the 1-byte OP_N-range ByteString state bug shipped.
 2. **Add a cross-component pin** for the primitive you touched — a byte comparison against the **other** implementation of the format (compiler ↔ SDK, or SDK ↔ peer SDK). Never `deserialize(serialize(x)) === x` alone; see the plan's design principle P3. A tier-local unit test is recorded as a **weak pin** and named in the report, but it does **not** satisfy the gate on its own — write it *and* move a strong pin.
 3. **Record an explicit, dated `UNCOVERED`** — strongly discouraged for wire format. Add an entry to `conformance/wire-format-exceptions.json`:
 
@@ -724,19 +729,23 @@ changed ∩ wire-format paths ≠ ∅   ∧   changed ∩ STRONG pin paths = ∅
 
    Entries are **per exact path** (no globs) and every field is required. `expires` is capped at **180 days** after `date` and is a **hard failure** once passed — a wire waiver is always temporary. `sha256` **content-pins** the exact reviewed version of the file (same mechanism as `golden-provenance-allowlist.json`), so an exception granted for a comment-only touch cannot silently cover the *next* change to the same file; a stale pin is printed as `NOT applied` and the gate fails. Every applied exception is **printed on every run**, and the *entry count is asserted to be zero* by the gate's own test suite — adding one means editing that assertion in the same PR, in the open.
 
-**Which paths count as wire format.** The authoritative list is `WIRE_FORMAT_RULES` in [`scripts/wire-format-pr-audit.ts`](scripts/wire-format-pr-audit.ts) — it is **not duplicated here**, so it cannot drift out of sync. Nine families:
+**Which paths count as wire format.** The authoritative list is `WIRE_FORMAT_RULES` in [`scripts/wire-format-pr-audit.ts`](scripts/wire-format-pr-audit.ts) — it is **not duplicated here**, so it cannot drift out of sync. Thirteen families:
 
 | Family | What it frames |
 |---|---|
 | `sdk-state-serialization` | State-section framing written into the deployed locking script, + `STATE_FIELD_WIDTHS` (the one width/encoding table the compiler *and* the SDK read) |
-| `push-data-encoding` | Push-data / MINIMALDATA opcode selection (`encodeArg`, `encodePushData`) |
+| `push-data-encoding` | Push-data / MINIMALDATA opcode selection in the seven SDKs (`encodeArg`, `encodePushData`) |
+| `compiler-push-encoding` | The compiler's push-data / MINIMALDATA selection (`push-encoding.ts`) |
 | `constructor-slot-splicing` | Constructor-arg splicing at `constructorSlots` offsets |
-| `codeseparator-emit-and-artifact` | `OP_CODESEPARATOR` emission + the artifact fields (and JSON schema) SDKs read |
+| `codeseparator-emit-and-artifact` | `OP_CODESEPARATOR` emission + the artifact fields (and JSON schema) the compiler writes |
+| `sdk-artifact-readers` | The six non-TS SDKs' readers of those artifact fields |
 | `sighash-scriptcode` | BIP-143 scriptCode built from the codeSeparator offsets |
 | `bip143-sighash-preimage` | Hand-rolled BIP-143 signing-preimage serialization (Rust/Python/Ruby/Java) |
 | `state-framing-stack-lower` | `OP_RETURN` / P2PKH output framing + `addOutput` ordering — emitted by **anf-lower** as well as stack-lower |
 | `sdk-anf-interpreter` | Off-chain ANF interpreters: post-state values + the output order `hash256(outputs)` binds |
-| `sdk-transaction-assembly` | `codePart ‖ OP_RETURN ‖ state` and multi-contract unlocking-script assembly done outside the per-tier contract module |
+| `sdk-transaction-assembly` | Continuation-output list assembly done outside the per-tier contract module (Zig `sdk_call.zig`); unmapped, so it fails closed |
+| `java-deploy-builder` | Java `TransactionBuilder`: the deployed locking script incl. its initial state section (pinned by sdk-output: the Java driver deploys every plain fixture through `buildDeployTransaction`), + the static call builder's `codePart ‖ 6a ‖ state` continuation (no pin executes that part) |
+| `sdk-multi-contract-assembly` | TS multi-contract per-input unlocking-script layout (`multi-contract.ts`), pinned by `sdk-multi-contract/vectors.json` (reassembled and replayed on `Spend`) |
 
 The pin list lives beside it: `BYTE_ARTIFACT_PIN_GLOBS` (content **is** the bytes), `WEAK_PIN_GLOBS` + the two-part `TIER_LOCAL_PIN_*` match (evidence *about* bytes), and `CONTENT_SENSITIVE_PIN_GLOBS`. Three properties are load-bearing:
 
@@ -859,7 +868,7 @@ pnpm run conformance:construct-ledger
 
 ## Current Test Cases
 
-The suite currently contains **103 fixtures** under `tests/` — that directory is the authoritative list (`find tests -name source.json | wc -l`). The table below describes the most commonly referenced ones. Tier scoping (which compilers run a fixture) is governed solely by the [Per-fixture compiler allowlist](#per-fixture-compiler-allowlist) above — do not infer it from this table.
+The suite currently contains **104 fixtures** under `tests/` — that directory is the authoritative list (`find tests -name source.json | wc -l`). The table below describes the most commonly referenced ones. Tier scoping (which compilers run a fixture) is governed solely by the [Per-fixture compiler allowlist](#per-fixture-compiler-allowlist) above — do not infer it from this table.
 
 | Test | Exercises | Has Script Golden |
 |---|---|---|
@@ -921,9 +930,9 @@ Gated in CI by the `Script Execution Oracle` job. It is a curated family list
 (not a completeness gate over every fixture); the TS `witnesses/differential.test.ts`
 ScriptVM also executes fold-ON bytes against a script engine.
 
-### SDK-output conformance (83 fixtures, 7 SDKs)
+### SDK-output conformance (89 fixtures, 7 SDKs)
 
-`sdk-output/tests/` contains 83 fixtures (one `input.json` + one
+`sdk-output/tests/` contains 89 fixtures (one `input.json` + one
 `expected-locking.hex` per directory). The runner in `sdk-output/runner/sdk-runner.ts`
 compiles each fixture through all seven SDK tools in `sdk-output/tools/` (TypeScript,
 Go, Python, Ruby, Rust, Zig, Java) and asserts byte-identical locking-script hex

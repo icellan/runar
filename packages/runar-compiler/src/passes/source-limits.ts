@@ -43,6 +43,65 @@ export function assertSourceWithinLimits(source: string, where: string): void {
   }
 }
 
+/**
+ * X-0008: the characters an editor (or ECMAScript) may render as a line break
+ * but that the surface tokenizers do not: VT, FF, NEL, LINE SEPARATOR and
+ * PARAGRAPH SEPARATOR. After a `//` or `#` comment they hid the next
+ * statement (a `checkSig` assert vanished from the script) and the tiers
+ * disagreed, so they are refused anywhere in a source of every format.
+ */
+function isForbiddenSeparator(c: number): boolean {
+  return c === 0x0b || c === 0x0c || c === 0x85 || c === 0x2028 || c === 0x2029;
+}
+
+/**
+ * The first refused line-break character in `source`, as the shared
+ * diagnostic, or null: a lone CR (X-0007; not when `loneCrAllowed`, i.e. the
+ * `.runar.py` / `.runar.go` surfaces) or one of the X-0008 separators. Line
+ * is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+ * the last `\n` and it. One pass, no copy on a clean source.
+ */
+export function loneCarriageReturnMessage(
+  source: string,
+  loneCrAllowed = false,
+): { message: string; line: number; column: number } | null {
+  let i = 0;
+  let lone = false;
+  for (; i < source.length; i++) {
+    const c = source.charCodeAt(i);
+    if (c === 13 && !loneCrAllowed && source.charCodeAt(i + 1) !== 10) {
+      lone = true;
+      break;
+    }
+    if (isForbiddenSeparator(c)) break;
+  }
+  if (i >= source.length) return null;
+  let line = 1;
+  for (let j = source.indexOf('\n'); j >= 0 && j < i; j = source.indexOf('\n', j + 1)) line++;
+  const lineStart = source.lastIndexOf('\n', i) + 1;
+  const column = Buffer.byteLength(source.slice(lineStart, i), 'utf8') + 1;
+  const message = lone
+    ? `lone carriage return (\\r not followed by \\n) at line ${line}, column ${column} is not allowed in a source file; use \\n or \\r\\n line endings`
+    : `line separator U+${source.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0')} at line ${line}, column ${column} is not allowed in a source file`;
+  return { message, line, column };
+}
+
+/**
+ * X-0007 / X-0008 for the exported per-format parse functions (the R-146
+ * pattern): the dispatcher refuses a lone CR or a separator before
+ * dispatching, and these entries refuse it too, so a direct call cannot get
+ * around it. Null when there is none. `loneCrAllowed` for `.runar.py` /
+ * `.runar.go`.
+ */
+export function loneCarriageReturnResult(source: string, file: string, loneCrAllowed = false): ParseResult | null {
+  const lone = loneCarriageReturnMessage(source, loneCrAllowed);
+  if (!lone) return null;
+  return {
+    contract: null,
+    errors: [makeDiagnostic(lone.message, 'error', { file, line: lone.line, column: lone.column - 1 })],
+  };
+}
+
 // ---------------------------------------------------------------------------
 // F-213: source nesting limit
 // ---------------------------------------------------------------------------

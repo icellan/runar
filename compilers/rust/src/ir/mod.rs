@@ -7,9 +7,12 @@
 pub mod continuation_rules;
 pub mod input_limits;
 pub mod loader;
+pub mod method_call_targets;
 pub mod preimage_rules;
 pub mod rabin_key_provenance;
+pub mod ref_scope;
 pub mod required_fields;
+pub mod sighash_usage;
 pub mod synthetic_array_chain;
 pub mod unknown_anf_kind_error;
 

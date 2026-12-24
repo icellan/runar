@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import runar.compiler.ir.anf.ConstValue;
 import runar.compiler.ir.stack.PushValue;
+import runar.compiler.passes.IRInputLimits;
 
 /**
  * RFC 8785 / JCS (JSON Canonicalization Scheme) serialiser.
@@ -58,15 +59,87 @@ public final class Jcs {
 
     private Jcs() {}
 
+    /**
+     * F-0591: thrown for input canonical JSON refuses (an unpaired surrogate or
+     * an over-size string / output). An {@link IllegalArgumentException}, so
+     * callers that already catch that keep working; the CLI catches this type
+     * to print a diagnostic instead of a stack trace.
+     */
+    public static final class CanonicalJsonException extends IllegalArgumentException {
+        CanonicalJsonException(String message) {
+            super(message);
+        }
+    }
+
     // ---------------------------------------------------------------
     // Public API
     // ---------------------------------------------------------------
 
-    /** Serialise a value to canonical JSON. */
+    /**
+     * Mirrors {@code InputLimits.MAX_STRING_BYTES} (4 MiB) from the TS schema
+     * package: the UTF-8 length one string value (or object key) may have.
+     */
+    public static final int MAX_STRING_BYTES = 4 * 1024 * 1024;
+
+    /**
+     * Serialise a value to canonical JSON.
+     *
+     * <p>F-0591: like the TS reference, this refuses an unpaired UTF-16
+     * surrogate (it would leave the CLI as "?"), a string over
+     * {@link #MAX_STRING_BYTES} and an output over
+     * {@link IRInputLimits#MAX_IR_BYTES}, with the reference's messages.
+     */
     public static String stringify(Object value) {
         StringBuilder sb = new StringBuilder();
         write(value, sb, new IdentityHashMap<>());
+        long bytes = utf8Length(sb);
+        if (bytes > IRInputLimits.MAX_IR_BYTES) {
+            throw new CanonicalJsonException("canonical JSON output exceeds "
+                + IRInputLimits.MAX_IR_BYTES + " bytes (actual " + bytes + ")");
+        }
         return sb.toString();
+    }
+
+    /** UTF-8 length as {@code Buffer.byteLength} counts it: an unpaired surrogate is 3 bytes. */
+    private static long utf8Length(CharSequence s) {
+        long n = 0;
+        final int len = s.length();
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                n += 1;
+            } else if (c < 0x800) {
+                n += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                n += 4;
+                i++;
+            } else {
+                n += 3;
+            }
+        }
+        return n;
+    }
+
+    private static void checkString(String s) {
+        long bytes = utf8Length(s);
+        if (bytes > MAX_STRING_BYTES) {
+            throw new CanonicalJsonException("canonical JSON string field exceeds "
+                + MAX_STRING_BYTES + " bytes (actual " + bytes + ")");
+        }
+        final int len = s.length();
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= len || !Character.isLowSurrogate(s.charAt(i + 1))) {
+                    throw new CanonicalJsonException(
+                        String.format("canonical JSON: lone high surrogate U+%04X in string", (int) c));
+                }
+                i++;
+            } else if (Character.isLowSurrogate(c)) {
+                throw new CanonicalJsonException(
+                    String.format("canonical JSON: lone low surrogate U+%04X in string", (int) c));
+            }
+        }
     }
 
     // ---------------------------------------------------------------
@@ -165,6 +238,7 @@ public final class Jcs {
     // ---------------------------------------------------------------
 
     private static void writeString(String s, StringBuilder sb) {
+        checkString(s);
         sb.append('"');
         final int len = s.length();
         for (int i = 0; i < len; i++) {

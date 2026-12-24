@@ -202,3 +202,109 @@ func TestR120_MerkleOverlongProofIsRejected(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------
+// F-0938 -- leaf shape and proof-length attacks on merkleRootSha256 / Hash256.
+//
+// The R-120 tests above cover index aliasing, negative indices and over-long
+// proofs. The Merkle script does not check the leaf's length and consumes
+// exactly `depth` 32-byte siblings, so these presentations of an INTERIOR node
+// as a leaf must be refused by the root comparison or by OP_SPLIT:
+//
+//   - N(4,5) as the leaf with the two-level proof that really leads from it to
+//     the root, spent at depth 3 (the proof is 64 bytes, depth 3 needs 96:
+//     OP_SPLIT aborts), and with that proof zero-padded to 96 bytes (the walk
+//     completes and the root does not match);
+//   - the 64-byte concatenation L4||L5 as the leaf;
+//   - 31-byte, 33-byte and empty leaves;
+//   - a right-length proof at the wrong position.
+//
+// Proves: each is rejected, and a real depth-3 leaf proof against the same tree
+// still verifies (teeth, against the independently computed root). Does NOT
+// prove a leaf-length gate exists: the non-32-byte leaf rows are rejected by
+// the root mismatch, not by a length check (F-0938 breadth finding 8).
+// ---------------------------------------------------------------------------
+func TestF0938_MerkleInteriorNodeAndLeafShapeRejected(t *testing.T) {
+	const depth = 3
+	hashPair := func(l, r []byte, double bool) []byte {
+		h := sha256.Sum256(append(append([]byte{}, l...), r...))
+		if double {
+			h = sha256.Sum256(h[:])
+		}
+		return h[:]
+	}
+
+	for _, v := range merkleVariants {
+		t.Run(v.name, func(t *testing.T) {
+			var leaves [8][]byte
+			for i := range leaves {
+				leaves[i] = make([]byte, 32)
+				leaves[i][31] = byte(0x10 + i)
+			}
+			n01 := hashPair(leaves[0], leaves[1], v.double)
+			n23 := hashPair(leaves[2], leaves[3], v.double)
+			n45 := hashPair(leaves[4], leaves[5], v.double)
+			n67 := hashPair(leaves[6], leaves[7], v.double)
+			n03 := hashPair(n01, n23, v.double)
+			n47 := hashPair(n45, n67, v.double)
+			root := hashPair(n03, n47, v.double)
+
+			cat := func(parts ...[]byte) []byte {
+				var out []byte
+				for _, p := range parts {
+					out = append(out, p...)
+				}
+				return out
+			}
+
+			// CONTROL WITH TEETH: L4 at index 4 with its real 3-level proof.
+			proof4 := cat(leaves[5], n67, n03)
+			if !runMerkle(t, v, depth, leaves[4], proof4, big.NewInt(4), root) {
+				t.Fatalf("control: the genuine proof of leaf 4 must verify against the root")
+			}
+			// ... and the reference agrees (the tree above is the tree walked).
+			if got := merkleRootRef(leaves[4], proof4, 4, depth, v.double); string(got) != string(root) {
+				t.Fatalf("test tree is wrong: reference root %x != %x", got, root)
+			}
+
+			// N(4,5) is a genuine interior node: sitting at level 1, position 2,
+			// it walks to the root with the 2-sibling proof [N(6,7), N(0..3)].
+			short := cat(n67, n03)
+			if got := merkleRootRef2(n45, short, 2, v.double); string(got) != string(root) {
+				t.Fatalf("test tree is wrong: interior walk %x != %x", got, root)
+			}
+			if runMerkle(t, v, depth, n45, short, big.NewInt(2), root) {
+				t.Errorf("N(4,5) as a leaf with a 2-level (64-byte) proof verified at depth 3")
+			}
+			padded := cat(short, make([]byte, 32))
+			for _, idx := range []int64{2, 4, 0, 6} {
+				if runMerkle(t, v, depth, n45, padded, big.NewInt(idx), root) {
+					t.Errorf("N(4,5) as a leaf with a zero-padded proof verified at index %d", idx)
+				}
+			}
+
+			for name, leaf := range map[string][]byte{
+				"64-byte L4||L5": cat(leaves[4], leaves[5]),
+				"31-byte leaf":   leaves[4][:31],
+				"33-byte leaf":   cat(leaves[4], []byte{0}),
+				"empty leaf":     {},
+			} {
+				if runMerkle(t, v, depth, leaf, proof4, big.NewInt(4), root) {
+					t.Errorf("%s verified with leaf 4's proof", name)
+				}
+			}
+
+			// Right leaf, right proof, wrong position.
+			for _, idx := range []int64{0, 1, 2, 3, 5, 6, 7} {
+				if runMerkle(t, v, depth, leaves[4], proof4, big.NewInt(idx), root) {
+					t.Errorf("leaf 4 verified at wrong index %d", idx)
+				}
+			}
+		})
+	}
+}
+
+// merkleRootRef2 walks a proof of any length (merkleRootRef fixes it to depth).
+func merkleRootRef2(leaf, proof []byte, index int64, double bool) []byte {
+	return merkleRootRef(leaf, proof, index, len(proof)/32, double)
+}

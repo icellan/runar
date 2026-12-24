@@ -194,9 +194,9 @@ func TestCLI_Debug_ConflictingFlags(t *testing.T) {
 // It does NOT prove: that the mapping is correct for a real compiled
 // contract (the artifact here is a hand-built fixture, not compiler
 // output), or that opcode indices are resolved consistently when a
-// non-empty --unlock script precedes the locking script (TS's own resolver
-// counts steps across both contexts; this test only exercises the
-// locking-script-only case, which is unambiguous).
+// non-empty --unlock script precedes the locking script (this test only
+// exercises the locking-script-only case; see
+// TestCLI_Debug_Artifact_SourceMap_NonEmptyUnlock for the unlock case).
 func TestCLI_Debug_Artifact_SourceMap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping CLI smoke test on -short")
@@ -241,6 +241,82 @@ func TestCLI_Debug_Artifact_SourceMap(t *testing.T) {
 	}
 	if !strings.Contains(out, "src=Foo.runar.ts:6:7") {
 		t.Fatalf("expected step 2 to carry src=Foo.runar.ts:6:7, got:\n%s", out)
+	}
+}
+
+// TestCLI_Debug_Artifact_SourceMap_NonEmptyUnlock pins F-0326: the source
+// map's opcodeIndex counts LOCKING-script opcodes only, so a non-empty
+// --unlock script must not shift the src= annotations. The unlocking-script
+// step carries no src=, and the first LOCKING step resolves mapping 0.
+//
+// Fixture: --unlock 51 (OP_1) + locking 5152 (OP_1 OP_2), mappings for
+// opcodeIndex 0 and 1. Before the fix the debugger resolved against the
+// cumulative step count, so the unlocking step printed src=...:5:3 and the
+// first locking step printed the mapping for index 1 (6:7).
+//
+// This proves the step-to-mapping alignment with an unlocking script
+// present. It does NOT prove anything about branches (the counter counts
+// executed locking opcodes, like the TS debugger's lockingIndex, so an
+// untaken IF arm still shifts later annotations) and the artifact is a
+// hand-built fixture, not compiler output.
+func TestCLI_Debug_Artifact_SourceMap_NonEmptyUnlock(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping CLI smoke test on -short")
+	}
+
+	tmp := t.TempDir()
+	binPath := filepath.Join(tmp, "runar-compiler-go")
+	build := exec.Command("go", "build", "-o", binPath, ".")
+	build.Dir = "."
+	if buildOut, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, string(buildOut))
+	}
+
+	artifactPath := filepath.Join(tmp, "mapped.json")
+	artifactJSON := `{
+		"script": "5152",
+		"sourceMap": {
+			"mappings": [
+				{"opcodeIndex": 0, "sourceFile": "Foo.runar.ts", "line": 5, "column": 3},
+				{"opcodeIndex": 1, "sourceFile": "Foo.runar.ts", "line": 6, "column": 7}
+			]
+		}
+	}`
+	if err := os.WriteFile(artifactPath, []byte(artifactJSON), 0o644); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+
+	cmd := exec.Command(binPath, "debug", "--artifact", artifactPath, "--unlock", "51")
+	stdout, err := cmd.Output()
+	if err != nil {
+		stderr := ""
+		if ee, ok := err.(*exec.ExitError); ok {
+			stderr = string(ee.Stderr)
+		}
+		t.Fatalf("debug --artifact --unlock must exit 0, got: %v\nstderr: %s", err, stderr)
+	}
+
+	var unlockLines, lockingLines []string
+	for _, l := range strings.Split(string(stdout), "\n") {
+		switch {
+		case strings.Contains(l, "ctx=unlocking"):
+			unlockLines = append(unlockLines, l)
+		case strings.Contains(l, "ctx=locking"):
+			lockingLines = append(lockingLines, l)
+		}
+	}
+	if len(unlockLines) != 1 || len(lockingLines) != 2 {
+		t.Fatalf("expected 1 unlocking + 2 locking steps, got %d + %d:\n%s",
+			len(unlockLines), len(lockingLines), string(stdout))
+	}
+	if strings.Contains(unlockLines[0], "src=") {
+		t.Fatalf("unlocking step must carry no src= annotation, got: %s", unlockLines[0])
+	}
+	if !strings.Contains(lockingLines[0], "src=Foo.runar.ts:5:3") {
+		t.Fatalf("first locking step must resolve mapping 0 (5:3), got: %s", lockingLines[0])
+	}
+	if !strings.Contains(lockingLines[1], "src=Foo.runar.ts:6:7") {
+		t.Fatalf("second locking step must resolve mapping 1 (6:7), got: %s", lockingLines[1])
 	}
 }
 

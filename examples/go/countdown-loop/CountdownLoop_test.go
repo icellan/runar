@@ -20,16 +20,48 @@ func mustAccept(t *testing.T, what string, fn func()) {
 	fn()
 }
 
-// mustRefuse is the other half: without it every row above would pass on a
-// contract whose assertion was deleted.
-func mustRefuse(t *testing.T, what string, fn func()) {
-	t.Helper()
+// assertionFailed is the panic value runar.Assert raises on a false condition.
+const assertionFailed = "runar: assertion failed"
+
+// refusalOf runs fn and classifies how it ended: refused is true only for the
+// contract assertion, unrelated carries any other panic value (F-1251).
+func refusalOf(fn func()) (refused bool, unrelated any) {
 	defer func() {
-		if recover() == nil {
-			t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+		if r := recover(); r != nil {
+			if r == assertionFailed {
+				refused = true
+			} else {
+				unrelated = r
+			}
 		}
 	}()
 	fn()
+	return false, nil
+}
+
+// mustRefuse is the other half: without it every row above would pass on a
+// contract whose assertion was deleted. It requires the contract's own
+// assertion, so an unrelated panic inside Verify (which would otherwise be
+// indistinguishable from a rejection) fails the row.
+func mustRefuse(t *testing.T, what string, fn func()) {
+	t.Helper()
+	refused, unrelated := refusalOf(fn)
+	if unrelated != nil {
+		t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", what, unrelated)
+	}
+	if !refused {
+		t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+	}
+}
+
+// The helper itself: an unrelated panic must not be classed as a refusal.
+func TestRefusalOf_ClassifiesPanics(t *testing.T) {
+	if refused, unrelated := refusalOf(func() { panic("index out of range") }); refused || unrelated != "index out of range" {
+		t.Fatalf("an unrelated panic must not count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() { runar.Assert(false) }); !refused || unrelated != nil {
+		t.Fatalf("runar.Assert(false) must count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
 }
 
 func TestCountdownLoop_Compile(t *testing.T) {

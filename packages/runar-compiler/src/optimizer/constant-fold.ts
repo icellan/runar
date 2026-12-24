@@ -464,6 +464,10 @@ function foldValue(value: ANFValue, env: ConstEnv): ANFValue {
       const rebound = boundNames(value.body);
       const bodyEnv = env.clone();
       for (const n of rebound) bodyEnv.delete(n);
+      // F-0092: the iteration variable shadows any outer binding of the same
+      // name inside the body (stack lowering resolves a body read of it to the
+      // per-iteration slot), so an outer constant must not fold it.
+      bodyEnv.delete(value.iterVar);
       const foldedBody = foldBindings(value.body, bodyEnv);
       for (const n of rebound) env.delete(n);
       return { ...value, body: foldedBody };

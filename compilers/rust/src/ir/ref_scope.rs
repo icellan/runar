@@ -1,0 +1,154 @@
+//! F-0164 (part A): `--ir` operands must name an earlier binding on their
+//! path, and property names must be unique. Shared rule and diagnostics,
+//! 7 tiers; the TS reference is
+//! `packages/runar-compiler/src/ir/ir-ref-scope.ts`.
+//!
+//! The name-keyed `--ir` rules (F-286 Rabin key provenance, D26 locktime
+//! taint) resolve an operand by NAME over the whole method, while stack
+//! lowering resolves it by POSITION. An operand naming a spender parameter
+//! directly, followed by a dead `n = load_const 7`, looked like a trusted
+//! constant to the Rabin rule while the script rolled the spender's `n` in as
+//! the modulus.
+//!
+//! S1: no two properties share a name.
+//! S2: every operand ref names a binding made EARLIER in the same block or an
+//! enclosing one, an enclosing loop's iterVar, or a parameter (always in
+//! scope; F-0164 R2 stays OPEN, see ir-ref-scope.ts). Arm and loop-body
+//! bindings do not escape. Refs are stack lowering's `collect_refs` minus
+//! `load_param.name` and the `method_call` object (lowering drops the object
+//! only when a slot of that name exists); an empty `add_output` preimage is
+//! exempt.
+//!
+//! Strictly additive. S2 runs after every other IR rule and before stack
+//! lowering; S1 runs after stack lowering, so every existing diagnostic
+//! (including lowering's unknown-builtin refusal) keeps precedence. It does not model same-path rebinding, a helper's bindings
+//! left on the stack, or `load_param` reading a same-named binding (F-0164
+//! R1/R3/R4 stay open).
+
+use std::collections::HashSet;
+
+use super::{ANFBinding, ANFProgram, ANFValue};
+
+pub fn duplicate_property_message(prop: &str) -> String {
+    format!(
+        "IR validation: property '{}' is declared more than once; \
+         properties are resolved by name, so one declaration would stand in for the other",
+        prop
+    )
+}
+
+pub fn undefined_ref_message(method: &str, binding: &str, r: &str) -> String {
+    format!(
+        "IR validation: method '{}': binding '{}' reads '{}', which no earlier binding on its path defines; \
+         an operand must name a binding made before it in the same or an enclosing block (a parameter is read through load_param)",
+        method, binding, r
+    )
+}
+
+fn operands(v: &ANFValue) -> Vec<&str> {
+    match v {
+        ANFValue::LoadConst { value } => match value.as_str() {
+            Some(s) if s.starts_with("@ref:") => vec![&s[5..]],
+            _ => vec![],
+        },
+        ANFValue::AddOutput { satoshis, state_values, preimage, .. } => {
+            let mut r = vec![satoshis.as_str()];
+            r.extend(state_values.iter().map(String::as_str));
+            if !preimage.is_empty() {
+                r.push(preimage.as_str());
+            }
+            r
+        }
+        ANFValue::AddRawOutput { satoshis, script_bytes, .. }
+        | ANFValue::AddDataOutput { satoshis, script_bytes, .. } => vec![satoshis.as_str(), script_bytes.as_str()],
+        ANFValue::BinOp { left, right, .. } => vec![left.as_str(), right.as_str()],
+        ANFValue::UnaryOp { operand, .. } => vec![operand.as_str()],
+        ANFValue::Call { args, .. } => args.iter().map(String::as_str).collect(),
+        ANFValue::MethodCall { args, .. } => args.iter().map(String::as_str).collect(),
+        ANFValue::If { cond, .. } => vec![cond.as_str()],
+        ANFValue::Assert { value, .. } => vec![value.as_str()],
+        ANFValue::UpdateProp { value, .. } => vec![value.as_str()],
+        ANFValue::CheckPreimage { preimage, .. } => vec![preimage.as_str()],
+        ANFValue::DeserializeState { preimage } => vec![preimage.as_str()],
+        ANFValue::ArrayLiteral { elements } => elements.iter().map(String::as_str).collect(),
+        _ => vec![],
+    }
+}
+
+fn check_block<'a>(bindings: &'a [ANFBinding], outer: &HashSet<&'a str>, method: &str) -> Result<(), String> {
+    let mut scope = outer.clone();
+    for b in bindings {
+        for r in operands(&b.value) {
+            if !scope.contains(r) {
+                return Err(undefined_ref_message(method, &b.name, r));
+            }
+        }
+        match &b.value {
+            ANFValue::If { then, else_branch, .. } => {
+                check_block(then, &scope, method)?;
+                check_block(else_branch, &scope, method)?;
+            }
+            ANFValue::Loop { body, iter_var, .. } => {
+                let mut inner = scope.clone();
+                inner.insert(iter_var.as_str());
+                check_block(body, &inner, method)?;
+            }
+            _ => {}
+        }
+        scope.insert(b.name.as_str());
+    }
+    Ok(())
+}
+
+/// S1: property names are unique. Run after stack lowering, so a refusal
+/// lowering raises (an unknown builtin such as bn254MultiPairing3) keeps its
+/// own message.
+pub fn assert_ir_unique_property_names(program: &ANFProgram) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for p in &program.properties {
+        if !seen.insert(p.name.as_str()) {
+            return Err(duplicate_property_message(&p.name));
+        }
+    }
+    Ok(())
+}
+
+pub fn helper_param_property_message(method: &str, param: &str) -> String {
+    format!(
+        "IR validation: method '{}': parameter '{}' has the name of a property; \
+         stack lowering resolves this.{} by name and would read the argument, \
+         so the frontends bind it as '{}@local'",
+        method, param, param, param
+    )
+}
+
+/// S3 (F-0409): a private method's parameter may not share a property's name.
+/// Inlining pushes the argument under the parameter's name and load_prop /
+/// load_param resolve by name, so `this.<p>` inside the helper read the
+/// argument. Every frontend binds such a parameter as `<p>@local` (N-016);
+/// this is that rule on the `--ir` boundary. The constructor is exempt.
+fn assert_ir_helper_param_names(program: &ANFProgram) -> Result<(), String> {
+    let props: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
+    for m in &program.methods {
+        if m.is_public || m.name == "constructor" {
+            continue;
+        }
+        for p in &m.params {
+            if props.contains(p.name.as_str()) {
+                return Err(helper_param_property_message(&m.name, &p.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// S3 then S2 (per-path def-before-use), methods in program order; the first
+/// refusal wins. Run after every other IR rule, before stack lowering.
+pub fn assert_ir_ref_scope(program: &ANFProgram) -> Result<(), String> {
+    assert_ir_helper_param_names(program)?;
+    for m in &program.methods {
+        let seed: HashSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
+        check_block(&m.body, &seed, &m.name)?;
+    }
+    Ok(())
+}

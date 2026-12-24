@@ -327,6 +327,149 @@ describe('refinement strategy 3 — branch-swap', () => {
 });
 
 // ---------------------------------------------------------------------------
+// F-0653 (CL-BUG-452): type-swap derived every new type from the ORIGINAL
+// liftResult, so it only ever tried one alternative (the type after the
+// original), and both type-swap and branch-swap looked at methods[0] only.
+//
+// Proves: a `Sig` param is retried as PubKey and then ByteString across
+// repeated attempts; a param / `if` in a LATER method is reachable; the
+// type-swap declines (returns null) once the cycle is exhausted.
+// Does not prove: that a real byte-identity recovery needs 2+ swaps (the
+// verifiers here are synthetic and accept on the source text alone).
+// ---------------------------------------------------------------------------
+describe('refinement type-swap / branch-swap reach beyond one swap and methods[0] (F-0653)', () => {
+  const byteDiff = {
+    ok: false as const,
+    kind: 'byte-diff' as const,
+    divergenceOffset: 0,
+    targetSlice: new Uint8Array([0]),
+    candidateSlice: new Uint8Array([1]),
+  };
+
+  function reject(): ReturnType<Parameters<typeof runRefinement>[0]['verify']> {
+    return byteDiff;
+  }
+
+  it('type-swap advances past the first alternative (Sig -> PubKey -> ByteString)', () => {
+    const lr = buildHashEqualsLift('Sig', 'aa'.repeat(20));
+    const candidate = renderTsSource(lr);
+    const seen: string[] = [];
+    const refined = runRefinement({
+      maxAttempts: 5,
+      initialDiff: byteDiff,
+      initialCandidate: candidate,
+      liftResult: lr,
+      className: '_Recovered',
+      verify: src => {
+        seen.push(src);
+        return src.includes('_p0: ByteString') ? { ok: true } : reject();
+      },
+    });
+    expect(refined.source, seen.join('\n---\n')).not.toBeNull();
+    expect(refined.source).toContain('_p0: ByteString');
+  });
+
+  it('type-swap reaches a parameter of a later method', () => {
+    const base = buildHashEqualsLift('Sig', 'aa'.repeat(20));
+    const m0 = base.program.methods[0]!;
+    const m1 = {
+      ...m0,
+      name: '_method1',
+      params: [{ name: '_q0', type: 'Sig' }],
+      body: m0.body.map(b =>
+        b.value.kind === 'load_param' ? { ...b, value: { ...b.value, name: '_q0' } } : b,
+      ),
+    };
+    const lr: LiftResult = { ...base, program: { ...base.program, methods: [m0, m1] } };
+    const candidate = renderTsSource(lr);
+    const refined = runRefinement({
+      maxAttempts: 10,
+      initialDiff: byteDiff,
+      initialCandidate: candidate,
+      liftResult: lr,
+      className: '_Recovered',
+      verify: src => (src.includes('_q0: ByteString') ? { ok: true } : reject()),
+    });
+    expect(refined.source).not.toBeNull();
+    expect(refined.source).toContain('_q0: ByteString');
+  });
+
+  it('branch-swap reaches an `if` in a later method', () => {
+    const mk = (name: string, p: string): ANFProgram['methods'][number] => ({
+      name,
+      params: [{ name: p, type: 'boolean' }],
+      isPublic: true,
+      body: [
+        { name: `${name}_v0`, value: { kind: 'load_param', name: p } },
+        {
+          name: `${name}_v1`,
+          value: {
+            kind: 'if',
+            cond: `${name}_v0`,
+            then: [{ name: `${name}_v2`, value: { kind: 'load_const', value: false } }],
+            else: [{ name: `${name}_v3`, value: { kind: 'load_const', value: true } }],
+          },
+        },
+        { name: `${name}_v4`, value: { kind: 'assert', value: `${name}_v1` } },
+      ],
+    });
+    const lr: LiftResult = {
+      ok: true,
+      program: { contractName: '_Recovered', properties: [], methods: [mk('_method0', '_p0'), mk('_method1', '_q0')] },
+      paramTypes: ['boolean'],
+      imports: ['SmartContract', 'assert'],
+    };
+    const candidate = renderTsSource(lr);
+    const method1Of = (src: string) => src.slice(src.indexOf('_method1'));
+    const method0Of = (src: string) => src.slice(src.indexOf('_method0'), src.indexOf('_method1'));
+    const refined = runRefinement({
+      maxAttempts: 14,
+      initialDiff: byteDiff,
+      initialCandidate: candidate,
+      liftResult: lr,
+      className: '_Recovered',
+      // Accept only when method 1's body changed while method 0 and the param
+      // types are untouched, i.e. method 1's branches were inverted.
+      verify: src =>
+        method0Of(src) === method0Of(candidate) &&
+        src.includes('_q0: boolean') &&
+        method1Of(src) !== method1Of(candidate)
+          ? { ok: true }
+          : reject(),
+    });
+    expect(refined.source).not.toBeNull();
+  });
+
+  it('type-swap declines once the type cycle is exhausted', () => {
+    const lr = buildHashEqualsLift('Sig', 'aa'.repeat(20));
+    const candidate = renderTsSource(lr);
+    const types = new Set<string>();
+    for (let step = 0; step < 12; step++) {
+      const out = applyRefinement({
+        attempt: step + 2,
+        strategyCursor: REFINEMENT_STRATEGY_ORDER.indexOf('type-swap'),
+        candidate,
+        lastDiff: byteDiff,
+        liftResult: lr,
+        className: '_Recovered',
+        paramTypeCycleStep: step,
+      });
+      if (out === null) {
+        expect(step).toBeGreaterThan(0);
+        // Every alternative to the original type was offered before declining.
+        expect([...types].sort()).toEqual(['ByteString', 'PubKey', 'bigint', 'boolean']);
+        return;
+      }
+      const m = /_p0: (\w+)/.exec(out);
+      expect(m).not.toBeNull();
+      expect(m![1]).not.toBe('Sig');
+      types.add(m![1]!);
+    }
+    throw new Error('type-swap never declined');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // No-applicable-strategy fallthrough
 // ---------------------------------------------------------------------------
 

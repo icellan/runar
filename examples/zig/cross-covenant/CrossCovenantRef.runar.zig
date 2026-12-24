@@ -16,11 +16,11 @@ pub const CrossCovenantRef = struct {
         expectedStateRoot: runar.ByteString,
         stateRootOffset: i64,
     ) void {
-        // Step 1: Hash the referenced output and verify it matches the known script hash.
+        // Step 1: Hash the referenced output and verify it matches the committed hash256 digest. The digest is the hash256 of the whole argument, every byte of it.
         const outputHash = runar.hash256(referencedOutput);
         runar.assert(runar.bytesEq(outputHash, self.sourceScriptHash));
 
-        // Step 2: Extract the state root from the referenced output.
+        // Step 2: Extract the state root from the referenced output. Offsets count from byte 0 of the hashed bytes (not script-relative); no output framing is parsed.
         const stateRoot = runar.substr(referencedOutput, stateRootOffset, 32);
 
         // Step 3: Verify the extracted state root matches the expected value.
@@ -43,3 +43,4 @@ pub const CrossCovenantRef = struct {
         runar.assert(value == expectedValue);
     }
 };
+// A hash match is byte authentication against a digest fixed at construction, nothing more: whether the bytes came from a particular output depends on how the digest was obtained and bound to that output, which this contract cannot check.

@@ -60,7 +60,12 @@ const BLAKE3_IV = [
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
   0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
-const BLAKE3_IV_HEX = BLAKE3_IV.map(w => w.toString(16).padStart(8, '0')).join('');
+// The IV as a chaining value: each 32-bit word little-endian (standard
+// BLAKE3). This used to be the big-endian word dump, which after BUG-101 is a
+// byte-swapped chaining value and not the IV (F-0012 / CL-GAP-194).
+const BLAKE3_IV_HEX = BLAKE3_IV
+  .map(w => [w & 0xff, (w >>> 8) & 0xff, (w >>> 16) & 0xff, w >>> 24].map(b => b.toString(16).padStart(2, '0')).join(''))
+  .join('');
 
 const MSG_PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
 function rotr32(x: number, n: number) { return ((x >>> n) | (x << (32 - n))) >>> 0; }
@@ -166,6 +171,23 @@ describe('blake3 codegen — isolated phase tests', () => {
     const expected = referenceCompress(BLAKE3_IV_HEX, abcBlock, 7);
     expect(result.error).toBeUndefined();
     expect(result.hash).toBe(expected);
+  });
+
+  // F-0012 / CL-GAP-194: every other case here is graded against the in-file
+  // reference. This one pins a literal: the standard BLAKE3 hash of the 64
+  // bytes 0x00..0x3f (the input the official test vectors use at input_len =
+  // 64; not re-fetched from upstream here — examples/ts/blake3 cross-checks it
+  // against a reference pinned to the official empty-string KAT, and a regtest
+  // node accepts it in integration/rust/tests/blake3.rs). A 64-byte message is
+  // one block, so its hash is one compression of the IV with block_len = 64
+  // and CHUNK_START | CHUNK_END | ROOT. It passes only if BLAKE3_IV_HEX is the
+  // real IV (little-endian words) and the emitted script is real BLAKE3.
+  // One vector, executed on the VM; not a KAT sweep.
+  it('7 rounds — official BLAKE3 64-byte known answer', () => {
+    const katBlock = Array.from({ length: 64 }, (_, i) => i.toString(16).padStart(2, '0')).join('');
+    const result = runCompress(vm, BLAKE3_IV_HEX, katBlock, 7);
+    expect(result.error).toBeUndefined();
+    expect(result.hash).toBe('4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98');
   });
 
   it('7 rounds — non-IV chaining value', () => {

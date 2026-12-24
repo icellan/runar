@@ -325,11 +325,17 @@ module RunarCompiler
           next
         end
 
-        # Block comments /* ... */
+        # Block comments /* ... */. F-0183: they nest, as in rustc: each `/*`
+        # opens a level and each `*/` closes one, so a method commented out
+        # around an inner comment stays commented out. A comment still open at
+        # end of file is refused, never ended silently.
         if ch == "/" && pos + 1 < n && source[pos + 1] == "*"
+          open_line = line
+          open_col = col
           pos += 2
           col += 2
-          while pos + 1 < n
+          depth = 1
+          while depth > 0 && pos < n
             # N-406: a newline resets the column; it is not counted again.
             if source[pos] == "\n"
               line += 1
@@ -337,14 +343,22 @@ module RunarCompiler
               pos += 1
               next
             end
-            if source[pos] == "*" && source[pos + 1] == "/"
+            if pos + 1 < n && source[pos] == "/" && source[pos + 1] == "*"
+              depth += 1
               pos += 2
               col += 2
-              break
+              next
+            end
+            if pos + 1 < n && source[pos] == "*" && source[pos + 1] == "/"
+              depth -= 1
+              pos += 2
+              col += 2
+              next
             end
             pos += 1
             col += 1
           end
+          lex << Frontend.lex_error(UNTERMINATED_BLOCK_COMMENT, file_name, open_line, open_col) if depth > 0
           next
         end
 
@@ -1783,6 +1797,10 @@ module RunarCompiler
       # DoS-bound size guard, enforced at every exported parser entry, not
       # just _parse_source. N-136.
       RunarCompiler::Frontend::InputLimits.assert_source_bytes_under_limit(source)
+      # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+      lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
+      return lone_cr unless lone_cr.nil?
+
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_rust_tokens(source, file_name, lex) }, lex

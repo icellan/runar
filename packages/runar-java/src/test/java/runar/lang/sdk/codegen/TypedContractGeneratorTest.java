@@ -219,6 +219,156 @@ class TypedContractGeneratorTest {
     }
 
     // ------------------------------------------------------------------
+    // F-0070 (CL-BUG-319, AG-BUG-049 item 2): every state accessor was
+    // `return (T) inner.state("x");`. RunarContract keeps byte-typed state as
+    // a hex String (the typed ctor passes .toHex(), StateSerializer.deserialize
+    // returns hex) and an initialised bigint as the artifact's "0n" String, so
+    // the PubKey / Addr / ByteString / Sig accessors and an initialised bigint
+    // accessor threw ClassCastException on every call.
+    //
+    // Proves: for a REAL compiled stateful artifact (Java tier, compiled in the
+    // test) with PubKey, Addr, ByteString, Sig, bigint, boolean and an
+    // initialised bigint state field, the generated wrapper compiles and every
+    // accessor returns the right typed value, both for a fresh typed
+    // construction and for fromUtxo over the rendered locking script (the
+    // StateSerializer.deserialize path).
+    // Does not prove: accessor values after a call (the interpreter's state
+    // shapes), Ripemd160/Sha256/Point fields (still surfaced as ByteString),
+    // or any of AG-BUG-049's other items.
+    // ------------------------------------------------------------------
+
+    private static final String F0070_SRC = String.join("\n",
+        "import { StatefulSmartContract, assert, checkSig } from 'runar-lang';",
+        "import type { PubKey, Addr, ByteString, Sig } from 'runar-lang';",
+        "",
+        "class StateTypes extends StatefulSmartContract {",
+        "  owner: PubKey;",
+        "  payee: Addr;",
+        "  memo: ByteString;",
+        "  lastSig: Sig;",
+        "  count: bigint;",
+        "  active: boolean;",
+        "  bumps: bigint = 5n;",
+        "",
+        "  constructor(owner: PubKey, payee: Addr, memo: ByteString, lastSig: Sig, count: bigint, active: boolean) {",
+        "    super(owner, payee, memo, lastSig, count, active);",
+        "    this.owner = owner;",
+        "    this.payee = payee;",
+        "    this.memo = memo;",
+        "    this.lastSig = lastSig;",
+        "    this.count = count;",
+        "    this.active = active;",
+        "  }",
+        "",
+        "  public bump(sig: Sig) {",
+        "    assert(checkSig(sig, this.owner));",
+        "    this.count = this.count + 1n;",
+        "    this.bumps = this.bumps + 1n;",
+        "  }",
+        "}", "");
+
+    private static final String F0070_OWNER =
+        "023ef30130654689a64c864d6dd38760481c55fc525e2c6c7084e2d2d3d4d51be9";
+    private static final String F0070_PAYEE = "cfbf1b7ffd3c7c8fc5e5b4e2c4b8ac3fd1ab5a0e";
+    private static final String F0070_MEMO = "deadbeef00";
+    private static final String F0070_SIG =
+        "3044022011111111111111111111111111111111111111111111111111111111111111110220"
+            + "2222222222222222222222222222222222222222222222222222222222222222" + "41";
+
+    private static RunarArtifact compileF0070Artifact() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("f0070-state-types");
+        java.nio.file.Path srcFile = dir.resolve("StateTypes.runar.ts");
+        java.nio.file.Path out = dir.resolve("artifact.json");
+        try {
+            java.nio.file.Files.writeString(srcFile, F0070_SRC);
+            ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+            ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+            int exit = new runar.compiler.Cli(
+                new java.io.PrintStream(stdout, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(stderr, true, StandardCharsets.UTF_8)
+            ).run(new String[] {"--source", srcFile.toString(), "--emit-artifact", out.toString()});
+            assertEquals(0, exit, stderr.toString(StandardCharsets.UTF_8));
+            return RunarArtifact.fromJson(java.nio.file.Files.readString(out));
+        } finally {
+            java.nio.file.Files.deleteIfExists(out);
+            java.nio.file.Files.deleteIfExists(srcFile);
+            java.nio.file.Files.deleteIfExists(dir);
+        }
+    }
+
+    /** Invokes a no-arg accessor, surfacing a ClassCastException as a test failure naming the field. */
+    private static Object f0070Read(Class<?> cls, Object wrapper, String name) throws Exception {
+        try {
+            return cls.getMethod(name).invoke(wrapper);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            if (e.getCause() instanceof ClassCastException cce) {
+                fail("state accessor " + name + "() threw ClassCastException: " + cce.getMessage());
+            }
+            throw e;
+        }
+    }
+
+    private static void f0070AssertAccessors(Class<?> cls, Object wrapper, String origin) throws Exception {
+        Object owner = f0070Read(cls, wrapper, "owner");
+        assertEquals(PubKey.class, owner.getClass(), origin + ": owner()");
+        assertEquals(F0070_OWNER, ((PubKey) owner).toHex(), origin + ": owner()");
+
+        Object payee = f0070Read(cls, wrapper, "payee");
+        assertEquals(Addr.class, payee.getClass(), origin + ": payee()");
+        assertEquals(F0070_PAYEE, ((Addr) payee).toHex(), origin + ": payee()");
+
+        Object memo = f0070Read(cls, wrapper, "memo");
+        assertEquals(runar.lang.types.ByteString.class, memo.getClass(), origin + ": memo()");
+        assertEquals(F0070_MEMO, ((runar.lang.types.ByteString) memo).toHex(), origin + ": memo()");
+
+        Object lastSig = f0070Read(cls, wrapper, "lastSig");
+        assertEquals(Sig.class, lastSig.getClass(), origin + ": lastSig()");
+        assertEquals(F0070_SIG, ((Sig) lastSig).toHex(), origin + ": lastSig()");
+
+        assertEquals(BigInteger.valueOf(42), f0070Read(cls, wrapper, "count"), origin + ": count()");
+        assertEquals(Boolean.TRUE, f0070Read(cls, wrapper, "active"), origin + ": active()");
+        assertEquals(BigInteger.valueOf(5), f0070Read(cls, wrapper, "bumps"), origin + ": bumps()");
+    }
+
+    @Test
+    void f0070GeneratedStateAccessorsDecodeRealStateValues() throws Exception {
+        RunarArtifact artifact = compileF0070Artifact();
+        String src = TypedContractGenerator.generate(artifact, "runar.generated.f0070");
+        Class<?> cls = compileInMemory("runar.generated.f0070.StateTypesContract", src);
+
+        // Accessor return types are the ABI-mapped Java types.
+        assertEquals(PubKey.class, cls.getMethod("owner").getReturnType());
+        assertEquals(Addr.class, cls.getMethod("payee").getReturnType());
+        assertEquals(runar.lang.types.ByteString.class, cls.getMethod("memo").getReturnType());
+        assertEquals(Sig.class, cls.getMethod("lastSig").getReturnType());
+        assertEquals(BigInteger.class, cls.getMethod("count").getReturnType());
+        assertEquals(boolean.class, cls.getMethod("active").getReturnType());
+        assertEquals(BigInteger.class, cls.getMethod("bumps").getReturnType());
+
+        // Origin 1: a fresh typed construction.
+        Class<?> ctorArgsCls = cls.getDeclaredClasses()[indexOfNested(cls, "StateTypesConstructorArgs")];
+        Object ctorArgs = ctorArgsCls.getDeclaredConstructor(
+            PubKey.class, Addr.class, runar.lang.types.ByteString.class, Sig.class,
+            BigInteger.class, boolean.class
+        ).newInstance(
+            PubKey.fromHex(F0070_OWNER), Addr.fromHex(F0070_PAYEE),
+            runar.lang.types.ByteString.fromHex(F0070_MEMO), Sig.fromHex(F0070_SIG),
+            BigInteger.valueOf(42), true
+        );
+        Object fresh = cls.getDeclaredConstructor(RunarArtifact.class, ctorArgsCls)
+            .newInstance(artifact, ctorArgs);
+        f0070AssertAccessors(cls, fresh, "fresh");
+
+        // Origin 2: fromUtxo over the rendered locking script (state decoded
+        // by StateSerializer.deserialize).
+        String lockingScript = (String) cls.getMethod("getLockingScript").invoke(fresh);
+        runar.lang.sdk.UTXO utxo = new runar.lang.sdk.UTXO("cd".repeat(32), 0, 10_000L, lockingScript);
+        Object reattached = cls.getMethod("fromUtxo", RunarArtifact.class, runar.lang.sdk.UTXO.class)
+            .invoke(null, artifact, utxo);
+        f0070AssertAccessors(cls, reattached, "fromUtxo");
+    }
+
+    // ------------------------------------------------------------------
     // N-144: the generated {Contract}StatefulCallOptions.satoshis field used
     // to be read nowhere (generator emitted `inner.call(...)` with only
     // newState()), so setting it was a silent no-op. End-to-end through a

@@ -12,7 +12,8 @@
  * Seven compilers ship that diagnostic. This file drives every one of them
  * through its real CLI and requires the same verdict and the same text, so a
  * tier left on the old rule fails here rather than diverging unnoticed. A
- * missing toolchain FAILS rather than skips.
+ * missing toolchain FAILS in CI (CI=true / RUNAR_REQUIRE_NATIVE_COMPILERS=1); on
+ * an unbuilt dev clone the seven-tier case is SKIPPED, visibly (F-0154).
  *
  * The lowering half — that `extractSequence` of `ffffffff` is 4294967295 and
  * that the report's vault PoC is rejected by `@bsv/sdk`'s `Spend.validate()` —
@@ -25,6 +26,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compile } from 'runar-compiler';
+import { ALL_NATIVE, itNative } from './helpers/native-compilers.js';
 
 /**
  * The lowering half of W1 is only half the bug. `02-validate.ts` #131 named,
@@ -37,7 +39,7 @@ import { compile } from 'runar-compiler';
  * Seven compilers ship that diagnostic. This block drives every one of them
  * through the real CLI and requires the same verdict and the same text, so a
  * tier left on the old rule is a failure rather than an unnoticed divergence.
- * A missing toolchain FAILS rather than skips.
+ * A missing toolchain FAILS in CI; on an unbuilt dev clone it is SKIPPED (F-0154).
  */
 
 const NEEDLE = 'reads extractLocktime but does not assert';
@@ -186,7 +188,7 @@ describe('W1 — #131 stops recommending (and accepting) the broken guard', () =
     expect(warns(TAUTOLOGY), '`<= 0xffffffffn` is a tautology, not a guard').toBe(true);
   });
 
-  it('all seven tiers agree on the verdict and on the text', () => {
+  itNative(ALL_NATIVE, 'all seven tiers agree on the verdict and on the text', () => {
     const cases: { label: string; src: string; warns: boolean }[] = [
       { label: 'no guard', src: NO_GUARD, warns: true },
       { label: '!== sentinel', src: REAL_GUARD, warns: false },

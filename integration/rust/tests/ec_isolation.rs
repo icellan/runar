@@ -10,7 +10,7 @@
 //! Tests without the gate (pure compile/script-size checks) run by default.
 
 use crate::helpers::*;
-use crate::helpers::crypto::{ec_mul_gen_point, ec_mul_gen, encode_point, bigint_to_script_num_hex};
+use crate::helpers::crypto::{ec_mul_gen_point, ec_mul_gen, encode_point};
 use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
 use num_bigint::BigInt;
 
@@ -262,7 +262,6 @@ class EcPointXTest extends SmartContract {
     let (gx_hex, _gy_hex) = ec_mul_gen(1);
     let point_hex = ec_mul_gen_point(1);
     let gx = hex_to_bigint(&gx_hex);
-    let gx_script = bigint_to_script_num_hex(&gx);
 
     let mut contract = RunarContract::new(artifact, vec![SdkValue::Bytes(point_hex)]);
 
@@ -279,7 +278,7 @@ class EcPointXTest extends SmartContract {
     assert!(!deploy_txid.is_empty());
 
     let (spend_txid, _tx) = contract
-        .call("check", &[SdkValue::Bytes(gx_script)], &mut provider, &*signer, None)
+        .call("check", &[SdkValue::BigInt(gx.clone())], &mut provider, &*signer, None)
         .expect("call check failed");
     assert!(!spend_txid.is_empty());
 }
@@ -307,7 +306,6 @@ class EcOnCurveTwice extends SmartContract {
     let (gx_hex, _gy_hex) = ec_mul_gen(1);
     let point_hex = ec_mul_gen_point(1);
     let gx = hex_to_bigint(&gx_hex);
-    let gx_script = bigint_to_script_num_hex(&gx);
 
     let mut contract = RunarContract::new(artifact, vec![SdkValue::Bytes(point_hex)]);
 
@@ -324,7 +322,7 @@ class EcOnCurveTwice extends SmartContract {
     assert!(!deploy_txid.is_empty());
 
     let (spend_txid, _tx) = contract
-        .call("check", &[SdkValue::Bytes(gx_script)], &mut provider, &*signer, None)
+        .call("check", &[SdkValue::BigInt(gx.clone())], &mut provider, &*signer, None)
         .expect("call check failed");
     assert!(!spend_txid.is_empty());
 }
@@ -423,12 +421,10 @@ class EcMulGenTest extends SmartContract {
     let enc = point.to_sec1_point(false);
     let rx_hex: String = enc.x().unwrap().iter().map(|b| format!("{:02x}", b)).collect();
     let rx = hex_to_bigint(&rx_hex);
-    let rx_script = bigint_to_script_num_hex(&rx);
 
     // k as script num hex for the method arg
-    let k_script = bigint_to_script_num_hex(&k);
 
-    let mut contract = RunarContract::new(artifact, vec![SdkValue::Bytes(rx_script)]);
+    let mut contract = RunarContract::new(artifact, vec![SdkValue::BigInt(rx.clone())]);
 
     let mut provider = create_provider();
     let (signer, _wallet) = create_funded_wallet(&mut provider);
@@ -443,7 +439,7 @@ class EcMulGenTest extends SmartContract {
     assert!(!deploy_txid.is_empty());
 
     let (spend_txid, _tx) = contract
-        .call("check", &[SdkValue::Bytes(k_script)], &mut provider, &*signer, None)
+        .call("check", &[SdkValue::BigInt(k.clone())], &mut provider, &*signer, None)
         .expect("call check failed");
     assert!(!spend_txid.is_empty());
 }

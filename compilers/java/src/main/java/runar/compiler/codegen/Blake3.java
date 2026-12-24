@@ -35,7 +35,7 @@ import runar.compiler.ir.stack.SwapOp;
  *   <li>LE additions via BIN2NUM/NUM2BIN (13 ops per add32).</li>
  *   <li>Byte-aligned rotations (16, 8) via SPLIT/SWAP/CAT on LE (4 ops).</li>
  *   <li>Non-byte-aligned rotations (12, 7) via LE-&gt;BE-&gt;rotrBE-&gt;BE-&gt;LE (31 ops).</li>
- *   <li>BE&lt;-&gt;LE conversion only at input unpack and output pack.</li>
+ *   <li>BE&lt;-&gt;LE conversion only inside the 12/7 rotations.</li>
  * </ul>
  *
  * <p>Stack layout during rounds:

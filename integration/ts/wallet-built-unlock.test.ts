@@ -12,7 +12,7 @@ import { Transaction, LockingScript, UnlockingScript } from '@bsv/sdk';
 import { compileSource } from './helpers/compile.js';
 import { RunarContract, LocalSigner, buildContractUnlock, encodePushData } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, rpcCall } from './helpers/node.js';
+import { createProvider, mineUntilConfirmed } from './helpers/node.js';
 
 const TOKEN_SOURCE = `
 import { StatefulSmartContract, assert, checkSig } from 'runar-lang';
@@ -80,8 +80,9 @@ describe('buildContractUnlock on a wallet-built tx (regtest, #198)', () => {
 
     const txid = await provider.broadcast(tx);
     expect(txid).toHaveLength(64);
-    const mined = (await rpcCall('getrawtransaction', txid, true)) as { confirmations?: number };
-    expect(mined.confirmations ?? 0).toBeGreaterThanOrEqual(1);
+    // One autoMine block is not guaranteed to select the tx; mineUntilConfirmed
+    // keeps the assertion (the tx really enters a block) without assuming that.
+    expect(await mineUntilConfirmed(txid)).toBeGreaterThanOrEqual(1);
 
     // The continuation (output 0) is live: spend it through the normal path.
     const cont = RunarContract.fromUtxo(artifact, {

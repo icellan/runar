@@ -14,6 +14,9 @@ use std::panic;
 
 use runar_lang::prelude::sha256_finalize;
 
+#[path = "common/quiet_panics.rs"]
+mod quiet_panics;
+
 const IV: &str = "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19";
 /// FIPS 180-4 Appendix B.1: SHA-256("abc").
 const SHA_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -28,10 +31,7 @@ fn hex(b: &[u8]) -> String {
 
 fn panic_text(bit_len: i64) -> Option<String> {
     let iv = unhex(IV);
-    let prev = panic::take_hook();
-    panic::set_hook(Box::new(|_| {}));
-    let r = panic::catch_unwind(|| sha256_finalize(&iv, b"abc", bit_len));
-    panic::set_hook(prev);
+    let r = quiet_panics::quiet(|| panic::catch_unwind(|| sha256_finalize(&iv, b"abc", bit_len)));
     match r {
         Ok(_) => None,
         Err(e) => Some(

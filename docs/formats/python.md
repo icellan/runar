@@ -231,6 +231,12 @@ backslash. A non-ASCII character inside `b'..'` is refused as CPython refuses
 it. Only the plain `b` prefix is supported (`rb''`, `br''`, `B''` are refused),
 and a literal cannot continue onto the next line with a trailing backslash.
 
+`bytes.fromhex(...)` takes exactly one str literal of hex digits. Any other
+argument (a name, a number, `True`, a bytes literal such as `b"ab"`, or nothing)
+is refused with `expected a string literal in bytes.fromhex()` (F-0432); it
+used to be read as hex text, so `bytes.fromhex(ab)` with a parameter `ab`
+compiled to the constant `0xab`.
+
 ---
 
 ## Examples

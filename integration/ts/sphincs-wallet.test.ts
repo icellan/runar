@@ -125,7 +125,13 @@ describe('SPHINCSWallet (Hybrid ECDSA + SLH-DSA-SHA2-128s)', () => {
     expect(contract.getUtxo()).toBeTruthy();
   });
 
-  it('should deploy with tampered key hash (for rejection testing)', async () => {
+  // F-0012: this test was titled "should deploy with tampered key hash (for
+  // rejection testing)". It deploys the UN-tampered hash and attempts no
+  // spend, so it tested no rejection. The title now says what the body does.
+  // On-chain rejection of a forged SLH-DSA spend is covered in the Go suite
+  // (integration/go/slhdsa_test.go: TestSLHDSA_TamperedSig_Rejected,
+  // TestSLHDSA_WrongECDSASig_Rejected); this tier has no such test.
+  it('should deploy a second instance and track its UTXO (deploy-only)', async () => {
     const artifact = compileContract('examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts');
 
     const provider = createProvider();
@@ -135,8 +141,7 @@ describe('SPHINCSWallet (Hybrid ECDSA + SLH-DSA-SHA2-128s)', () => {
     const contract = new RunarContract(artifact, [pubKeyHash, SLHDSA_TEST_PK_HASH]);
     await contract.deploy(provider, signer, { satoshis: 50000 });
 
-    // Contract deployed with correct hash commitments; tampered spend would fail
-    // at the OP_HASH160 <slhdsaPubKeyHash> OP_EQUALVERIFY step if a wrong key is provided.
+    // Contract deployed with correct hash commitments. Nothing here spends it.
     expect(contract.getUtxo()).toBeTruthy();
   });
 });

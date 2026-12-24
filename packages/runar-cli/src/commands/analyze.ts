@@ -59,6 +59,12 @@ function resolveInput(input: string): ResolvedInput {
     return { hex: readBoundedFile(input, InputLimits.MAX_SCRIPT_BYTES * 2).trim() };
   }
 
+  // Anything that looks like a path but does not exist is a missing file, not
+  // a hex string (hex never contains a path separator or a file extension).
+  if (/[\\/]/.test(input) || /\.(json|hex)$/i.test(input)) {
+    throw new Error(`File not found: ${input}`);
+  }
+
   // Assume it's a hex string
   return { hex: input };
 }
@@ -74,15 +80,31 @@ const BOLD = '\x1b[1m';
 const SEVERITY_LEVELS: FindingSeverity[] = ['error', 'warning', 'info'];
 
 /**
+ * Validate --severity. An unrecognised value used to give indexOf() === -1,
+ * which filtered out every finding and printed "No issues found.".
+ */
+function parseSeverity(value: string | undefined): FindingSeverity {
+  if (value === undefined || value === '') return 'info';
+  if (!(SEVERITY_LEVELS as string[]).includes(value)) {
+    throw new Error(
+      `Invalid --severity "${value}": expected one of ${SEVERITY_LEVELS.join(', ')}`,
+    );
+  }
+  return value as FindingSeverity;
+}
+
+function filterFindings(result: AnalysisResult, minSeverity: FindingSeverity) {
+  const minLevel = SEVERITY_LEVELS.indexOf(minSeverity);
+  return result.findings.filter(
+    (f) => SEVERITY_LEVELS.indexOf(f.severity) <= minLevel,
+  );
+}
+
+/**
  * Print analysis results in human-readable format.
  */
 function printResults(result: AnalysisResult, options: AnalyzeOptions): void {
-  const minSeverity = (options.severity as FindingSeverity) || 'info';
-  const minLevel = SEVERITY_LEVELS.indexOf(minSeverity);
-
-  const filtered = result.findings.filter(
-    (f) => SEVERITY_LEVELS.indexOf(f.severity) <= minLevel,
-  );
+  const filtered = filterFindings(result, parseSeverity(options.severity));
 
   // Header
   console.log(`${BOLD}Script Analysis${RESET} (${result.scriptSize} bytes)`);
@@ -141,13 +163,20 @@ export async function analyzeCommand(
   options: AnalyzeOptions,
 ): Promise<void> {
   try {
+    const minSeverity = parseSeverity(options.severity);
     const resolved = resolveInput(input);
     const result = analyzeScript(resolved.hex, {
       rawScriptSpans: resolved.rawScriptSpans,
     });
 
     if (options.json) {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(
+        JSON.stringify(
+          { ...result, findings: filterFindings(result, minSeverity) },
+          null,
+          2,
+        ),
+      );
     } else {
       printResults(result, options);
     }

@@ -148,6 +148,15 @@ fn family_of_literal(expr: &Expression) -> Option<&'static str> {
     }
     match expr {
         Expression::BigIntLiteral { .. } => Some("bigint"),
+        // F-0405: `-<bigint literal>` is a literal initializer too
+        // (validator.rs's `is_literal_expression`); without this arm it had no
+        // family and a negated element in a boolean or ByteString slot was
+        // never judged.
+        Expression::UnaryExpr { op: UnaryOp::Neg, operand, .. }
+            if matches!(operand.as_ref(), Expression::BigIntLiteral { .. }) =>
+        {
+            Some("bigint")
+        }
         Expression::BoolLiteral { .. } => Some("boolean"),
         Expression::ByteStringLiteral { .. } => Some("ByteString"),
         _ => None,
@@ -451,6 +460,24 @@ impl<'a> ExpandContext<'a> {
                 // `FixedArray<bigint, 2> = [1n, true]` and emitted a DIFFERENT
                 // program (the boolean became the number 1, a hex literal
                 // became a byte string under OP_ADD).
+                // F-0406: an array literal has no literal family, so the check
+                // below never judged one in a scalar slot; the slot kept it as
+                // an initializer ANF lowering cannot read, and silently became
+                // a constructor parameter.
+                if let Some(Expression::ArrayLiteral { .. }) = slot_init.as_ref() {
+                    let declared = match &meta.element_type {
+                        TypeNode::Primitive(p) => p.as_str(),
+                        _ => "FixedArray",
+                    };
+                    self.errors.push(Diagnostic::error(
+                        format!(
+                            "Property '{}' initializer element {} is an array literal, but the FixedArray element type is '{}'",
+                            meta.root_name, i, declared
+                        ),
+                        Some(loc.clone()),
+                    ));
+                    continue;
+                }
                 if let Some(init) = slot_init.as_ref() {
                     if let (Some(want), Some(got)) =
                         (family_of_element_type(&meta.element_type), family_of_literal(init))
@@ -970,7 +997,7 @@ impl<'a> ExpandContext<'a> {
                     .iter()
                     .map(|a| self.rewrite_expression(a, prelude))
                     .collect();
-                if is_effectful_callee(callee) {
+                if is_effectful_callee(callee, self.contract) {
                     self.order_effect = true;
                 }
                 Expression::CallExpr {
@@ -1146,7 +1173,7 @@ impl<'a> ExpandContext<'a> {
         // Literal index?
         if let Some(literal) = as_literal_index(index) {
             self.order_read = true;
-            if literal < 0 || literal >= meta.length as i128 {
+            let Some(slot_index) = literal_slot(&literal, meta.length) else {
                 self.errors.push(Diagnostic::error(
                     format!(
                         "Index {} is out of range for FixedArray of length {}",
@@ -1155,8 +1182,8 @@ impl<'a> ExpandContext<'a> {
                     self.current_stmt_loc.clone(),
                 ));
                 return Expression::BigIntLiteral { value: BigInt::from(0) };
-            }
-            let slot = meta.slot_names[literal as usize].clone();
+            };
+            let slot = meta.slot_names[slot_index].clone();
             return Expression::PropertyAccess { property: slot, source_location: None };
         }
 
@@ -1215,6 +1242,10 @@ impl<'a> ExpandContext<'a> {
                 dispatch: Vec::new(),
             });
         }
+
+        // F-0168: only a dispatch compares the index, so the copy is made
+        // only past the length-1 return above.
+        let index_ref = self.hoist_if_names_target(index_ref, target, &mut prelude);
 
         let fallback_init = Expression::PropertyAccess {
             property: meta.slot_names[n - 1].clone(),
@@ -1308,14 +1339,14 @@ impl<'a> ExpandContext<'a> {
         // so hoisted names are allocated as before; for the N-048 order checks
         // the value's nested reads are judged as if the target index had
         // already been evaluated. The target index itself is evaluated first.
-        self.order_effect = expr_has_effect(&index);
+        self.order_effect = expr_has_effect(&index, self.contract);
         self.order_read = expr_has_read(&index);
         let rewritten_value = self.rewrite_expression(&value, &mut prelude);
         self.reset_order();
         let rewritten_index = self.rewrite_expression(&index, &mut prelude);
 
         if let Some(literal) = as_literal_index(&rewritten_index) {
-            if literal < 0 || literal >= meta.length as i128 {
+            let Some(slot_index) = literal_slot(&literal, meta.length) else {
                 self.errors.push(Diagnostic::error(
                     format!(
                         "Index {} is out of range for FixedArray of length {}",
@@ -1324,7 +1355,7 @@ impl<'a> ExpandContext<'a> {
                     Some(loc.clone()),
                 ));
                 return prelude;
-            }
+            };
             if meta.slot_is_array {
                 self.errors.push(Diagnostic::error(
                     "Cannot assign to a nested FixedArray sub-array as a whole",
@@ -1332,7 +1363,7 @@ impl<'a> ExpandContext<'a> {
                 ));
                 return prelude;
             }
-            let slot = meta.slot_names[literal as usize].clone();
+            let slot = meta.slot_names[slot_index].clone();
             let mut out = prelude;
             out.push(Statement::Assignment {
                 target: Expression::PropertyAccess { property: slot, source_location: None },
@@ -1353,7 +1384,7 @@ impl<'a> ExpandContext<'a> {
         // A side-effecting value is hoisted to `__val_K` in front of the
         // dispatch, which reads a pure (unhoisted) index only afterwards: that
         // would move the value's effect ahead of the index read (N-048).
-        if is_pure_reference(&rewritten_index) && expr_has_effect(&value) {
+        if is_pure_reference(&rewritten_index) && expr_has_effect(&value, self.contract) {
             self.errors.push(Diagnostic::error(HOIST_ORDER_DIAGNOSTIC, Some(loc.clone())));
         }
 
@@ -1421,7 +1452,7 @@ impl<'a> ExpandContext<'a> {
     /// Try to resolve a fully-literal-indexed chain `self.grid[0][1]`
     /// into a flat synthetic leaf name `grid__0__1`.
     fn try_resolve_literal_index_chain(&mut self, expr: &Expression) -> ChainResolve {
-        let mut literal_indices: Vec<i128> = Vec::new();
+        let mut literal_indices: Vec<BigInt> = Vec::new();
         let mut cursor = expr;
         loop {
             match cursor {
@@ -1448,7 +1479,7 @@ impl<'a> ExpandContext<'a> {
 
         let mut meta = root_meta;
         for (level, idx) in literal_indices.iter().enumerate() {
-            if *idx < 0 || *idx >= meta.length as i128 {
+            let Some(slot_index) = literal_slot(idx, meta.length) else {
                 self.errors.push(Diagnostic::error(
                     format!(
                         "Index {} is out of range for FixedArray of length {}",
@@ -1457,8 +1488,8 @@ impl<'a> ExpandContext<'a> {
                     self.current_stmt_loc.clone(),
                 ));
                 return ChainResolve::Error;
-            }
-            let slot = meta.slot_names[*idx as usize].clone();
+            };
+            let slot = meta.slot_names[slot_index].clone();
             if level == literal_indices.len() - 1 {
                 if meta.slot_is_array {
                     return ChainResolve::None;
@@ -1489,6 +1520,41 @@ impl<'a> ExpandContext<'a> {
             }
             _ => None,
         }
+    }
+
+    /// F-0168: copy a bare identifier or property index into a fresh
+    /// `__idx_K` when it names the target of a statement-form read. The
+    /// fallback assignment writes the target before the dispatch compares the
+    /// index, so `x = this.arr[x]` and `this.st = this.next[this.st]` would
+    /// compare the overwritten value, and a shadowing `const x = this.arr[x]`
+    /// the new binding. Mirrors the TS reference.
+    fn hoist_if_names_target(
+        &mut self,
+        index_ref: Expression,
+        target: &Expression,
+        prelude: &mut Vec<Statement>,
+    ) -> Expression {
+        let same = match (&index_ref, target) {
+            (Expression::Identifier { name: a, .. }, Expression::Identifier { name: b, .. }) => a == b,
+            (
+                Expression::PropertyAccess { property: a, .. },
+                Expression::PropertyAccess { property: b, .. },
+            ) => a == b,
+            _ => false,
+        };
+        if !same {
+            return index_ref;
+        }
+        let name = self.fresh_idx_name();
+        let loc = self.current_stmt_loc.clone().unwrap_or_else(default_loc);
+        prelude.push(Statement::VariableDecl {
+            name: name.clone(),
+            var_type: None,
+            mutable: false,
+            init: index_ref,
+            source_location: loc,
+        });
+        Expression::Identifier { name, source_location: None }
     }
 
     fn hoist_if_impure(
@@ -1546,23 +1612,32 @@ struct StmtForm {
     dispatch: Vec<Statement>,
 }
 
-fn as_literal_index(expr: &Expression) -> Option<i128> {
-    use num_traits::ToPrimitive;
+/// F-0535: the literal is returned at full width. Narrowing it to i128 made a
+/// wider literal "not a literal", so it skipped the range check and became a
+/// runtime index whose read dispatch falls back to the last slot.
+fn as_literal_index(expr: &Expression) -> Option<BigInt> {
     match expr {
-        Expression::BigIntLiteral { value } => value.to_i128(),
+        Expression::BigIntLiteral { value } => Some(value.clone()),
         Expression::UnaryExpr {
             op: UnaryOp::Neg,
             operand,
             ..
         } => {
             if let Expression::BigIntLiteral { value } = operand.as_ref() {
-                (-value).to_i128()
+                Some(-value)
             } else {
                 None
             }
         }
         _ => None,
     }
+}
+
+/// The slot number of a literal index, or None when it is out of range for an
+/// array of `length`.
+fn literal_slot(literal: &BigInt, length: usize) -> Option<usize> {
+    use num_traits::ToPrimitive;
+    literal.to_usize().filter(|i| *i < length)
 }
 
 /// N-048: the one diagnostic every tier emits when hoisting a computed
@@ -1575,33 +1650,45 @@ conditionally-evaluated operand of &&, || or ?:. Compute the index into \
 a local variable in a separate statement first";
 
 /// A call is treated as side-effecting unless its callee is a bare
-/// identifier (a built-in function). Method calls — output intrinsics and
+/// identifier naming a built-in function. Method calls — output intrinsics and
 /// inlined private methods, which may write state — count as effects.
-fn is_effectful_callee(callee: &Expression) -> bool {
-    !matches!(callee, Expression::Identifier { .. })
+///
+/// F-0412: a bare identifier that names a private method is such a method
+/// call (ANF lowering's `is_private_method` resolves it to the method before
+/// any builtin), so it counts as an effect too, exactly like `self.name(..)`.
+fn is_effectful_callee(callee: &Expression, contract: &ContractNode) -> bool {
+    match callee {
+        Expression::Identifier { name, .. } => contract.methods.iter().any(|m| {
+            m.name == *name
+                && m.name != "constructor"
+                && !matches!(m.visibility, Visibility::Public)
+        }),
+        _ => true,
+    }
 }
 
 /// Syntactic: does evaluating `expr` perform a side effect?
-fn expr_has_effect(expr: &Expression) -> bool {
+fn expr_has_effect(expr: &Expression, contract: &ContractNode) -> bool {
+    let has = |e: &Expression| expr_has_effect(e, contract);
     match expr {
         Expression::IncrementExpr { .. } | Expression::DecrementExpr { .. } => true,
         Expression::CallExpr { callee, args, .. } => {
-            is_effectful_callee(callee) || args.iter().any(expr_has_effect)
+            is_effectful_callee(callee, contract) || args.iter().any(has)
         }
         Expression::BinaryExpr { left, right, .. } => {
-            expr_has_effect(left) || expr_has_effect(right)
+            has(left) || has(right)
         }
-        Expression::UnaryExpr { operand, .. } => expr_has_effect(operand),
-        Expression::MemberExpr { object, .. } => expr_has_effect(object),
+        Expression::UnaryExpr { operand, .. } => has(operand),
+        Expression::MemberExpr { object, .. } => has(object),
         Expression::TernaryExpr {
             condition,
             consequent,
             alternate,
-        } => expr_has_effect(condition) || expr_has_effect(consequent) || expr_has_effect(alternate),
+        } => has(condition) || has(consequent) || has(alternate),
         Expression::IndexAccess { object, index } => {
-            expr_has_effect(object) || expr_has_effect(index)
+            has(object) || has(index)
         }
-        Expression::ArrayLiteral { elements } => elements.iter().any(expr_has_effect),
+        Expression::ArrayLiteral { elements } => elements.iter().any(has),
         _ => false,
     }
 }

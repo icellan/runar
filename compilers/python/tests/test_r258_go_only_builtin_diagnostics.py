@@ -84,6 +84,19 @@ def test_a_go_only_builtin_names_the_builtin_and_the_policy(fn):
     )
 
 
+def test_sp1_fri_diagnostic_says_it_is_refused_in_every_tier():
+    """F-0923: the Go compiler refuses verifySP1FRI too (no override), so the
+    diagnostic must not tell the author to compile with it."""
+    msg = diagnostics("verifySP1FRI")
+    assert "Compile this contract with the Go compiler" not in msg, msg
+    assert "refused in every tier" in msg, msg
+    assert "docs/sp1-fri-verifier.md" in msg, msg
+
+
+def test_the_other_go_only_builtins_still_point_at_the_go_compiler():
+    assert "Compile this contract with the Go compiler" in diagnostics("merkleRootPoseidon2KB")
+
+
 def test_a_genuinely_unknown_name_is_still_unknown():
     """The control. Without it, 'never say unknown' would pass every case above."""
     msg = diagnostics("definitelyNotARunarBuiltin")

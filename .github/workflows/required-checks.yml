@@ -11,6 +11,20 @@ name: Required checks
 # rather than passing quietly. Set the BRANCH_PROTECTION_TOKEN secret to a
 # fine-grained token with `administration: read` to turn that into a verdict,
 # and REQUIRED_CHECKS_STRICT=1 to make an unverifiable run fail.
+#
+# F-0874: BRANCH_PROTECTION_TOKEN must NOT be a repository secret. A pull_request
+# run executes the PR's own copy of the checker script and of this workflow, so
+# any secret a pull_request job can read is readable by whoever opens a
+# same-repository PR, and an `if:` guard in this file is no boundary because the
+# PR edits the guard. The boundary is a GitHub Environment:
+#   Settings -> Environments -> New environment `branch-protection-audit`,
+#   Deployment branches and tags -> Selected branches and tags -> `main` only,
+#   add BRANCH_PROTECTION_TOKEN as an ENVIRONMENT secret there, then delete the
+#   repository-level secret of the same name.
+# GitHub refuses to release an environment's secrets to a run on
+# refs/pull/N/merge, whatever the PR does to this file. Two jobs follow: the
+# credentialed one (push / schedule / dispatch, environment-scoped) and a
+# token-less one that keeps the PR-side validation.
 
 on:
   push:
@@ -32,9 +46,31 @@ permissions:
   contents: read
 
 jobs:
+  # Pull requests: runs the PR-head checker with the default GITHUB_TOKEN only.
+  # It cannot read branch protection (UNVERIFIED warning); it still proves the
+  # checker runs and the manifest parses. No secret is referenced here.
   verify-branch-protection:
     name: Verify branch protection matches the manifest
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compare .github/required-checks.json with the branch's required status checks
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/check-required-checks.mjs
+
+  # push / schedule / workflow_dispatch: the only job that sees the admin-read
+  # token. `environment:` is the trust boundary (see header): its secrets are
+  # released only to runs of the branches the environment allows (main).
+  verify-branch-protection-credentialed:
+    name: Verify branch protection matches the manifest (credentialed)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: branch-protection-audit
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

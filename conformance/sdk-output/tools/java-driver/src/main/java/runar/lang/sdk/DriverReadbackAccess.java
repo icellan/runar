@@ -19,4 +19,13 @@ public final class DriverReadbackAccess {
     public static List<Object> extractConstructorArgs(RunarArtifact artifact, String scriptHex) {
         return ContractScript.extractConstructorArgs(artifact, scriptHex);
     }
+
+    /**
+     * The scriptPubKey hex of output {@code index} of {@code txHex}, parsed
+     * by the SDK's own (package-private) {@link RawTxParser}. Used by the
+     * driver's F-0145 deploy-builder check.
+     */
+    public static String outputScript(String txHex, int index) {
+        return RawTxParser.parse(txHex).outputs.get(index).scriptPubKeyHex;
+    }
 }

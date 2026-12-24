@@ -76,12 +76,49 @@ func mustAccept(t *testing.T, what string, fn func()) {
 	fn()
 }
 
-func mustRefuse(t *testing.T, what string, fn func()) {
-	t.Helper()
+// assertionFailed is the panic value runar.Assert raises on a false condition.
+const assertionFailed = "runar: assertion failed"
+
+// refusalOf runs fn and classifies how it ended: refused is true only for the
+// contract assertion, unrelated carries any other panic value (F-1264).
+func refusalOf(fn func()) (refused bool, unrelated any) {
 	defer func() {
-		if recover() == nil {
-			t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+		if r := recover(); r != nil {
+			if r == assertionFailed {
+				refused = true
+			} else {
+				unrelated = r
+			}
 		}
 	}()
 	fn()
+	return false, nil
+}
+
+// mustRefuse requires fn to be refused by the contract's own assertion. A bare
+// recover() == nil counted every panic as a refusal, so an unrelated runtime
+// panic confined to a negative input satisfied the row.
+func mustRefuse(t *testing.T, what string, fn func()) {
+	t.Helper()
+	refused, unrelated := refusalOf(fn)
+	if unrelated != nil {
+		t.Fatalf("%s: expected the contract assertion failure, got an unrelated panic: %v", what, unrelated)
+	}
+	if !refused {
+		t.Fatalf("%s: the contract ACCEPTED where it must refuse", what)
+	}
+}
+
+// The helper itself: an unrelated synthetic panic must not be classed as a
+// refusal, so mustRefuse fails the test for it.
+func TestRefusalOf_ClassifiesPanics(t *testing.T) {
+	if refused, unrelated := refusalOf(func() { panic("index out of range") }); refused || unrelated != "index out of range" {
+		t.Fatalf("an unrelated panic must not count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() { runar.Assert(false) }); !refused || unrelated != nil {
+		t.Fatalf("runar.Assert(false) must count as a refusal: refused=%v unrelated=%v", refused, unrelated)
+	}
+	if refused, unrelated := refusalOf(func() {}); refused || unrelated != nil {
+		t.Fatalf("a normal return is neither: refused=%v unrelated=%v", refused, unrelated)
+	}
 }

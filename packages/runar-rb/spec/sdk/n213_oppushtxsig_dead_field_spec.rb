@@ -36,8 +36,8 @@ RSpec.describe 'N-213 — PreparedCall has no op_push_tx_sig field' do
     Runar::SDK::RunarArtifact.from_hash(
       'version' => 'runar-v0.1.0',
       'contractName' => 'SigCounter',
-      'script' => '51',
-      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0 }],
+      'script' => 'ab51',
+      'stateFields' => [{ 'name' => 'count', 'type' => 'bigint', 'index' => 0, 'ctorParamIndex' => 0 }],
       'codeSeparatorIndex' => 0,
       'abi' => {
         'constructor' => { 'params' => [{ 'name' => 'count', 'type' => 'bigint' }] },

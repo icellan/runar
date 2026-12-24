@@ -146,7 +146,10 @@ describe('F-040 harm, by execution under @bsv/sdk Spend.validate', () => {
   const fundingHex = funding.toHex();
   const fundingTxid = funding.id('hex') as string;
 
-  function validates(spendHex: string, sigHex: string): boolean {
+  // A script failure (@bsv/sdk's "Script evaluation error: ..." error) is a
+  // verdict and is returned with its message; any other exception is a harness
+  // defect and propagates instead of counting as "invalid".
+  function validates(spendHex: string, sigHex: string): { valid: boolean; error?: string } {
     const tx = Transaction.fromHex(spendHex);
     const unlocking = new UnlockingScript([
       { op: sigHex.length / 2, data: Utils.toArray(sigHex, 'hex') },
@@ -166,9 +169,12 @@ describe('F-040 harm, by execution under @bsv/sdk Spend.validate', () => {
       lockTime: tx.lockTime,
     });
     try {
-      return spend.validate();
-    } catch {
-      return false;
+      return { valid: spend.validate() };
+    } catch (e) {
+      if (e instanceof Error && /^Script evaluation error:/.test(e.message)) {
+        return { valid: false, error: e.message };
+      }
+      throw e;
     }
   }
 
@@ -190,7 +196,9 @@ describe('F-040 harm, by execution under @bsv/sdk Spend.validate', () => {
       scope: 0x41,
     });
     const sigHex = (key.sign(Hash.sha256(preimage)).toDER('hex') as string) + '41';
-    expect(validates(spendHex, sigHex)).toBe(false);
+    const verdict = validates(spendHex, sigHex);
+    expect(verdict.valid).toBe(false);
+    expect(verdict.error).toMatch(/The top stack element must be truthy after script evaluation/);
   });
 
   it('the fixed getUtxos -> LocalSigner.sign flow produces a signature that is accepted', async () => {
@@ -201,6 +209,6 @@ describe('F-040 harm, by execution under @bsv/sdk Spend.validate', () => {
 
     const spendHex = spendingTxHex(utxo!.txid, utxo!.outputIndex);
     const sigHex = await new LocalSigner('5c'.repeat(32)).sign(spendHex, 0, utxo!.script, utxo!.satoshis);
-    expect(validates(spendHex, sigHex)).toBe(true);
+    expect(validates(spendHex, sigHex)).toEqual({ valid: true });
   });
 });

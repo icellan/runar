@@ -37,6 +37,13 @@
  *             wallet is a connection failure, not a skip. The same rule is
  *             held for the six non-vitest wallet-client tests (Go, Rust,
  *             Python, Zig, Ruby, Java), pinned with their CI commands below.
+ *   platform  `IS_WIN` / `process.platform`: POSIX-only assertions (file modes,
+ *             symlink escapes) skipped on Windows. Not env-shaped: every CI
+ *             runner is Linux or macOS (no workflow uses a windows runner), so
+ *             the gate is never set there and the cases run wherever the file
+ *             is reached (reach itself is the same question as for any ungated
+ *             test, not an env question). Held by the no-windows-runner test
+ *             below: a Windows runner would make these skips real.
  *   toolchain a peer compiler / SDK driver binary is absent. CI builds every
  *             tier and sets RUNAR_REQUIRE_ALL_COMPILERS / strict driver gates
  *             for those suites; they are not env-gated skips and are not
@@ -58,7 +65,7 @@
  * assertions fail loudly if that layout stops parsing.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,12 +143,13 @@ function gatePredicates(src: string): string[] {
   return out;
 }
 
-type GateClass = 'slow' | 'regtest' | 'wallet' | 'toolchain';
+type GateClass = 'slow' | 'regtest' | 'wallet' | 'platform' | 'toolchain';
 
 function classify(pred: string): GateClass | null {
   if (/\brunSlowTests\b/.test(pred)) return 'slow';
   if (/\bnodeUp\b/.test(pred)) return 'regtest';
   if (/\bENDPOINT\b/.test(pred)) return 'wallet';
+  if (/\bIS_WIN\b|\bprocess\.platform\b/.test(pred)) return 'platform';
   if (
     /\bisDriverAvailable\(|\bhas(Go|Rust|Python)\b|\btier\.skip\b|\w+(BinaryPath|ScriptPath|JarPath)\b|\b\w*[bB]inary\s*===\s*null\b/.test(
       pred,
@@ -402,6 +410,21 @@ describe('N-474: every env-gated vitest skip is executed by CI with its gate set
       'classify each new gate in tests/n474-gated-vitest-skips-reachable-from-ci.test.ts — ' +
         'and if it is env-shaped, wire a CI step that runs it with the gate set',
     ).toEqual([]);
+  });
+
+  it('no workflow runs on Windows, so platform-gated (IS_WIN) skips never fire in CI', () => {
+    const wfDir = join(ROOT, '.github', 'workflows');
+    const windows = readdirSync(wfDir)
+      .filter((f) => /\.ya?ml$/.test(f))
+      .flatMap((f) =>
+        readFileSync(join(wfDir, f), 'utf8')
+          .split('\n')
+          .filter((l) => /^\s*runs-on:.*windows/i.test(l))
+          .map((l) => `${f}: ${l.trim()}`),
+      );
+    expect(windows, 'a Windows runner makes the IS_WIN skips real; classify them as env-shaped').toEqual([]);
+    const platform = byClass.get('platform') ?? [];
+    expect(platform.length).toBeGreaterThan(0);
   });
 
   it('every runSlowTests-gated file is reached by a CI step (GitHub sets CI=true)', () => {

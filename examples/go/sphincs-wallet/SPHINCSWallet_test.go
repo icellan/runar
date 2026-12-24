@@ -109,6 +109,61 @@ func TestSPHINCSWallet_Spend_WrongECDSASig(t *testing.T) {
 	c.Spend(runar.ByteString(slhdsaSig), runar.ByteString(testKP.PK), ecdsaSig2, ecdsaPubKey)
 }
 
+// TestSPHINCSWallet_Spend_SLHDSAProofForDifferentMessage isolates the SLH-DSA
+// message binding (F-1141). The ECDSA signature handed to Spend is Alice's
+// valid one and every key commitment matches, so the only thing wrong is that
+// the SLH-DSA proof authenticates a DIFFERENT message (Bob's ECDSA signature
+// bytes). Spend must therefore be rejected by the SLH-DSA step and nowhere else.
+//
+// Go's runar.Assert panics with a bare "assertion failed" that does not name the
+// failing step, so the step is pinned two ways: the accepted control below has
+// identical Spend inputs except for the SLH-DSA proof, and the preconditions
+// assert directly that the ECDSA and commitment checks pass while the SLH-DSA
+// verification of Alice's signature fails.
+func TestSPHINCSWallet_Spend_SLHDSAProofForDifferentMessage(t *testing.T) {
+	ecdsaPubKey, ecdsaPubKeyHash, slhdsaPubKeyHash := setupSPHINCSKeys()
+
+	c := &SPHINCSWallet{
+		EcdsaPubKeyHash:  ecdsaPubKeyHash,
+		SlhdsaPubKeyHash: slhdsaPubKeyHash,
+	}
+
+	aliceSig := runar.SignTestMessage(runar.Alice.PrivKey)
+	otherMsg := runar.SignTestMessage(runar.Bob.PrivKey) // a different, well-formed ECDSA signature
+	if string(aliceSig) == string(otherMsg) {
+		t.Fatal("fixture error: the two ECDSA signatures must differ")
+	}
+
+	authorizesAlice := runar.SLHSign(runar.SLH_SHA2_128s, []byte(aliceSig), testKP.SK)
+	authorizesOther := runar.SLHSign(runar.SLH_SHA2_128s, []byte(otherMsg), testKP.SK)
+	pk := runar.ByteString(testKP.PK)
+
+	// Preconditions: everything before the SLH-DSA verification holds, and the
+	// substituted proof is a genuine proof for its own message.
+	if !runar.CheckSig(aliceSig, ecdsaPubKey) || runar.Hash160(ecdsaPubKey) != ecdsaPubKeyHash {
+		t.Fatal("fixture error: the ECDSA step must pass for Alice's signature")
+	}
+	if runar.Hash160(pk) != slhdsaPubKeyHash {
+		t.Fatal("fixture error: the SLH-DSA key commitment must match")
+	}
+	if !runar.VerifySLHDSA_SHA2_128s(otherMsg, runar.ByteString(authorizesOther), pk) {
+		t.Fatal("fixture error: the substituted proof must verify for its own message")
+	}
+	if runar.VerifySLHDSA_SHA2_128s(aliceSig, runar.ByteString(authorizesOther), pk) {
+		t.Fatal("the proof for a different message must not verify Alice's signature")
+	}
+
+	// Accepted control: same Spend inputs, SLH-DSA proof for Alice's signature.
+	c.Spend(runar.ByteString(authorizesAlice), pk, aliceSig, ecdsaPubKey)
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected spend to fail when the SLH-DSA proof is for a different message")
+		}
+	}()
+	c.Spend(runar.ByteString(authorizesOther), pk, aliceSig, ecdsaPubKey)
+}
+
 func TestSPHINCSWallet_Spend_WrongECDSAPubKeyHash(t *testing.T) {
 	_, ecdsaPubKeyHash, slhdsaPubKeyHash := setupSPHINCSKeys()
 
@@ -129,6 +184,46 @@ func TestSPHINCSWallet_Spend_WrongECDSAPubKeyHash(t *testing.T) {
 		}
 	}()
 	c.Spend(runar.ByteString(slhdsaSig), runar.ByteString(testKP.PK), ecdsaSig, wrongECDSAPubKey)
+}
+
+// TestSPHINCSWallet_Spend_BobWitnessBindsToECDSACommitment isolates the ECDSA
+// key commitment (F-1142). The witness is internally consistent for Bob (Bob's
+// key, Bob's signature, SLH-DSA authorization over Bob's signature), so the
+// ECDSA and SLH-DSA steps pass; only the stored commitment differs between the
+// accepted control (Bob's) and the rejection (Alice's). runar.Assert panics with
+// a bare "assertion failed", so isolation is by construction plus the explicit
+// precondition below.
+func TestSPHINCSWallet_Spend_BobWitnessBindsToECDSACommitment(t *testing.T) {
+	_, aliceHash, slhdsaPubKeyHash := setupSPHINCSKeys()
+
+	bobPubKey := runar.Bob.PubKey
+	bobSig := runar.SignTestMessage(runar.Bob.PrivKey)
+	slhdsaSig := runar.ByteString(runar.SLHSign(runar.SLH_SHA2_128s, []byte(bobSig), testKP.SK))
+	pk := runar.ByteString(testKP.PK)
+
+	if !runar.CheckSig(bobSig, bobPubKey) || !runar.VerifySLHDSA_SHA2_128s(bobSig, slhdsaSig, pk) {
+		t.Fatal("fixture error: Bob's witness must pass the ECDSA and SLH-DSA verifications")
+	}
+	if runar.Hash160(bobPubKey) == aliceHash {
+		t.Fatal("fixture error: Bob's and Alice's commitments must differ")
+	}
+
+	underBob := &SPHINCSWallet{
+		EcdsaPubKeyHash:  runar.Hash160(bobPubKey),
+		SlhdsaPubKeyHash: slhdsaPubKeyHash,
+	}
+	underBob.Spend(slhdsaSig, pk, bobSig, bobPubKey)
+
+	underAlice := &SPHINCSWallet{
+		EcdsaPubKeyHash:  aliceHash,
+		SlhdsaPubKeyHash: slhdsaPubKeyHash,
+	}
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected spend to fail when only the ECDSA commitment changes to Alice's")
+		}
+	}()
+	underAlice.Spend(slhdsaSig, pk, bobSig, bobPubKey)
 }
 
 func TestSPHINCSWallet_Spend_WrongSLHDSAPubKeyHash(t *testing.T) {

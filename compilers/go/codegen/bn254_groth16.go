@@ -2138,6 +2138,7 @@ func emitWAGroth16MSMBind(t *BN254Tracker, config Groth16Config) {
 		nz.primeCacheActive = t.primeCacheActive
 		nz.qAtBottom = t.qAtBottom
 		nz.modThreshold = t.modThreshold
+		nz.sz = copySizeMap(t.sz)
 
 		txName := pfx + "tx_" + itoa(i)
 		tyName := pfx + "ty_" + itoa(i)
@@ -2189,6 +2190,7 @@ func emitWAGroth16MSMBind(t *BN254Tracker, config Groth16Config) {
 		zr.primeCacheActive = t.primeCacheActive
 		zr.qAtBottom = t.qAtBottom
 		zr.modThreshold = t.modThreshold
+		zr.sz = copySizeMap(t.sz)
 
 		zr.toTop(kName)
 		zr.drop()
@@ -2216,6 +2218,12 @@ func emitWAGroth16MSMBind(t *BN254Tracker, config Groth16Config) {
 
 		t.e(StackOp{Op: "if", Then: nonzeroOps, Else: zeroOps})
 		t.nm = append([]string{}, nz.nm...)
+		// Size invariant (F-0050): nz.sz and zr.sz are discarded here; t.sz is
+		// kept as it was before the branches. Safe only while neither branch
+		// produces a flat (deferred-mod) output: both run G1 field ops that
+		// end in OP_MOD, so they create no tracked entry, and a stale parent
+		// entry can only over-estimate. A flat Fp2/Fp6/Fp12 op added to either
+		// branch would need its size merged back (max of nz and zr).
 	}
 
 	// Assert (acc_x, acc_y) == (_pi_x, _pi_y).

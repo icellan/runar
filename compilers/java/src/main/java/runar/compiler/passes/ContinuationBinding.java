@@ -12,11 +12,13 @@ import runar.compiler.ir.ast.BinaryExpr;
 import runar.compiler.ir.ast.ByteStringLiteral;
 import runar.compiler.ir.ast.CallExpr;
 import runar.compiler.ir.ast.ContractNode;
+import runar.compiler.ir.ast.DecrementExpr;
 import runar.compiler.ir.ast.Expression;
 import runar.compiler.ir.ast.ExpressionStatement;
 import runar.compiler.ir.ast.ForStatement;
 import runar.compiler.ir.ast.Identifier;
 import runar.compiler.ir.ast.IfStatement;
+import runar.compiler.ir.ast.IncrementExpr;
 import runar.compiler.ir.ast.IndexAccessExpr;
 import runar.compiler.ir.ast.MemberExpr;
 import runar.compiler.ir.ast.MethodNode;
@@ -176,6 +178,11 @@ public final class ContinuationBinding {
                     expr(b.right());
                 } else if (e instanceof UnaryExpr u) {
                     expr(u.operand());
+                } else if (e instanceof IncrementExpr ie) {
+                    // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+                    expr(ie.operand());
+                } else if (e instanceof DecrementExpr de) {
+                    expr(de.operand());
                 } else if (e instanceof TernaryExpr t) {
                     expr(t.condition());
                     expr(t.consequent());
@@ -265,7 +272,7 @@ public final class ContinuationBinding {
                 for (MethodNode m : contract.methods()) {
                     Integer mode = resolved.get(m);
                     methods.add(mode == null ? m : new MethodNode(
-                        m.name(), m.params(), m.body(), m.visibility(), m.sourceLocation(), mode, m.bindingVariant()));
+                        m.name(), m.params(), m.body(), m.visibility(), m.sourceLocation(), mode, m.bindingVariant(), m.returnType()));
                 }
                 contract = new ContractNode(contract.name(), contract.parentClass(), contract.properties(),
                     contract.constructor(), methods, contract.sourceFile());

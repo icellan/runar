@@ -42,6 +42,7 @@ class RpcProviderGetUtxoTest {
     private static final String SCRIPT = "76a914" + "00".repeat(20) + "88ac";
 
     private HttpServer server;
+    private final java.util.List<String> requests = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private String stubNode(Function<String, String> answer) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -50,6 +51,7 @@ class RpcProviderGetUtxoTest {
             try (InputStream in = ex.getRequestBody()) {
                 body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
+            requests.add(body);
             Matcher m = METHOD.matcher(body);
             byte[] out = answer.apply(m.find() ? m.group(1) : "").getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
@@ -143,5 +145,36 @@ class RpcProviderGetUtxoTest {
         assertNotNull(u);
         assertEquals(10_000L, u.satoshis());
         assertEquals(SCRIPT, u.scriptHex());
+    }
+
+    @Test
+    @DisplayName("F-0586: an outpoint gettxout reports as absent from the UTXO set (null) is not a UTXO")
+    void outpointAbsentFromUtxoSetIsNull() throws IOException {
+        // getrawtransaction still knows the tx and its vout, but gettxout answers
+        // null: the outpoint is spent (or unknown to the UTXO set). Proves the
+        // spentness check; does not prove it against a real node.
+        RpcProvider p = provider(m -> switch (m) {
+            case "gettxout" -> ok("null");
+            default -> ok(verboseTx());
+        });
+        assertNull(p.getUtxo(TXID, 0));
+    }
+
+    @Test
+    @DisplayName("F-0586: getUtxo asks gettxout about the outpoint, including the mempool")
+    void getUtxoAsksGettxout() throws IOException {
+        RpcProvider p = provider(m -> ok(verboseTx()));
+        assertNotNull(p.getUtxo(TXID, 0));
+        String gettxout = requests.stream().filter(b -> b.contains("\"method\":\"gettxout\"")).findFirst()
+            .orElseThrow(() -> new AssertionError("getUtxo never called gettxout: " + requests));
+        assertTrue(gettxout.contains("\"params\":[\"" + TXID + "\",0,true]"), gettxout);
+    }
+
+    @Test
+    @DisplayName("F-0586: a listunspent reply that is not an array is an error, not 'no UTXOs'")
+    void listUtxosMalformedReplyPropagates() throws IOException {
+        RpcProvider p = provider(m -> ok("\"not-an-array\""));
+        RpcClient.RpcException e = assertThrows(RpcClient.RpcException.class, () -> p.listUtxos("mxyz"));
+        assertTrue(e.getMessage().contains("listunspent"), e.getMessage());
     }
 }

@@ -73,7 +73,7 @@ contract FungibleToken is StatefulSmartContract {
     }
 
     /// @notice Merge: 2 UTXOs -> 1 UTXO. Companion-parent merge (W8).
-    /// @param otherParentTx Full serialized parent transaction of the companion input
+    /// @param otherParentTx Full serialized parent transaction of the companion input; supported profile: 1 to 3 inputs, each with an unlocking script shorter than 253 bytes (any other parent fails the walk)
     function merge(Sig sig, bigint otherBalance, ByteString allPrevouts, ByteString otherParentTx, bigint outputSatoshis) public {
         require(checkSig(sig, this.owner));
         require(outputSatoshis >= 1);

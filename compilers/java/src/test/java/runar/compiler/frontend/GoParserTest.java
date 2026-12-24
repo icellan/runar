@@ -322,8 +322,12 @@ class GoParserTest {
             """;
         // The parser reports diagnostics for the missing RBRACE and missing parent class
         // means no contract is produced -> ParseException.
-        assertThrows(GoParser.ParseException.class,
+        GoParser.ParseException e = assertThrows(GoParser.ParseException.class,
             () -> GoParser.parse(src, "Bad.runar.go"));
+        // F-0370: pin the reason (the struct body hits EOF before its closing brace),
+        // not just "some ParseException".
+        assertTrue(e.getMessage().contains("expected RBRACE, got EOF"),
+            "expected the missing-closing-brace diagnostic; got: " + e.getMessage());
     }
 
     @Test

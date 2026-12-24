@@ -95,8 +95,14 @@ pub fn compileCheckSource(
     };
 }
 
+/// `io` is the caller's `std.Io` (an application's `init.io`, a test's
+/// `std.testing.io`). It is a parameter because the only ambient one,
+/// `std.testing.io`, is a `@compileError` outside a test binary: reading
+/// through it made this exported helper uncallable from any application
+/// (F-0007).
 pub fn compileCheckFile(
     allocator: std.mem.Allocator,
+    io: std.Io,
     file_path: []const u8,
 ) !CompileCheckResult {
     // The read bound is the compiler's own input cap, not a private 1 MiB one:
@@ -104,7 +110,7 @@ pub fn compileCheckFile(
     // `StreamTooLong` before `compileCheckSource` ever saw it (R-093). Reading
     // one byte past the cap lets `compileCheckSource` report the overrun as a
     // diagnostic rather than as a read error.
-    const source = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, file_path, allocator, .limited(frontend.MAX_SOURCE_BYTES + 1));
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, file_path, allocator, .limited(frontend.MAX_SOURCE_BYTES + 1));
     defer allocator.free(source);
 
     return compileCheckSource(allocator, source, file_path);
@@ -115,15 +121,17 @@ fn duplicateMessages(
     messages: []const []const u8,
 ) ![]const []const u8 {
     var out = try allocator.alloc([]const u8, messages.len);
+    // F-0640: `out` is uninitialised until each slot is assigned, so the
+    // cleanup frees only the slots filled before a failed dupe.
+    var filled: usize = 0;
     errdefer {
-        for (out[0..messages.len]) |message| {
-            if (message.len != 0) allocator.free(message);
-        }
+        for (out[0..filled]) |message| allocator.free(message);
         allocator.free(out);
     }
 
-    for (messages, 0..) |message, index| {
-        out[index] = try allocator.dupe(u8, message);
+    for (messages) |message| {
+        out[filled] = try allocator.dupe(u8, message);
+        filled += 1;
     }
     return out;
 }
@@ -133,17 +141,48 @@ fn duplicateDiagnostics(
     diagnostics: anytype,
 ) ![]const []const u8 {
     var out = try allocator.alloc([]const u8, diagnostics.len);
+    // F-0640: `out` is uninitialised until each slot is assigned, so the
+    // cleanup frees only the slots filled before a failed dupe.
+    var filled: usize = 0;
     errdefer {
-        for (out[0..diagnostics.len]) |message| {
-            if (message.len != 0) allocator.free(message);
-        }
+        for (out[0..filled]) |message| allocator.free(message);
         allocator.free(out);
     }
 
-    for (diagnostics, 0..) |diagnostic, index| {
-        out[index] = try allocator.dupe(u8, diagnostic.message);
+    for (diagnostics) |diagnostic| {
+        out[filled] = try allocator.dupe(u8, diagnostic.message);
+        filled += 1;
     }
     return out;
+}
+
+// F-0640: duplicateMessages / duplicateDiagnostics walked every slot of a
+// freshly allocated (undefined) `out` in their errdefer, so a dupe failing
+// part-way freed slots that were never assigned (0xaa.. in Debug: a wild
+// pointer). Proves: with the allocator failing on the 2nd dupe (allocation
+// index 2: `out`, dupe #1, dupe #2), each helper returns OutOfMemory and frees
+// everything it allocated (std.testing.allocator reports any leak). Does not
+// prove: the same property for every allocation index inside
+// compileCheckSource (the frontend's own allocations run through the same
+// allocator via the arena and are not swept here).
+test "F-0640: duplicateMessages frees only filled slots when a dupe fails" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 2 });
+    try std.testing.expectError(
+        error.OutOfMemory,
+        duplicateMessages(failing.allocator(), &.{ "first", "second", "third" }),
+    );
+    try std.testing.expect(failing.has_induced_failure);
+}
+
+test "F-0640: duplicateDiagnostics frees only filled slots when a dupe fails" {
+    const Diagnostic = struct { message: []const u8 };
+    const diagnostics = [_]Diagnostic{ .{ .message = "first" }, .{ .message = "second" }, .{ .message = "third" } };
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 2 });
+    try std.testing.expectError(
+        error.OutOfMemory,
+        duplicateDiagnostics(failing.allocator(), &diagnostics),
+    );
+    try std.testing.expect(failing.has_induced_failure);
 }
 
 test "compileCheckSource accepts a valid contract" {
@@ -388,7 +427,7 @@ test "R-093: compileCheckFile accepts a 2 MiB contract the compiler accepts" {
     const full_path = try tmp.dir.realPathFileAlloc(std.testing.io, "Big.runar.zig", allocator);
     defer allocator.free(full_path);
 
-    const result = try compileCheckFile(allocator, full_path);
+    const result = try compileCheckFile(allocator, std.testing.io, full_path);
     defer result.deinit(allocator);
 
     try std.testing.expect(result.ok());
@@ -423,7 +462,7 @@ test "compileCheckFile reads and checks a file" {
     const full_path = try tmp.dir.realPathFileAlloc(std.testing.io, "Simple.runar.zig", std.testing.allocator);
     defer std.testing.allocator.free(full_path);
 
-    const result = try compileCheckFile(std.testing.allocator, full_path);
+    const result = try compileCheckFile(std.testing.allocator, std.testing.io, full_path);
     defer result.deinit(std.testing.allocator);
 
     try std.testing.expect(result.ok());

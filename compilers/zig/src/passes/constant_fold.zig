@@ -296,14 +296,17 @@ fn evalBuiltinCall(
     // Resolve all args to integer constants, in either representation.
     var big_args: [8]const_arith.Big = undefined;
     var count: usize = 0;
-    errdefer for (big_args[0..count]) |*m| m.deinit();
+    // One unconditional cleanup, registered before loading, over the initialised
+    // prefix `count` (read when the defer runs). A second errdefer over the same
+    // slice would deinitialise every loaded argument twice on any error return
+    // (F-0729).
+    defer for (big_args[0..count]) |*m| m.deinit();
     for (args) |arg| {
         const cv = env.get(arg) orelse break;
         if (count >= 8) break;
         big_args[count] = (try const_arith.load(allocator, cv)) orelse break;
         count += 1;
     }
-    defer for (big_args[0..count]) |*m| m.deinit();
     // A non-constant / non-integer argument means the call is not foldable.
     if (count != args.len) return null;
 
@@ -638,6 +641,10 @@ fn foldValue(allocator: Allocator, value: ANFValue, env: *ConstEnv) anyerror!ANF
             var body_env = try cloneEnv(allocator, env);
             defer body_env.deinit();
             removeBoundNames(&body_env, loop_node.body);
+            // F-0092: the iteration variable shadows any outer binding of the
+            // same name inside the body (stack lowering resolves a body read of
+            // it to the per-iteration slot), so an outer constant must not fold it.
+            _ = body_env.remove(loop_node.iter_var);
             const folded_body = try foldBindings(allocator, loop_node.body, &body_env);
             removeBoundNames(env, loop_node.body);
 
@@ -1100,6 +1107,44 @@ test "fold builtin abs(-5) = 5" {
     const result = try foldBindings(allocator, &bindings, &env);
     defer allocator.free(result);
     try expectConst(.{ .integer = 5 }, result[1]);
+}
+
+// F-0729: evalBuiltinCall registered the same cleanup over its loaded arguments
+// twice, an errdefer and an unconditional defer. Any error returned after the
+// arguments were loaded therefore deinitialised each of them twice: an ordinary
+// OutOfMemory became a double free.
+//
+// Sweeps the failing allocation across every allocation `abs(-5)` makes. The
+// backing allocator is std.testing.allocator, which aborts on a double free and
+// fails the test on a leak, so a repeat deinit or a missed one is observable.
+// FailingAllocator fails the chosen allocation and every later one, which is
+// harmless here: the property is that each failure surfaces as OutOfMemory and
+// that cleanup runs exactly once. Proves: abs(-5) over every induced failure
+// returns OutOfMemory (or 5 once no failure is induced) with no double free or
+// leak. Does not prove: the other builtins, which share the same prologue.
+test "F-0729: builtin fold under allocation failure returns OutOfMemory without double cleanup" {
+    var env = ConstEnv.init(testing.allocator);
+    defer env.deinit();
+    try env.put("a", .{ .integer = -5 });
+    const args = [_][]const u8{"a"};
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = fail_index });
+        const outcome = evalBuiltinCall(failing.allocator(), "abs", &args, &env);
+        if (outcome) |folded| {
+            // No failure left to induce: the sweep has covered every allocation.
+            try testing.expect(!failing.has_induced_failure);
+            try testing.expect(folded != null);
+            try testing.expect(folded.?.eql(.{ .integer = 5 }));
+            break;
+        } else |err| {
+            try testing.expect(failing.has_induced_failure);
+            try testing.expect(err == error.OutOfMemory);
+        }
+    }
+    // At least the argument load and the result's Big were swept.
+    try testing.expect(fail_index >= 2);
 }
 
 test "fold builtin min(3, 7) = 3" {
@@ -1698,6 +1743,46 @@ test "fold constants inside loop body" {
             try testing.expectEqual(@as(usize, 3), folded_loop.body.len);
             try expectConst(.{ .integer = 15 }, folded_loop.body[2]);
         },
+        else => return error.TestExpectedEqual,
+    }
+}
+
+// F-0092: the loop's iteration variable shadows an outer binding of the same
+// name inside the body (stack lowering resolves a body read of `i` to the
+// per-iteration slot), so the outer constant 99 must not fold it. Proves the
+// fold leaves the read alone; source cannot reach the shape (the ANF lowerer
+// alpha-renames a colliding loop variable).
+test "loop iterVar shadows an outer constant of the same name" {
+    const allocator = testing.allocator;
+    var env = ConstEnv.init(allocator);
+    defer env.deinit();
+
+    var loop_body = [_]ANFBinding{
+        makeBinding("t1", .{ .bin_op = .{ .op = "*", .left = "i", .right = "one" } }),
+    };
+    const loop_node = try allocator.create(types.ANFLoop);
+    defer allocator.destroy(loop_node);
+    loop_node.* = .{ .count = 3, .body = &loop_body, .iter_var = "i" };
+
+    const bindings = [_]ANFBinding{
+        makeBinding("one", makeLoadConst(.{ .integer = 1 })),
+        makeBinding("i", makeLoadConst(.{ .integer = 99 })),
+        makeBinding("t0", .{ .loop = loop_node }),
+    };
+    const result = try foldBindings(allocator, &bindings, &env);
+    defer {
+        switch (result[2].value) {
+            .loop => |new_loop| {
+                allocator.free(new_loop.body);
+                allocator.destroy(new_loop);
+            },
+            else => {},
+        }
+        allocator.free(result);
+    }
+
+    switch (result[2].value) {
+        .loop => |folded_loop| try testing.expect(folded_loop.body[0].value == .bin_op),
         else => return error.TestExpectedEqual,
     }
 }

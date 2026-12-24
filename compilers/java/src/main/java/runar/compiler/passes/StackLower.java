@@ -498,6 +498,15 @@ public final class StackLower {
             return false;
         }
 
+        /** How many slots carry the given name (F-0165). */
+        int count(String name) {
+            int n = 0;
+            for (String s : slots) {
+                if (name.equals(s)) n++;
+            }
+            return n;
+        }
+
         String removeAtDepth(int depthFromTop) {
             int idx = slots.size() - 1 - depthFromTop;
             if (idx < 0 || idx >= slots.size()) {
@@ -615,6 +624,37 @@ public final class StackLower {
      * both the nesting and the call graph; a call cycle ({@code --ir} only)
      * contributes nothing. Mirrors helperOuterReads in 05-stack-lower.ts.
      */
+    /**
+     * X-0004 / X-0005: every name an inlined private method can put a slot
+     * under: its parameters, the bindings of its body (temporaries included,
+     * through if arms and loop bodies) and its loops' iteration variables.
+     * Names of the methods IT calls are not included: each of those calls is
+     * inlined, and hidden from, on its own. Mirrors {@code inlinedHelperNames}
+     * in 05-stack-lower.ts.
+     */
+    static List<String> inlinedHelperNames(AnfMethod method) {
+        Set<String> names = new java.util.LinkedHashSet<>();
+        if (method.params() != null) {
+            for (var p : method.params()) names.add(p.name());
+        }
+        java.util.ArrayDeque<List<AnfBinding>> work = new java.util.ArrayDeque<>();
+        if (method.body() != null) work.push(method.body());
+        while (!work.isEmpty()) {
+            for (AnfBinding b : work.pop()) {
+                if (b.name() != null) names.add(b.name());
+                AnfValue v = b.value();
+                if (v instanceof If iff) {
+                    if (iff.thenBranch() != null) work.push(iff.thenBranch());
+                    if (iff.elseBranch() != null) work.push(iff.elseBranch());
+                } else if (v instanceof Loop lp) {
+                    if (lp.iterVar() != null) names.add(lp.iterVar());
+                    if (lp.body() != null) work.push(lp.body());
+                }
+            }
+        }
+        return new ArrayList<>(names);
+    }
+
     static Set<String> helperOuterReads(AnfMethod method, Map<String, AnfMethod> privateMethods,
                                         Set<String> propertyNames, Map<String, Set<String>> memo) {
         final class Frame {
@@ -635,20 +675,33 @@ public final class StackLower {
             if (top.reads == null) {
                 top.reads = new java.util.HashSet<>();
                 top.callees = new ArrayList<>();
-                java.util.ArrayDeque<List<AnfBinding>> work = new java.util.ArrayDeque<>();
-                if (top.m.body() != null) work.push(top.m.body());
+                // F-0165: each work item carries the iteration variables of the loops
+                // enclosing that block of THIS method. A loop reads its iterator
+                // through `load_param <iterVar>`, and that read resolves to the
+                // iterator's own slot, never to a caller slot of the same name;
+                // counting it made the caller protect its same-named slot across the
+                // call, so a helper local of that name was left above it and answered
+                // the caller's later read.
+                record Work(List<AnfBinding> bs, Set<String> iters) {}
+                java.util.ArrayDeque<Work> work = new java.util.ArrayDeque<>();
+                if (top.m.body() != null) work.push(new Work(top.m.body(), Set.of()));
                 while (!work.isEmpty()) {
-                    for (AnfBinding b : work.pop()) {
+                    Work w = work.pop();
+                    for (AnfBinding b : w.bs()) {
                         AnfValue v = b.value();
                         if (v instanceof LoadParam lp) {
-                            top.reads.add(lp.name());
+                            if (!w.iters().contains(lp.name())) top.reads.add(lp.name());
                         } else if (v instanceof LoadProp lp) {
                             if (!propertyNames.contains(lp.name())) top.reads.add(lp.name());
                         } else if (v instanceof If iff) {
-                            if (iff.thenBranch() != null) work.push(iff.thenBranch());
-                            if (iff.elseBranch() != null) work.push(iff.elseBranch());
+                            if (iff.thenBranch() != null) work.push(new Work(iff.thenBranch(), w.iters()));
+                            if (iff.elseBranch() != null) work.push(new Work(iff.elseBranch(), w.iters()));
                         } else if (v instanceof Loop lp) {
-                            if (lp.body() != null) work.push(lp.body());
+                            if (lp.body() != null) {
+                                Set<String> inner = new java.util.HashSet<>(w.iters());
+                                if (lp.iterVar() != null) inner.add(lp.iterVar());
+                                work.push(new Work(lp.body(), inner));
+                            }
                         } else if (v instanceof MethodCall mc) {
                             AnfMethod callee = privateMethods.get(mc.method());
                             if (callee != null) top.callees.add(callee);
@@ -1254,6 +1307,12 @@ public final class StackLower {
             }
         }
 
+        // F-0048: only a method holding a recordable call pays for the walk
+        // (helpers are not searched: a call there is never recorded).
+        if (someReachableBinding(method.body(), null, new java.util.HashSet<>(), StackLower::isGetStateScript)) {
+            recordConsumableStateProps(method.body(), new java.util.HashSet<>(), properties,
+                privateMethods == null ? Map.of() : privateMethods, ctx.gssConsumable);
+        }
         ctx.lowerBindings(method.body(), method.isPublic());
 
         // Strip excess stack items below the top-of-stack boolean (CLEANSTACK).
@@ -1391,7 +1450,62 @@ public final class StackLower {
             Map<String, AnfMethod> privateMethods,
             java.util.Set<String> seen) {
         return someReachableBinding(body, privateMethods, seen,
-            v -> v instanceof LoadProp lp && varLenProps.contains(lp.name()));
+            v -> (v instanceof LoadProp lp && varLenProps.contains(lp.name()))
+                // F-0048: getStateScript() reads every mutable property.
+                || (!varLenProps.isEmpty() && isGetStateScript(v)));
+    }
+
+    /** True for a {@code this.getStateScript()} binding, in either ANF spelling. */
+    private static boolean isGetStateScript(AnfValue v) {
+        return v instanceof GetStateScript || (v instanceof MethodCall mc && "getStateScript".equals(mc.method()));
+    }
+
+    /**
+     * F-0048: the mutable properties {@code bindings} read, at any if / loop
+     * depth and through private helpers: a load_prop reads its property, a
+     * getStateScript() reads every mutable property.
+     */
+    private static Set<String> stateReadsIn(
+            List<AnfBinding> bindings, List<AnfProperty> properties, Map<String, AnfMethod> privateMethods) {
+        List<String> mutable = new ArrayList<>();
+        for (AnfProperty p : properties) if (!p.readonly()) mutable.add(p.name());
+        Set<String> reads = new java.util.HashSet<>();
+        someReachableBinding(bindings, privateMethods, new java.util.HashSet<>(), v -> {
+            if (isGetStateScript(v)) reads.addAll(mutable);
+            else if (v instanceof LoadProp lp && mutable.contains(lp.name())) reads.add(lp.name());
+            return false;
+        });
+        return reads;
+    }
+
+    /**
+     * F-0048: which mutable-property slots each getStateScript() may CONSUME.
+     * Recorded only for a call in the method body or an if arm of it (any
+     * depth): there "later" is well defined, and a property no later binding
+     * reads ({@code readAfter} carries what the enclosing scopes read after the
+     * arm) is consumed exactly as before. A call in a loop body runs again on
+     * the next iteration and a call in a private helper can be inlined at
+     * several sites, so those are not recorded and copy every slot; the
+     * leftover slots are removed by the method's final cleanup.
+     */
+    private static void recordConsumableStateProps(
+            List<AnfBinding> bindings, Set<String> readAfter, List<AnfProperty> properties,
+            Map<String, AnfMethod> privateMethods, Map<AnfValue, Set<String>> out) {
+        Set<String> after = new java.util.HashSet<>(readAfter);
+        for (int i = bindings.size() - 1; i >= 0; i--) {
+            AnfValue v = bindings.get(i).value();
+            if (isGetStateScript(v)) {
+                Set<String> consumable = new java.util.HashSet<>();
+                for (AnfProperty p : properties) {
+                    if (!p.readonly() && !after.contains(p.name())) consumable.add(p.name());
+                }
+                out.put(v, consumable);
+            } else if (v instanceof If iv) {
+                recordConsumableStateProps(iv.thenBranch(), after, properties, privateMethods, out);
+                recordConsumableStateProps(iv.elseBranch(), after, properties, privateMethods, out);
+            }
+            after.addAll(stateReadsIn(List.of(bindings.get(i)), properties, privateMethods));
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1452,7 +1566,32 @@ public final class StackLower {
          * by every branch-arm context of one contract (like privateMethods).
          */
         Map<String, Set<String>> helperReadsMemo = new HashMap<>();
+        /**
+         * F-0048: for each getStateScript() in the method body or an if arm of
+         * it (keyed by the ANF value's identity: records compare by value), the
+         * mutable properties it may CONSUME, those no later binding reads.
+         * Shared by every arm context. A call not in the map (loop body,
+         * inlined helper) copies every slot.
+         */
+        Map<AnfValue, Set<String>> gssConsumable = new java.util.IdentityHashMap<>();
         boolean insideBranch;
+        /**
+         * F-0130: also set on the arms of an {@code if} without results that is nested
+         * in such an arm (it then carries the enclosing results).
+         *
+         * F-0130: set on the arm of an {@code if} that declares results. Null
+         * everywhere else, and while an inlined helper's body is lowered. See
+         * {@link #dropRebindPredecessors}.
+         */
+        DeclaredArm declaredArm;
+        /**
+         * F-0130: true while an inlined helper's body is lowered, and in every
+         * arm context created under it. An {@code if} there never sets
+         * {@code declaredArm}: the helper's bindings are numbered from
+         * {@code t0} again, so a name its loop body binds can also name a slot
+         * of the CALLER that is live across the call.
+         */
+        boolean inInlinedHelper;
         /**
          * R-010, contract-level: true when ANY public method of this contract
          * authenticates a {@code _codePart} witness, in which case the emitter
@@ -1650,6 +1789,7 @@ public final class StackLower {
             c.sm.slots.addAll(this.sm.slots);
             c.privateMethods = this.privateMethods;
             c.helperReadsMemo = this.helperReadsMemo; // shared: one contract
+            c.gssConsumable = this.gssConsumable; // F-0048
             // Issue #130: a `load_param` for a shadowed param inside a branch
             // body must resolve to the same reserved renamed slot the parent set
             // up (the parent copied its renamed slot names into c.sm above).
@@ -1888,6 +2028,56 @@ public final class StackLower {
                     emitOp(new DropOp());
                     sm.pop();
                 }
+            }
+        }
+
+        /**
+         * F-0130: a loop body in the arm of an {@code if} that declares results
+         * has just bound {@code name}. When {@code name} is an enclosing name
+         * that is not one of those results, drop the slots it supersedes, so
+         * the arm goes on holding the name exactly as often as the parent does,
+         * the new value on top.
+         *
+         * <p>An arm rebinds such a name in place when the rebinding consumes
+         * the old slot. A loop body often cannot: a local it rebinds and reads
+         * back ({@code acc += 1n; b = acc;}) is loop-carried, so the old slot
+         * is COPIED, and a plain assignment ({@code x = i;}) never reads the old
+         * slot at all. The arm then held the name once more than the parent,
+         * the live value on top of the stale one. {@code inheritedSlots}
+         * matches a name's DEEPEST occurrences to the parent, so the trim to
+         * the declared results kept the stale slot and dropped the live one,
+         * and everything after the {@code if} read the pre-{@code if} value: a
+         * script that accepts what the source rejects, byte-identical in all
+         * seven tiers.
+         *
+         * <p>Done here, at the rebinding, because this is the one place the new
+         * slot is known to BE that name's new value: a block-scoped shadow has
+         * its own ANF name ({@code x@1}), and an inlined helper's parameters
+         * and locals, which can share a caller's name, are lowered with
+         * {@code declaredArm} cleared (and an {@code if} inside the helper
+         * never sets it, see {@code inInlinedHelper}). Dropping the extra same-named slots at
+         * the end of the arm instead cannot tell a rebinding from such a helper
+         * leftover.
+         *
+         * <p>Emits nothing outside such an arm, for a result, or for a name the
+         * arm still holds no more often than the parent.
+         */
+        void dropRebindPredecessors(String name) {
+            DeclaredArm arm = declaredArm;
+            if (arm == null || arm.results().contains(name)) return;
+            int held = arm.parentCounts().getOrDefault(name, 0);
+            if (held == 0) return;
+            if (sm.depth() == 0 || !name.equals(sm.peekAtDepth(0))) return;
+            while (true) {
+                int count = 0;
+                int predecessor = -1;
+                for (int d = 0; d < sm.depth(); d++) {
+                    if (!name.equals(sm.peekAtDepth(d))) continue;
+                    count++;
+                    if (count == 2) predecessor = d;
+                }
+                if (count <= held) return;
+                dropSlotAtDepth(predecessor);
             }
         }
 
@@ -2171,7 +2361,7 @@ public final class StackLower {
             } else if (v instanceof Call c) {
                 lowerCall(name, c.func(), c.args(), idx, lastUses);
             } else if (v instanceof MethodCall mc) {
-                return lowerMethodCall(name, mc.object(), mc.method(), mc.args(), idx, lastUses);
+                return lowerMethodCall(name, mc.object(), mc.method(), mc.args(), idx, lastUses, mc);
             } else if (v instanceof If iv) {
                 return new IfTask(name, iv.cond(), iv.thenBranch(), iv.elseBranch(),
                     iv.results() == null ? List.of() : iv.results(), idx, lastUses, false);
@@ -2182,7 +2372,7 @@ public final class StackLower {
             } else if (v instanceof UpdateProp up) {
                 lowerUpdateProp(up.name(), up.value(), idx, lastUses);
             } else if (v instanceof GetStateScript) {
-                lowerGetStateScript(name);
+                lowerGetStateScript(name, v);
             } else if (v instanceof CheckPreimage cp) {
                 lowerCheckPreimage(name, cp.preimage(), cp.sighashFlag(), cp.bindingVariant(), idx, lastUses);
             } else if (v instanceof DeserializeState ds) {
@@ -3407,15 +3597,11 @@ public final class StackLower {
         /** Returns the inlining task for a private-method call (N-264), else {@code null}. */
         LowerTask lowerMethodCall(String bindingName, String obj, String method,
                              List<String> args, int idx, Map<String, Integer> lastUses) {
-            if ("getStateScript".equals(method)) {
-                if (sm.has(obj)) {
-                    bringToTop(obj, true);
-                    emitOp(new DropOp());
-                    sm.pop();
-                }
-                lowerGetStateScript(bindingName);
-                return null;
-            }
+            return lowerMethodCall(bindingName, obj, method, args, idx, lastUses, null);
+        }
+
+        LowerTask lowerMethodCall(String bindingName, String obj, String method,
+                             List<String> args, int idx, Map<String, Integer> lastUses, AnfValue value) {
             AnfMethod pm = privateMethods.get(method);
             if (pm != null) {
                 if (sm.has(obj)) {
@@ -3425,15 +3611,21 @@ public final class StackLower {
                 }
                 return new InlineTask(bindingName, pm, args, idx, lastUses);
             }
-            // Treat as a function call
-            lowerCall(bindingName, method, args, idx, lastUses);
-            return null;
+            // F-0173: a method_call that names no private method used to fall
+            // through to the builtin of that name, as if it were a call,
+            // skipping every IR rule keyed on kind "call". The source path
+            // reaches it too (this.<publicName>(...)), so it is refused here,
+            // not only in the IR gate (MethodCallTargets). getStateScript is
+            // not exempt: the frontend lowers this.getStateScript() to the
+            // get_state_script kind.
+            throw new RuntimeException(MethodCallTargets.message(method));
         }
 
         /**
          * {@code inlineMethodCall} as a resumable {@link LowerTask} (N-264): binds
          * the arguments, lowers the private method's body in THIS context as a
-         * child task, then restores shadowed names and renames the result.
+         * child task, then renames the result and restores the caller's
+         * hidden names.
          */
         final class InlineTask implements LowerTask {
             private final String bindingName;
@@ -3441,9 +3633,13 @@ public final class StackLower {
             private final List<String> args;
             private final int idx;
             private final Map<String, Integer> lastUses;
-            private final List<Map<String, String>> shadowed = new ArrayList<>();
+            /** X-0004 / X-0005: the names hidden from the helper (see hideCallerSlots). */
+            private final Set<String> hiddenNames = new java.util.HashSet<>();
+            private String hiddenSuffix = "";
             private boolean bodyLowered;
             private Set<String> prevProtected;
+            private DeclaredArm prevDeclaredArm;
+            private boolean prevInInlinedHelper;
 
             InlineTask(String bindingName, AnfMethod m, List<String> args,
                        int idx, Map<String, Integer> lastUses) {
@@ -3458,7 +3654,11 @@ public final class StackLower {
             public LowerTask step() {
                 if (!bodyLowered) {
                     bodyLowered = true;
-                    inlineMethodCallHead(bindingName, m, args, idx, lastUses, shadowed);
+                    inlineMethodCallHead(bindingName, m, args, idx, lastUses);
+                    // X-0004 / X-0005: the caller's slots that carry one of the
+                    // helper's own names are out of the helper's sight while
+                    // its body is lowered.
+                    hiddenSuffix = hideCallerSlots(m, args.size(), hiddenNames);
                     // A caller-scope slot the helper reads and the caller reads
                     // again after this call must survive the helper's body:
                     // protect it exactly as lowerIf protects a parent-scope ref
@@ -3472,17 +3672,25 @@ public final class StackLower {
                         if (last != null && last > idx && sm.has(n)) protectedRefs.add(n);
                     }
                     if (!protectedRefs.isEmpty()) outerProtectedRefs = protectedRefs;
+                    // F-0130: the helper's own bindings are not rebindings of
+                    // the caller's names, even where they share one. See
+                    // dropRebindPredecessors.
+                    prevDeclaredArm = declaredArm;
+                    prevInInlinedHelper = inInlinedHelper;
+                    declaredArm = null;
+                    inInlinedHelper = true;
                     return new BindingsTask(m.body(), false, null);
                 }
+                inInlinedHelper = prevInInlinedHelper;
+                declaredArm = prevDeclaredArm;
                 outerProtectedRefs = prevProtected;
-                inlineMethodCallTail(bindingName, m, shadowed);
+                inlineMethodCallTail(bindingName, m, hiddenNames, hiddenSuffix);
                 return null;
             }
         }
 
         void inlineMethodCallHead(String bindingName, AnfMethod m, List<String> args,
-                                  int idx, Map<String, Integer> lastUses,
-                                  List<Map<String, String>> shadowed) {
+                                  int idx, Map<String, Integer> lastUses) {
 
             // N-055: see IR_OUTPUT_DELEGATION_ERROR.
             if (containsOutputIntrinsic(m.body())) {
@@ -3522,44 +3730,117 @@ public final class StackLower {
                     + " them unconsumed on the stack silently changes the emitted script");
             }
 
+            // X-0004: each bound argument waits under a placeholder until every
+            // argument is on top, so a later argument that names a caller slot
+            // (`h(a, i)` with the caller's `i`) can never resolve to an earlier
+            // parameter of the same name.
             for (int i = 0; i < args.size() && i < m.params().size(); i++) {
                 String paramName = m.params().get(i).name();
                 String arg = args.get(i);
                 bringToTop(arg, operandConsume(arg, args, idx, lastUses));
                 sm.pop();
-
-                if (sm.has(paramName)) {
-                    int existingDepth = sm.findDepth(paramName);
-                    String shadowName = "__shadowed_" + idx + "_" + paramName;
-                    sm.renameAtDepth(existingDepth, shadowName);
-                    Map<String, String> entry = new HashMap<>();
-                    entry.put("paramName", paramName);
-                    entry.put("shadowName", shadowName);
-                    shadowed.add(entry);
-                }
-                sm.push(paramName);
+                sm.push(paramName + "#@arg");
+            }
+            for (int i = 0; i < args.size() && i < m.params().size(); i++) {
+                sm.renameAtDepth(Math.min(args.size(), m.params().size()) - 1 - i, m.params().get(i).name());
             }
 
         }
 
         void inlineMethodCallTail(String bindingName, AnfMethod m,
-                                  List<Map<String, String>> shadowed) {
-            for (Map<String, String> e : shadowed) {
-                String sn = e.get("shadowName");
-                String pn = e.get("paramName");
-                if (sm.has(sn)) {
-                    int d = sm.findDepth(sn);
-                    sm.renameAtDepth(d, pn);
-                }
+                                  Set<String> hiddenNames, String hiddenSuffix) {
+            // The last binding's result should be on top of the stack. It is
+            // identified here, by position, before any renaming below.
+            boolean resultOnTop = !m.body().isEmpty() && sm.depth() > 0
+                && m.body().get(m.body().size() - 1).name().equals(sm.peekAtDepth(0));
+
+            // X-0004 / X-0005: what the helper left below its result under a
+            // name it hid from the caller (an unread parameter, an unread
+            // local) must not answer the caller's later read of that name once
+            // the caller's slots are back under their names. It is renamed to
+            // a name no source identifier can spell; the epilogue still
+            // removes it as before.
+            for (int d = resultOnTop ? 1 : 0; d < sm.depth(); d++) {
+                String n = sm.peekAtDepth(d);
+                if (n != null && hiddenNames.contains(n)) sm.renameAtDepth(d, n + "#" + m.name());
             }
 
-            if (!m.body().isEmpty()) {
-                String lastName = m.body().get(m.body().size() - 1).name();
-                if (sm.depth() > 0 && lastName.equals(sm.peekAtDepth(0))) {
-                    sm.pop();
-                    sm.push(bindingName);
+            // Rename the result to the calling binding name.
+            if (resultOnTop) {
+                sm.pop();
+                sm.push(bindingName);
+            }
+
+            // The caller's hidden slots get their names back.
+            for (int d = 0; d < sm.depth(); d++) {
+                String n = sm.peekAtDepth(d);
+                if (n != null && n.endsWith(hiddenSuffix)) {
+                    sm.renameAtDepth(d, n.substring(0, n.length() - hiddenSuffix.length()));
                 }
             }
+        }
+
+        /**
+         * X-0004 / X-0005: rename, for the duration of an inlined helper's
+         * body, every CALLER slot whose name is also one of the helper's own
+         * names (its parameters, its bindings including temporaries and
+         * arm-local ones, its loops' iteration variables; see
+         * {@link #inlinedHelperNames}). Fills {@code names} with the names
+         * hidden and returns the suffix that hid them.
+         *
+         * <p>Private helpers are inlined into the caller's stack, and slots
+         * are found by name, shallowest first. While the two methods shared
+         * one namespace, a name of the helper could resolve to, consume, or
+         * "rebind" a caller slot: an arm-local {@code let i} of the helper was
+         * merged as a rebind of the caller's {@code i} and consumed it
+         * (X-0005), and after the call a helper slot left under its name (an
+         * unread parameter or local) answered the caller's later read
+         * (X-0004). Hiding the caller's slot removes the collision before the
+         * body is lowered instead of repairing it afterwards. This replaces
+         * the old {@code __shadowed_} renaming, which only covered the topmost
+         * caller slot named like a parameter.
+         *
+         * <p>Exempt (still visible) unless the name is one of the helper's
+         * parameters: a name the helper reads from its caller's scope
+         * ({@code helperReads}, e.g. {@code txPreimage}) and a contract
+         * property name, both of which the body has to find on the caller's
+         * side. The {@code argCount} parameter slots on top are the helper's
+         * own and are never hidden.
+         *
+         * <p>The hidden name is the original plus {@code #@<level>}, where
+         * level is one more than the deepest level already on the stack, so a
+         * helper inlined inside another helper (or inside one of its arms,
+         * whose stack is a copy) can never confuse its hidden slots with the
+         * outer call's. Only names change: no opcode is emitted. With no
+         * shared name nothing is renamed. Mirrors {@code hideCallerSlots} in
+         * 05-stack-lower.ts.
+         */
+        String hideCallerSlots(AnfMethod m, int argCount, Set<String> names) {
+            Set<String> helperNames = new java.util.HashSet<>(inlinedHelperNames(m));
+            Set<String> params = new java.util.HashSet<>();
+            if (m.params() != null) for (var p : m.params()) params.add(p.name());
+            Set<String> exempt = new java.util.HashSet<>(helperReads(m));
+            if (properties != null) for (AnfProperty p : properties) exempt.add(p.name());
+            long level = 0;
+            for (int d = 0; d < sm.depth(); d++) {
+                String n = sm.peekAtDepth(d);
+                if (n == null) continue;
+                int i = n.lastIndexOf("#@");
+                if (i < 0) continue;
+                String digits = n.substring(i + 2);
+                if (!digits.isEmpty() && digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                    level = Math.max(level, Long.parseLong(digits));
+                }
+            }
+            String suffix = "#@" + (level + 1);
+            for (int d = argCount; d < sm.depth(); d++) {
+                String n = sm.peekAtDepth(d);
+                if (n == null || !helperNames.contains(n)) continue;
+                if (!params.contains(n) && exempt.contains(n)) continue;
+                sm.renameAtDepth(d, n + suffix);
+                names.add(n);
+            }
+            return suffix;
         }
 
         // ---------------- if ----------------
@@ -3572,6 +3853,13 @@ public final class StackLower {
          * exactly as it did before the multi-result contract existed.
          */
         /** The state {@code lowerIf}'s three phases share across its two arms (N-264). */
+        /**
+         * F-0130: what the arm of an {@code if} that declares results knows
+         * about that {@code if}: how often the parent holds each name, and the
+         * declared results.
+         */
+        record DeclaredArm(Map<String, Integer> parentCounts, List<String> results) {}
+
         static final class IfFrame {
             String bindingName;
             String cond;
@@ -3771,6 +4059,19 @@ public final class StackLower {
             LoweringContext thenCtx = subContext();
             thenCtx.outerProtectedRefs = protectedRefs;
             thenCtx.insideBranch = true;
+            // F-0130: see dropRebindPredecessors. Only an `if` that declares
+            // results trims its arms down to them; every other `if` keeps its
+            // existing paths. The else-arm takes the same value in lowerIfMid.
+            thenCtx.inInlinedHelper = inInlinedHelper;
+            // An `if` WITHOUT results nested in such an arm gets the rule too,
+            // against its own parent's counts and with the enclosing results:
+            // whatever its arms leave behind flows straight into the enclosing
+            // arm's trim.
+            List<String> enclosingResults =
+                !results.isEmpty() ? results : (declaredArm != null ? declaredArm.results() : null);
+            if (enclosingResults != null && !f.terminalAssert && !inInlinedHelper) {
+                thenCtx.declaredArm = new DeclaredArm(sm.nameCounts(), enclosingResults);
+            }
             f.protectedRefs = protectedRefs;
             f.preIfNames = preIfNames;
             f.thenCtx = thenCtx;
@@ -3806,6 +4107,8 @@ public final class StackLower {
             LoweringContext elseCtx = subContext();
             elseCtx.outerProtectedRefs = protectedRefs;
             elseCtx.insideBranch = true;
+            elseCtx.declaredArm = thenCtx.declaredArm; // F-0130, see thenCtx
+            elseCtx.inInlinedHelper = inInlinedHelper;
             f.elseCtx = elseCtx;
         }
 
@@ -3964,6 +4267,23 @@ public final class StackLower {
                 int targetDepth = sm.depth() - consumedFromParent + nDeclared;
                 for (LoweringContext armCtx : List.of(thenCtx, elseCtx)) {
                     while (armCtx.sm.depth() > targetDepth) {
+                        // X-0032: the trim assumes every slot beneath the results
+                        // is dead. A local the arm reassigns only inside a NESTED
+                        // conditional is not among `results`, its new value sits
+                        // here and an earlier copy stays deeper; dropping it leaves
+                        // every later read on the earlier copy. Refuse (emits no
+                        // opcodes). Same rule as the TS reference.
+                        String doomed = armCtx.sm.peekAtDepth(nDeclared);
+                        if (doomed != null && !doomed.isEmpty() && protectedRefs.contains(doomed)
+                                && !results.contains(doomed) && armCtx.sm.count(doomed) > 1) {
+                            throw new RuntimeException(
+                                "conditional reassigns local '" + doomed + "' only inside a nested "
+                                + "conditional of one arm, so '" + doomed + "' is not among the values the "
+                                + "conditional merges and its new value would be discarded in favour "
+                                + "of an earlier copy. Refusing rather than emit a script that checks "
+                                + "the wrong value: also assign '" + doomed + "' directly in that arm, after "
+                                + "the nested conditional.");
+                        }
                         armCtx.dropSlotAtDepth(nDeclared);
                     }
                 }
@@ -4177,6 +4497,27 @@ public final class StackLower {
                 }
             }
 
+            // X-0032, zero-result route: the fallback below registers the arms'
+            // top slot under the `if`'s own name. When that slot is a local an
+            // arm reassigned only inside a nested conditional, the parent keeps
+            // the earlier copy under the local's name and every later read takes
+            // it. Refuse (emits no opcodes). Same rule as the TS reference.
+            Runnable refuseStaleFallbackAdopt = () -> {
+                for (LoweringContext armCtx : List.of(thenCtx, elseCtx)) {
+                    String top = armCtx.sm.depth() > 0 ? armCtx.sm.peekAtDepth(0) : null;
+                    if (top != null && !top.isEmpty() && !top.equals(bindingName)
+                            && protectedRefs.contains(top) && sm.has(top)) {
+                        throw new RuntimeException(
+                            "conditional reassigns local '" + top + "' only inside a nested "
+                            + "conditional of one arm, so '" + top + "' is not among the values the "
+                            + "conditional merges and its new value would be discarded in favour "
+                            + "of an earlier copy. Refusing rather than emit a script that checks "
+                            + "the wrong value: also assign '" + top + "' directly in that arm, after "
+                            + "the nested conditional.");
+                    }
+                }
+            };
+
             // If expression may produce a result value on top
             if (nDeclared >= 1) {
                 // DECLARED RESULTS. Both arms were normalised by
@@ -4245,6 +4586,28 @@ public final class StackLower {
                 // needed.
                 if (sinkBelow > 0) {
                     int windowSize = nDeclared + sinkBelow;
+                    // F-0031: the lift is only sound for slots the results do not shadow.
+                    // `x = x + 1n` copies `x` when the name is read again later, so the
+                    // previous value stays behind as a dead slot still NAMED `x`. Lifting
+                    // that slot puts it above the adopted result `x`, names resolve to
+                    // their shallowest slot, and every later read of `x` takes the stale
+                    // value: the script accepts what the source rejects. Refuse instead.
+                    // Emits no opcodes, so it moves no bytes; some correctly compiling
+                    // programs are now refused (n512 lists the measured ones).
+                    for (int d = nDeclared; d < windowSize; d++) {
+                        String dead = sm.peekAtDepth(d);
+                        if (dead != null && !dead.isEmpty() && results.contains(dead)) {
+                            throw new RuntimeException(
+                                "conditional reassigns local '" + dead + "' while an earlier copy of it "
+                                + "is still on the stack, and restoring the stack order after the "
+                                + "conditional would make every later read of '" + dead + "' take that "
+                                + "stale copy. Refusing rather than emit a script that checks the "
+                                + "wrong value: assign the value computed before the conditional to "
+                                + "a new local instead of reassigning '" + dead + "'; when the "
+                                + "conditional is nested, that reassignment of '" + dead + "' may be "
+                                + "earlier in the enclosing branch.");
+                        }
+                    }
                     for (int j = 0; j < sinkBelow; j++) {
                         emitOp(new PushOp(PushValue.of(windowSize - 1)));
                         sm.push("");
@@ -4300,9 +4663,11 @@ public final class StackLower {
                     sm.push(thenTop);
                     postEndifDrops += rebalanceDuplicate(thenTop);
                 } else {
+                    refuseStaleFallbackAdopt.run();
                     sm.push(bindingName);
                 }
             } else if (elseCtx.sm.depth() > sm.depth()) {
+                refuseStaleFallbackAdopt.run();
                 sm.push(bindingName);
             } else {
                 // Otherwise a void if — don't push a phantom.
@@ -4421,6 +4786,8 @@ public final class StackLower {
             private Map<String, Integer> lastUses;
             private runar.compiler.ir.ast.SourceLocation loopLoc;
             private boolean awaitingChild;
+            /** F-0165: slots named like the iterator before this lap pushed it. */
+            private int shadowed;
 
             LoopTask(String bindingName, int count, List<AnfBinding> body, String iterVar,
                      BigInteger start, int step,
@@ -4501,6 +4868,7 @@ public final class StackLower {
                     localBindings = newLocal;
                 } else if (awaitingChild) {
                     awaitingChild = false;
+                    dropRebindPredecessors(body.get(j).name()); // F-0130
                     currentSourceLoc = loopLoc;
                     j++;
                 }
@@ -4513,6 +4881,9 @@ public final class StackLower {
                         // zero-start counting-up loops (start=0, step=1) reduce to
                         // BigInteger.valueOf(i), preserving the historical byte-for-byte
                         // lowering.
+                        // F-0165: slots already carrying the iterator's name belong to an
+                        // enclosing scope (an inlined helper's loop named like a caller local).
+                        shadowed = sm.count(iterVar);
                         emitOp(new PushOp(PushValue.of(
                             start.add(BigInteger.valueOf((long) i * step)))));
                         sm.push(iterVar);
@@ -4563,6 +4934,7 @@ public final class StackLower {
                             awaitingChild = true;
                             return child;
                         }
+                        dropRebindPredecessors(b.name()); // F-0130
                         currentSourceLoc = loopLoc;
                         j++;
                     }
@@ -4577,7 +4949,21 @@ public final class StackLower {
                     // a working set of three. Removing it wherever it sits is the same
                     // operation drainBranchPrivateResidue performs, spelled the same
                     // way.
-                    if (sm.has(iterVar)) {
+                    //
+                    // F-0165: inside an inlined helper, only when the body left the
+                    // iterator's OWN slot. A name lookup alone also finds an enclosing
+                    // slot of the same name — the caller's local — and dropped it once
+                    // the body had consumed the iterator. The iterator is pushed above
+                    // every such slot and every lookup of the name resolves to it while
+                    // it lives, so when the count exceeds `shadowed` the shallowest
+                    // match is the iterator. With no collision `shadowed` is 0: the old
+                    // condition. Outside a helper the name test is kept as it was: the
+                    // frontend alpha-renames a same-method collision (N-046), so only
+                    // hand-built --ir reaches one, and its pinned bytes (F-0092) stay put.
+                    boolean ownSlotLeft = inInlinedHelper
+                        ? sm.count(iterVar) > shadowed
+                        : sm.has(iterVar);
+                    if (ownSlotLeft) {
                         int d = sm.findDepth(iterVar);
                         if (d == 0) {
                             emitOp(new DropOp());
@@ -4649,7 +5035,7 @@ public final class StackLower {
 
         // ---------------- get_state_script ----------------
 
-        void lowerGetStateScript(String bindingName) {
+        void lowerGetStateScript(String bindingName, AnfValue value) {
             List<AnfProperty> stateProps = new ArrayList<>();
             for (AnfProperty p : properties) if (!p.readonly()) stateProps.add(p);
 
@@ -4659,10 +5045,17 @@ public final class StackLower {
                 return;
             }
 
+            // F-0048: a slot is consumed only when nothing after this call
+            // reads the property. That always holds for the auto-injected
+            // continuation (the last reader), so its bytes are unchanged; a
+            // user call followed by a read copies, or every later read fell
+            // back to the deploy-time placeholder and the continuation to a
+            // literal 0.
+            Set<String> consumable = value == null ? null : gssConsumable.get(value);
             boolean first = true;
             for (AnfProperty prop : stateProps) {
                 if (sm.has(prop.name())) {
-                    bringToTop(prop.name(), true);
+                    bringToTop(prop.name(), consumable != null && consumable.contains(prop.name()));
                 } else if (prop.initialValue() != null) {
                     pushPropertyValue(prop.initialValue());
                     sm.push("");
@@ -5692,11 +6085,15 @@ public final class StackLower {
 
             bringToTop("_codePart", false);
 
-            emitOp(new PushOp(PushValue.ofHex("6a")));
-            sm.push("");
-            emitOp(new OpcodeOp("OP_CAT"));
-            sm.pop(); sm.pop();
-            sm.push("");
+            // F-0052: the separator only when there is a state section (as
+            // lowerAddOutput, R-010).
+            if (hasStateSection()) {
+                emitOp(new PushOp(PushValue.ofHex("6a")));
+                sm.push("");
+                emitOp(new OpcodeOp("OP_CAT"));
+                sm.pop(); sm.pop();
+                sm.push("");
+            }
 
             emitOp(new SwapOp());
             sm.swap();
@@ -5751,11 +6148,15 @@ public final class StackLower {
             bringToTop(stateBytes, operandConsume(stateBytes, args, idx, lastUses));
             bringToTop("_codePart", false);
 
-            emitOp(new PushOp(PushValue.ofHex("6a")));
-            sm.push("");
-            emitOp(new OpcodeOp("OP_CAT"));
-            sm.pop(); sm.pop();
-            sm.push("");
+            // F-0052: the separator only when there is a state section (as
+            // lowerAddOutput, R-010).
+            if (hasStateSection()) {
+                emitOp(new PushOp(PushValue.ofHex("6a")));
+                sm.push("");
+                emitOp(new OpcodeOp("OP_CAT"));
+                sm.pop(); sm.pop();
+                sm.push("");
+            }
 
             emitOp(new SwapOp());
             sm.swap();

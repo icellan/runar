@@ -38,6 +38,10 @@ func ParseJava(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+	if res := loneCRGuardResult(source); res != nil {
+		return res
+	}
 	return withNestingLimit(func() *ParseResult { return parseJavaSurface(source, fileName) })
 }
 
@@ -214,6 +218,7 @@ func javaTokenize(source, fileName string) ([]javaToken, []Diagnostic) {
 		if ch == '/' && pos+1 < len(chars) && chars[pos+1] == '*' {
 			pos += 2
 			col += 2
+			closed := false
 			for pos+1 < len(chars) {
 				if chars[pos] == '\n' {
 					line++
@@ -222,11 +227,19 @@ func javaTokenize(source, fileName string) ([]javaToken, []Diagnostic) {
 				} else if chars[pos] == '*' && chars[pos+1] == '/' {
 					pos += 2
 					col += 2
+					closed = true
 					break
 				} else {
 					pos++
 					col++
 				}
+			}
+			// F-0386: an unclosed comment swallows the rest of the file and is
+			// reported at its opening `/*` (it used to end silently, leaving
+			// the final rune to be lexed as code).
+			if !closed {
+				pos = len(chars)
+				errs = append(errs, lexDiag(UnterminatedBlockCommentMsg, fileName, l, c))
 			}
 			continue
 		}
@@ -502,6 +515,13 @@ func javaTokenize(source, fileName string) ([]javaToken, []Diagnostic) {
 type javaParser struct {
 	tokens   []javaToken
 	pos      int
+	// pendingTypeArgClosers is F-0360 round 2: `>` tokens still owed by a
+	// `>>` that closed two header type-argument lists.
+	pendingTypeArgClosers int
+	// calleeIsNameChain is F-0363 round 3: whether the callee of the call
+	// recogniseLiteralCall is folding was written with identifiers and dots
+	// alone. Set by parsePostfix immediately before each call.
+	calleeIsNameChain bool
 	fileName string
 	errors   []Diagnostic
 
@@ -539,10 +559,64 @@ func (p *javaParser) match(kind javaTokKind) bool {
 	return false
 }
 
+// javaTokSpelling is how each token kind is written in source, for
+// diagnostics (F-0904). Punctuation and operator tokens carry no value, so
+// without this a mismatch could only name them by their enum number.
+var javaTokSpelling = map[javaTokKind]string{
+	javaTokPackage: "package", javaTokImport: "import", javaTokStatic: "static",
+	javaTokClass: "class", javaTokExtends: "extends", javaTokImplements: "implements",
+	javaTokIf: "if", javaTokElse: "else", javaTokFor: "for", javaTokWhile: "while",
+	javaTokReturn: "return", javaTokTrue: "true", javaTokFalse: "false",
+	javaTokNew: "new", javaTokSuper: "super", javaTokThis: "this", javaTokNull: "null",
+	javaTokAt: "@", javaTokLParen: "(", javaTokRParen: ")", javaTokLBrace: "{",
+	javaTokRBrace: "}", javaTokLBracket: "[", javaTokRBracket: "]", javaTokSemi: ";",
+	javaTokComma: ",", javaTokDot: ".", javaTokColon: ":", javaTokQuestion: "?",
+	javaTokAssign: "=", javaTokEqEq: "==", javaTokBangEq: "!=", javaTokLt: "<",
+	javaTokLtEq: "<=", javaTokGt: ">", javaTokGtEq: ">=", javaTokPlus: "+",
+	javaTokMinus: "-", javaTokStar: "*", javaTokSlash: "/", javaTokPercent: "%",
+	javaTokBang: "!", javaTokTilde: "~", javaTokAmp: "&", javaTokPipe: "|",
+	javaTokCaret: "^", javaTokAmpAmp: "&&", javaTokPipePipe: "||",
+	javaTokPlusEq: "+=", javaTokMinusEq: "-=", javaTokStarEq: "*=", javaTokSlashEq: "/=",
+	javaTokPercentEq: "%=", javaTokPlusPlus: "++", javaTokMinusMinus: "--",
+	javaTokShl: "<<", javaTokShr: ">>", javaTokShlEq: "<<=", javaTokShrEq: ">>=",
+	javaTokAmpEq: "&=", javaTokPipeEq: "|=", javaTokCaretEq: "^=",
+}
+
+// javaKindName names a token kind for an "expected ..." diagnostic.
+func javaKindName(kind javaTokKind) string {
+	switch kind {
+	case javaTokEOF:
+		return "end of file"
+	case javaTokIdent:
+		return "identifier"
+	case javaTokNumber:
+		return "number"
+	case javaTokString:
+		return "string literal"
+	}
+	if s, ok := javaTokSpelling[kind]; ok {
+		return "'" + s + "'"
+	}
+	return fmt.Sprintf("token %d", int(kind))
+}
+
+// javaFoundName names the token actually found: its source text when it has
+// one, else the spelling of its kind.
+func javaFoundName(t javaToken) string {
+	if t.kind == javaTokEOF {
+		return "end of file"
+	}
+	if t.value != "" {
+		return "'" + t.value + "'"
+	}
+	return javaKindName(t.kind)
+}
+
 func (p *javaParser) expect(kind javaTokKind) javaToken {
 	t := p.current()
 	if t.kind != kind {
-		p.addErrorAt(fmt.Sprintf("expected token kind %d, got %d (%q)", kind, t.kind, t.value), t)
+		// "expected token kind" is kept as the prefix: F-0360's test matches it.
+		p.addErrorAt(fmt.Sprintf("expected token kind %s, got %s", javaKindName(kind), javaFoundName(t)), t)
 	}
 	return p.advance()
 }
@@ -646,13 +720,12 @@ func (p *javaParser) parseClass() *ContractNode {
 		return nil
 	}
 
-	// Optional implements clause — ignore its contents.
+	// Optional `implements T, U` clause — ignore its contents. F-0360: the
+	// list is parsed, not skipped to the next `{`, so stray tokens (or an
+	// empty list) are refused.
 	if p.current().kind == javaTokImplements {
 		p.advance()
-		// consume until {
-		for p.current().kind != javaTokLBrace && p.current().kind != javaTokEOF {
-			p.advance()
-		}
+		p.skipTypeNameList(true)
 	}
 
 	p.expect(javaTokLBrace)
@@ -669,19 +742,27 @@ func (p *javaParser) parseClass() *ContractNode {
 		switch m := member.(type) {
 		case *PropertyNode:
 			properties = append(properties, *m)
-		case *MethodNode:
-			if m.Name == "constructor" {
-				if constructor != nil {
-					p.addError(fmt.Sprintf("%s has more than one constructor", className))
-				}
-				ctor := *m
-				constructor = &ctor
-			} else {
-				methods = append(methods, *m)
+		case javaConstructorMember:
+			if constructor != nil {
+				p.addError(fmt.Sprintf("%s has more than one constructor", className))
 			}
+			ctor := *m.node
+			constructor = &ctor
+		case *MethodNode:
+			// F-0358: an ordinary method, even one spelled `constructor`
+			// (refused at its declaration), never becomes the constructor.
+			methods = append(methods, *m)
 		}
 	}
 	p.expect(javaTokRBrace)
+
+	// F-0758: one class per file. A stray `;` declares nothing (as in javac).
+	for p.current().kind == javaTokSemi {
+		p.advance()
+	}
+	if p.current().kind != javaTokEOF {
+		p.addError(JavaExtraTopLevelDeclarationMsg)
+	}
 
 	// Synthesise a constructor if the source omitted one.
 	if constructor == nil {
@@ -841,9 +922,20 @@ func (p *javaParser) parseQualifiedNameTail() string {
 
 // skipAnnotation consumes a full `@Name` or `@Name(args)` annotation.
 func (p *javaParser) skipAnnotation() {
+	at := p.current()
 	p.expect(javaTokAt)
 	// Name (possibly qualified)
+	name := ""
+	defer func() {
+		// F-0763: this skips class-level and parameter annotations, which
+		// carry no sighash metadata; a `@Sighash` there annotates no method.
+		if name == "Sighash" {
+			loc := SourceLocation{File: p.fileName, Line: at.line, Column: at.col}
+			p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: &loc})
+		}
+	}()
 	for p.current().kind == javaTokIdent {
+		name = p.current().value
 		p.advance()
 		if p.current().kind == javaTokDot {
 			p.advance()
@@ -925,6 +1017,11 @@ func (p *javaParser) javaAnnotationArgs(start, end int) []javaToken {
 
 // parseClassMember returns *PropertyNode or *MethodNode (or nil on an error
 // that was already reported).
+// javaConstructorMember marks the member parsed from the class-name
+// constructor syntax (F-0358): the kind is carried by type, not by the
+// node's Name, so an ordinary method named `constructor` cannot become it.
+type javaConstructorMember struct{ node *MethodNode }
+
 func (p *javaParser) parseClassMember(className string) interface{} {
 	// Collect annotations
 	annotations := map[string]bool{}
@@ -992,6 +1089,9 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 	if p.current().kind == javaTokIdent && p.current().value == className &&
 		p.peekAt(1).kind == javaTokLParen {
 		method := p.parseConstructor(className)
+		if method == nil {
+			return nil
+		}
 		// N-093: the constructor is neither a spending entry point nor a field.
 		if sighashLoc != nil {
 			p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: sighashLoc})
@@ -999,7 +1099,9 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 		if embedAlwaysLoc != nil {
 			p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@embedAlways"), Severity: SeverityError, Loc: embedAlwaysLoc})
 		}
-		return method
+		// F-0358: the member kind travels with the node; the class loop
+		// must not re-derive it from the name.
+		return javaConstructorMember{method}
 	}
 
 	// Otherwise parse a type, then decide field vs method.
@@ -1027,6 +1129,10 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 		if isStatic {
 			p.errors = append(p.errors, Diagnostic{Message: StaticMethodMsg(name), Severity: SeverityError, Loc: &loc})
 		}
+		// F-0358: `constructor` is the AST name of the real constructor.
+		if name == "constructor" {
+			p.errors = append(p.errors, Diagnostic{Message: JavaMethodNamedConstructorMsg, Severity: SeverityError, Loc: &loc})
+		}
 		method := p.parseMethod(name, typ, annotations, loc)
 		if embedAlwaysLoc != nil {
 			p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@embedAlways"), Severity: SeverityError, Loc: embedAlwaysLoc})
@@ -1041,6 +1147,13 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 	}
 	if sighashLoc != nil {
 		p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: sighashLoc})
+	}
+
+	// F-0359: a static field is not a contract property (it used to become
+	// an instance property, and so a synthesized constructor parameter or a
+	// state field).
+	if isStatic {
+		p.errors = append(p.errors, Diagnostic{Message: StaticFieldMsg(name), Severity: SeverityError, Loc: &loc})
 	}
 
 	// Field: `= init;` or `;`
@@ -1061,6 +1174,159 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 	}
 }
 
+// splitShr is F-0362: in type context the lexer's `>>` is two closing angle
+// brackets, so it is split in place into two `>` tokens (the second one
+// column to the right). Expression context keeps `>>` as right shift. Before
+// this, `FixedArray<FixedArray<T, 2>>` and `FixedArray<FixedArray<T, 2> >`
+// produced different diagnostics.
+func (p *javaParser) splitShr() {
+	if p.pos >= len(p.tokens) || p.tokens[p.pos].kind != javaTokShr {
+		return
+	}
+	t := p.tokens[p.pos]
+	first := javaToken{kind: javaTokGt, value: ">", line: t.line, col: t.col}
+	second := javaToken{kind: javaTokGt, value: ">", line: t.line, col: t.col + 1}
+	rest := append([]javaToken{second}, p.tokens[p.pos+1:]...)
+	p.tokens = append(append(p.tokens[:p.pos:p.pos], first), rest...)
+}
+
+// expectRBracket requires the `]` closing an unsized bracket pair in an
+// array type or an array creation (F-0385). The current token is not consumed
+// on error, so a following `{` initializer is kept.
+func (p *javaParser) expectRBracket(where string) {
+	if p.match(javaTokRBracket) {
+		return
+	}
+	p.addError(fmt.Sprintf("expected ']' to close the '[' of an %s, got %q", where, p.current().value))
+}
+
+// expectSemi requires the `;` that terminates a statement (F-0361). It used
+// to be an optional match, so a missing terminator before the next statement
+// or a closing brace was accepted silently. The token is not consumed on
+// error, so parsing resumes at the next statement.
+func (p *javaParser) expectSemi(after string) {
+	if p.match(javaTokSemi) {
+		return
+	}
+	got := p.current().value
+	if p.current().kind == javaTokEOF {
+		got = "end of file"
+	}
+	p.addError(fmt.Sprintf("expected ';' after %s, got %q", after, got))
+}
+
+// skipTypeNameList consumes a declaration-header type list (`implements` /
+// `throws`): one or more comma-separated, optionally dot-qualified type
+// names, with a type-argument list when generics is set (F-0360).
+func (p *javaParser) skipTypeNameList(generics bool) {
+	p.pendingTypeArgClosers = 0
+	for {
+		if !p.skipHeaderType(generics, false) {
+			return
+		}
+		if p.pendingTypeArgClosers > 0 {
+			// `Foo<Bar>>`: a closer with no type-argument list left to close.
+			p.pendingTypeArgClosers = 0
+			p.addError("unexpected '>' after a type-argument list")
+			return
+		}
+		if !p.match(javaTokComma) {
+			return
+		}
+	}
+}
+
+// skipHeaderType consumes one header type, `Name(.Name)*` with an optional
+// type-argument list and, inside type arguments, `[]` suffixes (F-0360
+// round 2). It reports and returns false when the type is malformed.
+func (p *javaParser) skipHeaderType(generics, inArgs bool) bool {
+	if p.current().kind != javaTokIdent {
+		p.addError(fmt.Sprintf("expected a type name, got %q", p.current().value))
+		return false
+	}
+	p.advance()
+	for p.current().kind == javaTokDot && p.peekAt(1).kind == javaTokIdent {
+		p.advance()
+		p.advance()
+	}
+	if generics && p.current().kind == javaTokLt {
+		// F-213: one counted nesting level per type-argument list (security
+		// review: `implements A<A<A<...` used to recurse unbounded).
+		if !nested(&p.nest, p.loc(), p.skipTypeArgs) {
+			return false
+		}
+	}
+	for inArgs && p.pendingTypeArgClosers == 0 &&
+		p.current().kind == javaTokLBracket && p.peekAt(1).kind == javaTokRBracket {
+		p.advance()
+		p.advance()
+	}
+	return true
+}
+
+// skipTypeArgs consumes a type-argument list `<A, ? extends B, C<D>[]>`
+// (F-0360 round 2). The first-round version counted angle brackets and
+// stepped over every other token, braces included; now each argument must be
+// a type or a wildcard. `>>` closes two lists (the second is owed through
+// pendingTypeArgClosers).
+func (p *javaParser) skipTypeArgs() bool {
+	p.advance() // '<'
+	for {
+		if p.current().kind == javaTokQuestion {
+			p.advance()
+			if p.current().kind == javaTokExtends || p.current().kind == javaTokSuper {
+				p.advance()
+				if !p.skipHeaderType(true, true) {
+					return false
+				}
+			}
+		} else if !p.skipHeaderType(true, true) {
+			return false
+		}
+		if p.pendingTypeArgClosers > 0 || !p.match(javaTokComma) {
+			break
+		}
+	}
+	if p.pendingTypeArgClosers > 0 {
+		p.pendingTypeArgClosers--
+		return true
+	}
+	switch p.current().kind {
+	case javaTokGt:
+		p.advance()
+		return true
+	case javaTokShr:
+		p.advance()
+		p.pendingTypeArgClosers = 1
+		return true
+	}
+	p.addError(fmt.Sprintf("expected '>' to close a type-argument list, got %q", p.current().value))
+	return false
+}
+
+// parseThrowsClause consumes an optional `throws X, Y` clause (F-0360).
+func (p *javaParser) parseThrowsClause() {
+	if p.current().kind == javaTokIdent && p.current().value == "throws" {
+		p.advance()
+		p.skipTypeNameList(false)
+	}
+}
+
+// expectBodyOpen reports any token between a declaration header and its body
+// (F-0360: such tokens used to be skipped silently), then recovers to the
+// body. A method may also end in `;` (no body).
+func (p *javaParser) expectBodyOpen(what string, allowSemi bool) {
+	k := p.current().kind
+	if k == javaTokLBrace || (allowSemi && k == javaTokSemi) {
+		return
+	}
+	p.addError(fmt.Sprintf("unexpected token %q in the %s header; expected 'throws' or '{'", p.current().value, what))
+	for p.current().kind != javaTokLBrace && p.current().kind != javaTokEOF &&
+		!(allowSemi && p.current().kind == javaTokSemi) {
+		p.advance()
+	}
+}
+
 // parseConstructor parses `ClassName(params) { body }`. The class-name
 // identifier is still the current token on entry.
 func (p *javaParser) parseConstructor(className string) *MethodNode {
@@ -1073,10 +1339,9 @@ func (p *javaParser) parseConstructor(className string) *MethodNode {
 
 	params := p.parseParamList()
 
-	// Optional throws clause — consume until the opening brace.
-	for p.current().kind != javaTokLBrace && p.current().kind != javaTokEOF {
-		p.advance()
-	}
+	// Optional `throws X, Y` clause (F-0360: parsed, not skipped).
+	p.parseThrowsClause()
+	p.expectBodyOpen("constructor", false)
 
 	body := p.parseBlock()
 
@@ -1094,15 +1359,15 @@ func (p *javaParser) parseConstructor(className string) *MethodNode {
 func (p *javaParser) parseMethod(name string, returnType TypeNode, annotations map[string]bool, loc SourceLocation) *MethodNode {
 	params := p.parseParamList()
 
-	// Optional throws clause — consume until the opening brace.
-	for p.current().kind != javaTokLBrace && p.current().kind != javaTokEOF &&
-		p.current().kind != javaTokSemi {
-		p.advance()
-	}
+	// Optional `throws X, Y` clause (F-0360: parsed, not skipped).
+	p.parseThrowsClause()
+	p.expectBodyOpen("method '"+name+"'", true)
 
 	var body []Statement
-	if p.match(javaTokSemi) {
-		// abstract / interface method — no body
+	if p.current().kind == javaTokSemi {
+		// F-0760: a method must have a body (it used to compile as empty).
+		p.addError(JavaMethodWithoutBodyMsg(name))
+		p.advance()
 		body = nil
 	} else {
 		body = p.parseBlock()
@@ -1240,7 +1505,8 @@ func (p *javaParser) parseType() TypeNode {
 	var generic []TypeNode
 	if p.current().kind == javaTokLt {
 		p.advance()
-		for p.current().kind != javaTokGt && p.current().kind != javaTokEOF {
+		// F-0362: the post statement also runs on `continue`.
+		for p.splitShr(); p.current().kind != javaTokGt && p.current().kind != javaTokEOF; p.splitShr() {
 			if p.current().kind == javaTokComma {
 				p.advance()
 				continue
@@ -1257,6 +1523,7 @@ func (p *javaParser) parseType() TypeNode {
 			}
 			generic = append(generic, nested(&p.nest, p.loc(), p.parseType))
 		}
+		p.splitShr()
 		p.expect(javaTokGt)
 	}
 
@@ -1265,7 +1532,8 @@ func (p *javaParser) parseType() TypeNode {
 	// `int[] xs` produce a type name consumers can still reason about.
 	for p.current().kind == javaTokLBracket {
 		p.advance()
-		p.match(javaTokRBracket)
+		// F-0385: `[` without `]` used to be accepted silently.
+		p.expectRBracket("array type")
 	}
 
 	// FixedArray<T, N>
@@ -1410,13 +1678,13 @@ func (p *javaParser) parseStatementInner() Statement {
 	case javaTokAssign:
 		p.advance()
 		value := p.parseExpression()
-		p.match(javaTokSemi)
+		p.expectSemi("assignment") // F-0361: required, as in javac
 		return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 	case javaTokPlusEq, javaTokMinusEq, javaTokStarEq, javaTokSlashEq, javaTokPercentEq,
 		javaTokAmpEq, javaTokPipeEq, javaTokCaretEq, javaTokShlEq, javaTokShrEq:
 		opTok := p.advance()
 		rhs := p.parseExpression()
-		p.match(javaTokSemi)
+		p.expectSemi("compound assignment") // F-0361: required, as in javac
 		op := javaCompoundOps[opTok.kind]
 		return AssignmentStmt{
 			Target:         expr,
@@ -1425,7 +1693,7 @@ func (p *javaParser) parseStatementInner() Statement {
 		}
 	}
 
-	p.match(javaTokSemi)
+	p.expectSemi("expression statement") // F-0361: required, as in javac
 	return ExpressionStmt{Expr: expr, SourceLocation: loc}
 }
 
@@ -1496,6 +1764,9 @@ func javaScanType(tokens []javaToken, pos int) int {
 				depth++
 			case javaTokGt:
 				depth--
+			case javaTokShr:
+				// F-0362: `>>` closes two type-argument lists here.
+				depth -= 2
 			}
 			pos++
 		}
@@ -1518,7 +1789,7 @@ func (p *javaParser) parseVariableDecl(loc SourceLocation) Statement {
 	} else {
 		p.addError(fmt.Sprintf("local variable %s must have an initializer", name))
 	}
-	p.match(javaTokSemi)
+	p.expectSemi("variable declaration") // F-0361: required, as in javac
 
 	return VariableDeclStmt{
 		Name:           name,
@@ -1652,7 +1923,7 @@ func (p *javaParser) parseReturn(loc SourceLocation) Statement {
 		p.current().kind != javaTokEOF {
 		value = p.parseExpression()
 	}
-	p.match(javaTokSemi)
+	p.expectSemi("return") // F-0361: required, as in javac
 	return ReturnStmt{Value: value, SourceLocation: loc}
 }
 
@@ -1854,6 +2125,10 @@ func (p *javaParser) parseUnary() Expression {
 }
 
 func (p *javaParser) parsePostfix() Expression {
+	// F-0363 (round 3): true while the expression so far is written with
+	// identifiers and dots alone (no parentheses, call or index anywhere).
+	// The `fromHex` literal fold is decided on this, with the parsed receiver.
+	nameChain := p.current().kind == javaTokIdent
 	expr := p.parsePrimary()
 	for {
 		switch p.current().kind {
@@ -1883,19 +2158,24 @@ func (p *javaParser) parsePostfix() Expression {
 				}
 			}
 			p.expect(javaTokRParen)
+			p.calleeIsNameChain = nameChain
+			nameChain = false
 			expr = p.recogniseLiteralCall(expr, args)
 
 		case javaTokLBracket:
+			nameChain = false
 			p.advance()
 			idx := p.parseExpression()
 			p.expect(javaTokRBracket)
 			expr = IndexAccessExpr{Object: expr, Index: idx}
 
 		case javaTokPlusPlus:
+			nameChain = false
 			p.advance()
 			expr = IncrementExpr{Operand: expr, Prefix: false}
 
 		case javaTokMinusMinus:
+			nameChain = false
 			p.advance()
 			expr = DecrementExpr{Operand: expr, Prefix: false}
 
@@ -1921,6 +2201,15 @@ func (p *javaParser) parsePostfix() Expression {
 func (p *javaParser) recogniseLiteralCall(callee Expression, args []Expression) Expression {
 	if me, ok := callee.(MemberExpr); ok && me.Property == "fromHex" && len(args) == 1 {
 		if bs, ok := args[0].(ByteStringLiteral); ok {
+			// F-0363: only a Rúnar byte-string type may be the receiver;
+			// the fold used to erase any receiver (`pk.fromHex`, `Foo.fromHex`).
+			// Round 3: the receiver must also be written with identifiers
+			// and dots alone, so a parenthesis anywhere in it
+			// (`(runar.lang.types).ByteString`) is not dropped.
+			if !p.calleeIsNameChain || !isJavaByteStringFactoryReceiver(me.Object) {
+				p.addError(JavaFromHexReceiverMsg)
+				return CallExpr{Callee: callee, Args: args}
+			}
 			return ByteStringLiteral{Value: bs.Value, SourceLocation: bs.SourceLocation}
 		}
 	}
@@ -2053,6 +2342,37 @@ func isJavaBigIntegerValueOfCallee(me MemberExpr) bool {
 		}
 	}
 	return false
+}
+
+// javaByteStringFactoryTypes are the Rúnar byte-string types that carry a
+// static `fromHex` in the Java surface (runar.lang.types.*). F-0363.
+var javaByteStringFactoryTypes = map[string]bool{
+	"ByteString": true, "PubKey": true, "Sig": true, "Addr": true, "Sha256": true,
+	"Sha256Digest": true, "Ripemd160": true, "Point": true, "P256Point": true,
+	"P384Point": true, "SigHashPreimage": true, "RabinSig": true, "RabinPubKey": true,
+	"OpCodeType": true,
+}
+
+// isJavaByteStringFactoryReceiver reports whether obj is `T` or
+// `runar.lang.types.T` with T a byte-string type (F-0363).
+func isJavaByteStringFactoryReceiver(obj Expression) bool {
+	if id, ok := obj.(Identifier); ok {
+		return javaByteStringFactoryTypes[id.Name]
+	}
+	outer, ok := obj.(MemberExpr)
+	if !ok || !javaByteStringFactoryTypes[outer.Property] {
+		return false
+	}
+	types, ok := outer.Object.(MemberExpr)
+	if !ok || types.Property != "types" {
+		return false
+	}
+	lang, ok := types.Object.(MemberExpr)
+	if !ok || lang.Property != "lang" {
+		return false
+	}
+	base, ok := lang.Object.(Identifier)
+	return ok && base.Name == "runar"
 }
 
 // isJavaBigintOfCallee reports whether `me` is `Bigint.of`.
@@ -2228,8 +2548,12 @@ func (p *javaParser) parseNewExpression() Expression {
 		finalType = p.current().value
 		p.advance() // consume ident
 	}
-	// Optional generic args on the element type
+	// F-0362 (round 2): `new T<...>` is generic array creation, which javac
+	// refuses; the arguments used to be skipped, so the verdict depended on
+	// the spelling of a nested `>>` closer in the other tiers. Refused here
+	// (the skip below is recovery only).
 	if p.current().kind == javaTokLt {
+		p.addError(JavaGenericNewMsg)
 		depth := 1
 		p.advance()
 		for depth > 0 && p.current().kind != javaTokEOF {
@@ -2238,6 +2562,9 @@ func (p *javaParser) parseNewExpression() Expression {
 				depth++
 			case javaTokGt:
 				depth--
+			case javaTokShr:
+				// F-0362: `>>` closes two type-argument lists here.
+				depth -= 2
 			}
 			p.advance()
 		}
@@ -2256,16 +2583,27 @@ func (p *javaParser) parseNewExpression() Expression {
 			radix := 10
 			if p.current().kind == javaTokComma {
 				p.advance()
-				if p.current().kind == javaTokNumber {
-					if r, ok := new(big.Int).SetString(p.current().value, 0); ok {
-						radix = int(r.Int64())
-					}
-					p.advance()
+				// F-0757: the radix is an integer literal from 2 to 36
+				// (java.math.BigInteger's Character.MIN_RADIX..MAX_RADIX),
+				// checked BEFORE narrowing. It used to be narrowed through
+				// Int64 and int unchecked, so radix 1 or a value past int
+				// panicked big.Int.SetString, radix 0 meant SetString's
+				// prefix auto-detection, and a bare comma kept radix 10.
+				radixTok := p.current()
+				if radixTok.kind != javaTokNumber {
+					p.addErrorAt(fmt.Sprintf("cannot parse 'new BigInteger(%q, %s)': the radix must be an integer literal from 2 to 36", raw, radixTok.value), radixTok)
+					return BigIntLiteral{Value: big.NewInt(0)}
 				}
-			}
-			if p.current().kind == javaTokRParen {
+				r, ok := new(big.Int).SetString(radixTok.value, 0)
+				if !ok || r.Cmp(big.NewInt(2)) < 0 || r.Cmp(big.NewInt(36)) > 0 {
+					p.addErrorAt(fmt.Sprintf("cannot parse 'new BigInteger(%q, %s)'", raw, radixTok.value), radixTok)
+					return BigIntLiteral{Value: big.NewInt(0)}
+				}
+				radix = int(r.Int64())
 				p.advance()
 			}
+			// F-0757: the argument list must close here.
+			p.expect(javaTokRParen)
 			bi := new(big.Int)
 			cleaned := strings.ReplaceAll(raw, "_", "")
 			if _, ok := bi.SetString(cleaned, radix); !ok {
@@ -2295,7 +2633,9 @@ func (p *javaParser) parseNewExpression() Expression {
 		p.addErrorAt("expected '[' after 'new T'", p.current())
 		return Identifier{Name: "unknown"}
 	}
-	p.match(javaTokRBracket)
+	// F-0385: the closing bracket is required; a missing one is reported and
+	// the initializer brace is left in place for the element list.
+	p.expectRBracket("array creation")
 
 	// { elements }
 	p.expect(javaTokLBrace)

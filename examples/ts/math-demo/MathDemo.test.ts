@@ -29,6 +29,10 @@ describe('MathDemo', () => {
       const c = TestContract.fromSource(source, { value: 10n });
       const r = c.call('divideBy', { divisor: 0n });
       expect(r.success).toBe(false);
+      // F-1262: success === false alone also accepts any unrelated failure. The
+      // interpreter names the safediv guard, and the refused call leaves the value alone.
+      expect(r.error).toBe('safediv: division by zero');
+      expect(c.state.value).toBe(10n);
     });
   });
 
@@ -46,6 +50,13 @@ describe('MathDemo', () => {
       const c = TestContract.fromSource(source, { value: 100n });
       const r = c.call('withdrawWithFee', { amount: 100n, feeBps: 1000n });
       expect(r.success).toBe(false);
+      // F-1262: the amount alone (100) fits the balance (100); only the 10 fee
+      // (1000 bps) pushes the total to 110, so the balance assertion is what refuses.
+      expect(r.error).toBe('assert failed');
+      expect(c.state.value).toBe(100n);
+      // neighbouring valid call through the same harness: 90 + 9 = 99 <= 100
+      expect(c.call('withdrawWithFee', { amount: 90n, feeBps: 1000n }).success).toBe(true);
+      expect(c.state.value).toBe(1n);
     });
 
     it('handles zero fee', () => {

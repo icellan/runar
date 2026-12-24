@@ -64,6 +64,8 @@ if [ "$1" == "start" ]; then
       if [ $i -eq 30 ]; then
         echo "Warning: Could not set FSM state to RUNNING."
         echo "You may need to run manually: docker exec runar-tn-blockchain teranode-cli setfsmstate --fsmstate RUNNING"
+        # Not RUNNING means nothing downstream works; do not report success.
+        exit 1
       fi
       sleep 2
     done

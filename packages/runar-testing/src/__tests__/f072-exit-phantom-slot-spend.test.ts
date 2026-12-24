@@ -62,6 +62,7 @@ import { tmpdir } from 'node:os';
 import { LockingScript, UnlockingScript } from '@bsv/sdk';
 import { compile, compileFromANF, loadANFFromJSON } from 'runar-compiler';
 import { newConsensusSpend, CONSENSUS_SPEND_CONTEXT } from '../consensus-spend.js';
+import { ALL_NATIVE, itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-f072-'));
@@ -307,7 +308,7 @@ describe('F-072 — exit() followed by more code reads the right stack slots', (
 
   for (const c of CASES) {
     for (const fold of [false, true]) {
-      it(`${c.name} (fold ${fold ? 'ON' : 'OFF'}): all seven tiers emit the hand-derived script and it spends correctly`, () => {
+      itNative(ALL_NATIVE, `${c.name} (fold ${fold ? 'ON' : 'OFF'}): all seven tiers emit the hand-derived script and it spends correctly`, () => {
         const hexes = allTiersSource(contract(c.name, c.params, c.body), `${c.name}.runar.ts`, fold);
         for (const [tier, hex] of Object.entries(hexes)) {
           expect(hex, `${tier}`).not.toBe(c.preFixHex);
@@ -316,7 +317,7 @@ describe('F-072 — exit() followed by more code reads the right stack slots', (
         }
       }, 180_000);
 
-      it(`${c.name} (fold ${fold ? 'ON' : 'OFF'}) control: exit(c) compiles exactly like a non-terminal assert(c)`, () => {
+      itNative(ALL_NATIVE, `${c.name} (fold ${fold ? 'ON' : 'OFF'}) control: exit(c) compiles exactly like a non-terminal assert(c)`, () => {
         const body = c.body.map((s) => s.replace(/^exit\(/, 'assert('));
         const hexes = allTiersSource(contract(`${c.name}Ctl`, c.params, body), `${c.name}Ctl.runar.ts`, fold);
         for (const [tier, hex] of Object.entries(hexes)) expect(hex, `${tier}`).toBe(c.expectedHex);
@@ -325,7 +326,7 @@ describe('F-072 — exit() followed by more code reads the right stack slots', (
   }
 
   for (const func of ['exit', 'assert'] as const) {
-    it(`--ir: \`call ${func}\` followed by more code — all seven tiers emit the hand-derived script`, () => {
+    itNative(ALL_NATIVE, `--ir: \`call ${func}\` followed by more code — all seven tiers emit the hand-derived script`, () => {
       const hexes = allTiersIr(exitAssert4Ir(func));
       for (const [tier, hex] of Object.entries(hexes)) {
         checkVerdicts(EA4, hex);
@@ -334,7 +335,7 @@ describe('F-072 — exit() followed by more code reads the right stack slots', (
     }, 180_000);
   }
 
-  it('control: exit() as the last statement is refused by every tier (a public method must end with assert)', () => {
+  itNative(ALL_NATIVE, 'control: exit() as the last statement is refused by every tier (a public method must end with assert)', () => {
     const src = contract('ExitLast', ['x', 'y'], ['assert(y === 1n);', 'exit(x > 0n);']);
     const r = compile(src, { fileName: 'ExitLast.runar.ts' });
     expect(r.success).toBe(false);

@@ -1,0 +1,37 @@
+{
+  "description": "F-0247: canonicalJson must refuse ill-formed UTF-8 (RFC 8785 section 3.2.2.2 requires well-formed Unicode; well-formedness is Unicode table 3-7) and must emit well-formed multi-byte sequences verbatim. Each 'hex' is the raw UTF-8 bytes of one JSON string, used both as a string value and as an object key. Only tiers whose string type can hold arbitrary bytes can be handed these inputs: Go (string), Zig ([]const u8) and Ruby (String). TS and Java strings are UTF-16 and Python and Rust strings are always well-formed, so in those tiers this input class is unrepresentable and is refused when bytes are decoded, before canonicalJson. Consumed by packages/runar-go/sdk_envelope_f0247_test.go and packages/runar-rb/test/sdk/f0247_canonical_utf8_test.rb; mirrored in packages/runar-zig/src/sdk_envelope.zig (Zig cannot embed files outside its package).",
+  "reject": [
+    { "name": "overlong-2-byte-c0", "hex": "c0af" },
+    { "name": "overlong-2-byte-c1", "hex": "c1bf" },
+    { "name": "overlong-3-byte-e0-80", "hex": "e080af" },
+    { "name": "overlong-3-byte-e0-9f", "hex": "e09fbf" },
+    { "name": "overlong-3-byte-nul", "hex": "e08080" },
+    { "name": "overlong-4-byte-f0-80", "hex": "f08080af" },
+    { "name": "overlong-4-byte-f0-8f", "hex": "f08fbfbf" },
+    { "name": "above-max-f4-90", "hex": "f4908080" },
+    { "name": "above-max-f4-bf", "hex": "f4bfbfbf" },
+    { "name": "lead-f5", "hex": "f5808080" },
+    { "name": "lead-f7", "hex": "f7bfbfbf" },
+    { "name": "lead-f8", "hex": "f888808080" },
+    { "name": "lead-ff", "hex": "ff" },
+    { "name": "surrogate-ed-a0", "hex": "eda080" },
+    { "name": "surrogate-ed-bf", "hex": "edbfbf" },
+    { "name": "truncated-3-byte", "hex": "e282" },
+    { "name": "truncated-4-byte", "hex": "f09f98" },
+    { "name": "stray-continuation", "hex": "80" },
+    { "name": "ef-bad-continuation", "hex": "ef41" },
+    { "name": "ef-truncated", "hex": "efbf" },
+    { "name": "valid-then-overlong", "hex": "41e080af42" }
+  ],
+  "accept": [
+    { "name": "u+0080", "hex": "c280" },
+    { "name": "u+07ff", "hex": "dfbf" },
+    { "name": "u+0800", "hex": "e0a080" },
+    { "name": "u+d7ff", "hex": "ed9fbf" },
+    { "name": "u+e000", "hex": "ee8080" },
+    { "name": "u+fffd", "hex": "efbfbd" },
+    { "name": "u+ffff", "hex": "efbfbf" },
+    { "name": "u+10000", "hex": "f0908080" },
+    { "name": "u+10ffff", "hex": "f48fbfbf" }
+  ]
+}

@@ -3,7 +3,8 @@ for writes to a key property, re-asserted on ``--ir`` input.
 
 Port of packages/runar-compiler/src/ir/rabin-key-provenance.ts; read its header
 for the full spec. In short: a ref is trusted when EVERY binding of that name
-in the method (flattened pre-order) is a ``load_prop``, an integer
+in the method (flattened pre-order) is a ``load_prop`` of a name
+``properties`` declares (F-0017), an integer
 ``load_const``, a ``load_const "@ref:<x>"`` with ``<x>`` trusted, a private
 method's ``load_param`` that every ``method_call`` site (at least one) binds to
 a trusted ref (least fixed point), or a result-less ``if`` whose two non-empty
@@ -65,6 +66,10 @@ def assert_rabin_key_provenance(program: ANFProgram) -> None:
             if v.kind == "method_call" and v.method in privates:
                 call_sites[v.method].append((list(v.args or []), m))
 
+    # F-0017: stack lowering resolves an undeclared property by name on the
+    # stack, where a spender's parameter or a local can sit under it.
+    declared_props = {p.name for p in program.properties}
+
     trusted_params: dict[str, set[int]] = {n: set() for n in privates}
 
     def param_index(m: ANFMethod, name: str | None) -> int:
@@ -81,7 +86,7 @@ def assert_rabin_key_provenance(program: ANFProgram) -> None:
 
         def one(v: ANFValue) -> bool:
             if v.kind == "load_prop":
-                return True
+                return v.name in declared_props
             if v.kind == "load_const":
                 if v.const_big_int is not None and v.const_bool is None:
                     return True

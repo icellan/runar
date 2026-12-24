@@ -281,7 +281,7 @@ class FiatShamirState:
         ))
         # Assert _fs_pow_check == 0: push 0, check equal, assert.
         t.push_int("_fs_pow_zero", 0)
-        t.raw_block(["_fs_pow_check", "_fs_pow_zero"], "", lambda e: (
+        t.raw_block(["_fs_pow_check", "_fs_pow_zero"], None, lambda e: (
             e(_make_stack_op(op="opcode", code="OP_NUMEQUAL")),
             e(_make_stack_op(op="opcode", code="OP_VERIFY")),
         ))

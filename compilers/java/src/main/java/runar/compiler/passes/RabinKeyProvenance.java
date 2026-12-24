@@ -81,12 +81,17 @@ public final class RabinKeyProvenance {
     private final Map<String, AnfMethod> privates = new LinkedHashMap<>();
     private final Map<String, List<Site>> callSites = new HashMap<>();
     private final Map<String, Set<Integer>> trustedParams = new HashMap<>();
+    // F-0017: a load_prop is trusted only when properties declares its name.
+    // Stack lowering resolves an undeclared property by name on the stack,
+    // where a spender's parameter or a local can sit under it.
+    private final Set<String> declaredProps = new HashSet<>();
 
     public static void check(List<AnfProperty> props, List<AnfMethod> methods) {
         new RabinKeyProvenance().run(props, methods);
     }
 
     private void run(List<AnfProperty> props, List<AnfMethod> methods) {
+        for (AnfProperty p : props) declaredProps.add(p.name());
         for (AnfMethod m : methods) {
             List<AnfBinding> list = new ArrayList<>();
             flatten(m.body(), list);
@@ -201,7 +206,7 @@ public final class RabinKeyProvenance {
     }
 
     private boolean trustedValue(AnfValue v, AnfMethod m, Set<String> visiting) {
-        if (v instanceof LoadProp) return true;
+        if (v instanceof LoadProp lp) return declaredProps.contains(lp.name());
         if (v instanceof LoadConst lc) {
             if (lc.value() instanceof BigIntConst) return true;
             String ref = refOf(v);

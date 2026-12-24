@@ -20,6 +20,10 @@ func ParseRuby(source []byte, fileName string) *ParseResult {
 	if res := sourceSizeGuardResult(source); res != nil {
 		return res
 	}
+	// X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+	if res := loneCRGuardResult(source); res != nil {
+		return res
+	}
 	return withNestingLimit(func() *ParseResult { return parseRubySurface(source, fileName) })
 }
 
@@ -141,12 +145,39 @@ type rbParser struct {
 	pos           int
 	errors        []Diagnostic
 	declaredLocals map[string]bool // track locally declared variables per method scope
+	// F-0035: the current method's parameters (AST names), and the
+	// statement-list nesting (1 is the method body itself).
+	methodParams map[string]bool
+	blockDepth   int
+	// F-0428 (round 2): every `for` loop variable of the class, checked
+	// against the property names once the whole class is parsed.
+	loopVars []loopVarRef
 
 	// F-017: declared (spelling, Rúnar name) pairs.
 	idents declaredIdents
 
 	// nest is F-213 measure (A): parse nesting.
 	nest nestingCounter
+
+	// X-0029: while a command-form assert argument is parsed, the index of
+	// its first token (inCmdAssertArg set), and the first keyword `or` /
+	// `and` met at parenthesis/bracket depth 0 of it. Ruby binds those looser
+	// than a command call (`assert x or y` is `(assert x) or y`), so they
+	// never belong to the argument; the keyword is refused after the
+	// argument.
+	inCmdAssertArg    bool
+	cmdAssertArgStart int
+	cmdAssertKeyword  *rbToken
+	// Bracket depth of tokens [cmdAssertArgStart, cmdAssertScanned): each
+	// token is scanned once, so the check stays linear.
+	cmdAssertScanned int
+	cmdAssertDepth   int
+
+	// X-0030: true while a statement-level expression is parsed (nested
+	// parseExpression calls are part of it), and whether the next
+	// statement-level expression is an assignment right-hand side.
+	kwScanActive bool
+	kwStrictNext bool
 }
 
 func (p *rbParser) addError(msg string) {
@@ -434,8 +465,10 @@ func (p *rbParser) tokenize(source string) []rbToken {
 				for pos < len(line) && rbIsIdentPart(line[pos]) {
 					pos++
 				}
-				// Check for trailing ? or ! (Ruby convention)
-				if pos < len(line) && (line[pos] == '?' || line[pos] == '!') {
+				// Check for trailing ? or ! (Ruby convention). F-0133: a `!`
+				// followed by `=` is the `!=` operator, not part of the name
+				// (`x!=y` is `x != y` in Ruby).
+				if pos < len(line) && (line[pos] == '?' || (line[pos] == '!' && !(pos+1 < len(line) && line[pos+1] == '='))) {
 					pos++
 				}
 				val := line[start:pos]
@@ -874,6 +907,19 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 		loc  SourceLocation
 	}
 	var pendingSighash []rbPendingSighash
+	// F-0429: where the pending `runar_public` / `params` was written. Only a
+	// `def` (or another directive) may follow it; anything else refuses it.
+	pendingDirective := ""
+	var pendingDirectiveLoc SourceLocation
+	refuseDanglingDirective := func() {
+		if pendingDirective != "" {
+			errLoc := pendingDirectiveLoc
+			p.errors = append(p.errors, Diagnostic{Message: DanglingRubyMethodDirectiveMsg(pendingDirective), Severity: SeverityError, Loc: &errLoc})
+		}
+		pendingDirective = ""
+		pendingVisibility = ""
+		pendingParamTypes = nil
+	}
 
 	for !p.check(rbTokEnd) && !p.check(rbTokEOF) {
 		p.skipNewlines()
@@ -883,6 +929,7 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 
 		// `prop :name, Type [, readonly: true]`
 		if p.checkIdent("prop") {
+			refuseDanglingDirective()
 			prop := p.parseProp(parentClass)
 			if prop != nil {
 				properties = append(properties, *prop)
@@ -913,6 +960,9 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 
 		// `runar_public [key: Type, ...]`
 		if p.checkIdent("runar_public") {
+			if pendingDirective == "" {
+				pendingDirective, pendingDirectiveLoc = "runar_public", p.loc()
+			}
 			p.advance() // 'runar_public'
 			pendingVisibility = "public"
 			pendingParamTypes = p.parseOptionalParamTypes()
@@ -922,6 +972,9 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 
 		// `params key: Type, ...`
 		if p.checkIdent("params") {
+			if pendingDirective == "" {
+				pendingDirective, pendingDirectiveLoc = "params", p.loc()
+			}
 			p.advance() // 'params'
 			pendingParamTypes = p.parseOptionalParamTypes()
 			p.skipNewlines()
@@ -953,6 +1006,7 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 			}
 			pendingVisibility = ""
 			pendingParamTypes = nil
+			pendingDirective = ""
 			pendingSighash = nil
 			p.skipNewlines()
 			continue
@@ -961,6 +1015,7 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 		// Ruby's bare visibility markers are no-ops here (visibility comes
 		// from `runar_public`); examples/ruby uses them.
 		if p.checkIdent("private") || p.checkIdent("public") {
+			refuseDanglingDirective()
 			p.advance()
 			continue
 		}
@@ -969,6 +1024,9 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 		stray := p.advance()
 		p.errors = append(p.errors, lexDiag(UnexpectedClassBodyTokenMsg(stray.value), p.fileName, stray.line, stray.col))
 	}
+
+	// F-0429: a `runar_public` / `params` with no `def` after it.
+	refuseDanglingDirective()
 
 	// N-093: a `runar_sighash` with no `def` after it annotates nothing.
 	for _, ps := range pendingSighash {
@@ -981,6 +1039,9 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 		eofTok := p.peek()
 		p.errors = append(p.errors, lexDiag("unterminated class: missing closing 'end'", p.fileName, eofTok.line, eofTok.col))
 	}
+
+	// F-0428 (round 2): a loop variable named like a property.
+	p.errors = refuseLoopVarProperties(p.errors, p.loopVars, properties)
 
 	// Auto-generate constructor if not provided
 	if constructor == nil {
@@ -1219,6 +1280,10 @@ func (p *rbParser) parseMethod(pendingVisibility string, pendingParamTypes map[s
 		params = p.parseParams(pendingParamTypes)
 		p.expect(rbTokRParen)
 	}
+	p.methodParams = make(map[string]bool, len(params))
+	for _, param := range params {
+		p.methodParams[param.Name] = true
+	}
 
 	p.skipNewlines()
 
@@ -1342,6 +1407,9 @@ func (p *rbParser) autoGenerateConstructor(properties []PropertyNode) MethodNode
 func (p *rbParser) parseStatements() []Statement {
 	var stmts []Statement
 
+	p.blockDepth++
+	defer func() { p.blockDepth-- }()
+
 	for !p.check(rbTokEnd) && !p.check(rbTokElsif) &&
 		!p.check(rbTokElse) && !p.check(rbTokEOF) {
 		p.skipNewlines()
@@ -1423,18 +1491,54 @@ func (p *rbParser) parseStatementInner() Statement {
 func (p *rbParser) parseAssertStatement(loc SourceLocation) Statement {
 	p.advance() // 'assert'
 
-	// Support both `assert expr` and `assert(expr)`
+	// Support both `assert expr` and `assert(expr)`. A `(` right after
+	// `assert` is read as the call's parentheses even when a space separates
+	// them, so `assert (x) || y` is refused below. (TS, Rust, Python, Ruby and
+	// Java read the spaced form as a Ruby command call over the whole
+	// expression; that divergence is recorded under F-0186 and deliberately
+	// not closed here: adopting it would make this tier accept
+	// `assert (x) or y`, which natively asserts only x.)
+	var expr Expression
 	if p.check(rbTokLParen) {
 		p.advance()
-		expr := p.parseExpression()
+		expr = p.parseExpression()
 		p.expect(rbTokRParen)
-		return ExpressionStmt{
-			Expr:           CallExpr{Callee: Identifier{Name: "assert"}, Args: []Expression{expr}},
-			SourceLocation: loc,
+	} else {
+		// X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+		// argument is noted while parsing (see noteCmdAssertKeyword) and
+		// refused below at that keyword.
+		p.inCmdAssertArg = true
+		p.cmdAssertArgStart = p.pos
+		p.cmdAssertScanned = p.pos
+		p.cmdAssertDepth = 0
+		p.cmdAssertKeyword = nil
+		expr = p.parseExpression()
+		p.inCmdAssertArg = false
+	}
+	keyword := p.cmdAssertKeyword
+	p.cmdAssertKeyword = nil
+
+	// Nothing may follow the argument on the same line except a block closer
+	// (`end` / `else` / `elsif`): a trailing operator, modifier or statement
+	// would otherwise apply to assert's result (or be mis-parsed as a block
+	// `if`), never to the asserted condition.
+	nextKind := p.peek().kind
+	if keyword != nil {
+		nextKind = keyword.kind
+	}
+	switch nextKind {
+	case rbTokNewline, rbTokEOF, rbTokEnd, rbTokElse, rbTokElsif:
+	default:
+		next := p.peek()
+		if keyword != nil {
+			next = *keyword
+		}
+		p.errors = append(p.errors, lexDiag(UnsupportedStatementMsg(next.value), p.fileName, next.line, next.col))
+		for p.peek().kind != rbTokNewline && p.peek().kind != rbTokEOF {
+			p.advance()
 		}
 	}
 
-	expr := p.parseExpression()
 	return ExpressionStmt{
 		Expr:           CallExpr{Callee: Identifier{Name: "assert"}, Args: []Expression{expr}},
 		SourceLocation: loc,
@@ -1537,6 +1641,15 @@ func (p *rbParser) parseForStatement(loc SourceLocation) Statement {
 
 	iterVar := p.advance() // loop variable
 	varName := p.idents.declare(iterVar.value, rbConvertName(iterVar.value))
+	// F-0428: Ruby keeps the `for` variable bound after the loop; Rúnar
+	// scopes it to the body. A loop variable that names an existing local or
+	// parameter would leave reads after the loop on the old value: refuse it.
+	if p.declaredLocals[varName] || p.methodParams[varName] {
+		varLoc := SourceLocation{File: p.fileName, Line: iterVar.line, Column: iterVar.col}
+		p.errors = append(p.errors, Diagnostic{Message: LoopVariableRebindMsg(iterVar.value), Severity: SeverityError, Loc: &varLoc})
+	} else {
+		p.loopVars = append(p.loopVars, loopVarRef{name: varName, raw: iterVar.value, loc: SourceLocation{File: p.fileName, Line: iterVar.line, Column: iterVar.col}})
+	}
 
 	p.expect(rbTokIn)
 
@@ -1586,7 +1699,16 @@ func (p *rbParser) parseForStatement(loc SourceLocation) Statement {
 	p.match(rbTokDo)
 	p.skipNewlines()
 
+	// Snapshot/restore declaredLocals around the loop body so locals declared inside
+	// the loop do not leak into the surrounding scope, and pre-declare the
+	// loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+	// rather than a shadowing declaration (F-0028: the loop variable is
+	// read-only, and a shadow here hid the write from that rule). Mirrors
+	// 01-parse-ruby.ts.
+	localsBeforeBody := copyStringSet(p.declaredLocals)
+	p.declaredLocals[varName] = true
 	body := p.parseStatements()
+	p.declaredLocals = localsBeforeBody
 	p.expect(rbTokEnd)
 
 	// Construct a C-style for loop AST node
@@ -1697,7 +1819,7 @@ func (p *rbParser) parseIvarStatement(loc SourceLocation) Statement {
 
 	// Simple assignment: @var = expr | @var[i] = expr
 	if p.match(rbTokAssign) {
-		value := p.parseExpression()
+		value := p.parseAssignedValue()
 		return AssignmentStmt{Target: target, Value: value, SourceLocation: loc}
 	}
 
@@ -1712,7 +1834,7 @@ func (p *rbParser) parseIvarStatement(loc SourceLocation) Statement {
 
 	for kind, binOp := range compoundOps {
 		if p.match(kind) {
-			right := p.parseExpression()
+			right := p.parseAssignedValue()
 			value := BinaryExpr{Op: binOp, Left: target, Right: right}
 			return AssignmentStmt{Target: target, Value: value, SourceLocation: loc}
 		}
@@ -1734,7 +1856,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 	if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].kind == rbTokAssign {
 		p.advance() // consume ident
 		p.advance() // consume '='
-		value := p.parseExpression()
+		value := p.parseAssignedValue()
 		camelName := p.idents.declare(rawName, rbConvertName(rawName))
 
 		if p.declaredLocals[camelName] {
@@ -1746,6 +1868,10 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 			}
 		}
 		// First assignment: variable declaration
+		// F-0035: a block-local declaration that shadows a parameter is refused.
+		if p.blockDepth > 1 && p.methodParams[camelName] {
+			p.errors = append(p.errors, Diagnostic{Message: ParameterRebindInBlockMsg(rawName), Severity: SeverityError, Loc: &loc})
+		}
 		p.declaredLocals[camelName] = true
 		return VariableDeclStmt{
 			Name:           camelName,
@@ -1760,7 +1886,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 
 	// Simple assignment (e.g. a.b = expr)
 	if p.match(rbTokAssign) {
-		value := p.parseExpression()
+		value := p.parseAssignedValue()
 		return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 	}
 
@@ -1775,7 +1901,7 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 
 	for kind, binOp := range compoundOps {
 		if p.match(kind) {
-			right := p.parseExpression()
+			right := p.parseAssignedValue()
 			value := BinaryExpr{Op: binOp, Left: expr, Right: right}
 			return AssignmentStmt{Target: expr, Value: value, SourceLocation: loc}
 		}
@@ -1790,7 +1916,120 @@ func (p *rbParser) parseIdentStatement(loc SourceLocation) Statement {
 // ---------------------------------------------------------------------------
 
 func (p *rbParser) parseExpression() Expression {
-	return nested(&p.nest, p.loc(), p.parseTernary)
+	if p.kwScanActive {
+		return nested(&p.nest, p.loc(), p.parseTernary)
+	}
+	// X-0030: a statement-level expression; scanned once it is parsed. A
+	// command-form assert argument whose depth-0 keyword X-0029 already
+	// refuses is left to that one diagnostic.
+	start := p.pos
+	strict := p.kwStrictNext
+	p.kwStrictNext = false
+	armed := p.inCmdAssertArg && p.cmdAssertArgStart == start
+	p.kwScanActive = true
+	expr := nested(&p.nest, p.loc(), p.parseTernary)
+	p.kwScanActive = false
+	if !(armed && p.cmdAssertKeyword != nil) {
+		p.checkKeywordMix(start, p.pos, strict)
+	}
+	return expr
+}
+
+// parseAssignedValue parses an assignment right-hand side (X-0030 rule R1
+// of checkKeywordMix).
+func (p *rbParser) parseAssignedValue() Expression {
+	p.kwStrictNext = true
+	return p.parseExpression()
+}
+
+// rbKwGroup is one parenthesis/bracket group of checkKeywordMix.
+type rbKwGroup struct {
+	firstKw, andAfterOr, pendingNot, notHit int
+	sawOr, sawSym                           bool
+}
+
+func newRbKwGroup() rbKwGroup {
+	return rbKwGroup{firstKw: -1, andAfterOr: -1, pendingNot: -1, notHit: -1}
+}
+
+// checkKeywordMix (X-0030) refuses a keyword `or` / `and` / `not` wherever
+// this parser's reading can differ from Ruby's. Ruby gives `or` / `and`
+// equal precedence (left-associative) below `=`, `?:`, `||` and `&&`, and
+// `not` an operand that runs up to the next `or` / `and`; this parser reads
+// them as `||` / `&&` / `!` at their levels. Scanned over the tokens
+// [start, end) of one statement-level expression, per parenthesis/bracket
+// group, a `,` starting a new group:
+//   - R1 (strict, an assignment right-hand side): an `or` / `and` at depth 0
+//     (`x = a or b` is `(x = a) or b` in Ruby);
+//   - R2: an `and` to the right of an `or` (`b or d and e` is
+//     `(b or d) and e`);
+//   - R3: an `or` / `and` beside `||`, `&&` or `?`, reported at the group's
+//     first keyword (`b || d and e`, `b or d ? e : f`);
+//   - R4: a `not` followed in its group by `||`, `&&` or `?` before the next
+//     `or` / `and` (`not b || d` is `not (b || d)`).
+//
+// The earliest offending token is reported with the X-0029 sentence.
+func (p *rbParser) checkKeywordMix(start, end int, strict bool) {
+	best := -1
+	take := func(i int) {
+		if i >= 0 && (best < 0 || i < best) {
+			best = i
+		}
+	}
+	judge := func(g rbKwGroup, depth0 bool) {
+		if depth0 && strict {
+			take(g.firstKw)
+		}
+		if g.sawSym {
+			take(g.firstKw)
+		}
+		take(g.andAfterOr)
+		take(g.notHit)
+	}
+	stack := []rbKwGroup{newRbKwGroup()}
+	for i := start; i < end && i < len(p.tokens); i++ {
+		g := &stack[len(stack)-1]
+		switch p.tokens[i].kind {
+		case rbTokLParen, rbTokLBracket:
+			stack = append(stack, newRbKwGroup())
+		case rbTokRParen, rbTokRBracket:
+			if len(stack) > 1 {
+				judge(stack[len(stack)-1], false)
+				stack = stack[:len(stack)-1]
+			}
+		case rbTokComma:
+			judge(*g, len(stack) == 1)
+			*g = newRbKwGroup()
+		case rbTokOr, rbTokAnd:
+			if g.firstKw < 0 {
+				g.firstKw = i
+			}
+			if p.tokens[i].kind == rbTokOr {
+				g.sawOr = true
+			} else if g.sawOr && g.andAfterOr < 0 {
+				g.andAfterOr = i
+			}
+			g.pendingNot = -1
+		case rbTokNot:
+			if g.pendingNot < 0 {
+				g.pendingNot = i
+			}
+		case rbTokPipePipe, rbTokAmpAmp, rbTokQuestion:
+			g.sawSym = true
+			if g.pendingNot >= 0 && g.notHit < 0 {
+				g.notHit = g.pendingNot
+			}
+		}
+	}
+	for len(stack) > 0 {
+		g := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		judge(g, len(stack) == 0)
+	}
+	if best >= 0 {
+		t := p.tokens[best]
+		p.errors = append(p.errors, lexDiag(UnsupportedStatementMsg(t.value), p.fileName, t.line, t.col))
+	}
 }
 
 // Ruby ternary: condition ? consequent : alternate
@@ -1814,17 +2053,49 @@ func (p *rbParser) parseTernary() Expression {
 func (p *rbParser) parseOr() Expression {
 	start := p.loc()
 	left := p.parseAnd()
-	for p.match(rbTokOr) || p.match(rbTokPipePipe) {
+	for {
+		if p.check(rbTokOr) {
+			p.noteCmdAssertKeyword()
+		}
+		if !p.match(rbTokOr) && !p.match(rbTokPipePipe) {
+			break
+		}
 		right := p.parseAnd()
 		left = BinaryExpr{Op: "||", Left: left, Right: right, SourceLocation: start}
 	}
 	return left
 }
 
+// noteCmdAssertKeyword records (X-0029) the keyword `or` / `and` at the
+// current token when it sits at depth 0 of a command-form assert argument.
+func (p *rbParser) noteCmdAssertKeyword() {
+	if !p.inCmdAssertArg || p.cmdAssertKeyword != nil {
+		return
+	}
+	for ; p.cmdAssertScanned < p.pos && p.cmdAssertScanned < len(p.tokens); p.cmdAssertScanned++ {
+		switch p.tokens[p.cmdAssertScanned].kind {
+		case rbTokLParen, rbTokLBracket:
+			p.cmdAssertDepth++
+		case rbTokRParen, rbTokRBracket:
+			p.cmdAssertDepth--
+		}
+	}
+	if p.cmdAssertDepth == 0 {
+		tok := p.peek()
+		p.cmdAssertKeyword = &tok
+	}
+}
+
 func (p *rbParser) parseAnd() Expression {
 	start := p.loc()
 	left := p.parseNot()
-	for p.match(rbTokAnd) || p.match(rbTokAmpAmp) {
+	for {
+		if p.check(rbTokAnd) {
+			p.noteCmdAssertKeyword()
+		}
+		if !p.match(rbTokAnd) && !p.match(rbTokAmpAmp) {
+			break
+		}
 		right := p.parseNot()
 		left = BinaryExpr{Op: "&&", Left: left, Right: right, SourceLocation: start}
 	}
@@ -1833,7 +2104,10 @@ func (p *rbParser) parseAnd() Expression {
 
 func (p *rbParser) parseNot() Expression {
 	opLoc := p.loc()
-	if p.match(rbTokNot) || p.match(rbTokBang) {
+	// F-0133: only the keyword `not` binds below `==`/`<`. `!` binds tighter
+	// than every binary operator (`!a == b` is `(!a) == b` in Ruby), so it is
+	// parsed in parseUnary.
+	if p.match(rbTokNot) {
 		operand := nested(&p.nest, p.loc(), p.parseNot)
 		return UnaryExpr{Op: "!", Operand: operand, SourceLocation: opLoc}
 	}

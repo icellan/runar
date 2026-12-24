@@ -26,11 +26,14 @@ ir/locktime_domain.py.
 
 from __future__ import annotations
 
+import dataclasses
+
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
     AssignmentStmt,
     BigIntLiteral,
     BinaryExpr,
+    ByteStringLiteral,
     CallExpr,
     DecrementExpr,
     ExpressionStmt,
@@ -294,21 +297,69 @@ def _expr_level(e, names: dict[str, int], helper_return=None) -> int:
         return any_(e.left, e.right) if e.op in PROPAGATE else NONE
     if isinstance(e, UnaryExpr):
         return any_(e.operand) if e.op in PROPAGATE_UNARY else NONE
+    # F-0177: a `++`/`--` value carries its operand's taint, as `t + 1n` does.
+    if isinstance(e, (IncrementExpr, DecrementExpr)):
+        return any_(e.operand)
     if isinstance(e, TernaryExpr):
         return any_(e.consequent, e.alternate)
     if isinstance(e, CallExpr):
+        # A private helper's return carries the locktime taint into the caller
+        # (inlined, ``this.height()`` IS its returned expression). A bare
+        # ``h(...)`` naming a private method is that helper too (F-0175), as
+        # the ANF lowerer resolves it.
+        name = _helper_call_name(e)
+        if name is not None and helper_return is not None:
+            lv = helper_return(name, [_expr_level(a, names, helper_return) for a in e.args])
+            if lv is not None:
+                return lv
         # A builtin (identifier callee) derives from its arguments.
         if isinstance(e.callee, Identifier):
             return any_(*e.args)
-        # A private helper's return carries the locktime taint into the caller
-        # (inlined, ``this.height()`` IS its returned expression).
-        callee = e.callee
-        name = callee.property if isinstance(callee, (PropertyAccessExpr, MemberExpr)) else None
-        if name is None or helper_return is None:
-            return NONE
-        lv = helper_return(name, [_expr_level(a, names, helper_return) for a in e.args])
-        return NONE if lv is None else lv
+        return NONE
     return NONE
+
+
+# Bare callees anf_lower.py's _lower_call_expr takes as an intrinsic BEFORE it
+# looks the name up among the private methods: a private helper of that name
+# called bare is never emitted, the intrinsic is (F-0175). Kept equal to the
+# lowerer by conformance/negatives/f0175-bare-helper-locktime-domain-parity.test.ts.
+_LOWERER_FIRST = frozenset({
+    # F-0175 lowerer-first: begin
+    "toByteString",  # only with one byte-string literal argument
+    "super",
+    "assert",
+    "checkPreimage",  # only with at least one argument
+    "extractPrevOutputScript",
+    "requireOutputP2PKH",
+    "continuationAmount",
+    "currentBlockHeight",
+    "asm",
+    # F-0175 lowerer-first: end
+})
+
+
+def _lowers_as_intrinsic(name: str, args) -> bool:
+    """True when the lowerer emits the intrinsic for this bare call, not a
+    private helper."""
+    if name not in _LOWERER_FIRST:
+        return False
+    if name == "toByteString":
+        return len(args) == 1 and isinstance(args[0], ByteStringLiteral)
+    if name == "checkPreimage":
+        return len(args) >= 1
+    return True
+
+
+def _helper_call_name(e: CallExpr) -> str | None:
+    """The private helper a call names, as the ANF lowerer resolves it:
+    ``this.h`` / member ``h``, or a bare ``h`` (F-0175) unless the lowerer takes
+    that bare call as an intrinsic first; None for any other callee."""
+    callee = e.callee
+    if isinstance(callee, (PropertyAccessExpr, MemberExpr)):
+        return callee.property
+    if isinstance(callee, Identifier) and not _lowers_as_intrinsic(callee.name, e.args or []):
+        return callee.name
+    return None
 
 
 def _return_expressions(body) -> list:
@@ -329,10 +380,115 @@ def _return_expressions(body) -> list:
     return out
 
 
+def _seed_params(m, params: dict[str, int]) -> dict[str, int]:
+    """F-0178: every parameter of ``m``, at the level its call passes it (NONE
+    for a public method's, or an untainted argument). Each is one binding of
+    its name, so a parameter that is also assigned a locktime read is DERIVED
+    (bound to both), never DIRECT. Mirrors seedParams in locktime-domain.ts."""
+    return {p.name: params.get(p.name, NONE) for p in (m.params or [])}
+
+
+def _scoped_body(m, props=frozenset()) -> list:
+    """F-0178: the method body with every shadowing declaration alpha-renamed,
+    as the ANF lowerer's declare_local renames it (N-046): a declaration (a
+    local or a loop variable) whose name is already in scope (a parameter, a
+    local of an enclosing block or declared earlier in this one, a loop
+    variable) is bound under the fresh ``<name>@<n>`` for the rest of its
+    block, and every use it binds is renamed with it. A declaration that
+    collides with nothing keeps its name, as the lowerer keeps it. Without this
+    a block-scoped ``y = extract_locktime(p)`` lent its taint to the parameter
+    ``y`` it shadows, and an assert on the spender's ``y`` counted as the
+    domain pin. A call's identifier callee is a function name, never renamed.
+    Mirrors scopedBody in locktime-domain.ts.
+
+    Round 2 (N-016 local_name): a declaration that collides with nothing in
+    scope but shares a contract PROPERTY's name is bound as ``<name>@local``,
+    as the lowerer binds it, so a bare read of the property outside the
+    declaration's block is not mistaken for the local (and its locktime
+    taint)."""
+    seq = [0]
+    scopes: list[dict[str, str]] = [{p.name: p.name for p in (m.params or [])}]
+
+    def lookup(name: str) -> str:
+        for sc in reversed(scopes):
+            if name in sc:
+                return sc[name]
+        return name
+
+    def declare(name: str) -> str:
+        binding = f"{name}@local" if name in props else name
+        if any(name in sc for sc in scopes):
+            seq[0] += 1
+            binding = f"{name}@{seq[0]}"
+        scopes[-1][name] = binding
+        return binding
+
+    def expr(e):
+        if e is None:
+            return None
+        if isinstance(e, Identifier):
+            return dataclasses.replace(e, name=lookup(e.name))
+        if isinstance(e, CallExpr):
+            callee = e.callee if isinstance(e.callee, Identifier) else expr(e.callee)
+            return dataclasses.replace(e, callee=callee, args=[expr(a) for a in (e.args or [])])
+        if isinstance(e, BinaryExpr):
+            return dataclasses.replace(e, left=expr(e.left), right=expr(e.right))
+        if isinstance(e, (UnaryExpr, IncrementExpr, DecrementExpr)):
+            return dataclasses.replace(e, operand=expr(e.operand))
+        if isinstance(e, MemberExpr):
+            return dataclasses.replace(e, object=expr(e.object))
+        if isinstance(e, TernaryExpr):
+            return dataclasses.replace(
+                e, condition=expr(e.condition), consequent=expr(e.consequent), alternate=expr(e.alternate)
+            )
+        if isinstance(e, IndexAccessExpr):
+            return dataclasses.replace(e, object=expr(e.object), index=expr(e.index))
+        if isinstance(e, ArrayLiteralExpr):
+            return dataclasses.replace(e, elements=[expr(x) for x in (e.elements or [])])
+        return e
+
+    def block(stmts):
+        if stmts is None:
+            return None
+        scopes.append({})
+        out = [stmt(x) for x in stmts]
+        scopes.pop()
+        return out
+
+    def stmt(st):
+        if isinstance(st, VariableDeclStmt):
+            # The initializer is read before the new name is bound.
+            init = expr(st.init)
+            return dataclasses.replace(st, init=init, name=declare(st.name))
+        if isinstance(st, AssignmentStmt):
+            return dataclasses.replace(st, target=expr(st.target), value=expr(st.value))
+        if isinstance(st, ExpressionStmt):
+            return dataclasses.replace(st, expr=expr(st.expr))
+        if isinstance(st, ReturnStmt):
+            return dataclasses.replace(st, value=expr(st.value))
+        if isinstance(st, IfStmt):
+            cond = expr(st.condition)
+            return dataclasses.replace(st, condition=cond, then=block(st.then), else_=block(st.else_))
+        if isinstance(st, ForStmt):
+            # The loop variable is scoped to the loop (header and body).
+            scopes.append({})
+            init = stmt(st.init) if st.init is not None else None
+            cond = expr(st.condition)
+            body = block(st.body)
+            update = stmt(st.update) if st.update is not None else None
+            scopes.pop()
+            return dataclasses.replace(st, init=init, condition=cond, body=body, update=update)
+        return st
+
+    return [stmt(x) for x in (m.body or [])]
+
+
 def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -> dict[str, int]:
     """Taint of the method's locals and parameters, from every binding in the
-    body (declaration or assignment, anywhere) plus one binding per tainted
-    parameter. Order-blind on purpose, as the ANF names every binding the same."""
+    body (declaration or assignment, anywhere) plus one binding per parameter
+    (F-0178: every parameter, NONE included), run on the alpha-renamed body
+    (_scoped_body). Order-blind on purpose within a name, as the ANF names
+    every binding the same."""
     binds: list = [(n, lv) for n, lv in params.items()]
 
     def visit(stmts) -> None:
@@ -352,6 +508,22 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
 
     visit(body)
 
+    # F-0177: `t++` / `--t` (anywhere, at any depth) is one more binding of the
+    # local `t`, derived from it, exactly as `t = t + 1n` is.
+    def incs(x) -> None:
+        if isinstance(x, (list, tuple)):
+            for y in x:
+                incs(y)
+            return
+        if not hasattr(x, "__dict__") or isinstance(x, type):
+            return
+        if isinstance(x, (IncrementExpr, DecrementExpr)) and isinstance(x.operand, Identifier):
+            binds.append((x.operand.name, x))
+        for v in vars(x).values():
+            incs(v)
+
+    incs(body)
+
     def tainted(b, t) -> bool:
         if isinstance(b, int):
             return b != NONE
@@ -360,7 +532,9 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
     def direct(b, d) -> bool:
         if isinstance(b, int):
             return b == DIRECT
-        if isinstance(b, CallExpr) and not isinstance(b.callee, Identifier):
+        # A builtin call is never DIRECT (_expr_level derives it); a helper
+        # call, bare or ``this.``, is DIRECT when its return is.
+        if isinstance(b, CallExpr) and not _is_read(b):
             return _expr_level(b, {n: DIRECT for n in d}, helper_return) == DIRECT
         return _is_read(b) or (isinstance(b, Identifier) and b.name in d)
 
@@ -370,6 +544,8 @@ def _collect_locktime_locals(body, params: dict[str, int], helper_return=None) -
 class _SourceGates:
     def __init__(self, contract) -> None:
         self.privates = {m.name: m for m in contract.methods if m.visibility == "private"}
+        # F-0178 round 2: the contract's property names (see _scoped_body).
+        self.props = frozenset(p.name for p in (contract.properties or []))
         # Helper exits, by helper name and the taint level of each parameter.
         self.helper_exits: dict[tuple, frozenset[int]] = {}
         self.in_progress: set[str] = set()
@@ -393,8 +569,9 @@ class _SourceGates:
         if key in self.return_in_progress:
             return NONE
         self.return_in_progress.add(key)
-        locals_ = _collect_locktime_locals(m.body, params, self._helper_return)
-        levels = [_expr_level(r, locals_, self._helper_return) for r in _return_expressions(m.body)]
+        body = _scoped_body(m, self.props)
+        locals_ = _collect_locktime_locals(body, _seed_params(m, params), self._helper_return)
+        levels = [_expr_level(r, locals_, self._helper_return) for r in _return_expressions(body)]
         self.return_in_progress.discard(key)
         if all(lv == NONE for lv in levels):
             lv = NONE
@@ -407,8 +584,9 @@ class _SourceGates:
 
     def exits(self, method, params: dict[str, int]) -> frozenset[int]:
         saved = self.locals
-        self.locals = _collect_locktime_locals(method.body, params, self._helper_return)
-        live, returned = self._stmts(method.body, FRESH)
+        body = _scoped_body(method, self.props)
+        self.locals = _collect_locktime_locals(body, _seed_params(method, params), self._helper_return)
+        live, returned = self._stmts(body, FRESH)
         self.locals = saved
         return live | returned
 
@@ -474,13 +652,21 @@ class _SourceGates:
                 s = self._expr(a, s)
             if _is_call_to(e, "assert") and e.args and self._asserted_pin(e.args[0]):
                 return or_all(s, P)
-            callee = e.callee
-            name = callee.property if isinstance(callee, (PropertyAccessExpr, MemberExpr)) else None
+            # A bare ``h(...)`` resolves to the private method first, as the ANF
+            # lowerer resolves it (F-0175): it is how the Solidity, Move, Java,
+            # Go, Rust, Python and Zig surfaces spell a helper call.
+            name = _helper_call_name(e)
             helper = self.privates.get(name) if name is not None else None
             if helper is not None:
                 return compose(s, self._helper(helper, [self._level(a) for a in e.args]))
             return s
         if isinstance(e, BinaryExpr):
+            # The right operand of && / || runs on some paths only: union the
+            # paths that skip it with the paths through it, as the ternary case
+            # does (F-0175 review B2). Otherwise a pin helper there pinned every path.
+            if e.op in ("&&", "||"):
+                left = self._expr(e.left, states)
+                return left | self._expr(e.right, left)
             s = self._expr(e.right, self._expr(e.left, states))
             return or_all(s, G) if self._compare(e) == "gate" else s
         if isinstance(e, (UnaryExpr, IncrementExpr, DecrementExpr)):

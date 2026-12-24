@@ -11,6 +11,7 @@
 // ---------------------------------------------------------------------------
 
 import { PrivateKey, TransactionSignature, Hash, Transaction, Script, BigNumber } from '@bsv/sdk';
+import { findCodesepOffsets } from './contract.js';
 
 /** SIGHASH_ALL | SIGHASH_FORKID — the default BSV sighash type. */
 const SIGHASH_ALL_FORKID = 0x41;
@@ -105,6 +106,27 @@ function buildOpPushTxPreimage(
   sigHashType: number,
 ): number[] {
   const tx = typeof txOrHex === 'string' ? Transaction.fromHex(txOrHex) : txOrHex;
+
+  // F-0321: these used to be passed through unchecked. A negative or
+  // past-the-end index crashed on `undefined.sourceTXID`; a negative amount and
+  // a sighash type without FORKID (or above one byte, whose appended flag byte
+  // was masked: 0x141 -> 0x41) reached @bsv/sdk.
+  if (!Number.isInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
+    throw new Error(
+      `computeOpPushTx: input index ${inputIndex} out of range (${tx.inputs.length} inputs)`,
+    );
+  }
+  // F-0321: every tier accepts 0 <= satoshis <= 2^63 - 1 (int64). A JS number
+  // is exact only up to 2^53 - 1, so this tier stops at Number.MAX_SAFE_INTEGER
+  // (above it @bsv/sdk used to throw its own "larger than 2 ^ 53" error).
+  if (!Number.isSafeInteger(satoshis) || satoshis < 0) {
+    throw new Error(
+      `computeOpPushTx: satoshis ${satoshis} is not an integer in [0, Number.MAX_SAFE_INTEGER]`,
+    );
+  }
+  if (!Number.isInteger(sigHashType) || sigHashType < 0 || sigHashType > 0xff || (sigHashType & 0x40) === 0) {
+    throw new Error(`computeOpPushTx: sighash type ${sigHashType} is not a one-byte FORKID type`);
+  }
   const input = tx.inputs[inputIndex]!;
 
   const otherInputs = tx.inputs
@@ -132,6 +154,15 @@ function buildOpPushTxPreimage(
   // If OP_CODESEPARATOR is present, use only the script after it as scriptCode.
   // The separator byte itself (0xab) is excluded from the scriptCode.
   let scriptCode = subscript;
+  // F-0322: undefined and -1 are the only "no separator" values. An index
+  // below -1 made the trim position negative and String.slice() then returned
+  // the subscript's TAIL; a fractional one produced an odd hex offset.
+  if (codeSeparatorIndex !== undefined && (!Number.isInteger(codeSeparatorIndex) || codeSeparatorIndex < -1)) {
+    throw new Error(
+      `computeOpPushTx: codeSeparatorIndex ${codeSeparatorIndex} is not an integer >= -1 ` +
+        '(use -1 or omit it for no separator)',
+    );
+  }
   if (codeSeparatorIndex !== undefined) {
     // Each byte is 2 hex chars. Skip past the separator byte (+1 byte = +2 hex chars).
     // R-178: String.slice() past the end returns '', so an out-of-range index
@@ -155,6 +186,17 @@ function buildOpPushTxPreimage(
     if (!scriptCode) {
       throw new Error(
         `computeOpPushTx: refusing to build a preimage for input ${inputIndex} with an empty subscript (scriptCode)`,
+      );
+    }
+
+    // X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+    // subscript at a place the node never does, so the preimage commits to a
+    // scriptCode the node never computes. The index must be one of the
+    // separators the opcode walk finds (a 0xab inside push data is data).
+    // -1 reaches this block too and means "no separator": it is exempt.
+    if (codeSeparatorIndex !== -1 && !findCodesepOffsets(subscript).includes(codeSeparatorIndex)) {
+      throw new Error(
+        `computeOpPushTx: codeSeparatorIndex ${codeSeparatorIndex} is not an OP_CODESEPARATOR in the subscript`,
       );
     }
   }

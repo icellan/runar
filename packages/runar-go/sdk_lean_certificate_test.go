@@ -87,7 +87,7 @@ func TestVerifyContractInstanceCoverageLevels(t *testing.T) {
 		ABI: ABI{
 			Constructor: ABIConstructor{Params: []ABIParam{{Name: "count", Type: "bigint"}}},
 		},
-		StateFields: []StateField{{Name: "count", Type: "bigint", Index: 0}},
+		StateFields: []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}},
 		LeanCertificate: &LeanCertificate{
 			Theorem:           cert.Theorem,
 			Deployment:        "direct",

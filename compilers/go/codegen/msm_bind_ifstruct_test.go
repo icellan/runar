@@ -203,3 +203,125 @@ func TestMSMBind_PublicInputIsReducedModR(t *testing.T) {
 		})
 	}
 }
+
+// runUnpinnedMSMBind executes emitWAGroth16MSMBind (every IC slot = G, nothing
+// pinned) on the go-sdk interpreter with the given witness-supplied public
+// inputs and a claimed prepared_inputs point (accX, accY), and returns the
+// script's verdict. It is the same harness the acceptance tests above use, but
+// with the claimed accumulator as a free parameter so that wrong claims can be
+// tried against the same witnesses.
+func runUnpinnedMSMBind(t *testing.T, pub [5]*big.Int, accX, accY *big.Int) error {
+	t.Helper()
+	genG := [2]*big.Int{big.NewInt(1), big.NewInt(2)}
+	config := Groth16Config{
+		IC: [6][2]*big.Int{genG, genG, genG, genG, genG, genG},
+	}
+
+	var ops []StackOp
+	ops = append(ops, pushBigInt(bn254FieldP))
+	for _, v := range pub {
+		ops = append(ops, pushBigInt(v))
+	}
+	ops = append(ops, pushBigInt(accX), pushBigInt(accY))
+
+	initNames := []string{
+		"_qbot_p",
+		"_pub_0", "_pub_1", "_pub_2", "_pub_3", "_pub_4",
+		"_pi_x", "_pi_y",
+	}
+	emit := func(op StackOp) { ops = append(ops, op) }
+	tracker := NewBN254Tracker(initNames, emit)
+	tracker.qAtBottom = true
+	tracker.primeCacheActive = true
+
+	emitWAGroth16MSMBind(tracker, config)
+
+	for len(tracker.nm) > 0 {
+		tracker.drop()
+	}
+	ops = append(ops, opcode("OP_1"))
+	return buildAndExecute(t, ops)
+}
+
+// kG returns k·G (k reduced mod r) as affine big.Ints, computed with gnark.
+func kG(k *big.Int) (*big.Int, *big.Int) {
+	_, _, g1, _ := bn254.Generators()
+	var p bn254.G1Affine
+	p.ScalarMultiplication(&g1, new(big.Int).Mod(k, bn254CurveR))
+	var x, y big.Int
+	p.X.BigInt(&x)
+	p.Y.BigInt(&y)
+	return &x, &y
+}
+
+// TestMSMBind_UnpinnedRejectsWrongAccumulator — F-0884 (CL-GAP-286).
+//
+// The unpinned acceptance tests above only ever hand the bind the CORRECT
+// accumulator, and the gk_bug_007 negatives are all stopped by the
+// add-collision guard. A bind that kept that guard but dropped the final
+// comparison of its computed accumulator with the claimed (_pi_x, _pi_y)
+// would pass every one of them. Here each witness is run with the correct
+// accumulator (control: must accept, proving the harness can accept) and with
+// wrong claims that must each fail:
+//
+//   - (total+1)·G: off by exactly one IC contribution;
+//   - the negated point (x, p-y): same x, wrong y, catching an x-only compare;
+//   - for pub0 = 2^256-3r+5, 6·G: the answer the unreduced ladder used to bind
+//     (5·IC[1] instead of (k mod r)·IC[1]), so an un-reduced bind is rejected.
+//
+// Proves: the compiled bind rejects these specific wrong accumulators for
+// these witnesses. Does NOT prove: rejection of every wrong point, the
+// pinned-input path (msm_bind_pinned_test.go) or anything about the pairing.
+func TestMSMBind_UnpinnedRejectsWrongAccumulator(t *testing.T) {
+	r := new(big.Int).Set(bn254CurveR)
+	two256 := new(big.Int).Lsh(big.NewInt(1), 256)
+	bit256 := new(big.Int).Sub(two256, new(big.Int).Mul(r, big.NewInt(3)))
+	bit256.Add(bit256, big.NewInt(5))
+	z := func() *big.Int { return big.NewInt(0) }
+
+	cases := []struct {
+		name string
+		pub  [5]*big.Int
+	}{
+		{"sp1_shape_zero_skip", [5]*big.Int{big.NewInt(7), big.NewInt(11), z(), big.NewInt(13), z()}},
+		{"pub0=r", [5]*big.Int{new(big.Int).Set(r), z(), z(), z(), z()}},
+		{"pub0=2^256-3r+5", [5]*big.Int{bit256, z(), z(), z(), z()}},
+		{"pub0=r+7", [5]*big.Int{new(big.Int).Add(r, big.NewInt(7)), big.NewInt(11), z(), big.NewInt(13), z()}},
+		{"pub1=-1", [5]*big.Int{big.NewInt(3), big.NewInt(-1), z(), z(), z()}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// total = 1 + Σ (pub_i mod r): the SDK's view of msm = total·G.
+			total := big.NewInt(1)
+			for _, v := range tc.pub {
+				total.Add(total, new(big.Int).Mod(v, r))
+			}
+
+			okX, okY := kG(total)
+			if err := runUnpinnedMSMBind(t, tc.pub, okX, okY); err != nil {
+				t.Fatalf("control failed: the correct accumulator was rejected: %v", err)
+			}
+
+			plusX, plusY := kG(new(big.Int).Add(total, big.NewInt(1)))
+			if err := runUnpinnedMSMBind(t, tc.pub, plusX, plusY); err == nil {
+				t.Errorf("bind accepted (total+1)·G as the accumulator")
+			}
+
+			negY := new(big.Int).Sub(bn254FieldP, okY)
+			if err := runUnpinnedMSMBind(t, tc.pub, okX, negY); err == nil {
+				t.Errorf("bind accepted the negated accumulator (x, p-y)")
+			}
+		})
+	}
+
+	t.Run("pub0=2^256-3r+5_unreduced_ladder_answer", func(t *testing.T) {
+		pub := [5]*big.Int{bit256, z(), z(), z(), z()}
+		// The unreduced ladder never read bit 256 and bound 5·IC[1], so its
+		// accumulator is (1+5)·G = 6·G, not the SDK's (1 + (k mod r))·G.
+		x, y := kG(big.NewInt(6))
+		if err := runUnpinnedMSMBind(t, pub, x, y); err == nil {
+			t.Errorf("bind accepted 6·G for pub0 = 2^256-3r+5 (the unreduced-ladder answer)")
+		}
+	})
+}

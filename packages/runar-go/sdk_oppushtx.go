@@ -56,13 +56,20 @@ func ComputeOpPushTxWithCodeSep(txHex string, inputIndex int, subscript string, 
 // preimage shared by ComputeOpPushTxWithSigHash and
 // ComputeOpPushTxPreimageWithSigHash (N-253).
 func opPushTxPreimageForInput(txHex string, inputIndex int, subscript string, satoshis int64, codeSeparatorIndex int, flag sighash.Flag) (*transaction.Transaction, []byte, error) {
-	tx, err := transaction.NewTransactionFromHex(txHex)
+	tx, err := parseRawTxBounded(txHex)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse transaction: %w", err)
 	}
 
-	if inputIndex >= len(tx.Inputs) {
+	// F-0321: a negative index used to reach tx.Inputs[-1] and panic.
+	if inputIndex < 0 || inputIndex >= len(tx.Inputs) {
 		return nil, nil, fmt.Errorf("input index %d out of range (%d inputs)", inputIndex, len(tx.Inputs))
+	}
+
+	// F-0321: a negative value used to be cast to uint64 and committed to the
+	// preimage as an amount near 2^64.
+	if satoshis < 0 {
+		return nil, nil, fmt.Errorf("compute_op_push_tx: satoshis %d is negative", satoshis)
 	}
 
 	// N-041: the subscript is the locking script of the UTXO being spent (e.g.
@@ -74,11 +81,26 @@ func opPushTxPreimageForInput(txHex string, inputIndex int, subscript string, sa
 
 	// If OP_CODESEPARATOR is present, use only the script after it as scriptCode.
 	scriptCode := subscript
+	// F-0322: -1 is the only "no separator" value. Anything below it used to be
+	// treated as "no separator" too, signing the untrimmed subscript.
+	if codeSeparatorIndex < -1 {
+		return nil, nil, fmt.Errorf(
+			"compute_op_push_tx: codeSeparatorIndex %d is negative (use -1 for no separator)",
+			codeSeparatorIndex)
+	}
 	if codeSeparatorIndex >= 0 {
 		// Each byte is 2 hex chars. Skip past the separator byte (+1 byte = +2 hex chars).
 		// R-178: this slice used to panic with "slice bounds out of range" when
 		// the index was past the end — a fund-moving primitive taking down the
 		// caller's process instead of reporting a bad input.
+		// F-0322: compare before any arithmetic. (idx+1)*2 overflowed for an
+		// index near math.MaxInt, wrapping trimPos to 0 (untrimmed subscript
+		// signed) or to a negative slice bound (panic).
+		if codeSeparatorIndex >= len(subscript)/2 {
+			return nil, nil, fmt.Errorf(
+				"compute_op_push_tx: codeSeparatorIndex %d is past the end of the subscript (%d bytes)",
+				codeSeparatorIndex, len(subscript)/2)
+		}
 		trimPos := (codeSeparatorIndex + 1) * 2
 		if trimPos > len(subscript) {
 			return nil, nil, fmt.Errorf(
@@ -95,6 +117,23 @@ func opPushTxPreimageForInput(txHex string, inputIndex int, subscript string, sa
 		// message.
 		if scriptCode == "" {
 			return nil, nil, fmt.Errorf("compute_op_push_tx: refusing to build a preimage for input %d with an empty subscript (scriptCode)", inputIndex)
+		}
+
+		// X-0043: an in-range index that is not an OP_CODESEPARATOR trims the
+		// subscript at a place the node never does, so the preimage commits to
+		// a scriptCode the node never computes. The index must be one of the
+		// separators the opcode walk finds (a 0xab inside push data is data).
+		isSeparator := false
+		for _, off := range findCodesepOffsets(subscript) {
+			if off == codeSeparatorIndex {
+				isSeparator = true
+				break
+			}
+		}
+		if !isSeparator {
+			return nil, nil, fmt.Errorf(
+				"compute_op_push_tx: codeSeparatorIndex %d is not an OP_CODESEPARATOR in the subscript",
+				codeSeparatorIndex)
 		}
 	}
 
@@ -118,6 +157,21 @@ func opPushTxPreimageForInput(txHex string, inputIndex int, subscript string, sa
 	return tx, preimage, nil
 }
 
+// opPushTxSigHashFlag maps the caller's sighash type to the flag the preimage
+// is built under. 0 means the default ALL|FORKID. F-0321: any other value must
+// be one byte with the FORKID bit set; a type without FORKID (e.g. 0x01) can
+// never satisfy a BSV node, and a value above 0xff used to be silently masked
+// (0x141 became 0x41) instead of refused.
+func opPushTxSigHashFlag(sigHashType int) (sighash.Flag, error) {
+	if sigHashType == 0 {
+		return sighash.AllForkID, nil
+	}
+	if sigHashType < 0 || sigHashType > 0xff || sigHashType&int(sighash.ForkID) == 0 {
+		return 0, fmt.Errorf("compute_op_push_tx: sighash type 0x%x is not a one-byte FORKID type", sigHashType)
+	}
+	return sighash.Flag(sigHashType), nil
+}
+
 // opPushTxSign signs the BIP-143 sighash with the OP_PUSH_TX key (k=1). A
 // package-level seam so a test can count signing calls (N-253).
 var opPushTxSign = func(sigHash []byte) (*ec.Signature, error) {
@@ -131,10 +185,10 @@ var opPushTxSign = func(sigHash []byte) (*ec.Signature, error) {
 // declared @sighash mode or the on-chain binding fails to verify. Pass 0 or
 // 0x41 for the default ALL|FORKID.
 func ComputeOpPushTxWithSigHash(txHex string, inputIndex int, subscript string, satoshis int64, codeSeparatorIndex int, sigHashType int) ([]byte, []byte, error) {
-	if sigHashType == 0 {
-		sigHashType = int(sighash.AllForkID)
+	flag, err := opPushTxSigHashFlag(sigHashType)
+	if err != nil {
+		return nil, nil, err
 	}
-	flag := sighash.Flag(sigHashType & 0xff)
 
 	tx, preimage, err := opPushTxPreimageForInput(txHex, inputIndex, subscript, satoshis, codeSeparatorIndex, flag)
 	if err != nil {
@@ -172,10 +226,10 @@ func ComputeOpPushTxWithSigHash(txHex string, inputIndex int, subscript string, 
 // script has no slot for one, so the stateful PrepareCall path uses this
 // instead of signing and discarding a signature.
 func ComputeOpPushTxPreimageWithSigHash(txHex string, inputIndex int, subscript string, satoshis int64, codeSeparatorIndex int, sigHashType int) ([]byte, error) {
-	if sigHashType == 0 {
-		sigHashType = int(sighash.AllForkID)
+	flag, err := opPushTxSigHashFlag(sigHashType)
+	if err != nil {
+		return nil, err
 	}
-	flag := sighash.Flag(sigHashType & 0xff)
 	_, preimage, err := opPushTxPreimageForInput(txHex, inputIndex, subscript, satoshis, codeSeparatorIndex, flag)
 	return preimage, err
 }

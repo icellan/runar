@@ -146,7 +146,15 @@ pub fn validateSighashUsage(
             if (is_mutate_only_auto_continuation) {
                 // Sound (see above): nothing to report.
             } else if (committed > 1) {
-                try err(allocator, out, loc, "@sighash {s}: SINGLE commits ONLY to the output at this input's index, but this method binds {d} outputs ({d} addOutput + {d} addDataOutput). Outputs beyond the same-index one are uncommitted and attacker-controllable. A SINGLE covenant must bind exactly one same-index output.", .{ label, committed, scan.state_output_count, scan.data_output_count });
+                try err(allocator, out, loc, "@sighash {s}: SINGLE commits ONLY to the output at this input's index, but this method binds {d} outputs ({d} addOutput + {d} addDataOutput{s}). Outputs beyond the same-index one are uncommitted and attacker-controllable. A SINGLE covenant must bind exactly one same-index output.", .{
+                    label,
+                    committed,
+                    scan.state_output_count,
+                    scan.data_output_count,
+                    // F-0633: name the auto-injected continuation, as the six
+                    // other tiers do, when it is one of the counted outputs.
+                    if (state_outputs > scan.state_output_count) " + state continuation" else "",
+                });
             } else if (committed == 1) {
                 try warn(allocator, out, loc, "@sighash {s}: SINGLE commits ONLY to the output at this input's index. This method binds exactly one output there, which is sound ONLY if that output carries the FULL protected value — SINGLE does not pin the amount, so a short-changed same-index output cannot be caught at compile time. Ensure the caller places the fully-valued output at this input's index.", .{label});
             }

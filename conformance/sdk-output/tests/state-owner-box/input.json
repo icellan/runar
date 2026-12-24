@@ -46,6 +46,7 @@
         "name": "owner",
         "type": "PubKey",
         "index": 0,
+        "ctorParamIndex": 0,
         "encoding": "raw",
         "byteLength": 33,
         "byteOffset": 0,

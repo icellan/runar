@@ -27,6 +27,9 @@ import runar.compiler.passes.Peephole;
 import runar.compiler.passes.PassLocation;
 import runar.compiler.passes.StackLower;
 import runar.compiler.passes.ContinuationBinding;
+import runar.compiler.passes.IRInputLimits;
+import runar.compiler.passes.IrRefScope;
+import runar.compiler.passes.MethodCallTargets;
 import runar.compiler.passes.StatefulScaffold;
 import runar.compiler.passes.Typecheck;
 import runar.compiler.passes.Validate;
@@ -62,6 +65,13 @@ public final class Cli {
 
     private final PrintStream out;
     private final PrintStream err;
+    /**
+     * F-0164: set by {@link #compileIr}. Every stack lowering of an IR-input
+     * program then runs S1 (unique property names) right after
+     * {@code StackLower.run}, so a refusal lowering raises (an unknown builtin
+     * such as bn254MultiPairing3) keeps its own message.
+     */
+    private boolean irInput;
 
     public Cli(PrintStream out, PrintStream err) {
         this.out = out;
@@ -99,15 +109,41 @@ public final class Cli {
         }
 
         if (parsed.ir != null) {
-            return compileIr(parsed);
+            // F-0590: these flags only act on a source compile. They used to be
+            // accepted on --ir and ignored (--parse-only printed the IR, exit 0;
+            // --emit-ir-to wrote nothing). Same sentences as the Go, Rust,
+            // Python and Ruby CLIs.
+            if (parsed.parseOnly) {
+                err.println("--parse-only requires --source");
+                return 2;
+            }
+            if (parsed.emitIrTo != null) {
+                err.println("--emit-ir-to requires --source");
+                return 2;
+            }
+            return guardCanonicalJson(() -> compileIr(parsed));
         }
 
         if (parsed.source != null) {
-            return compileSource(parsed);
+            return guardCanonicalJson(() -> compileSource(parsed));
         }
 
         printUsage(out);
         return 2;
+    }
+
+    /**
+     * F-0591: canonical JSON refuses an unpaired surrogate and over-size
+     * strings / output. Report that as a diagnostic (exit 65, like the other
+     * input refusals) instead of an uncaught stack trace.
+     */
+    private int guardCanonicalJson(java.util.function.IntSupplier compile) {
+        try {
+            return compile.getAsInt();
+        } catch (Jcs.CanonicalJsonException e) {
+            err.println("runar-java: " + e.getMessage());
+            return 65;
+        }
     }
 
     // ---------------------------------------------------------------
@@ -228,6 +264,17 @@ public final class Cli {
             return 70;
         }
 
+        // --emit-ir-to writes the SAME bytes --emit-ir prints to a file and
+        // then CONTINUES (like --emit-source-map below), so `--source X --hex
+        // --emit-ir-to Y` yields both artefacts from one process. The
+        // conformance runner uses this to halve its compiler spawns. F-0590: it
+        // runs before the --emit-artifact and --emit-ir early returns, which
+        // used to skip it.
+        if (parsed.emitIrTo != null) {
+            int rc = writeIrTo(anf, parsed.emitIrTo);
+            if (rc != 0) return rc;
+        }
+
         // GAP-002: --emit-source-map writes {"mappings":[...]} to the path.
         // Runs INDEPENDENTLY of --emit-ir / --hex so a single invocation
         // can produce both artefacts (e.g. `--hex --emit-source-map=...`).
@@ -250,15 +297,6 @@ public final class Cli {
         if (parsed.emitIr) {
             out.println(Jcs.stringify(anf));
             return 0;
-        }
-
-        // --emit-ir-to writes the SAME bytes --emit-ir prints to a file and
-        // then CONTINUES (like --emit-source-map above), so `--source X --hex
-        // --emit-ir-to Y` yields both artefacts from one process. The
-        // conformance runner uses this to halve its compiler spawns.
-        if (parsed.emitIrTo != null) {
-            int rc = writeIrTo(anf, parsed.emitIrTo);
-            if (rc != 0) return rc;
         }
 
         if (parsed.hex) {
@@ -318,7 +356,7 @@ public final class Cli {
 
     private int writeSourceMap(AnfProgram anf, String path) {
         try {
-            StackProgram stack = StackLower.run(anf);
+            StackProgram stack = lowerChecked(anf);
             StackProgram optimised = Peephole.run(stack);
             Emit.EmitResultWithSourceMap result = Emit.runResultWithSourceMap(optimised);
             StringBuilder b = new StringBuilder(64 + 80 * result.sourceMap().size());
@@ -356,6 +394,14 @@ public final class Cli {
         String irPath = parsed.ir;
         String json;
         try {
+            // F-0673: bound the READ, not just the parse. AnfLoader.parse runs the
+            // same guard, but only after the whole file is already on the heap.
+            long size = Files.size(Path.of(irPath));
+            if (size > IRInputLimits.MAX_IR_BYTES) {
+                err.println("runar-java: ir parse error: "
+                    + IRInputLimits.sizeExceededMessage(IRInputLimits.MAX_IR_BYTES, size));
+                return 65;
+            }
             json = Files.readString(Path.of(irPath));
         } catch (IOException e) {
             err.println("runar-java: failed to read " + irPath + ": " + e.getMessage());
@@ -367,6 +413,24 @@ public final class Cli {
             anf = AnfLoader.parse(json);
         } catch (RuntimeException e) {
             err.println("runar-java: ir parse error: " + e.getMessage());
+            return 65;
+        }
+        // F-0164 S2: every operand names an earlier binding on its path. Run
+        // here, after the loader's own rules (the last of which is D25), and
+        // not inside AnfLoader.parse, whose unit tests parse semantically
+        // incomplete fragments. S1 runs after stack lowering (lowerChecked),
+        // or below for the branches that never lower.
+        irInput = true;
+        try {
+            // F-0173: a method_call must name a private method (or
+            // getStateScript); see MethodCallTargets. Here, beside F-0164 S2,
+            // for the same reason: AnfLoader's unit tests parse fragments.
+            MethodCallTargets.check(anf.methods());
+            // F-0409 S3: a private method's parameter named like a property.
+            IrRefScope.checkHelperParamNames(anf.properties(), anf.methods());
+            IrRefScope.checkRefScope(anf.methods());
+        } catch (RuntimeException e) {
+            err.println("runar-java: ir validation error: " + e.getMessage());
             return 65;
         }
 
@@ -401,6 +465,19 @@ public final class Cli {
                 parsed.verifyLean, parsed.verifyLeanDirect, /* disableConstantFolding */ true);
             if (rc != 0) return rc;
             if (!parsed.emitIr && !parsed.hex) return 0;
+        }
+
+        if (parsed.emitIr || !parsed.hex) {
+            // F-0164 S1 for the branches that echo the IR without lowering it.
+            // --emit-ir wins over --hex below, so `--emit-ir --hex` (either
+            // order) echoes too and must be checked here; --hex alone lowers
+            // first (lowerChecked), keeping lowering's own refusals ahead.
+            try {
+                IrRefScope.checkUniquePropertyNames(anf.properties());
+            } catch (RuntimeException e) {
+                err.println("runar-java: ir validation error: " + e.getMessage());
+                return 65;
+            }
         }
 
         if (parsed.emitIr) {
@@ -448,7 +525,7 @@ public final class Cli {
             boolean verifyLean, boolean verifyLeanDirect, boolean disableConstantFolding) {
         PassLocation.clear();
         try {
-            StackProgram stack = StackLower.run(anf);
+            StackProgram stack = lowerChecked(anf);
             StackProgram optimised = Peephole.run(stack);
             Emit.EmitResultFull emit = Emit.runResultFull(optimised);
 
@@ -459,8 +536,12 @@ public final class Cli {
             // every other tier's assembler does — see StateFieldRegroup#runCtor.
             List<StateFieldRegroup.Grouped> ctorProps = StateFieldRegroup.runCtor(anf.properties());
             // State fields: the mutable properties. `index` is the property's
-            // position in declaration order (matching constructor arg order),
-            // NOT a sequential mutable counter — the SDK relies on that.
+            // declaration position among ALL (expanded) properties, initialized
+            // ones included — ordering only, NOT a constructor-argument
+            // position. The constructor-argument position is `ctorParamIndex`
+            // (F-0182), emitted right after `index` exactly when the field has
+            // no initialValue: the number of earlier properties without an
+            // initialValue, the leaves of one FixedArray counted once (ctorParamIndexOf).
             // N-086: a FixedArray property's expanded scalar leaves (pass 3b)
             // are regrouped back into one `fixedArray`-tagged entry here, the
             // way every other tier's assembler does — see StateFieldRegroup.
@@ -470,6 +551,9 @@ public final class Cli {
                 sb.append("{\"name\": ").append(jsonString(sf.name()))
                     .append(", \"type\": ").append(jsonString(sf.type()))
                     .append(", \"index\": ").append(sf.index());
+                if (sf.initialValue() == null) {
+                    sb.append(", \"ctorParamIndex\": ").append(ctorParamIndexOf(anf.properties(), sf.index()));
+                }
                 if (sf.initialValue() != null) {
                     sb.append(", \"initialValue\": ").append(Jcs.stringify(sf.initialValue()));
                 }
@@ -765,10 +849,17 @@ public final class Cli {
         return anf;
     }
 
+    /** StackLower.run, then F-0164 S1 when the program came from {@code --ir}. */
+    private StackProgram lowerChecked(AnfProgram anf) {
+        StackProgram stack = StackLower.run(anf);
+        if (irInput) IrRefScope.checkUniquePropertyNames(anf.properties());
+        return stack;
+    }
+
     private int emitHex(AnfProgram anf, boolean verifyLean, boolean verifyLeanDirect, boolean disableConstantFolding) {
         PassLocation.clear();
         try {
-            StackProgram stack = StackLower.run(anf);
+            StackProgram stack = lowerChecked(anf);
             StackProgram optimised = Peephole.run(stack);
             String hex = Emit.run(optimised);
             if (verifyLean) {
@@ -1170,5 +1261,31 @@ public final class Cli {
         CliError(String msg) {
             super(msg);
         }
+    }
+
+    /**
+     * F-0182: the {@code abi.constructor.params} position of the argument that
+     * seeds the property at {@code index}: the deploy-time properties (no
+     * initialValue) declared before it, counting the expanded leaves of one
+     * FixedArray (consecutive properties whose outermost chain level names the
+     * same base) as ONE grouped parameter. No source frontend makes a
+     * FixedArray deploy-time, so the grouping only matters for a hand-built IR.
+     */
+    static int ctorParamIndexOf(java.util.List<runar.compiler.ir.anf.AnfProperty> props, int index) {
+        int n = 0;
+        for (int j = 0; j < Math.min(index, props.size()); j++) {
+            if (props.get(j).initialValue() != null) continue;
+            String b = chainBase(props.get(j));
+            if (b != null && j > 0 && props.get(j - 1).initialValue() == null && b.equals(chainBase(props.get(j - 1)))) {
+                continue;
+            }
+            n++;
+        }
+        return n;
+    }
+
+    private static String chainBase(runar.compiler.ir.anf.AnfProperty p) {
+        var chain = p.syntheticArrayChain();
+        return chain == null || chain.isEmpty() ? null : chain.get(0).base();
     }
 }

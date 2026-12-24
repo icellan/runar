@@ -41,7 +41,7 @@ import {
   Spend,
 } from '@bsv/sdk';
 import type { RunarContract } from './contract.js';
-import { encodeArg, encodePushData, encodeScriptNumber } from './contract.js';
+import { encodeArg, encodePushData, encodeScriptNumber, typedArgProblem } from './contract.js';
 import { assertFixedWidthValue } from './state.js';
 import type { Signer } from './signers/index.js';
 import type { UTXO } from './types.js';
@@ -284,6 +284,16 @@ function resolveUnlockMethod(inp: MultiContractCallInput, label: string) {
       `${label}: method '${inp.method}' expects ${userParams.length} args, got ${inp.args.length}`,
     );
   }
+  // F-0162: numeric / boolean args take native values (nulls of the
+  // auto-resolved types are handled where the unlock is built).
+  for (let a = 0; a < userParams.length; a++) {
+    const problem = typedArgProblem(userParams[a]!.type, inp.args[a], false);
+    if (problem !== null) {
+      throw new Error(
+        `${label}: method '${inp.method}' arg '${userParams[a]!.name}' (${userParams[a]!.type}) ${problem}`,
+      );
+    }
+  }
   if (methodNeedsChange && !inp.changePKH) {
     throw new Error(
       `${label}: method '${inp.method}' requires \`changePKH\` (ABI declares _changePKH)`,
@@ -296,7 +306,7 @@ function resolveUnlockMethod(inp: MultiContractCallInput, label: string) {
   }
   return {
     artifact, publicMethods, methodIndex, method, userParams,
-    methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart,
+    methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart, isStateful,
   };
 }
 
@@ -342,7 +352,7 @@ async function unlockForInput(
 ): Promise<{ unlockingScript: string; preimage: string; ambiguousZeroChange: boolean }> {
   const {
     publicMethods, methodIndex, userParams,
-    methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart,
+    methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart, isStateful,
   } = resolveUnlockMethod(inp, label);
 
   let ambiguousZeroChange = false;
@@ -363,7 +373,6 @@ async function unlockForInput(
 
   // Resolve user args; sign null Sig params over the trimmed subscript.
   let argsHex = '';
-  let preimageInArgs = false;
   for (let a = 0; a < userParams.length; a++) {
     let value = inp.args[a];
     if (userParams[a]!.type === 'Sig' && value === null) {
@@ -377,7 +386,6 @@ async function unlockForInput(
     // arg (null); it resolves to the preimage computed above.
     if (userParams[a]!.type === 'SigHashPreimage' && value === null) {
       value = preimageHex;
-      preimageInArgs = true;
     }
     // This low-level surface only auto-resolves null `Sig` and
     // SigHashPreimage params. A null of
@@ -406,10 +414,14 @@ async function unlockForInput(
   }
   const selectorHex = publicMethods.length > 1 ? encodeScriptNumber(BigInt(methodIndex)) : '';
 
+  // F-0158: only a stateful contract has the hidden trailing txPreimage slot.
+  // A stateless method (incl. a zero-mutable StatefulSmartContract, whose
+  // txPreimage is a user arg) gets its preimage, if it declares one, in place
+  // above, never as an extra trailing push.
   const unlockingScript =
     inp.contract.buildStatefulPrefix('', methodUsesCodePart) +
     argsHex + changeHex + newAmountHex +
-    (preimageInArgs ? '' : encodePushData(preimageHex)) +
+    (isStateful ? encodePushData(preimageHex) : '') +
     selectorHex;
 
   return { unlockingScript, preimage: preimageHex, ambiguousZeroChange };
@@ -505,7 +517,7 @@ export function buildContractUnlockSkeleton(
   const label = 'buildContractUnlockSkeleton';
   const {
     publicMethods, methodIndex, userParams,
-    methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart,
+    methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart, isStateful,
   } = resolveUnlockMethod(input, label);
   const scriptHex = (input.utxo ?? input.contract.getUtxo())?.script ?? input.contract.getLockingScript();
   const subscriptLen = input.contract.getSubscriptForSigning(scriptHex, methodIndex).length / 2;
@@ -513,13 +525,11 @@ export function buildContractUnlockSkeleton(
   const preimagePlaceholder = '00'.repeat(156 + varintLen + subscriptLen);
 
   let argsHex = '';
-  let preimageInArgs = false;
   for (let a = 0; a < userParams.length; a++) {
     let value = input.args[a];
     if (userParams[a]!.type === 'Sig' && value === null) value = '00'.repeat(73);
     if (userParams[a]!.type === 'SigHashPreimage' && value === null) {
       value = preimagePlaceholder;
-      preimageInArgs = true;
     }
     if (value === null || value === undefined) {
       throw new Error(`${label}: arg ${a} (param '${userParams[a]!.name}') is ${value}; pass a concrete value`);
@@ -533,7 +543,7 @@ export function buildContractUnlockSkeleton(
   const unlockingScript =
     input.contract.buildStatefulPrefix('', methodUsesCodePart) +
     argsHex + changeHex + newAmountHex +
-    (preimageInArgs ? '' : encodePushData(preimagePlaceholder)) +
+    (isStateful ? encodePushData(preimagePlaceholder) : '') +
     selectorHex;
   return { unlockingScript, length: unlockingScript.length / 2 };
 }

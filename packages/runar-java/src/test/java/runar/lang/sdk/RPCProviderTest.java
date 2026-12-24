@@ -174,11 +174,12 @@ class RPCProviderTest {
 
     @Test
     void getUtxoExtractsScriptPubKeyAndSatoshis() {
-        String tx = "{\"hex\":\"deadbeef\",\"vout\":["
+        String tx = "{\"txid\":\"" + "ab".repeat(32) + "\",\"hex\":\"deadbeef\",\"vout\":["
             + "{\"value\":0.00012345,\"n\":0,\"scriptPubKey\":{\"hex\":\"76a91400\"}},"
             + "{\"value\":0.5,\"n\":1,\"scriptPubKey\":{\"hex\":\"6a\"}}"
             + "]}";
-        FakeTransport t = new FakeTransport().queue(200, rpcOk(tx));
+        FakeTransport t = new FakeTransport().queue(200, rpcOk(tx))
+            .queue(200, rpcOk("{\"confirmations\":1}")); // gettxout: F-0596 spentness check
         RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
 
         UTXO u = p.getUtxo("ab".repeat(32), 1);
@@ -344,7 +345,8 @@ class RPCProviderTest {
             + "\"blocktime\":1735689600,"
             + "\"hex\":\"deadbeef\""
             + "}");
-        FakeTransport t = new FakeTransport().queue(200, body);
+        FakeTransport t = new FakeTransport().queue(200, body)
+            .queue(200, rpcOk("{\"confirmations\":1}")); // gettxout: F-0596 spentness check
         RPCProvider p = new RPCProvider("http://node", "u", "p", "testnet", false, t);
         UTXO u = p.getUtxo("ab".repeat(32), 0);
         assertNotNull(u);

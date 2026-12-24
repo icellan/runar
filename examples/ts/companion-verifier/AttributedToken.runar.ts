@@ -13,25 +13,34 @@ import type { PubKey, Sig, ByteString } from 'runar-lang';
  *
  * Design rules that make the attributes verifiable:
  *
- *  - **Attributes travel in the code part.** `attestor`, `category`, and
- *    `batchId` are readonly and baked at deploy; every child produced by a
- *    split inherits them byte-for-byte because the children reuse the same
- *    code part.
+ *  - **Attributes travel in the code part.** `attestor` and `category` are
+ *    readonly and baked at deploy; every child produced by a split inherits
+ *    them byte-for-byte because the children reuse the same code part.
+ *    (`batchId` is NOT one: no method reads it, so it is not on-chain.)
  *  - **An attribute only exists on-chain if the contract references it.**
  *    Unreferenced readonly props are eliminated by the compiler. `revoke`
  *    references `attestor` (checkSig) and `category` (enum floor assert)
  *    precisely so both become constructorSlots a downstream verifier can
  *    extract. This is the load-bearing rule of the whole pattern.
  *  - **Amount is divisible; attribution is not.** `split` conserves `amount`
- *    across children; the attribute slots are indivisible provenance.
+ *    across children; the attribute slots are inherited unchanged.
+ *
+ * NOT AUTHENTICATED ISSUANCE: the attribute slots are whatever the deployer
+ * passed to the constructor. Nothing requires the attestor's signature at
+ * mint, so anyone can deploy this exact template naming any public key as
+ * `attestor`, with any amount and status 1. The `attestor` slot is a
+ * revocation key (it authorises `revoke`), not proof that the attestor issued
+ * or approved the token. A verifier that allowlist-matches it (see
+ * CompanionVerifier) learns which key is encoded, nothing more; binding
+ * issuance to the attestor would need a genesis check this example lacks.
  *
  * ATTRIBUTE SLOT ENCODING (fixed-layout template requirement):
  *  - `attestor` is a 33-byte pubkey push -- a fixed-width 33-byte slot.
- *  - `category` is constrained to 1..16 so it always bakes as a SINGLE OP_N
- *    opcode byte (0x51..0x60). 0 would bake as OP_0 (indistinguishable from
- *    an unbaked placeholder); 17+ bakes as a 2-byte push, shifting every
- *    offset after the slot. Fixed-width slots keep the verifier's offsets
- *    compile-time constants.
+ *  - `category` must be 1..16 to bake as a SINGLE OP_N opcode byte (0x51..0x60).
+ *    0 bakes as OP_0 (indistinguishable from an unbaked placeholder); 17+ bakes
+ *    as a multi-byte push, shifting every offset after the slot. That range is
+ *    a DEPLOYER PRECONDITION: nothing enforces it (see the note at end of file).
+ *    Fixed-width slots keep the verifier's offsets compile-time constants.
  *
  * The verifier derives those offsets mechanically from the artifact's
  * verification descriptors (`resolveSlotLayout` / `computeTemplateHash` in
@@ -49,14 +58,15 @@ class AttributedToken extends StatefulSmartContract {
   /** Lifecycle status: 1 = Active, 3 = Retired, 4 = Revoked. Mutable. */
   status: bigint;
 
-  /** ATTRIBUTE SLOT #1: who attested/minted this token. Readonly, baked into
-   *  the code part -- the field a downstream CompanionVerifier extracts and
-   *  checks against its allowlist. */
+  /** ATTRIBUTE SLOT #1: the attestor's revocation key, as chosen by the
+   *  deployer (NOT evidence that this key minted or approved the token).
+   *  Readonly, baked into the code part -- the field a downstream
+   *  CompanionVerifier extracts and checks against its allowlist. */
   readonly attestor: PubKey;
-  /** ATTRIBUTE SLOT #2: category enum (1..16 ONLY -- see encoding note above).
+  /** ATTRIBUTE SLOT #2: category enum (1..16 is a deployer precondition -- see above).
    *  Readonly, baked as a single OP_N opcode byte. */
   readonly category: bigint;
-  /** Batch identity -- hash of genesis metadata. Readonly, inherited by all children. */
+  /** Batch identity -- genesis-metadata hash. Constructor metadata only: unreferenced, so eliminated (NOT on-chain). */
   readonly batchId: ByteString;
 
   constructor(
@@ -87,7 +97,7 @@ class AttributedToken extends StatefulSmartContract {
 
   /**
    * Split: 1 UTXO -> 2 UTXOs. Recipient gets `splitAmount`, owner keeps the
-   * remainder. Amount is conserved; attestor/category/batchId are inherited
+   * remainder. Amount is conserved; attestor/category are inherited
    * automatically because both children reuse this same code part.
    */
   public split(sig: Sig, to: PubKey, splitAmount: bigint, outputSatoshis: bigint) {
@@ -131,3 +141,17 @@ class AttributedToken extends StatefulSmartContract {
     this.addOutput(outputSatoshis, this.owner, this.amount, 4n);
   }
 }
+
+// Deployment notes: what this file does and does not enforce.
+//
+// - Category range. 1..16 is a deployer precondition, not a checked invariant.
+//   The constructor stores any bigint, `revoke` asserts only `category >= 1`,
+//   and the SDK (`resolveSlotLayout`, `RunarContract`) reports the encoding it
+//   finds ('op-0' for 0, 'op-n' for 1..16, 'scriptnum-push' for 17 and up)
+//   rather than refusing a value. Only 1..16 bake as the single OP_N byte that
+//   CompanionVerifier's fixed offsets assume.
+// - batchId. Constructor metadata only. No method reads it, so the compiler
+//   eliminates it: it is not in the locking script, children do not inherit
+//   it on-chain, and no verifier can read it. The committed attributes are
+//   exactly the constructor slots `attestor` and `category`. To make a batch
+//   identity verifiable, a method must reference it (which commits it).

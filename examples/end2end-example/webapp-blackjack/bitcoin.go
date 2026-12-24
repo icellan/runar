@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"sync/atomic"
+	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	crypto "github.com/bsv-blockchain/go-sdk/primitives/hash"
@@ -19,6 +21,9 @@ import (
 )
 
 var rpcID atomic.Int64
+
+// rpcTimeout bounds every upstream RPC (F-1163). A variable so tests can shorten it.
+var rpcTimeout = 30 * time.Second
 
 // OP_PUSH_TX uses a well-known keypair (private key = 1, public key = G)
 // to prove a pushed BIP-143 preimage matches the spending transaction.
@@ -88,9 +93,20 @@ type rpcError struct {
 }
 
 func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
+	return rpcCallContext(context.Background(), method, params...)
+}
+
+// rpcCallContext is rpcCall bound to ctx and to rpcTimeout, whichever ends
+// first (F-1163). The deadline covers the response body read as well as the
+// connection, and the wallet handlers call this while holding the table lock,
+// so a node that never answers costs one bounded error, not a frozen table.
+func rpcCallContext(ctx context.Context, method string, params ...interface{}) (json.RawMessage, error) {
 	if params == nil {
 		params = []interface{}{}
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, rpcTimeout)
+	defer cancel()
 
 	body, _ := json.Marshal(rpcRequest{
 		JSONRPC: "1.0",
@@ -99,7 +115,10 @@ func rpcCall(method string, params ...interface{}) (json.RawMessage, error) {
 		Params:  params,
 	})
 
-	req, _ := http.NewRequest("POST", rpcURL(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", rpcURL(), bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("RPC %s: build request: %w", method, err)
+	}
 	req.SetBasicAuth(rpcUser(), rpcPass())
 	req.Header.Set("Content-Type", "application/json")
 
@@ -257,7 +276,33 @@ func findAllUTXOs(txid, expectedScript string) ([]*UTXO, error) {
 	return utxos, nil
 }
 
+// outputsPaying returns the outputs of the transaction txHex that pay
+// p2pkhHex, as UTXOs under the transaction's own txid. It reads the
+// transaction this app built and broadcast, so it does not depend on a node
+// lookup that can fail or come back empty (F-0220).
+func outputsPaying(txHex, p2pkhHex string) ([]*UTXO, error) {
+	tx, err := transaction.NewTransactionFromHex(txHex)
+	if err != nil {
+		return nil, fmt.Errorf("parse built transaction: %w", err)
+	}
+	txid := tx.TxID().String()
+	var utxos []*UTXO
+	for i, o := range tx.Outputs {
+		if o.LockingScript != nil && o.LockingScript.String() == p2pkhHex {
+			utxos = append(utxos, &UTXO{Txid: txid, Vout: uint32(i), Satoshis: o.Satoshis, Script: p2pkhHex})
+		}
+	}
+	return utxos, nil
+}
+
 func buildFundingTx(funder *Wallet, funderUTXO *UTXO, lockingScriptHex string, contractSats uint64) (string, error) {
+	// The change below is unsigned arithmetic: an input short of the stake
+	// would wrap to ~2^64 and be paid out as change (F-0511).
+	if funderUTXO.Satoshis < contractSats {
+		return "", fmt.Errorf("insufficient funds: input holds %d sats but the contract needs %d",
+			funderUTXO.Satoshis, contractSats)
+	}
+
 	tx := transaction.NewTransaction()
 
 	unlocker, err := p2pkh.Unlock(funder.PrivKey, nil)
@@ -293,7 +338,19 @@ func buildFundingTx(funder *Wallet, funderUTXO *UTXO, lockingScriptHex string, c
 	return tx.String(), nil
 }
 
-func buildDualFundingTx(player, house *Wallet, playerUTXO, houseUTXO *UTXO, lockingScriptHex string, contractSats uint64) (string, error) {
+// buildDualFundingTx locks playerStake + houseStake in the contract and returns
+// each party's change from its OWN input: the player gets playerUTXO minus
+// playerStake, the house gets houseUTXO minus houseStake (F-0076: the change
+// used to be pooled and split 50/50, paying house funds to the player). Like
+// buildFundingTx it pays no fee. A change amount at or below dust is dropped.
+func buildDualFundingTx(player, house *Wallet, playerUTXO, houseUTXO *UTXO, lockingScriptHex string, playerStake, houseStake uint64) (string, error) {
+	if playerUTXO.Satoshis < playerStake {
+		return "", fmt.Errorf("player input %d sats is below the player stake %d", playerUTXO.Satoshis, playerStake)
+	}
+	if houseUTXO.Satoshis < houseStake {
+		return "", fmt.Errorf("house input %d sats is below the house stake %d", houseUTXO.Satoshis, houseStake)
+	}
+
 	tx := transaction.NewTransaction()
 
 	playerUnlocker, err := p2pkh.Unlock(player.PrivKey, nil)
@@ -317,20 +374,18 @@ func buildDualFundingTx(player, house *Wallet, playerUTXO, houseUTXO *UTXO, lock
 		return "", fmt.Errorf("parse lock script: %w", err)
 	}
 	tx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      contractSats,
+		Satoshis:      playerStake + houseStake,
 		LockingScript: lockScript,
 	})
 
-	changeSats := playerUTXO.Satoshis + houseUTXO.Satoshis - contractSats
-	if changeSats > 546 {
-		playerChange := changeSats / 2
-		houseChange := changeSats - playerChange
-
+	if playerChange := playerUTXO.Satoshis - playerStake; playerChange > 546 {
 		playerChangeScript, _ := script.NewFromHex(player.P2PKH)
 		tx.AddOutput(&transaction.TransactionOutput{
 			Satoshis:      playerChange,
 			LockingScript: playerChangeScript,
 		})
+	}
+	if houseChange := houseUTXO.Satoshis - houseStake; houseChange > 546 {
 		houseChangeScript, _ := script.NewFromHex(house.P2PKH)
 		tx.AddOutput(&transaction.TransactionOutput{
 			Satoshis:      houseChange,
@@ -475,7 +530,25 @@ func broadcastTx(txHex string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var txid string
-	json.Unmarshal(result, &txid)
-	return txid, nil
+	// F-0223: the acknowledgment is data, not a formality. A null, empty,
+	// non-string or mismatching result used to come back as ("", nil), and the
+	// caller recorded a deployment with no txid, which the unsettled-contract
+	// guard cannot see. The transaction id is also computable locally, so a
+	// bad acknowledgment is reconciled against the node: if it holds the
+	// transaction the local id is returned, otherwise the broadcast fails.
+	tx, err := transaction.NewTransactionFromHex(txHex)
+	if err != nil {
+		return "", fmt.Errorf("broadcast: cannot parse the transaction being sent: %w", err)
+	}
+	localTxid := tx.TxID().String()
+
+	var acked string
+	if err := json.Unmarshal(result, &acked); err == nil && acked == localTxid {
+		return localTxid, nil
+	}
+
+	if _, lookupErr := rpcCall("getrawtransaction", localTxid, true); lookupErr != nil {
+		return "", fmt.Errorf("sendrawtransaction returned an unusable acknowledgment %s and the node does not report tx %s: %w", string(result), localTxid, lookupErr)
+	}
+	return localTxid, nil
 }

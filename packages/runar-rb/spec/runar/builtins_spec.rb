@@ -100,6 +100,37 @@ RSpec.describe Runar::Builtins do
     end
   end
 
+  # F-0139: a contract ByteString is hex whatever the Ruby String encoding,
+  # so verify_ecdsa_p256/p384 must take NistECDSA's explicit-hex path. Under
+  # NistECDSA's own rule a binary-encoded String is raw bytes; this pins that
+  # the builtin does not inherit that rule and hash the hex text instead.
+  # Also pins that a non-compressed key is a false, not a raise.
+  describe 'verify_ecdsa_p256 / verify_ecdsa_p384 take hex ByteStrings' do
+    [[:p256, 'prime256v1'], [:p384, 'secp384r1']].each do |c, curve|
+      it "#{c}: verifies a binary-encoded hex message as hex" do
+        kp = Runar::NistECDSA.public_send("#{c}_keygen")
+        sig = Runar::NistECDSA.public_send("#{c}_sign", 'deadbeef', kp[:sk])
+        expect(ctx.public_send("verify_ecdsa_#{c}", 'deadbeef'.b, sig, kp[:pk_compressed])).to be(true)
+        expect(ctx.public_send("verify_ecdsa_#{c}", 'deadbeef', sig, kp[:pk_compressed])).to be(true)
+      end
+
+      it "#{c}: reads a binary-encoded hex signature and key as hex" do
+        kp = Runar::NistECDSA.public_send("#{c}_keygen")
+        sig = Runar::NistECDSA.public_send("#{c}_sign", 'deadbeef', kp[:sk])
+        expect(ctx.public_send("verify_ecdsa_#{c}", 'deadbeef', sig.b, kp[:pk_compressed].b)).to be(true)
+      end
+
+      it "#{c}: returns false for the uncompressed encoding of the key" do
+        kp = Runar::NistECDSA.public_send("#{c}_keygen")
+        sig = Runar::NistECDSA.public_send("#{c}_sign", 'deadbeef', kp[:sk])
+        group = OpenSSL::PKey::EC::Group.new(curve)
+        unc = OpenSSL::PKey::EC::Point.new(group, [kp[:pk_compressed]].pack('H*'))
+                                    .to_octet_string(:uncompressed).unpack1('H*')
+        expect(ctx.public_send("verify_ecdsa_#{c}", 'deadbeef', sig, unc)).to be(false)
+      end
+    end
+  end
+
   describe 'hash functions' do
     it 'sha256 produces correct output for known input' do
       # SHA256 of empty string

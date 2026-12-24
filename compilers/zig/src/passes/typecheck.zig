@@ -760,6 +760,10 @@ pub fn isContinuationAmountCall(e: types.Expression) bool {
     };
 }
 
+/// F-0030: the one diagnostic every tier emits for a write to a bare
+/// identifier that names a contract property and no local or parameter.
+pub const BARE_PROPERTY_WRITE_FMT = "Assignment to undeclared variable '{s}': it is a contract property, not a local variable or parameter. Write the property with its qualified name (this.{s}).";
+
 // ============================================================================
 // Subtyping
 // ============================================================================
@@ -975,14 +979,20 @@ const TypeChecker = struct {
     /// D12 FE-F1: leaf type of each nested `FixedArray<FixedArray<T, M>, N>`
     /// property, so `this.grid[a][b]` is typed `T` as in the TS reference.
     prop_leaf_types: std.StringHashMapUnmanaged(RunarType) = .empty,
+    /// F-0034: declared FixedArray nesting depth of each FixedArray property.
+    prop_array_depths: std.StringHashMapUnmanaged(u32) = .empty,
     method_sigs: std.StringHashMapUnmanaged(FuncSig),
     /// Origin keys of affine values consumed in the current scope.
     /// 2026-04-30 audit finding F6.
     consumed_values: std.StringHashMapUnmanaged(bool),
-    /// Maps a local name to the canonical affine origin key it
+    /// Maps a local name to the canonical affine origin keys it
     /// aliases. Populated by `const_decl` / `let_decl` of an affine
-    /// type whose initializer is itself an affine origin.
-    affine_aliases: std.StringHashMapUnmanaged([]const u8),
+    /// type whose initializer is itself an affine origin, and (F-0129)
+    /// by any local whose initializer carries affine origins (an upcast
+    /// to ByteString, a ternary, an array literal). A key may repeat (an
+    /// array literal naming one Sig twice). The slices are owned (free
+    /// with `clearAffineAliases`); the keys inside them are borrowed.
+    affine_aliases: std.StringHashMapUnmanaged([]const []const u8),
     /// F-110: for every enclosing loop that may run two or more times, the
     /// env scope index its loop variable and body bindings live at (innermost
     /// last). A bounded loop is unrolled `count` times, so consuming an affine
@@ -1038,6 +1048,7 @@ const TypeChecker = struct {
         // origin keys for affine tracking.
         for (contract.properties) |prop| {
             try self.prop_types.put(allocator, prop.name, prop.type_info);
+            if (prop.fixed_array_depth > 0) try self.prop_array_depths.put(allocator, prop.name, prop.fixed_array_depth);
             if (prop.type_info == .fixed_array and
                 prop.fixed_array_element != .unknown and
                 prop.fixed_array_element != .fixed_array)
@@ -1101,7 +1112,9 @@ const TypeChecker = struct {
         self.prop_types.deinit(self.allocator);
         self.prop_elem_types.deinit(self.allocator);
         self.prop_leaf_types.deinit(self.allocator);
+        self.prop_array_depths.deinit(self.allocator);
         self.consumed_values.deinit(self.allocator);
+        self.clearAffineAliases();
         self.affine_aliases.deinit(self.allocator);
         self.repeating_loop_scopes.deinit(self.allocator);
         var keys_it = self.prop_origin_keys.iterator();
@@ -1169,7 +1182,7 @@ const TypeChecker = struct {
         var env = try TypeEnv.init(self.allocator);
         defer env.deinit();
         self.consumed_values.clearRetainingCapacity();
-        self.affine_aliases.clearRetainingCapacity();
+        self.clearAffineAliases();
         self.stateful_ctx_params.clearRetainingCapacity();
         for (method.params) |param| {
             // N-453: the handle is not a value, so it is not bound: a bare
@@ -1258,7 +1271,10 @@ const TypeChecker = struct {
                             self.allocator.free(nm);
                             return;
                         };
-                        out.append(self.allocator, .{ .name = nm, .type_info = .unknown }) catch return;
+                        // F-0467: the parsers record a two-level grid's leaf
+                        // type; deeper nesting stays `.unknown` (unchecked).
+                        const leaf: RunarType = if (p.fixed_array_leaf == .fixed_array) .unknown else p.fixed_array_leaf;
+                        out.append(self.allocator, .{ .name = nm, .type_info = leaf }) catch return;
                     }
                     continue;
                 }
@@ -1274,6 +1290,57 @@ const TypeChecker = struct {
 
     fn addError(self: *TypeChecker, comptime fmt: []const u8, args: anytype) void {
         self.addErrorAt(null, fmt, args);
+    }
+
+    /// F-0034: an index chain is a FixedArray element only while it stays
+    /// inside the root property's declared nesting. `this.arr[i][0] = v` on a
+    /// 1-D `arr` indexes a bigint, which is not an lvalue; it used to compile
+    /// with the write and the state continuation dropped. Refused here when
+    /// the root is a FixedArray property (`prop_array_depths`); any other
+    /// index root keeps the validator's N-002 diagnostic.
+    fn refuseOverIndexedTarget(self: *TypeChecker, target: types.IndexAccess, loc: ?types.SourceLocation) void {
+        var depth: u32 = 1;
+        var root = target.object;
+        while (root == .index_access) {
+            depth += 1;
+            root = root.index_access.object;
+        }
+        if (root != .property_access) return;
+        const name = root.property_access.property;
+        const nesting = self.prop_array_depths.get(name) orelse return;
+        if (depth > nesting) self.addErrorAt(loc, "{s}", .{types.INVALID_ASSIGNMENT_TARGET});
+    }
+
+    /// F-0467: the leaf type of a two-level index-chain write target
+    /// `this.<prop>[i][j]` (or the bare `<prop>[i][j]` some surfaces parse
+    /// when no local or parameter shadows the name) on a nested FixedArray
+    /// property, or null when the chain is anything else. Deeper chains are
+    /// refused by `refuseOverIndexedTarget` or carry no recorded leaf type.
+    fn nestedWriteLeafType(self: *TypeChecker, target: types.IndexAccess, env: *TypeEnv) ?RunarType {
+        if (target.object != .index_access) return null;
+        const root = target.object.index_access.object;
+        const name = switch (root) {
+            .property_access => |pa| blk: {
+                if (!std.mem.eql(u8, pa.object, "this")) return null;
+                break :blk pa.property;
+            },
+            .identifier => |id| blk: {
+                if (env.lookup(id) != null) return null;
+                break :blk id;
+            },
+            else => return null,
+        };
+        return self.prop_leaf_types.get(name);
+    }
+
+    /// F-0030: refuse a write to the bare name `name` when it is no local and
+    /// no parameter but is a contract property. A name that is not a property
+    /// either is refused by the identifier arm ("Undefined variable"); `_` is
+    /// the discard target.
+    fn refuseBarePropertyWrite(self: *TypeChecker, name: []const u8, env: *TypeEnv) void {
+        if (std.mem.eql(u8, name, "_")) return;
+        if (env.lookup(name) != null or self.prop_types.get(name) == null) return;
+        self.addError(BARE_PROPERTY_WRITE_FMT, .{ name, name });
     }
 
     /// The signature a call of contract method `name` sees, with a private
@@ -1400,7 +1467,7 @@ const TypeChecker = struct {
         defer env.deinit();
 
         self.consumed_values.clearRetainingCapacity();
-        self.affine_aliases.clearRetainingCapacity();
+        self.clearAffineAliases();
         self.stateful_ctx_params.clearRetainingCapacity();
 
         const ctor = self.contract.constructor;
@@ -1430,7 +1497,7 @@ const TypeChecker = struct {
         defer env.deinit();
 
         self.consumed_values.clearRetainingCapacity();
-        self.affine_aliases.clearRetainingCapacity();
+        self.clearAffineAliases();
         self.stateful_ctx_params.clearRetainingCapacity();
 
         for (method.params) |param| {
@@ -1498,6 +1565,16 @@ const TypeChecker = struct {
                         break;
                     }
                 }
+            }
+        }
+
+        // F-0040: in a private method, a `return` must be in tail position.
+        if (!method.is_public) {
+            var non_tail: std.ArrayListUnmanaged(?types.SourceLocation) = .empty;
+            defer non_tail.deinit(self.allocator);
+            collectNonTailReturns(self.allocator, method.body, &non_tail);
+            for (non_tail.items) |loc| {
+                self.addErrorAt(loc orelse method.source_loc, NON_TAIL_RETURN_FMT, .{method.name});
             }
         }
 
@@ -1649,7 +1726,7 @@ const TypeChecker = struct {
                     env.define(decl.name, init_type);
                     break :blk init_type;
                 };
-                self.recordAffineAlias(decl.name, decl.value, decl_type);
+                self.recordAffineAlias(decl.name, decl.value, decl_type, env);
             },
             .let_decl => |decl| {
                 if (decl.value) |val| {
@@ -1669,7 +1746,7 @@ const TypeChecker = struct {
                         env.define(decl.name, init_type);
                         break :blk init_type;
                     };
-                    self.recordAffineAlias(decl.name, val, decl_type);
+                    self.recordAffineAlias(decl.name, val, decl_type, env);
                 } else {
                     // N-325: N-323 only checked the initializer branch, so a
                     // declaration WITHOUT one (`var q runar.TTT`) still compiled.
@@ -1680,6 +1757,9 @@ const TypeChecker = struct {
                         }
                     }
                     env.define(decl.name, decl.type_info orelse .unknown);
+                    // F-0129: no initializer, no origins: shadows any alias
+                    // of the same name for the rest of its scope.
+                    self.removeAffineAlias(decl.name);
                 }
             },
             .assign => |assign| {
@@ -1697,6 +1777,7 @@ const TypeChecker = struct {
                 // keep doing so (see the N-019 tripwire at the bottom of this
                 // file) — so it is read off the declared property instead.
                 if (assign.index_target != null) {
+                    self.refuseOverIndexedTarget(assign.index_target.?.*, assign.source_loc);
                     _ = self.inferExprType(assign.index_target.?.index, env);
                     const elem_value_type = self.inferExprType(assign.value, env);
                     // Only a direct `this.<prop>[i] = v` is checkable here.
@@ -1717,8 +1798,27 @@ const TypeChecker = struct {
                             }
                         }
                     }
+                    // F-0467: a two-level chain (`this.g[i][j] = v`) on a
+                    // nested FixedArray property is checked against the leaf
+                    // type the parsers record, as the six peer tiers do.
+                    if (self.nestedWriteLeafType(assign.index_target.?.*, env)) |leaf_type| {
+                        if (!isSubtype(elem_value_type, leaf_type)) {
+                            self.addError("type '{s}' is not assignable to type '{s}'", .{
+                                types.runarTypeToString(elem_value_type),
+                                types.runarTypeToString(leaf_type),
+                            });
+                        }
+                    }
                     return;
                 }
+                // F-0030: `count = v` with no `this.` and no local or parameter
+                // named `count`. The surface parsers set `target_is_property`
+                // only for a qualified write, so this is a bare name that
+                // merely coincides with a property. The six peer tiers bound a
+                // fresh local and dropped the state write; this tier's lowering
+                // took its `isProperty` fallback and failed later, by accident.
+                // One rule, one sentence, in all seven.
+                if (!assign.target_is_property) self.refuseBarePropertyWrite(assign.target, env);
                 // D12 FE-F2: `this.cnt = v` for an undeclared `cnt` reached no
                 // state field and silently dropped the continuation.
                 if (assign.target_is_property and self.prop_types.get(assign.target) == null) {
@@ -1758,22 +1858,33 @@ const TypeChecker = struct {
                     self.addError("out of memory tracking affine consumption", .{});
                     return;
                 };
+                // F-0129: aliases follow lexical scope; each arm's
+                // declarations are dropped when the arm ends.
+                var aliases_before = self.snapshotAffineAliases() orelse {
+                    consumed_before.deinit(self.allocator);
+                    return;
+                };
                 env.pushScope() catch {
                     consumed_before.deinit(self.allocator);
+                    freeAliasMap(self.allocator, &aliases_before);
                     return;
                 };
                 self.checkStatements(if_s.then_body, env);
                 env.popScope();
+                self.restoreAffineAliases(aliases_before);
                 var consumed_after_then = self.consumed_values;
                 self.consumed_values = consumed_before;
                 defer consumed_after_then.deinit(self.allocator);
                 if (if_s.else_body) |else_body| {
+                    var aliases_before_else = self.snapshotAffineAliases() orelse return;
                     env.pushScope() catch {
+                        freeAliasMap(self.allocator, &aliases_before_else);
                         self.addError("out of memory tracking affine consumption", .{});
                         return;
                     };
                     self.checkStatements(else_body, env);
                     env.popScope();
+                    self.restoreAffineAliases(aliases_before_else);
                 }
                 var it = consumed_after_then.keyIterator();
                 while (it.next()) |origin| {
@@ -1785,7 +1896,12 @@ const TypeChecker = struct {
             },
             .for_stmt => |for_s| {
                 const loop_scope = env.scopes.items.len;
-                env.pushScope() catch return;
+                // F-0129: aliases declared in the loop body end with it.
+                var aliases_before_loop = self.snapshotAffineAliases() orelse return;
+                env.pushScope() catch {
+                    freeAliasMap(self.allocator, &aliases_before_loop);
+                    return;
+                };
                 env.define(for_s.var_name, .bigint);
                 // N-061 / R-065: the update clause used to be skipped entirely
                 // here (and discarded outright by the parsers), so
@@ -1803,6 +1919,7 @@ const TypeChecker = struct {
                     self.repeating_loop_scopes.append(self.allocator, loop_scope) catch {
                         self.addError("out of memory tracking loop scopes", .{});
                         env.popScope();
+                        self.restoreAffineAliases(aliases_before_loop);
                         return;
                     };
                     pushed = true;
@@ -1810,6 +1927,7 @@ const TypeChecker = struct {
                 self.checkStatements(for_s.body, env);
                 if (pushed) _ = self.repeating_loop_scopes.pop();
                 env.popScope();
+                self.restoreAffineAliases(aliases_before_loop);
             },
             .expr_stmt => |expr| {
                 _ = self.inferExprType(expr.expr, env);
@@ -1892,7 +2010,13 @@ const TypeChecker = struct {
                 return .unknown;
             },
             .property_access => |pa| {
-                if (std.mem.eql(u8, pa.object, "this") or std.mem.eql(u8, pa.object, "self")) {
+                // F-0252 round 2: only `this`. Every surface parser spells
+                // the real receiver `this` (`self` on .zig/.rs/.py/.move, a Go
+                // receiver of any name, `contract` on .move); an object named
+                // "self" here is a parameter or local called `self` on a
+                // surface whose receiver is `this` (.ts/.sol/.go/.java), and
+                // `self.pk` used to read the contract property.
+                if (std.mem.eql(u8, pa.object, "this")) {
                     if (self.prop_types.get(pa.property)) |t| return t;
                     if (self.method_sigs.get(pa.property) != null) return .unknown;
                     if (std.mem.eql(u8, pa.property, "getStateScript")) return .unknown;
@@ -1906,7 +2030,31 @@ const TypeChecker = struct {
                 if (self.stateful_ctx_params.get(pa.object) != null and std.mem.eql(u8, pa.property, "txPreimage")) {
                     return .sig_hash_preimage;
                 }
-                if (std.mem.eql(u8, pa.object, "SigHash")) return .bigint;
+                if (std.mem.eql(u8, pa.object, "SigHash")) {
+                    // F-0252 round 2: only the five flags. `SigHash.limit`
+                    // used to type as bigint and lower as `this.limit`. The
+                    // sentence is the Rust tier's.
+                    const flags = [_][]const u8{ "ALL", "NONE", "SINGLE", "FORKID", "ANYONECANPAY" };
+                    for (flags) |f| {
+                        if (std.mem.eql(u8, pa.property, f)) return .bigint;
+                    }
+                    self.addError(
+                        "SigHash has no member '{s}'. The sighash flags are ALL, NONE, SINGLE, FORKID and ANYONECANPAY — all upper case.",
+                        .{pa.property},
+                    );
+                    return .unknown;
+                }
+                // F-0252: a member of anything else (`p.pk` for a parameter
+                // `p`, `other.f`, a chain `self.a.b`) used to type as unknown
+                // and pass, and ANF lowering, which keeps only the member
+                // name, then read the contract property of the same name:
+                // `hash160(p.pk) == this.pkh` compared two deploy-time
+                // constants and ignored the spender's key. The other six
+                // tiers refuse these reads.
+                self.addError(
+                    "member access '.{s}' on a value other than the contract is not supported; only a contract property (this.{s}) can be read with '.'",
+                    .{ pa.property, pa.property },
+                );
                 return .unknown;
             },
             .binary_op => |bin| self.checkBinaryExpr(bin, env),
@@ -1965,6 +2113,11 @@ const TypeChecker = struct {
             },
             .increment => |inc| {
                 if (isContinuationAmountCall(inc.operand)) self.addError("{s}", .{CONTINUATION_AMOUNT_READ_ONLY});
+                if (inc.operand == .identifier) self.refuseBarePropertyWrite(inc.operand.identifier, env);
+                // F-0034: `(this.a + 0n)++`, `abs(x)--`: the operand is read,
+                // incremented and never written back.
+                if (!types.isWritableTarget(inc.operand) and !isContinuationAmountCall(inc.operand)) self.addError("{s}", .{types.INVALID_ASSIGNMENT_TARGET});
+                if (inc.operand == .index_access) self.refuseOverIndexedTarget(inc.operand.index_access.*, null);
                 // N-019: `inferOperandType`, not `inferExprType` — a FixedArray
                 // element read resolves to the array's declared element type
                 // here, the same way `checkBinaryExpr` resolves its operands.
@@ -1982,6 +2135,11 @@ const TypeChecker = struct {
             },
             .decrement => |dec| {
                 if (isContinuationAmountCall(dec.operand)) self.addError("{s}", .{CONTINUATION_AMOUNT_READ_ONLY});
+                if (dec.operand == .identifier) self.refuseBarePropertyWrite(dec.operand.identifier, env);
+                // F-0034: `(this.a + 0n)++`, `abs(x)--`: the operand is read,
+                // incremented and never written back.
+                if (!types.isWritableTarget(dec.operand) and !isContinuationAmountCall(dec.operand)) self.addError("{s}", .{types.INVALID_ASSIGNMENT_TARGET});
+                if (dec.operand == .index_access) self.refuseOverIndexedTarget(dec.operand.index_access.*, null);
                 const operand_type = self.inferOperandType(dec.operand, env);
                 if (!isBigintFamily(operand_type)) {
                     self.addError("-- operator requires bigint, got '{s}'", .{types.runarTypeToString(operand_type)});
@@ -2399,10 +2557,10 @@ const TypeChecker = struct {
                 const arg_type = self.inferExprType(arg, env);
                 if (i >= slots.items.len) continue;
                 const slot = slots.items[i];
-                // `.unknown` marks a leaf of a NESTED FixedArray, whose scalar
-                // type this tier's AST does not record (see `prop_elem_types`
-                // above: `FixedArray<FixedArray<..>, N>` stores `.fixed_array`
-                // as its element and loses the leaf type at parse time). The
+                // `.unknown` marks a leaf of a FixedArray nested deeper than
+                // two levels, whose scalar type this tier's AST does not
+                // record (F-0467: a two-level grid's slots now carry the
+                // parser-recorded `fixed_array_leaf` and are checked). The
                 // ARITY is still checked for those slots — that is the part
                 // that decides how many values the continuation commits to —
                 // and only the per-slot type check is skipped, deliberately,
@@ -2522,6 +2680,18 @@ const TypeChecker = struct {
             if (std.mem.eql(u8, mc.method, "addDataOutput")) {
                 return self.checkOutputIntrinsicArgs("addDataOutput", mc.args, mc.arg_locs, env);
             }
+            // F-0637: a StatefulContext handle exposes only the intrinsics
+            // above (and `txPreimage`, a property access). `ctx.<method>()`
+            // on anything else, a contract method included, is refused as
+            // the six other tiers refuse it ("unknown function
+            // 'ctx.bump'"); it used to type-check as a contract call that
+            // lowering cannot handle (SilentOpZeroRefused) and that the
+            // recursion check never saw.
+            if (!is_this) {
+                self.addError("unknown function '{s}.{s}' -- only Runar built-in functions and contract methods are allowed", .{ mc.object, mc.method });
+                for (mc.args) |arg| _ = self.inferExprType(arg, env);
+                return .unknown;
+            }
             if (self.methodSig(mc.method)) |method_sig| {
                 if (is_this) {
                     var arg_locs: []const ?types.SourceLocation = &.{};
@@ -2597,11 +2767,20 @@ const TypeChecker = struct {
                         }
                     },
                     else => {
-                        // Non-literal array (e.g. an identifier
-                        // referring to an array param). Infer for
-                        // side-effects but cannot validate without
-                        // first-class array types. Future work.
-                        _ = self.inferExprType(arg, env);
+                        // Non-literal array (e.g. an identifier bound to
+                        // an array literal, which infers as `.unknown`
+                        // without first-class array types). F-0129: any
+                        // argument that infers to a known scalar type is
+                        // not an array at all and is refused here, as the
+                        // peer tiers refuse it, rather than reaching stack
+                        // lowering.
+                        const arg_type = self.inferExprType(arg, env);
+                        if (arg_type != .unknown) {
+                            self.addError(
+                                "argument {d} of checkMultiSig(): expected '{s}[]', got '{s}'",
+                                .{ i + 1, labels[i], types.runarTypeToString(arg_type) },
+                            );
+                        }
                     },
                 }
             }
@@ -2812,25 +2991,35 @@ const TypeChecker = struct {
             if (param_index >= args.len) continue;
 
             const arg = args[param_index];
-            const arg_type = self.affineExprType(arg, env) orelse continue;
-            if (!isAffineType(arg_type)) continue;
-
-            const origin = self.affineOriginOfExpr(arg) orelse continue;
-
-            // Diagnostic label (source-form) — derived inline from
-            // the arg shape so we don't have to allocate.
-            const consumed = (self.consumed_values.get(origin) orelse false) or
-                self.consumedPerLoopIteration(origin, env);
-            if (consumed) {
-                const at = argLoc(arg_locs, args, param_index);
-                switch (arg) {
-                    .identifier => |name| self.addErrorAt(at, "affine value '{s}' has already been consumed", .{name}),
-                    .property_access => |pa| self.addErrorAt(at, "affine value 'this.{s}' has already been consumed", .{pa.property}),
-                    else => self.addErrorAt(at, "affine value '{s}' has already been consumed", .{origin}),
+            // F-0129: every affine origin the argument carries is consumed
+            // -- each element of an array literal (`checkMultiSig([sig,
+            // sig], ..)`), an upcast alias, `toByteString(sig)`, either arm
+            // of a ternary.
+            var origins: std.ArrayListUnmanaged([]const u8) = .empty;
+            defer origins.deinit(self.allocator);
+            self.affineOriginsOfExpr(arg, env, &origins) catch {
+                self.addError("out of memory checking affine consumption in '{s}'", .{func_name});
+                return;
+            };
+            for (origins.items) |origin| {
+                // Diagnostic label (source-form) — derived inline from
+                // the arg shape so we don't have to allocate.
+                const consumed = (self.consumed_values.get(origin) orelse false) or
+                    self.consumedPerLoopIteration(origin, env);
+                if (consumed) {
+                    const at = argLoc(arg_locs, args, param_index);
+                    switch (arg) {
+                        .identifier => |name| self.addErrorAt(at, "affine value '{s}' has already been consumed", .{name}),
+                        .property_access => |pa| self.addErrorAt(at, "affine value 'this.{s}' has already been consumed", .{pa.property}),
+                        else => if (std.mem.startsWith(u8, origin, "prop:"))
+                            self.addErrorAt(at, "affine value 'this.{s}' has already been consumed", .{origin["prop:".len..]})
+                        else
+                            self.addErrorAt(at, "affine value '{s}' has already been consumed", .{origin}),
+                    }
+                    continue;
                 }
-                continue;
+                self.consumed_values.put(self.allocator, origin, true) catch {};
             }
-            self.consumed_values.put(self.allocator, origin, true) catch {};
         }
 
         // N-288: the call also consumes every property the method consumes.
@@ -2868,32 +3057,159 @@ const TypeChecker = struct {
     /// free the returned slice.
     fn affineOriginOfExpr(self: *TypeChecker, expr: Expression) ?[]const u8 {
         return switch (expr) {
-            .identifier => |name| blk: {
-                if (self.affine_aliases.get(name)) |aliased| break :blk aliased;
-                break :blk name;
-            },
+            // Reached only for an identifier with no recorded alias
+            // (F-0129: aliased identifiers resolve through
+            // affineOriginsOfExpr first).
+            .identifier => |name| if (self.affine_aliases.contains(name)) null else name,
             .property_access => |pa| self.prop_origin_keys.get(pa.property),
             else => null,
         };
     }
 
-    /// Look up the type of an expression for affine purposes.
-    fn affineExprType(self: *TypeChecker, expr: Expression, env: *TypeEnv) ?RunarType {
-        return switch (expr) {
-            .identifier => |name| env.lookup(name),
-            .property_access => |pa| self.prop_types.get(pa.property),
-            else => null,
-        };
+    /// F-0129: append to `out` the affine origin keys `expr` carries, one
+    /// entry per affine value it can evaluate to (so a key may repeat):
+    ///   - an aliased local: its recorded origins;
+    ///   - an affine-typed identifier or property: its own origin;
+    ///   - an array literal: its elements' origins, concatenated;
+    ///   - a ternary: each origin at the larger of its counts in the two
+    ///     arms (one arm runs, so `c ? sig : sig` carries `sig` once);
+    ///   - `toByteString(x)`, an identity cast: x's origins.
+    /// Anything else carries none. The keys are borrowed (AST names or
+    /// `prop_origin_keys` entries). Mirrors affineOriginsOfExpr in the TS
+    /// reference 03-typecheck.ts.
+    fn affineOriginsOfExpr(self: *TypeChecker, expr: Expression, env: *TypeEnv, out: *std.ArrayListUnmanaged([]const u8)) error{OutOfMemory}!void {
+        switch (expr) {
+            .identifier => |name| {
+                if (self.affine_aliases.get(name)) |aliased| {
+                    try out.appendSlice(self.allocator, aliased);
+                } else if (env.lookup(name)) |t| {
+                    if (isAffineType(t)) try out.append(self.allocator, name);
+                }
+            },
+            .property_access => |pa| {
+                const t = self.prop_types.get(pa.property) orelse return;
+                if (!isAffineType(t)) return;
+                const key = self.prop_origin_keys.get(pa.property) orelse return;
+                try out.append(self.allocator, key);
+            },
+            .array_literal => |elems| for (elems) |elem| try self.affineOriginsOfExpr(elem, env, out),
+            .ternary => |t| {
+                const base = out.items.len;
+                try self.affineOriginsOfExpr(t.then_expr, env, out);
+                var alternate: std.ArrayListUnmanaged([]const u8) = .empty;
+                defer alternate.deinit(self.allocator);
+                try self.affineOriginsOfExpr(t.else_expr, env, &alternate);
+                for (alternate.items, 0..) |origin, i| {
+                    // Visit each distinct origin once (its first occurrence).
+                    if (countOrigin(alternate.items[0..i], origin) > 0) continue;
+                    const want = countOrigin(alternate.items, origin);
+                    var have = countOrigin(out.items[base..], origin);
+                    while (have < want) : (have += 1) try out.append(self.allocator, origin);
+                }
+            },
+            .call => |c| {
+                if (std.mem.eql(u8, c.callee, "toByteString") and c.args.len == 1) {
+                    try self.affineOriginsOfExpr(c.args[0], env, out);
+                }
+            },
+            else => {},
+        }
     }
 
-    /// Helper used by const_decl / let_decl: when the new local is
-    /// affine-typed and its initializer has a traceable affine
-    /// origin, record the alias so consumption checks resolve back
-    /// to the origin.
-    fn recordAffineAlias(self: *TypeChecker, name: []const u8, init_expr: Expression, decl_type: RunarType) void {
-        if (!isAffineType(decl_type)) return;
-        const origin = self.affineOriginOfExpr(init_expr) orelse return;
-        self.affine_aliases.put(self.allocator, name, origin) catch {};
+    fn countOrigin(list: []const []const u8, origin: []const u8) usize {
+        var n: usize = 0;
+        for (list) |o| {
+            if (std.mem.eql(u8, o, origin)) n += 1;
+        }
+        return n;
+    }
+
+    /// Free every alias slice and empty the map (F-0129: the values are
+    /// owned).
+    fn clearAffineAliases(self: *TypeChecker) void {
+        var it = self.affine_aliases.valueIterator();
+        while (it.next()) |v| self.allocator.free(v.*);
+        self.affine_aliases.clearRetainingCapacity();
+    }
+
+    const AffineAliasMap = std.StringHashMapUnmanaged([]const []const u8);
+
+    /// Free every value of an alias map and the map itself.
+    fn freeAliasMap(allocator: Allocator, map: *AffineAliasMap) void {
+        var it = map.valueIterator();
+        while (it.next()) |v| allocator.free(v.*);
+        map.deinit(allocator);
+    }
+
+    /// F-0129: aliases follow lexical scope. A deep copy of the alias map
+    /// taken before a block is restored after it (`restoreAffineAliases`), so
+    /// a same-named local in a sibling arm, or after the block, does not
+    /// inherit an alias recorded inside it, and an enclosing alias is honoured
+    /// again after an inner shadow. The copy owns its own value slices. On
+    /// allocation failure the error is reported (the lineage would otherwise
+    /// be lost silently) and null is returned.
+    fn snapshotAffineAliases(self: *TypeChecker) ?AffineAliasMap {
+        var copy: AffineAliasMap = .empty;
+        var it = self.affine_aliases.iterator();
+        while (it.next()) |entry| {
+            const value = self.allocator.dupe([]const u8, entry.value_ptr.*) catch {
+                freeAliasMap(self.allocator, &copy);
+                self.addError("out of memory tracking affine aliases", .{});
+                return null;
+            };
+            copy.put(self.allocator, entry.key_ptr.*, value) catch {
+                self.allocator.free(value);
+                freeAliasMap(self.allocator, &copy);
+                self.addError("out of memory tracking affine aliases", .{});
+                return null;
+            };
+        }
+        return copy;
+    }
+
+    /// Replace the alias map with `saved` (taken by `snapshotAffineAliases`),
+    /// freeing the current one.
+    fn restoreAffineAliases(self: *TypeChecker, saved: AffineAliasMap) void {
+        freeAliasMap(self.allocator, &self.affine_aliases);
+        self.affine_aliases = saved;
+    }
+
+    /// Drop `name`'s alias, if any, freeing its value.
+    fn removeAffineAlias(self: *TypeChecker, name: []const u8) void {
+        if (self.affine_aliases.fetchRemove(name)) |kv| self.allocator.free(kv.value);
+    }
+
+    /// Helper used by const_decl / let_decl: when the new local's
+    /// initializer carries affine origins (F-0129: whatever the local's
+    /// declared type), or the local is affine-typed and its initializer
+    /// has a traceable origin, record the alias so consumption checks
+    /// resolve back to the origin.
+    fn recordAffineAlias(self: *TypeChecker, name: []const u8, init_expr: Expression, decl_type: RunarType, env: *TypeEnv) void {
+        var origins: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer origins.deinit(self.allocator);
+        self.affineOriginsOfExpr(init_expr, env, &origins) catch return self.aliasOutOfMemory();
+        if (origins.items.len == 0 and isAffineType(decl_type)) {
+            if (self.affineOriginOfExpr(init_expr)) |origin| {
+                origins.append(self.allocator, origin) catch return self.aliasOutOfMemory();
+            }
+        }
+        // A local with no origins shadows any alias of the same name for the
+        // rest of its scope; the enclosing scope's alias comes back when the
+        // scope ends (see snapshotAffineAliases).
+        if (origins.items.len == 0) return self.removeAffineAlias(name);
+        const owned = self.allocator.dupe([]const u8, origins.items) catch return self.aliasOutOfMemory();
+        const gop = self.affine_aliases.getOrPut(self.allocator, name) catch {
+            self.allocator.free(owned);
+            return self.aliasOutOfMemory();
+        };
+        if (gop.found_existing) self.allocator.free(gop.value_ptr.*);
+        gop.value_ptr.* = owned;
+    }
+
+    /// Losing an alias would silently lose lineage, so an allocation failure
+    /// while recording one is reported, not swallowed.
+    fn aliasOutOfMemory(self: *TypeChecker) void {
+        self.addError("out of memory tracking affine aliases", .{});
     }
 };
 
@@ -2959,6 +3275,89 @@ pub const MISSING_RETURN_FMT = "Method '{s}' declares return type '{s}' but does
 
 /// N-511: the one wording every tier emits for a helper with no declared type.
 pub const UNDECLARED_MISSING_RETURN_FMT = "Method '{s}' returns a value on some paths but not on every path";
+
+/// F-0040: the one wording every tier emits.
+pub const NON_TAIL_RETURN_FMT = "Method '{s}': this `return` is not the last statement executed on its path. R\u{00fa}nar has no early exit, so the statements after it would still run and a later `return` would replace its value. A `return` may only end the method, end an arm of a trailing if/else, or end the then-arm of a guard `if (c) {{ ... return x; }}` with no else that is itself in such a position. It may not appear in a loop body. Restructure the helper as an if/else.";
+
+/// F-0040: the location of every `return` in `stmts` that is not the last
+/// statement executed on its path.
+///
+/// The ANF lowerer gives a helper the value of its LAST lowered binding. It
+/// rewrites exactly one early-exit shape: an `if` with no else whose then-arm
+/// ends in a `return`, followed by more statements (the rest becomes the
+/// else-arm). Any other `return` that is not last on its path is not an exit:
+/// the statements after it still run and a later `return` replaces its value,
+/// so a guard helper with `return false` nested two ifs deep and a trailing
+/// `return true` compiled to always-true.
+///
+/// This walk mirrors the lowerer's statement loop and reports every `return`
+/// the rewrite does not cover. It lives beside N-511 (not in the validator) so
+/// that it is reported together with the other per-method type errors.
+fn collectNonTailReturns(
+    allocator: std.mem.Allocator,
+    stmts: []const types.Statement,
+    out: *std.ArrayListUnmanaged(?types.SourceLocation),
+) void {
+    for (stmts, 0..) |st, i| {
+        const last = i + 1 == stmts.len;
+        if (st == .if_stmt) {
+            const f = st.if_stmt;
+            const no_else = if (f.else_body) |eb| eb.len == 0 else true;
+            // The one early-exit shape the lowerer rewrites: the rest of the
+            // list becomes the else-arm, so both are in tail position.
+            if (no_else and !last and endsWithReturn(f.then_body)) {
+                collectNonTailReturns(allocator, f.then_body, out);
+                collectNonTailReturns(allocator, stmts[i + 1 ..], out);
+                return;
+            }
+        }
+        if (!last) {
+            collectAllReturns(allocator, stmts[i .. i + 1], out);
+            continue;
+        }
+        switch (st) {
+            .if_stmt => |f| {
+                collectNonTailReturns(allocator, f.then_body, out);
+                if (f.else_body) |eb| collectNonTailReturns(allocator, eb, out);
+            },
+            .for_stmt => |f| collectAllReturns(allocator, f.body, out),
+            else => {},
+        }
+    }
+}
+
+/// F-0040: every `return` in `stmts`, at any nesting depth.
+fn collectAllReturns(
+    allocator: std.mem.Allocator,
+    stmts: []const types.Statement,
+    out: *std.ArrayListUnmanaged(?types.SourceLocation),
+) void {
+    for (stmts) |st| {
+        switch (st) {
+            .return_stmt => |r| out.append(allocator, r.source_loc) catch {},
+            .if_stmt => |f| {
+                collectAllReturns(allocator, f.then_body, out);
+                if (f.else_body) |eb| collectAllReturns(allocator, eb, out);
+            },
+            .for_stmt => |f| collectAllReturns(allocator, f.body, out),
+            else => {},
+        }
+    }
+}
+
+/// F-0040: the lowerer's `branchEndsWithReturn`: the list ends in a `return`,
+/// or in an if/else whose arms both do.
+fn endsWithReturn(stmts: []const types.Statement) bool {
+    if (stmts.len == 0) return false;
+    switch (stmts[stmts.len - 1]) {
+        .return_stmt => return true,
+        .if_stmt => |f| {
+            if (f.else_body) |eb| return endsWithReturn(f.then_body) and endsWithReturn(eb);
+            return false;
+        },
+        else => return false,
+    }
+}
 
 /// N-511: whether a statement list returns a value on every path. A list
 /// returns when one of its statements does; `return <value>` returns; an `if`

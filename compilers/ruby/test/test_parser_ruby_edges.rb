@@ -124,9 +124,18 @@ class TestParserRubyEdges < Minitest::Test
       end
     RB
 
+    # X-0029: Ruby binds `or` looser than the command call, so natively this
+    # asserts only `(b and c)`; compiling the whole disjunction was weaker.
+    # The keyword at depth 0 of a command-form assert argument is refused.
     result = parse(source)
-    assert_empty result.errors.map(&:format_message), result.error_strings.join('; ')
-    refute_nil result.contract
+    messages = result.errors.map(&:format_message)
+    assert messages.any? { |m| m.include?("13:21: Unsupported statement starting with 'or'") }, messages.join('; ')
+
+    # The keyword operators keep compiling inside parentheses, where native
+    # Ruby gives them the whole-expression meaning.
+    kept = parse(source.sub('assert (b and c) or (not @a)', 'assert ((b and c) or (not @a))'))
+    assert_empty kept.errors.map(&:format_message), kept.error_strings.join('; ')
+    refute_nil kept.contract
   end
 
   def test_boolean_symbolic_operators

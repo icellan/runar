@@ -32,6 +32,8 @@ import {
   WIRE_FORMAT_RULES,
   WIRE_FORMAT_GLOBS,
   WIRE_FORMAT_ANCHORS,
+  WIRE_FAMILY_PIN_GLOBS,
+  WITNESS_KIND_REQUIREMENTS,
   BYTE_ARTIFACT_PIN_GLOBS,
   CONTENT_SENSITIVE_PIN_GLOBS,
   WEAK_PIN_GLOBS,
@@ -378,10 +380,15 @@ describe('wire-format-pr-audit — auditChangedPaths', () => {
   });
 
   it('a cross-component byte pin is not flagged weak', () => {
+    // F-0125: the witness now carries verifiable content. A witness whose
+    // content cannot be read covers no wire family (it cannot show its kind);
+    // see "unverified witness" in the F-0125 block.
     const res = auditChangedPaths([
       ...HISTORICAL_110_WIRE_PATHS,
       'conformance/witnesses/real-crypto/stateful-counter.json',
-    ]);
+    ], {
+      content: stubContent({ pins: { [WITNESS_REL]: { before: WITNESS_BEFORE, after: WITNESS_STATE_MOVED } } }),
+    });
     expect(res.ok).toBe(true);
     expect(res.weakPinOnly).toBe(false);
   });
@@ -644,6 +651,315 @@ describe('wire-format-pr-audit — audit regressions: pin inflation (P0-3)', () 
   });
 });
 
+// -----------------------------------------------------------------------------
+// F-0125 (CL-GAP-141 / AG-BUG-059 part 4): cross-family pin laundering.
+//
+// The rule used to be `wireHits.length === 0 || pinHits.some(isStrongPin)`:
+// ONE strong pin of ANY family satisfied EVERY wire hit. So a hand-rolled
+// BIP-143 serializer change shipped alongside an unrelated compiler-golden move
+// passed, although a compiler golden is produced by a pipeline that never runs
+// the BIP-143 signer. Each wire hit must now be covered by a strong pin from a
+// family declared in WIRE_FAMILY_PIN_GLOBS as able to evidence THAT hit, and a
+// wire family with no declared mapping fails closed.
+//
+// What these tests prove: the gate ties pins to wire families, per family, and
+// the declared mapping only names real families and real strong-pin globs.
+// What they do NOT prove: that a mapped pin moved because of THIS change, or
+// that it exercises the TIER that changed (the real-crypto witnesses are
+// TS-only, yet map to seven-SDK families) — the gate stays a process gate,
+// mapping by family, not by tier or by causation.
+// -----------------------------------------------------------------------------
+describe('wire-format-pr-audit — F-0125: a pin only evidences the wire families it can see', () => {
+  it('BIP-143 serializer change + an unrelated compiler-golden move ⇒ FAIL, naming the family', () => {
+    // The reviewer's testable assertion, verbatim.
+    const res = auditChangedPaths([
+      ...BIP143_PREIMAGE_PATHS,
+      'conformance/tests/stateful/expected-script.hex',
+    ]);
+    expect(res.ok).toBe(false);
+    expect(res.weakPinOnly).toBe(false);
+    expect(res.uncoveredFamilies.map((u) => u.family)).toEqual(['bip143-sighash-preimage']);
+    expect(res.message).toMatch(/MUST-MOVE-A-GOLDEN GATE FAILED/);
+    expect(res.message).toContain('bip143-sighash-preimage');
+    // The author is told which pin WOULD evidence the family.
+    expect(res.message).toContain('conformance/sdk-bip143/fixtures.json');
+    // And the pin that moved is named as not covering it.
+    expect(res.message).toContain('conformance/tests/stateful/expected-script.hex');
+  });
+
+  it('the same BIP-143 change with the cross-tier BIP-143 fixture ⇒ pass', () => {
+    const res = auditChangedPaths([
+      ...BIP143_PREIMAGE_PATHS,
+      'conformance/sdk-bip143/fixtures.json',
+    ]);
+    expect(res.ok).toBe(true);
+    expect(res.uncoveredFamilies).toEqual([]);
+  });
+
+  it('a pin covers only its own families: mixed wire change fails on exactly the uncovered family', () => {
+    // sdk-output locking hex evidences the state serializers, push-data and
+    // constructor splicing — but not the BIP-143 signer.
+    const res = auditChangedPaths([
+      ...HISTORICAL_110_WIRE_PATHS,
+      ...BIP143_PREIMAGE_PATHS,
+      'conformance/sdk-output/tests/stateful-bytestring-op-n-state/expected-locking.hex',
+    ]);
+    expect(res.ok).toBe(false);
+    expect(res.uncoveredFamilies.map((u) => u.family)).toEqual(['bip143-sighash-preimage']);
+    expect(res.uncoveredFamilies[0]!.paths).toEqual([...BIP143_PREIMAGE_PATHS].sort());
+
+    const fixed = auditChangedPaths([
+      ...HISTORICAL_110_WIRE_PATHS,
+      ...BIP143_PREIMAGE_PATHS,
+      'conformance/sdk-output/tests/stateful-bytestring-op-n-state/expected-locking.hex',
+      'conformance/sdk-bip143/fixtures.json',
+    ]);
+    expect(fixed.ok).toBe(true);
+  });
+
+  it('SDK ANF interpreters + a compiler golden ⇒ FAIL; + the cross-tier ANF-interpreter expectation ⇒ pass', () => {
+    const bad = auditChangedPaths([
+      ...SDK_ANF_INTERPRETER_PATHS,
+      'conformance/tests/stateful/expected-script.hex',
+    ]);
+    expect(bad.ok).toBe(false);
+    expect(bad.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-anf-interpreter']);
+
+    const good = auditChangedPaths([
+      ...SDK_ANF_INTERPRETER_PATHS,
+      'conformance/anf-interpreter/expected/stateful-counter-increment.json',
+    ]);
+    expect(good.ok).toBe(true);
+  });
+
+  it('SDK state serializers + only a compiler golden ⇒ FAIL (the #110 shape: the compiler never ran the SDK)', () => {
+    const res = auditChangedPaths([
+      ...HISTORICAL_110_WIRE_PATHS,
+      'conformance/tests/stateful/expected-script.hex',
+    ]);
+    expect(res.ok).toBe(false);
+    // The FULL uncovered set: a compiler golden evidences none of the three SDK
+    // families #110 touched — including push-data-encoding, which holds the
+    // bd7ec284 file ScriptUtils.java.
+    expect(res.uncoveredFamilies.map((u) => u.family).sort()).toEqual([
+      'constructor-slot-splicing',
+      'push-data-encoding',
+      'sdk-state-serialization',
+    ]);
+  });
+
+  it('a wire family with NO declared mapping fails closed, even next to a pin of every strong family', () => {
+    expect(WIRE_FAMILY_PIN_GLOBS['sdk-transaction-assembly']).toBeUndefined();
+    const res = auditChangedPaths([
+      'packages/runar-zig/src/sdk_call.zig',
+      'conformance/tests/stateful/expected-script.hex',
+      'conformance/sdk-output/tests/stateful-bytestring-op-n-state/expected-locking.hex',
+      'conformance/sdk-vertical/cases/bigint-0/expected-locking.hex',
+      'conformance/anf-interpreter/expected/stateful-counter-increment.json',
+      'conformance/sdk-bip143/fixtures.json',
+      WITNESS_REL,
+    ]);
+    expect(res.ok).toBe(false);
+    expect(res.uncoveredFamilies).toHaveLength(1);
+    expect(res.uncoveredFamilies[0]!.family).toBe('sdk-transaction-assembly');
+    expect(res.uncoveredFamilies[0]!.acceptable).toBeNull();
+    expect(res.message).toContain('sdk-transaction-assembly');
+    expect(res.message).toContain('WIRE_FAMILY_PIN_GLOBS');
+  });
+
+  it('the mapping names only real wire families and only real STRONG pin globs', () => {
+    const families = new Set(WIRE_FORMAT_RULES.map((r) => r.family));
+    for (const [family, globs] of Object.entries(WIRE_FAMILY_PIN_GLOBS)) {
+      expect(families.has(family), `unknown wire family in mapping: ${family}`).toBe(true);
+      expect(globs.length, `${family} maps to no pins`).toBeGreaterThan(0);
+      for (const g of globs) {
+        expect(BYTE_ARTIFACT_PIN_GLOBS, `${family} → ${g} is not a strong pin glob`).toContain(g);
+      }
+    }
+  });
+
+  it('the only unmapped wire family is the one deliberately left unmapped', () => {
+    // A NEW wire family added without a mapping fails closed in the gate; this
+    // makes that visible here too. Map it (with a reason) or extend this list
+    // in the open.
+    const unmapped = WIRE_FORMAT_RULES.map((r) => r.family).filter(
+      (f) => WIRE_FAMILY_PIN_GLOBS[f] === undefined,
+    );
+    expect(unmapped).toEqual(['sdk-transaction-assembly']);
+  });
+
+  it('java-deploy-builder: TransactionBuilder.java + a moved sdk-output locking hex ⇒ pass; + only a compiler golden ⇒ FAIL', () => {
+    // F-0145: the Java sdk-output driver builds every plain deploy through
+    // TransactionBuilder.buildDeployTransaction and refuses when its output 0
+    // differs from the locking script, so an sdk-output hex executes the builder.
+    const builder = 'packages/runar-java/src/main/java/runar/lang/sdk/TransactionBuilder.java';
+    const good = auditChangedPaths([
+      builder,
+      'conformance/sdk-output/tests/f0145-stateful-bytes/expected-locking.hex',
+    ]);
+    expect(good.ok).toBe(true);
+
+    const bad = auditChangedPaths([builder, 'conformance/tests/stateful/expected-script.hex']);
+    expect(bad.ok).toBe(false);
+    expect(bad.uncoveredFamilies.map((u) => u.family)).toEqual(['java-deploy-builder']);
+  });
+
+  it('sdk-multi-contract-assembly: multi-contract.ts + the multi-contract vector ⇒ pass; + an sdk-output hex alone ⇒ FAIL', () => {
+    // F-0158: RunarContract.call never reaches multi-contract.ts, so no
+    // sdk-output / sdk-vertical / witness pin executes it. Only the committed
+    // multi-contract vector (reassembled + replayed on Spend) does.
+    const assembler = 'packages/runar-sdk/src/multi-contract.ts';
+    const good = auditChangedPaths([assembler, 'conformance/sdk-multi-contract/vectors.json']);
+    expect(good.ok).toBe(true);
+
+    const bad = auditChangedPaths([
+      assembler,
+      'conformance/sdk-output/tests/stateful-bytestring-op-n-state/expected-locking.hex',
+      'conformance/tests/stateful/expected-script.hex',
+    ]);
+    expect(bad.ok).toBe(false);
+    expect(bad.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-multi-contract-assembly']);
+  });
+
+  // --- F-0125 review round 2 -------------------------------------------------
+  // A real-crypto witness only evidences what its KIND executes: `stateful`
+  // drives deploy → call through the TS SDK on the real engine; `stateless-
+  // signed` compiles and runs the script with no SDK; `precompiled-hex` runs a
+  // committed hex and executes neither compiler nor SDK.
+
+  /** A material diff: the witness is brand new (before = null). */
+  function newWitness(rel: string, after: string): ContentAccess {
+    return stubContent({ pins: { [rel]: { before: null, after } } });
+  }
+  const P2PKH_WITNESS = 'conformance/witnesses/real-crypto/basic-p2pkh.json';
+  const BN254_WITNESS = 'conformance/witnesses/real-crypto/bn254-pairing.json';
+  const readRepo = (rel: string) => readFileSync(join(REPO_ROOT, rel), 'utf8');
+
+  it('a stateless-signed witness does not evidence an SDK state serializer', () => {
+    const res = auditChangedPaths(['packages/runar-go/sdk_state.go', P2PKH_WITNESS], {
+      content: newWitness(P2PKH_WITNESS, readRepo(P2PKH_WITNESS)),
+    });
+    expect(res.ok).toBe(false);
+    expect(res.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-state-serialization']);
+  });
+
+  it('a stateless-signed witness does not evidence sighash-scriptcode or the SDK ANF interpreters', () => {
+    const res = auditChangedPaths([
+      'packages/runar-java/src/main/java/runar/lang/sdk/OpPushTx.java',
+      'packages/runar-rb/lib/runar/sdk/anf_interpreter.rb',
+      P2PKH_WITNESS,
+    ], { content: newWitness(P2PKH_WITNESS, readRepo(P2PKH_WITNESS)) });
+    expect(res.ok).toBe(false);
+    expect(res.uncoveredFamilies.map((u) => u.family).sort()).toEqual([
+      'sdk-anf-interpreter',
+      'sighash-scriptcode',
+    ]);
+  });
+
+  it('a stateless-signed witness DOES evidence compiler lowering (it compiles and runs the script)', () => {
+    const res = auditChangedPaths(['compilers/zig/src/passes/stack_lower.zig', P2PKH_WITNESS], {
+      content: newWitness(P2PKH_WITNESS, readRepo(P2PKH_WITNESS)),
+    });
+    expect(res.ok).toBe(true);
+  });
+
+  it('a precompiled-hex witness evidences no compiler or SDK family', () => {
+    for (const wire of [
+      'compilers/zig/src/passes/stack_lower.zig',
+      'packages/runar-go/sdk_state.go',
+      'packages/runar-compiler/src/passes/push-encoding.ts',
+    ]) {
+      const res = auditChangedPaths([wire, BN254_WITNESS], {
+        content: newWitness(BN254_WITNESS, readRepo(BN254_WITNESS)),
+      });
+      expect(res.ok, `${wire} + precompiled-hex witness`).toBe(false);
+    }
+  });
+
+  it('a stateful witness still evidences an SDK state serializer', () => {
+    const res = auditChangedPaths(['packages/runar-go/sdk_state.go', WITNESS_REL], {
+      content: stubContent({ pins: { [WITNESS_REL]: { before: WITNESS_BEFORE, after: WITNESS_STATE_MOVED } } }),
+    });
+    expect(res.ok).toBe(true);
+  });
+
+  it('a stateful witness evidences the SDK ANF interpreters only when a spend carries expectedState', () => {
+    const noState = JSON.stringify({
+      fixture: 'x',
+      kind: 'stateful',
+      spends: [{ method: 'm', args: [], expect: 'accept' }],
+    });
+    const wire = 'packages/runar-rb/lib/runar/sdk/anf_interpreter.rb';
+    const without = auditChangedPaths([wire, WITNESS_REL], { content: newWitness(WITNESS_REL, noState) });
+    expect(without.ok).toBe(false);
+    expect(without.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-anf-interpreter']);
+
+    const withState = auditChangedPaths([wire, WITNESS_REL], {
+      content: newWitness(WITNESS_REL, WITNESS_BEFORE),
+    });
+    expect(withState.ok).toBe(true);
+  });
+
+  it('an unverified witness (no content access) evidences no family', () => {
+    const res = auditChangedPaths(['packages/runar-go/sdk_state.go', WITNESS_REL]);
+    expect(res.ok).toBe(false);
+    expect(res.unverifiedPins).toContain(WITNESS_REL);
+    expect(res.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-state-serialization']);
+  });
+
+  it('SDK push encoders are not evidenced by a compiler golden (bd7ec284 touched ScriptUtils.java)', () => {
+    for (const wire of [
+      'packages/runar-go/sdk_script_utils.go',
+      'packages/runar-java/src/main/java/runar/lang/sdk/ScriptUtils.java',
+    ]) {
+      const res = auditChangedPaths([wire, 'conformance/tests/arithmetic/expected-script.hex']);
+      expect(res.ok, `${wire} + compiler golden`).toBe(false);
+      expect(res.uncoveredFamilies.map((u) => u.family)).toEqual(['push-data-encoding']);
+    }
+  });
+
+  it('the compiler push encoder IS evidenced by a compiler golden', () => {
+    const res = auditChangedPaths([
+      'packages/runar-compiler/src/passes/push-encoding.ts',
+      'conformance/tests/arithmetic/expected-script.hex',
+    ]);
+    expect(res.ok).toBe(true);
+  });
+
+  it('SDK artifact readers are not evidenced by a compiler golden', () => {
+    const res = auditChangedPaths([
+      'packages/runar-go/sdk_types.go',
+      'conformance/tests/arithmetic/expected-script.hex',
+    ]);
+    expect(res.ok).toBe(false);
+    expect(res.uncoveredFamilies).toHaveLength(1);
+    // ... but the cross-SDK locking hex (every SDK driver reads the artifact) is.
+    const ok = auditChangedPaths([
+      'packages/runar-go/sdk_types.go',
+      'conformance/sdk-output/tests/arithmetic/expected-locking.hex',
+    ]);
+    expect(ok.ok).toBe(true);
+  });
+
+  it('the cross-tier BIP-143 fixture evidences the oppushtx modules it replays in six tiers', () => {
+    const res = auditChangedPaths([
+      'packages/runar-java/src/main/java/runar/lang/sdk/OpPushTx.java',
+      'conformance/sdk-bip143/fixtures.json',
+    ]);
+    expect(res.ok).toBe(true);
+  });
+
+  it('every family that accepts a real-crypto witness declares which witness kinds count', () => {
+    for (const [family, globs] of Object.entries(WIRE_FAMILY_PIN_GLOBS)) {
+      if (!globs.includes('conformance/witnesses/real-crypto/*.json')) continue;
+      const req = WITNESS_KIND_REQUIREMENTS[family];
+      expect(req, `${family} accepts witnesses but declares no kind requirement`).toBeDefined();
+      expect(req!.kinds.length).toBeGreaterThan(0);
+      expect(req!.kinds).not.toContain('precompiled-hex');
+    }
+  });
+});
+
 describe('wire-format-pr-audit — audit regressions: witness laundering (P0-3b)', () => {
   it('a witness diff that edits ONLY free text does not count as a pin', () => {
     // Verbatim reviewer bypass: edit one `"note"` string in
@@ -690,8 +1006,12 @@ describe('wire-format-pr-audit — audit regressions: witness laundering (P0-3b)
   it('when the before/after content is unavailable the pin still counts, and the report says so', () => {
     // Fail-open on the PIN side only: never hard-fail a PR because git could
     // not produce the base blob. It is reported so it cannot pass unnoticed.
+    // FLIPPED by F-0125: the pin is still counted and named, but an unverified
+    // witness cannot show its kind, so it evidences no wire family and the #110
+    // changed set now fails.
     const res = auditChangedPaths([...HISTORICAL_110_WIRE_PATHS, WITNESS_REL]);
-    expect(res.ok).toBe(true);
+    expect(res.ok).toBe(false);
+    expect(res.pinHits).toContain(WITNESS_REL);
     expect(res.unverifiedPins).toContain(WITNESS_REL);
     expect(res.message).toMatch(/could not be verified|unverified/i);
   });
@@ -1335,63 +1655,98 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // @bsv/sdk Spend by finalizecall-late-args.test.ts and
     // wots-plus-wallet.test.ts. Spent, and must be deleted, on the next edit
     // to contract.ts.
+    // 2026-12-10 — SPENT and deleted (user decision): merging main into
+    // remediation/v1-multi-review brings that branch's own contract.ts edits
+    // (F-0083 / F-0141 / F-0162 and others) onto the file, so the content pin
+    // no longer matches and the entry suppresses nothing.
     // 2026-12-10 — one entry, `packages/runar-zig/src/sdk_contract.zig` (PR
     // #262): stateful prepareCall now derives the post-call state from the ANF
     // through the same autoComputeState call() uses (its results are pinned
     // cross-SDK by conformance/anf-interpreter); explicit new_state still wins;
     // data/raw-output methods are refused. No splicing or framing code changed.
     // Spent, and must be deleted, on the next edit to sdk_contract.zig.
-    // 2026-12-18 — four entries, `packages/runar-ir-schema/src/artifact.ts`,
-    // `packages/runar-ir-schema/src/schemas/artifact.schema.json`,
-    // `packages/runar-compiler/src/artifact/assembler.ts`, and
-    // `packages/runar-compiler/src/ir/artifact.ts` (PR #300): adds only the
-    // optional `RunarArtifact.leanCertificate` attestation type/schema field
-    // emitted exclusively when `runar compile --verify-lean` is passed. No
-    // locking-script, state-framing, constructor-slot, ABI, or preimage bytes
-    // can move. Spent, and must be deleted, on the next edit to each file.
-    // 2026-12-21 — sixteen entries (PR #315, Waves 62 & 65):
-    //   - 6 SDK type files (`runar-{go,java,py,rb,rs,zig}`) adding only the
-    //     optional `leanCertificate` metadata field (mirroring PR #300);
-    //   - 3 Rust SDK files (`contract.rs`, `script_utils.rs`, `state.rs`)
-    //     adding only `lean_certificate: None,` to `#[cfg(test)]` literals;
-    //   - 7 `stack-lower` files fixing the `sinkBelow` over-sinking bug in
-    //     `adoptDeclaredResults` (Bugs A & B), which moves no existing
-    //     conformance golden (verified by 6-tier live parity on Bug A/B,
-    //     16/16 TS-to-Lean control-flow suite, 12/12 inherited-layout VM
-    //     tests, 18/18 stack-frame-mutation-pins, and CompanionVerifier
-    //     source-map + decompiler template refreshes).
-    // Spent, and must be deleted, on the next edit to each file.
+    // 2026-12-13 — SPENT and deleted: merging main into
+    // remediation/v1-multi-review brings that branch's own sdk_contract.zig
+    // edits (F-0021 / F-0141 / F-0162) onto the file, so the content pin no
+    // longer matches and the entry suppresses nothing.
+    // 2026-12-17 — one entry, `packages/runar-java/src/main/java/runar/lang/sdk/
+    // RunarContract.java` (F-0593): prepareCall's stateless and terminal paths
+    // now refuse a wrong user-arg count and an oversized contract script before
+    // any transaction is built. The file is listed under
+    // constructor-slot-splicing, but no splicing code changed and a refusal
+    // emits no bytes, so no pinned byte can move. Spent, and must be deleted,
+    // on the next edit to RunarContract.java.
+    // 2026-12-18 — five entries, the Zig SDK files of the zigsdkrobust batch
+    // (F-0639, F-0641, F-0642, F-0643, F-0644): `sdk_anf_interpreter.zig`,
+    // `sdk_call.zig`, `sdk_contract.zig`, `sdk_state.zig`, `sdk_types.zig`.
+    // Refusals and error propagation on inputs that previously panicked or got
+    // a silent default; minInt(i64) now encodes (it panicked) to the bytes Go
+    // produces; F-0642 resizes the allPrevouts placeholder only for calls
+    // funded by more than one input, which no pinned call vector covers. Each
+    // is spent, and must be deleted, on the next edit to its file.
+    // 2026-12-18 — the RunarContract.java entry is re-pinned (F-0677: a repeat
+    // finalizeCall no longer rewinds the tracked UTXO; bookkeeping only) and one
+    // entry is added, `packages/runar-rs/src/sdk/anf_interpreter.rs` (F-0680:
+    // an over-wide shift returns the same zero bytes without allocating, and a
+    // num2bin/int2str width above 4 MiB is refused). The interpreter evaluates,
+    // it does not splice, so no pinned byte can move. Both are spent, and must be
+    // deleted or re-pinned, on the next edit to their file.
+    // 2026-12-20 — SPENT and deleted (user decision): main's four PR #300
+    // entries (`runar-ir-schema` artifact.ts and artifact.schema.json,
+    // `runar-compiler` assembler.ts and ir/artifact.ts, the optional
+    // `leanCertificate` field) were pinned to file versions that this branch's
+    // own F-0182 `ctorParamIndex` edits replaced when main was merged in, so the
+    // pins no longer matched and the entries suppressed nothing; the artifact
+    // goldens move in the same change, which is what the gate asks for.
+    // 2026-12-20 — three entries for the bip143-sighash-preimage family, none of
+    // which moves a preimage byte: `packages/runar-py/runar/sdk/local_signer.py`
+    // (F-0074 address network, F-0226 key range, F-0332 shared raw-tx parser
+    // with the same output shape, F-0321 index refusals),
+    // `packages/runar-rb/lib/runar/sdk/bip143.rb` (F-0321 index / satoshi
+    // refusals before serialization) and `packages/runar-rs/src/sdk/signer.rs`
+    // (F-0074 address version byte only). Byte-identity is evidenced by
+    // conformance/sdk-bip143/fixtures.json, replayed through each file by
+    // test_bip143_interop.py, bip143_interop_spec.rb and bip143_interop.rs; the
+    // fixture did not move because no byte did. Each is spent, and must be
+    // deleted, on the next edit to its file.
+    // 2026-12-20 — SPENT and deleted (user decision): F-0712 moves the
+    // sdk-anf-interpreter pin (wots-verdict-probe) and edits both
+    // `packages/runar-rs/src/sdk/anf_interpreter.rs` and
+    // `packages/runar-zig/src/sdk_anf_interpreter.zig`, so their content pins
+    // no longer match and the entries suppressed nothing.
+    // 2026-12-21 — SPENT and deleted (merging main into remediation/v1-multi-review):
+    // main's seventeen PR #300 / PR #315 entries (the `leanCertificate` type files
+    // in `runar-{go,java,py,rb,rs,zig}` and `runar-compiler` artifact.ts, the three
+    // Rust SDK test-literal files, and the seven `stack-lower` files) and this
+    // branch's `packages/runar-zig/src/sdk_types.zig` entry were pinned to file
+    // versions that this branch's own edits replaced, so the pins no longer match
+    // and the entries suppress nothing; the goldens move in the same change, which
+    // is what the gate asks for.
     const entries = loadExceptions(REPO_ROOT);
-    const expiry: Record<string, string> = {
-      'packages/runar-sdk/src/contract.ts': '2027-06-06',
-      'packages/runar-zig/src/sdk_contract.zig': '2027-06-08',
-      'packages/runar-ir-schema/src/artifact.ts': '2027-06-16',
-      'packages/runar-ir-schema/src/schemas/artifact.schema.json': '2027-06-16',
-      'packages/runar-compiler/src/artifact/assembler.ts': '2027-06-16',
-      'packages/runar-compiler/src/ir/artifact.ts': '2027-06-16',
-      'packages/runar-compiler/src/passes/05-stack-lower.ts': '2027-06-19',
-      'compilers/go/codegen/stack.go': '2027-06-19',
-      'compilers/rust/src/codegen/stack.rs': '2027-06-19',
-      'compilers/python/runar_compiler/codegen/stack.py': '2027-06-19',
-      'compilers/ruby/lib/runar_compiler/codegen/stack.rb': '2027-06-19',
-      'compilers/java/src/main/java/runar/compiler/passes/StackLower.java': '2027-06-19',
-      'compilers/zig/src/passes/stack_lower.zig': '2027-06-19',
-      'packages/runar-go/sdk_types.go': '2027-06-19',
-      'packages/runar-java/src/main/java/runar/lang/sdk/RunarArtifact.java': '2027-06-19',
-      'packages/runar-py/runar/sdk/types.py': '2027-06-19',
-      'packages/runar-rb/lib/runar/sdk/types.rb': '2027-06-19',
-      'packages/runar-rs/src/sdk/types.rs': '2027-06-19',
-      'packages/runar-zig/src/sdk_types.zig': '2027-06-19',
-      'packages/runar-rs/src/sdk/contract.rs': '2027-06-19',
-      'packages/runar-rs/src/sdk/script_utils.rs': '2027-06-19',
-      'packages/runar-rs/src/sdk/state.rs': '2027-06-19',
+    const zigReviewer =
+      'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
+    const smallmiscReviewer =
+      'fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)';
+    const wiregateReviewer =
+      'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
+    const expected: Record<string, { expires: string; reviewer: string }> = {
+      'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': {
+        expires: '2027-06-16',
+        reviewer: smallmiscReviewer,
+      },
+      'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
+      'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-16', reviewer: zigReviewer },
+      'packages/runar-zig/src/sdk_state.zig': { expires: '2027-06-16', reviewer: zigReviewer },
+      'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
+      'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
+      'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
     };
-    expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expiry).sort());
+    expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
     // exception, it is a permanent hole.
     for (const e of entries) {
-      expect(e.expires).toBe(expiry[e.path]);
-      expect(e.reviewer).toBe('gh:icellan');
+      expect(e.expires).toBe(expected[e.path].expires);
+      expect(e.reviewer).toBe(expected[e.path].reviewer);
       expect(e.sha256).toMatch(/^[0-9a-f]{64}$/);
     }
   });
@@ -1443,5 +1798,63 @@ describe('wire-format-pr-audit — CI wiring (P0-4: the audit must run on the pa
       .join('\n');
     expect(wiring).not.toContain('${{ github.event.pull_request.base.sha }}');
     expect(wiring).toContain('${{ github.event.pull_request.base.ref }}');
+  });
+});
+
+describe('wire-format-pr-audit — F-0834: exception grant date and duplicate paths', () => {
+  const STATE = 'packages/runar-sdk/src/state.ts';
+  const content = () => stubContent({ sha: { [STATE]: STATE_TS_SHA } });
+
+  it('control: a well-formed exception granted today still applies', () => {
+    const res = auditChangedPaths([STATE], { exceptions: [exception()], content: content(), now: NOW });
+    expect(res.ok).toBe(true);
+    expect(res.exceptionsUsed).toHaveLength(1);
+  });
+
+  it('a future-dated grant cannot stretch the 180-day cap (date must not be after now)', () => {
+    const res = auditChangedPaths([STATE], {
+      exceptions: [exception({ date: '2031-01-01', expires: '2031-06-01' })],
+      content: content(),
+      now: NOW,
+    });
+    expect(res.ok, 'a grant dated 5 years ahead was accepted').toBe(false);
+    expect(res.exceptionsUsed).toEqual([]);
+    expect(res.problems.join('\n')).toMatch(/"date".*(future|after)/i);
+  });
+
+  it('a grant dated tomorrow is refused, today is fine', () => {
+    const tomorrow = auditChangedPaths([STATE], {
+      exceptions: [exception({ date: '2026-08-06', expires: '2026-09-05' })],
+      content: content(),
+      now: NOW,
+    });
+    expect(tomorrow.ok).toBe(false);
+    const today = auditChangedPaths([STATE], {
+      exceptions: [exception({ date: '2026-08-05' })],
+      content: content(),
+      now: NOW,
+    });
+    expect(today.ok).toBe(true);
+  });
+
+  it('two entries for one path are a problem, and neither silently shadows the other', () => {
+    const res = auditChangedPaths([STATE], {
+      exceptions: [exception(), exception({ reason: 'a second, different justification for the same file' })],
+      content: content(),
+      now: NOW,
+    });
+    expect(res.ok, 'a duplicated exception path was accepted').toBe(false);
+    expect(res.problems.join('\n')).toMatch(/duplicate/i);
+    expect(res.exceptionsUsed).toEqual([]);
+  });
+
+  it('distinct paths are not duplicates', () => {
+    const other = 'packages/runar-rb/lib/runar/sdk/state.rb';
+    const res = auditChangedPaths([STATE, other], {
+      exceptions: [exception(), exception({ path: other })],
+      content: stubContent({ sha: { [STATE]: STATE_TS_SHA, [other]: STATE_TS_SHA } }),
+      now: NOW,
+    });
+    expect(res.problems.filter((p) => /duplicate/i.test(p))).toEqual([]);
   });
 });

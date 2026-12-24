@@ -1,0 +1,876 @@
+{
+ "_comment": "F-0142 vector: produced by the real TS runar-sdk (prepareCall + call) and runar-compiler on VarVault; see tests/test_f0142_terminal_codepart.py docstring for the generator.",
+ "artifact": {
+  "version": "runar-v1.0.0-rc.1",
+  "compilerVersion": "1.0.0-rc.1",
+  "contractName": "VarVault",
+  "parentClass": "StatefulSmartContract",
+  "abi": {
+   "constructor": {
+    "params": [
+     {
+      "name": "data",
+      "type": "ByteString"
+     },
+     {
+      "name": "owner",
+      "type": "PubKey"
+     }
+    ]
+   },
+   "methods": [
+    {
+     "name": "post",
+     "params": [
+      {
+       "name": "d",
+       "type": "ByteString"
+      },
+      {
+       "name": "sig",
+       "type": "Sig"
+      },
+      {
+       "name": "_newAmount",
+       "type": "bigint"
+      },
+      {
+       "name": "txPreimage",
+       "type": "SigHashPreimage"
+      }
+     ],
+     "isPublic": true,
+     "sigHashType": 67,
+     "usesCodePart": true
+    },
+    {
+     "name": "burn",
+     "params": [
+      {
+       "name": "sig",
+       "type": "Sig"
+      },
+      {
+       "name": "txPreimage",
+       "type": "SigHashPreimage"
+      }
+     ],
+     "isPublic": true,
+     "isTerminal": true,
+     "usesCodePart": true
+    }
+   ]
+  },
+  "script": "61ab76009c63757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868567982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685579827700947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088537a00ad537a7778820134947f77587f758153797ca2698276014c9f635280517f757c7e67760200019f635280517f75014c7c7e7c7e6776030000019f635480527f75014d7c7e7c7e675580547f75014e7c7e7c7e68686878537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877767519d7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868547982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101419d01687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685279827700947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088768277539d7c00ac777768",
+  "asm": "OP_NOP OP_CODESEPARATOR OP_DUP OP_0 OP_NUMEQUAL OP_IF OP_DROP OP_DUP <raw 422 bytes> OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <34> OP_SUB OP_SPLIT OP_DROP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <fd00> OP_LESSTHAN OP_IF OP_DROP OP_ELSE OP_DUP <fe00> OP_NUMEQUAL OP_IF OP_DROP OP_4 OP_SPLIT OP_NIP OP_ELSE OP_DUP <ff00> OP_NUMEQUAL OP_IF OP_DROP OP_8 OP_SPLIT OP_NIP OP_ELSE OP_DROP OP_2 OP_SPLIT OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_6 OP_PICK OP_SIZE OP_DUP <03060000> OP_BIN2NUM OP_NUMEQUAL OP_VERIFY OP_2 OP_SUB OP_ROT OP_SWAP OP_SPLIT OP_1 OP_SPLIT OP_DROP <6a> OP_EQUALVERIFY <61ab> OP_SWAP OP_CAT OP_EQUALVERIFY OP_VERIFY OP_DUP OP_SIZE OP_4 OP_SUB OP_SPLIT OP_NIP <00> OP_CAT OP_BIN2NUM <43> OP_NUMEQUALVERIFY OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <2c> OP_SUB OP_SPLIT OP_DROP OP_SIZE OP_8 OP_SUB OP_SPLIT OP_DROP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <fd00> OP_LESSTHAN OP_IF OP_DROP OP_ELSE OP_DUP <fe00> OP_NUMEQUAL OP_IF OP_DROP OP_4 OP_SPLIT OP_NIP OP_ELSE OP_DUP <ff00> OP_NUMEQUAL OP_IF OP_DROP OP_8 OP_SPLIT OP_NIP OP_ELSE OP_DROP OP_2 OP_SPLIT OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_5 OP_PICK OP_SIZE OP_NIP OP_0 OP_SUB OP_SPLIT OP_NIP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <4c> OP_LESSTHAN OP_IF OP_SPLIT OP_ELSE OP_DUP <4c> OP_NUMEQUAL OP_IF OP_DROP OP_1 OP_ELSE OP_DUP <4d> OP_NUMEQUAL OP_IF OP_DROP OP_2 OP_ELSE <4e> OP_NUMEQUALVERIFY OP_4 OP_ENDIF OP_ENDIF OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_SPLIT OP_ENDIF OP_0 OP_EQUALVERIFY OP_3 OP_ROLL OP_0 OP_CHECKSIGVERIFY OP_3 OP_ROLL OP_NIP OP_OVER OP_SIZE <34> OP_SUB OP_SPLIT OP_NIP OP_8 OP_SPLIT OP_DROP OP_BIN2NUM OP_3 OP_PICK OP_SWAP OP_GREATERTHANOREQUAL OP_VERIFY OP_SIZE OP_DUP <4c> OP_LESSTHAN OP_IF OP_2 OP_NUM2BIN OP_1 OP_SPLIT OP_DROP OP_SWAP OP_CAT OP_ELSE OP_DUP <0001> OP_LESSTHAN OP_IF OP_2 OP_NUM2BIN OP_1 OP_SPLIT OP_DROP <4c> OP_SWAP OP_CAT OP_SWAP OP_CAT OP_ELSE OP_DUP <000001> OP_LESSTHAN OP_IF OP_4 OP_NUM2BIN OP_2 OP_SPLIT OP_DROP <4d> OP_SWAP OP_CAT OP_SWAP OP_CAT OP_ELSE OP_5 OP_NUM2BIN OP_4 OP_SPLIT OP_DROP <4e> OP_SWAP OP_CAT OP_SWAP OP_CAT OP_ENDIF OP_ENDIF OP_ENDIF OP_OVER OP_3 OP_ROLL OP_SWAP OP_DROP OP_8 OP_NUM2BIN OP_TOALTSTACK OP_2 OP_PICK <6a> OP_CAT OP_SWAP OP_CAT OP_SIZE OP_DUP <fd00> OP_LESSTHAN OP_IF OP_2 OP_NUM2BIN OP_1 OP_SPLIT OP_DROP OP_ELSE OP_DUP <000001> OP_LESSTHAN OP_IF OP_3 OP_NUM2BIN OP_2 OP_SPLIT OP_DROP <fd> OP_SWAP OP_CAT OP_ELSE OP_DUP <0000000001> OP_LESSTHAN OP_IF OP_5 OP_NUM2BIN OP_4 OP_SPLIT OP_DROP <fe> OP_SWAP OP_CAT OP_ELSE OP_9 OP_NUM2BIN OP_8 OP_SPLIT OP_DROP <ff> OP_SWAP OP_CAT OP_ENDIF OP_ENDIF OP_ENDIF OP_SWAP OP_CAT OP_FROMALTSTACK OP_SWAP OP_CAT OP_HASH256 OP_SWAP OP_SIZE <28> OP_SUB OP_SPLIT OP_NIP <20> OP_SPLIT OP_DROP OP_EQUAL OP_NIP OP_ELSE OP_1 OP_NUMEQUALVERIFY OP_DUP <raw 422 bytes> OP_DUP <68> OP_SPLIT OP_NIP OP_SIZE <34> OP_SUB OP_SPLIT OP_DROP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <fd00> OP_LESSTHAN OP_IF OP_DROP OP_ELSE OP_DUP <fe00> OP_NUMEQUAL OP_IF OP_DROP OP_4 OP_SPLIT OP_NIP OP_ELSE OP_DUP <ff00> OP_NUMEQUAL OP_IF OP_DROP OP_8 OP_SPLIT OP_NIP OP_ELSE OP_DROP OP_2 OP_SPLIT OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_4 OP_PICK OP_SIZE OP_DUP <03060000> OP_BIN2NUM OP_NUMEQUAL OP_VERIFY OP_2 OP_SUB OP_ROT OP_SWAP OP_SPLIT OP_1 OP_SPLIT OP_DROP <6a> OP_EQUALVERIFY <61ab> OP_SWAP OP_CAT OP_EQUALVERIFY OP_VERIFY OP_DUP OP_SIZE OP_4 OP_SUB OP_SPLIT OP_NIP <00> OP_CAT OP_BIN2NUM <41> OP_NUMEQUALVERIFY <68> OP_SPLIT OP_NIP OP_SIZE <2c> OP_SUB OP_SPLIT OP_DROP OP_SIZE OP_8 OP_SUB OP_SPLIT OP_DROP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <fd00> OP_LESSTHAN OP_IF OP_DROP OP_ELSE OP_DUP <fe00> OP_NUMEQUAL OP_IF OP_DROP OP_4 OP_SPLIT OP_NIP OP_ELSE OP_DUP <ff00> OP_NUMEQUAL OP_IF OP_DROP OP_8 OP_SPLIT OP_NIP OP_ELSE OP_DROP OP_2 OP_SPLIT OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_2 OP_PICK OP_SIZE OP_NIP OP_0 OP_SUB OP_SPLIT OP_NIP OP_1 OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_DUP <4c> OP_LESSTHAN OP_IF OP_SPLIT OP_ELSE OP_DUP <4c> OP_NUMEQUAL OP_IF OP_DROP OP_1 OP_ELSE OP_DUP <4d> OP_NUMEQUAL OP_IF OP_DROP OP_2 OP_ELSE <4e> OP_NUMEQUALVERIFY OP_4 OP_ENDIF OP_ENDIF OP_SPLIT OP_SWAP <00> OP_CAT OP_BIN2NUM OP_SPLIT OP_ENDIF OP_0 OP_EQUALVERIFY OP_DUP OP_SIZE OP_NIP OP_3 OP_NUMEQUALVERIFY OP_SWAP OP_0 OP_CHECKSIG OP_NIP OP_NIP OP_ENDIF",
+  "buildTimestamp": "2026-12-05T03:04:43.322Z",
+  "sourceMap": {
+   "mappings": [
+    {
+     "opcodeIndex": 188,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 8,
+     "column": 41
+    },
+    {
+     "opcodeIndex": 189,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 8,
+     "column": 41
+    },
+    {
+     "opcodeIndex": 190,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 8,
+     "column": 41
+    },
+    {
+     "opcodeIndex": 191,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 8,
+     "column": 41
+    },
+    {
+     "opcodeIndex": 192,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 8,
+     "column": 76
+    },
+    {
+     "opcodeIndex": 193,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 8,
+     "column": 76
+    },
+    {
+     "opcodeIndex": 194,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 8,
+     "column": 76
+    },
+    {
+     "opcodeIndex": 528,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 9,
+     "column": 26
+    },
+    {
+     "opcodeIndex": 529,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 9,
+     "column": 26
+    },
+    {
+     "opcodeIndex": 530,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 9,
+     "column": 26
+    },
+    {
+     "opcodeIndex": 531,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 9,
+     "column": 26
+    },
+    {
+     "opcodeIndex": 532,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 9,
+     "column": 26
+    },
+    {
+     "opcodeIndex": 533,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 9,
+     "column": 56
+    },
+    {
+     "opcodeIndex": 534,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 9,
+     "column": 56
+    },
+    {
+     "opcodeIndex": 535,
+     "sourceFile": "VarVault.runar.ts",
+     "line": 9,
+     "column": 56
+    }
+   ]
+  },
+  "stateFields": [
+   {
+    "name": "data",
+    "type": "ByteString",
+    "index": 0,
+    "ctorParamIndex": 0,
+    "encoding": "pushdata",
+    "byteOffset": 0
+   }
+  ],
+  "anf": {
+   "contractName": "VarVault",
+   "properties": [
+    {
+     "name": "data",
+     "type": "ByteString",
+     "readonly": false
+    },
+    {
+     "name": "owner",
+     "type": "PubKey",
+     "readonly": true
+    }
+   ],
+   "methods": [
+    {
+     "name": "constructor",
+     "params": [
+      {
+       "name": "data",
+       "type": "ByteString"
+      },
+      {
+       "name": "owner",
+       "type": "PubKey"
+      }
+     ],
+     "body": [
+      {
+       "name": "t0",
+       "value": {
+        "kind": "load_prop",
+        "name": "data"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 7,
+        "column": 49
+       }
+      },
+      {
+       "name": "t1",
+       "value": {
+        "kind": "load_prop",
+        "name": "owner"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 7,
+        "column": 49
+       }
+      },
+      {
+       "name": "t2",
+       "value": {
+        "kind": "call",
+        "func": "super",
+        "args": [
+         "t0",
+         "t1"
+        ]
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 7,
+        "column": 49
+       }
+      },
+      {
+       "name": "t3",
+       "value": {
+        "kind": "load_prop",
+        "name": "data"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 7,
+        "column": 69
+       }
+      },
+      {
+       "name": "t4",
+       "value": {
+        "kind": "update_prop",
+        "name": "data",
+        "value": "t3"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 7,
+        "column": 69
+       }
+      },
+      {
+       "name": "t5",
+       "value": {
+        "kind": "load_prop",
+        "name": "owner"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 7,
+        "column": 87
+       }
+      },
+      {
+       "name": "t6",
+       "value": {
+        "kind": "update_prop",
+        "name": "owner",
+        "value": "t5"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 7,
+        "column": 87
+       }
+      }
+     ],
+     "isPublic": false
+    },
+    {
+     "name": "post",
+     "params": [
+      {
+       "name": "d",
+       "type": "ByteString"
+      },
+      {
+       "name": "sig",
+       "type": "Sig"
+      },
+      {
+       "name": "_newAmount",
+       "type": "bigint"
+      },
+      {
+       "name": "txPreimage",
+       "type": "SigHashPreimage"
+      }
+     ],
+     "body": [
+      {
+       "name": "t0",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t1",
+       "value": {
+        "kind": "check_preimage",
+        "preimage": "t0",
+        "sighashFlag": 67
+       }
+      },
+      {
+       "name": "t2",
+       "value": {
+        "kind": "assert",
+        "value": "t1"
+       }
+      },
+      {
+       "name": "t3",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t4",
+       "value": {
+        "kind": "call",
+        "func": "extractSigHashType",
+        "args": [
+         "t3"
+        ]
+       }
+      },
+      {
+       "name": "t5",
+       "value": {
+        "kind": "load_const",
+        "value": "67n"
+       }
+      },
+      {
+       "name": "t6",
+       "value": {
+        "kind": "bin_op",
+        "op": "===",
+        "left": "t4",
+        "right": "t5"
+       }
+      },
+      {
+       "name": "t7",
+       "value": {
+        "kind": "assert",
+        "value": "t6"
+       }
+      },
+      {
+       "name": "t8",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t9",
+       "value": {
+        "kind": "deserialize_state",
+        "preimage": "t8"
+       }
+      },
+      {
+       "name": "t10",
+       "value": {
+        "kind": "load_param",
+        "name": "sig"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 8,
+        "column": 41
+       }
+      },
+      {
+       "name": "t11",
+       "value": {
+        "kind": "load_prop",
+        "name": "owner"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 8,
+        "column": 41
+       }
+      },
+      {
+       "name": "t12",
+       "value": {
+        "kind": "call",
+        "func": "checkSig",
+        "args": [
+         "t10",
+         "t11"
+        ]
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 8,
+        "column": 41
+       }
+      },
+      {
+       "name": "t13",
+       "value": {
+        "kind": "assert",
+        "value": "t12"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 8,
+        "column": 41
+       }
+      },
+      {
+       "name": "t14",
+       "value": {
+        "kind": "load_param",
+        "name": "d"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 8,
+        "column": 76
+       }
+      },
+      {
+       "name": "t15",
+       "value": {
+        "kind": "update_prop",
+        "name": "data",
+        "value": "t14"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 8,
+        "column": 76
+       }
+      },
+      {
+       "name": "t16",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t17",
+       "value": {
+        "kind": "call",
+        "func": "extractAmount",
+        "args": [
+         "t16"
+        ]
+       }
+      },
+      {
+       "name": "t18",
+       "value": {
+        "kind": "load_param",
+        "name": "_newAmount"
+       }
+      },
+      {
+       "name": "t19",
+       "value": {
+        "kind": "bin_op",
+        "op": ">=",
+        "left": "t18",
+        "right": "t17"
+       }
+      },
+      {
+       "name": "t20",
+       "value": {
+        "kind": "assert",
+        "value": "t19"
+       }
+      },
+      {
+       "name": "t21",
+       "value": {
+        "kind": "get_state_script"
+       }
+      },
+      {
+       "name": "t22",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t23",
+       "value": {
+        "kind": "load_param",
+        "name": "_newAmount"
+       }
+      },
+      {
+       "name": "t24",
+       "value": {
+        "kind": "call",
+        "func": "computeStateOutput",
+        "args": [
+         "t22",
+         "t21",
+         "t23"
+        ]
+       }
+      },
+      {
+       "name": "t25",
+       "value": {
+        "kind": "call",
+        "func": "hash256",
+        "args": [
+         "t24"
+        ]
+       }
+      },
+      {
+       "name": "t26",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t27",
+       "value": {
+        "kind": "call",
+        "func": "extractOutputHash",
+        "args": [
+         "t26"
+        ]
+       }
+      },
+      {
+       "name": "t28",
+       "value": {
+        "kind": "bin_op",
+        "op": "===",
+        "left": "t25",
+        "right": "t27",
+        "result_type": "bytes"
+       }
+      },
+      {
+       "name": "t29",
+       "value": {
+        "kind": "assert",
+        "value": "t28",
+        "isAutoInjectedStateCheck": true
+       }
+      }
+     ],
+     "isPublic": true,
+     "sigHashType": 67
+    },
+    {
+     "name": "burn",
+     "params": [
+      {
+       "name": "sig",
+       "type": "Sig"
+      },
+      {
+       "name": "txPreimage",
+       "type": "SigHashPreimage"
+      }
+     ],
+     "body": [
+      {
+       "name": "t0",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t1",
+       "value": {
+        "kind": "check_preimage",
+        "preimage": "t0"
+       }
+      },
+      {
+       "name": "t2",
+       "value": {
+        "kind": "assert",
+        "value": "t1"
+       }
+      },
+      {
+       "name": "t3",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t4",
+       "value": {
+        "kind": "call",
+        "func": "extractSigHashType",
+        "args": [
+         "t3"
+        ]
+       }
+      },
+      {
+       "name": "t5",
+       "value": {
+        "kind": "load_const",
+        "value": "65n"
+       }
+      },
+      {
+       "name": "t6",
+       "value": {
+        "kind": "bin_op",
+        "op": "===",
+        "left": "t4",
+        "right": "t5"
+       }
+      },
+      {
+       "name": "t7",
+       "value": {
+        "kind": "assert",
+        "value": "t6"
+       }
+      },
+      {
+       "name": "t8",
+       "value": {
+        "kind": "load_param",
+        "name": "txPreimage"
+       }
+      },
+      {
+       "name": "t9",
+       "value": {
+        "kind": "deserialize_state",
+        "preimage": "t8"
+       }
+      },
+      {
+       "name": "t10",
+       "value": {
+        "kind": "load_prop",
+        "name": "data"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 26
+       }
+      },
+      {
+       "name": "t11",
+       "value": {
+        "kind": "call",
+        "func": "len",
+        "args": [
+         "t10"
+        ]
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 26
+       }
+      },
+      {
+       "name": "t12",
+       "value": {
+        "kind": "load_const",
+        "value": "3n"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 26
+       }
+      },
+      {
+       "name": "t13",
+       "value": {
+        "kind": "bin_op",
+        "op": "===",
+        "left": "t11",
+        "right": "t12"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 26
+       }
+      },
+      {
+       "name": "t14",
+       "value": {
+        "kind": "assert",
+        "value": "t13"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 26
+       }
+      },
+      {
+       "name": "t15",
+       "value": {
+        "kind": "load_param",
+        "name": "sig"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 56
+       }
+      },
+      {
+       "name": "t16",
+       "value": {
+        "kind": "load_prop",
+        "name": "owner"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 56
+       }
+      },
+      {
+       "name": "t17",
+       "value": {
+        "kind": "call",
+        "func": "checkSig",
+        "args": [
+         "t15",
+         "t16"
+        ]
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 56
+       }
+      },
+      {
+       "name": "t18",
+       "value": {
+        "kind": "assert",
+        "value": "t17"
+       },
+       "sourceLoc": {
+        "file": "VarVault.runar.ts",
+        "line": 9,
+        "column": 56
+       }
+      }
+     ],
+     "isPublic": true
+    }
+   ],
+   "parentClass": "StatefulSmartContract"
+  },
+  "constructorSlots": [
+   {
+    "paramIndex": 1,
+    "byteOffset": 644,
+    "name": "owner",
+    "type": "PubKey",
+    "valueEncoding": "data",
+    "fixedValueByteLength": 33,
+    "fixedPushHeaderBytes": 1
+   },
+   {
+    "paramIndex": 1,
+    "byteOffset": 1468,
+    "name": "owner",
+    "type": "PubKey",
+    "valueEncoding": "data",
+    "fixedValueByteLength": 33,
+    "fixedPushHeaderBytes": 1
+   }
+  ],
+  "templateDigest": {
+   "algorithm": "hash256-excised-slots",
+   "pieces": [
+    {
+     "kind": "code"
+    },
+    {
+     "kind": "slot",
+     "byteOffset": 644,
+     "slot": "owner"
+    },
+    {
+     "kind": "code"
+    },
+    {
+     "kind": "slot",
+     "byteOffset": 1468,
+     "slot": "owner"
+    },
+    {
+     "kind": "code"
+    }
+   ]
+  },
+  "codeSepIndexSlots": [
+   {
+    "byteOffset": 592,
+    "codeSepIndex": 1
+   },
+   {
+    "byteOffset": 1412,
+    "codeSepIndex": 1
+   }
+  ],
+  "codeSeparatorIndex": 1,
+  "codeSeparatorIndices": [
+   1
+  ],
+  "rawScriptSpans": [
+   {
+    "offset": 8,
+    "length": 422,
+    "inArity": 1,
+    "outArity": 1
+   },
+   {
+    "offset": 829,
+    "length": 422,
+    "inArity": 1,
+    "outArity": 1
+   }
+  ]
+ },
+ "pub": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+ "lock": "61ab76009c63757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868567982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685579827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088537a210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad537a7778820134947f77587f758153797ca2698276014c9f635280517f757c7e67760200019f635280517f75014c7c7e7c7e6776030000019f635480527f75014d7c7e7c7e675580547f75014e7c7e7c7e68686878537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877767519d7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868547982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101419d01687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685279827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088768277539d7c210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac7777686a03aabbcc",
+ "preparedTxHex": "0100000001111111111111111111111111111111111111111111111111111111111111111100000000fdf80c4d030661ab76009c63757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868567982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685579827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088537a210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad537a7778820134947f77587f758153797ca2698276014c9f635280517f757c7e67760200019f635280517f75014c7c7e7c7e6776030000019f635480527f75014d7c7e7c7e675580547f75014e7c7e7c7e68686878537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877767519d7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868547982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101419d01687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685279827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088768277539d7c210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac777768480000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004da5060100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e70665044111111111111111111111111111111111111111111111111111111111111111100000000fd060676009c63757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868567982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685579827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088537a210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad537a7778820134947f77587f758153797ca2698276014c9f635280517f757c7e67760200019f635280517f75014c7c7e7c7e6776030000019f635480527f75014d7c7e7c7e675580547f75014e7c7e7c7e68686878537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877767519d7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868547982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101419d01687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685279827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088768277539d7c210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac7777686a03aabbcc1027000000000000ffffffff8dcdade4b74d21eff258f4b204f0a883515bbce54236bcc13537183f3577ec1f000000004100000051ffffffff0128230000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688ac00000000",
+ "sighash": "14d58af61f2ab6fd6188c28c15956b3fd53178c49c07454d564c02c026a1dff3",
+ "broadcastTxHex": "0100000001111111111111111111111111111111111111111111111111111111111111111100000000fdf70c4d030661ab76009c63757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868567982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685579827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088537a210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad537a7778820134947f77587f758153797ca2698276014c9f635280517f757c7e67760200019f635280517f75014c7c7e7c7e6776030000019f635480527f75014d7c7e7c7e675580547f75014e7c7e7c7e68686878537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877767519d7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868547982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101419d01687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685279827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088768277539d7c210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac777768473044022034b4c1d7b3fb3323664a97b0bf3823dfb4658269b4d3b055f0801a25f86513bf022046f64ba8ed14aafda8d809dcded4d44c86604d648c62e45edfff5a73c9b852ec414da5060100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e70665044111111111111111111111111111111111111111111111111111111111111111100000000fd060676009c63757676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868567982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685579827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088537a210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad537a7778820134947f77587f758153797ca2698276014c9f635280517f757c7e67760200019f635280517f75014c7c7e7c7e6776030000019f635480527f75014d7c7e7c7e675580547f75014e7c7e7c7e68686878537a7c7558806b5279016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa7c820128947f7701207f75877767519d7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01417e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f77686868547982760403060000819c6952947b7c7f517f75016a880261ab7c7e8869768254947f7701007e8101419d01687f7782012c947f758258947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f776868685279827751947f77517f7c01007e8176014c9f637f6776014c9c6375516776014d9c63755267014e9d5468687f7c01007e817f680088768277539d7c210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac7777686a03aabbcc1027000000000000ffffffff8dcdade4b74d21eff258f4b204f0a883515bbce54236bcc13537183f3577ec1f000000004100000051ffffffff0128230000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688ac00000000"
+}

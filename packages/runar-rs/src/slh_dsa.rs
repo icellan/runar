@@ -7,6 +7,8 @@
 //! Based on FIPS 205 (Stateless Hash-Based Digital Signature Standard).
 //! Only the SHA2 instantiation (not SHAKE) is implemented.
 
+use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::{Digest, Sha256};
 
 // ---------------------------------------------------------------------------
@@ -804,26 +806,27 @@ pub struct SlhKeyPair {
 /// Generate an SLH-DSA key pair.
 ///
 /// If `seed` is provided it must be exactly 3*n bytes (SK.seed || SK.prf || PK.seed).
-/// If `None`, a deterministic fallback seed is used (tests should always provide a seed).
+/// If `None`, the 3*n seed bytes are drawn from the operating system CSPRNG;
+/// the call panics if the system cannot supply randomness (there is no weaker
+/// fallback). A caller-supplied seed must itself be secret and uniformly random.
 pub fn slh_keygen(params: &SlhParams, seed: Option<&[u8]>) -> SlhKeyPair {
     let n = params.n;
     let s = match seed {
         Some(s) => s.to_vec(),
         None => {
-            // Deterministic fallback: hash a fixed string and extend
-            let mut result = Vec::with_capacity(3 * n);
-            let h = sha256_hash(b"slh-dsa-default-seed-for-keygen");
-            while result.len() < 3 * n {
-                let mut input = Vec::new();
-                input.extend_from_slice(&h);
-                input.extend_from_slice(&(result.len() as u32).to_be_bytes());
-                let block = sha256_hash(&input);
-                let take = std::cmp::min(32, 3 * n - result.len());
-                result.extend_from_slice(&block[..take]);
-            }
+            let mut result = vec![0u8; 3 * n];
+            OsRng.fill_bytes(&mut result);
             result
         }
     };
+    // F-0324: a short seed used to panic with an unrelated slice-bounds message,
+    // and a long one was silently truncated (two seeds, one key).
+    assert!(
+        s.len() == 3 * n,
+        "slh_keygen: seed must be {} bytes (3n), got {}",
+        3 * n,
+        s.len()
+    );
 
     let sk_seed = &s[..n];
     let sk_prf = &s[n..2 * n];
@@ -850,6 +853,15 @@ pub fn slh_keygen(params: &SlhParams, seed: Option<&[u8]>) -> SlhKeyPair {
 /// Sign a message using SLH-DSA.
 pub fn slh_sign(params: &SlhParams, msg: &[u8], sk: &[u8]) -> Vec<u8> {
     let SlhParams { n, d, hp, k, a, .. } = *params;
+    // F-0324: sk is SK.seed || SK.prf || PK.seed || PK.root. A short one used
+    // to panic with an unrelated slice-bounds message, and a long one signed
+    // with its first 4n bytes.
+    assert!(
+        sk.len() == 4 * n,
+        "slh_sign: sk must be {} bytes (4n), got {}",
+        4 * n,
+        sk.len()
+    );
     let sk_seed = &sk[..n];
     let sk_prf = &sk[n..2 * n];
     let pk_seed = &sk[2 * n..3 * n];
@@ -1110,6 +1122,52 @@ mod tests {
         assert!(!slh_verify(params, b"tampered", &sig, &kp.pk));
     }
 
+    /// F-0002: `slh_keygen(params, None)` used to expand the public label
+    /// "slh-dsa-default-seed-for-keygen" into SK.seed || SK.prf || PK.seed,
+    /// so every caller on every machine got the same keypair and anyone
+    /// could recompute the secret key.
+    ///
+    /// The attacker here does exactly that: rebuilds the label-derived
+    /// secret key and signs. The forgery must not verify under a seedless
+    /// victim key.
+    ///
+    /// PROVES: a seedless key is not the label-derived key, and two seedless
+    /// keys differ. DOES NOT PROVE: the quality of the entropy source (that
+    /// rests on `OsRng`), and covers SLH-DSA-SHA2-128f only (the seed path
+    /// is shared by all parameter sets; the others are just slow).
+    #[test]
+    fn test_seedless_keygen_is_not_the_public_label_key() {
+        let params = &SLH_SHA2_128F;
+        let n = params.n;
+
+        let victim = slh_keygen(params, None);
+
+        // Attacker: the pre-fix "default seed", computable by anyone.
+        let h = sha256_hash(b"slh-dsa-default-seed-for-keygen");
+        let mut label_seed = Vec::with_capacity(3 * n);
+        while label_seed.len() < 3 * n {
+            let mut input = Vec::new();
+            input.extend_from_slice(&h);
+            input.extend_from_slice(&(label_seed.len() as u32).to_be_bytes());
+            let block = sha256_hash(&input);
+            let take = std::cmp::min(32, 3 * n - label_seed.len());
+            label_seed.extend_from_slice(&block[..take]);
+        }
+        let attacker = slh_keygen(params, Some(&label_seed));
+
+        let msg = b"attacker spends the victim's output";
+        let forged = slh_sign(params, msg, &attacker.sk);
+        assert!(
+            !slh_verify(params, msg, &forged, &victim.pk),
+            "signature made with the public-label secret key verifies under a seedless key"
+        );
+        assert_ne!(victim.sk, attacker.sk);
+
+        let other = slh_keygen(params, None);
+        assert_ne!(victim.sk, other.sk, "two seedless keygens returned the same secret key");
+        assert_ne!(victim.pk, other.pk);
+    }
+
     #[test]
     fn test_verify_wrong_pk_fails() {
         let params = &SLH_SHA2_128F;
@@ -1180,6 +1238,42 @@ mod tests {
         assert_eq!(kp.pk, pk, "keygen from the witness seeds must give the witness pubkey");
         let (msg, sig) = honest.unwrap();
         assert!(slh_sign(params, &msg, &kp.sk) == sig, "slh_sign must reproduce the witness signature");
+    }
+
+    /// F-0324 (CL-BUG-242, AG-BUG-083): slh_keygen and slh_sign sliced the
+    /// seed / sk without checking their lengths. Too short panicked with an
+    /// unrelated slice-bounds message; too long was silently truncated (two
+    /// seeds, one key; a 65-byte sk signed with its first 64 bytes).
+    /// Proves: a seed that is not 3n bytes and an sk that is not 4n bytes are
+    /// refused with a panic naming the required length (the functions return no
+    /// Result; their signatures are kept); exact lengths still sign and verify.
+    #[test]
+    fn f0324_keygen_and_sign_refuse_wrong_lengths() {
+        fn panic_msg<F: FnOnce() -> R + std::panic::UnwindSafe, R>(f: F) -> String {
+            match std::panic::catch_unwind(f) {
+                Ok(_) => String::new(),
+                Err(e) => e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default(),
+            }
+        }
+        let p = SLH_SHA2_128F; // n = 16: seed 48, sk 64
+        for l in [47usize, 49, 0] {
+            let seed = vec![0u8; l];
+            let m = panic_msg(move || slh_keygen(&p, Some(&seed)));
+            assert!(m.contains("seed must be 48 bytes"), "seed of {} bytes: got {:?}", l, m);
+        }
+        let kp = slh_keygen(&p, Some(&[0u8; 48]));
+        let mut long = kp.sk.clone();
+        long.push(0);
+        for sk in [kp.sk[..63].to_vec(), long, vec![]] {
+            let len = sk.len();
+            let m = panic_msg(move || slh_sign(&p, b"m", &sk));
+            assert!(m.contains("sk must be 64 bytes"), "sk of {} bytes: got {:?}", len, m);
+        }
+        assert!(slh_verify(&p, b"m", &slh_sign(&p, b"m", &kp.sk), &kp.pk));
     }
 
     /// F-232: `slh_verify` must accept ONLY a signature of the parameter set's

@@ -23,9 +23,9 @@ import type { Point, ByteString } from 'runar-lang';
  *
  * **How EC operations compile to Bitcoin Script:**
  * Each EC function expands into a sequence of stack operations during compilation.
- * For example, `ecMul` compiles to a 256-iteration double-and-add loop using
- * Jacobian coordinates — roughly 1,500 bytes of Script. `ecAdd` uses affine
- * addition with modular inverses — roughly 800 bytes. The compiler handles all
+ * For example, `ecMul` compiles to a 257-iteration double-and-add loop using
+ * Jacobian coordinates — roughly 424 KB of Script. `ecAdd` uses affine
+ * addition with modular inverses — roughly 25 KB. The compiler handles all
  * coordinate math automatically; the developer works with high-level point
  * operations.
  *
@@ -131,7 +131,7 @@ class ECDemo extends SmartContract {
    *   x3 = lambda^2 - x1 - x2 mod p
    *   y3 = lambda(x1 - x3) - y1 mod p
    *
-   * This compiles to ~800 bytes of Bitcoin Script including a modular
+   * This compiles to ~25 KB of Bitcoin Script including a modular
    * inverse computation.
    *
    * Use cases: combining public keys (key aggregation), Schnorr multi-sig,
@@ -146,12 +146,12 @@ class ECDemo extends SmartContract {
   /**
    * Multiply the stored point by a scalar and verify the result.
    *
-   * `ecMul(p, k)` computes k * P using a 256-bit double-and-add algorithm
+   * `ecMul(p, k)` computes k * P using a double-and-add algorithm
    * in Jacobian coordinates (to avoid per-step modular inverses). The final
    * result is converted back to affine coordinates.
    *
-   * This is the most expensive EC operation: ~1,500 bytes of Bitcoin Script
-   * with a 256-iteration loop.
+   * This is the most expensive EC operation: ~424 KB of Bitcoin Script
+   * with a 257-iteration loop.
    *
    * Use cases: public key derivation (P = k*G), Diffie-Hellman shared
    * secrets, BIP-32 child key derivation.
@@ -217,12 +217,12 @@ class ECDemo extends SmartContract {
   /**
    * Perform modular reduction and verify the result.
    *
-   * `ecModReduce(value, mod)` computes `((value % mod) + mod) % mod`,
-   * ensuring the result is always non-negative. This is essential for
-   * EC group arithmetic where scalars must be in [0, n-1].
-   *
-   * Use cases: reducing Schnorr response values mod n, ensuring private
-   * key scalars are in the valid range, hash-to-scalar conversion.
+   * `ecModReduce(value, mod)` computes `((value % mod) + mod) % mod`. For mod > 0
+   * the result is in [0, mod - 1], never negative. mod is not checked: mod = 0
+   * aborts the script (OP_MOD by zero) and mod < 0 gives a non-positive result,
+   * e.g. (17, -5) -> -3. EC scalars are reduced mod n, but a residue is not a
+   * valid private key: a multiple of n reduces to 0, and keys are in [1, n - 1].
+   * Use cases: reducing Schnorr response values mod n, hash-to-scalar conversion.
    */
   public checkModReduce(value: bigint, modulus: bigint, expected: bigint) {
     assert(ecModReduce(value, modulus) === expected);
@@ -279,8 +279,8 @@ class ECDemo extends SmartContract {
   /**
    * Verify that a generator multiplication result lies on the curve.
    *
-   * For any scalar k, k * G must be a valid curve point. This tests the
-   * ecMulGen implementation produces points satisfying the curve equation.
+   * For any scalar k not divisible by n, k * G is on the curve. For k = 0 (mod n)
+   * ecMulGen returns the point at infinity, which ecOnCurve rejects.
    */
   public checkMulGenOnCurve(scalar: bigint) {
     const result = ecMulGen(scalar);

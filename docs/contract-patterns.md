@@ -334,7 +334,8 @@ class Auction extends StatefulSmartContract {
 
   // StatefulSmartContract automatically injects:
   // - checkPreimage at method entry
-  // - state continuation (hash256(getStateScript()) === extractOutputHash)
+  // - state continuation (hash256 of the continuation output, built from
+  //   getStateScript() plus the code part, === extractOutputHash)
   //   at method exit for any method that mutates state
   // The developer only writes the business logic.
 
@@ -363,8 +364,8 @@ class Auction extends StatefulSmartContract {
 
 **How it works:**
 
-- **`bid`**: Anyone can bid, for as long as the auction UTXO is unspent. The bid must exceed the current highest bid, and the bidder must pay it: the new UTXO holds the old one's value plus `bidAmount`. State is updated with the new highest bidder and bid amount. This simplified auction never refunds an outbid bidder, so the pot is the deposit plus every bid.
-- **`close`**: Only the auctioneer can close, and only once the chain has reached the deadline. No state is propagated -- the auction UTXO is consumed, and the auctioneer receives the funds.
+- **`bid`**: Anyone can bid, for as long as the auction UTXO is unspent. The bid must exceed the current highest bid, and the bidder must pay it: the new UTXO holds at least the old one's value plus `bidAmount` (`>=`, so a bidder may add more). State is updated with the new highest bidder and bid amount. This simplified auction never refunds an outbid bidder, so the pot is at least the deposit plus every bid, not exactly that.
+- **`close`**: Only the auctioneer can close, and only once the chain has reached the deadline. No state is propagated -- the auction UTXO is consumed. `close` checks only the auctioneer's signature and the time conditions; it commits to no payout output, so where the funds go is decided by the auctioneer-signed spending transaction.
 
 This pattern demonstrates combining multiple stateful fields, a one-directional
 time condition via locktime, and two distinct spending paths with different
@@ -496,7 +497,7 @@ In the Bitcoin contract context, the spender provides only `(R, s)` in the unloc
 - `ecAdd(rPoint, eP)` -- computes `R + e*P` (point addition)
 - `ecPointX` / `ecPointY` -- extracts coordinates for comparison
 
-> **Note:** Each `ecMul`/`ecMulGen` call generates ~50-100 KB of Bitcoin Script due to the 256-iteration double-and-add loop. This contract's compiled script is substantial but well within BSV's limits (no opcode count limit, 32 MB stack memory limit).
+> **Note:** Each `ecMul`/`ecMulGen` call generates roughly 424 KB of Bitcoin Script due to the 257-iteration double-and-add loop. This contract's compiled script is substantial but well within BSV's limits (no opcode count limit, 32 MB stack memory limit).
 
 ---
 

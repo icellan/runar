@@ -37,14 +37,22 @@ public final class IRInputLimits {
         private final int actual;
 
         public IRSizeExceededException(int limit, int actual) {
-            super("IR JSON exceeds MAX_IR_BYTES (limit=" + limit
-                    + ", actual=" + actual + ")");
+            super(sizeExceededMessage(limit, actual));
             this.limit = limit;
             this.actual = actual;
         }
 
         public int limit() { return limit; }
         public int actual() { return actual; }
+    }
+
+    /**
+     * The diagnostic for an IR payload over {@link #MAX_IR_BYTES}. {@code actual}
+     * is a long so a caller that has only measured a file's size (and never read
+     * it) can name sizes past {@code Integer.MAX_VALUE}.
+     */
+    public static String sizeExceededMessage(int limit, long actual) {
+        return "IR JSON exceeds MAX_IR_BYTES (limit=" + limit + ", actual=" + actual + ")";
     }
 
     /**

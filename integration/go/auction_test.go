@@ -3,15 +3,12 @@
 package integration
 
 import (
-	"encoding/hex"
 	"sync"
 	"testing"
 
 	"runar-integration/helpers"
 
 	runar "github.com/icellan/runar/packages/runar-go"
-
-	"github.com/bsv-blockchain/go-sdk/script"
 )
 
 var auctionArtifact *runar.RunarArtifact
@@ -176,36 +173,20 @@ func TestAuction_WrongSigner_Rejected(t *testing.T) {
 	// deadline=0 allows close at any block time (locktime always satisfied).
 	contract, _ := deployAuction(t, auctioneer, bidder, 1000, 0)
 
-	// Get the deployed UTXO via SDK, convert to helper UTXO for raw spending
-	utxo := helpers.SDKUtxoToHelper(contract.GetCurrentUtxo())
+	// close(sig) through the SDK, exactly as TestAuction_Close does it
+	// (Locktime set, so the input sequence is non-final and close()'s
+	// extractSequence guard is satisfied). The attacker's signature must be
+	// refused and the auctioneer's accepted for the SAME transaction: see
+	// assertOnlyOwnerSigSpends (F-0013).
+	provider := helpers.NewBatchRPCProvider()
+	defer provider.MineAll()
 
-	// Attacker tries to close -- should fail checkSig
-	spendTx, err := helpers.BuildSpendTx(utxo, attacker.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("build spend: %v", err)
+	lt := uint32(1)
+	callOpts := &runar.CallOptions{
+		Locktime: &lt,
+		TerminalOutputs: []runar.TerminalOutput{
+			{ScriptHex: attacker.P2PKHScript(), Satoshis: 4500},
+		},
 	}
-
-	sigHex, err := helpers.SignInput(spendTx, 0, attacker.PrivKey)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	sigBytes, _ := hex.DecodeString(sigHex)
-
-	opPushTxSigHex, preimageHex, err := helpers.SignOpPushTx(spendTx, 0)
-	if err != nil {
-		t.Fatalf("op_push_tx: %v", err)
-	}
-	opPushTxSigBytes, _ := hex.DecodeString(opPushTxSigHex)
-	preimageBytes, _ := hex.DecodeString(preimageHex)
-
-	// Unlocking: <opPushTxSig> <sig> <txPreimage> <methodIndex=1>
-	unlockHex := helpers.EncodePushBytes(opPushTxSigBytes) +
-		helpers.EncodePushBytes(sigBytes) +
-		helpers.EncodePushBytes(preimageBytes) +
-		helpers.EncodeMethodIndex(1) // close
-
-	unlockScript, _ := script.NewFromHex(unlockHex)
-	spendTx.Inputs[0].UnlockingScript = unlockScript
-
-	helpers.AssertTxRejected(t, spendTx.Hex())
+	assertOnlyOwnerSigSpends(t, contract, provider, "close", []interface{}{nil}, callOpts, auctioneer, attacker)
 }

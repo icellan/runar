@@ -39,9 +39,11 @@ operates on the **AST** (pre-ANF) and has stricter coverage (real ECDSA, real
 WOTS+/SLH-DSA verification). It is not part of this contract — it predates ANF
 and serves test-driven contract development.
 
-### Modes — all three available across all seven SDKs
+### Modes — lenient and strict in all seven SDKs, on-chain authoritative in three
 
-Every SDK ships the same three execution modes:
+All seven SDKs ship the lenient and strict modes. The on-chain authoritative
+mode ships in the TS, Java and Zig SDKs only; Go, Rust, Python and Ruby have no
+real-crypto entry point (see the Interpreters table above):
 
 - **Lenient** (`computeNewState` / `computeNewStateAndDataOutputs`):
   state-transition simulator. Asserts skipped; crypto built-ins
@@ -129,9 +131,12 @@ locking script, only the on-chain VM catches it.
   `checkPreimage`. Requires a `sighash` parameter, so it is impossible to
   call by accident without supplying the cryptographic inputs the
   verification needs. Use this to validate the exact transaction the
-  caller intends to broadcast — a passing run guarantees the on-chain VM
-  will accept the call (modulo VM-only intrinsics like
-  `extractAmount` / `extractOutputHash`, which still return placeholders).
+  caller intends to broadcast. A passing run is a strong pre-broadcast check,
+  not a guarantee that a node will accept the call: builtins this layer does
+  not model (EC ops, WOTS+ / SLH-DSA verifiers; see the per-kind matrix) are
+  refused or evaluate to nothing, VM-only intrinsics like
+  `extractAmount` / `extractOutputHash` still return placeholders, and
+  consensus and relay-policy limits are not checked.
 
 ---
 
@@ -256,7 +261,7 @@ still TS / Java / Zig only; when it lands, this matrix should grow
 | WOTS+ / SLH-DSA verifiers | not implemented | not implemented | not implemented |
 | Math/byte ops (`abs`, `min`, `max`, `cat`, `substr`, `len`, …) | concrete | concrete | concrete |
 
-Any built-in not handled by `evalCall` falls through to a default that returns `undefined`. All seven interpreters agree on this default. Cross-implementation parity is asserted by `conformance/anf-interpreter/cross-interpreter.test.ts` over the curated case list — every fixture is run through TS in-process plus the Java / Zig / Go / Rust / Python / Ruby driver subprocesses (see `conformance/anf-interpreter/drivers/`), and every output must equal the TS-pinned golden byte-for-byte. Strict + real-crypto modes are exercised by per-SDK unit tests in `packages/runar-sdk/src/__tests__/anf-interpreter-{strict,real-crypto}.spec.ts`, the Zig `executeOnChainAuthoritative — *` tests in `packages/runar-zig/src/sdk_anf_interpreter.zig`, and `AnfInterpreterRealCryptoTest` in `packages/runar-java/src/test/java/runar/lang/sdk/`.
+A built-in that `evalCall` does not model is handled differently per tier. The TS interpreter throws `ANF interpreter does not model the builtin '<name>'` (fail closed, A-3 / NEW-006), the Ruby interpreter raises the same message, the Rust interpreter returns a "not modelled" error and the Zig interpreter returns `error.NotModelled`: a state field or data output derived from the builtin cannot silently be wrong. The Go, Java and Python interpreters instead return nil / null / None for it, so a value that reaches a state field gives a continuation the covenant refuses at broadcast. This is a known divergence, not an agreed default. Cross-implementation parity is asserted by `conformance/anf-interpreter/cross-interpreter.test.ts` over the curated case list — every fixture is run through TS in-process plus the Java / Zig / Go / Rust / Python / Ruby driver subprocesses (see `conformance/anf-interpreter/drivers/`), and every output must equal the TS-pinned golden byte-for-byte. Strict + real-crypto modes are exercised by per-SDK unit tests in `packages/runar-sdk/src/__tests__/anf-interpreter-{strict,real-crypto}.spec.ts`, the Zig `executeOnChainAuthoritative — *` tests in `packages/runar-zig/src/sdk_anf_interpreter.zig`, and `AnfInterpreterRealCryptoTest` in `packages/runar-java/src/test/java/runar/lang/sdk/`.
 
 ## Output contract
 
@@ -286,11 +291,12 @@ continuation locking script. The on-chain runtime handles that via
   rather than from the seven implementations.
 - All seven SDKs ship lenient + strict modes; both are exercised by
   `cross-interpreter.test.ts` and `cross-interpreter-strict.test.ts` (each
-  is 7 SDKs × 6 fixtures = 42 tests). Real-crypto mode is Tier-1 only
-  (TS / Java / Zig) — see "Tiering" above. The decision to leave Tier-2
-  Go / Rust / Python / Ruby without a real-crypto entry point is documented
-  there, and is upheld by per-SDK unit tests on the Tier-1 stacks plus
-  on-chain verification for any production pre-broadcast check on Tier-2.
+  is 7 SDKs × 6 fixtures = 42 tests). Real-crypto mode is available in the
+  TS / Java / Zig SDKs only — see the Interpreters table above. Go / Rust /
+  Python / Ruby have no real-crypto entry point; it is exercised by per-SDK
+  unit tests on the TS / Java / Zig stacks, and a production pre-broadcast
+  check on the other four has to rely on `executeStrict` plus on-chain
+  verification.
 - `add_raw_output` simulation is IMPLEMENTED as pass-through recording, not out
   of scope — see the per-kind matrix (R-198 corrected this line, which
   contradicted both the code and the section above it).

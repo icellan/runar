@@ -35,6 +35,11 @@ module TicTacToe {
         // payout methods pay out. The compiler's own `>= input` floor alone would
         // let O join for free.
         assert!(continuation_amount() == extract_amount(self.tx_preimage) + self.bet_amount, 0);
+        // X must have funded the deploy with exactly the bet (F-0097). The rule above
+        // binds O's payment to the input, not the input to betAmount: a 1-sat deploy
+        // joined with betAmount would leave a pot of 1 + betAmount while the payout
+        // methods pay 2 * betAmount, so O would fund X's freeroll.
+        assert!(extract_amount(self.tx_preimage) == self.bet_amount, 0);
         self.player_o = opponent_pk;
         self.status = 1;
         self.turn = 1;

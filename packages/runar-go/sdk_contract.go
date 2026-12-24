@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -159,6 +161,14 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 
 	if checkByteStringArgs {
 		checkByteStringCtorArgs(artifact, constructorArgs)
+		// F-0162: numeric / boolean params take native values; nil is refused for every type.
+		for i, param := range artifact.ABI.Constructor.Params {
+			if p := typedArgProblem(param, constructorArgs[i], true); p != "" {
+				panic(&InvalidConstructorArgError{Message: fmt.Sprintf(
+					"RunarContract: constructor arg '%s' (%s) of %s %s",
+					param.Name, param.Type, artifact.ContractName, p)})
+			}
+		}
 		checkPQPubKeyCtorArgs(artifact, constructorArgs)
 	}
 
@@ -176,39 +186,80 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 	}
 
 	// Initialize state from constructor args for stateful contracts.
-	// Properties with InitialValue use their default; others are matched
-	// to constructor args by their declaration index. For grouped
-	// FixedArray state fields, regroup the flat scalar slots back into
-	// a nested slice for the user-facing `state[field.Name]`.
+	// F-0182: a field with InitialValue takes its compile-time default; any
+	// other field is seeded from constructorArgs[CtorParamIndex], the
+	// compiler-declared argument position. Neither Index (a declaration
+	// position that counts initialized properties) nor a name match (the
+	// constructor parameter may be named differently, or cross another
+	// property) identifies the argument, so a field carrying neither is
+	// refused rather than guessed. A restore (checkByteStringArgs == false:
+	// FromUtxo / FromTxId) replaces the whole state with what it decodes from
+	// the chain, so it seeds what it can and refuses nothing.
+	restoring := !checkByteStringArgs
 	if len(artifact.StateFields) > 0 {
 		for _, field := range artifact.StateFields {
-			if field.InitialValue != nil {
-				c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+			// "Both" is checked before the FixedArray branch so the rule is the
+			// same for every field shape (and in every tier).
+			if field.InitialValue != nil && field.CtorParamIndex != nil {
+				if !restoring {
+					panic(fmt.Sprintf("RunarContract: state field '%s' of %s carries both initialValue and "+
+						"ctorParamIndex; the artifact is malformed", field.Name, artifact.ContractName))
+				}
 				continue
 			}
 			if field.FixedArray != nil {
-				names := field.FixedArray.SyntheticNames
-				flat := make([]interface{}, len(names))
-				// syntheticNames is a flat declaration-order list. The
-				// first leaf's flat constructor arg index is
-				// `field.Index` (same invariant as scalar state
-				// fields), and the remaining leaves follow
-				// contiguously in declaration order.
-				for i := range names {
-					idx := field.Index + i
-					if idx < len(flatArgs) {
-						flat[i] = flatArgs[idx]
-					}
+				if field.InitialValue != nil {
+					c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+				} else if !restoring {
+					// A constructor parameter can never be a FixedArray, so no
+					// constructor argument can seed one.
+					panic(fmt.Sprintf(
+						"RunarContract: FixedArray state field '%s' of %s has no array initialValue; "+
+							"a constructor parameter cannot be a FixedArray, so no constructor argument can seed it",
+						field.Name, artifact.ContractName))
 				}
-				dims := parseFixedArrayDims(field.Type)
-				c.state[field.Name] = regroupNestedValue(flat, dims)
-			} else if field.Index < len(flatArgs) {
-				c.state[field.Name] = flatArgs[field.Index]
+				continue
+			}
+			argIdx, problem := stateFieldSeedIndex(field, len(constructorArgs))
+			switch {
+			case problem != "":
+				if !restoring {
+					panic(fmt.Sprintf("RunarContract: state field '%s' of %s %s",
+						field.Name, artifact.ContractName, problem))
+				}
+			case argIdx < 0:
+				c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+			default:
+				c.state[field.Name] = constructorArgs[argIdx]
 			}
 		}
 	}
 
 	return c
+}
+
+// stateFieldSeedIndex (F-0182) says where a scalar state field's deploy-time
+// value comes from: -1 for its InitialValue, otherwise the CtorParamIndex
+// constructor argument. A field carrying both, neither, or an index that is
+// not an argument position is malformed, and problem says why.
+func stateFieldSeedIndex(field StateField, argCount int) (int, string) {
+	hasInit := field.InitialValue != nil
+	if hasInit && field.CtorParamIndex != nil {
+		return 0, "carries both initialValue and ctorParamIndex; the artifact is malformed"
+	}
+	if hasInit {
+		return -1, ""
+	}
+	if field.CtorParamIndex == nil {
+		return 0, "has neither initialValue nor ctorParamIndex, so the constructor argument that seeds it " +
+			"is unknown (artifact predates ctorParamIndex: recompile the contract)"
+	}
+	cpi := *field.CtorParamIndex
+	if cpi < 0 || cpi >= argCount {
+		return 0, fmt.Sprintf("has ctorParamIndex %d, which is not a constructor argument position (0..%d)",
+			cpi, argCount-1)
+	}
+	return cpi, ""
 }
 
 // byteStringCtorTypes are the constructor param types whose arg is spliced
@@ -1121,6 +1172,14 @@ func (c *RunarContract) prepareCallInner(
 		}
 	}
 
+	// F-0162: numeric / boolean args take native values, and no nil survives
+	// auto-resolution (it would be encoded as the text "<nil>").
+	for i, param := range userParams {
+		if p := typedArgProblem(param, resolvedArgs[i], true); p != "" {
+			return nil, fmt.Errorf("RunarContract.PrepareCall: method '%s' arg '%s' (%s) %s", methodName, param.Name, param.Type, p)
+		}
+	}
+
 	// N-045 (defence in depth): a fixed-width method arg must have its
 	// declared width — a covenant may copy it straight into its state.
 	for i, param := range userParams {
@@ -1218,6 +1277,12 @@ func (c *RunarContract) prepareCallInner(
 	// Terminal method path
 	// -------------------------------------------------------------------
 	if options != nil && len(options.TerminalOutputs) > 0 {
+		// prepareCallTerminal never splices a Groth16 witness. Dropping it
+		// silently would build a Mode-3 terminal spend that fails on chain
+		// with no SDK error, so refuse the combination (F-0578).
+		if options.Groth16WAWitness != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall: CallOptions.Groth16WAWitness is not supported together with TerminalOutputs (the terminal path would drop the witness)")
+		}
 		return c.prepareCallTerminal(
 			methodName, resolvedArgs, signer, options,
 			isStateful, parentStateful, needsOpPushTx, methodNeedsChange, methodUsesCodePart,
@@ -1594,6 +1659,10 @@ func (c *RunarContract) prepareCallInner(
 					estimatedInputs := 1 + nExtra + 1
 					resolved[j] = strings.Repeat("00", 36*estimatedInputs)
 				}
+				// F-0162: numeric / boolean args take native values, no nil left.
+				if p := typedArgProblem(param, resolved[j], true); p != "" {
+					return nil, fmt.Errorf("RunarContract.PrepareCall (extra input %d): method '%s' arg '%s' (%s) %s", i, methodName, param.Name, param.Type, p)
+				}
 			}
 			extraResolvedArgs[i] = resolved
 		} else {
@@ -1819,7 +1888,10 @@ func (c *RunarContract) prepareCallInner(
 				}
 			}
 			if len(prevoutsIndices) > 0 {
-				allPrevoutsHex := extractAllPrevouts(tx)
+				allPrevoutsHex, prevErr := extractAllPrevouts(tx)
+				if prevErr != nil {
+					return "", "", fmt.Errorf("allPrevouts for input %d: %w", inputIdx, prevErr)
+				}
 				for _, idx := range prevoutsIndices {
 					inputArgs[idx] = allPrevoutsHex
 				}
@@ -1955,7 +2027,10 @@ func (c *RunarContract) prepareCallInner(
 		// Update resolvedArgs with real prevouts so FinalizeCall can
 		// rebuild the primary unlock with correct allPrevouts values.
 		if len(prevoutsIndices) > 0 {
-			allPrevoutsHex := extractAllPrevouts(signedTx)
+			allPrevoutsHex, prevErr := extractAllPrevouts(signedTx)
+			if prevErr != nil {
+				return nil, fmt.Errorf("RunarContract.PrepareCall: allPrevouts: %w", prevErr)
+			}
 			for _, idx := range prevoutsIndices {
 				resolvedArgs[idx] = allPrevoutsHex
 			}
@@ -2150,6 +2225,11 @@ func (c *RunarContract) prepareCallInner(
 	sighash, sighashErr := c.userSigDigest(finalPreimage, signedTx, contractUtxo, codeSepIdx, sigHashType)
 	if sighashErr != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall: %w", sighashErr)
+	}
+	if finalPreimage == "" && len(sigIndices) > 0 {
+		if sighash, sighashErr = c.noCovenantUserSigDigest(methodName, signedTx, contractUtxo, codeSepIdx, parentStateful); sighashErr != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall: %w", sighashErr)
+		}
 	}
 
 	return &PreparedCall{
@@ -2396,7 +2476,7 @@ func (c *RunarContract) finalizeCallOnce(
 	finalTxHex := InsertUnlockingScript(prepared.TxHex, 0, primaryUnlock)
 
 	// Parse final hex to Transaction for broadcast
-	finalTx, parseErr := transaction.NewTransactionFromHex(finalTxHex)
+	finalTx, parseErr := parseRawTxBounded(finalTxHex)
 	if parseErr != nil {
 		return "", nil, fmt.Errorf("RunarContract.FinalizeCall: parsing tx: %w", parseErr)
 	}
@@ -2877,8 +2957,12 @@ func (c *RunarContract) buildCodeScript() string {
 
 	hasConstructorSlots := len(c.Artifact.ConstructorSlots) > 0
 	hasCodeSepSlots := len(c.Artifact.CodeSepIndexSlots) > 0
+	// F-0141: a codePartLenSlots-only artifact still needs its length pins
+	// patched; skipping this block deployed the template placeholder and made
+	// every spend fail (matches Java ContractScript.buildCodeScript).
+	hasCodePartLenSlots := len(c.Artifact.CodePartLenSlots) > 0
 
-	if hasConstructorSlots || hasCodeSepSlots {
+	if hasConstructorSlots || hasCodeSepSlots || hasCodePartLenSlots {
 		// Build a unified list of all template slot substitutions, then process
 		// them in descending byte-offset order so each splice doesn't invalidate
 		// the positions of earlier (higher-offset) entries.
@@ -3360,7 +3444,9 @@ func (c *RunarContract) prepareCallTerminal(
 				changeHex = changePushHex + encodeArg(int64(0))
 			}
 			preimageHexStr := hex.EncodeToString(preimage)
-			unlockStr := c.buildStatefulPrefix("", false) +
+			// F-0069: carry _codePart when the method uses it (issue #100 terminal
+			// var-length-state readers), as FinalizeCall and the TS reference do.
+			unlockStr := c.buildStatefulPrefix("", methodUsesCodePart) +
 				argsHex +
 				changeHex +
 				EncodePushData(preimageHexStr) +
@@ -3443,6 +3529,11 @@ func (c *RunarContract) prepareCallTerminal(
 	if sighashErr != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall terminal: %w", sighashErr)
 	}
+	if finalPreimage == "" && len(sigIndices) > 0 {
+		if sighash, sighashErr = c.noCovenantUserSigDigest(methodName, termTx, contractUtxo, termCodeSepIdx, parentStateful); sighashErr != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall terminal: %w", sighashErr)
+		}
+	}
 
 	return &PreparedCall{
 		Sighash:              sighash,
@@ -3476,45 +3567,79 @@ func (c *RunarContract) prepareCallTerminal(
 // ---------------------------------------------------------------------------
 // extractAllPrevouts extracts all input outpoints from a raw tx hex as a
 // concatenated hex string. Each outpoint is txid (32 bytes LE) + vout (4 bytes LE).
-func extractAllPrevouts(txHex string) string {
-	bytes, _ := hex.DecodeString(txHex)
+// It returns an error for non-hex or truncated transactions instead of
+// returning a short blob: the result feeds hashPrevouts, and a silently
+// truncated value only surfaces later as a rejected spend (F-0540).
+func extractAllPrevouts(txHex string) (string, error) {
+	bytes, err := hex.DecodeString(txHex)
+	if err != nil {
+		return "", fmt.Errorf("extractAllPrevouts: invalid transaction hex: %w", err)
+	}
 	if len(bytes) < 5 {
-		return ""
+		return "", fmt.Errorf("extractAllPrevouts: transaction too short (%d bytes)", len(bytes))
 	}
 	offset := 4 // skip version
-	inputCount, viLen := readVarintBytes(bytes, offset)
+	inputCount, viLen, err := readVarintBytes(bytes, offset)
+	if err != nil {
+		return "", fmt.Errorf("extractAllPrevouts: input count: %w", err)
+	}
 	offset += viLen
 
 	var prevouts strings.Builder
-	for i := 0; i < int(inputCount); i++ {
+	for i := uint64(0); i < inputCount; i++ {
 		// outpoint = 32 bytes txid + 4 bytes vout = 36 bytes
 		if offset+36 > len(bytes) {
-			break
+			return "", fmt.Errorf("extractAllPrevouts: input %d outpoint truncated", i)
 		}
 		prevouts.WriteString(hex.EncodeToString(bytes[offset : offset+36]))
 		offset += 36
 		// skip script
-		scriptLen, svLen := readVarintBytes(bytes, offset)
-		offset += svLen + int(scriptLen)
-		offset += 4 // skip sequence
+		scriptLen, svLen, err := readVarintBytes(bytes, offset)
+		if err != nil {
+			return "", fmt.Errorf("extractAllPrevouts: input %d scriptSig length: %w", i, err)
+		}
+		offset += svLen
+		if scriptLen > uint64(len(bytes)-offset) {
+			return "", fmt.Errorf("extractAllPrevouts: input %d scriptSig truncated", i)
+		}
+		offset += int(scriptLen)
+		// skip sequence
+		if offset+4 > len(bytes) {
+			return "", fmt.Errorf("extractAllPrevouts: input %d sequence truncated", i)
+		}
+		offset += 4
 	}
-	return prevouts.String()
+	return prevouts.String(), nil
 }
 
-func readVarintBytes(data []byte, offset int) (uint64, int) {
-	if offset >= len(data) {
-		return 0, 1
+// readVarintBytes reads a Bitcoin varint from data at offset and returns the
+// value and the number of bytes consumed. It is the byte-slice twin of
+// readVarIntHex and decodes every width (0xff reads all 8 bytes); a varint
+// that does not fit in the buffer is an error, never a silent (0, 9).
+func readVarintBytes(data []byte, offset int) (uint64, int, error) {
+	if offset < 0 || offset >= len(data) {
+		return 0, 0, fmt.Errorf("varint offset %d out of range (len %d)", offset, len(data))
 	}
 	first := data[offset]
-	if first < 0xfd {
-		return uint64(first), 1
-	} else if first == 0xfd && offset+2 < len(data) {
-		return uint64(data[offset+1]) | uint64(data[offset+2])<<8, 3
-	} else if first == 0xfe && offset+4 < len(data) {
-		return uint64(data[offset+1]) | uint64(data[offset+2])<<8 |
-			uint64(data[offset+3])<<16 | uint64(data[offset+4])<<24, 5
+	width := 0
+	switch {
+	case first < 0xfd:
+		return uint64(first), 1, nil
+	case first == 0xfd:
+		width = 2
+	case first == 0xfe:
+		width = 4
+	default:
+		width = 8
 	}
-	return 0, 9
+	if offset+1+width > len(data) {
+		return 0, 0, fmt.Errorf("varint 0x%02x at offset %d truncated (len %d)", first, offset, len(data))
+	}
+	var v uint64
+	for i := width - 1; i >= 0; i-- {
+		v = v<<8 | uint64(data[offset+1+i])
+	}
+	return v, 1 + width, nil
 }
 
 // Argument encoding
@@ -3553,6 +3678,152 @@ func (c *RunarContract) userSigDigest(covenantPreimage, txHex string, utxo UTXO,
 		return "", fmt.Errorf("user-signature (ALL|FORKID) digest: %w", err)
 	}
 	return computeBip143Sighash(hex.EncodeToString(pre)), nil
+}
+
+// noCovenantUserSigDigest (F-0083): a stateless Sig method with no
+// checkPreimage has no covenant preimage, but its user Sigs still need a
+// digest to sign: BIP-143 ALL|FORKID of input 0 over the subscript Call()
+// signs with (full locking script unless the contract is parentStateful).
+// The parentStateful arm is not reached by any test: a stateful method always
+// carries a covenant preimage, so it never gets here.
+// F-0083/F1: if THIS method may execute an OP_CODESEPARATOR, its Sig needs a
+// post-separator subscript the SDK cannot determine without a covenant
+// preimage — fail closed with no digest.
+func (c *RunarContract) noCovenantUserSigDigest(methodName, txHex string, utxo UTXO, codeSepIdx int, parentStateful bool) (string, error) {
+	sepIdx := -1
+	if parentStateful {
+		sepIdx = codeSepIdx
+	} else {
+		public := c.getPublicMethods()
+		methodIndex := -1
+		for i, m := range public {
+			if m.Name == methodName {
+				methodIndex = i
+			}
+		}
+		if methodIndex < 0 || methodMayExecuteCodeSeparator(utxo.Script, len(public), methodIndex) {
+			return "", nil
+		}
+	}
+	pre, err := ComputeOpPushTxPreimageWithSigHash(txHex, 0, utxo.Script, utxo.Satoshis, sepIdx, 0x41)
+	if err != nil {
+		return "", fmt.Errorf("user-signature digest: %w", err)
+	}
+	return computeBip143Sighash(hex.EncodeToString(pre)), nil
+}
+
+// methodMayExecuteCodeSeparator (F-0083/F1): may public method methodIndex
+// execute an OP_CODESEPARATOR of scriptHex? False only when every separator
+// provably sits inside ANOTHER public method's dispatch branch
+// (`OP_DUP <k> OP_NUMEQUAL OP_IF OP_DROP .. OP_ELSE` for k < n-1,
+// `<n-1> OP_NUMEQUALVERIFY .. OP_ENDIF` for the last). Separators outside every
+// branch (e.g. a prologue), a single-method script, a malformed push or an
+// unrecognised dispatch shape all answer true, so the caller fails closed.
+func methodMayExecuteCodeSeparator(scriptHex string, numPublic, methodIndex int) bool {
+	b, err := hex.DecodeString(scriptHex)
+	if err != nil {
+		return true
+	}
+	type op struct {
+		op   byte
+		s, e int
+	}
+	var ops []op
+	for i := 0; i < len(b); {
+		o, hdr, n := b[i], 1, 0
+		switch {
+		case o >= 0x01 && o <= 0x4b:
+			n = int(o)
+		case o == 0x4c && i+1 < len(b):
+			hdr, n = 2, int(b[i+1])
+		case o == 0x4d && i+2 < len(b):
+			hdr, n = 3, int(b[i+1])|int(b[i+2])<<8
+		case o == 0x4e && i+4 < len(b):
+			hdr, n = 5, int(b[i+1])|int(b[i+2])<<8|int(b[i+3])<<16|int(b[i+4])<<24
+		case o >= 0x4c && o <= 0x4e, o == 0x65, o == 0x66: // truncated push / OP_VERIF / OP_VERNOTIF
+			return true
+		}
+		e := i + hdr + n
+		if n < 0 || e > len(b) {
+			return true
+		}
+		ops = append(ops, op{o, i, e})
+		i = e
+	}
+	var seps []int
+	for j, o := range ops {
+		if o.op == 0xab {
+			seps = append(seps, j)
+		}
+	}
+	if len(seps) == 0 {
+		return false
+	}
+	if numPublic <= 1 {
+		return true
+	}
+	eq := func(j int, h string) bool {
+		return j < len(ops) && hex.EncodeToString(b[ops[j].s:ops[j].e]) == h
+	}
+	bodyEnd := func(from int) int {
+		depth := 0
+		for j := from; j < len(ops); j++ {
+			switch ops[j].op {
+			case 0x63, 0x64:
+				depth++
+			case 0x68:
+				if depth == 0 {
+					return j
+				}
+				depth--
+			case 0x67:
+				if depth == 0 {
+					return j
+				}
+			}
+		}
+		return -1
+	}
+	var others [][2]int
+	p := 0
+	for p < len(ops) && (ops[p].op == 0x61 || ops[p].op == 0xab) { // OP_NOP / OP_CODESEPARATOR prologue
+		p++
+	}
+	for k := 0; k < numPublic-1; k++ {
+		if !(eq(p, "76") && eq(p+1, encodeScriptNumber(int64(k))) && eq(p+2, "9c") && eq(p+3, "63") && eq(p+4, "75")) {
+			return true
+		}
+		end := bodyEnd(p + 5)
+		if end < 0 || ops[end].op != 0x67 {
+			return true
+		}
+		if k != methodIndex {
+			others = append(others, [2]int{p + 5, end})
+		}
+		p = end + 1
+	}
+	if !(eq(p, encodeScriptNumber(int64(numPublic-1))) && eq(p+1, "9d")) {
+		return true
+	}
+	end := bodyEnd(p + 2)
+	if end < 0 || ops[end].op != 0x68 {
+		return true
+	}
+	if numPublic-1 != methodIndex {
+		others = append(others, [2]int{p + 2, end})
+	}
+	for _, j := range seps {
+		inOther := false
+		for _, r := range others {
+			if j >= r[0] && j < r[1] {
+				inOther = true
+			}
+		}
+		if !inOther {
+			return true
+		}
+	}
+	return false
 }
 
 func computeBip143Sighash(preimageHex string) string {
@@ -3599,8 +3870,97 @@ func encodeArg(value interface{}) string {
 		// constructor slots.
 		return EncodePushData(hex.EncodeToString(v))
 	default:
+		// F-0162: every other Go integer kind (uint32, uint64, int8, a named
+		// int type, ...) and an integral float is a script number. They used
+		// to be formatted with %v and pushed as hex: uint32(800001) became
+		// 03 80 00 01 and uint64(12345) an odd-length push.
+		if n, ok := nativeInteger(v); ok {
+			return encodeBigIntScriptNumber(n)
+		}
 		return EncodePushData(fmt.Sprintf("%v", v))
 	}
+}
+
+// nativeInteger (F-0162) returns v as a *big.Int when it is a Go integer of
+// any kind (named types included), a non-nil *big.Int, or an integral float
+// within the safe-integer range |f| <= 2^53 - 1. Strings, bools and
+// everything else report false.
+func nativeInteger(v interface{}) (*big.Int, bool) {
+	if b, ok := v.(*big.Int); ok {
+		return b, b != nil
+	}
+	if v == nil {
+		return nil, false
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return big.NewInt(rv.Int()), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return new(big.Int).SetUint64(rv.Uint()), true
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		// F-0162 R1: only a SAFE integer (|f| <= 2^53 - 1, the TS tier's
+		// bound) is accepted as a float. Above 2^53 the float is no longer the
+		// integer the caller meant (json.Unmarshal of a Rabin modulus into
+		// interface{} is the vector); pass an integer kind or *big.Int.
+		if math.IsInf(f, 0) || math.IsNaN(f) || f != math.Trunc(f) || math.Abs(f) > 1<<53-1 {
+			return nil, false
+		}
+		n, _ := big.NewFloat(f).Int(nil)
+		return n, true
+	}
+	return nil, false
+}
+
+// numericArgTypes / booleanArgTypes (F-0162): param types whose arg is
+// encoded as a Script number / as OP_0 or OP_1.
+var numericArgTypes = map[string]bool{"bigint": true, "int": true, "RabinSig": true, "RabinPubKey": true}
+var booleanArgTypes = map[string]bool{"boolean": true, "bool": true}
+
+// typedArgProblem (F-0162) checks a constructor / method arg against its
+// numeric or boolean ABI type. encodeArg dispatches on the value, not the
+// type, and treats every string as hex: the decimal string "800001" for a
+// bigint deadline was baked as 03 80 00 01 (65664), a Rabin modulus given as
+// a ByteString became raw bytes, and nil became the text "<nil>". A numeric
+// param takes a Go integer, *big.Int or integral float; a boolean param a
+// bool (bool/int cross-typing is byte-identical and left alone). Strings,
+// ByteString, []byte, nil and structs are refused, never parsed. With
+// refuseNilAll, nil is refused for every type (callers that auto-resolve nil
+// slots run this after resolving them). FixedArray leaves are checked one by
+// one. Returns the problem, or "". Same rule in all seven SDKs.
+func typedArgProblem(param ABIParam, v interface{}, refuseNilAll bool) string {
+	typ := strings.TrimSpace(param.Type)
+	values := []interface{}{v}
+	if strings.HasPrefix(typ, "FixedArray<") {
+		for strings.HasPrefix(typ, "FixedArray<") && strings.HasSuffix(typ, ">") {
+			inner := typ[len("FixedArray<") : len(typ)-1]
+			comma := strings.LastIndex(inner, ",")
+			if comma < 0 {
+				break
+			}
+			typ = strings.TrimSpace(inner[:comma])
+		}
+		// flattenNestedValue normalises []interface{}, []int64, []*big.Int, ...
+		values = flattenNestedValue(v, parseFixedArrayDims(param.Type))
+	}
+	for _, x := range values {
+		_, isInt := nativeInteger(x)
+		_, isBool := x.(bool)
+		switch {
+		case numericArgTypes[typ]:
+			if !isInt && !isBool {
+				return "must be an integer (Go integer, *big.Int, or a float within 2^53), not a string or other value"
+			}
+		case booleanArgTypes[typ]:
+			if !isInt && !isBool {
+				return "must be a boolean, not a string or other value"
+			}
+		case refuseNilAll && x == nil:
+			return "must not be nil"
+		}
+	}
+	return ""
 }
 
 // encodeScriptNumber encodes an integer as a Bitcoin Script opcode or push data.

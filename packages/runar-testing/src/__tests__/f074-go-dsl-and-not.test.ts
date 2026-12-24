@@ -36,6 +36,7 @@ import { tmpdir } from 'node:os';
 import { LockingScript, UnlockingScript } from '@bsv/sdk';
 import { compile } from 'runar-compiler';
 import { newConsensusSpend, CONSENSUS_SPEND_CONTEXT } from '../consensus-spend.js';
+import { itNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const GO_BIN = join(REPO, 'compilers', 'go', 'runar-go');
@@ -101,15 +102,15 @@ describe('F-074: Go .runar.go `&^` is bit clear, not addition', () => {
     expect(spend(hex, 2, 2)).toBe(false);
   });
 
-  it('the Go tier emits the reference bytes', () => {
+  itNative(['go'], 'the Go tier emits the reference bytes', () => {
     expect(goHex()).toBe(referenceHex());
   });
 
-  it('the Go-compiled script rejects a = 2, b = 2 (2 &^ 2 = 0)', () => {
+  itNative(['go'], 'the Go-compiled script rejects a = 2, b = 2 (2 &^ 2 = 0)', () => {
     expect(spend(goHex(), 2, 2)).toBe(false);
   });
 
-  it('the Go-compiled script accepts a = 6, b = 2 (6 &^ 2 = 4)', () => {
+  itNative(['go'], 'the Go-compiled script accepts a = 6, b = 2 (6 &^ 2 = 4)', () => {
     expect(spend(goHex(), 6, 2)).toBe(true);
   });
 });

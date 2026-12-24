@@ -570,6 +570,8 @@ control for the surfaces that do resolve it.
 | `verify_slhdsa_sha2_256s` | `verifySLHDSA_SHA2_256s` |
 | `verify_slhdsa_sha2_256f` | `verifySLHDSA_SHA2_256f` |
 
+> **The 192/256 SLH-DSA functions are SHA-256-only, not FIPS 205.** FIPS 205 needs SHA-512 for those parameter sets, which Bitcoin Script cannot express (issue #137). A standard SLH-DSA-SHA2-192/256 signature will not verify; see [language-reference.md](../language-reference.md). The 128s/128f functions are FIPS 205 (SHA-256).
+
 The `verify_slh_dsa_sha2_*` spelling (with `slh` and `dsa` as separate words) also works.
 
 ### Byte Operations

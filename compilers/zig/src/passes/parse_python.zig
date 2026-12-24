@@ -81,6 +81,11 @@ pub fn parsePython(allocator: Allocator, source: []const u8, file_name: []const 
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
+    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+    // allowed on this surface).
+    if (input_limits.separatorGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
     var parser = Parser.init(allocator, source, file_name);
     const r = parser.parse();
     // F-213: an over-nested source is refused with the one shared diagnostic,
@@ -161,6 +166,8 @@ const Token = struct {
     raw: []const u8 = "",
     /// F-026: valid only as the operand of a unary minus.
     neg_only: bool = false,
+    /// F-0432: a `.string_literal` that came from a `b'..'` literal.
+    is_bytes: bool = false,
 };
 
 // ============================================================================
@@ -276,7 +283,7 @@ fn tokenizeRawLex(allocator: Allocator, source: []const u8, unterminated: *?lex_
             if (dec.err) |m| {
                 if (escape.* == null) escape.* = .{ .pos = .{ .line = line, .col = start_col + 1 }, .msg = m };
             }
-            tokens.append(allocator, .{ .kind = .string_literal, .text = dec.text, .line = line, .col = start_col }) catch {};
+            tokens.append(allocator, .{ .kind = .string_literal, .text = dec.text, .line = line, .col = start_col, .is_bytes = true }) catch {};
             continue;
         }
 
@@ -763,11 +770,16 @@ fn pyConvertName(allocator: Allocator, name: []const u8) []const u8 {
         const part = if (sep) |s| iter_rest[0..s] else iter_rest;
         iter_rest = if (sep) |s| (if (s + 1 < iter_rest.len) iter_rest[s + 1 ..] else "") else "";
 
-        if (part.len == 0) continue;
-
+        // F-0554: the FIRST part is written even when empty, as the other six
+        // tiers do (`parts[0]` then the capitalised rest), so `__x` (parts
+        // "", "", "x") becomes `X`. Skipping empty parts here made the first
+        // NON-empty part the head, so `__x` became `x`, and `__x` and `X`
+        // stopped colliding in this tier alone.
         if (first_part) {
             for (part) |c| result.append(allocator, c) catch {};
             first_part = false;
+        } else if (part.len == 0) {
+            continue;
         } else {
             // Capitalize first letter of subsequent parts
             if (part[0] >= 'a' and part[0] <= 'z') {
@@ -840,6 +852,13 @@ const Parser = struct {
     /// Snapshot/restored around if-branches and loop bodies exactly as the
     /// Ruby parser's `declared_locals`.
     declared_locals: std.StringHashMapUnmanaged(void) = .empty,
+    /// F-0035: the current method's parameters, and the statement-list
+    /// nesting (1 is the method body itself).
+    method_params: []const ParamNode = &.{},
+    /// F-0428 (round 2): every `for` loop variable of the class, checked
+    /// against the property names once the whole class is parsed.
+    loop_vars: std.ArrayListUnmanaged(types.LoopVarRef) = .empty,
+    block_depth: u32 = 0,
 
     /// N-046: a copy of the tracked locals (restored after a branch / body).
     fn snapshotLocals(self: *Parser) std.StringHashMapUnmanaged(void) {
@@ -852,10 +871,12 @@ const Parser = struct {
 
     /// N-046: `name = value` is an assignment when the method already bound
     /// `name`, otherwise a declaration.
-    fn bindLocal(self: *Parser, name: []const u8, type_info: ?RunarType, type_name: []const u8, value: Expression, loc: types.SourceLocation) Statement {
+    fn bindLocal(self: *Parser, name: []const u8, raw_name: []const u8, type_info: ?RunarType, type_name: []const u8, value: Expression, loc: types.SourceLocation) Statement {
         if (self.declared_locals.contains(name)) {
             return .{ .assign = .{ .target = name, .value = value, .source_loc = loc, .target_is_property = false } };
         }
+        // F-0035: a block-local declaration that shadows a parameter is refused.
+        types.refuseParameterRebindInBlock(self.allocator, &self.errors, self.file_name, loc, self.method_params, self.block_depth, name, raw_name);
         self.declared_locals.put(self.allocator, name, {}) catch {};
         if (type_info) |ti| {
             return .{ .let_decl = .{ .name = name, .type_info = ti, .value = value, .source_loc = loc, .type_name = type_name } };
@@ -1188,6 +1209,9 @@ const Parser = struct {
             self.addErrorFmt(lex_diag.UNEXPECTED_TOKEN_AFTER_CLASS_FMT, .{trailing});
         }
 
+        // F-0428 (round 2): a loop variable named like a property.
+        types.refuseLoopVarProperties(self.allocator, &self.errors, self.file_name, self.loop_vars.items, properties.items);
+
         // Auto-generate constructor if not provided
         if (constructor == null) {
             constructor = self.autoGenerateConstructor(properties.items);
@@ -1287,6 +1311,7 @@ const Parser = struct {
             .fixed_array_element = fa_elem,
             .fixed_array_nested_length = fa_nested_len,
             .fixed_array_leaf = fa_leaf,
+            .fixed_array_depth = types.fixedArrayDepth(type_node),
         };
     }
 
@@ -1363,6 +1388,7 @@ const Parser = struct {
         self.declared_locals = .empty;
 
         const params = self.parsePyParams();
+        self.method_params = params;
 
         // Optional return type: -> Type
         if (self.match(.arrow)) {
@@ -1517,6 +1543,7 @@ const Parser = struct {
         self.declared_locals = .empty;
 
         const params = self.parsePyParams();
+        self.method_params = params;
 
         // Optional return type: -> Type. N-331 refuses an unknown name. `None`
         // is Python's spelling of "returns nothing". D12 FE-F4: the declared
@@ -1591,6 +1618,8 @@ const Parser = struct {
         self.skipNewlines();
         _ = self.expect(.indent);
         var stmts: std.ArrayListUnmanaged(Statement) = .empty;
+        self.block_depth += 1;
+        defer self.block_depth -= 1;
         while (self.current.kind != .dedent and self.current.kind != .eof) {
             self.skipNewlines();
             if (self.current.kind == .dedent or self.current.kind == .eof) break;
@@ -1785,7 +1814,14 @@ const Parser = struct {
             self.addError("expected variable name in for loop");
             return null;
         }
-        const var_name = self.declare(self.bump().text);
+        const var_tok = self.bump();
+        const var_name = self.declare(var_tok.text);
+        // F-0428: Python keeps the loop variable bound after the loop; Rúnar
+        // scopes it to the body. A loop variable that names an existing local
+        // or parameter would leave reads after the loop on the old value.
+        if (!types.refuseLoopVariableRebind(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(var_tok), self.method_params, self.declared_locals.contains(var_name), var_name, var_tok.text)) {
+            self.loop_vars.append(self.allocator, .{ .name = var_name, .raw = var_tok.text, .loc = self.tokenSourceLoc(var_tok) }) catch @panic("out of memory");
+        }
 
         // expect 'in'
         if (!self.matchIdent("in")) {
@@ -1922,10 +1958,15 @@ const Parser = struct {
                 if (self.match(.assign)) {
                     const val = self.parseExpression() orelse return null;
                     self.skipNewlines();
-                    return self.bindLocal(var_name, ti, types.typeNodeName(tn), val, loc);
+                    return self.bindLocal(var_name, name_tok.text, ti, types.typeNodeName(tn), val, loc);
                 } else {
+                    // F-0260: a bare annotation `fee: Bigint` binds nothing in
+                    // Python and is refused (spec/grammar.md requires an
+                    // initializer); the zero placeholder only keeps the AST
+                    // well-formed after the error.
+                    types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
                     self.skipNewlines();
-                    return self.bindLocal(var_name, ti, types.typeNodeName(tn), .{ .literal_int = 0 }, loc);
+                    return self.bindLocal(var_name, name_tok.text, ti, types.typeNodeName(tn), .{ .literal_int = 0 }, loc);
                 }
             }
         }
@@ -1944,7 +1985,7 @@ const Parser = struct {
             if (expr == .identifier and target_tok.kind == .ident) {
                 _ = self.idents.declare(self.allocator, target_tok.text, expr.identifier);
             }
-            return self.buildAssignment(expr, value, loc);
+            return self.buildAssignment(expr, if (target_tok.kind == .ident) target_tok.text else "", value, loc);
         }
 
         // Compound assignments
@@ -1955,14 +1996,28 @@ const Parser = struct {
             self.skipNewlines();
             const bin_op = binOpFromCompoundAssign(op_kind);
             const compound_rhs = self.makeBinaryExpr(bin_op, expr, rhs) orelse return null;
-            return self.buildAssignment(expr, compound_rhs, loc);
+            // F-0030: `name op= e` never declares. `buildAssignment` would
+            // bind a never-bound bare name as a fresh local, and `count += x`
+            // (a forgotten `self.`) then compiled with no state write. The six
+            // peer Python parsers emit an assignment here whether or not the
+            // method bound the name; the type checker refuses the unbound one.
+            if (expr == .identifier) {
+                return .{ .assign = .{ .target = expr.identifier, .value = compound_rhs, .source_loc = loc, .target_is_property = false } };
+            }
+            return self.buildAssignment(expr, "", compound_rhs, loc);
         }
 
         self.skipNewlines();
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 
-    fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
+    /// `raw_name` is the source spelling of an identifier target (F-0035), or
+    /// "" when the target is not a single identifier token.
+    fn buildAssignment(self: *Parser, target: Expression, raw_name: []const u8, value: Expression, loc: types.SourceLocation) ?Statement {
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -1972,7 +2027,7 @@ const Parser = struct {
                 // In Python, bare `name = expr` in method body is a variable
                 // declaration -- or, N-046, an assignment when the method
                 // already bound the name (Python is function-scoped).
-                return self.bindLocal(id, null, "", value, loc);
+                return self.bindLocal(id, if (raw_name.len > 0) raw_name else id, null, "", value, loc);
             },
             .index_access => |ia| {
                 // self.arr[idx] = value — carry the full target so
@@ -1991,7 +2046,9 @@ const Parser = struct {
                 } };
             },
             else => {
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }
@@ -2417,7 +2474,12 @@ const Parser = struct {
                 // Python boolean literals
                 if (std.mem.eql(u8, name, "True") or std.mem.eql(u8, name, "true")) break :blk Expression{ .literal_bool = true };
                 if (std.mem.eql(u8, name, "False") or std.mem.eql(u8, name, "false")) break :blk Expression{ .literal_bool = false };
-                if (std.mem.eql(u8, name, "None")) break :blk Expression{ .literal_int = 0 };
+                if (std.mem.eql(u8, name, "None")) {
+                    // X-0014: None as a value is refused (it used to read as
+                    // 0); the zero placeholder only keeps the AST well-formed.
+                    types.refusePyNoneValue(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(tok));
+                    break :blk Expression{ .literal_int = 0 };
+                }
                 if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "this" };
                 if (std.mem.eql(u8, name, "super")) break :blk Expression{ .identifier = "super" };
 
@@ -2458,13 +2520,18 @@ const Parser = struct {
         const method_name = self.bump().text;
         if (std.mem.eql(u8, method_name, "fromhex")) {
             _ = self.expect(.lparen);
-            if (self.current.kind == .string_literal) {
+            if (self.current.kind == .string_literal and !self.current.is_bytes) {
                 const str_tok = self.bump();
                 _ = self.expect(.rparen);
                 return Expression{ .literal_bytes = .{ .value = str_tok.text, .location = self.tokenSourceLoc(str_tok) } };
             }
+            // F-0432: only a str literal. An empty call used to compile to an
+            // empty ByteString, and a bytes literal's bytes were taken as hex
+            // text (CPython raises TypeError for both).
+            self.addError(types.PY_FROMHEX_STRING_LITERAL);
+            if (self.current.kind != .rparen) _ = self.bump();
             _ = self.expect(.rparen);
-            return Expression{ .literal_bytes = .{ .value = "" } };
+            return null;
         }
         // Unknown bytes method
         if (self.current.kind == .lparen) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/icellan/runar/compilers/go/ir"
@@ -488,6 +489,17 @@ func (s *stackMap) has(name string) bool {
 	return false
 }
 
+// count returns how many slots carry the given name (F-0165).
+func (s *stackMap) count(name string) int {
+	n := 0
+	for _, slot := range s.slots {
+		if slot == name {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *stackMap) removeAtDepth(depthFromTop int) string {
 	index := len(s.slots) - 1 - depthFromTop
 	if index < 0 || index >= len(s.slots) {
@@ -886,12 +898,29 @@ type loweringContext struct {
 	privateMethods map[string]*ir.ANFMethod
 	// helperReadsMemo memoizes helperOuterReads per private method name.
 	helperReadsMemo map[string]map[string]bool
+	// F-0130: also set on the arms of an `if` without results that is nested
+	// in such an arm (it then carries the enclosing results).
+	// F-0130: set on the arm of an `if` that declares results. nil everywhere
+	// else, and while an inlined helper's body is lowered. See
+	// dropRebindPredecessors.
+	declaredArm *declaredArmInfo
+	// F-0130: true while an inlined helper's body is lowered, and in every arm
+	// context created under it. An `if` there never sets declaredArm: the
+	// helper's bindings are numbered from t0 again, so a name its loop body
+	// binds can also name a slot of the CALLER that is live across the call.
+	inInlinedHelper bool
 	// R-010: true when Emit supplies the script-level OP_CODESEPARATOR, so
 	// lowerCheckPreimage must not emit its own.
 	scriptLevelCodeSeparator bool                // private methods available for inlining
 	localBindings            map[string]bool     // binding names in current lowerBindings scope; used by @ref: handler
 	outerProtectedRefs       map[string]bool     // parent-scope refs that must not be consumed (used after current if-branch)
 	insideBranch             bool                // true when executing inside an if-branch; update_prop skips old-value removal
+	// F-0048: gssAfter is the set of mutable properties the ENCLOSING scopes
+	// read after the binding list now being lowered (gssBindings), or nil when
+	// that list is a loop body or an inlined helper body. lowerGetStateScript
+	// consumes a property slot only when nothing after it reads the property.
+	gssAfter    map[string]bool
+	gssBindings []ir.ANFBinding
 	currentSourceLoc         *ir.SourceLocation  // Debug: source location to attach to next emitted StackOps
 	constValues              map[string]*big.Int // compile-time constant values tracked for extraction (e.g., Merkle depth)
 	arrayLengths             map[string]int      // element counts for array_literal bindings (used by checkMultiSig)
@@ -936,22 +965,35 @@ func helperOuterReads(method *ir.ANFMethod, privateMethods map[string]*ir.ANFMet
 	}
 	visiting[method.Name] = true
 	reads := map[string]bool{}
-	var walk func(bs []ir.ANFBinding)
-	walk = func(bs []ir.ANFBinding) {
+	// F-0165: iters holds the iteration variables of the loops enclosing a
+	// block of THIS method. A loop reads its iterator through load_param
+	// <iterVar>, and that read resolves to the iterator's own slot, never to a
+	// caller slot of the same name; counting it made the caller protect its
+	// same-named slot across the call, so a helper local of that name was left
+	// above it and answered the caller's later read.
+	var walk func(bs []ir.ANFBinding, iters map[string]bool)
+	walk = func(bs []ir.ANFBinding, iters map[string]bool) {
 		for i := range bs {
 			v := &bs[i].Value
 			switch v.Kind {
 			case "load_param":
-				reads[v.Name] = true
+				if !iters[v.Name] {
+					reads[v.Name] = true
+				}
 			case "load_prop":
 				if !propertyNames[v.Name] {
 					reads[v.Name] = true
 				}
 			case "if":
-				walk(v.Then)
-				walk(v.Else)
+				walk(v.Then, iters)
+				walk(v.Else, iters)
 			case "loop":
-				walk(v.Body)
+				inner := make(map[string]bool, len(iters)+1)
+				for k := range iters {
+					inner[k] = true
+				}
+				inner[v.IterVar] = true
+				walk(v.Body, inner)
 			case "method_call":
 				if callee, ok := privateMethods[v.Method]; ok {
 					for n := range helperOuterReads(callee, privateMethods, propertyNames, memo, visiting) {
@@ -961,7 +1003,7 @@ func helperOuterReads(method *ir.ANFMethod, privateMethods map[string]*ir.ANFMet
 			}
 		}
 	}
-	walk(method.Body)
+	walk(method.Body, map[string]bool{})
 	delete(visiting, method.Name)
 	for _, p := range method.Params {
 		delete(reads, p.Name)
@@ -1734,6 +1776,71 @@ func (ctx *loweringContext) drainBranchPrivateResidue(preIfNames map[string]bool
 	}
 }
 
+// declaredArmInfo (F-0130) is what the arm of an `if` that declares results
+// knows about that `if`: how often the parent holds each name, and the
+// declared results.
+type declaredArmInfo struct {
+	parentCounts map[string]int
+	results      []string
+}
+
+// dropRebindPredecessors (F-0130): a loop body in the arm of an `if` that
+// declares results has just bound `name`. When `name` is an enclosing name
+// that is not one of those results, drop the slots it supersedes, so the arm
+// goes on holding the name exactly as often as the parent does, the new value
+// on top.
+//
+// An arm rebinds such a name in place when the rebinding consumes the old
+// slot. A loop body often cannot: a local it rebinds and reads back
+// (`acc += 1n; b = acc;`) is loop-carried, so the old slot is COPIED, and a
+// plain assignment (`x = i;`) never reads the old slot at all. The arm then
+// held the name once more than the parent, the live value on top of the stale
+// one. inheritedSlots matches a name's DEEPEST occurrences to the parent, so
+// the trim to the declared results kept the stale slot and dropped the live
+// one, and everything after the `if` read the pre-`if` value: a script that
+// accepts what the source rejects, byte-identical in all seven tiers.
+//
+// Done here, at the rebinding, because this is the one place the new slot is
+// known to BE that name's new value: a block-scoped shadow has its own ANF
+// name (`x@1`), and an inlined helper's parameters and locals, which can share
+// a caller's name, are lowered with declaredArm cleared (and an `if` inside
+// the helper never sets it, see inInlinedHelper). Dropping the extra
+// same-named slots at the end of the arm instead cannot tell a rebinding from
+// such a helper leftover.
+//
+// Emits nothing outside such an arm, for a result, or for a name the arm
+// still holds no more often than the parent.
+func (ctx *loweringContext) dropRebindPredecessors(name string) {
+	arm := ctx.declaredArm
+	if arm == nil || containsRef(arm.results, name) {
+		return
+	}
+	held := arm.parentCounts[name]
+	if held == 0 {
+		return
+	}
+	if ctx.sm.depth() == 0 || ctx.sm.peekAtDepth(0) != name {
+		return
+	}
+	for {
+		count := 0
+		predecessor := -1
+		for d := 0; d < ctx.sm.depth(); d++ {
+			if ctx.sm.peekAtDepth(d) != name {
+				continue
+			}
+			count++
+			if count == 2 {
+				predecessor = d
+			}
+		}
+		if count <= held {
+			return
+		}
+		ctx.dropSlotAtDepth(predecessor)
+	}
+}
+
 // inheritedSlots returns the slots this arm inherited from the parent, as arm
 // stack indices (bottom = 0) in the arm's current order. A slot is matched to
 // the parent by name and multiplicity: for each name, the deepest
@@ -1908,6 +2015,9 @@ func (ctx *loweringContext) lowerBindingsWithArrays(bindings []ir.ANFBinding, te
 	for _, b := range bindings {
 		ctx.localBindings[b.Name] = true
 	}
+	prevGssBindings := ctx.gssBindings
+	ctx.gssBindings = bindings
+	defer func() { ctx.gssBindings = prevGssBindings }()
 	lastUses := computeLastUsesWithArrays(bindings, inheritedArrays)
 	ctx.extendLastUsesForHelpers(bindings, lastUses)
 
@@ -1980,7 +2090,7 @@ func (ctx *loweringContext) lowerBinding(binding *ir.ANFBinding, bindingIndex in
 	case "update_prop":
 		ctx.lowerUpdateProp(value.Name, value.ValueRef, bindingIndex, lastUses)
 	case "get_state_script":
-		ctx.lowerGetStateScript(name)
+		ctx.lowerGetStateScript(name, bindingIndex)
 	case "check_preimage":
 		ctx.lowerCheckPreimage(name, value.Preimage, value.SighashFlag, value.BindingVariant, bindingIndex, lastUses)
 	case "deserialize_state":
@@ -2634,19 +2744,19 @@ func (ctx *loweringContext) lowerMethodCall(bindingName, object string, method s
 		ctx.sm.pop()
 	}
 
-	if method == "getStateScript" {
-		ctx.lowerGetStateScript(bindingName)
-		return
-	}
-
 	// Check if this is a private method call that should be inlined
 	if privateMethod, ok := ctx.privateMethods[method]; ok {
 		ctx.inlineMethodCall(bindingName, privateMethod, args, bindingIndex, lastUses)
 		return
 	}
 
-	// For other method calls, treat like a function call
-	ctx.lowerCall(bindingName, method, args, bindingIndex, lastUses)
+	// F-0173: a method_call that names no private method used to fall through
+	// to the builtin of that name, as if it were a call, skipping every IR
+	// rule keyed on kind "call". The source path reaches it too
+	// (`this.<publicName>(...)`), so it is refused here, not only in the IR
+	// gate (ir/method_call_targets.go). getStateScript is not exempt: the
+	// frontend lowers `this.getStateScript()` to the get_state_script kind.
+	panic(ir.MethodCallTargetMessage(method))
 }
 
 // inlineMethodCall inlines a private method by lowering its body in the current context.
@@ -2656,12 +2766,6 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	if containsOutputIntrinsic(method.Body) {
 		panic(irOutputDelegationError)
 	}
-
-	type shadowEntry struct {
-		paramName    string
-		shadowedName string
-	}
-	var shadowed []shadowEntry
 
 	// N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
 	// checks its own -- checking in the lowerer rather than the typechecker also
@@ -2695,27 +2799,26 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 			method.Name, len(args), method.Name, len(method.Params)))
 	}
 
-	// Bind call arguments to private method params.
+	// Bind call arguments to private method params. X-0004: each bound
+	// argument waits under a placeholder until every argument is on top, so a
+	// later argument that names a caller slot (`h(a, i)` with the caller's `i`)
+	// can never resolve to an earlier parameter of the same name.
 	for i, arg := range args {
 		if i < len(method.Params) {
 			consume := ctx.operandConsume(arg, args, bindingIndex, lastUses)
 			ctx.bringToTop(arg, consume)
 			ctx.sm.pop()
 
-			paramName := method.Params[i].Name
-
-			// If paramName already exists on the stack, temporarily rename
-			// the existing entry to prevent duplicate-name issues.
-			if ctx.sm.has(paramName) {
-				existingDepth := ctx.sm.findDepth(paramName)
-				shadowedName := fmt.Sprintf("__shadowed_%d_%s", bindingIndex, paramName)
-				ctx.sm.renameAtDepth(existingDepth, shadowedName)
-				shadowed = append(shadowed, shadowEntry{paramName: paramName, shadowedName: shadowedName})
-			}
-
-			ctx.sm.push(paramName)
+			ctx.sm.push(method.Params[i].Name + "#@arg")
 		}
 	}
+	for i := range args {
+		ctx.sm.renameAtDepth(len(args)-1-i, method.Params[i].Name)
+	}
+
+	// X-0004 / X-0005: the caller's slots that carry one of the helper's own
+	// names are out of the helper's sight while its body is lowered.
+	hiddenNames, hiddenSuffix := ctx.hideCallerSlots(method, len(args))
 
 	// A caller-scope slot the helper reads and the caller reads again after
 	// this call must survive the helper's body: protect it exactly as lowerIf
@@ -2735,31 +2838,160 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 		ctx.outerProtectedRefs = protectedRefs
 	}
 
-	// Lower the method body
+	// Lower the method body. F-0048: a helper can be inlined at several
+	// sites, so a getStateScript() in its body never consumes state slots.
+	prevGssAfter := ctx.gssAfter
+	ctx.gssAfter = nil
+	// F-0130: the helper's own bindings are not rebindings of the caller's
+	// names, even where they share one. See dropRebindPredecessors.
+	prevDeclaredArm := ctx.declaredArm
+	prevInInlinedHelper := ctx.inInlinedHelper
+	ctx.declaredArm = nil
+	ctx.inInlinedHelper = true
 	ctx.lowerBindings(method.Body, false)
+	ctx.inInlinedHelper = prevInInlinedHelper
+	ctx.declaredArm = prevDeclaredArm
+	ctx.gssAfter = prevGssAfter
 	ctx.outerProtectedRefs = prevProtected
 
-	// Restore shadowed names so the caller's scope sees its original entries.
-	for _, s := range shadowed {
-		if ctx.sm.has(s.shadowedName) {
-			depth := ctx.sm.findDepth(s.shadowedName)
-			ctx.sm.renameAtDepth(depth, s.paramName)
+	// The last binding's result should be on top of the stack. It is
+	// identified here, by position, before any renaming below.
+	resultOnTop := len(method.Body) > 0 && ctx.sm.depth() > 0 &&
+		ctx.sm.peekAtDepth(0) == method.Body[len(method.Body)-1].Name
+
+	// X-0004 / X-0005: what the helper left below its result under a name it
+	// hid from the caller (an unread parameter, an unread local) must not
+	// answer the caller's later read of that name once the caller's slots are
+	// back under their names. It is renamed to a name no source identifier
+	// can spell; the epilogue still removes it as before.
+	start := 0
+	if resultOnTop {
+		start = 1
+	}
+	for d := start; d < ctx.sm.depth(); d++ {
+		if n := ctx.sm.peekAtDepth(d); hiddenNames[n] {
+			ctx.sm.renameAtDepth(d, n+"#"+method.Name)
 		}
 	}
 
-	// The last binding's result should be on top of the stack.
-	// Rename it to the calling binding name.
-	if len(method.Body) > 0 {
-		lastBindingName := method.Body[len(method.Body)-1].Name
-		// Find and rename the top entry
-		if ctx.sm.depth() > 0 {
-			topName := ctx.sm.peekAtDepth(0)
-			if topName == lastBindingName {
-				ctx.sm.pop()
-				ctx.sm.push(bindingName)
+	// Rename the result to the calling binding name.
+	if resultOnTop {
+		ctx.sm.pop()
+		ctx.sm.push(bindingName)
+	}
+
+	// The caller's hidden slots get their names back.
+	for d := 0; d < ctx.sm.depth(); d++ {
+		if n := ctx.sm.peekAtDepth(d); strings.HasSuffix(n, hiddenSuffix) {
+			ctx.sm.renameAtDepth(d, strings.TrimSuffix(n, hiddenSuffix))
+		}
+	}
+}
+
+// hideCallerSlots (X-0004 / X-0005) renames, for the duration of an inlined
+// helper's body, every CALLER slot whose name is also one of the helper's own
+// names (its parameters, its bindings including temporaries and arm-local
+// ones, its loops' iteration variables; see inlinedHelperNames).
+//
+// Private helpers are inlined into the caller's stack, and slots are found by
+// name, shallowest first. While the two methods shared one namespace, a name
+// of the helper could resolve to, consume, or "rebind" a caller slot: an
+// arm-local `let i` of the helper was merged as a rebind of the caller's `i`
+// and consumed it (X-0005), and after the call a helper slot left under its
+// name (an unread parameter or local) answered the caller's later read
+// (X-0004). Hiding the caller's slot removes the collision before the body is
+// lowered instead of repairing it afterwards. This replaces the old
+// __shadowed_ renaming, which only covered the topmost caller slot named like
+// a parameter.
+//
+// Exempt (still visible) unless the name is one of the helper's parameters: a
+// name the helper reads from its caller's scope (helperReads, e.g.
+// txPreimage) and a contract property name, both of which the body has to
+// find on the caller's side. The argCount parameter slots on top are the
+// helper's own and are never hidden.
+//
+// The hidden name is the original plus "#@<level>", where level is one more
+// than the deepest level already on the stack, so a helper inlined inside
+// another helper (or inside one of its arms, whose stack is a copy) can never
+// confuse its hidden slots with the outer call's. Only names change: no
+// opcode is emitted. With no shared name nothing is renamed.
+func (ctx *loweringContext) hideCallerSlots(method *ir.ANFMethod, argCount int) (map[string]bool, string) {
+	helperNames := map[string]bool{}
+	for _, n := range inlinedHelperNames(method) {
+		helperNames[n] = true
+	}
+	params := map[string]bool{}
+	for _, p := range method.Params {
+		params[p.Name] = true
+	}
+	exempt := ctx.helperReads(method)
+	isProp := func(n string) bool {
+		for _, p := range ctx.properties {
+			if p.Name == n {
+				return true
+			}
+		}
+		return false
+	}
+	level := 0
+	for d := 0; d < ctx.sm.depth(); d++ {
+		n := ctx.sm.peekAtDepth(d)
+		if i := strings.LastIndex(n, "#@"); i >= 0 {
+			if k, err := strconv.Atoi(n[i+2:]); err == nil && k > level {
+				level = k
 			}
 		}
 	}
+	suffix := "#@" + strconv.Itoa(level+1)
+	names := map[string]bool{}
+	for d := argCount; d < ctx.sm.depth(); d++ {
+		n := ctx.sm.peekAtDepth(d)
+		if n == "" || !helperNames[n] {
+			continue
+		}
+		if !params[n] && (exempt[n] || isProp(n)) {
+			continue
+		}
+		ctx.sm.renameAtDepth(d, n+suffix)
+		names[n] = true
+	}
+	return names, suffix
+}
+
+// inlinedHelperNames (X-0004 / X-0005) lists every name an inlined private
+// method can put a slot under: its parameters, the bindings of its body
+// (temporaries included, through if arms and loop bodies) and its loops'
+// iteration variables. Names of the methods IT calls are not included: each
+// of those calls is inlined, and hidden from, on its own.
+func inlinedHelperNames(method *ir.ANFMethod) []string {
+	seen := map[string]bool{}
+	var names []string
+	add := func(n string) {
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, p := range method.Params {
+		add(p.Name)
+	}
+	work := [][]ir.ANFBinding{method.Body}
+	for len(work) > 0 {
+		bs := work[len(work)-1]
+		work = work[:len(work)-1]
+		for i := range bs {
+			add(bs[i].Name)
+			v := &bs[i].Value
+			switch v.Kind {
+			case "if":
+				work = append(work, v.Then, v.Else)
+			case "loop":
+				add(v.IterVar)
+				work = append(work, v.Body)
+			}
+		}
+	}
+	return names
 }
 
 // results is the `if` node's declared result slots, deepest first (see
@@ -2915,6 +3147,13 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	thenCtx := newLoweringContext(nil, ctx.properties)
 	thenCtx.sm = ctx.sm.clone()
 	thenCtx.outerProtectedRefs = protectedRefs
+	// F-0048: what the enclosing scopes read after this `if`. Only an arm
+	// that holds a getStateScript() consults it.
+	var armGssAfter map[string]bool
+	if holdsGetStateScript(thenBindings) || holdsGetStateScript(elseBindings) {
+		armGssAfter = ctx.gssAfterBinding(bindingIndex)
+	}
+	thenCtx.gssAfter = armGssAfter
 	// R-010: branch arms lower in a FRESH context, so the contract-level
 	// OP_CODESEPARATOR decision has to be carried in explicitly. Without this a
 	// checkPreimage inside an if-branch emits a stray per-method separator,
@@ -2944,6 +3183,21 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	// "array_literal metadata missing".
 	thenCtx.inheritArrays(ctx)
 	thenCtx.insideBranch = true
+	// F-0130: see dropRebindPredecessors. An `if` that declares results trims
+	// its arms down to them, so its arms get the rule. An `if` WITHOUT results
+	// nested in such an arm gets it too, against its own parent's counts and
+	// with the enclosing results: whatever its arms leave behind flows straight
+	// into the enclosing arm's trim. Every other `if` keeps its existing paths.
+	var declaredArm *declaredArmInfo
+	enclosingResults := results
+	if len(enclosingResults) == 0 && ctx.declaredArm != nil {
+		enclosingResults = ctx.declaredArm.results
+	}
+	if len(enclosingResults) > 0 && !ta && !ctx.inInlinedHelper {
+		declaredArm = &declaredArmInfo{parentCounts: countNamedSlots(ctx.sm), results: enclosingResults}
+	}
+	thenCtx.declaredArm = declaredArm
+	thenCtx.inInlinedHelper = ctx.inInlinedHelper
 	thenCtx.lowerBindingsWithArrays(thenBindings, ta, ctx.arrayElements)
 
 	thenCtx.drainBranchPrivateResidue(preIfNames)
@@ -2970,6 +3224,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	elseCtx := newLoweringContext(nil, ctx.properties)
 	elseCtx.sm = ctx.sm.clone()
 	elseCtx.outerProtectedRefs = protectedRefs
+	elseCtx.gssAfter = armGssAfter
 	elseCtx.scriptLevelCodeSeparator = ctx.scriptLevelCodeSeparator
 	elseCtx.privateMethods = ctx.privateMethods // N-051, see thenCtx above
 	elseCtx.helperReadsMemo = ctx.helperReadsMemo
@@ -2979,6 +3234,8 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	}
 	elseCtx.inheritArrays(ctx) // F-081, see thenCtx above
 	elseCtx.insideBranch = true
+	elseCtx.declaredArm = declaredArm // F-0130, see thenCtx
+	elseCtx.inInlinedHelper = ctx.inInlinedHelper
 	elseCtx.lowerBindingsWithArrays(elseBindings, ta, ctx.arrayElements)
 
 	elseCtx.drainBranchPrivateResidue(preIfNames)
@@ -3178,6 +3435,22 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		targetDepth := ctx.sm.depth() - consumedFromParent + nDeclared
 		for _, armCtx := range []*loweringContext{thenCtx, elseCtx} {
 			for armCtx.sm.depth() > targetDepth {
+				// X-0032: the trim assumes every slot beneath the results is
+				// dead. A local the arm reassigns only inside a NESTED
+				// conditional is not among `results`, its new value sits here
+				// and an earlier copy stays deeper; dropping it leaves every
+				// later read on the earlier copy. Refuse (emits no opcodes).
+				// Same rule as the TS reference.
+				doomed := armCtx.sm.peekAtDepth(nDeclared)
+				doomedIsResult := false
+				for _, r := range results {
+					if r == doomed {
+						doomedIsResult = true
+					}
+				}
+				if doomed != "" && protectedRefs[doomed] && !doomedIsResult && armCtx.sm.count(doomed) > 1 {
+					panic(fmt.Sprintf("conditional reassigns local '%s' only inside a nested conditional of one arm, so '%s' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '%s' directly in that arm, after the nested conditional.", doomed, doomed, doomed))
+				}
 				armCtx.dropSlotAtDepth(nDeclared)
 			}
 		}
@@ -3366,6 +3639,23 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		}
 	}
 
+	// X-0032, zero-result route: the fallback below registers the arms' top
+	// slot under the `if`'s own name. When that slot is a local an arm
+	// reassigned only inside a nested conditional, the parent keeps the
+	// earlier copy under the local's name and every later read takes it.
+	// Refuse (emits no opcodes). Same rule as the TS reference.
+	refuseStaleFallbackAdopt := func() {
+		for _, armCtx := range []*loweringContext{thenCtx, elseCtx} {
+			if armCtx.sm.depth() == 0 {
+				continue
+			}
+			top := armCtx.sm.peekAtDepth(0)
+			if top != "" && top != bindingName && protectedRefs[top] && ctx.sm.has(top) {
+				panic(fmt.Sprintf("conditional reassigns local '%s' only inside a nested conditional of one arm, so '%s' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '%s' directly in that arm, after the nested conditional.", top, top, top))
+			}
+		}
+	}
+
 	// The if expression may produce a result value on top.
 	if nDeclared >= 1 {
 		// DECLARED RESULTS. Both arms were normalised by appendBranchResults
@@ -3433,6 +3723,25 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		// depths it recorded before the branch — true on every path.
 		if sinkBelow > 0 {
 			windowSize := nDeclared + sinkBelow
+			// F-0031: the lift is only sound for slots the results do not shadow.
+			// `x = x + 1n` copies `x` when the name is read again later, so the
+			// previous value stays behind as a dead slot still NAMED `x`. Lifting
+			// that slot puts it above the adopted result `x`, names resolve to
+			// their shallowest slot, and every later read of `x` takes the stale
+			// value: the script accepts what the source rejects. Refuse instead.
+			// Emits no opcodes, so it moves no bytes; some correctly compiling
+			// programs are now refused (n512 lists the measured ones).
+			for d := nDeclared; d < windowSize; d++ {
+				dead := ctx.sm.peekAtDepth(d)
+				if dead == "" {
+					continue
+				}
+				for _, r := range results {
+					if r == dead {
+						panic(fmt.Sprintf("conditional reassigns local '%s' while an earlier copy of it is still on the stack, and restoring the stack order after the conditional would make every later read of '%s' take that stale copy. Refusing rather than emit a script that checks the wrong value: assign the value computed before the conditional to a new local instead of reassigning '%s'; when the conditional is nested, that reassignment of '%s' may be earlier in the enclosing branch.", dead, dead, dead, dead))
+					}
+				}
+			}
 			for j := 0; j < sinkBelow; j++ {
 				ctx.emitOp(StackOp{Op: "push", Value: bigIntPush(int64(windowSize - 1))})
 				ctx.sm.push("")
@@ -3539,9 +3848,11 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 				}
 			}
 		} else {
+			refuseStaleFallbackAdopt()
 			ctx.sm.push(bindingName)
 		}
 	} else if elseCtx.sm.depth() > ctx.sm.depth() {
+		refuseStaleFallbackAdopt()
 		ctx.sm.push(bindingName)
 	} else {
 		// Void if — don't push phantom
@@ -3587,6 +3898,11 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 }
 
 func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.ANFBinding, iterVar string, start *big.Int, step int, loopBindingIndex int, enclosingLastUses map[string]int) {
+	// F-0048: the body runs again on the next iteration, so a getStateScript()
+	// in it never consumes state slots.
+	prevGssAfter := ctx.gssAfter
+	ctx.gssAfter = nil
+	defer func() { ctx.gssAfter = prevGssAfter }()
 	// Iteration i binds `start + i*step` (issue #121). Older ANF payloads
 	// without start/step describe zero-start counting-up loops.
 	if start == nil {
@@ -3673,6 +3989,9 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 		// Zero-start counting-up loops (start=0, step=1) reduce to i, preserving
 		// the historical byte-for-byte lowering.
 		iterVal := new(big.Int).Add(start, new(big.Int).Mul(big.NewInt(int64(i)), big.NewInt(int64(step))))
+		// F-0165: slots already carrying the iterator's name belong to an
+		// enclosing scope (an inlined helper's loop named like a caller local).
+		shadowed := ctx.sm.count(iterVar)
 		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bigint", BigInt: iterVal}})
 		ctx.sm.push(iterVar)
 
@@ -3712,6 +4031,7 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 				ctx.currentSourceLoc = binding.SourceLoc
 			}
 			ctx.lowerBinding(&binding, j, lastUses)
+			ctx.dropRebindPredecessors(binding.Name) // F-0130
 			ctx.currentSourceLoc = loopLoc
 		}
 
@@ -3726,7 +4046,22 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 		// compiler refused a contract with a working set of three. Removing it
 		// wherever it sits is the same operation drainBranchPrivateResidue
 		// performs, spelled the same way.
-		if ctx.sm.has(iterVar) {
+		//
+		// F-0165: inside an inlined helper, only when the body left the
+		// iterator's OWN slot. A name lookup alone also finds an enclosing slot
+		// of the same name — the caller's local — and dropped it once the body
+		// had consumed the iterator. The iterator is pushed above every such
+		// slot and every lookup of the name resolves to it while it lives, so
+		// when the count exceeds `shadowed` the shallowest match is the
+		// iterator. With no collision `shadowed` is 0: the old condition.
+		// Outside a helper the name test is kept as it was: the frontend
+		// alpha-renames a same-method collision (N-046), so only hand-built
+		// --ir reaches one, and its pinned bytes (F-0092) stay put.
+		ownSlotLeft := ctx.sm.has(iterVar)
+		if ctx.inInlinedHelper {
+			ownSlotLeft = ctx.sm.count(iterVar) > shadowed
+		}
+		if ownSlotLeft {
 			depth := ctx.sm.findDepth(iterVar)
 			if depth == 0 {
 				ctx.emitOp(StackOp{Op: "drop"})
@@ -3804,7 +4139,74 @@ func (ctx *loweringContext) lowerUpdateProp(propName, valueRef string, bindingIn
 	ctx.trackDepth()
 }
 
-func (ctx *loweringContext) lowerGetStateScript(bindingName string) {
+// gssAfterBinding (F-0048) is the set of mutable properties read after binding
+// `index` of the current list, by that list or an enclosing scope; nil when
+// the list is a loop body or an inlined helper body.
+func (ctx *loweringContext) gssAfterBinding(index int) map[string]bool {
+	if ctx.gssAfter == nil {
+		return nil
+	}
+	after := make(map[string]bool, len(ctx.gssAfter))
+	for n := range ctx.gssAfter {
+		after[n] = true
+	}
+	if index+1 < len(ctx.gssBindings) {
+		stateReadsIn(ctx.gssBindings[index+1:], ctx.properties, ctx.privateMethods, map[string]bool{}, after)
+	}
+	return after
+}
+
+// holdsGetStateScript reports a getStateScript() at any if / loop depth.
+func holdsGetStateScript(bindings []ir.ANFBinding) bool {
+	for i := range bindings {
+		v := &bindings[i].Value
+		if isGetStateScript(v) || (v.Kind == "if" && (holdsGetStateScript(v.Then) || holdsGetStateScript(v.Else))) ||
+			(v.Kind == "loop" && holdsGetStateScript(v.Body)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGetStateScript(v *ir.ANFValue) bool {
+	return v.Kind == "get_state_script" || (v.Kind == "method_call" && v.Method == "getStateScript")
+}
+
+// stateReadsIn (F-0048) adds to `reads` every mutable property `bindings`
+// read, at any if / loop depth and through private helpers: a load_prop reads
+// its property, a getStateScript() reads every mutable property.
+func stateReadsIn(bindings []ir.ANFBinding, properties []ir.ANFProperty, privateMethods map[string]*ir.ANFMethod, seen map[string]bool, reads map[string]bool) {
+	for i := range bindings {
+		v := &bindings[i].Value
+		if isGetStateScript(v) {
+			for _, p := range properties {
+				if !p.Readonly {
+					reads[p.Name] = true
+				}
+			}
+		} else if v.Kind == "load_prop" {
+			for _, p := range properties {
+				if !p.Readonly && p.Name == v.Name {
+					reads[p.Name] = true
+				}
+			}
+		}
+		switch v.Kind {
+		case "if":
+			stateReadsIn(v.Then, properties, privateMethods, seen, reads)
+			stateReadsIn(v.Else, properties, privateMethods, seen, reads)
+		case "loop":
+			stateReadsIn(v.Body, properties, privateMethods, seen, reads)
+		case "method_call":
+			if target, ok := privateMethods[v.Method]; ok && !seen[target.Name] {
+				seen[target.Name] = true
+				stateReadsIn(target.Body, properties, privateMethods, seen, reads)
+			}
+		}
+	}
+}
+
+func (ctx *loweringContext) lowerGetStateScript(bindingName string, bindingIndex int) {
 	var stateProps []ir.ANFProperty
 	for _, p := range ctx.properties {
 		if !p.Readonly {
@@ -3818,10 +4220,16 @@ func (ctx *loweringContext) lowerGetStateScript(bindingName string) {
 		return
 	}
 
+	// F-0048: a slot is consumed only when nothing after this call reads the
+	// property. That always holds for the auto-injected continuation (the
+	// last reader), so its bytes are unchanged; a user call followed by a read
+	// copies, or every later read fell back to the deploy-time placeholder
+	// and the continuation to a literal 0.
+	after := ctx.gssAfterBinding(bindingIndex)
 	first := true
 	for _, prop := range stateProps {
 		if ctx.sm.has(prop.Name) {
-			ctx.bringToTop(prop.Name, true) // consume: raw value dead after serialization
+			ctx.bringToTop(prop.Name, after != nil && !after[prop.Name])
 		} else if prop.InitialValue != nil {
 			ctx.pushPropertyValue(prop.InitialValue, prop.Name)
 			ctx.sm.push("")
@@ -3919,14 +4327,17 @@ func (ctx *loweringContext) lowerComputeStateOutputHash(bindingName string, args
 	ctx.bringToTop("_codePart", false)
 	// --- Stack: [..., stateBytes, codePart] ---
 
-	// Append OP_RETURN + stateBytes
-	ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x6a}}})
-	ctx.sm.push("")
-	ctx.emitOp(StackOp{Op: "opcode", Code: "OP_CAT"})
-	ctx.sm.pop()
-	ctx.sm.pop()
-	ctx.sm.push("")
-	// --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+	// Append OP_RETURN + stateBytes. F-0052: the separator only when there
+	// is a state section (as lowerAddOutput, R-010).
+	if ctx.hasStateSection() {
+		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x6a}}})
+		ctx.sm.push("")
+		ctx.emitOp(StackOp{Op: "opcode", Code: "OP_CAT"})
+		ctx.sm.pop()
+		ctx.sm.pop()
+		ctx.sm.push("")
+	}
+	// --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
 	ctx.emitOp(StackOp{Op: "swap"})
 	ctx.sm.swap()
@@ -4010,14 +4421,17 @@ func (ctx *loweringContext) lowerComputeStateOutput(bindingName string, args []s
 	ctx.bringToTop("_codePart", false)
 	// --- Stack: [..., stateBytes, codePart] ---
 
-	// Step 4: Append OP_RETURN + stateBytes
-	ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x6a}}})
-	ctx.sm.push("")
-	ctx.emitOp(StackOp{Op: "opcode", Code: "OP_CAT"})
-	ctx.sm.pop()
-	ctx.sm.pop()
-	ctx.sm.push("")
-	// --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+	// Step 4: Append OP_RETURN + stateBytes. F-0052: the separator only when there
+	// is a state section (as lowerAddOutput, R-010).
+	if ctx.hasStateSection() {
+		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: []byte{0x6a}}})
+		ctx.sm.push("")
+		ctx.emitOp(StackOp{Op: "opcode", Code: "OP_CAT"})
+		ctx.sm.pop()
+		ctx.sm.pop()
+		ctx.sm.push("")
+	}
+	// --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
 	ctx.emitOp(StackOp{Op: "swap"})
 	ctx.sm.swap()
@@ -5492,7 +5906,7 @@ func (ctx *loweringContext) lowerReverseBytes(bindingName string, args []string,
 //
 // Compiled to:
 //
-//	<data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP OP_BIN2NUM
+//	<data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM
 //
 // Stack trace:
 //
@@ -5502,7 +5916,12 @@ func (ctx *loweringContext) lowerReverseBytes(bindingName string, args []string,
 //	push 1    → [..., right, 1]
 //	OP_SPLIT  → [..., firstByte, rest]   (split off first byte)
 //	OP_DROP   → [..., firstByte]         (discard rest)
-//	OP_BIN2NUM → [..., numericValue]     (convert byte to bigint)
+//	<00> OP_CAT OP_BIN2NUM → [..., numericValue]  (byte read UNSIGNED, 0..255)
+//
+// F-0166: a bare OP_BIN2NUM reads the byte sign-magnitude (0x80 = -0,
+// 0x81..0xff = -1..-127) while the interpreter and the source read 0..255,
+// so `assert(data[0n] < 100n)` accepted 0xff on chain. Appending a zero byte
+// (emitUnsignedBin2Num) makes every byte read as itself.
 func (ctx *loweringContext) lowerArrayAccess(bindingName string, args []string, bindingIndex int, lastUses map[string]int) {
 	if len(args) < 2 {
 		panic("__array_access requires 2 arguments (object, index)")
@@ -5548,9 +5967,9 @@ func (ctx *loweringContext) lowerArrayAccess(bindingName string, args []string, 
 	ctx.sm.pop()
 	ctx.sm.push("")
 
-	// OP_BIN2NUM: convert single byte to numeric value
+	// <00> OP_CAT OP_BIN2NUM: convert the byte to an UNSIGNED number (F-0166)
+	ctx.emitUnsignedBin2Num()
 	ctx.sm.pop()
-	ctx.emitOp(StackOp{Op: "opcode", Code: "OP_BIN2NUM"})
 
 	ctx.sm.push(bindingName)
 	ctx.trackDepth()
@@ -6762,6 +7181,10 @@ func methodReadsVarLenStateRec(
 		if b.Value.Kind == "load_prop" && varLenProps[b.Value.Name] {
 			return true
 		}
+		// F-0048: getStateScript() reads every mutable property.
+		if len(varLenProps) > 0 && isGetStateScript(&b.Value) {
+			return true
+		}
 		if b.Value.Kind == "if" {
 			if methodReadsVarLenStateRec(b.Value.Then, varLenProps, privateMethods, seen) ||
 				methodReadsVarLenStateRec(b.Value.Else, varLenProps, privateMethods, seen) {
@@ -6925,6 +7348,9 @@ func lowerMethodWithPrivateMethodsAndOptions(method *ir.ANFMethod, properties []
 			}
 		}
 	}
+
+	// F-0048: the method body is the outermost scope; nothing reads after it.
+	ctx.gssAfter = map[string]bool{}
 
 	// Pass terminalAssert=true for public methods so the last assert leaves
 	// its value on the stack (Bitcoin Script requires a truthy top-of-stack).
@@ -7545,6 +7971,11 @@ func (ctx *loweringContext) lowerMerkleRootPoseidon2KB(bindingName string, args 
 		arg := args[i]
 		consume := ctx.operandConsume(arg, args, bindingIndex, lastUses)
 		ctx.bringToTop(arg, consume)
+		// F-0046: every leaf/sibling limb must be a canonical KoalaBear element
+		// (the index, the last runtime arg, has its own R-120 gate).
+		if i < runtimeArgCount-1 {
+			EmitPoseidon2KBCanonicalLimbGate(func(op StackOp) { ctx.emitOp(op) })
+		}
 	}
 	// Pop all runtime args — the codegen consumes them and produces 8 results
 	for i := 0; i < runtimeArgCount; i++ {

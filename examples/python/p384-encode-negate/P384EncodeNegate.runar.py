@@ -3,7 +3,7 @@ p384_encode_compressed, neither of which appeared in any fixture.
 See the `.runar.ts` port for the full rationale.
 """
 
-from runar import SmartContract, ByteString, public, assert_, p384_negate, p384_encode_compressed
+from runar import SmartContract, ByteString, P384Point, public, assert_, p384_negate, p384_encode_compressed
 
 
 class P384EncodeNegate(SmartContract):

@@ -82,10 +82,14 @@ public final class SlhDsa {
         adrs[3] = (byte) layer;
     }
 
-    private static void setTreeAddress(byte[] adrs, long tree) {
+    // Package-private so F0323SlhDsaTreeAddressTest can check the bytes directly.
+    static void setTreeAddress(byte[] adrs, long tree) {
         // 12 bytes, big-endian, at offset 4..15.
+        // F-0323: Java masks a long shift count mod 64, so i = 8..11 used to
+        // shift by 0..24 and copy tree bytes 0..3 into ADRS bytes 7..4. A 64-bit
+        // tree index has zero in those bytes.
         for (int i = 0; i < 12; i++) {
-            adrs[4 + 11 - i] = (byte) ((tree >>> (8 * i)) & 0xff);
+            adrs[4 + 11 - i] = i < 8 ? (byte) ((tree >>> (8 * i)) & 0xff) : 0;
         }
     }
 
@@ -572,6 +576,14 @@ public final class SlhDsa {
         int hp = params.hp;
         int k = params.k;
         int a = params.a;
+
+        // F-0324: sk is SK.seed || SK.prf || PK.seed || PK.root. copyOfRange
+        // zero-pads past the end, so a short sk used to sign with zeros in place
+        // of the missing key material, and a long one with its first 4n bytes.
+        if (sk == null || sk.length != 4 * n) {
+            throw new IllegalArgumentException("sk must be " + (4 * n) + " bytes (4n), got "
+                + (sk == null ? "null" : String.valueOf(sk.length)));
+        }
 
         byte[] skSeed = Arrays.copyOfRange(sk, 0, n);
         byte[] skPrf  = Arrays.copyOfRange(sk, n, 2 * n);

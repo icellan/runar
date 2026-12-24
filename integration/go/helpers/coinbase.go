@@ -94,7 +94,7 @@ func FundFromCoinbase(target *Wallet, btcAmount float64) (*UTXO, error) {
 		return nil, fmt.Errorf("get coinbase UTXO: %w", err)
 	}
 
-	targetSats := int64(btcAmount * 1e8)
+	targetSats := btcToSats(btcAmount)
 	cbWallet := CoinbaseWallet()
 
 	// Build a P2PKH transaction: coinbase → target + change

@@ -19,9 +19,10 @@ import (
 //
 // Cap height is 0 for our config: commit is a single root.
 
-// Dimensions mirrors `p3_matrix::Dimensions` (only `height` is used by the
-// base-field verify_batch for the tree-of-batches arity logic; `width` is
-// only needed by the ExtensionMmcs adapter which multiplies by EF::DIMENSION).
+// Dimensions mirrors `p3_matrix::Dimensions`. `height` drives the
+// tree-of-batches arity logic; `width` is the exact number of base-field
+// values VerifyBatch requires in that matrix's opened row (the ExtensionMmcs
+// adapter multiplies it by EF::DIMENSION).
 type Dimensions struct {
 	Width  int
 	Height int
@@ -32,7 +33,8 @@ type Dimensions struct {
 //
 // Arguments mirror Plonky3 `Mmcs::verify_batch`:
 //   - commit: the commitment (here a single-root MerkleCap with len 1).
-//   - dimensions: per-matrix (width, height); base impl only consults heights.
+//   - dimensions: per-matrix (width, height); each opened row must be exactly
+//                 `width` values long.
 //   - index: row index in the tallest matrix.
 //   - openedValues: openedValues[i] is the row of matrix i opened at
 //                   `index >> (max_log_height - log_height_i)`.
@@ -53,6 +55,16 @@ func VerifyBatch(
 
 	if len(dimensions) != len(openedValues) {
 		return fmt.Errorf("verify_batch: dim count %d != opened count %d", len(dimensions), len(openedValues))
+	}
+
+	// Row widths (F-0019). Same-height matrices are hashed as the plain
+	// concatenation of their rows, so the digest does not record where one
+	// row ends and the next begins; only this check stops a prover moving
+	// that boundary.
+	for i, d := range dimensions {
+		if len(openedValues[i]) != d.Width {
+			return fmt.Errorf("verify_batch: matrix %d row width %d != declared width %d", i, len(openedValues[i]), d.Width)
+		}
 	}
 
 	// Sort matrices tallest-first while preserving original index for value lookup.
@@ -87,6 +99,20 @@ func VerifyBatch(
 	}
 
 	leafHeightNpt := nextPow2(maxHeight)
+
+	// Shape checks (F-0011). The commitment and the proof are both
+	// prover-authored, so the loop below must not take its depth from the
+	// proof, nor the cap its size from the commitment. The SP1 v6.0.2 config
+	// pins cap height 0, so the commitment is exactly one root and the path
+	// has exactly log2(padded max height) siblings. Without these a prover
+	// could send a wide cap with a short proof and skip the levels at which
+	// the shorter matrices are hashed in, leaving their rows unauthenticated.
+	if len(commit) != 1 {
+		return fmt.Errorf("verify_batch: expected a single-root cap, got %d digests", len(commit))
+	}
+	if want := log2Strict(leafHeightNpt); len(openingProof) != want {
+		return fmt.Errorf("verify_batch: proof depth %d != tree height %d", len(openingProof), want)
+	}
 
 	// Hash all leaf-level matrix openings (those whose height matches the tallest npt).
 	leafCursor := 0
@@ -156,6 +182,11 @@ func VerifyBatch(
 			injected := Poseidon2HashSlice(injectElems)
 			digest = Poseidon2Compress(digest, injected)
 		}
+	}
+
+	// Every matrix must have been hashed in; one that was not is unauthenticated.
+	if leafCursor != len(hs) {
+		return fmt.Errorf("verify_batch: %d of %d matrices not bound by the proof", len(hs)-leafCursor, len(hs))
 	}
 
 	// Compare against the cap.

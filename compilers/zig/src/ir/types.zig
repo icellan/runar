@@ -184,6 +184,11 @@ pub const PropertyNode = struct {
     /// so the type checker can type `this.grid[a][b]` as the TS reference does.
     /// `.unknown` for flat arrays and for deeper nesting.
     fixed_array_leaf: RunarType = .unknown,
+    /// F-0034: how many `FixedArray` levels the declared type nests (1 for
+    /// `FixedArray<T, N>`, 2 for a grid, and so on, at any depth); 0 when the
+    /// property is not a FixedArray. Populated by every surface parser. The
+    /// type checker refuses an index-chain write target deeper than this.
+    fixed_array_depth: u32 = 0,
     /// The type name as the author spelled it (`typeNodeName` of the parsed
     /// `TypeNode`). Diagnostics only — no pass branches on it. Populated by
     /// every surface parser; empty on synthesized properties (the FixedArray
@@ -271,6 +276,18 @@ pub fn declaredReturnType(t: RunarType) ?RunarType {
     return if (t == .unknown or t == .fixed_array) null else t;
 }
 
+/// F-0034: the `FixedArray` nesting depth of a declared type (0 when it is
+/// not a FixedArray). See `PropertyNode.fixed_array_depth`.
+pub fn fixedArrayDepth(tn: TypeNode) u32 {
+    var depth: u32 = 0;
+    var node = tn;
+    while (node == .fixed_array_type) {
+        depth += 1;
+        node = node.fixed_array_type.element.*;
+    }
+    return depth;
+}
+
 /// D12 FE-F4: as `declaredReturnType`, for a parser that has the TypeNode, so
 /// a FixedArray return type is kept (the TS reference types it `T[]`; see
 /// `declaredReturnTypeName` for its spelling).
@@ -299,6 +316,204 @@ pub fn spelledIfUnknown(ti: RunarType, spelled: []const u8) []const u8 {
 }
 pub const ANFParam = ParamNode;
 pub const AssignmentNode = struct { target: []const u8, value: Expression };
+
+/// F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
+pub const INVALID_ASSIGNMENT_TARGET = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned.";
+
+/// F-0034: whether `target` can be written (`=`, `op=`, `++`, `--`): a local
+/// or parameter, a contract property, or an index chain over one of those.
+/// `this` on its own is not a value, and a member of anything but the
+/// contract (`x.a = v`; every surface parser spells the contract receiver
+/// "this") is not a contract property: `Assign` keeps only the member name, so
+/// it used to be written as `this.a`.
+///
+/// This is the SHAPE half of the rule; it carries no types. For an index
+/// chain the validator checks that the root is a FixedArray property (N-002)
+/// and the type checker (`refuseOverIndexedTarget`) that the chain is no
+/// deeper than that property's declared nesting.
+pub fn isWritableTarget(target: Expression) bool {
+    return switch (target) {
+        .identifier => |id| !std.mem.eql(u8, id, "this"),
+        .property_access => |pa| std.mem.eql(u8, pa.object, "this"),
+        .index_access => |ia| isWritableTarget(ia.object),
+        else => false,
+    };
+}
+
+/// F-0034: record the refusal of an assignment whose target is not writable,
+/// located at the statement. This tier's `Assign` node carries a NAME, not an
+/// expression, so the surface parsers refuse here; they used to collapse such
+/// a target to a local named "unknown", which compiled (dropping the write
+/// and the state continuation) whenever a local of that name was in scope and
+/// failed in stack lowering, unlocated, otherwise. A write to
+/// continuationAmount() keeps its own F-024 sentence.
+///
+/// The caller drops the statement once this returns, so the refusal MUST be
+/// recorded: an allocation failure here is a hard stop, never a statement
+/// that vanishes with no error. The surface parsers' statement builders
+/// return `?Statement` and cannot carry an error union, hence the panic.
+pub fn appendUnwritableTarget(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, target: Expression) void {
+    const msg: []const u8 = switch (target) {
+        .call => |c| if (std.mem.eql(u8, c.callee, "continuationAmount")) "continuationAmount() is read-only and cannot be assigned" else INVALID_ASSIGNMENT_TARGET,
+        else => INVALID_ASSIGNMENT_TARGET,
+    };
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, col, msg }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
+/// F-0171: `name` is a parameter a compiler pass injects into a method and
+/// reads back itself. `txPreimage` is one only in a StatefulSmartContract: a
+/// stateless contract declares its own. Shared by the validator's write rule
+/// and the IR loader's binding-name rule (ir/json.zig).
+pub fn isInjectedParamName(name: []const u8, stateful: bool) bool {
+    const fixed = [_][]const u8{ "_changePKH", "_changeAmount", "_newAmount", "_serialisedOutputs" };
+    for (fixed) |f| {
+        if (std.mem.eql(u8, name, f)) return true;
+    }
+    if (std.mem.eql(u8, name, "txPreimage")) return stateful;
+    const prefix = "_prevOutScript_";
+    if (!std.mem.startsWith(u8, name, prefix) or name.len == prefix.len) return false;
+    for (name[prefix.len..]) |c| {
+        if (c < '0' or c > '9') return false;
+    }
+    return true;
+}
+
+/// F-0171: record the refusal of a write to the compiler-injected parameter
+/// `name`, located at the statement, in the sentence every tier's validator
+/// uses. Used by the `.runar.zig` parser for `ctx.txPreimage = v`, a target
+/// this tier's `Assign` node cannot carry. Same must-record contract as
+/// `appendUnwritableTarget`.
+pub fn appendInjectedParamWrite(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, name: []const u8) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: cannot assign to compiler-injected parameter '{s}'; it is read-only", .{ file_name, loc.line, col, name }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
+/// F-0035 (the TS reference's `parameterRebindInBlockMessage`). `.runar.py`
+/// and `.runar.rb` have no declaration keyword, so a plain `name = expr` whose
+/// name is not yet a local of the method declares one. When the name is a
+/// parameter and the statement sits in an if branch or a loop body, that
+/// declaration is block-local and reads after the block see the caller's
+/// argument. The argument is the parameter as written in the source.
+pub const PARAMETER_REBIND_IN_BLOCK_FMT = "'{s}' is a method parameter, and this format has no declaration keyword: " ++
+    "assigning to it inside an if branch or loop body would declare a new block-local variable " ++
+    "and leave the parameter unchanged after the block. " ++
+    "Copy the parameter into a local variable before the block and assign to that instead.";
+
+/// F-0035: refuse `name = value` when it would declare a block-local that
+/// shadows a parameter of the method. `depth` is the statement-list nesting
+/// (1 is the method body itself); the caller has already established that
+/// `name` is not a local of the method. The refusal MUST be recorded, so an
+/// allocation failure is a hard stop (see `appendUnwritableTarget`).
+pub fn refuseParameterRebindInBlock(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, params: []const ParamNode, depth: u32, name: []const u8, raw_name: []const u8) void {
+    if (depth <= 1) return;
+    for (params) |p| {
+        if (!std.mem.eql(u8, p.name, name)) continue;
+        // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+        const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+        const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ PARAMETER_REBIND_IN_BLOCK_FMT, .{ file_name, loc.line, col, raw_name }) catch @panic("out of memory");
+        errors.append(allocator, f) catch @panic("out of memory");
+        return;
+    }
+}
+
+/// F-0429 (the TS reference's `danglingRubyMethodDirectiveMessage`). A
+/// `.runar.rb` `runar_public` or `params` line that is not followed by the
+/// `def` it describes: kept pending across a `prop`, a bare `private` /
+/// `public` marker or the end of the class, it made a later helper a public
+/// spending path. The argument is `runar_public` or `params`.
+pub const DANGLING_RUBY_METHOD_DIRECTIVE_FMT = "'{s}' must be followed directly by the 'def' of the method it describes " ++
+    "(only 'runar_public', 'params' or 'runar_sighash' may come between); " ++
+    "a 'prop', a 'private' or 'public' marker, or the end of the class in between leaves it attached to no method. " ++
+    "Move it to the line above the method it describes.";
+
+/// F-0432 (the TS reference's `PY_FROMHEX_STRING_LITERAL`): `.runar.py`
+/// `bytes.fromhex(...)` takes exactly one str literal.
+pub const PY_FROMHEX_STRING_LITERAL = "expected a string literal in bytes.fromhex()";
+
+/// F-0428 (the TS reference's `loopVariableRebindMessage`). A `.runar.py` /
+/// `.runar.rb` `for` loop whose variable already names a parameter or a local
+/// of the method: Python and Ruby keep the last iterated value bound after the
+/// loop, while Rúnar scopes the loop variable to the unrolled body, so a read
+/// after the loop saw the old value. The argument is the loop variable as
+/// written in the source.
+pub const LOOP_VARIABLE_REBIND_FMT = "for-loop variable '{s}' already names a parameter or local variable of this method, or a property of the contract: " ++
+    "Python and Ruby keep the last iterated value in it after the loop, but Rúnar scopes the loop variable " ++
+    "to the loop body, so a read after the loop would see the old value. " ++
+    "Give the loop variable a name of its own.";
+
+/// F-0428: refuse a `for` loop variable `name` that is already a local of the
+/// method (`is_local`) or one of its parameters. `loc` is the loop variable's
+/// token. Returns whether it refused. The refusal MUST be recorded, so an
+/// allocation failure is a hard stop (see `appendUnwritableTarget`).
+pub fn refuseLoopVariableRebind(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, params: []const ParamNode, is_local: bool, name: []const u8, raw_name: []const u8) bool {
+    var hit = is_local;
+    if (!hit) {
+        for (params) |p| {
+            if (std.mem.eql(u8, p.name, name)) {
+                hit = true;
+                break;
+            }
+        }
+    }
+    if (!hit) return false;
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ LOOP_VARIABLE_REBIND_FMT, .{ file_name, loc.line, col, raw_name }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+    return true;
+}
+
+/// F-0428 (round 2): one `for` loop variable of a `.runar.py` / `.runar.rb`
+/// class: its AST name, its source spelling and its token.
+pub const LoopVarRef = struct { name: []const u8, raw: []const u8, loc: SourceLocation };
+
+/// F-0428 (round 2): refuse each loop variable named like a property. A bare
+/// name that is not a local reads the property on these surfaces, so a read
+/// after the loop would see the property. Called once the class is parsed.
+pub fn refuseLoopVarProperties(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loop_vars: []const LoopVarRef, properties: []const PropertyNode) void {
+    for (loop_vars) |lv| {
+        for (properties) |p| {
+            if (!std.mem.eql(u8, p.name, lv.name)) continue;
+            // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+            const col: u32 = if (lv.loc.column > 0) lv.loc.column - 1 else 0;
+            const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ LOOP_VARIABLE_REBIND_FMT, .{ file_name, lv.loc.line, col, lv.raw }) catch @panic("out of memory");
+            errors.append(allocator, f) catch @panic("out of memory");
+            break;
+        }
+    }
+}
+
+/// F-0260: a local declaration with no initializer (`let fee: bigint;`, Move
+/// `let fee;`, Solidity `int fee;`, Go `var fee runar.Int`, Python
+/// `fee: Bigint`) is refused. spec/grammar.md's VariableDeclaration production
+/// requires `= Expression`; the text is the TS reference's verbatim.
+/// Defaulting the local to 0 instead turned `assert(paid >= fee)` into
+/// `paid >= 0`. `raw_name` is the variable name as written in the source.
+/// X-0014: `None` used as a value in .runar.py (`fee = None`, `f(None)`,
+/// `return None`, `x == None`, a property `= None`) is refused. Rúnar has no
+/// null value; mapping `None` to 0 turned `fee = None; assert(paid >= fee)`
+/// into `paid >= 0`. The `-> None` return annotation is not a value and stays
+/// legal.
+pub const py_none_value = "None is not supported: Rúnar has no null value; initialise with an explicit value";
+
+pub fn refusePyNoneValue(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: " ++ py_none_value, .{ file_name, loc.line, col }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
+pub fn refuseMissingInitializer(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation, raw_name: []const u8) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: Variable '{s}' must have an initializer", .{ file_name, loc.line, col, raw_name }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
 
 /// Whether an assignment target expression is rooted at `this.<prop>` —
 /// directly, or through an index-access chain (`this.grid[i][j]`). Used by
@@ -435,7 +650,18 @@ pub const MAX_LOOP_COUNT: i64 = 10_000;
 /// `var_name` becomes the reference's `__while_no_init` placeholder when no
 /// adjacent declaration folds in, and the reference's update rule still lets
 /// the update advance the variable the condition tests.
-pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null };
+/// `cond_op` (F-0257): the operator of a C-style header's condition, set by the
+/// .runar.ts / .sol / .go / .java parsers. `descending` / `inclusive` are derived
+/// from it, so an operator that is not `<`, `<=`, `>` or `>=` (`i == 0`, `i != 3`)
+/// used to read as an ascending exclusive loop and unroll zero times; the
+/// validator refuses it. Null on every other surface (and for synthesized loops),
+/// which keeps the old behaviour there.
+/// `bound_oversize` (F-0638): set by the .runar.ts / .sol / .go parsers when
+/// the bound is an integer literal too wide for an i64 (`bound_is_const` stays
+/// false, since this tier's `bound` is an i64): the refusal the validator
+/// prints instead of the compile-time-constant sentence, naming the loop
+/// count or the endpoint's range.
+pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null, bound_oversize: ?[]const u8 = null };
 pub const AssertStmt = struct { condition: Expression, message: ?[]const u8 = null, source_loc: ?SourceLocation = null };
 
 pub const Expression = union(enum) {

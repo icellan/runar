@@ -5,6 +5,13 @@
 // purposes, to demonstrate why a "raw" post-quantum signature check is NOT a
 // safe spending condition on its own.
 //
+// NOT FIPS 205
+// -------------
+// The 192s verifier is a SHA-256-only variant, not FIPS 205: FIPS 205 hashes
+// SLH-DSA-SHA2-192s with SHA-512, which Bitcoin Script cannot express (#137), so a
+// standard SLH-DSA-SHA2-192s signature will not verify here. See
+// docs/language-reference.md.
+//
 // THE FLAW
 // --------
 // `verifySLHDSA_SHA2_192s` (and any post-quantum signature primitive:

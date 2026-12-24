@@ -1,7 +1,11 @@
 const std = @import("std");
 const runtime = @import("runar");
 
-const assert_probe_path = "zig-out/bin/assert_probe";
+const build_options = @import("build_options");
+
+/// F-0689: the probe this build produced (see build.zig), not an assumed
+/// install location.
+const assert_probe_path = build_options.assert_probe_path;
 const assert_panic_tag = "RUNAR_ASSERT_PANIC";
 
 pub const runar = struct {
@@ -24,7 +28,7 @@ pub const runar = struct {
         allocator: std.mem.Allocator,
         file_path: []const u8,
     ) !void {
-        const result = try runtime.compileCheckFile(allocator, file_path);
+        const result = try runtime.compileCheckFile(allocator, std.testing.io, file_path);
         defer result.deinit(allocator);
         if (!result.ok()) {
             for (result.messages) |message| {
@@ -71,6 +75,33 @@ pub const runar = struct {
 
 pub fn expectAssertFailure(probe_case: []const u8) !void {
     try runar.expectAssertFailure(std.testing.allocator, probe_case);
+}
+
+/// F-0443: a CONTROL probe must run to completion (exit status 0, no Runar
+/// assertion marker). Pairs with `expectAssertFailure` probes built by the
+/// same helper, so an abort there is the attacked dimension, not the helper.
+pub fn expectProbeSucceeds(probe_case: []const u8) !void {
+    const allocator = std.testing.allocator;
+    const result = try std.process.run(allocator, std.testing.io, .{
+        .argv = &.{ assert_probe_path, probe_case },
+        .stdout_limit = .limited(64 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    });
+    defer {
+        allocator.free(result.stdout);
+        allocator.free(result.stderr);
+    }
+    const ok = switch (result.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) {
+        std.debug.print(
+            "control probe {s} did not succeed\nstdout:\n{s}\nstderr:\n{s}\n",
+            .{ probe_case, result.stdout, result.stderr },
+        );
+        return error.TestUnexpectedResult;
+    }
 }
 
 /// F-033: an on-chain `abort` vector must abort natively too. The probe prints
@@ -129,6 +160,7 @@ test {
     _ = @import("./ordinal-nft/OrdinalNFT_test.zig");
     _ = @import("./p2blake3pkh/P2Blake3PKH_test.zig");
     _ = @import("./p2pkh/P2PKH_test.zig");
+    _ = @import("./price-bet/PriceBet_test.zig");
     _ = @import("./post-quantum-wallet/PostQuantumWallet_test.zig");
     _ = @import("./post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet_test.zig");
     _ = @import("./property-initializers/BoundedCounter_test.zig");

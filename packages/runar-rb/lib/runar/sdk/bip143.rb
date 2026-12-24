@@ -17,6 +17,9 @@ module Runar
     module BIP143
       module_function
 
+      # F-0321: the largest satoshis value any tier accepts (int64 max).
+      MAX_SATOSHIS = (2**63) - 1
+
       # Parse a raw Bitcoin transaction into its component parts.
       #
       # @param data [String] binary transaction bytes
@@ -128,6 +131,19 @@ module Runar
       # @return [String] binary preimage
       # rubocop:disable Metrics/AbcSize, Metrics/MethodLength
       def bip143_preimage(tx, input_index, subscript, satoshis, sighash_type)
+        # F-0321: a negative index used to alias the LAST input (Ruby Array
+        # negative indexing) and build -- and sign -- that input's preimage.
+        unless input_index.is_a?(Integer) && input_index >= 0 && input_index < tx[:inputs].length
+          raise ArgumentError,
+                "BIP-143 preimage: input index #{input_index} out of range (#{tx[:inputs].length} inputs)"
+        end
+        # F-0321: one rule in every tier: 0 <= satoshis <= 2^63 - 1 (the int64
+        # range the typed tiers take). pack('Q<') wraps: -1 was packed as
+        # 2^64 - 1, and 2^64 + 1000 as 1000.
+        unless satoshis.is_a?(Integer) && satoshis >= 0 && satoshis <= MAX_SATOSHIS
+          raise ArgumentError, "BIP-143 preimage: satoshis #{satoshis} is outside [0, 2^63 - 1]"
+        end
+
         base = sighash_type & 0x1f
         acp  = (sighash_type & 0x80) != 0
 

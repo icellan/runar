@@ -311,7 +311,7 @@ const { txid } = await contract.finalizeCall(prepared, signatures);
 
 `finalizeCall` refuses locally, before broadcasting, when the inputs do not cover the outputs plus the fee at the provider's fee rate ("insufficient funds"), so an underfunded call never reaches the node.
 
-`prepared.sighash` is `hash256(prepared.preimage)` — `sha256(sha256(preimage))`, the BIP-143 digest `OP_CHECKSIG` verifies against. External signers ECDSA-sign it **directly**, with no further hashing: that is exactly what `WalletSigner.signHash` does (it forwards the value as BRC-100 `hashToDirectlySign`). Do not hash it again — a signature over `sha256(prepared.sighash)` is a signature over the wrong message, and the node rejects the spend. If your signer wants to recompute and verify the digest itself, hand it `prepared.preimage` instead.
+`prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest — `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's `Sig` argument(s) against; every `Sig` of the method signs this one value. It equals `hash256(prepared.preimage)` only when the method's covenant preimage is itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty `prepared.preimage` but still gets a `sighash` (over the full locking script). `sighash` is empty when there is no covenant preimage and the method has no `Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the SDK cannot determine the post-separator subscript there, so it hands out no digest rather than a wrong one. External signers ECDSA-sign it **directly**, with no further hashing: that is exactly what `WalletSigner.signHash` does (it forwards the value as BRC-100 `hashToDirectlySign`). Do not hash it again — a signature over `sha256(prepared.sighash)` is a signature over the wrong message, and the node rejects the spend. `prepared.preimage` is the covenant's own preimage: when it is built under a mode other than ALL|FORKID (SIGHASH_SINGLE is the default for a mutate-only method) it cannot be used to reproduce `prepared.sighash`, so a signer that wants to verify the digest cannot do it from `prepared.preimage` alone; it has to rebuild the ALL|FORKID preimage of input 0 (same transaction, subscript and code separator) itself.
 
 **Late arguments.** A byte-string argument whose value is only known after signing (for example a signature computed over the ECDSA signature) can be passed to `prepareCall` as a hex placeholder of the right byte length and supplied as `finalizeCall(prepared, signatures, { [argIndex]: hex })`. The value must have the same byte length as the placeholder, so the transaction size and fee are unchanged; `Sig`/`SigHashPreimage` slots and non-byte-string params are refused, before the `PreparedCall` is consumed. The WOTS+ wallet helper (9e) uses this.
 
@@ -717,7 +717,7 @@ console.log(provider.getBroadcastedTxs());        // raw hex strings
 console.log(provider.getBroadcastedTxObjects());  // @bsv/sdk Transaction objects
 ```
 
-`broadcast` returns a deterministic fake txid and stores the raw hex against it (so `getRawTransaction(txid)` works), but does *not* register a `TransactionData` entry. If a downstream call needs `getTransaction(txid)` to succeed, call `provider.addTransaction(...)` first.
+`broadcast` returns the transaction's real txid, stores the raw hex against it (so `getRawTransaction(txid)` works) and registers a `TransactionData` entry, so `getTransaction(txid)` resolves a transaction this provider has accepted. A txid it has never seen still throws; use `provider.addTransaction(...)` to register one by hand.
 
 ### RPCProvider
 
@@ -992,7 +992,7 @@ getBroadcastedTxs(): readonly string[]              // raw hex strings
 getBroadcastedTxObjects(): readonly Transaction[]
 ```
 
-`broadcast()` returns a deterministic fake txid (FNV-style hash of the raw hex) and stores the raw hex but does not register a `TransactionData` entry. Pre-register with `addTransaction()` if downstream `getTransaction(txid)` calls are expected.
+`broadcast()` returns the transaction's real txid, stores the raw hex and registers a `TransactionData` entry for it. Use `addTransaction()` to pre-register a transaction the provider did not broadcast itself (a funding parent, say).
 
 #### `RPCProvider` ([src/providers/rpc-provider.ts](src/providers/rpc-provider.ts))
 
@@ -1083,7 +1083,7 @@ getPrivateKeyHex(): string
 
 Accepts a 64-char hex private key or a WIF (Base58Check) key starting with 5/K/L. Wraps `@bsv/sdk`'s `PrivateKey`, `TransactionSignature`, and `Hash` for real secp256k1 ECDSA signing with BIP-143 sighash. Throws on malformed keys.
 
-The TypeScript SDK does **not** ship a separate `MockSigner` class. Tests construct a `LocalSigner` from a hardcoded test key (the canonical choice is `'00...01'`, the smallest valid secp256k1 private key) — see `packages/runar-sdk/src/__tests__/contract-lifecycle.test.ts`. This intentionally diverges from the Go/Rust/Python/Zig/Ruby/Java SDKs which have a `MockSigner` class.
+`MockSigner` ([src/signers/mock.ts](src/signers/mock.ts), exported from `runar-sdk`) returns a fixed pubkey, a fixed address and a fixed 72-byte DER-shaped signature (`30` + 70 zero bytes + the sighash byte), with the same byte layout as the Go/Rust/Python/Zig/Ruby/Java `MockSigner`. It performs no cryptography, so the signature verifies under no `OP_CHECKSIG`: use it only where signature content does not matter. For anything run under `MockProvider` broadcast validation, construct a `LocalSigner` from a test key instead (the canonical choice is `'00...01'`, the smallest valid secp256k1 private key); see `packages/runar-sdk/src/__tests__/contract-lifecycle.test.ts`.
 
 #### `ExternalSigner` ([src/signers/external.ts](src/signers/external.ts))
 
@@ -1476,11 +1476,11 @@ WIF keys must start with `5`, `K`, or `L` (mainnet) and match the BSV WIF format
 **JSON-imported artifacts have `count: "0n"` strings instead of bigints.**
 Bundlers like Vite serialize JSON without a custom reviver. The SDK's `RunarContract` constructor revives `bigint` initial values automatically by reading the artifact's type metadata. If you serialize state yourself, call `BigInt(value.replace(/n$/, ''))` on the suspect fields first.
 
-**`MockProvider.getTransaction(txid)` throws after `broadcast`.**
-`broadcast` records the raw hex but does not register a `TransactionData` entry. Pre-register via `mock.addTransaction({ txid, ... })`.
+**`MockProvider.getTransaction(txid)` throws for a txid it never saw.**
+`broadcast` registers the transaction it accepts, so `getTransaction(txid)` works for those. A transaction the provider did not broadcast (a funding parent, for example) must be registered first via `mock.addTransaction({ txid, ... })`.
 
 **Browser support.**
-The SDK is ESM and uses native `fetch`. It runs in modern browsers when bundled. The `RPCProvider` (Node Buffer for basic auth) won't run unmodified in browsers — use `WalletProvider` or `WhatsOnChainProvider` instead, or polyfill `Buffer`.
+The SDK is ESM and uses native `fetch`. It runs in modern browsers when bundled. The `RPCProvider` (Node `Buffer` for basic auth) won't run unmodified in browsers — use `WalletProvider` or `WhatsOnChainProvider` instead, or polyfill `Buffer`. The envelope wire protocol (`canonicalJson`, `signEnvelope`, `verifyEnvelope`) does not need `Buffer`: it measures string byte lengths with `TextEncoder`.
 
 **Async vs sync.**
 All network and signing I/O is `async`. Even `MockProvider` returns Promises. Local transformations (`getLockingScript`, `buildUnlockingScript`, `state` getter, `setState`, `serializeState`, `deserializeState`, `selectUtxos`, `estimateDeployFee`, `estimateCallFee`, `computeOpPushTx`, `buildInscriptionEnvelope`) are synchronous.
@@ -1495,7 +1495,7 @@ The SDK follows semver. Pre-1.0 minor versions may include breaking changes; che
 
 The `_`-prefixed fields on `PreparedCall` are explicitly internal — `prepareCall` and `finalizeCall` round-trip them; do not depend on their shape.
 
-The cross-SDK `conformance/sdk-output/` suite verifies that the TypeScript SDK produces byte-identical locking scripts to the Go, Rust, Python, Zig, Ruby, and Java SDKs for the same artifact + constructor args. As of this writing, 83 fixtures pass on all seven SDKs.
+The cross-SDK `conformance/sdk-output/` suite verifies that the TypeScript SDK produces byte-identical locking scripts to the Go, Rust, Python, Zig, Ruby, and Java SDKs for the same artifact + constructor args. As of this writing, 89 fixtures pass on all seven SDKs.
 
 ---
 

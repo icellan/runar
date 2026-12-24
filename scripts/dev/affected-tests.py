@@ -39,7 +39,7 @@ GATES = [
 # intent: codegen, stack lowering, emit, ANF lowering, optimizers, SDK
 # serializers/interpreters).
 BYTE_MOVING = re.compile(
-    r"^(packages/runar-compiler/src/(passes/(0[4-6]-|.*codegen|stateful-scaffold)|optimizer/)"
+    r"^(packages/runar-compiler/src/(passes/(0[4-6]-|.*codegen|stateful-scaffold)|optimizer/)|optimizer/[^/]+\.json$"
     r"|compilers/[^/]+/.*(codegen|stack|emit|anf_lower|AnfLower|StackLower|Emit|optimizer|peephole|constant_fold)"
     r"|packages/runar-(sdk|go|rs|py|rb|zig|java)/.*(state|anf.interpreter|anf_interpreter|AnfInterpreter|serializ|envelope|canonical))",
     re.IGNORECASE,
@@ -51,6 +51,11 @@ TEST_PATH = re.compile(r"(/__tests__/|/tests?/|/spec/|_test\.(go|zig|rs)$|Test\.
 def changed_files(base: str) -> list[str]:
     def lines(*cmd: str) -> list[str]:
         out = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True)
+        if out.returncode != 0:
+            # An unfetched or misspelt base must not read as "nothing changed".
+            sys.exit(f"error: `{' '.join(cmd)}` failed (exit {out.returncode}): "
+                     f"{out.stderr.strip() or 'no output'}\n"
+                     f"Is the base `{base}` fetched? Try --base <ref>.")
         return [l for l in out.stdout.splitlines() if l.strip()]
 
     files = set(lines("git", "diff", "--name-only", f"{base}...HEAD"))
@@ -109,6 +114,22 @@ def plan(files: list[str], base: str) -> tuple[list[str], list[str]]:
         add(_only_tests(under("compilers/java/"), r"^compilers/java/src/test/java/.*/([A-Za-z0-9_]+)\.java$",
                         "cd compilers/java && ./gradlew jar test --no-daemon -q --tests '*{}'",
                         "cd compilers/java && ./gradlew jar test --no-daemon -q", join=False))
+
+    # --- Roots no other rule covers: rule data, SDK wrapper templates, the Rust
+    # proc-macro crate. Their consumers read them through fs/include, so
+    # vitest's module graph cannot see the edit.
+    if under("optimizer/"):
+        add("npx vitest run packages/runar-compiler/src/__tests__/f388-peephole-vector-coverage.test.ts "
+            "packages/runar-compiler/src/__tests__/r139-peephole-rules-json-parity.test.ts "
+            "packages/runar-compiler/src/__tests__/r034-ec-rules-completeness.test.ts "
+            "packages/runar-compiler/src/__tests__/anf-ec-optimizer.test.ts")
+        notes.append("optimizer rule data changed: every compiler tier reads it; run each tier's peephole/EC tests")
+    if under("codegen/templates/"):
+        add("npx vitest run tests/r279-codegen-template-copies.test.ts "
+            "packages/runar-sdk/src/__tests__/f246-codegen-installed-templates.test.ts "
+            "packages/runar-sdk/src/__tests__/f297-codegen-conformance.test.ts")
+    if under("packages/runar-rs-macros/"):
+        add("cd packages/runar-rs-macros && cargo test")
 
     # --- Native SDK packages.
     if under("packages/runar-go/"):

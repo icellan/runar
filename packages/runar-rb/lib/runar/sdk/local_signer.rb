@@ -55,6 +55,12 @@ module Runar
       # is the impression that this file is library-backed today.
       # `tests/r213-crypto-backends.test.ts` fails if the gem becomes a declared
       # dependency without this note being revisited.
+      #
+      # F-0140: inside Runar::ECDSA, the operations on secrets (d*G here, k*G
+      # and the nonce inverse when signing) now go through stdlib OpenSSL; the
+      # pure-Ruby curve arithmetic is left to verification, where every
+      # operand is public. RFC 6979 nonce derivation and DER/low-S handling
+      # remain Ruby code, so signatures are byte-identical to before.
       begin
         require 'bsv-sdk'
         BSV_SDK_AVAILABLE = true
@@ -73,10 +79,22 @@ module Runar
       # Create a LocalSigner from a hex-encoded private key.
       #
       # @param key_hex [String] 64-character hex private key
+      # @param network [String] address network: 'mainnet' (0x00, the
+      #   default), or 'testnet' / 'regtest' (0x6f). Any other value is refused.
+      # @raise [ArgumentError] on an unsupported network
       # @raise [RuntimeError] when neither bsv-sdk nor the pure-Ruby fallback
       #                       is usable (essentially never)
-      def initialize(key_hex)
+      def initialize(key_hex, network: 'mainnet')
         super()
+
+        @address_version =
+          case network
+          when 'mainnet' then 0x00
+          when 'testnet', 'regtest' then 0x6f
+          else
+            raise ArgumentError,
+                  "LocalSigner: unsupported network #{network.inspect} (expected 'mainnet', 'testnet' or 'regtest')"
+          end
 
         if BSV_SDK_AVAILABLE
           @backend = :bsv
@@ -106,10 +124,16 @@ module Runar
         @pub_key_hex
       end
 
-      # Return the BSV mainnet P2PKH address for this key.
+      # Return the BSV P2PKH address for this key: mainnet (0x00) unless the
+      # signer was built with network: 'testnet' / 'regtest' (0x6f).
       #
       # @return [String] Base58Check address
       def get_address
+        unless @address_version.zero?
+          sha = Digest::SHA256.digest([get_public_key].pack('H*'))
+          pkh = OpenSSL::Digest.new('ripemd160').digest(sha)
+          return BIP143.base58check_encode([@address_version].pack('C') + pkh)
+        end
         return @public_key.address if @backend == :bsv
 
         @address
@@ -134,6 +158,12 @@ module Runar
           raise ArgumentError,
                 "LocalSigner: refusing to sign input #{input_index} with an empty subscript (scriptCode); " \
                 'pass the locking script of the UTXO being spent'
+        end
+
+        # F-0321: a negative index used to alias the LAST input on both
+        # backends (Ruby Array negative indexing) and sign that input instead.
+        unless input_index.is_a?(Integer) && input_index >= 0
+          raise ArgumentError, "LocalSigner: input index #{input_index} out of range"
         end
 
         flag = sighash_type || default_sighash_flag
@@ -164,6 +194,11 @@ module Runar
         tx = BSV::Transaction::Transaction.from_hex(tx_hex)
         locking_script = BSV::Script::Script.from_binary([subscript].pack('H*'))
         input = tx.inputs[input_index]
+        # F-0321: an index past the end used to fail with NoMethodError on nil.
+        if input.nil?
+          raise ArgumentError,
+                "LocalSigner: input index #{input_index} out of range (tx has #{tx.inputs.length} inputs)"
+        end
         input.source_satoshis = satoshis
         input.source_locking_script = locking_script
 
@@ -187,10 +222,9 @@ module Runar
 
         @private_int = priv_int
 
-        x, y = Runar::ECPrimitives.point_mul(
-          priv_int,
-          [Runar::ECPrimitives::SECP256K1_GX, Runar::ECPrimitives::SECP256K1_GY]
-        )
+        # F-0140: d*G through OpenSSL's ladder, not the variable-time
+        # pure-Ruby ECPrimitives.point_mul (see ECDSA.secret_generator_mul).
+        x, y = Runar::ECDSA.secret_generator_mul(priv_int)
         prefix = y.even? ? 0x02 : 0x03
         pub_key_bytes = [prefix].pack('C') + [x.to_s(16).rjust(64, '0')].pack('H*')
         @pub_key_hex = pub_key_bytes.unpack1('H*')

@@ -52,4 +52,15 @@ describe('R-044 — README `prepared.sighash` documentation matches the code', (
         'inner single hash — a signer that re-hashes it signs the wrong message.',
     ).toEqual([]);
   });
+
+  // F-0083: sighash is NOT always hash256(prepared.preimage) — a stateless Sig
+  // method without checkPreimage has no preimage but a sighash, and a method
+  // that executes an OP_CODESEPARATOR with no covenant preimage gets an EMPTY
+  // sighash (fail closed). The README must say both.
+  it('documents the no-preimage digest and the empty fail-closed case (F-0083)', () => {
+    const text = sighashClaims().join('\n');
+    expect(text).toMatch(/only when/);
+    expect(text).toMatch(/empty `prepared\.preimage` but still gets a `sighash`/);
+    expect(text).toMatch(/`sighash` is empty when[^.]*`OP_CODESEPARATOR`/);
+  });
 });

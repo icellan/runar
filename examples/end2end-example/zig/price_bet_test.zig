@@ -68,11 +68,14 @@ test "PriceBet.cancel requires a valid signature from each party" {
 // three — with both signatures valid, the branch taken is unobservable and the
 // tests asserted only "does not panic".
 //
-// NOT COVERED HERE, deliberately: Go's `_ZeroPriceRejected`. `runar.assert` is
-// `@panic` (assertion failure IS script-failure semantics), so a rejection case
-// needs the out-of-process probe harness `examples/zig/examples_test.zig`
-// provides via `expectAssertFailure`. This standalone project has none, and
-// building one for a single case is a larger change than the gap it closes.
+// NOT COVERED HERE, deliberately: rejection cases (Go's `_ZeroPriceRejected`, an
+// oracle proof issued for a different price). `runar.assert` is `@panic`
+// (assertion failure IS script-failure semantics), so a rejection case needs the
+// out-of-process probe harness `examples/zig/examples_test.zig` provides via
+// `expectAssertFailure`. This standalone project has none and no CI job runs it
+// (CI runs `cd examples/zig && zig build test`), so the oracle-proof rejection
+// lives there: examples/zig/price-bet/PriceBet_test.zig, which probes THIS
+// contract through the `price_bet_example` module wired in examples/zig/build.zig.
 
 const strike: i64 = 50_000;
 

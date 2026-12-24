@@ -78,7 +78,13 @@ public final class Json {
         if (v instanceof Long l) return l;
         if (v instanceof Integer i) return i;
         if (v instanceof java.math.BigInteger bi) return bi.longValueExact();
-        if (v instanceof Double d) return d.longValue();
+        if (v instanceof Double d) {
+            // F-0595: longValue() turned 12.7 into 12 and 1e30 into Long.MAX_VALUE.
+            // Only an integral value inside long range is an integer; the upper
+            // bound is exclusive because 2^63 is the double just past MAX_VALUE.
+            if (d == Math.rint(d) && d >= -0x1p63 && d < 0x1p63) return d.longValue();
+            throw new IllegalArgumentException("expected JSON integer, got " + d);
+        }
         throw new IllegalArgumentException("expected JSON integer, got " + type(v));
     }
 

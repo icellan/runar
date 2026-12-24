@@ -83,7 +83,7 @@ class TestConstructorRevivesBigIntStrings:
     def test_no_initial_value_uses_constructor_arg(self):
         """Without initial_value, state comes from constructor args."""
         artifact = _make_stateful_artifact(
-            state_fields=[StateField(name='count', type='bigint', index=0)],
+            state_fields=[StateField(name='count', type='bigint', index=0, ctor_param_index=0)],
             ctor_params=[AbiParam(name='count', type='bigint')],
         )
         contract = RunarContract(artifact, [99])

@@ -11,13 +11,29 @@ use runar_compiler_rust::compile_from_source_str;
 
 const SOURCE: &str = include_str!("BSV20Token.runar.rs");
 
-/// Convert hex to a UTF-8 string.
+/// Convert hex to a UTF-8 string, STRICTLY (F-1241): an odd length, a non-hex
+/// digit or invalid UTF-8 panics instead of being silently dropped/replaced,
+/// so a corrupted envelope cannot decode into something that still "contains"
+/// the expected fragments.
 fn hex_to_utf8(hex: &str) -> String {
+    assert!(hex.len() % 2 == 0, "odd-length hex payload: {hex}");
     let bytes: Vec<u8> = (0..hex.len())
         .step_by(2)
-        .filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .map(|i| {
+            u8::from_str_radix(&hex[i..i + 2], 16)
+                .unwrap_or_else(|e| panic!("invalid hex pair at {i} in {hex}: {e}"))
+        })
         .collect();
-    String::from_utf8_lossy(&bytes).into_owned()
+    String::from_utf8(bytes).expect("inscription payload must be valid UTF-8")
+}
+
+/// Strictly decode the payload and parse the WHOLE document as JSON, so the
+/// assertions compare real top-level fields and their value types instead of
+/// searching text for fragments (and do not depend on JSON whitespace).
+fn hex_to_json(hex: &str) -> serde_json::Value {
+    let text = hex_to_utf8(hex);
+    serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("inscription payload is not valid JSON ({e}): {text}"))
 }
 
 /// Compile the contract source and deserialize into the SDK's RunarArtifact.
@@ -195,4 +211,75 @@ fn test_inscription_survives_from_utxo_round_trip() {
     assert!(json.contains(r#""op":"deploy""#));
     assert!(json.contains(r#""tick":"TEST""#));
     assert!(json.contains(r#""max":"1000""#));
+}
+
+// ---------------------------------------------------------------------------
+// F-1241: strict decode + whole-document JSON comparison
+// ---------------------------------------------------------------------------
+//
+// The tests above search the decoded text for fragments. These parse the
+// complete document and compare the exact top-level object, so a misplaced or
+// extra field, a numeric (not string) amount, or malformed JSON fails. Key
+// order and whitespace are irrelevant (serde_json::Value object equality).
+// They do NOT prove the bytes are the BSV-20 on-chain format beyond what the
+// SDK builder emits, nor that indexers accept it.
+
+#[test]
+fn test_transfer_envelope_strictly_parses_to_expected_object() {
+    let artifact = compile_artifact();
+    let mut contract = RunarContract::new(artifact, constructor_args());
+    contract
+        .with_inscription(bsv20_transfer("RUNAR", "50"))
+        .expect("with_inscription");
+
+    let parsed = parse_inscription_envelope(&contract.get_locking_script()).unwrap();
+    let doc = hex_to_json(&parsed.data);
+
+    assert_eq!(
+        doc,
+        serde_json::json!({"p": "bsv-20", "op": "transfer", "tick": "RUNAR", "amt": "50"})
+    );
+    // amt must be a JSON string, not a number.
+    assert!(doc["amt"].is_string());
+}
+
+#[test]
+fn test_deploy_and_mint_envelopes_strictly_parse_to_expected_objects() {
+    let artifact = compile_artifact();
+
+    let mut deploy = RunarContract::new(artifact.clone(), constructor_args());
+    deploy
+        .with_inscription(bsv20_deploy("RUNAR", "21000000", Some("1000"), Some("8")))
+        .expect("with_inscription");
+    let parsed = parse_inscription_envelope(&deploy.get_locking_script()).unwrap();
+    assert_eq!(
+        hex_to_json(&parsed.data),
+        serde_json::json!({
+            "p": "bsv-20", "op": "deploy", "tick": "RUNAR",
+            "max": "21000000", "lim": "1000", "dec": "8"
+        })
+    );
+
+    let mut mint = RunarContract::new(artifact, constructor_args());
+    mint.with_inscription(bsv20_mint("RUNAR", "1000"))
+        .expect("with_inscription");
+    let parsed = parse_inscription_envelope(&mint.get_locking_script()).unwrap();
+    assert_eq!(
+        hex_to_json(&parsed.data),
+        serde_json::json!({"p": "bsv-20", "op": "mint", "tick": "RUNAR", "amt": "1000"})
+    );
+}
+
+#[test]
+fn test_strict_decoder_rejects_what_the_lossy_one_swallowed() {
+    // Control for the decoder itself: the old helper decoded "7bzz7d" and "ff7d" to *something* (dropped pair,
+    // replacement character); "7b7" (odd length) made it panic with an
+    // out-of-range slice instead of a clear refusal. All three must be refused here.
+    for bad in ["7b7", "7bzz7d", "ff7d"] {
+        assert!(
+            std::panic::catch_unwind(|| hex_to_utf8(bad)).is_err(),
+            "{bad} must be rejected"
+        );
+    }
+    assert!(std::panic::catch_unwind(|| hex_to_json("7b7d7d")).is_err(), "trailing garbage");
 }

@@ -34,7 +34,7 @@ func TestGetCodeSepIndex_ByteWalksRealCodeScript_Issue132(t *testing.T) {
 		Methods:     []ABIMethod{{Name: "spend", Params: nil, IsPublic: true}},
 	}, func(a *RunarArtifact) {
 		a.CodeSeparatorIndices = []int{tmpl}
-		a.StateFields = []StateField{{Name: "count", Type: "bigint", Index: 0}}
+		a.StateFields = []StateField{{Name: "count", Type: "bigint", Index: 0, CtorParamIndex: intPtr(0)}}
 	})
 
 	// Placeholder constructor args (a zero-ish PubKey) — deliberately NOT the

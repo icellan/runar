@@ -20,9 +20,12 @@ require_relative "../frontend/input_limits"
 require_relative "stateful_scaffold"
 require_relative "synthetic_array_chain"
 require_relative "rabin_key_provenance"
+require_relative "method_call_targets"
 require_relative "preimage_rules"
+require_relative "sighash_usage"
 require_relative "continuation_rules"
 require_relative "locktime_domain"
+require_relative "ref_scope"
 
 module RunarCompiler
   module IR
@@ -81,7 +84,10 @@ module RunarCompiler
       InputLimits.assert_ir_nesting_under_limit(source)
 
       begin
-        d = JSON.parse(source)
+        # F-0713: JSON.parse defaults to max_nesting = 100, below the 512 cap
+        # the pre-scan above already enforced, which made that cap unreachable.
+        # The pre-scan has bounded the depth, so lift the parser's own limit.
+        d = JSON.parse(source, max_nesting: false)
       rescue JSON::ParserError => e
         raise ArgumentError, "invalid IR JSON: #{e.message}"
       end
@@ -125,6 +131,10 @@ module RunarCompiler
       # written (shared rule and diagnostic, 7 tiers).
       SyntheticArrayChain.assert!(program)
 
+      # F-0173: a method_call must name a private method (or getStateScript);
+      # see method_call_targets.rb.
+      MethodCallTargets.assert!(program)
+
       # N-205: F-286's verifyRabinSig key provenance, and the write rule for a
       # mutable key property (shared rule and diagnostics, 7 tiers).
       RabinKeyProvenance.assert!(program)
@@ -142,6 +152,10 @@ module RunarCompiler
       # stateful programs alike; see locktime_domain.rb).
       LocktimeDomain.assert!(program)
 
+      # F-0128: IR input skips the validator's @sighash field-usage rules
+      # (#123); see sighash_usage.rb.
+      SighashUsage.assert!(program, _effective_parent_class(program))
+
       # D25: a StatefulSmartContract's continuations must be bound to their
       # input (SINGLE, or the hidden spent-outpoint field); checked last among
       # the IR frontend rules so every earlier, more specific diagnostic keeps
@@ -150,6 +164,11 @@ module RunarCompiler
         d25_err = StatefulScaffold.continuation_binding_error(program)
         raise ArgumentError, d25_err if d25_err
       end
+
+      # F-0164 S2: every operand names an earlier binding on its path
+      # (ref_scope.rb). Last, so every earlier IR rule keeps its own
+      # diagnostic. S1 runs after stack lowering (compiler.rb).
+      RefScope.assert!(program)
 
       program
     end
@@ -203,7 +222,7 @@ module RunarCompiler
       # N-087: the source validator's parentClass rules, then Go F-004's
       # readonly / undeclared-property write rule. See _parent_class_error and
       # _write_error.
-      pc_err = _parent_class_error(program) || _write_error(program)
+      pc_err = _parent_class_error(program) || _write_error(program) || _injected_binding_error(program)
       errors << pc_err if pc_err
 
       # N-071: --ir skips frontend/validator.rb, whose ends-with-assert rule
@@ -475,6 +494,31 @@ module RunarCompiler
                    "the locking script"
           end
         end
+      end
+      nil
+    end
+
+    # F-0171: a binding NAMED like a compiler-injected parameter is how a
+    # write to that parameter lowers (`txPreimage = fake` binds txPreimage),
+    # and every later load_param of it then reads the binding, the
+    # auto-injected continuation check included. No lowering mints one.
+    # Shared sentence with frontend/validator.rb.
+    def self._injected_binding_error(program)
+      stateful = _effective_parent_class(program) == "StatefulSmartContract"
+      walk = lambda do |bindings|
+        (bindings || []).each do |b|
+          return b.name if Frontend::ReservedNames.injected_param_name?(b.name.to_s, stateful)
+
+          [b.value.then, b.value.else_, b.value.body].each do |nested|
+            hit = walk.call(nested)
+            return hit if hit
+          end
+        end
+        nil
+      end
+      program.methods.each do |m|
+        hit = walk.call(m.body)
+        return "method '#{m.name}': cannot assign to compiler-injected parameter '#{hit}'; it is read-only" if hit
       end
       nil
     end

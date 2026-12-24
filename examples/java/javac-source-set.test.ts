@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, resolve, normalize, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /**
  * RATCHET — the javac exclusion list for `examples/java` is EMPTY.
@@ -36,7 +37,16 @@ import { join, resolve, normalize, dirname } from 'node:path';
  * `split`, so this file notices if it is quietly dropped instead of compiled.
  */
 
-const HERE = dirname(new URL(import.meta.url).pathname);
+/**
+ * Directory of the module at `url`. `URL.pathname` keeps percent-escapes
+ * (`Runar%20Checkout`) and, on Windows, a leading slash before the drive letter,
+ * so it is not a filesystem path; F-0686.
+ */
+function moduleDir(url: string): string {
+  return dirname(fileURLToPath(url));
+}
+
+const HERE = moduleDir(import.meta.url);
 const REPO = resolve(HERE, '../..');
 const BUILD_FILE = join(HERE, 'build.gradle.kts');
 
@@ -149,5 +159,17 @@ dependencies { implementation("x:y:1") { exclude("also-outside") } }
     const resolved = normalize(join(REPO, 'conformance/tests/byte-builtins', rel!));
     expect(existsSync(resolved), `${resolved} does not exist`).toBe(true);
     expect(resolved).toContain(join('examples', 'java'));
+  });
+});
+
+// F-0686 (CX-BUG-065): the module directory must be a real filesystem path.
+// Proves: a module URL with an escaped space resolves build.gradle.kts under the
+// directory that actually contains the space, not one with a literal `%20`.
+// Does not prove: Windows drive-letter handling (fileURLToPath is platform-aware
+// and is the documented conversion; the Windows case is not run here).
+describe('module directory resolution (F-0686)', () => {
+  it('decodes percent-escapes in the checkout path', () => {
+    const dir = moduleDir('file:///tmp/Runar%20Checkout/examples/java/javac-source-set.test.ts');
+    expect(join(dir, 'build.gradle.kts')).toBe('/tmp/Runar Checkout/examples/java/build.gradle.kts');
   });
 });

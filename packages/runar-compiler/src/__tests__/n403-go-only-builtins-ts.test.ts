@@ -56,9 +56,24 @@ describe('N-403: the other five Go-only builtins get the Go-only diagnostic in t
       expect(joined).toContain(`builtin '${func}' belongs to the ${family} family`);
       expect(joined).toContain('scoped to the Go tier by project policy');
       expect(joined).toContain('CLAUDE.md');
-      expect(joined).toContain('"compilers" allowlist');
+      if (func !== 'verifySP1FRI') expect(joined).toContain('"compilers" allowlist');
     });
   }
+
+  // F-0923: the Go compiler refuses verifySP1FRI too (SP1FriNotImplementedError,
+  // no override), so the diagnostic must not send the author there.
+  it('verifySP1FRI says it is refused in every tier, not "compile with the Go compiler"', () => {
+    const joined = messages(contractCalling('verifySP1FRI')).join('\n');
+    expect(joined).not.toContain('Compile this contract with the Go compiler');
+    expect(joined).not.toContain('"compilers" allowlist');
+    expect(joined).toContain('refused in every tier');
+    expect(joined).toContain('docs/sp1-fri-verifier.md');
+  });
+
+  it('the other Go-only builtins still point at the Go compiler', () => {
+    const joined = messages(contractCalling('merkleRootPoseidon2KB')).join('\n');
+    expect(joined).toContain('Compile this contract with the Go compiler');
+  });
 
   it('a misspelled builtin still gets the plain unknown-function diagnostic', () => {
     const joined = messages(contractCalling('verifySP1FR')).join('\n');

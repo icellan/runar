@@ -194,3 +194,43 @@ class TestAllDigits:
         # _all_digits takes the pre-computed SHA-256 hash
         all_d = _all_digits(msg_hash)
         assert all_d[WOTS_LEN1:] == expected_csum
+
+
+# ---------------------------------------------------------------------------
+# F-0886: cross-tier vector (NOT self-signed)
+#
+# Every test above signs and verifies with this same module, so a verifier that
+# agrees with its own signer but disagrees with the on-chain verifyWOTS would
+# pass all of them. vectors/wots_ts_signed.json is signed by the TypeScript
+# tier, and packages/runar-testing/src/__tests__/f0886-wots-cross-tier-vector.test.ts
+# proves each case's verdict by running the compiled verifyWOTS script on
+# @bsv/sdk Spend. Here the same bytes go through the Python verifier.
+#
+# Proves: wots_verify agrees with the compiled script on seven TS-signed /
+# tampered inputs. Does not prove: that Python's wots_sign matches the TS
+# signer (sign-side parity); the Python signer is checked separately below
+# against the vector's recorded signatures.
+# ---------------------------------------------------------------------------
+
+import json
+from pathlib import Path
+
+_VECTOR = json.loads((Path(__file__).parent / "vectors" / "wots_ts_signed.json").read_text())
+
+
+@pytest.mark.parametrize("case", _VECTOR["cases"], ids=[c["name"] for c in _VECTOR["cases"]])
+def test_wots_verify_agrees_with_the_ts_signed_vector(case):
+    pk = bytes.fromhex(_VECTOR["pk"])
+    msg = bytes.fromhex(case["msg"])
+    sig = bytes.fromhex(case["sig"])
+    assert wots_verify(msg, sig, pk) is case["expected"]
+
+
+def test_wots_keygen_and_sign_reproduce_the_ts_vector():
+    seed = bytes.fromhex(_VECTOR["seed"])
+    pub_seed = bytes.fromhex(_VECTOR["pubSeed"])
+    kp = wots_keygen(seed=seed, pub_seed=pub_seed)
+    assert kp.pk == bytes.fromhex(_VECTOR["pk"])
+    for case in _VECTOR["cases"]:
+        if case["expected"]:
+            assert wots_sign(bytes.fromhex(case["msg"]), kp.sk, kp.pub_seed) == bytes.fromhex(case["sig"]), case["name"]

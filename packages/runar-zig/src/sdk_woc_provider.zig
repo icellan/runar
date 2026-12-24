@@ -155,36 +155,34 @@ pub const WhatsOnChainProvider = struct {
         };
         defer tx.deinit(allocator);
 
-        const inputs = allocator.alloc(types.TxInput, tx.inputs.len) catch return provider_mod.ProviderError.OutOfMemory;
-        for (tx.inputs, 0..) |input, i| {
+        // F-0644: built in place under an owning deinit, so an allocation
+        // failure part-way frees everything filled so far. Every entry starts
+        // empty (deinit skips zero-length strings) and is filled field by field.
+        var result: types.TransactionData = .{ .txid = &.{}, .version = tx.version, .locktime = tx.lock_time };
+        errdefer result.deinit(allocator);
+
+        result.inputs = allocator.alloc(types.TxInput, tx.inputs.len) catch return provider_mod.ProviderError.OutOfMemory;
+        @memset(result.inputs, .{});
+        for (tx.inputs, result.inputs) |input, *out| {
             var prev = input.previous_outpoint.txid.bytes;
             std.mem.reverse(u8, &prev);
             const prev_hex = std.fmt.bytesToHex(prev, .lower);
-            inputs[i] = .{
-                .txid = allocator.dupe(u8, &prev_hex) catch return provider_mod.ProviderError.OutOfMemory,
-                .output_index = @bitCast(input.previous_outpoint.index),
-                .script = try hexAlloc(allocator, input.unlocking_script.bytes),
-                .sequence = input.sequence,
-            };
+            out.txid = allocator.dupe(u8, &prev_hex) catch return provider_mod.ProviderError.OutOfMemory;
+            out.output_index = @bitCast(input.previous_outpoint.index);
+            out.script = try hexAlloc(allocator, input.unlocking_script.bytes);
+            out.sequence = input.sequence;
         }
 
-        const outputs = allocator.alloc(types.TxOutput, tx.outputs.len) catch return provider_mod.ProviderError.OutOfMemory;
-        for (tx.outputs, 0..) |output, i| {
-            outputs[i] = .{
-                .satoshis = output.satoshis,
-                .script = try hexAlloc(allocator, output.locking_script.bytes),
-            };
+        result.outputs = allocator.alloc(types.TxOutput, tx.outputs.len) catch return provider_mod.ProviderError.OutOfMemory;
+        @memset(result.outputs, .{});
+        for (tx.outputs, result.outputs) |output, *out| {
+            out.satoshis = output.satoshis;
+            out.script = try hexAlloc(allocator, output.locking_script.bytes);
         }
 
-        const txid_lower = std.ascii.allocLowerString(allocator, txid) catch return provider_mod.ProviderError.OutOfMemory;
-        return .{
-            .txid = txid_lower,
-            .version = tx.version,
-            .inputs = inputs,
-            .outputs = outputs,
-            .locktime = tx.lock_time,
-            .raw = try hexAlloc(allocator, raw),
-        };
+        result.txid = std.ascii.allocLowerString(allocator, txid) catch return provider_mod.ProviderError.OutOfMemory;
+        result.raw = try hexAlloc(allocator, raw);
+        return result;
     }
 
     fn hexAlloc(allocator: std.mem.Allocator, bytes: []const u8) provider_mod.ProviderError![]u8 {
@@ -742,11 +740,6 @@ fn n041OptString(v: ?std.json.Value) ?[]const u8 {
 }
 
 fn n041FreeTx(allocator: std.mem.Allocator, tx: *types.TransactionData) void {
-    for (tx.inputs) |inp| {
-        allocator.free(inp.txid);
-        allocator.free(inp.script);
-    }
-    for (tx.outputs) |out| allocator.free(out.script);
     tx.deinit(allocator);
 }
 
@@ -827,6 +820,33 @@ test "N-041 getContractUtxo rejection vectors" {
             try std.testing.expectEqual(want, err);
         }
     }
+}
+
+// F-0644: TransactionData.deinit freed no per-input / per-output string, so
+// every `getTransaction` result leaked them unless the caller freed each one by
+// hand (n041FreeTx used to). Proves: a WoC getTransaction result with inputs
+// and outputs is released completely by `tx.deinit` alone; the testing
+// allocator fails the test on any leak or invalid free. Does not prove: the
+// error paths (an allocation-failure sweep over getTransactionImpl would also
+// exercise bsvz's own parser cleanup, which this item does not own).
+test "F-0644: getTransaction then deinit leaks nothing" {
+    const allocator = std.testing.allocator;
+    var parsed = try n041LoadVectors(allocator);
+    defer parsed.deinit();
+    const c = parsed.value.object.get("getTransaction").?.object.get("cases").?.array.items[0];
+    const txid = c.object.get("txid").?.string;
+    var routes = N041RoutingTransport{
+        .hex_txid = txid,
+        .hex_body = c.object.get("rawTxHex").?.string,
+        .hash_body = c.object.get("hashBody").?.string,
+    };
+    var woc = WhatsOnChainProvider.init(allocator, .mainnet);
+    defer woc.deinit();
+    woc.setTransport(routes.transport());
+
+    var tx = try woc.provider().getTransaction(allocator, txid);
+    try std.testing.expect(tx.inputs.len > 0 and tx.outputs.len > 0);
+    tx.deinit(allocator);
 }
 
 test "N-041 getTransaction parses the hash-verified raw tx" {

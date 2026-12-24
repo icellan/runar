@@ -53,10 +53,13 @@ func Validate(contract *ContractNode) *ValidationResult {
 	ctx.validateProperties()
 	ctx.validateConstructor()
 	ctx.validateMethods()
+	ctx.checkInjectedParamWrites()
 	callDepthExceeded := ctx.checkNoRecursion()
 	ctx.checkReservedNames()
 	ctx.checkRedeclarations()
 	ctx.checkDuplicateMethods()
+	ctx.checkDuplicatePropertiesAndParams()
+	ctx.checkBuiltinCapturedByPrivateMethod()
 	// N-180: the Rabin-provenance and sighash passes walk the private-method
 	// call graph; past MaxCallDepth that walk is the very depth the limit
 	// refuses, so stop here.
@@ -179,6 +182,174 @@ func (ctx *validationContext) checkDuplicateMethods() {
 	}
 }
 
+// checkDuplicatePropertiesAndParams is F-0176: a contract cannot declare two
+// properties with the same name, and a method (constructor and private helpers
+// included) cannot declare two parameters with the same name. Both are
+// resolved by name after the parser, so the second declaration silently stood
+// in for the first. Anchored on each repeat (a parameter on its method).
+func (ctx *validationContext) checkDuplicatePropertiesAndParams() {
+	props := map[string]bool{}
+	for _, p := range ctx.contract.Properties {
+		if props[p.Name] {
+			l := p.SourceLocation
+			ctx.addErrorWithLoc(fmt.Sprintf("property '%s' is already declared in this contract and cannot be re-declared", p.Name), &l)
+		}
+		props[p.Name] = true
+	}
+	methods := append([]MethodNode{ctx.contract.Constructor}, ctx.contract.Methods...)
+	for _, m := range methods {
+		params := map[string]bool{}
+		for _, p := range m.Params {
+			if params[p.Name] {
+				l := m.SourceLocation
+				ctx.addErrorWithLoc(fmt.Sprintf("parameter '%s' is already declared in method '%s' and cannot be re-declared", p.Name, m.Name), &l)
+			}
+			params[p.Name] = true
+		}
+	}
+}
+
+// builtinLookalikeKey is a name's case- and underscore-insensitive spelling.
+func builtinLookalikeKey(name string) string {
+	return strings.ToLower(strings.ReplaceAll(name, "_", ""))
+}
+
+// isBuiltinLookalikeName reports whether name is spelled like a built-in
+// function, ignoring case and underscores. The builtin set is the one all
+// seven tiers share (the arity table plus the variadic merkleRootPoseidon2KB).
+// The comparison is loose because the snake_case surfaces spell builtins
+// differently (safe_div, verify_wots) and the tiers do not agree on the AST
+// name such a spelling gets as a METHOD name (safediv in some, safeDiv in
+// others); folding both onto one key is what makes the seven verdicts agree.
+// int_to_str is the one spelling of a builtin (int2str) the key does not fold.
+func isBuiltinLookalikeName(name string) bool {
+	key := builtinLookalikeKey(name)
+	if key == "merklerootposeidon2kb" || key == "inttostr" {
+		return true
+	}
+	for b := range ir.BuiltinArity {
+		if builtinLookalikeKey(b) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// surfaceBuiltinAliasKeys is F-0187: builtin aliases that a surface parser
+// resolves at a call site but that builtinLookalikeKey does not fold onto
+// their built-in, keyed by source format and then by lookalike key. A helper
+// declared with one of these spellings (`fun reverse_byte_string`) is
+// declared under the generic snake->camel name (reverseByteString) in some
+// tiers while a bare call of it resolves to the built-in (reverseBytes) in
+// others. Only the call-site formats carry entries: on .runar.rb / .zig /
+// .sol / .java these spellings are not aliases and every tier compiles the
+// helper.
+var surfaceBuiltinAliasKeys = map[string]map[string]string{
+	"py":   {"inttostr": "int2str"},
+	"rs":   {"reversebytestring": "reversebytes", "boolcast": "bool", "bin2numbig": "bin2num", "num2binbig": "num2bin"},
+	"move": {"reversebytestring": "reversebytes", "boolcast": "bool"},
+}
+
+// surfaceBuiltinLookalikeKey is the lookalike key of name on a
+// .runar.<format> source, with that format's alias spellings folded onto
+// their built-in (F-0187).
+func surfaceBuiltinLookalikeKey(name, format string) string {
+	key := builtinLookalikeKey(name)
+	if b, ok := surfaceBuiltinAliasKeys[format][key]; ok {
+		return b
+	}
+	return key
+}
+
+// isSurfaceBuiltinLookalikeName reports whether name is spelled like a
+// built-in, or like one of the built-in aliases of the .runar.<format>
+// surface (F-0187).
+func isSurfaceBuiltinLookalikeName(name, format string) bool {
+	if isBuiltinLookalikeName(name) {
+		return true
+	}
+	_, ok := surfaceBuiltinAliasKeys[format][builtinLookalikeKey(name)]
+	return ok
+}
+
+// checkBuiltinCapturedByPrivateMethod is F-0033: a private method cannot
+// capture a call the source spells as a built-in. The type checker resolves a
+// bare call f(...) to the builtin; ANF lowering resolves the same name to a
+// private method when one exists. Surface parsers make the two names collide
+// where the author wrote them differently (`def _check_sig` vs
+// `check_sig(...)`, a method `checkSig` vs `runar.CheckSig(...)`), and the
+// contract compiled to the helper's body with no OP_CHECKSIG. Two rules, keyed
+// on the source format:
+//
+//   - .runar.py / .runar.rs / .runar.go / .runar.move: a method is called
+//     through its receiver there, so a bare callee is the built-in. Refuse the
+//     bare call when a private method is spelled the same way. The helper
+//     stays legal while it is only called through the receiver.
+//   - .runar.zig / .runar.rb / .runar.sol / .runar.java: a bare name there
+//     can also call an own method, and several parsers rewrite it into a
+//     receiver call before this pass, so the call cannot be told apart here.
+//     Refuse the private method at its declaration.
+//
+// F-0187: on the call-site formats a surface's builtin alias spellings
+// (reverse_byte_string, bool_cast, int_to_str, ...) are folded onto their
+// built-in before comparing (see surfaceBuiltinLookalikeKey), so a helper
+// spelled like an alias is refused the same way in every tier.
+//
+// .runar.ts is not covered: a private method named exactly like a built-in
+// there is F-0029.
+func (ctx *validationContext) checkBuiltinCapturedByPrivateMethod() {
+	// The suffix selects the parser ignoring case (GK-GAP-005), so match it that way.
+	sourceFile := strings.ToLower(ctx.contract.SourceFile)
+	format := ""
+	if i := strings.LastIndex(sourceFile, ".runar."); i >= 0 {
+		format = sourceFile[i+len(".runar."):]
+	}
+	atCall := format == "py" || format == "rs" || format == "go" || format == "move"
+	atDeclaration := format == "zig" || format == "rb" || format == "sol" || format == "java"
+	if !atCall && !atDeclaration {
+		return
+	}
+
+	lookalikes := make(map[string]string)
+	for _, m := range ctx.contract.Methods {
+		if m.Visibility != "private" || !isSurfaceBuiltinLookalikeName(m.Name, format) {
+			continue
+		}
+		key := surfaceBuiltinLookalikeKey(m.Name, format)
+		if _, ok := lookalikes[key]; !ok {
+			lookalikes[key] = m.Name
+		}
+		if atDeclaration {
+			l := m.SourceLocation
+			ctx.addErrorWithLoc(fmt.Sprintf("Private method '%s' is named like a built-in function (ignoring case and underscores), which a .runar.%s source cannot tell apart from the built-in; rename the method.", m.Name, format), &l)
+		}
+	}
+	if !atCall || len(lookalikes) == 0 {
+		return
+	}
+
+	reported := make(map[string]bool)
+	for _, m := range ctx.contract.Methods {
+		walkExpressionsInBodyWithLoc(m.Body, func(expr Expression, loc *SourceLocation) {
+			call, ok := expr.(CallExpr)
+			if !ok {
+				return
+			}
+			callee, ok := call.Callee.(Identifier)
+			if !ok {
+				return
+			}
+			key := surfaceBuiltinLookalikeKey(callee.Name, format)
+			shadow, ok := lookalikes[key]
+			if !ok || reported[key] {
+				return
+			}
+			reported[key] = true
+			ctx.addErrorWithLoc(fmt.Sprintf("Private method '%s' is named like a built-in function (ignoring case and underscores), so the call to '%s' is ambiguous; rename the method.", shadow, callee.Name), loc)
+		})
+	}
+}
+
 // checkReservedNames is N-065 / N-060: refuse a declared identifier spelled
 // like a name a compiler pass mints (see ir/reserved_names.go). Checks
 // properties, method names, constructor and method parameters, locals and loop
@@ -242,6 +413,10 @@ type validationContext struct {
 	errors   []Diagnostic
 	warnings []Diagnostic
 	contract *ContractNode
+	// conditionalArmDepth counts the conditional-expression arms (a ternary's
+	// consequent or alternate, the right operand of && / ||) that enclose the
+	// expression being validated (F-0172).
+	conditionalArmDepth int
 }
 
 func (ctx *validationContext) addError(msg string) {
@@ -473,6 +648,17 @@ func (ctx *validationContext) rejectUnknownParamType(param ParamNode, where stri
 		return
 	}
 	ctx.addErrorWithLoc(fmt.Sprintf("type '%s' of parameter '%s' in %s is not a Rúnar type", ct.Name, param.Name, where), loc)
+}
+
+// paramTypeIsMissing reports a parameter that carries no type annotation
+// (F-0036): the Python parser leaves the type nil, the Ruby parser stores the
+// "unknown" placeholder.
+func paramTypeIsMissing(t TypeNode) bool {
+	if t == nil {
+		return true
+	}
+	ct, ok := t.(CustomType)
+	return ok && ct.Name == "unknown"
 }
 
 // ---------------------------------------------------------------------------
@@ -749,6 +935,16 @@ func (ctx *validationContext) validateMethod(method MethodNode) {
 			)
 		}
 		ctx.rejectUnknownParamType(param, fmt.Sprintf("method '%s'", method.Name), &method.SourceLocation)
+		// F-0036: a parameter with no type annotation. Only the Python and
+		// Ruby surfaces can spell one (`def m(this)`, `def m(x)` with no
+		// `runar_public x: T`); it used to reach the ABI as a parameter of
+		// type "" that no SDK can encode.
+		if paramTypeIsMissing(param.Type) {
+			ctx.addErrorWithLoc(
+				fmt.Sprintf("Parameter '%s' in method '%s' must have a type annotation", param.Name, method.Name),
+				&method.SourceLocation,
+			)
+		}
 	}
 
 	// `return` is a PRIVATE-helper construct only (NEW-012).
@@ -878,6 +1074,134 @@ func (ctx *validationContext) checkReadonlyWrites(method MethodNode) {
 	}
 
 	visitStatements(method.Body)
+}
+
+// IsInjectedParamName reports whether name is a parameter a compiler pass
+// injects into a method and reads back itself (F-0171). txPreimage is one only
+// in a StatefulSmartContract: a stateless contract declares its own. The IR
+// loader rules (compiler/ir_frontend_rules.go) share it.
+func IsInjectedParamName(name string, stateful bool) bool {
+	switch name {
+	case "_changePKH", "_changeAmount", "_newAmount", "_serialisedOutputs":
+		return true
+	case "txPreimage":
+		return stateful
+	}
+	rest, ok := strings.CutPrefix(name, "_prevOutScript_")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// checkInjectedParamWrites refuses a write (=, op=, ++, --) to a parameter the
+// compiler injects into a method, in the constructor and in every method
+// (F-0171 / CL-BUG-059).
+//
+// The readonly rule only knows DECLARED properties, and txPreimage is not one,
+// so `this.txPreimage = fake` lowered to update_prop txPreimage and every later
+// read of the parameter saw fake, including the auto-injected
+// state-continuation check, which then compared the outputs against a
+// preimage the spender chose rather than the one checkPreimage verified.
+//
+// The target is resolved through any IndexAccessExpr chain to an Identifier
+// (a bare write) or a PropertyAccessExpr (this.<name>). A name the contract
+// declares as a property is left to the rules that refuse declaring it.
+func (ctx *validationContext) checkInjectedParamWrites() {
+	stateful := ctx.contract.ParentClass == "StatefulSmartContract"
+	declared := make(map[string]bool)
+	for _, prop := range ctx.contract.Properties {
+		declared[prop.Name] = true
+	}
+
+	injectedTarget := func(target Expression) (string, bool) {
+		node := target
+		for {
+			idx, ok := node.(IndexAccessExpr)
+			if !ok {
+				break
+			}
+			node = idx.Object
+		}
+		var name string
+		switch v := node.(type) {
+		case Identifier:
+			name = v.Name
+		case PropertyAccessExpr:
+			name = v.Property
+		default:
+			return "", false
+		}
+		if declared[name] || !IsInjectedParamName(name, stateful) {
+			return "", false
+		}
+		return name, true
+	}
+
+	report := func(name string, loc SourceLocation) {
+		// One sentence, shared verbatim by all seven tiers.
+		ctx.addErrorWithLoc(fmt.Sprintf(
+			"cannot assign to compiler-injected parameter '%s'; it is read-only", name,
+		), &loc)
+	}
+
+	var visitStatements func(stmts []Statement)
+	visitExpr := func(expr Expression, loc SourceLocation) {
+		if expr == nil {
+			return
+		}
+		walkExpr(expr, func(e Expression) {
+			var operand Expression
+			switch v := e.(type) {
+			case IncrementExpr:
+				operand = v.Operand
+			case DecrementExpr:
+				operand = v.Operand
+			default:
+				return
+			}
+			if name, ok := injectedTarget(operand); ok {
+				report(name, loc)
+			}
+		})
+	}
+
+	visitStatements = func(stmts []Statement) {
+		for _, stmt := range stmts {
+			switch s := stmt.(type) {
+			case AssignmentStmt:
+				if name, ok := injectedTarget(s.Target); ok {
+					report(name, s.SourceLocation)
+				}
+				visitExpr(s.Target, s.SourceLocation)
+				visitExpr(s.Value, s.SourceLocation)
+			case VariableDeclStmt:
+				visitExpr(s.Init, s.SourceLocation)
+			case ExpressionStmt:
+				visitExpr(s.Expr, s.SourceLocation)
+			case ReturnStmt:
+				visitExpr(s.Value, s.SourceLocation)
+			case IfStmt:
+				visitExpr(s.Condition, s.SourceLocation)
+				visitStatements(s.Then)
+				visitStatements(s.Else)
+			case ForStmt:
+				visitStatements([]Statement{s.Init, s.Update})
+				visitExpr(s.Condition, s.SourceLocation)
+				visitStatements(s.Body)
+			}
+		}
+	}
+
+	visitStatements(ctx.contract.Constructor.Body)
+	for _, m := range ctx.contract.Methods {
+		visitStatements(m.Body)
+	}
 }
 
 // writtenProperty resolves the contract property an assignment target writes
@@ -1201,6 +1525,11 @@ func (ctx *validationContext) validateForStatement(stmt ForStmt) {
 	ctx.validateExpression(stmt.Init.Init)
 	ctx.validateForUpdate(stmt)
 	ctx.validateNoOutputIntrinsicInLoop(stmt)
+	// F-0028: the loop variable is read-only in the body (see loop_var_write.go).
+	for _, loc := range findLoopVariableWrites(stmt.Body, stmt.Init.Name) {
+		l := loc
+		ctx.addErrorWithLoc(LoopVariableReadOnlyMessage(stmt.Init.Name), &l)
+	}
 	for _, s := range stmt.Body {
 		ctx.validateStatement(s)
 	}
@@ -1460,6 +1789,11 @@ func subExpressions(expr Expression) []Expression {
 		return []Expression{e.Left, e.Right}
 	case UnaryExpr:
 		return []Expression{e.Operand}
+	// F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+	case IncrementExpr:
+		return []Expression{e.Operand}
+	case DecrementExpr:
+		return []Expression{e.Operand}
 	case TernaryExpr:
 		return []Expression{e.Condition, e.Consequent, e.Alternate}
 	case IndexAccessExpr:
@@ -1660,7 +1994,13 @@ func (ctx *validationContext) validateExpression(expr Expression) {
 	switch e := expr.(type) {
 	case BinaryExpr:
 		ctx.validateExpression(e.Left)
-		ctx.validateExpression(e.Right)
+		if e.Op == "&&" || e.Op == "||" {
+			// F-0172: the right operand is only evaluated conditionally; the
+			// ANF lowering lowers it as a ternary arm.
+			ctx.validateInConditionalArm(e.Right)
+		} else {
+			ctx.validateExpression(e.Right)
+		}
 	case UnaryExpr:
 		ctx.validateExpression(e.Operand)
 	case CallExpr:
@@ -1681,14 +2021,16 @@ func (ctx *validationContext) validateExpression(expr Expression) {
 	case TernaryExpr:
 		ctx.validateNoOutputIntrinsicInTernaryArm(e)
 		ctx.validateExpression(e.Condition)
-		ctx.validateExpression(e.Consequent)
-		ctx.validateExpression(e.Alternate)
+		ctx.validateInConditionalArm(e.Consequent)
+		ctx.validateInConditionalArm(e.Alternate)
 	case IndexAccessExpr:
 		ctx.validateExpression(e.Object)
 		ctx.validateExpression(e.Index)
 	case IncrementExpr:
+		ctx.checkLocalWriteInConditionalArm(e.Operand, exprLoc(e.Operand))
 		ctx.validateExpression(e.Operand)
 	case DecrementExpr:
+		ctx.checkLocalWriteInConditionalArm(e.Operand, exprLoc(e.Operand))
 		ctx.validateExpression(e.Operand)
 	case ArrayLiteralExpr:
 		for _, el := range e.Elements {
@@ -1705,6 +2047,47 @@ func (ctx *validationContext) validateExpression(expr Expression) {
 			}
 		}
 	}
+}
+
+// validateInConditionalArm validates expr as (part of) a conditional-expression
+// arm (F-0172).
+func (ctx *validationContext) validateInConditionalArm(expr Expression) {
+	ctx.conditionalArmDepth++
+	defer func() { ctx.conditionalArmDepth-- }()
+	ctx.validateExpression(expr)
+}
+
+// checkLocalWriteInConditionalArm refuses a ++/-- of a local (or parameter)
+// inside a conditional-expression arm (F-0172). The ANF lowering lowers a
+// ternary arm (and the right operand of && / ||, which desugars to one) into
+// its own sub-scope and, unlike the if-statement lowering, does not merge a
+// local rebound there back into the enclosing scope. A property operand
+// (this.x, this.arr[i]) is not a local write and is left alone. TS reference:
+// localWriteInConditionalArmDiagnostic in
+// packages/runar-compiler/src/passes/02-validate.ts.
+func (ctx *validationContext) checkLocalWriteInConditionalArm(operand Expression, loc *SourceLocation) {
+	if ctx.conditionalArmDepth == 0 {
+		return
+	}
+	e := operand
+	for {
+		ia, ok := e.(IndexAccessExpr)
+		if !ok {
+			break
+		}
+		e = ia.Object
+	}
+	if id, ok := e.(Identifier); ok {
+		ctx.addErrorWithLoc(localWriteInConditionalArmMsg(id.Name), loc)
+	}
+}
+
+// localWriteInConditionalArmMsg builds the F-0172 rejection, shared verbatim
+// with the other six tiers.
+func localWriteInConditionalArmMsg(name string) string {
+	return "Local variable '" + name + "' cannot be changed by ++/-- inside a conditional (ternary) expression arm " +
+		"or the right operand of && / ||: a write there is not merged back into the enclosing scope, " +
+		"so the code after the expression would not see it. Use an if/else statement instead"
 }
 
 // isHexString returns true if s contains only hexadecimal characters.
@@ -1867,9 +2250,10 @@ func (ctx *validationContext) warnLocktimeWithoutSequenceGuard(method MethodNode
 			}
 		})
 		// Follow calls into private helpers so a guard (or locktime read) supplied
-		// by an inlined helper is seen by the public entry point.
+		// by an inlined helper is seen by the public entry point. Bare `h(...)`
+		// calls too (F-0175); only private-method names are followed below.
 		calls := make(map[string]bool)
-		collectMethodCalls(current.Body, calls, false)
+		collectMethodCalls(current.Body, calls, true)
 		for callee := range calls {
 			if visited[callee] {
 				continue
@@ -2174,6 +2558,10 @@ func (ctx *validationContext) checkRabinPubKeyProvenance() {
 			if id, ok := c.Object.(Identifier); ok && id.Name == "this" {
 				name = c.Property
 			}
+		case Identifier:
+			// F-0025: ANF lowering resolves a bare `f(...)` naming a private
+			// method to that method, so a bare site is a call site too.
+			name = c.Name
 		}
 		if _, ok := private[name]; name == "" || !ok {
 			return "", nil, false
@@ -2305,11 +2693,24 @@ func (ctx *validationContext) checkRabinPubKeyProvenance() {
 		loc   SourceLocation
 	}
 	var writes []propWrite
-	var mutableProps []string
+	// F-0075: addOutput values are positional over the EXPANDED state slots
+	// (pass 3b turns `arr: FixedArray<T, N>` into N leaves, recursively), so
+	// each slot carries the name of the declared property it belongs to.
+	var addOutputSlots []string
+	var pushSlots func(name string, t TypeNode)
+	pushSlots = func(name string, t TypeNode) {
+		if arr, ok := t.(FixedArrayType); ok && arr.Length > 0 {
+			for i := 0; i < arr.Length; i++ {
+				pushSlots(name, arr.Element)
+			}
+			return
+		}
+		addOutputSlots = append(addOutputSlots, name)
+	}
 	mutable := map[string]bool{}
 	for _, p := range contract.Properties {
 		if !p.Readonly {
-			mutableProps = append(mutableProps, p.Name)
+			pushSlots(p.Name, p.Type)
 			mutable[p.Name] = true
 		}
 	}
@@ -2377,13 +2778,13 @@ func (ctx *validationContext) checkRabinPubKeyProvenance() {
 					return
 				}
 				// addOutput(satoshis, ...values): values are positional over
-				// the mutable properties in declaration order. A single
+				// the expanded mutable state slots in declaration order. A single
 				// array-literal value list (the Zig tuple form) is unpacked,
 				// as ANF lowering's flattenAddOutputArgs does.
 				args := flattenAddOutputArgs(v.Args)
 				for i := 1; i < len(args); i++ {
-					if i-1 < len(mutableProps) {
-						writes = append(writes, propWrite{mutableProps[i-1], args[i], sc, loc})
+					if i-1 < len(addOutputSlots) {
+						writes = append(writes, propWrite{addOutputSlots[i-1], args[i], sc, loc})
 					}
 				}
 			}

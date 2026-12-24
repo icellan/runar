@@ -22,6 +22,7 @@ const stateful_scaffold = @import("../ir/stateful_scaffold.zig");
 const continuation_binding = @import("continuation_binding.zig");
 const typecheck = @import("typecheck.zig");
 const validate = @import("validate.zig");
+const loop_var_write = @import("loop_var_write.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -86,6 +87,15 @@ pub const LowerError = error{
     /// ReleaseFast), so the magnitude has to be refused BEFORE the narrowing.
     /// CL-BUG-088.
     LoopCountTooLarge,
+    /// F-0170: a bare local read that a later sibling `++`/`--`es in the same
+    /// expression. See `refuseReadBeforeIncrement`.
+    ReadBeforeIncrement,
+    /// An `asm({...})` `in_arity` / `out_arity` literal that does not fit the
+    /// `i32` arity of the `raw_script` node. `passes/validate.zig` refuses it
+    /// with a located diagnostic; this is the backstop for callers that lower
+    /// without validating, because the alternative at this site is an
+    /// `@intCast` abort. F-0003.
+    AsmArityOutOfRange,
     /// A call to a private method passes an argument count the method's
     /// parameter list does not match. See `checkPrivateCallArity` (R-189).
     PrivateCallArityMismatch,
@@ -124,6 +134,13 @@ pub const LowerError = error{
     /// refuses it with a located diagnostic; this is the backstop for callers
     /// that lower without validating (N-006).
     OutputIntrinsicInLoop,
+    /// A write to the loop variable inside the loop body (F-0028). The unroll
+    /// takes its trip count from the header alone and rebinds the iterator on
+    /// every lap, so the write would be ignored and the source's skipped lap
+    /// would still run. `passes/validate.zig` refuses it with a located
+    /// diagnostic; this is the backstop for callers that lower without
+    /// validating.
+    LoopVariableWrite,
     /// An output intrinsic inside a ternary arm (N-049). Each arm lowers into a
     /// sub-context whose output refs never reach the method's continuation
     /// hash. `passes/validate.zig` refuses it first; this is the backstop for
@@ -212,7 +229,7 @@ fn lowerBoundToANF(
     // (packages/runar-compiler/src/passes/04-anf-lower.ts).
     for (methods) |*m| {
         const old_bindings = m.bindings;
-        const lifted = try liftBranchUpdateProps(allocator, old_bindings);
+        const lifted = try liftBranchUpdateProps(allocator, old_bindings, contract.properties, !m.is_public);
         // Release the outer slice from `lowerMethods`. Inner ANFBinding entries
         // that survived (those that did not match the lift pattern) are
         // copied by value into `lifted`, so the strings/sub-slices they
@@ -448,13 +465,33 @@ fn lowerPropertiesWithDiagnostic(
         // `constructorAssignsUniquely`.
         if (prop.initializer) |init_expr| {
             if (!constructorAssignsUniquely(contract, prop.name)) {
-                anf_prop.initial_value = extractLiteralValue(init_expr);
+                anf_prop.initial_value = try extractInitialValue(allocator, init_expr);
             }
         }
         try checkStateBigintMagnitude(allocator, anf_prop, diag);
         try result.append(allocator, anf_prop);
     }
     return try result.toOwnedSlice(allocator);
+}
+
+/// The ANF initial value of a property initializer the validator accepted.
+///
+/// F-0180: `isLiteralExpression` in validate.zig accepts `-<literal_bigint>`
+/// (a negative literal of magnitude >= 2^63), but `extractLiteralValue` is
+/// allocation-free and returned null for it. A null initial value is not
+/// "no default": the property is still left out of the auto constructor, so
+/// stack lowering gave its load a constructor placeholder carrying the NEXT
+/// constructor property's slot index, and the deployer's argument for that
+/// property was spliced in where the constant belonged. The value is kept as
+/// `-` + the operand's canonical decimal text, the same `big_integer` shape
+/// the unnegated literal_bigint takes, so it serialises as the
+/// `"-<n>n"` initialValue the other six tiers emit.
+fn extractInitialValue(allocator: Allocator, expr: Expression) LowerError!?ConstValue {
+    if (expr == .unary_op and expr.unary_op.op == .negate and expr.unary_op.operand == .literal_bigint) {
+        const magnitude = expr.unary_op.operand.literal_bigint;
+        return .{ .big_integer = try std.fmt.allocPrint(allocator, "-{s}", .{magnitude}) };
+    }
+    return extractLiteralValue(expr);
 }
 
 fn extractLiteralValue(expr: Expression) ?ConstValue {
@@ -467,14 +504,8 @@ fn extractLiteralValue(expr: Expression) ?ConstValue {
             if (uop.op == .negate) {
                 switch (uop.operand) {
                     .literal_int => |v| return .{ .integer = -v },
-                    // Negate of a literal_bigint is preserved as a
-                    // prefixed-`-` decimal so the value remains a single
-                    // canonical text token through ANF / JSON / codegen.
-                    // Producing `-` + bigint text avoids any per-tier
-                    // ambiguity around two's-complement vs sign-magnitude.
-                    // Allocation-free: we'd need an allocator to prepend the
-                    // `-`, so leave this path to the lowerExprToRef pipeline
-                    // (which emits load_const(0) and a unary-op binding).
+                    // Negate of a literal_bigint needs an allocator to
+                    // prepend the `-`; `extractInitialValue` handles it.
                     else => {},
                 }
             }
@@ -509,6 +540,7 @@ fn lowerMethods(allocator: Allocator, contract: ContractNode, diag: ?*LowerDiagn
     {
         var ctor_ctx = LowerCtx.init(allocator, contract);
         ctor_ctx.diagnostic = diag;
+        ctor_ctx.lift_untrusted_inputs = true;
         defer ctor_ctx.deinit();
         try lowerConstructorBody(&ctor_ctx, contract.constructor);
         const bindings = try ctor_ctx.bindings.toOwnedSlice(allocator);
@@ -535,6 +567,7 @@ fn lowerMethods(allocator: Allocator, contract: ContractNode, diag: ?*LowerDiagn
     for (contract.methods) |method| {
         var method_ctx = LowerCtx.init(allocator, contract);
         method_ctx.diagnostic = diag;
+        method_ctx.lift_untrusted_inputs = !method.is_public;
         defer method_ctx.deinit();
         for (method.params) |param| {
             // N-453: a StatefulContext handle is not a value and is never
@@ -1058,6 +1091,19 @@ const MethodScope = struct {
     /// N-046 / N-047: the last `<name>@<n>` suffix handed out in this method,
     /// shared by every sub-context and inlined helper body.
     shadow_seq: u32 = 0,
+    /// F-0167: the binding names declared by each inlined helper body being
+    /// lowered (innermost last), and every binding name an inlined body that
+    /// has already been left declared in this method. A helper that ends on a
+    /// named local hands the caller that local's NAME as the call's value, and
+    /// the helper's scope is gone by the time a second inline in the same
+    /// expression declares the same name, so `this.h(a) + this.h(b)` read the
+    /// second binding twice. A declaration in an inlined body is therefore
+    /// renamed when a FINISHED inlined body already bound its name. A body's
+    /// names join the set only when the body is left, so sibling scopes inside
+    /// one body keep their names, and a helper inlined once keeps its IR. The
+    /// keys are borrowed binding names.
+    inlined_bodies: std.ArrayListUnmanaged(std.StringHashMapUnmanaged(void)) = .empty,
+    inlined_binding_names: std.StringHashMapUnmanaged(void) = .empty,
 
     /// N-046: a method-unique `<name>@<n>` binding name.
     fn nextShadowName(self: *MethodScope, allocator: Allocator, name: []const u8) Allocator.Error![]const u8 {
@@ -1087,6 +1133,9 @@ const MethodScope = struct {
     fn deinit(self: *MethodScope, allocator: Allocator) void {
         self.auto_injected_params.deinit(allocator);
         self.auto_injected_set.deinit(allocator);
+        for (self.inlined_bodies.items) |*body| body.deinit(allocator);
+        self.inlined_bodies.deinit(allocator);
+        self.inlined_binding_names.deinit(allocator);
     }
 };
 
@@ -1117,6 +1166,11 @@ const InlinedScopeState = struct {
 const LowerCtx = struct {
     allocator: Allocator,
     contract: ContractNode,
+    /// F-0169: this context lowers a method that is not public (a private
+    /// helper that stays a `method_call`, or the constructor). Its parameters
+    /// and the properties it reads hold whatever its caller passed or stored,
+    /// so the lift trusts none of them (see `liftSeedWritten`).
+    lift_untrusted_inputs: bool = false,
     bindings: std.ArrayListUnmanaged(ANFBinding),
     counter: u32,
     local_names: std.StringHashMapUnmanaged(void),
@@ -1408,11 +1462,36 @@ const LowerCtx = struct {
             self.isLocal(self.localTarget(name)) or
             self.isParam(name) or
             self.getParamAlias(name) != null or
-            self.loop_vars.contains(name);
-        if (!in_scope) return self.localName(name);
-        const fresh = try self.methodScope().nextShadowName(self.allocator, name);
-        try self.scope_renames.put(self.allocator, name, fresh);
-        return fresh;
+            self.loop_vars.contains(name) or
+            // F-0167: taken by an earlier inlined helper body in this method.
+            (self.methodScope().inlined_bodies.items.len > 0 and self.inlinedBindingTaken(name));
+        const binding = if (!in_scope) try self.localName(name) else blk: {
+            const fresh = try self.methodScope().nextShadowName(self.allocator, name);
+            try self.scope_renames.put(self.allocator, name, fresh);
+            break :blk fresh;
+        };
+        const ms = self.methodScope();
+        if (ms.inlined_bodies.items.len > 0) {
+            try ms.inlined_bodies.items[ms.inlined_bodies.items.len - 1].put(self.allocator, binding, {});
+        }
+        return binding;
+    }
+
+    /// F-0167: whether `localName(name)` was already bound by a declaration in
+    /// an inlined helper body of this method that has been left. Non-allocating, like
+    /// `shadowLocalBinding`.
+    fn inlinedBindingTaken(self: *LowerCtx, name: []const u8) bool {
+        const taken = &self.methodScope().inlined_binding_names;
+        if (self.scope_renames.get(name)) |renamed| return taken.contains(renamed);
+        if (!self.isProperty(name)) return taken.contains(name);
+        var it = taken.keyIterator();
+        while (it.next()) |key| {
+            const k = key.*;
+            if (k.len == name.len + SHADOW_LOCAL_SUFFIX.len and
+                std.mem.startsWith(u8, k, name) and
+                std.mem.endsWith(u8, k, SHADOW_LOCAL_SUFFIX)) return true;
+        }
+        return false;
     }
 
     /// N-047: enter an inlined private helper's body. The helper is its own
@@ -1426,10 +1505,16 @@ const LowerCtx = struct {
             .loop_vars = try self.loop_vars.clone(self.allocator),
         };
         self.scope_renames = .empty;
+        try self.methodScope().inlined_bodies.append(self.allocator, .empty);
         return saved;
     }
 
-    fn leaveInlinedScope(self: *LowerCtx, saved: InlinedScopeState) void {
+    fn leaveInlinedScope(self: *LowerCtx, saved: InlinedScopeState) Allocator.Error!void {
+        const ms = self.methodScope();
+        var body = ms.inlined_bodies.pop().?;
+        defer body.deinit(self.allocator);
+        var it = body.keyIterator();
+        while (it.next()) |key| try ms.inlined_binding_names.put(self.allocator, key.*, {});
         self.scope_renames.deinit(self.allocator);
         self.local_names.deinit(self.allocator);
         self.local_aliases.deinit(self.allocator);
@@ -1544,6 +1629,21 @@ const LowerCtx = struct {
     fn setDiagnostic(self: *LowerCtx, comptime fmt: []const u8, args: anytype) void {
         const sink = self.diagnostic orelse return;
         sink.message = std.fmt.allocPrint(self.allocator, fmt, args) catch null;
+    }
+
+    /// Narrow an `asm({...})` arity literal to the `i32` the `raw_script` node
+    /// carries, or refuse it. `@intCast` on an out-of-range value is illegal
+    /// behaviour (a safety-checked panic in Debug/ReleaseSafe, undefined
+    /// behaviour in ReleaseFast), and `in_arity: 3000000000` is an ordinary
+    /// `i64` literal. The window is the Go tier's (`ir.IntValueExact`). F-0003.
+    fn asmArity(self: *LowerCtx, comptime which: []const u8, value: i64) LowerError!i32 {
+        return std.math.cast(i32, value) orelse {
+            self.setDiagnostic(
+                "asm() " ++ which ++ ": value {d} is out of range for a compile-time integer",
+                .{value},
+            );
+            return LowerError.AsmArityOutOfRange;
+        };
     }
 
     /// Refuse a loop whose iteration count overflowed the i64 arithmetic that
@@ -1725,6 +1825,66 @@ fn statementReassigns(stmt: Statement, name: []const u8) bool {
     };
 }
 
+/// F-0170: the one diagnostic every tier emits for a local read before a
+/// later `++`/`--` of it in the same expression.
+pub const READ_BEFORE_INCREMENT_FMT = "Local variable '{s}' is read and then changed by ++/-- later in the same expression; " ++
+    "the read would see the changed value, which is not source order. " ++
+    "Copy it into a separate local in an earlier statement first";
+
+/// F-0170: whether reading `name` lowers to the bare binding name a `++`/`--`
+/// of it rebinds (mirrors `lowerIdentifier`'s non-emitting branches).
+fn isBareLocalRead(ctx: *const LowerCtx, name: []const u8) bool {
+    var local: []const u8 = undefined;
+    if (ctx.scope_renames.get(name)) |renamed| {
+        local = renamed;
+    } else if (ctx.getParamAlias(name) != null or ctx.isParam(name)) {
+        return false;
+    } else {
+        local = ctx.localTarget(name);
+    }
+    return ctx.isLocal(local) and ctx.getLocalAlias(local) == null and
+        std.mem.eql(u8, local, ctx.writeTarget(name));
+}
+
+/// F-0170: a bare read of a local is the local's own binding NAME, and it is
+/// consumed only when its parent operation is emitted, after every later
+/// sibling has been lowered. A later sibling that `++`/`--`es the same local
+/// rebinds that name first, so the earlier read would see the new value
+/// (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`). Such an
+/// expression is refused, the same in every tier. A read AFTER the update in
+/// evaluation order (`x++ + x`) is correct and is not affected; neither is a
+/// read through a fresh temp (a parameter, a property, an if-merged alias).
+fn refuseReadBeforeIncrement(ctx: *LowerCtx, operands: []const Expression) LowerError!void {
+    if (operands.len < 2) return;
+    for (operands[0 .. operands.len - 1], 0..) |e, i| {
+        if (e != .identifier) continue;
+        const name = e.identifier;
+        if (!isBareLocalRead(ctx, name)) continue;
+        for (operands[i + 1 ..]) |later| {
+            if (expressionReassigns(later, name)) {
+                ctx.setDiagnostic(READ_BEFORE_INCREMENT_FMT, .{name});
+                return LowerError.ReadBeforeIncrement;
+            }
+        }
+    }
+}
+
+/// The raw call arguments, then the addOutput-flattened view of them (the
+/// array literal's elements become siblings of the satoshis argument), as the
+/// other tiers check both.
+fn refuseReadBeforeIncrementInArgs(ctx: *LowerCtx, args: []const Expression) LowerError!void {
+    try refuseReadBeforeIncrement(ctx, args);
+    if (args.len == 2 and args[1] == .array_literal) {
+        const elems = args[1].array_literal;
+        var flat: std.ArrayListUnmanaged(Expression) = .empty;
+        try flat.append(ctx.allocator, args[0]);
+        try flat.appendSlice(ctx.allocator, elems);
+        try refuseReadBeforeIncrement(ctx, flat.items);
+    } else {
+        try refuseReadBeforeIncrement(ctx, args);
+    }
+}
+
 fn expressionReassigns(expr: Expression, name: []const u8) bool {
     return switch (expr) {
         .binary_op => |b| expressionReassigns(b.left, name) or expressionReassigns(b.right, name),
@@ -1884,7 +2044,19 @@ fn lowerStatementWithReads(ctx: *LowerCtx, stmt: Statement, reads_after: *const 
             try lowerForStatement(ctx, for_s, reads_after);
         },
         .expr_stmt => |expr| {
-            _ = try lowerExprToRef(ctx, expr.expr);
+            // F-0170: a statement `x++;` has no value, so it never needs the
+            // old-value copy a postfix expression makes.
+            switch (expr.expr) {
+                .increment => |inc| {
+                    _ = try lowerIncrementExpr(ctx, inc, true);
+                },
+                .decrement => |dec| {
+                    _ = try lowerDecrementExpr(ctx, dec, true);
+                },
+                else => {
+                    _ = try lowerExprToRef(ctx, expr.expr);
+                },
+            }
         },
         .assert_stmt => |assert_s| {
             const cond_ref = try lowerExprToRef(ctx, assert_s.condition);
@@ -1895,7 +2067,8 @@ fn lowerStatementWithReads(ctx: *LowerCtx, stmt: Statement, reads_after: *const 
             if (maybe_expr) |expr| {
                 const ref = try lowerExprToRef(ctx, expr);
                 // If the returned ref is not the last emitted binding, emit explicit load
-                if (ctx.bindings.items.len > 0 and !std.mem.eql(u8, ctx.bindings.items[ctx.bindings.items.len - 1].name, ref)) {
+                // F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
+                if (ctx.bindings.items.len == 0 or !std.mem.eql(u8, ctx.bindings.items[ctx.bindings.items.len - 1].name, ref)) {
                     _ = try ctx.emit(makeLoadConstString(ctx.allocator, try refString(ctx.allocator, ref)));
                 }
             }
@@ -2056,11 +2229,16 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     // A chain's DEEPEST `if` is never at top level, so it now declares results
     // and carries a normalisation block — which is why `collectUpdateBranches`
     // strips a declared block before matching (`stripDeclaredResults`).
+    var prefix_written: NameSet = .empty;
+    defer prefix_written.deinit(ctx.allocator);
+    try liftSeedWritten(ctx.allocator, ctx.lift_untrusted_inputs, ctx.contract.properties, &prefix_written);
+    try liftWrittenNames(ctx.allocator, ctx.bindings.items, ctx.contract.properties, &prefix_written);
     const lifted_maybe = try collectUpdateBranches(
         ctx.allocator,
         cond_ref,
         then_ctx.bindings.items,
         else_ctx.bindings.items,
+        &prefix_written,
     );
     const will_be_lifted = !ctx.nested and
         (if (lifted_maybe) |l| l.len >= 2 else false);
@@ -2302,6 +2480,17 @@ fn lowerForStatement(ctx: *LowerCtx, for_s: types.ForStmt, reads_after: *const N
         return LowerError.LoopCountTooLarge;
     }
 
+    // F-0028 backstop: see `LowerError.LoopVariableWrite`.
+    {
+        var writes: loop_var_write.Writes = .empty;
+        defer writes.deinit(ctx.allocator);
+        try loop_var_write.find(ctx.allocator, for_s.body, for_s.var_name, &writes);
+        if (writes.items.len > 0) {
+            ctx.setDiagnostic(loop_var_write.MESSAGE_FMT, .{for_s.var_name});
+            return LowerError.LoopVariableWrite;
+        }
+    }
+
     // Lower body. The body repeats, so every read anywhere in it is a read that
     // happens after any given statement inside it.
     var body_reads = NameSet{};
@@ -2367,6 +2556,14 @@ fn firstOutputIntrinsic(bindings: []const ANFBinding) ?[]const u8 {
 // Expression lowering (the core ANF conversion)
 // ============================================================================
 
+/// The SigHash flag members and their values (read as `SigHash.ALL` or, on
+/// surfaces that spell it as a call, `SigHash.ALL()`).
+const SIG_HASH_FLAGS = std.StaticStringMap(i64).initComptime(.{
+    .{ "ALL", 0x01 },          .{ "NONE", 0x02 },
+    .{ "SINGLE", 0x03 },       .{ "FORKID", 0x40 },
+    .{ "ANYONECANPAY", 0x80 },
+});
+
 fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
     switch (expr) {
         .literal_int => |v| {
@@ -2385,6 +2582,17 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
             return try lowerIdentifier(ctx, name);
         },
         .property_access => |pa| {
+            // F-0252: `SigHash.ALL` is the flag constant, whatever else is
+            // named `ALL` or `SigHash` in scope, as in the other six tiers.
+            // Below, only the member name is kept, so `SigHash.ALL` used to
+            // read a contract property or parameter named `ALL` (and, with
+            // none, was refused in stack lowering). The type checker admits
+            // `SigHash.<x>` only for the five flags.
+            if (std.mem.eql(u8, pa.object, "SigHash")) {
+                if (SIG_HASH_FLAGS.get(pa.property)) |val| {
+                    return try ctx.emit(makeLoadConstInt(val));
+                }
+            }
             // Explicit `this.x`: a real contract property always wins, even when
             // a method param shares the name (issue #130). Zig registers declared
             // method params via addParam, so without this isProperty-first check
@@ -2447,6 +2655,7 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
                 return try lowerTernaryExpr(ctx, t);
             }
 
+            try refuseReadBeforeIncrement(ctx, &.{ bop.left, bop.right });
             const left_ref = try lowerExprToRef(ctx, bop.left);
             const right_ref = try lowerExprToRef(ctx, bop.right);
 
@@ -2493,6 +2702,7 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
             return try lowerTernaryExpr(ctx, t);
         },
         .index_access => |ia| {
+            try refuseReadBeforeIncrement(ctx, &.{ ia.object, ia.index });
             const obj_ref = try lowerExprToRef(ctx, ia.object);
             const idx_ref = try lowerExprToRef(ctx, ia.index);
             return try ctx.emit(.{ .call = .{
@@ -2501,12 +2711,13 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
             } });
         },
         .increment => |inc| {
-            return try lowerIncrementExpr(ctx, inc);
+            return try lowerIncrementExpr(ctx, inc, false);
         },
         .decrement => |dec| {
-            return try lowerDecrementExpr(ctx, dec);
+            return try lowerDecrementExpr(ctx, dec, false);
         },
         .array_literal => |elems| {
+            try refuseReadBeforeIncrement(ctx, elems);
             var refs: std.ArrayListUnmanaged([]const u8) = .empty;
             for (elems) |elem| {
                 const ref = try lowerExprToRef(ctx, elem);
@@ -2631,6 +2842,7 @@ fn isStatefulContextParam(ctx: *const LowerCtx, name: []const u8) bool {
 }
 
 fn lowerCallExpr(ctx: *LowerCtx, c: *const types.CallExpr) LowerError![]const u8 {
+    try refuseReadBeforeIncrementInArgs(ctx, c.args);
     // `toByteString('<hex>')` IS the ByteStringLiteral production — see
     // spec/grammar.md section 11:
     //
@@ -2681,13 +2893,13 @@ fn lowerCallExpr(ctx: *LowerCtx, c: *const types.CallExpr) LowerError![]const u8
         }
         if (c.args.len >= 2) {
             switch (c.args[1]) {
-                .literal_int => |i| in_arity = @intCast(i),
+                .literal_int => |i| in_arity = try ctx.asmArity("in_arity", i),
                 else => {},
             }
         }
         if (c.args.len >= 3) {
             switch (c.args[2]) {
-                .literal_int => |i| out_arity = @intCast(i),
+                .literal_int => |i| out_arity = try ctx.asmArity("out_arity", i),
                 else => {},
             }
         }
@@ -2944,6 +3156,7 @@ fn lowerCallExpr(ctx: *LowerCtx, c: *const types.CallExpr) LowerError![]const u8
 }
 
 fn lowerMethodCallExpr(ctx: *LowerCtx, mc: *const types.MethodCall) LowerError![]const u8 {
+    try refuseReadBeforeIncrementInArgs(ctx, mc.args);
     const is_self = std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self");
     const is_stateful_ctx = isStatefulContextParam(ctx, mc.object);
 
@@ -3004,12 +3217,7 @@ fn lowerMethodCallExpr(ctx: *LowerCtx, mc: *const types.MethodCall) LowerError![
 
     // SigHash enum members
     if (std.mem.eql(u8, mc.object, "SigHash")) {
-        const sig_hash_map = std.StaticStringMap(i64).initComptime(.{
-            .{ "ALL", 0x01 },         .{ "NONE", 0x02 },
-            .{ "SINGLE", 0x03 },      .{ "FORKID", 0x40 },
-            .{ "ANYONECANPAY", 0x80 },
-        });
-        if (sig_hash_map.get(mc.method)) |val| {
+        if (SIG_HASH_FLAGS.get(mc.method)) |val| {
             return try ctx.emit(makeLoadConstInt(val));
         }
     }
@@ -3099,7 +3307,7 @@ fn inlinePrivateMethodCall(ctx: *LowerCtx, method_name: []const u8, arg_refs: []
     }
     const start_index = ctx.bindings.items.len;
     try lowerStatements(ctx, method.body);
-    ctx.leaveInlinedScope(caller_scope);
+    try ctx.leaveInlinedScope(caller_scope);
     const end_index = ctx.bindings.items.len;
 
     // Pop aliases in reverse order so nested inlines compose correctly.
@@ -3213,8 +3421,17 @@ fn lowerAddOutputArgs(ctx: *LowerCtx, args: []const Expression) LowerError![]con
     return try lowerArgs(ctx, args);
 }
 
-fn lowerIncrementExpr(ctx: *LowerCtx, inc: *const types.IncrementExpr) LowerError![]const u8 {
+fn lowerIncrementExpr(ctx: *LowerCtx, inc: *const types.IncrementExpr, value_discarded: bool) LowerError![]const u8 {
     const operand_ref = try lowerExprToRef(ctx, inc.operand);
+    // F-0170: for a local, the operand's ref is the local's own name, which the
+    // rebind below makes mean the NEW value. A postfix whose value is used
+    // copies the old value to a fresh temp first and yields that temp.
+    var old_ref = operand_ref;
+    if (!inc.prefix and !value_discarded and inc.operand == .identifier and
+        std.mem.eql(u8, operand_ref, ctx.writeTarget(inc.operand.identifier)))
+    {
+        old_ref = try ctx.emit(makeLoadConstString(ctx.allocator, try refString(ctx.allocator, operand_ref)));
+    }
     const one_ref = try ctx.emit(makeLoadConstInt(1));
     const result = try ctx.emit(.{ .bin_op = .{
         .op = "+",
@@ -3240,11 +3457,20 @@ fn lowerIncrementExpr(ctx: *LowerCtx, inc: *const types.IncrementExpr) LowerErro
     }
 
     if (inc.prefix) return result;
-    return operand_ref;
+    return old_ref;
 }
 
-fn lowerDecrementExpr(ctx: *LowerCtx, dec: *const types.DecrementExpr) LowerError![]const u8 {
+fn lowerDecrementExpr(ctx: *LowerCtx, dec: *const types.DecrementExpr, value_discarded: bool) LowerError![]const u8 {
     const operand_ref = try lowerExprToRef(ctx, dec.operand);
+    // F-0170: for a local, the operand's ref is the local's own name, which the
+    // rebind below makes mean the NEW value. A postfix whose value is used
+    // copies the old value to a fresh temp first and yields that temp.
+    var old_ref = operand_ref;
+    if (!dec.prefix and !value_discarded and dec.operand == .identifier and
+        std.mem.eql(u8, operand_ref, ctx.writeTarget(dec.operand.identifier)))
+    {
+        old_ref = try ctx.emit(makeLoadConstString(ctx.allocator, try refString(ctx.allocator, operand_ref)));
+    }
     const one_ref = try ctx.emit(makeLoadConstInt(1));
     const result = try ctx.emit(.{ .bin_op = .{
         .op = "-",
@@ -3270,7 +3496,7 @@ fn lowerDecrementExpr(ctx: *LowerCtx, dec: *const types.DecrementExpr) LowerErro
     }
 
     if (dec.prefix) return result;
-    return operand_ref;
+    return old_ref;
 }
 
 fn lowerArgs(ctx: *LowerCtx, args: []const Expression) LowerError![]const []const u8 {
@@ -3691,6 +3917,11 @@ fn stmtMutatesStateRec(stmt: Statement, contract: ContractNode, q: *CalleeQueue)
                     if (!p.readonly and std.mem.eql(u8, p.name, assign.target)) return true;
                 }
             }
+            // F-0177: an element target's index can hold a call too.
+            if (assign.index_target) |it| {
+                if (exprMutatesStateRec(it.object, contract, q)) return true;
+                if (exprMutatesStateRec(it.index, contract, q)) return true;
+            }
             return exprMutatesStateRec(assign.value, contract, q);
         },
         .const_decl => |cd| return exprMutatesStateRec(cd.value, contract, q),
@@ -3726,8 +3957,8 @@ fn stmtMutatesStateRec(stmt: Statement, contract: ContractNode, q: *CalleeQueue)
 
 fn exprMutatesStateRec(expr: Expression, contract: ContractNode, q: *CalleeQueue) bool {
     switch (expr) {
-        // The reference stops at an increment/decrement — it does not descend
-        // into the operand.
+        // A write of a mutable property; otherwise (F-0177) descend into the
+        // operand, which can hold a call (`this.arr[this.h()]++`).
         .increment => |inc| {
             switch (inc.operand) {
                 .property_access => |pa| {
@@ -3737,6 +3968,7 @@ fn exprMutatesStateRec(expr: Expression, contract: ContractNode, q: *CalleeQueue
                 },
                 else => {},
             }
+            if (exprMutatesStateRec(inc.operand, contract, q)) return true;
         },
         .decrement => |dec| {
             switch (dec.operand) {
@@ -3747,6 +3979,7 @@ fn exprMutatesStateRec(expr: Expression, contract: ContractNode, q: *CalleeQueue
                 },
                 else => {},
             }
+            if (exprMutatesStateRec(dec.operand, contract, q)) return true;
         },
         .call => |call| {
             // Bareword call: callee is the function name. Recurse into
@@ -3840,7 +4073,14 @@ fn stmtHasIntrinsicCallRec(
             if (ld.value) |v| return exprHasIntrinsicCallRec(v, params, contract, names, q);
             return false;
         },
-        .assign => |assign| return exprHasIntrinsicCallRec(assign.value, params, contract, names, q),
+        .assign => |assign| {
+            // F-0177: an element target's index can hold a call too.
+            if (assign.index_target) |it| {
+                if (exprHasIntrinsicCallRec(it.object, params, contract, names, q)) return true;
+                if (exprHasIntrinsicCallRec(it.index, params, contract, names, q)) return true;
+            }
+            return exprHasIntrinsicCallRec(assign.value, params, contract, names, q);
+        },
         // The canonical AST has no assert node — the reference tiers see an
         // expression-statement calling `assert` and walk its argument. The
         // sol / rust / ruby surface parsers here lower it to `.assert_stmt`.
@@ -3909,6 +4149,13 @@ fn exprHasIntrinsicCallRec(
         .unary_op => |un| {
             if (exprHasIntrinsicCallRec(un.operand, params, contract, names, q)) return true;
         },
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        .increment => |inc| {
+            if (exprHasIntrinsicCallRec(inc.operand, params, contract, names, q)) return true;
+        },
+        .decrement => |dec| {
+            if (exprHasIntrinsicCallRec(dec.operand, params, contract, names, q)) return true;
+        },
         .ternary => |tern| {
             if (exprHasIntrinsicCallRec(tern.condition, params, contract, names, q)) return true;
             if (exprHasIntrinsicCallRec(tern.then_expr, params, contract, names, q)) return true;
@@ -3958,7 +4205,14 @@ fn stmtCallsRequireOutputP2PKHRec(stmt: Statement, contract: ContractNode, zero_
             if (ld.value) |v| return exprCallsRequireOutputP2PKHRec(v, contract, zero_only, q);
             return false;
         },
-        .assign => |assign| return exprCallsRequireOutputP2PKHRec(assign.value, contract, zero_only, q),
+        .assign => |assign| {
+            // F-0177: an element target's index can hold a call too.
+            if (assign.index_target) |it| {
+                if (exprCallsRequireOutputP2PKHRec(it.object, contract, zero_only, q)) return true;
+                if (exprCallsRequireOutputP2PKHRec(it.index, contract, zero_only, q)) return true;
+            }
+            return exprCallsRequireOutputP2PKHRec(assign.value, contract, zero_only, q);
+        },
         .assert_stmt => |as_s| return exprCallsRequireOutputP2PKHRec(as_s.condition, contract, zero_only, q),
         .if_stmt => |if_s| {
             if (exprCallsRequireOutputP2PKHRec(if_s.condition, contract, zero_only, q)) return true;
@@ -4013,6 +4267,13 @@ fn exprCallsRequireOutputP2PKHRec(expr: Expression, contract: ContractNode, zero
         .unary_op => |un| {
             if (exprCallsRequireOutputP2PKHRec(un.operand, contract, zero_only, q)) return true;
         },
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        .increment => |inc| {
+            if (exprCallsRequireOutputP2PKHRec(inc.operand, contract, zero_only, q)) return true;
+        },
+        .decrement => |dec| {
+            if (exprCallsRequireOutputP2PKHRec(dec.operand, contract, zero_only, q)) return true;
+        },
         .ternary => |tern| {
             if (exprCallsRequireOutputP2PKHRec(tern.condition, contract, zero_only, q)) return true;
             if (exprCallsRequireOutputP2PKHRec(tern.then_expr, contract, zero_only, q)) return true;
@@ -4060,7 +4321,14 @@ fn stmtCallsExtractPrevOutputScriptRec(stmt: Statement, contract: ContractNode, 
             if (ld.value) |v| return exprCallsExtractPrevOutputScriptRec(v, contract, q);
             return false;
         },
-        .assign => |assign| return exprCallsExtractPrevOutputScriptRec(assign.value, contract, q),
+        .assign => |assign| {
+            // F-0177: an element target's index can hold a call too.
+            if (assign.index_target) |it| {
+                if (exprCallsExtractPrevOutputScriptRec(it.object, contract, q)) return true;
+                if (exprCallsExtractPrevOutputScriptRec(it.index, contract, q)) return true;
+            }
+            return exprCallsExtractPrevOutputScriptRec(assign.value, contract, q);
+        },
         .assert_stmt => |as_s| return exprCallsExtractPrevOutputScriptRec(as_s.condition, contract, q),
         .if_stmt => |if_s| {
             if (exprCallsExtractPrevOutputScriptRec(if_s.condition, contract, q)) return true;
@@ -4106,6 +4374,13 @@ fn exprCallsExtractPrevOutputScriptRec(expr: Expression, contract: ContractNode,
         },
         .unary_op => |un| {
             if (exprCallsExtractPrevOutputScriptRec(un.operand, contract, q)) return true;
+        },
+        // F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+        .increment => |inc| {
+            if (exprCallsExtractPrevOutputScriptRec(inc.operand, contract, q)) return true;
+        },
+        .decrement => |dec| {
+            if (exprCallsExtractPrevOutputScriptRec(dec.operand, contract, q)) return true;
         },
         .ternary => |tern| {
             if (exprCallsExtractPrevOutputScriptRec(tern.condition, contract, q)) return true;
@@ -4246,9 +4521,135 @@ fn isSideEffectFree(v: ANFValue) bool {
     };
 }
 
+/// Whether `name` is a compiler temp, `t<digits>` — the family reserved-names
+/// refuses as a source identifier.
+fn isTempName(name: []const u8) bool {
+    if (name.len < 2 or name[0] != 't') return false;
+    for (name[1..]) |ch| {
+        if (ch < '0' or ch > '9') return false;
+    }
+    return true;
+}
+
+/// Whether an arm prefix (or an else-if's condition setup) can be hoisted out
+/// of its arm by `liftBranchUpdateProps`: every binding is a pure computation
+/// AND is bound to a compiler temp.
+///
+/// The temp-name half is F-0027. The lift copies these bindings under FRESH
+/// temp names, so a binding named after a local or a parameter slot — a
+/// reassignment such as `k = p + 5n` inside the arm — stopped rebinding that
+/// name, and the excluded `if` declared no results either: code after the
+/// chain read the pre-branch value on every path (a guard bypass, or an
+/// unspendable method). Such a chain is not lifted; its `if` declares results
+/// like any other.
 fn allBindingsSideEffectFree(bindings: []const ANFBinding) bool {
     for (bindings) |b| {
+        if (!isTempName(b.name)) return false;
         if (!isSideEffectFree(b.value)) return false;
+    }
+    return true;
+}
+
+/// Binary operators that cannot fail when both operands are minimally encoded
+/// numbers (or, for `===` / `!==` with `result_type: "bytes"`, any byte
+/// strings: OP_EQUAL never fails), and whose result is again minimal: OP_ADD /
+/// OP_SUB / OP_MUL (the number size limit is out of reach of any practical
+/// spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes is OP_CAT and
+/// is not admitted.
+const lift_safe_bin_ops = [_][]const u8{ "+", "-", "*", "===", "!==", "<", ">", "<=", ">=", "&&", "||" };
+
+/// OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one.
+const lift_safe_unary_ops = [_][]const u8{ "!", "-" };
+
+fn liftOpIn(op: []const u8, comptime set: []const []const u8) bool {
+    for (set) |o| {
+        if (std.mem.eql(u8, op, o)) return true;
+    }
+    return false;
+}
+
+/// Adds to `into` the names a method prefix may have rebound: every binding
+/// that is not a compiler temp (locals, reassigned parameters, merge temps)
+/// and every property an `update_prop` writes, at any depth. A `load_param` or
+/// `load_prop` of such a name reads whatever was stored there, which need not
+/// be a minimal number (`d = ~d`, `this.b = ~d`). A `method_call` (a private
+/// helper that stays a call) can write any mutable property, so it counts as
+/// writing every non-readonly entry of `props`.
+/// A name no identifier can take: in `written`, it marks EVERY parameter as
+/// rebound, so `condSetupCannotAbort` trusts no `load_param`.
+const lift_all_params = "*params";
+
+/// Seeds `into` with the names a method's prefix starts from. A public
+/// method's parameters are the spender's own pushes and its properties come
+/// from the deserialized state, so nothing is seeded. A method that is not
+/// public (a private helper that stays a `method_call`, or the constructor)
+/// receives its parameters and the mutable property values from its caller,
+/// which may pass a non-minimal number (`this.pick(sel, ~d)`, or
+/// `this.b = ~d` before the call): every parameter and every mutable property
+/// counts as rebound. Readonly properties and literals stay trusted.
+fn liftSeedWritten(allocator: Allocator, untrusted: bool, props: []const types.PropertyNode, into: *NameSet) LowerError!void {
+    if (!untrusted) return;
+    try into.put(allocator, lift_all_params, {});
+    for (props) |p| {
+        if (!p.readonly) try into.put(allocator, p.name, {});
+    }
+}
+
+fn liftWrittenNames(allocator: Allocator, bindings: []const ANFBinding, props: []const types.PropertyNode, into: *NameSet) LowerError!void {
+    for (bindings) |b| {
+        if (!isTempName(b.name)) try into.put(allocator, b.name, {});
+        switch (b.value) {
+            .update_prop => |u| try into.put(allocator, u.name, {}),
+            .method_call => {
+                for (props) |p| {
+                    if (!p.readonly) try into.put(allocator, p.name, {});
+                }
+            },
+            .@"if" => |v| {
+                try liftWrittenNames(allocator, v.then, props, into);
+                try liftWrittenNames(allocator, v.@"else", props, into);
+            },
+            .loop => |l| try liftWrittenNames(allocator, l.body, props, into),
+            else => {},
+        }
+    }
+}
+
+fn liftBoundEarlier(earlier: []const ANFBinding, name: []const u8) bool {
+    for (earlier) |e| {
+        if (std.mem.eql(u8, e.name, name)) return true;
+    }
+    return false;
+}
+
+/// Whether an else-if's condition setup provably cannot abort the script
+/// (F-0169). The lift hoists that setup in front of the whole chain, so it
+/// runs on paths where an earlier condition held and the source never
+/// evaluates it: `if (d == 0) {...} else if (100 / d > 5) {...}` divided by
+/// zero for d = 0, and `const x = ~d; ... else if (x > 5)` fed a non-minimal
+/// number to OP_GREATERTHAN. Fail-closed: every binding must be a literal, a
+/// read of a parameter or property that `written` shows was not rebound before
+/// the chain, or a lift-safe operator over operands bound earlier in this same
+/// setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a `@ref` alias, a
+/// local, an outer temp, a call) keeps the chain un-lifted: it lowers as a
+/// nested `if` with declared results, which keeps the condition inside its arm.
+fn condSetupCannotAbort(bindings: []const ANFBinding, written: *const NameSet) bool {
+    for (bindings, 0..) |b, i| {
+        const earlier = bindings[0..i];
+        const ok = switch (b.value) {
+            .load_const => |c| switch (c.value) {
+                .string => |str| !std.mem.startsWith(u8, str, "@ref:"),
+                else => true,
+            },
+            .load_param => |lp| !written.contains(lp.name) and !written.contains(lift_all_params),
+            .load_prop => |lp| !written.contains(lp.name),
+            .bin_op => |bop| liftOpIn(bop.op, &lift_safe_bin_ops) and
+                !(std.mem.eql(u8, bop.op, "+") and bop.result_type != null and std.mem.eql(u8, bop.result_type.?, "bytes")) and
+                liftBoundEarlier(earlier, bop.left) and liftBoundEarlier(earlier, bop.right),
+            .unary_op => |uop| liftOpIn(uop.op, &lift_safe_unary_ops) and liftBoundEarlier(earlier, uop.operand),
+            else => false,
+        };
+        if (!ok) return false;
     }
     return true;
 }
@@ -4324,6 +4725,7 @@ fn collectUpdateBranches(
     if_cond: []const u8,
     then_bindings: []const ANFBinding,
     else_bindings: []const ANFBinding,
+    written: *const NameSet,
 ) LowerError!?[]UpdateBranch {
     const then_update = extractBranchUpdate(then_bindings) orelse return null;
 
@@ -4347,7 +4749,7 @@ fn collectUpdateBranches(
     switch (last_else.value) {
         .@"if" => |inner_if| {
             const cond_setup = else_bindings[0 .. else_bindings.len - 1];
-            if (!allBindingsSideEffectFree(cond_setup)) {
+            if (!allBindingsSideEffectFree(cond_setup) or !condSetupCannotAbort(cond_setup, written)) {
                 branches.deinit(allocator);
                 return null;
             }
@@ -4357,6 +4759,7 @@ fn collectUpdateBranches(
                 inner_if.cond,
                 stripDeclaredResults(inner_if.then, inner_if.results),
                 stripDeclaredResults(inner_if.@"else", inner_if.results),
+                written,
             );
             const inner = inner_maybe orelse {
                 branches.deinit(allocator);
@@ -4539,6 +4942,8 @@ fn remapValueRefs(
 fn liftBranchUpdateProps(
     allocator: Allocator,
     bindings: []const ANFBinding,
+    props: []const types.PropertyNode,
+    untrusted: bool,
 ) LowerError![]ANFBinding {
     var next_idx: i64 = maxTempIndex(bindings) + 1;
     const FreshCtx = struct {
@@ -4553,11 +4958,16 @@ fn liftBranchUpdateProps(
     const fctx = FreshCtx{ .allocator = allocator, .next_idx = &next_idx };
 
     var result: std.ArrayListUnmanaged(ANFBinding) = .empty;
+    // F-0169: names rebound by the bindings before the current one.
+    var written: NameSet = .empty;
+    defer written.deinit(allocator);
+    try liftSeedWritten(allocator, untrusted, props, &written);
 
     for (bindings) |binding| {
         const if_val = switch (binding.value) {
             .@"if" => |v| v,
             else => {
+                try liftWrittenNames(allocator, &.{binding}, props, &written);
                 try result.append(allocator, binding);
                 continue;
             },
@@ -4572,7 +4982,10 @@ fn liftBranchUpdateProps(
             if_val.cond,
             stripDeclaredResults(if_val.then, if_val.results),
             stripDeclaredResults(if_val.@"else", if_val.results),
+            &written,
         );
+        // Only now: the chain's own names are not part of its prefix.
+        try liftWrittenNames(allocator, &.{binding}, props, &written);
         const branches = branches_maybe orelse {
             try result.append(allocator, binding);
             continue;

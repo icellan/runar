@@ -164,16 +164,15 @@ test "SchnorrZKP_SpendValidProof" {
     const r_point_hex = "d5e41065eaf890e9e90469360acf6a4359795c7a1939d8ed42941a8c6ef31364" ++
         "191ec4c8a559fd4e7abbb6b8f2e4c32cbd2f30cb0d06ff6d21f156cbf65bbcad";
 
-    // s as i64 won't fit; pass as LE signed-magnitude hex bytes
+    // s as i64 won't fit; pass it as a decimal .big_int
     // s = 15404805059957294180371105962960906537181676920494605924177451932397558133607
-    // Encoded as LE signed-magnitude hex:
-    const s_hex = "67739575b01a9d7d9e055d13d08e241f907a693512034b28473e0cc988cf0e22";
+    const s_dec = "15404805059957294180371105962960906537181676920494605924177451932397558133607";
 
     const call_txid = try contract.call(
         "verify",
         &[_]runar.StateValue{
             .{ .bytes = r_point_hex },
-            .{ .bytes = s_hex },
+            .{ .big_int = s_dec },
         },
         rpc_provider.provider(),
         local_signer.signer(),

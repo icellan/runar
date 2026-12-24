@@ -595,4 +595,59 @@ class RbParserTest {
         assertTrue(e.getMessage().contains("number") || e.getMessage().contains("FixedArray"),
             "expected a FixedArray/number diagnostic, got: " + e.getMessage());
     }
+
+    // ---------------------------------------------------------------
+    // F-0133: Ruby binds `!` tighter than `==` (`!a == b` is `(!a) == b`),
+    // only the keyword `not` sits below `==`, and `x!=y` lexes as `x != y`.
+    // The parser used to read `!a == b` as `!(a == b)` and lex `x!=y` as
+    // `x!` `=` `y`. Cross-tier bytes are checked in
+    // conformance/runner/__tests__/f0133-ruby-bang-precedence.test.ts.
+    // ---------------------------------------------------------------
+
+    private static Expression f0133AssertArg(String body) throws Exception {
+        String src = "class Bang < Runar::SmartContract\n"
+            + "  prop :k, Bigint\n"
+            + "  def initialize(k)\n"
+            + "    super(k)\n"
+            + "    @k = k\n"
+            + "  end\n"
+            + "  runar_public a: Boolean, b: Boolean, x: Bigint, y: Bigint\n"
+            + "  def check(a, b, x, y)\n"
+            + body + "\n"
+            + "  end\n"
+            + "end\n";
+        ContractNode c = parse(src, "Bang.runar.rb");
+        MethodNode check = c.methods().stream().filter(m -> m.name().equals("check")).findFirst().orElseThrow();
+        ExpressionStatement st = (ExpressionStatement) check.body().get(0);
+        return ((CallExpr) st.expression()).args().get(0);
+    }
+
+    @Test
+    void bangBindsTighterThanEqF0133() throws Exception {
+        Expression e = f0133AssertArg("    assert !a == b");
+        BinaryExpr bin = assertInstanceOf(BinaryExpr.class, e, "`!a == b` must be (!a) === b");
+        assertEquals(Expression.BinaryOp.EQ, bin.op());
+        UnaryExpr left = assertInstanceOf(UnaryExpr.class, bin.left());
+        assertEquals(Expression.UnaryOp.NOT, left.op());
+        assertEquals("a", ((Identifier) left.operand()).name());
+        assertEquals("b", ((Identifier) bin.right()).name());
+    }
+
+    @Test
+    void tightNotEqualLexesF0133() throws Exception {
+        Expression e = f0133AssertArg("    assert x!=y");
+        BinaryExpr bin = assertInstanceOf(BinaryExpr.class, e);
+        assertEquals(Expression.BinaryOp.NEQ, bin.op());
+        assertEquals("x", ((Identifier) bin.left()).name());
+        assertEquals("y", ((Identifier) bin.right()).name());
+    }
+
+    @Test
+    void notKeywordStaysLowF0133() throws Exception {
+        Expression e = f0133AssertArg("    assert not a == b");
+        UnaryExpr un = assertInstanceOf(UnaryExpr.class, e);
+        assertEquals(Expression.UnaryOp.NOT, un.op());
+        BinaryExpr inner = assertInstanceOf(BinaryExpr.class, un.operand());
+        assertEquals(Expression.BinaryOp.EQ, inner.op());
+    }
 }

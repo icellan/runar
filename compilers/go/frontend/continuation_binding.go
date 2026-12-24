@@ -149,6 +149,11 @@ func reachableCalls(body []Statement, privates map[string]MethodNode) map[string
 			expr(x.Right)
 		case UnaryExpr:
 			expr(x.Operand)
+		// F-0177: a `++`/`--` operand can hide a call (`this.arr[this.h()]++`).
+		case IncrementExpr:
+			expr(x.Operand)
+		case DecrementExpr:
+			expr(x.Operand)
 		case TernaryExpr:
 			expr(x.Condition)
 			expr(x.Consequent)

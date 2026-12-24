@@ -106,7 +106,9 @@ type GameState struct {
 
 	Contracts  []ContractState `json:"-"`
 	PlayerWallets []*Wallet    `json:"-"`
-	PlayerUTXOs   []*UTXO      `json:"-"`
+	// PlayerUTXOs[i] is every UTXO seat i holds (funding change and settle
+	// payouts); the seat's balance is their sum (F-0076).
+	PlayerUTXOs   [][]*UTXO    `json:"-"`
 	HouseUTXOs    []*UTXO      `json:"-"`
 
 	Log       []LogEntry  `json:"log"`
@@ -242,9 +244,13 @@ func hasUnsettledContract(game *GameState) bool {
 func handleNewGame(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -304,7 +310,7 @@ func handleNewGame(w http.ResponseWriter, r *http.Request) {
 	game.Log = append(game.Log, LogEntry{Message: "House funded: 1,000,000 sats", Txid: houseTxid, Type: "fund"})
 
 	game.PlayerWallets = make([]*Wallet, req.NumPlayers)
-	game.PlayerUTXOs = make([]*UTXO, req.NumPlayers)
+	game.PlayerUTXOs = make([][]*UTXO, req.NumPlayers)
 	game.Players = make([]PlayerSeat, req.NumPlayers)
 
 	for i := 0; i < req.NumPlayers; i++ {
@@ -355,7 +361,7 @@ func handleNewGame(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, fmt.Sprintf("find player %d utxo: %v", i+1, err), 500)
 			return
 		}
-		game.PlayerUTXOs[i] = utxo
+		game.PlayerUTXOs[i] = []*UTXO{utxo}
 		game.PlayerWallets[i].Balance = int64(utxo.Satoshis)
 		game.Players[i].Balance = game.PlayerWallets[i].Balance
 	}
@@ -377,7 +383,7 @@ func handleNewGame(w http.ResponseWriter, r *http.Request) {
 func handleState(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
+	game := readSessionFor(w, r)
 	game.mu.Lock()
 	defer game.mu.Unlock()
 	jsonResponse(w, stateResponse(game))
@@ -386,9 +392,13 @@ func handleState(w http.ResponseWriter, r *http.Request) {
 func handleDeal(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -422,7 +432,10 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 	game.DeckCommit = commit
 
 	if len(game.HouseUTXOs) > 0 {
-		commitTxHex, err := buildOpReturnTx(game.House, game.HouseUTXOs[0], []byte(commit.Hash))
+		// The commit tx returns its whole input as change, so spend the largest
+		// house output; the others stay tracked (F-0220).
+		commitInput, _ := takeFundingUTXO(game.HouseUTXOs, 0)
+		commitTxHex, err := buildOpReturnTx(game.House, commitInput, []byte(commit.Hash))
 		if err != nil {
 			jsonError(w, fmt.Sprintf("build commit tx: %v", err), 500)
 			return
@@ -439,26 +452,33 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 			Type:    "commit",
 		})
 
-		changeUTXOs, _ := findAllUTXOs(commitTxid, game.House.P2PKH)
-		if len(changeUTXOs) > 0 {
-			game.HouseUTXOs = changeUTXOs
-			game.House.Balance = int64(changeUTXOs[0].Satoshis)
-			game.HouseBal = game.House.Balance
+		// F-0220: only the commit input is spent; keep the rest. The change is
+		// read from the tx built above, not looked up (a failed lookup left
+		// the spent input tracked and the deal 500'd after the broadcast).
+		changeUTXOs, err := outputsPaying(commitTxHex, game.House.P2PKH)
+		if err != nil {
+			jsonError(w, fmt.Sprintf("commit change: %v", err), 500)
+			return
 		}
+		game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, commitInput, changeUTXOs...)
+		game.House.Balance = sumUTXOs(game.HouseUTXOs)
+		game.HouseBal = game.House.Balance
 	}
 
 	game.Contracts = make([]ContractState, game.NumPlayers)
 	baseThreshold := int64(game.Round * 1000)
 
 	for i := 0; i < game.NumPlayers; i++ {
-		if game.PlayerUTXOs[i] == nil || len(game.HouseUTXOs) == 0 {
+		fund, rest := takeFundingUTXO(game.PlayerUTXOs[i], betSats)
+		houseInput, _ := takeFundingUTXO(game.HouseUTXOs, houseSats)
+		if fund == nil || houseInput == nil {
 			jsonError(w, fmt.Sprintf("no UTXO for player %d or house", i+1), 500)
 			return
 		}
 
 		cs, newPlayerUTXO, newHouseUTXO, err := deployPlayerContract(
-			game.PlayerWallets[i], game.PlayerUTXOs[i],
-			game.House, game.HouseUTXOs[0],
+			game.PlayerWallets[i], fund,
+			game.House, houseInput,
 			game.OracleKeys.N, baseThreshold+int64(i),
 		)
 		if err != nil {
@@ -469,27 +489,24 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 		cs.PlayerIndex = i
 		game.Contracts[i] = *cs
 
+		// F-0076: the funding input is spent; the seat keeps its other UTXOs
+		// plus the change (if any), and its balance is what it now holds.
 		if newPlayerUTXO != nil {
-			game.PlayerUTXOs[i] = newPlayerUTXO
-			game.PlayerWallets[i].Balance = int64(newPlayerUTXO.Satoshis)
-		} else {
-			game.PlayerUTXOs[i] = nil
-			game.PlayerWallets[i].Balance -= betSats
+			rest = append(rest, newPlayerUTXO)
 		}
+		game.PlayerUTXOs[i] = rest
+		game.PlayerWallets[i].Balance = sumUTXOs(rest)
 		game.Players[i].Balance = game.PlayerWallets[i].Balance
 		game.Players[i].ContractTxid = cs.ContractTxid
 
+		// F-0220: the deploy spends only houseInput; the house's other
+		// outputs stay tracked and the balance is what it now holds.
 		if newHouseUTXO != nil {
-			game.HouseUTXOs = []*UTXO{newHouseUTXO}
-			game.House.Balance = int64(newHouseUTXO.Satoshis)
+			game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, houseInput, newHouseUTXO)
 		} else {
-			if len(game.HouseUTXOs) > 1 {
-				game.HouseUTXOs = game.HouseUTXOs[1:]
-			} else {
-				game.HouseUTXOs = nil
-			}
-			game.House.Balance -= houseSats
+			game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, houseInput)
 		}
+		game.House.Balance = sumUTXOs(game.HouseUTXOs)
 		game.HouseBal = game.House.Balance
 
 		game.Log = append(game.Log, LogEntry{
@@ -537,6 +554,48 @@ func handleDeal(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, stateResponse(game))
 }
 
+// takeFundingUTXO picks the largest UTXO covering stake (so the change stays
+// above dust as long as possible) and returns it with the remaining UTXOs. It
+// returns nil when no single UTXO covers the stake.
+func takeFundingUTXO(utxos []*UTXO, stake uint64) (*UTXO, []*UTXO) {
+	best := -1
+	for i, u := range utxos {
+		if u.Satoshis >= stake && (best < 0 || u.Satoshis > utxos[best].Satoshis) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return nil, utxos
+	}
+	rest := make([]*UTXO, 0, len(utxos)-1)
+	rest = append(rest, utxos[:best]...)
+	rest = append(rest, utxos[best+1:]...)
+	return utxos[best], rest
+}
+
+// spendAndAppend returns utxos with the spent outpoint removed and change
+// appended. A transaction consumes exactly the outputs it names, so every other
+// tracked output must survive it (F-0220); replacing the whole list orphaned
+// them while they still sat at the owner's address on chain.
+func spendAndAppend(utxos []*UTXO, spent *UTXO, change ...*UTXO) []*UTXO {
+	out := make([]*UTXO, 0, len(utxos)+len(change))
+	for _, u := range utxos {
+		if spent != nil && u.Txid == spent.Txid && u.Vout == spent.Vout {
+			continue
+		}
+		out = append(out, u)
+	}
+	return append(out, change...)
+}
+
+func sumUTXOs(utxos []*UTXO) int64 {
+	var total int64
+	for _, u := range utxos {
+		total += int64(u.Satoshis)
+	}
+	return total
+}
+
 // R-152: see stateResponse.
 func findNextActivePlayer(game *GameState, current int) int {
 	for i := current + 1; i < game.NumPlayers; i++ {
@@ -550,9 +609,13 @@ func findNextActivePlayer(game *GameState, current int) int {
 func handleAction(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -623,9 +686,13 @@ func handleAction(w http.ResponseWriter, r *http.Request) {
 func handleDealer(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 
@@ -803,18 +870,19 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 
 	for i := 0; i < game.NumPlayers; i++ {
 		if game.Players[i].SettleTxid != "" {
-			utxos, _ := findAllUTXOs(game.Players[i].SettleTxid, game.PlayerWallets[i].P2PKH)
+			// F-0220: the payouts are the outputs of the settle tx this app
+			// built, not the result of a lookup that can fail.
+			settleHex := game.Contracts[i].SettleTxHex
+			utxos, _ := outputsPaying(settleHex, game.PlayerWallets[i].P2PKH)
 			if len(utxos) > 0 {
-				game.PlayerUTXOs[i] = utxos[0]
-				game.PlayerWallets[i].Balance = int64(utxos[0].Satoshis)
-				if game.PlayerUTXOs[i] != nil && game.Players[i].Outcome == "push" {
-					old := game.PlayerUTXOs[i]
-					game.PlayerWallets[i].Balance = int64(old.Satoshis)
-				}
+				// F-0076: the payout joins the seat's holdings. It used to
+				// replace them, orphaning the funding change UTXO.
+				game.PlayerUTXOs[i] = append(game.PlayerUTXOs[i], utxos...)
+				game.PlayerWallets[i].Balance = sumUTXOs(game.PlayerUTXOs[i])
 				game.Players[i].Balance = game.PlayerWallets[i].Balance
 			}
 
-			houseUtxos, _ := findAllUTXOs(game.Players[i].SettleTxid, game.House.P2PKH)
+			houseUtxos, _ := outputsPaying(settleHex, game.House.P2PKH)
 			if len(houseUtxos) > 0 {
 				game.HouseUTXOs = append(game.HouseUTXOs, houseUtxos...)
 				total := int64(0)
@@ -831,7 +899,8 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 
 	if len(game.HouseUTXOs) > 0 {
 		auditJSON, _ := json.Marshal(game.LastAudit)
-		auditTxHex, err := buildOpReturnTx(game.House, game.HouseUTXOs[0], auditJSON)
+		auditInput, _ := takeFundingUTXO(game.HouseUTXOs, 0)
+		auditTxHex, err := buildOpReturnTx(game.House, auditInput, auditJSON)
 		if err == nil {
 			auditTxid, err := broadcastTx(auditTxHex)
 			if err == nil {
@@ -842,12 +911,14 @@ func handleDealer(w http.ResponseWriter, r *http.Request) {
 					Type:    "commit",
 				})
 
-				changeUTXOs, _ := findAllUTXOs(auditTxid, game.House.P2PKH)
-				if len(changeUTXOs) > 0 {
-					game.HouseUTXOs = changeUTXOs
-					game.House.Balance = int64(changeUTXOs[0].Satoshis)
-					game.HouseBal = game.House.Balance
-				}
+				// F-0220: the audit tx spends only auditInput; every other
+				// house output (settle payouts, extra funding) stays tracked.
+				// The change is read from the tx built above, so a failed
+				// lookup cannot drop the spent bankroll without replacing it.
+				changeUTXOs, _ := outputsPaying(auditTxHex, game.House.P2PKH)
+				game.HouseUTXOs = spendAndAppend(game.HouseUTXOs, auditInput, changeUTXOs...)
+				game.House.Balance = sumUTXOs(game.HouseUTXOs)
+				game.HouseBal = game.House.Balance
 			}
 		}
 
@@ -897,7 +968,7 @@ func buildAuditData(game *GameState) *AuditData {
 func handleAudit(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
+	game := readSessionFor(w, r)
 	game.mu.Lock()
 	defer game.mu.Unlock()
 
@@ -918,7 +989,7 @@ func handleTx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := rpcCall("getrawtransaction", txid, true)
+	result, err := rpcCallContext(r.Context(), "getrawtransaction", txid, true)
 	if err != nil {
 		jsonError(w, fmt.Sprintf("getrawtransaction: %v", err), 500)
 		return
@@ -931,9 +1002,13 @@ func handleTx(w http.ResponseWriter, r *http.Request) {
 func handleNewRound(w http.ResponseWriter, r *http.Request) {
 	// R-152: resolve this visitor's game. The package-level singleton is gone,
 	// so a handler that forgets this does not compile.
-	game := sessionFor(w, r)
 	if r.Method != "POST" {
 		jsonError(w, "POST only", 405)
+		return
+	}
+	game, release := acquireSession(w, r)
+	defer release()
+	if game == nil {
 		return
 	}
 

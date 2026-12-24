@@ -41,7 +41,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, static_method_message,
+    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
     unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
@@ -65,6 +65,11 @@ pub fn parse_python(source: &str, file_name: Option<&str>) -> ParseResult {
             errors: vec![Diagnostic::error(sse.to_string(), None)],
             source_size_err: Some(sse),
         };
+    }
+    // X-0008: the dispatcher's separator refusal, here too (a lone CR stays
+    // allowed on this surface).
+    if let Some(r) = super::parser::separator_guard_result(source) {
+        return r;
     }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
@@ -533,11 +538,51 @@ fn scan_py_quoted(chars: &[char], start: usize, quote: char) -> (&[char], usize,
 /// Returns the tokens and, index for index, the (1-based line, 1-based
 /// column — the AST convention; codegen/emit.rs converts) where each one
 /// starts (F-337).
+/// F-0185: only whitespace or a `#` comment may follow a closing triple quote
+/// on its line. The tokenizer skips such lines whole, so any code there would
+/// otherwise be dropped silently (e.g. `"""doc"""; assert_(...)`).
+/// `after_close` is the byte offset just past the closing quotes.
+/// Whitespace here is ' ' and '\t' only (the same set in every tier); any
+/// other character, Unicode spaces included, is refused.
+fn refuse_code_after_close(line: &str, after_close: usize, file: &str, line_num: usize, errors: &mut Vec<Diagnostic>) {
+    let bytes = line.as_bytes();
+    let mut byte_col = after_close;
+    while byte_col < bytes.len() && (bytes[byte_col] == b' ' || bytes[byte_col] == b'\t') {
+        byte_col += 1;
+    }
+    if byte_col < bytes.len() && bytes[byte_col] != b'#' {
+        let col = line[..byte_col].chars().count();
+        errors.push(lex_error(PY_STATEMENT_LINE_BREAK, file, line_num, col));
+    }
+}
+
+/// X-0006: replace every `\r` not followed by `\n` with `\n`.
+fn normalize_lone_cr(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.contains('\r') {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' && chars.peek() != Some(&'\n') {
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Token>, Vec<(usize, usize)>) {
     let mut tokens = Vec::new();
     let mut positions: Vec<(usize, usize)> = Vec::new();
     let mut at: (usize, usize) = (1, 0);
-    let lines: Vec<&str> = source.split('\n').collect();
+    // X-0006: a lone CR (not followed by LF) is a line break, as in CPython
+    // and the Go, Python, Zig and Java tiers. Splitting on '\n' alone let a
+    // lone CR extend a `#` comment over the next statement, which was then
+    // dropped. LF and CRLF sources are unchanged by this rewrite.
+    let normalized = normalize_lone_cr(source);
+    let lines: Vec<&str> = normalized.split('\n').collect();
     let mut indent_stack: Vec<usize> = vec![0];
     let mut paren_depth: usize = 0;
     // When Some(c), we're inside a multi-line triple-quoted string and c is
@@ -561,7 +606,8 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
         // until we find the closing triple-quote.
         if let Some(q) = in_triple_quote {
             let needle: String = std::iter::repeat(q).take(3).collect();
-            if line.contains(&needle) {
+            if let Some(close_at) = line.find(&needle) {
+                refuse_code_after_close(line, close_at + 3, file, line_num, errors);
                 in_triple_quote = None;
             }
             continue;
@@ -579,8 +625,10 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
             let needle: String = std::iter::repeat(q).take(3).collect();
             // Check for closing triple-quote on the same line (after the opener)
             let after_open = &stripped[3..];
-            if after_open.contains(&needle) {
+            if let Some(close_rel) = after_open.find(&needle) {
                 // Single-line docstring
+                let after_close = (line.len() - stripped.len()) + 3 + close_rel + 3;
+                refuse_code_after_close(line, after_close, file, line_num, errors);
             } else {
                 // Multi-line docstring
                 in_triple_quote = Some(q);
@@ -617,7 +665,10 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> (Vec<Toke
         }
 
         // Tokenize the content of this line
-        let start_offset = chars.len() - stripped.len();
+        // F-0023: both sides in chars. `stripped.len()` is a UTF-8 byte count;
+        // subtracting it from a char count underflowed on multi-byte lines
+        // and the wrapped offset skipped the whole statement.
+        let start_offset = chars.len() - stripped.chars().count();
         let mut pos = start_offset;
 
         while pos < chars.len() {
@@ -1011,6 +1062,14 @@ struct PyParser<'a> {
     /// Snapshot/restored around if-branches and loop bodies exactly as the
     /// Ruby parser's `declared_locals`.
     declared_locals: std::collections::HashSet<String>,
+    /// F-0035: the current method's parameters (AST names).
+    method_params: std::collections::HashSet<String>,
+    /// F-0428 (round 2): every `for` loop variable of the class (AST name,
+    /// source spelling, location), checked against the property names once
+    /// the whole class is parsed.
+    loop_vars: Vec<(String, String, SourceLocation)>,
+    /// F-0035: statement-list nesting; 1 is the method body itself.
+    block_depth: usize,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
 }
@@ -1030,6 +1089,9 @@ impl<'a> PyParser<'a> {
             errors,
             idents: DeclaredIdents::default(),
             declared_locals: std::collections::HashSet::new(),
+            method_params: std::collections::HashSet::new(),
+            loop_vars: Vec::new(),
+            block_depth: 0,
             nest: NestingCounter::new(),
         }
     }
@@ -1066,13 +1128,18 @@ impl<'a> PyParser<'a> {
 
     /// N-046: the statement for `name = init` — an assignment when the method
     /// already bound `name`, otherwise a declaration.
-    fn bind_local(&mut self, name: String, var_type: Option<TypeNode>, init: Expression) -> Statement {
+    fn bind_local(&mut self, name: String, raw_name: &str, var_type: Option<TypeNode>, init: Expression) -> Statement {
         if self.declared_locals.contains(&name) {
             return Statement::Assignment {
                 target: Expression::Identifier { name, source_location: None },
                 value: init,
                 source_location: self.loc(),
             };
+        }
+        // F-0035: a block-local declaration that shadows a parameter is refused.
+        if self.block_depth > 1 && self.method_params.contains(&name) {
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(parameter_rebind_in_block_message(raw_name), Some(loc)));
         }
         self.declared_locals.insert(name.clone());
         Statement::VariableDecl {
@@ -1266,6 +1333,14 @@ impl<'a> PyParser<'a> {
             let loc = self.loc();
             let trailing = py_token_text(self.peek());
             self.errors.push(Diagnostic::error(unexpected_token_after_class_message(&trailing), Some(loc)));
+        }
+
+        // F-0428 (round 2): a loop variable named like a property (a bare
+        // name that is not a local reads the property on this surface).
+        for (name, raw, loc) in &self.loop_vars {
+            if properties.iter().any(|p| &p.name == name) {
+                self.errors.push(Diagnostic::error(loop_variable_rebind_message(raw), Some(loc.clone())));
+            }
         }
 
         // Auto-generate constructor if not provided
@@ -1499,6 +1574,7 @@ impl<'a> PyParser<'a> {
         self.expect(&Token::LParen);
         let params = self.parse_params();
         self.expect(&Token::RParen);
+        self.method_params = params.iter().map(|p| p.name.clone()).collect();
 
         // Optional return type annotation: -> Type
         let mut return_type = None;
@@ -1609,6 +1685,7 @@ impl<'a> PyParser<'a> {
     fn parse_statements(&mut self) -> Vec<Statement> {
         let mut stmts = Vec::new();
 
+        self.block_depth += 1;
         while *self.peek() != Token::Dedent && *self.peek() != Token::Eof {
             self.skip_newlines();
             if *self.peek() == Token::Dedent || *self.peek() == Token::Eof {
@@ -1621,6 +1698,7 @@ impl<'a> PyParser<'a> {
             self.expect_statement_end();
             self.skip_newlines();
         }
+        self.block_depth -= 1;
 
         stmts
     }
@@ -1812,8 +1890,17 @@ impl<'a> PyParser<'a> {
     fn parse_for_statement(&mut self) -> Statement {
         self.advance(); // consume 'for'
 
+        let var_loc = self.loc();
         let raw_var = self.expect_ident();
         let var_name = self.idents.declare(&raw_var, map_builtin_name(&raw_var));
+        // F-0428: Python keeps the loop variable bound after the loop; Rúnar
+        // scopes it to the body. A loop variable that names an existing local
+        // or parameter would leave reads after the loop on the old value.
+        if self.declared_locals.contains(&var_name) || self.method_params.contains(&var_name) {
+            self.errors.push(Diagnostic::error(loop_variable_rebind_message(&raw_var), Some(var_loc)));
+        } else {
+            self.loop_vars.push((var_name.clone(), raw_var.clone(), var_loc));
+        }
 
         self.expect(&Token::In);
         self.expect(&Token::Range);
@@ -2081,6 +2168,7 @@ impl<'a> PyParser<'a> {
 
         // Look ahead: if next token after ident is ':', it's a typed variable decl
         if self.tokens.get(self.pos + 1).map_or(false, |t| *t == Token::Colon) {
+            let decl_loc = self.loc();
             self.advance(); // consume ident
             self.advance(); // consume ':'
 
@@ -2091,12 +2179,17 @@ impl<'a> PyParser<'a> {
             let init = if self.match_tok(&Token::Eq) {
                 self.parse_expression()
             } else {
+                // F-0260: a bare annotation `fee: Bigint` binds nothing in
+                // Python and is refused (spec/grammar.md requires an
+                // initializer); the zero placeholder only keeps the AST
+                // well-formed after the error.
+                self.errors.push(Diagnostic::error(missing_initializer_message(&raw_name), Some(decl_loc)));
                 Expression::BigIntLiteral { value: BigInt::from(0) }
             };
 
             // N-046: rebinding a local of this method is an assignment in Python.
             let name = self.idents.declare(&raw_name, map_builtin_name(&raw_name));
-            return self.bind_local(name, Some(type_node), init);
+            return self.bind_local(name, &raw_name, Some(type_node), init);
         }
 
         // Check for simple name = expr pattern (no type annotation)
@@ -2106,7 +2199,7 @@ impl<'a> PyParser<'a> {
             let value = self.parse_expression();
             // N-046: rebinding a local of this method is an assignment in Python.
             let name = self.idents.declare(&raw_name, map_builtin_name(&raw_name));
-            return self.bind_local(name, None, value);
+            return self.bind_local(name, &raw_name, None, value);
         }
 
         // Parse as expression first
@@ -2727,7 +2820,12 @@ impl<'a> PyParser<'a> {
             Token::NumberLit(v) => Expression::BigIntLiteral { value: v },
             Token::TrueLit => Expression::BoolLiteral { value: true },
             Token::FalseLit => Expression::BoolLiteral { value: false },
-            Token::NoneLit => Expression::BigIntLiteral { value: BigInt::from(0) },
+            Token::NoneLit => {
+                // X-0014: None as a value is refused (it used to read as 0);
+                // the zero placeholder only keeps the AST well-formed.
+                self.errors.push(Diagnostic::error(PY_NONE_VALUE.to_string(), Some(lit_loc)));
+                Expression::BigIntLiteral { value: BigInt::from(0) }
+            }
             Token::HexStringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::StringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::SelfKw => {
@@ -2746,11 +2844,18 @@ impl<'a> PyParser<'a> {
                             self.advance(); // 'fromhex'
                             self.expect(&Token::LParen);
                             let str_loc = self.loc();
-                            let val = match self.advance() {
-                                Token::StringLit(s) => s,
-                                _ => {
+                            // F-0432: only a str literal, located at the argument.
+                            let val = match self.peek().clone() {
+                                Token::StringLit(s) => {
+                                    self.advance();
+                                    s
+                                }
+                                other => {
                                     self.errors
-                                        .push(Diagnostic::error("Expected string in bytes.fromhex()", None));
+                                        .push(Diagnostic::error(PY_FROMHEX_STRING_LITERAL, Some(str_loc.clone())));
+                                    if other != Token::RParen {
+                                        self.advance();
+                                    }
                                     String::new()
                                 }
                             };

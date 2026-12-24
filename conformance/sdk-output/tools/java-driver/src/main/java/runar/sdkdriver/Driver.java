@@ -17,9 +17,11 @@ import runar.lang.sdk.Inscription;
 import runar.lang.sdk.LocalSigner;
 import runar.lang.sdk.MockBRC100Wallet;
 import runar.lang.sdk.MockProvider;
+import runar.lang.sdk.MockSigner;
 import runar.lang.sdk.RunarArtifact;
 import runar.lang.sdk.RunarContract;
 import runar.lang.sdk.ScriptUtils;
+import runar.lang.sdk.TransactionBuilder;
 import runar.lang.sdk.UTXO;
 import runar.lang.sdk.UnsoundPrimitives;
 import runar.lang.sdk.WalletProvider;
@@ -41,7 +43,9 @@ import runar.lang.sdk.WalletProvider;
  *   }
  * </pre>
  * and prints {@link RunarContract#lockingScript()} on stdout with no
- * trailing newline.
+ * trailing newline. Without an inscription or walletDeploy it first checks
+ * that {@link TransactionBuilder#buildDeployTransaction} deploys that same
+ * script (F-0145), and exits non-zero with the reason on stderr if not.
  */
 public final class Driver {
 
@@ -102,7 +106,55 @@ public final class Driver {
             runWalletDeploy(contract, MiniJson.asObject(rawWalletDeploy));
         }
 
-        System.out.print(contract.lockingScript());
+        String lockingScript = contract.lockingScript();
+        if (rawInsc == null && rawWalletDeploy == null) {
+            checkDeployBuilder(artifact, ctorArgs, lockingScript);
+        }
+        System.out.print(lockingScript);
+    }
+
+    /**
+     * F-0145 — run the static deploy builder
+     * {@link TransactionBuilder#buildDeployTransaction} on the same artifact
+     * and args, and refuse (exit non-zero, reason on stderr) unless both the
+     * returned {@code lockingScriptHex} and output 0 of the signed deploy tx
+     * equal {@code lockingScript}. That makes every sdk-output
+     * {@code expected-locking.hex} a pin on the builder as well as on
+     * {@link RunarContract#lockingScript()}: the builder used to render a
+     * stateful artifact with no state section (a bare trailing {@code 6a}),
+     * which no fixture could see while this driver printed
+     * {@code lockingScript()} alone.
+     */
+    private static void checkDeployBuilder(
+        RunarArtifact artifact, List<Object> ctorArgs, String lockingScript
+    ) {
+        MockSigner signer = new MockSigner();
+        MockProvider provider = new MockProvider();
+        // Generous funding: the largest fixtures (SLH-DSA) are ~900 KB.
+        provider.addUtxo(signer.address(), new UTXO(
+            "cd".repeat(32), 0, 10_000_000_000L,
+            ScriptUtils.buildP2PKHScript(signer.address())
+        ));
+        TransactionBuilder.DeployResult r;
+        try {
+            r = TransactionBuilder.buildDeployTransaction(
+                artifact, ctorArgs, provider, signer, 1L, signer.address());
+        } catch (RuntimeException e) {
+            System.err.println("TransactionBuilder.buildDeployTransaction refused: " + e.getMessage());
+            System.exit(1);
+            return;
+        }
+        if (!lockingScript.equals(r.lockingScriptHex())) {
+            System.err.println("TransactionBuilder.buildDeployTransaction lockingScriptHex differs from "
+                + "RunarContract.lockingScript(): " + r.lockingScriptHex() + " vs " + lockingScript);
+            System.exit(1);
+        }
+        String out0 = DriverReadbackAccess.outputScript(r.txHex(), 0);
+        if (!lockingScript.equals(out0)) {
+            System.err.println("TransactionBuilder.buildDeployTransaction output 0 differs from "
+                + "RunarContract.lockingScript(): " + out0 + " vs " + lockingScript);
+            System.exit(1);
+        }
     }
 
     /**

@@ -1,0 +1,17 @@
+{
+  "fixture": "helper-loop-iterator-shadow",
+  "_note": "F-0165 (X-0011). The private helper's loop iterator and the caller's local are both named `i`. The liveLocal (1, 0, 1) reject is the input the pre-fix bytes accepted in all seven tiers: the per-lap cleanup dropped the caller's `i` by name and a dead residue answered `i === ex`. deadLocal pins the helperOuterReads half: its bytes moved but its verdicts did not, so its spends check the post-fix script still executes as the source.",
+  "goldenHashes": {
+    "expected-script.hex": "449b4b0a184029bf7429f70e5ac33acc5165adeaa0e4bce519392204fd4dcc9c",
+    "expected-ir.json": "b5e9772b156573198768bc8e93f7e133383001b8f7aa361519853ebd38129aee"
+  },
+  "constructorArgs": {},
+  "spends": [
+    { "method": "liveLocal", "args": ["1n", "0n", "2n"], "expect": "accept", "note": "i = 1 + 1 = 2 === ex, and the helper sum 0 === b" },
+    { "method": "liveLocal", "args": ["1n", "0n", "1n"], "expect": "reject", "note": "i = 2 != 1. The pre-fix script accepted this" },
+    { "method": "liveLocal", "args": ["1n", "1n", "2n"], "expect": "reject", "note": "near-miss: the helper sum 0 != b = 1" },
+    { "method": "deadLocal", "args": ["1n", "0n", "1n"], "expect": "accept", "note": "i = 1 === ex, and the helper sum 0 === b" },
+    { "method": "deadLocal", "args": ["1n", "0n", "2n"], "expect": "reject", "note": "near-miss: i = 1 != 2" },
+    { "method": "deadLocal", "args": ["1n", "1n", "1n"], "expect": "reject", "note": "near-miss: the helper sum 0 != b = 1" }
+  ]
+}

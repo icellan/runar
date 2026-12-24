@@ -3,13 +3,10 @@
 package integration
 
 import (
-	"encoding/hex"
 	"sync"
 	"testing"
 
 	"runar-integration/helpers"
-
-	"github.com/bsv-blockchain/go-sdk/script"
 
 	runar "github.com/icellan/runar/packages/runar-go"
 )
@@ -157,37 +154,46 @@ func TestCovenantVault_WrongOutput_Rejected(t *testing.T) {
 
 	contract := deployCovenantVault(t, owner, recipient, minAmount)
 
-	utxo := helpers.SDKUtxoToHelper(contract.GetCurrentUtxo())
-
-	// Build TX with wrong output: send to OWNER instead of RECIPIENT.
-	// The covenant expects output to recipient — this should fail the
-	// hash256(expectedOutput) == extractOutputHash(txPreimage) check.
-	wrongScript := owner.P2PKHScript()
-	spendTx, err := helpers.BuildSpendTx(utxo, wrongScript, minAmount)
+	// spend(sig, txPreimage) through the SDK, exactly as
+	// TestCovenantVault_ValidSpend does it, signed by the OWNER in both arms.
+	// The one variable is the output script (F-0013):
+	//
+	//   1. paying the OWNER instead of the registered recipient — the node
+	//      must refuse it with a script failure;
+	//   2. paying the RECIPIENT, from the same UTXO — the node must accept it.
+	//
+	// The owner's signature and the preimage are valid for their own
+	// transaction in both arms, so arm 1 can only fail on
+	// hash256(expectedOutput) === extractOutputHash(txPreimage). This negative
+	// used to hand-build a pre-BUG-100 unlock (extra OP_PUSH_TX signature
+	// push, untrimmed preimage) that was refused for the correct output too.
+	//
+	// Not proven: the node's reason text is the generic script-verify failure,
+	// so the guard is isolated by the differential, not by the message. A
+	// wrong AMOUNT to the right recipient is not exercised.
+	provider := helpers.NewBatchRPCProvider()
+	defer provider.MineAll()
+	signer, err := helpers.SDKSignerFromWallet(owner)
 	if err != nil {
-		t.Fatalf("build spend: %v", err)
+		t.Fatalf("signer: %v", err)
+	}
+	spendTo := func(scriptHex string) error {
+		_, _, callErr := contract.Call(
+			"spend",
+			[]interface{}{nil, nil}, // sig + txPreimage — auto-computed by SDK
+			provider, signer,
+			&runar.CallOptions{TerminalOutputs: []runar.TerminalOutput{
+				{ScriptHex: scriptHex, Satoshis: minAmount},
+			}},
+		)
+		return callErr
 	}
 
-	sigHex, err := helpers.SignInput(spendTx, 0, owner.PrivKey)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
+	before := provider.BroadcastAttempts
+	if bad := helpers.CheckNodeRejected(provider, before, spendTo(owner.P2PKHScript()), helpers.ScriptVerifyFailed); bad != nil {
+		t.Fatalf("SECURITY: a spend paying the owner instead of the recipient was not rejected by the node: %v", bad)
 	}
-	sigBytes, _ := hex.DecodeString(sigHex)
-
-	opPushTxSigHex, preimageHex, err := helpers.SignOpPushTx(spendTx, 0)
-	if err != nil {
-		t.Fatalf("op_push_tx: %v", err)
+	if err := spendTo(recipient.P2PKHScript()); err != nil {
+		t.Fatalf("positive control: the same spend paying the recipient must be accepted, got: %v", err)
 	}
-	opPushTxSigBytes, _ := hex.DecodeString(opPushTxSigHex)
-	preimageBytes, _ := hex.DecodeString(preimageHex)
-
-	// Unlocking script order: <opPushTxSig> <sig> <txPreimage>
-	unlockHex := helpers.EncodePushBytes(opPushTxSigBytes) +
-		helpers.EncodePushBytes(sigBytes) +
-		helpers.EncodePushBytes(preimageBytes)
-
-	unlockScript, _ := script.NewFromHex(unlockHex)
-	spendTx.Inputs[0].UnlockingScript = unlockScript
-
-	helpers.AssertTxRejected(t, spendTx.Hex())
 }

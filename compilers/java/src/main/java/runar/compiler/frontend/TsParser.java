@@ -73,6 +73,11 @@ public final class TsParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         List<CommentInfo> comments = new ArrayList<>();
         List<String> lex = new ArrayList<>();
         List<Token> tokens = tokenize(source, comments, filename, lex);
@@ -122,6 +127,20 @@ public final class TsParser {
      * F-064: statement keywords the TS reference refuses, mapped to the
      * ts.SyntaxKind name its "Unsupported statement kind" diagnostic reports.
      */
+    /**
+     * F-0037: TypeScript keyword and literal types. None takes type
+     * arguments, so a {@code <} after one is the less-than operator. Measured
+     * against the TS tier: {@code a as K < b} compiles to {@code a < b} for
+     * each (and {@code number} is refused, N-359).
+     */
+    private static final java.util.Set<String> TS_KEYWORD_TYPES = java.util.Set.of(
+        "bigint", "boolean", "number", "string", "any", "unknown", "never", "void",
+        "object", "symbol", "undefined", "null", "this", "true", "false");
+
+    /** F-0037: type operators that precede a type inside a type argument list. */
+    private static final java.util.Set<String> TS_TYPE_PREFIX_OPERATORS =
+        java.util.Set.of("typeof", "keyof", "readonly", "unique", "infer");
+
     private static final java.util.Map<String, String> UNSUPPORTED_STATEMENT_KEYWORDS = java.util.Map.ofEntries(
         java.util.Map.entry("while", "WhileStatement"),
         java.util.Map.entry("do", "DoStatement"),
@@ -769,6 +788,8 @@ public final class TsParser {
             // Other classes are ignored wherever they sit. Each valid class after
             // the first is an error, and the LAST valid class is the one parsed.
             List<Integer> valid = new ArrayList<>(); // token index of each valid `class` keyword
+            // F-0193: token index just past each valid class's balanced body.
+            java.util.Map<Integer, Integer> classEnd = new java.util.HashMap<>();
             while (!check(TOK_EOF)) {
                 if (checkIdent("import")) {
                     skipImport();
@@ -799,6 +820,7 @@ public final class TsParser {
                     // Skip the rest of the header and the balanced class body.
                     skipStatement();
                     if (base != null && VALID_BASE_CLASSES.contains(base)) {
+                        classEnd.put(classPos, pos);
                         // The TS reference locates a declaration at its first
                         // token (`export` included).
                         if (!valid.isEmpty()) {
@@ -818,8 +840,17 @@ public final class TsParser {
                     "No class extending SmartContract, StatefulSmartContract, or UnsafeSmartContract found"));
             }
 
-            pos = valid.get(valid.size() - 1);
-            return parseClass();
+            int last = valid.get(valid.size() - 1);
+            pos = last;
+            ContractNode contract = parseClass();
+            // F-0193: the member loop must end at the class's own `}`. A member
+            // it misread can close the class early and leave later members
+            // unread; refuse that instead of compiling without them.
+            if (pos != classEnd.get(last)) {
+                Token t = peek();
+                addError(LexDiag.at(fileName, t.line, t.col, "Declaration or statement expected, got '" + t.value + "'"));
+            }
+            return contract;
         }
 
         void skipImport() {
@@ -847,6 +878,14 @@ public final class TsParser {
                     advance();
                 } else if (t.kind == TOK_RBRACE) {
                     if (depth <= 0) {
+                        // F-0037: a `}` that closes nothing. Every caller is
+                        // the top-level loop, which calls again until the end
+                        // of the file, so returning here without consuming it
+                        // looped forever. Refuse it, as the TS tier does, and
+                        // move on.
+                        addError(String.format(
+                            "line %d: Declaration or statement expected, got '}'", t.line));
+                        advance();
                         return;
                     }
                     depth--;
@@ -966,6 +1005,19 @@ public final class TsParser {
                 } else if (checkIdent("readonly")) {
                     isReadonly = true;
                     advance();
+                } else if ((checkIdent("async") || checkIdent("override")) && pos + 1 < tokens.size()
+                        && (tokens.get(pos + 1).kind == TOK_IDENT || tokens.get(pos + 1).kind == TOK_STAR)
+                        && tokens.get(pos + 1).line == peek().line) {
+                    // F-0193: `async` / `override` do not change a method (the
+                    // TS reference keeps it; on a line of their own TS reads them
+                    // as a property name). Read as the member NAME, they sent
+                    // the member to the skipper, which swallowed every later
+                    // member.
+                    advance();
+                } else if (check(TOK_STAR) && pos + 1 < tokens.size() && tokens.get(pos + 1).kind == TOK_IDENT
+                        && tokens.get(pos + 1).line == peek().line) {
+                    // F-0193: the generator `*` does not change a method either.
+                    advance();
                 } else {
                     break;
                 }
@@ -975,8 +1027,34 @@ public final class TsParser {
                 return parseConstructorMethod(location);
             }
 
-            if (peek().kind != TOK_IDENT) {
+            // F-0193 / F-0255: a get/set accessor is not a contract method (the
+            // TS reference's getMethods() returns none). It is skipped exactly,
+            // so it never ends the parse of the members after it. A `public`
+            // one is refused: its author means a spending path, which would
+            // silently not exist.
+            if ((checkIdent("get") || checkIdent("set")) && pos + 1 < tokens.size()
+                    && tokens.get(pos + 1).kind == TOK_IDENT) {
                 advance();
+                String accessorName = advance().value;
+                if (visibility.equals("public")) {
+                    addError(LexDiag.at(fileName, location.line(), location.column(),
+                        LexDiag.publicAccessor(accessorName)));
+                }
+                skipAccessorRest(location, accessorName);
+                return null;
+            }
+
+            if (peek().kind != TOK_IDENT) {
+                // F-0193: a member that does not start with a name (a string,
+                // number or computed name, a stray token) is refused. Skipping
+                // it silently one token at a time let its `}` end the class.
+                Token t = advance();
+                // F-0176: a quoted, numeric or computed name gets the shared
+                // sentence (the TS and Go tiers used to accept such a property).
+                String message = (t.kind == TOK_STRING || t.kind == TOK_NUMBER || t.kind == TOK_LBRACKET)
+                    ? LexDiag.NON_IDENTIFIER_MEMBER_NAME
+                    : LexDiag.unsupportedMember(t.value);
+                addError(LexDiag.at(fileName, location.line(), location.column(), message));
                 return null;
             }
 
@@ -993,14 +1071,14 @@ public final class TsParser {
                 return parseMethod(memberName, visibility, location, leadingComments);
             }
 
-            if (isStatic) {
-                // Not a method: keep the pre-N-050 handling of a static member.
-                skipToNextMember();
-                return null;
+            // F-0193: `x?: T` and `x!: T` are the property `x: T`, as in TS.
+            if ((check(TOK_QUESTION) || check(TOK_BANG)) && pos + 1 < tokens.size()
+                    && tokens.get(pos + 1).kind == TOK_COLON) {
+                advance();
             }
 
             // Property: name: Type
-            if (check(TOK_COLON) || check(TOK_SEMICOLON)) {
+            if (!isStatic && (check(TOK_COLON) || check(TOK_SEMICOLON) || check(TOK_ASSIGN))) {
                 propertyComments.addAll(leadingInfos);
             }
             if (check(TOK_COLON)) {
@@ -1014,6 +1092,11 @@ public final class TsParser {
                 }
 
                 skipSemicolons();
+                if (isStatic) {
+                    // Not a method: keep the pre-N-050 handling of a static
+                    // member (dropped), but parsed exactly (F-0193).
+                    return null;
+                }
                 // Issue #109: a `/** @embedAlways */` (or `// @embedAlways`)
                 // directive immediately preceding the field opts it out of DCE.
                 boolean embedAlways = EMBED_ALWAYS_RE.matcher(leadingComments).find();
@@ -1042,8 +1125,139 @@ public final class TsParser {
                 );
             }
 
+            // F-0193: property with no type annotation and an initializer
+            // (`x = 1n`, with or without `;`). Refused, as in TS; parsed
+            // exactly so a missing `;` does not take the next member with it.
+            if (check(TOK_ASSIGN)) {
+                advance();
+                Expression initializer = parseExpression();
+                skipSemicolons();
+                addError(LexDiag.at(fileName, location.line(), location.column(),
+                    String.format("property '%s' must have an explicit type annotation", memberName)));
+                return new PropertyNode(
+                    memberName,
+                    new CustomType("unknown"),
+                    isReadonly,
+                    initializer,
+                    location,
+                    null
+                );
+            }
+
+            // F-0193: any other member shape is refused, and the skip after it
+            // stops at the end of that one member.
+            addError(LexDiag.at(fileName, location.line(), location.column(),
+                LexDiag.unsupportedMember(memberName)));
             skipToNextMember();
             return null;
+        }
+
+        /** Skip one bracket group; the current token is its opener. */
+        void skipBalanced() {
+            int depth = 0;
+            while (!check(TOK_EOF)) {
+                Token tok = peek();
+                int kind = tok.kind;
+                // F-0193: `public` / `private` / `protected` followed by a name
+                // or `*` inside an accessor's brackets starts a class member
+                // (class bodies are strict code, where those words are
+                // reserved), so the accessor was not closed before it. Refused:
+                // skipping it would drop the member.
+                if (kind == TOK_IDENT
+                        && (tok.value.equals("public") || tok.value.equals("private") || tok.value.equals("protected"))
+                        && pos + 1 < tokens.size()
+                        && (tokens.get(pos + 1).kind == TOK_IDENT || tokens.get(pos + 1).kind == TOK_STAR)) {
+                    addError(LexDiag.at(fileName, tok.line, tok.col, LexDiag.memberInAccessor(tok.value)));
+                }
+                if (kind == TOK_LPAREN || kind == TOK_LBRACKET || kind == TOK_LBRACE) {
+                    depth++;
+                } else if (kind == TOK_RPAREN || kind == TOK_RBRACKET || kind == TOK_RBRACE) {
+                    depth--;
+                    if (depth <= 0) {
+                        advance();
+                        return;
+                    }
+                }
+                advance();
+            }
+        }
+
+        /** F-0193: words that can stand before a type (so a `{` after them opens an object type). */
+        private static final java.util.Set<String> TYPE_PREFIX_WORDS = java.util.Set.of(
+            "keyof", "typeof", "readonly", "unique", "infer", "asserts", "is", "extends", "new", "abstract");
+
+        /** F-0193: can {@code t} be the last token of a TypeScript type? */
+        private static boolean endsType(Token t) {
+            if (t.kind == TOK_IDENT) {
+                return !TYPE_PREFIX_WORDS.contains(t.value);
+            }
+            return t.kind == TOK_RPAREN || t.kind == TOK_RBRACKET || t.kind == TOK_GT || t.kind == TOK_RSHIFT
+                || t.kind == TOK_RBRACE || t.kind == TOK_STRING || t.kind == TOK_NUMBER;
+        }
+
+        /**
+         * F-0193: skip a get/set accessor after its name: the parameter list,
+         * an optional return type, and one body, a {@code ;}, or nothing at a
+         * line break (ASI) or before the class's {@code }}.
+         *
+         * <p>The return-type scan stops at the first token no type can take
+         * after the one before it: a {@code {} after a token that can end a
+         * type is the body; a token on a later line, or an identifier right
+         * after a type, starts the next member. A {@code {} after anything
+         * else ({@code :}, {@code |}, {@code &}, {@code =>}, {@code <},
+         * {@code ,}, {@code ?}, {@code (}, {@code keyof}, {@code is},
+         * {@code readonly}, ...) opens an object type. Whatever it cannot
+         * place is refused, never skipped silently.
+         */
+        void skipAccessorRest(SourceLocation location, String name) {
+            if (!check(TOK_LPAREN)) {
+                addError(LexDiag.at(fileName, location.line(), location.column(), LexDiag.unsupportedMember(name)));
+                skipToNextMember();
+                return;
+            }
+            skipBalanced();
+            Token prev = tokens.get(pos - 1);
+            if (check(TOK_COLON)) {
+                prev = advance();
+                while (!check(TOK_EOF)) {
+                    Token t = peek();
+                    int kind = t.kind;
+                    if (endsType(prev)
+                            && ((t.line > prev.line && kind != TOK_PIPE && kind != TOK_AMP)
+                                || (kind == TOK_IDENT && !t.value.equals("is") && !t.value.equals("extends")))) {
+                        break;
+                    }
+                    if (kind == TOK_LPAREN || kind == TOK_LBRACKET) {
+                        skipBalanced();
+                        prev = tokens.get(pos - 1);
+                    } else if (kind == TOK_LBRACE) {
+                        if (endsType(prev)) {
+                            break;
+                        }
+                        skipBalanced();
+                        prev = tokens.get(pos - 1);
+                    } else if (kind == TOK_SEMICOLON || kind == TOK_RBRACE) {
+                        break;
+                    } else {
+                        prev = advance();
+                    }
+                }
+            }
+            Token t = peek();
+            if (t.kind == TOK_LBRACE && endsType(prev)) {
+                skipBalanced();
+                if (check(TOK_LBRACE)) {
+                    addError(LexDiag.at(fileName, location.line(), location.column(), LexDiag.unsupportedMember(name)));
+                }
+            } else if (t.kind == TOK_SEMICOLON) {
+                advance();
+            } else if (endsType(prev) && (t.line > prev.line || t.kind == TOK_RBRACE)) {
+                // A body-less accessor ended by a line break or the class's `}`.
+                return;
+            } else {
+                addError(LexDiag.at(fileName, location.line(), location.column(), LexDiag.unsupportedMember(name)));
+                skipToNextMember();
+            }
         }
 
         void skipToNextMember() {
@@ -1059,6 +1273,12 @@ public final class TsParser {
                     }
                     depth--;
                     advance();
+                    if (depth == 0) {
+                        // F-0193: the `}` that ends this member's body ends the
+                        // member. Running on to the next depth-0 `;` swallowed
+                        // every later member.
+                        return;
+                    }
                 } else if (t.kind == TOK_SEMICOLON && depth == 0) {
                     advance();
                     return;
@@ -1176,16 +1396,39 @@ public final class TsParser {
             List<ParamNode> params = new ArrayList<>();
 
             while (!check(TOK_RPAREN) && !check(TOK_EOF)) {
+                // F-0108: constructor parameter properties (`public x: T`,
+                // `readonly x: T`, ...) and optional `x?: T` used to be
+                // accepted with the modifier / `?` silently dropped.
+                // spec/grammar.md §7 allows only `Identifier ':' Type`.
+                List<String> modifiers = new ArrayList<>();
                 while (peek().kind == TOK_IDENT
                     && (peek().value.equals("public") || peek().value.equals("private")
                         || peek().value.equals("protected") || peek().value.equals("readonly"))) {
-                    advance();
+                    modifiers.add(advance().value);
                 }
 
                 Token nameTok = expect(TOK_IDENT);
                 String paramName = nameTok.value;
 
-                match(TOK_QUESTION);
+                if (paramName.equals("this")) {
+                    // F-0108: a TS `this: T` parameter is not a real argument;
+                    // it used to become an ABI parameter named `this`.
+                    addError(String.format(
+                        "line %d: 'this' parameter is not supported in Rúnar contracts", nameTok.line));
+                }
+
+                if (!modifiers.isEmpty()) {
+                    addError(String.format(
+                        "line %d: parameter '%s': parameter modifiers (%s) are not supported in Rúnar contracts; "
+                            + "declare the property and assign it in the constructor",
+                        nameTok.line, paramName, String.join(" ", modifiers)));
+                }
+
+                if (match(TOK_QUESTION)) {
+                    addError(String.format(
+                        "line %d: parameter '%s': optional parameters ('?') are not supported in Rúnar contracts",
+                        nameTok.line, paramName));
+                }
 
                 TypeNode typ = null;
                 if (match(TOK_COLON)) {
@@ -1254,8 +1497,13 @@ public final class TsParser {
                 return new CustomType(name);
             }
 
-            // Generic types we don't support — skip type args
-            if (check(TOK_LT)) {
+            // Generic types we don't support — skip type args. F-0037: a
+            // TypeScript keyword type takes no type arguments, so the `<`
+            // after one is the less-than operator (`a as bigint < b` is
+            // `(a as bigint) < b`).
+            // Nor does a `<` on a later line open type arguments
+            // (TypeScript's rule).
+            if (check(TOK_LT) && !TS_KEYWORD_TYPES.contains(name) && peek().line == tok.line) {
                 skipTypeArgs();
             }
 
@@ -1279,16 +1527,82 @@ public final class TsParser {
             return parseTsTypeName(name);
         }
 
+        /**
+         * Skip a {@code <...>} type argument list.
+         *
+         * <p>F-0037: the skip is bounded by the shape of a type list. It used
+         * to count only {@code <} and {@code >}, so
+         * {@code a as Foo < b; assert(...); c > d} deleted every token up to
+         * the next {@code >}, statements included. Now a token that cannot
+         * continue a type list is an error and is not consumed:
+         * <ul>
+         *   <li>outside brackets, two operands may not be adjacent, and
+         *       {@code (} or <code>{</code> may not follow an operand (no
+         *       call, no next statement);</li>
+         *   <li>{@code (...)} holds no nested {@code (}, and no bracket group
+         *       holds a {@code (};</li>
+         *   <li>{@code ;} is legal only directly inside <code>{...}</code>;
+         *       brackets must balance;</li>
+         *   <li>no operator, {@code =}, {@code >>} or {@code >=} anywhere.</li>
+         * </ul>
+         */
         void skipTypeArgs() {
             if (!match(TOK_LT)) {
                 return;
             }
-            int depth = 1;
-            while (depth > 0 && !check(TOK_EOF)) {
-                if (check(TOK_LT)) {
-                    depth++;
-                } else if (check(TOK_GT)) {
-                    depth--;
+            int angle = 1;
+            java.util.ArrayDeque<Integer> groups = new java.util.ArrayDeque<>();
+            boolean operand = false;
+            while (angle > 0) {
+                Token tok = peek();
+                int k = tok.kind;
+                boolean ok;
+                if (!groups.isEmpty()) {
+                    int open = groups.peek();
+                    if (k == TOK_LBRACKET || k == TOK_LBRACE) {
+                        ok = true;
+                        groups.push(k);
+                    } else if (k == TOK_RPAREN || k == TOK_RBRACKET || k == TOK_RBRACE) {
+                        ok = (open == TOK_LPAREN && k == TOK_RPAREN)
+                            || (open == TOK_LBRACKET && k == TOK_RBRACKET)
+                            || (open == TOK_LBRACE && k == TOK_RBRACE);
+                        groups.pop();
+                        operand = true;
+                    } else if (k == TOK_SEMICOLON) {
+                        ok = open == TOK_LBRACE;
+                    } else {
+                        ok = k == TOK_IDENT || k == TOK_NUMBER || k == TOK_STRING || k == TOK_COMMA
+                            || k == TOK_DOT || k == TOK_PIPE || k == TOK_AMP || k == TOK_COLON
+                            || k == TOK_QUESTION || k == TOK_ARROW || k == TOK_LT || k == TOK_GT;
+                    }
+                } else if (k == TOK_IDENT || k == TOK_NUMBER || k == TOK_STRING) {
+                    ok = !operand;
+                    operand = !(k == TOK_IDENT && TS_TYPE_PREFIX_OPERATORS.contains(tok.value));
+                } else if (k == TOK_LPAREN || k == TOK_LBRACE) {
+                    ok = !operand;
+                    groups.push(k);
+                } else if (k == TOK_LBRACKET) {
+                    ok = true;
+                    groups.push(k);
+                } else if (k == TOK_LT) {
+                    ok = operand;
+                    angle++;
+                    operand = false;
+                } else if (k == TOK_GT) {
+                    ok = operand;
+                    angle--;
+                } else if (k == TOK_COMMA || k == TOK_PIPE || k == TOK_AMP || k == TOK_DOT
+                    || k == TOK_ARROW) {
+                    ok = operand;
+                    operand = false;
+                } else {
+                    ok = false;
+                }
+                if (!ok) {
+                    addError(String.format(
+                        "line %d: '>' expected to close the type argument list, got '%s'",
+                        tok.line, tok.value));
+                    return;
                 }
                 advance();
             }
@@ -1416,6 +1730,9 @@ public final class TsParser {
                 init = parseExpression();
             }
             if (init == null) {
+                // F-0260: refused, as the TS reference does; the zero
+                // placeholder only keeps the AST well-formed after the error.
+                addError(LexDiag.missingInitializer(locArg, varName));
                 init = new BigIntLiteral(BigInteger.ZERO);
             }
 

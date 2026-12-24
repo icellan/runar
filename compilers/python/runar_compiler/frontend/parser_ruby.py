@@ -37,7 +37,10 @@ from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_num
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
     UNTERMINATED_STRING_LITERAL,
+    dangling_ruby_method_directive_message,
     lex_error,
+    loop_variable_rebind_message,
+    parameter_rebind_in_block_message,
     static_method_message,
     unexpected_class_body_token_message,
     unexpected_token_after_class_message,
@@ -629,8 +632,12 @@ def _tokenize(source: str, lex: list | None = None, file_name: str = "") -> list
                 name_start = pos
                 while pos < len(line) and _is_ident_part(line[pos]):
                     pos += 1
-                # Ruby trailing ? or ! (e.g. empty?, include!)
-                if pos < len(line) and line[pos] in ("?", "!"):
+                # Ruby trailing ? or ! (e.g. empty?, include!). F-0133: a `!`
+                # followed by `=` is the `!=` operator, not part of the name
+                # (`x!=y` is `x != y` in Ruby).
+                if pos < len(line) and (
+                    line[pos] == "?" or (line[pos] == "!" and line[pos + 1:pos + 2] != "=")
+                ):
                     pos += 1
                 word = line[name_start:pos]
                 kw = _KEYWORDS.get(word)
@@ -728,10 +735,49 @@ class _RbParser:
         self._errors: list[str] = []
         # Track locally declared variables per method scope
         self._declared_locals: set[str] = set()
+        # F-0035: the current method's parameters (AST names), and the
+        # statement-list nesting (1 is the method body itself).
+        self._method_params: set[str] = set()
+        # F-0428 (round 2): every ``for`` loop variable of the class (AST
+        # name, source spelling), checked against the property names once the
+        # whole class is parsed.
+        self._loop_vars: list[tuple[str, str]] = []
+        self._block_depth = 0
         # F-017: (source spelling, Rúnar name) of every declared identifier.
         self._declared: list[tuple[str, str]] = []
         # F-213 measure (A): parse nesting (see input_limits.NestingCounter).
         self._nest = NestingCounter()
+        # X-0029: while a command-form assert argument is parsed, the index
+        # of its first token (else None), and the first keyword `or` / `and`
+        # met at parenthesis/bracket depth 0 of it. Ruby binds those looser
+        # than a command call (`assert x or y` is `(assert x) or y`), so they
+        # never belong to the argument; the keyword is refused after it.
+        self._cmd_assert_arg_start: int | None = None
+        self._cmd_assert_keyword: Token | None = None
+        # Bracket depth of tokens [start, _cmd_assert_scanned): each token is
+        # scanned once, so the check stays linear.
+        self._cmd_assert_scanned = 0
+        self._cmd_assert_depth = 0
+        # X-0030: True while a statement-level expression is parsed (nested
+        # _parse_expression calls are part of it), and whether the next
+        # statement-level expression is an assignment right-hand side.
+        self._kw_scan_active = False
+        self._kw_strict_next = False
+
+    def _note_cmd_assert_keyword(self) -> None:
+        """X-0029: record the keyword ``or`` / ``and`` at the current token
+        when it sits at depth 0 of a command-form assert argument."""
+        if self._cmd_assert_arg_start is None or self._cmd_assert_keyword is not None:
+            return
+        while self._cmd_assert_scanned < self._pos and self._cmd_assert_scanned < len(self._tokens):
+            kind = self._tokens[self._cmd_assert_scanned].kind
+            if kind in (TOK_LPAREN, TOK_LBRACKET):
+                self._cmd_assert_depth += 1
+            elif kind in (TOK_RPAREN, TOK_RBRACKET):
+                self._cmd_assert_depth -= 1
+            self._cmd_assert_scanned += 1
+        if self._cmd_assert_depth == 0:
+            self._cmd_assert_keyword = self._peek()
 
     def _declare(self, raw: str) -> str:
         """Convert a DECLARED identifier and record it for the F-017
@@ -873,6 +919,17 @@ class _RbParser:
         pending_param_types: dict[str, TypeNode] | None = None
         # N-093: ``runar_sighash`` flag specs awaiting the next ``def``.
         pending_sighash: list[str | None] = []
+        # F-0429: the pending ``runar_public`` / ``params`` directive. Only a
+        # ``def`` (or another directive) may follow it; anything else refuses it.
+        pending_directive: str | None = None
+
+        def refuse_dangling_directive() -> None:
+            nonlocal pending_directive, pending_visibility, pending_param_types
+            if pending_directive is not None:
+                self._errors.append(dangling_ruby_method_directive_message(pending_directive))
+            pending_directive = None
+            pending_visibility = None
+            pending_param_types = None
 
         while self._peek().kind not in (TOK_END, TOK_EOF):
             self._skip_newlines()
@@ -881,6 +938,7 @@ class _RbParser:
 
             # ``prop :name, Type [, readonly: true]``
             if self._check_ident("prop"):
+                refuse_dangling_directive()
                 prop = self._parse_prop(parent_class)
                 if prop is not None:
                     properties.append(prop)
@@ -903,6 +961,8 @@ class _RbParser:
 
             # ``runar_public [key: Type, ...]``
             if self._check_ident("runar_public"):
+                if pending_directive is None:
+                    pending_directive = "runar_public"
                 self._advance()  # 'runar_public'
                 pending_visibility = "public"
                 pending_param_types = self._parse_optional_param_types()
@@ -911,6 +971,8 @@ class _RbParser:
 
             # ``params key: Type, ...``
             if self._check_ident("params"):
+                if pending_directive is None:
+                    pending_directive = "params"
                 self._advance()  # 'params'
                 pending_param_types = self._parse_optional_param_types()
                 self._skip_newlines()
@@ -935,6 +997,7 @@ class _RbParser:
                     methods.append(method)
                 pending_visibility = None
                 pending_param_types = None
+                pending_directive = None
                 pending_sighash = []
                 self._skip_newlines()
                 continue
@@ -942,12 +1005,16 @@ class _RbParser:
             # Ruby's bare visibility markers are no-ops here (visibility comes
             # from ``runar_public``); examples/ruby uses them.
             if self._check_ident("private") or self._check_ident("public"):
+                refuse_dangling_directive()
                 self._advance()
                 continue
 
             # N-004: refuse anything else (an indented ``=begin`` lexes as ``=``).
             stray = self._advance()
             self._errors.append(unexpected_class_body_token_message(stray.value))
+
+        # F-0429: a ``runar_public`` / ``params`` with no ``def`` after it.
+        refuse_dangling_directive()
 
         # N-093: a ``runar_sighash`` with no ``def`` after it annotates nothing.
         for _ in pending_sighash:
@@ -956,6 +1023,13 @@ class _RbParser:
         # N-319: the class `end` is required; EOF here means it is missing.
         if not self._match(TOK_END):
             self._errors.append("unterminated class: missing closing 'end'")
+
+        # F-0428 (round 2): a loop variable named like a property (a bare
+        # name that is not a local reads the property on this surface).
+        prop_names = {p.name for p in properties}
+        for name, raw in self._loop_vars:
+            if name in prop_names:
+                self._errors.append(loop_variable_rebind_message(raw))
 
         # Auto-generate constructor if not provided
         if constructor is None:
@@ -1201,6 +1275,7 @@ class _RbParser:
             self._expect(TOK_RPAREN, ")")
         else:
             params = []
+        self._method_params = {p.name for p in params}
 
         self._skip_newlines()
 
@@ -1311,6 +1386,7 @@ class _RbParser:
         """Parse statements until ``end``, ``elsif``, ``else``, or EOF."""
         stmts: list[Statement] = []
 
+        self._block_depth += 1
         while self._peek().kind not in (
             TOK_END, TOK_ELSIF, TOK_ELSE, TOK_EOF
         ):
@@ -1322,6 +1398,7 @@ class _RbParser:
             if stmt is not None:
                 stmts.append(stmt)
             self._skip_newlines()
+        self._block_depth -= 1
 
         return stmts
 
@@ -1361,8 +1438,46 @@ class _RbParser:
         return None
 
     def _parse_assert_statement(self, loc: SourceLocation) -> Statement:
-        self._advance()  # 'assert'
-        expr = self._parse_expression()
+        kw = self._advance()  # 'assert'
+        # F-0186: `assert(` with no space is a call -- its argument is the
+        # parenthesised expression alone, as in Ruby, where `assert(x) || y`
+        # asserts only x. `assert (x) || y` and `assert x || y` are command
+        # calls whose argument is the whole expression.
+        open_tok = self._peek()
+        if (
+            open_tok.kind == TOK_LPAREN
+            and open_tok.line == kw.line
+            and open_tok.col == kw.col + len("assert")
+        ):
+            self._advance()
+            expr = self._parse_expression()
+            self._expect(TOK_RPAREN, ")")
+        else:
+            # X-0029: a command call. A keyword `or` / `and` at depth 0 of its
+            # argument is noted while parsing (_note_cmd_assert_keyword) and
+            # refused below at that keyword.
+            self._cmd_assert_arg_start = self._pos
+            self._cmd_assert_scanned = self._pos
+            self._cmd_assert_depth = 0
+            self._cmd_assert_keyword = None
+            try:
+                expr = self._parse_expression()
+            finally:
+                self._cmd_assert_arg_start = None
+        keyword = self._cmd_assert_keyword
+        self._cmd_assert_keyword = None
+        # Nothing may follow the argument on the same line except a block
+        # closer (`end` / `else` / `elsif`): a trailing operator, modifier or
+        # statement would otherwise apply to assert's result (or be
+        # mis-parsed as a block `if`), never to the condition.
+        nxt = keyword if keyword is not None else self._peek()
+        if keyword is not None or nxt.kind not in (TOK_NEWLINE, TOK_EOF, TOK_END, TOK_ELSE, TOK_ELSIF):
+            self._errors.append(
+                f"{self._file}:{nxt.line}:{nxt.col}: "
+                f"{unsupported_statement_message(nxt.value)}"
+            )
+            while self._peek().kind not in (TOK_NEWLINE, TOK_EOF):
+                self._advance()
         return ExpressionStmt(
             expr=CallExpr(
                 callee=Identifier(name="assert"),
@@ -1464,6 +1579,13 @@ class _RbParser:
 
         iter_tok = self._advance()  # loop variable name
         var_name = self._declare(iter_tok.value)
+        # F-0428: Ruby keeps the ``for`` variable bound after the loop; Rúnar
+        # scopes it to the body. A loop variable that names an existing local
+        # or parameter would leave reads after the loop on the old value.
+        if var_name in self._declared_locals or var_name in self._method_params:
+            self._errors.append(loop_variable_rebind_message(iter_tok.value))
+        else:
+            self._loop_vars.append((var_name, iter_tok.value))
 
         self._expect(TOK_IN, "in")
 
@@ -1513,7 +1635,16 @@ class _RbParser:
         self._match(TOK_DO)
         self._skip_newlines()
 
+        # Snapshot/restore _declared_locals around the loop body so locals declared inside
+        # the loop do not leak into the surrounding scope, and pre-declare the
+        # loop variable so the body parser sees `i = e` as an ASSIGNMENT to it
+        # rather than a shadowing declaration (F-0028: the loop variable is
+        # read-only, and a shadow here hid the write from that rule). Mirrors
+        # 01-parse-ruby.ts.
+        locals_before_body = set(self._declared_locals)
+        self._declared_locals.add(var_name)
         body = self._parse_statements()
+        self._declared_locals = locals_before_body
         self._expect(TOK_END, "end")
 
         # Construct a C-style for loop AST node (same as TS reference)
@@ -1597,14 +1728,14 @@ class _RbParser:
 
         # Simple assignment: @var = expr | @var[i] = expr
         if self._match(TOK_ASSIGN):
-            value = self._parse_expression()
+            value = self._parse_assigned_value()
             return AssignmentStmt(target=target, value=value, source_location=loc)
 
         # Compound assignment: @var += expr, @var -= expr, etc.
         op_kind = self._peek().kind
         if op_kind in _COMPOUND_OPS:
             self._advance()
-            right = self._parse_expression()
+            right = self._parse_assigned_value()
             value = BinaryExpr(op=_COMPOUND_OPS[op_kind], left=target, right=right)
             return AssignmentStmt(target=target, value=value, source_location=loc)
 
@@ -1624,7 +1755,7 @@ class _RbParser:
         if self._peek_ahead(1).kind == TOK_ASSIGN:
             self._advance()  # consume ident
             self._advance()  # consume '='
-            value = self._parse_expression()
+            value = self._parse_assigned_value()
             camel_name = self._declare(raw_name)
 
             if camel_name in self._declared_locals:
@@ -1633,6 +1764,9 @@ class _RbParser:
                     value=value,
                     source_location=loc,
                 )
+            # F-0035: a block-local declaration that shadows a parameter is refused.
+            if self._block_depth > 1 and camel_name in self._method_params:
+                self._errors.append(parameter_rebind_in_block_message(raw_name))
             self._declared_locals.add(camel_name)
             return VariableDeclStmt(
                 name=camel_name,
@@ -1646,14 +1780,14 @@ class _RbParser:
 
         # Simple assignment (e.g. ``a.b = expr``)
         if self._match(TOK_ASSIGN):
-            value = self._parse_expression()
+            value = self._parse_assigned_value()
             return AssignmentStmt(target=expr, value=value, source_location=loc)
 
         # Compound assignment
         op_kind = self._peek().kind
         if op_kind in _COMPOUND_OPS:
             self._advance()
-            right = self._parse_expression()
+            right = self._parse_assigned_value()
             value = BinaryExpr(op=_COMPOUND_OPS[op_kind], left=expr, right=right)
             return AssignmentStmt(target=expr, value=value, source_location=loc)
 
@@ -1664,8 +1798,111 @@ class _RbParser:
     # -----------------------------------------------------------------------
 
     def _parse_expression(self) -> Expression:
-        with self._nest.nested(self._loc):
-            return self._parse_ternary()
+        if self._kw_scan_active:
+            with self._nest.nested(self._loc):
+                return self._parse_ternary()
+        # X-0030: a statement-level expression; scanned once it is parsed. A
+        # command-form assert argument whose depth-0 keyword X-0029 already
+        # refuses is left to that one diagnostic.
+        start = self._pos
+        strict = self._kw_strict_next
+        self._kw_strict_next = False
+        armed = self._cmd_assert_arg_start == start
+        self._kw_scan_active = True
+        try:
+            with self._nest.nested(self._loc):
+                expr = self._parse_ternary()
+        finally:
+            self._kw_scan_active = False
+        if not (armed and self._cmd_assert_keyword is not None):
+            self._check_keyword_mix(start, self._pos, strict)
+        return expr
+
+    def _parse_assigned_value(self) -> Expression:
+        """X-0030: parse an assignment right-hand side (rule R1 of
+        _check_keyword_mix)."""
+        self._kw_strict_next = True
+        return self._parse_expression()
+
+    def _check_keyword_mix(self, start: int, end: int, strict: bool) -> None:
+        """X-0030: refuse a keyword ``or`` / ``and`` / ``not`` wherever this
+        parser's reading can differ from Ruby's. Ruby gives ``or`` / ``and``
+        equal precedence (left-associative) below ``=``, ``?:``, ``||`` and
+        ``&&``, and ``not`` an operand that runs up to the next ``or`` /
+        ``and``; this parser reads them as ``||`` / ``&&`` / ``!`` at their
+        levels. Scanned over the tokens [start, end) of one statement-level
+        expression, per parenthesis/bracket group, a ``,`` starting a new
+        group:
+
+        - R1 (strict, an assignment right-hand side): an ``or`` / ``and`` at
+          depth 0 (``x = a or b`` is ``(x = a) or b`` in Ruby);
+        - R2: an ``and`` to the right of an ``or`` (``b or d and e`` is
+          ``(b or d) and e``);
+        - R3: an ``or`` / ``and`` beside ``||``, ``&&`` or ``?``, reported at
+          the group's first keyword (``b || d and e``, ``b or d ? e : f``);
+        - R4: a ``not`` followed in its group by ``||``, ``&&`` or ``?``
+          before the next ``or`` / ``and`` (``not b || d`` is
+          ``not (b || d)``).
+
+        The earliest offending token is reported with the X-0029 sentence."""
+
+        def fresh() -> dict:
+            return {"first_kw": -1, "saw_or": False, "and_after_or": -1,
+                    "saw_sym": False, "pending_not": -1, "not_hit": -1}
+
+        best = -1
+
+        def take(i: int) -> None:
+            nonlocal best
+            if i >= 0 and (best < 0 or i < best):
+                best = i
+
+        def judge(g: dict, depth0: bool) -> None:
+            if depth0 and strict:
+                take(g["first_kw"])
+            if g["saw_sym"]:
+                take(g["first_kw"])
+            take(g["and_after_or"])
+            take(g["not_hit"])
+
+        stack = [fresh()]
+        i = start
+        while i < end and i < len(self._tokens):
+            g = stack[-1]
+            kind = self._tokens[i].kind
+            if kind in (TOK_LPAREN, TOK_LBRACKET):
+                stack.append(fresh())
+            elif kind in (TOK_RPAREN, TOK_RBRACKET):
+                if len(stack) > 1:
+                    judge(stack.pop(), False)
+            elif kind == TOK_COMMA:
+                judge(g, len(stack) == 1)
+                stack[-1] = fresh()
+            elif kind in (TOK_OR, TOK_AND):
+                if g["first_kw"] < 0:
+                    g["first_kw"] = i
+                if kind == TOK_OR:
+                    g["saw_or"] = True
+                elif g["saw_or"] and g["and_after_or"] < 0:
+                    g["and_after_or"] = i
+                g["pending_not"] = -1
+            elif kind == TOK_NOT:
+                if g["pending_not"] < 0:
+                    g["pending_not"] = i
+            elif kind in (TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION):
+                g["saw_sym"] = True
+                if g["pending_not"] >= 0 and g["not_hit"] < 0:
+                    g["not_hit"] = g["pending_not"]
+            i += 1
+        while stack:
+            g = stack.pop()
+            judge(g, not stack)
+        if best >= 0:
+            t = self._tokens[best]
+            self._errors.append(
+                f"{self._file}:{t.line}:{t.col}: "
+                f"{unsupported_statement_message(t.value)}"
+            )
 
     def _parse_ternary(self) -> Expression:
         expr = self._parse_or()
@@ -1681,6 +1918,8 @@ class _RbParser:
         start = self._loc()
         left = self._parse_and()
         while self._peek().kind in (TOK_OR, TOK_PIPEPIPE):
+            if self._peek().kind == TOK_OR:
+                self._note_cmd_assert_keyword()
             self._advance()
             right = self._parse_and()
             left = BinaryExpr(op="||", left=left, right=right, source_location=start)
@@ -1690,6 +1929,8 @@ class _RbParser:
         start = self._loc()
         left = self._parse_not()
         while self._peek().kind in (TOK_AND, TOK_AMPAMP):
+            if self._peek().kind == TOK_AND:
+                self._note_cmd_assert_keyword()
             self._advance()
             right = self._parse_not()
             left = BinaryExpr(op="&&", left=left, right=right, source_location=start)
@@ -1697,7 +1938,10 @@ class _RbParser:
 
     def _parse_not(self) -> Expression:
         op_loc = self._loc()
-        if self._peek().kind in (TOK_NOT, TOK_BANG):
+        # F-0133: only the keyword `not` binds below `==`/`<`. `!` binds tighter
+        # than every binary operator (`!a == b` is `(!a) == b` in Ruby), so it
+        # is parsed in _parse_unary.
+        if self._peek().kind == TOK_NOT:
             self._advance()
             with self._nest.nested(self._loc):
                 operand = self._parse_not()
@@ -2014,6 +2258,11 @@ def parse_ruby(source: str, file_name: str = "contract.runar.rb") -> ParseResult
     # just parse_source. N-136.
     from runar_compiler.frontend.input_limits import assert_source_bytes_under_limit
     assert_source_bytes_under_limit(source)
+    # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    from runar_compiler.frontend.parser_dispatch import lone_cr_guard_result
+    lone_cr = lone_cr_guard_result(source)
+    if lone_cr is not None:
+        return lone_cr
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_ruby_tokens(source, file_name, lex)), lex

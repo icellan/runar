@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createSign, generateKeyPairSync } from 'node:crypto';
+import { createHash, createSign, createVerify, generateKeyPairSync } from 'node:crypto';
 import { emitMethod, emitVerifyECDSA_P256, emitVerifyECDSA_P384 } from 'runar-compiler';
 import type { StackOp } from 'runar-ir-schema';
 import { ScriptVM } from '../index.js';
@@ -157,6 +157,57 @@ for (const [name, c] of Object.entries(CURVES) as Array<[string, Curve]>) {
 
     it('rejects the same signature under a different message', () => {
       expect(verify(c, msgHex + '00', sigHex, compressed)).toBe(false);
+    });
+
+    // F-0116 hash contract (characterization, not a red-then-green proof: the
+    // codegen is unchanged). Both verifiers compute e = SHA-256(msg) in script,
+    // all 32 bytes, no truncation — P-384 included; there is no SHA-384 path
+    // (#137). These two cases pin the two ways a standard signer gets it wrong,
+    // each with an OpenSSL control showing the signature itself is genuine.
+    // They do not prove anything about a future SHA-384 verifier (AG-BUG-032,
+    // a user decision).
+    it('rejects a genuine SHA-384 (SHA384withECDSA) signature over the same message', () => {
+      const s384 = createSign('sha384');
+      s384.update(Buffer.from(msgHex, 'hex'));
+      const der384 = s384.sign(privateKey) as Buffer;
+      const v = createVerify('sha384');
+      v.update(Buffer.from(msgHex, 'hex'));
+      expect(v.verify(publicKey, der384), 'OpenSSL control: the SHA-384 signature is valid').toBe(true);
+      expect(verify(c, msgHex, derToRaw(c, der384), compressed)).toBe(false);
+    });
+
+    it('rejects a pre-hashed message: passing SHA-256(msg) checks SHA-256(SHA-256(msg))', () => {
+      const digestHex = createHash('sha256').update(Buffer.from(msgHex, 'hex')).digest('hex');
+      expect(verify(c, digestHex, sigHex, compressed)).toBe(false);
+    });
+
+    // F-0117 low-S (characterization, not a red-then-green proof: the codegen
+    // is unchanged). `cEmitSigRangeGate` checks only 0 < s < n, so the twin
+    // (r, n - s) of an honest signature verifies too. In P256Wallet /
+    // P384Wallet the NIST signature sits in the unlocking script, which no
+    // sighash covers, so a relayer can make this substitution and change the
+    // spending txid. These cases pin that ACCEPTANCE on both the low-S and the
+    // high-S member of the pair, so a future low-S gate (AG-BUG-031, a user
+    // decision) has to flip the high-S assertion deliberately. They prove
+    // nothing about a signer's choice of s, nor about any SDK verifier.
+    it('accepts BOTH (r, s) and its twin (r, n - s): no low-S rule', () => {
+      const r = BigInt('0x' + sigHex.slice(0, w));
+      const s = BigInt('0x' + sigHex.slice(w));
+      const twin = c.n - s;
+      const twinHex = hx(r) + hx(twin);
+      // Exactly one of the pair is high-S, whichever OpenSSL happened to emit.
+      expect((s > c.n / 2n) !== (twin > c.n / 2n)).toBe(true);
+      const highHex = s > c.n / 2n ? sigHex : twinHex;
+      const lowHex = s > c.n / 2n ? twinHex : sigHex;
+      // OpenSSL control: the twin is a valid signature in its own right.
+      const v = createVerify('sha256');
+      v.update(Buffer.from(msgHex, 'hex'));
+      expect(
+        v.verify({ key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(twinHex, 'hex')),
+        'OpenSSL control: (r, n - s) is valid',
+      ).toBe(true);
+      expect(verify(c, msgHex, lowHex, compressed), 'low-S member').toBe(true);
+      expect(verify(c, msgHex, highHex, compressed), 'high-S member is ACCEPTED today').toBe(true);
     });
 
     it('rejects the same signature under the other pubkey parity', () => {

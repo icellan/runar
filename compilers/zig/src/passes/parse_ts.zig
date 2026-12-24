@@ -91,6 +91,10 @@ pub fn parseTs(allocator: Allocator, source: []const u8, file_name: []const u8) 
     if (input_limits.sourceSizeGuardErrors(allocator, source)) |errs| {
         return .{ .contract = null, .errors = errs };
     }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
     var parser = Parser.init(allocator, source, file_name);
     const r = parser.parse();
     // F-213: an over-nested source is refused with the one shared diagnostic,
@@ -722,7 +726,15 @@ const Parser = struct {
                 depth += 1;
                 _ = self.bump();
             } else if (self.current.kind == .rbrace) {
-                if (depth <= 0) return;
+                if (depth <= 0) {
+                    // F-0037: a `}` that closes nothing. Every caller is a
+                    // top-level loop that calls again until the end of the
+                    // file, so returning here without consuming it looped
+                    // forever. Refuse it, as the TS tier does, and move on.
+                    self.addError("Declaration or statement expected, got '}'");
+                    _ = self.bump();
+                    return;
+                }
                 depth -= 1;
                 _ = self.bump();
                 if (depth == 0) return;
@@ -778,7 +790,7 @@ const Parser = struct {
             self.skipSemicolons();
             if (self.current.kind == .rbrace or self.current.kind == .eof) break;
 
-            const member = self.parseClassMember(parent_class);
+            const member = self.parseClassMember();
             switch (member) {
                 .property => |prop| properties.append(self.allocator, prop) catch {},
                 .constructor_method => |m| {
@@ -820,7 +832,7 @@ const Parser = struct {
         none,
     };
 
-    fn parseClassMember(self: *Parser, parent_class: ParentClass) ClassMember {
+    fn parseClassMember(self: *Parser) ClassMember {
         // Capture the leading comment trivia BEFORE consuming any tokens, so a
         // `/** @embedAlways */` (issue #109) or `/** @sighash <FLAGS> */`
         // (issue #123) directive that annotates this member is available. The
@@ -867,6 +879,17 @@ const Parser = struct {
             } else if (self.checkIdent("readonly")) {
                 is_readonly = true;
                 _ = self.bump();
+            } else if ((self.checkIdent("async") or self.checkIdent("override")) and
+                (self.nextKind() == .ident or self.nextKind() == .star) and self.nextLine() == self.current.line)
+            {
+                // F-0193: `async` / `override` do not change a method (the TS
+                // reference keeps it; on a line of their own TS reads them as
+                // a property name). Read as the member NAME, they sent the
+                // member to the skipper, which swallowed every later member.
+                _ = self.bump();
+            } else if (self.current.kind == .star and self.nextKind() == .ident and self.nextLine() == self.current.line) {
+                // F-0193: the generator `*` does not change a method either.
+                _ = self.bump();
             } else break;
         }
 
@@ -875,8 +898,29 @@ const Parser = struct {
             return .{ .constructor_method = self.parseConstructorMethod() };
         }
 
-        // Must be an identifier at this point
+        // F-0193 / F-0255: a get/set accessor is not a contract method (the TS
+        // reference's getMethods() returns none). It is skipped exactly, so it
+        // never ends the parse of the members after it. A `public` one is
+        // refused: its author means a spending path, which would silently not
+        // exist.
+        if ((self.checkIdent("get") or self.checkIdent("set")) and self.nextIsIdent()) {
+            _ = self.bump();
+            const accessor_name = self.bump().text;
+            if (is_public) self.addErrorFmt(lex_diag.PUBLIC_ACCESSOR_FMT, .{accessor_name});
+            self.skipAccessorRest(accessor_name);
+            return .none;
+        }
+
+        // Must be an identifier at this point. F-0193: a member that does not
+        // start with a name (a string, number or computed name, a stray token)
+        // is refused, never skipped silently.
         if (self.current.kind != .ident) {
+            // F-0176: a quoted, numeric or computed name gets the shared
+            // sentence (the TS and Go tiers used to accept such a property).
+            switch (self.current.kind) {
+                .string_literal, .number, .lbracket => self.addError(lex_diag.NON_IDENTIFIER_MEMBER_NAME),
+                else => self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{self.current.text}),
+            }
             _ = self.bump();
             return .none;
         }
@@ -899,10 +943,9 @@ const Parser = struct {
             return .{ .method = m };
         }
 
-        if (is_static) {
-            // Not a method: keep the pre-N-050 handling of a static member.
-            self.skipToNextMember();
-            return .none;
+        // F-0193: `x?: T` and `x!: T` are the property `x: T`, as in TS.
+        if ((self.current.kind == .question or self.current.kind == .bang) and self.nextKind() == .colon) {
+            _ = self.bump();
         }
 
         // Property: name: Type
@@ -919,9 +962,16 @@ const Parser = struct {
             }
             self.skipSemicolons();
 
-            // For SmartContract, all fields are readonly.
-            // For StatefulSmartContract, readonly depends on the keyword.
-            const readonly = if (parent_class == .smart_contract) true else is_readonly;
+            // Not a method: keep the pre-N-050 handling of a static member
+            // (dropped), but parsed exactly (F-0193).
+            if (is_static) return .none;
+
+            // F-0629: readonly is the keyword, verbatim, for every base class.
+            // A SmartContract property without `readonly` is refused by
+            // validate.zig ("property in SmartContract must be declared
+            // readonly"), as in the six other tiers; forcing it to readonly
+            // here made that rule unreachable on this surface.
+            const readonly = is_readonly;
 
             // Issue #109: `/** @embedAlways */` (or `// @embedAlways`) directive
             // in the field's leading comment trivia opts it out of DCE. Matches
@@ -955,6 +1005,7 @@ const Parser = struct {
                 .fixed_array_element = fa_elem,
                 .fixed_array_nested_length = fa_nested_len,
                 .fixed_array_leaf = fa_leaf,
+                .fixed_array_depth = types.fixedArrayDepth(type_node),
                 .embed_always = embed_always,
                 // N-109: the spelled type name + the field-name token, for the
                 // validator's unsupported-type diagnostic. Diagnostics only.
@@ -974,9 +1025,138 @@ const Parser = struct {
             } };
         }
 
-        // Unknown — skip to next member
+        // F-0193: property with no type annotation and an initializer
+        // (`x = 1n`, with or without `;`). Refused, as in TS; parsed exactly so
+        // a missing `;` does not take the next member with it.
+        if (self.current.kind == .assign) {
+            _ = self.bump();
+            const initializer = self.parseExpression();
+            self.skipSemicolons();
+            self.addErrorFmt("property '{s}' must have an explicit type annotation", .{member_name});
+            return .{ .property = .{
+                .name = member_name,
+                .type_info = .unknown,
+                .readonly = is_readonly,
+                .initializer = initializer,
+            } };
+        }
+
+        // F-0193: any other member shape is refused, and the skip after it
+        // stops at the end of that one member.
+        self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{member_name});
         self.skipToNextMember();
         return .none;
+    }
+
+    /// Line of the token after `current` (one-token lookahead).
+    fn nextLine(self: *Parser) u32 {
+        var probe = self.tokenizer;
+        return probe.next().line;
+    }
+
+    /// Kind of the token after `current` (one-token lookahead on a copy of
+    /// the tokenizer).
+    fn nextKind(self: *Parser) TokenKind {
+        var probe = self.tokenizer;
+        return probe.next().kind;
+    }
+
+    /// F-0193: can `tok` be the last token of a TypeScript type? Words that
+    /// can stand before a type (so a `{` after them opens an object type) do
+    /// not end one.
+    fn endsType(tok: Token) bool {
+        return switch (tok.kind) {
+            .ident => blk: {
+                const prefix_words = [_][]const u8{ "keyof", "typeof", "readonly", "unique", "infer", "asserts", "is", "extends", "new", "abstract" };
+                for (prefix_words) |w| {
+                    if (std.mem.eql(u8, tok.text, w)) break :blk false;
+                }
+                break :blk true;
+            },
+            .rparen, .rbracket, .gt, .rshift, .rbrace, .string_literal, .number => true,
+            else => false,
+        };
+    }
+
+    /// Skip one bracket group of a get/set accessor; the current token is its
+    /// opener. Returns its closing token. F-0193: `public` / `private` /
+    /// `protected` followed by a name or `*` inside it starts a class member
+    /// (class bodies are strict code, where those words are reserved), so the
+    /// accessor was not closed before it. That is refused: skipping it would
+    /// drop the member.
+    fn skipBalancedLast(self: *Parser) Token {
+        var depth: i32 = 0;
+        var last = self.current;
+        while (self.current.kind != .eof) {
+            if ((self.checkIdent("public") or self.checkIdent("private") or self.checkIdent("protected")) and
+                (self.nextKind() == .ident or self.nextKind() == .star))
+            {
+                self.addErrorFmt(lex_diag.MEMBER_IN_ACCESSOR_FMT, .{self.current.text});
+            }
+            switch (self.current.kind) {
+                .lparen, .lbracket, .lbrace => depth += 1,
+                .rparen, .rbracket, .rbrace => {
+                    depth -= 1;
+                    if (depth <= 0) return self.bump();
+                },
+                else => {},
+            }
+            last = self.bump();
+        }
+        return last;
+    }
+
+    /// F-0193: skip a get/set accessor after its name: the parameter list, an
+    /// optional return type, and one body, a `;`, or nothing at a line break
+    /// (ASI) or before the class's `}`.
+    ///
+    /// The return-type scan stops at the first token no type can take after
+    /// the one before it: a `{` after a token that can end a type is the body;
+    /// a token on a later line, or an identifier right after a type, starts
+    /// the next member. A `{` after anything else (`:`, `|`, `&`, `=>`, `<`,
+    /// `,`, `?`, `(`, `keyof`, `is`, `readonly`, ...) opens an object type.
+    /// Whatever it cannot place is refused, never skipped silently.
+    fn skipAccessorRest(self: *Parser, name: []const u8) void {
+        if (self.current.kind != .lparen) {
+            self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{name});
+            self.skipToNextMember();
+            return;
+        }
+        var prev = self.skipBalancedLast();
+        if (self.current.kind == .colon) {
+            prev = self.bump();
+            while (self.current.kind != .eof) {
+                const tok = self.current;
+                if (endsType(prev) and
+                    ((tok.line > prev.line and tok.kind != .pipe and tok.kind != .ampersand) or
+                        (tok.kind == .ident and !std.mem.eql(u8, tok.text, "is") and !std.mem.eql(u8, tok.text, "extends"))))
+                {
+                    break;
+                }
+                switch (tok.kind) {
+                    .lparen, .lbracket => prev = self.skipBalancedLast(),
+                    .lbrace => {
+                        if (endsType(prev)) break;
+                        prev = self.skipBalancedLast();
+                    },
+                    .semicolon, .rbrace => break,
+                    else => prev = self.bump(),
+                }
+            }
+        }
+        const tok = self.current;
+        if (tok.kind == .lbrace and endsType(prev)) {
+            _ = self.skipBalancedLast();
+            if (self.current.kind == .lbrace) self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{name});
+        } else if (tok.kind == .semicolon) {
+            _ = self.bump();
+        } else if (endsType(prev) and (tok.line > prev.line or tok.kind == .rbrace)) {
+            // A body-less accessor ended by a line break or the class's `}`.
+            return;
+        } else {
+            self.addErrorFmt(lex_diag.UNSUPPORTED_MEMBER_FMT, .{name});
+            self.skipToNextMember();
+        }
     }
 
     fn skipToNextMember(self: *Parser) void {
@@ -989,6 +1169,10 @@ const Parser = struct {
                 if (depth <= 0) return;
                 depth -= 1;
                 _ = self.bump();
+                // F-0193: the `}` that ends this member's body ends the
+                // member. Running on to the next depth-0 `;` swallowed every
+                // later member.
+                if (depth == 0) return;
             } else if (self.current.kind == .semicolon and depth == 0) {
                 _ = self.bump();
                 return;
@@ -1217,22 +1401,46 @@ const Parser = struct {
         var params: std.ArrayListUnmanaged(ParamNode) = .empty;
 
         while (self.current.kind != .rparen and self.current.kind != .eof) {
-            // Skip modifiers in constructor params
+            // F-0108: constructor parameter properties (`public x: T`,
+            // `readonly x: T`, ...) and optional `x?: T` used to be accepted
+            // with the modifier / `?` silently dropped. spec/grammar.md §7
+            // allows only `Identifier ':' Type`, so refuse them.
+            var first_modifier: ?[]const u8 = null;
             while (self.current.kind == .ident and
                 (std.mem.eql(u8, self.current.text, "public") or
                 std.mem.eql(u8, self.current.text, "private") or
                 std.mem.eql(u8, self.current.text, "protected") or
                 std.mem.eql(u8, self.current.text, "readonly")))
             {
-                _ = self.bump();
+                const mod_tok = self.bump();
+                if (first_modifier == null) first_modifier = mod_tok.text;
             }
 
-            if (self.current.kind != .ident) break;
+            if (self.current.kind != .ident) {
+                // F-0108: `unlock(a: bigint, readonly)` used to consume the
+                // modifier, break here, and drop the parameter from the ABI.
+                if (first_modifier) |m| {
+                    self.addErrorFmt("parameter '{s}' must have an explicit type annotation (a bare modifier is not a parameter)", .{m});
+                }
+                break;
+            }
             const name_tok = self.bump();
             const param_name = name_tok.text;
 
-            // Optional '?' for optional params
-            _ = self.match(.question);
+            if (std.mem.eql(u8, param_name, "this")) {
+                // F-0108: a TS `this: T` parameter is not a real argument; it
+                // used to become an ABI parameter named `this`.
+                self.addError("'this' parameter is not supported in Rúnar contracts");
+            }
+
+            if (first_modifier) |m| {
+                self.addErrorFmt("parameter '{s}': parameter modifiers ({s}) are not supported in Rúnar contracts; declare the property and assign it in the constructor", .{ param_name, m });
+            }
+
+            if (self.current.kind == .question) {
+                self.addErrorFmt("parameter '{s}': optional parameters ('?') are not supported in Rúnar contracts", .{param_name});
+                _ = self.bump();
+            }
 
             // Type annotation: : Type
             var type_name: []const u8 = "";
@@ -1273,6 +1481,7 @@ const Parser = struct {
         }
 
         const name = self.current.text;
+        const name_line = self.current.line;
         _ = self.bump();
 
         // FixedArray<T, N>
@@ -1302,8 +1511,11 @@ const Parser = struct {
             return .{ .custom_type = name };
         }
 
-        // Skip generic type args: Type<...>
-        if (self.current.kind == .lt) {
+        // Skip generic type args: Type<...>. F-0037: a TypeScript keyword
+        // type takes no type arguments, so the `<` after one is the less-than
+        // operator (`a as bigint < b` is `(a as bigint) < b`).
+        // Nor does a `<` on a later line open type arguments (TypeScript's rule).
+        if (self.current.kind == .lt and !inList(&ts_keyword_types, name) and self.current.line == name_line) {
             self.skipTypeArgs();
         }
 
@@ -1339,15 +1551,134 @@ const Parser = struct {
         return resolveTsTypeName(name);
     }
 
+    /// F-0037: TypeScript keyword and literal types. None takes type
+    /// arguments, so a `<` after one is the less-than operator. Measured
+    /// against the TS tier: `a as K < b` compiles to `a < b` for each (and
+    /// `number` is refused, N-359).
+    const ts_keyword_types = [_][]const u8{
+        "bigint", "boolean", "number",    "string", "any",  "unknown", "never", "void",
+        "object", "symbol",  "undefined", "null",   "this", "true",    "false",
+    };
+
+    /// F-0037: type operators that precede a type inside a type argument list.
+    const ts_type_prefix_operators = [_][]const u8{ "typeof", "keyof", "readonly", "unique", "infer" };
+
+    fn inList(list: []const []const u8, name: []const u8) bool {
+        for (list) |item| {
+            if (std.mem.eql(u8, item, name)) return true;
+        }
+        return false;
+    }
+
+    /// Skip a `<...>` type argument list.
+    ///
+    /// F-0037: the skip is bounded by the shape of a type list. It used to
+    /// count only `<` and `>`, so `a as Foo < b; assert(...); c > d` deleted
+    /// every token up to the next `>`, statements included. Now a token that
+    /// cannot continue a type list is an error:
+    ///   - outside brackets, two operands may not be adjacent, and `(` or `{`
+    ///     may not follow an operand (no call, no next statement);
+    ///   - `(...)` holds no nested `(`, and no bracket group holds a `(`;
+    ///   - `;` is legal only directly inside `{...}`; brackets must balance;
+    ///   - no operator, `=`, `>>` or `>=` anywhere.
+    /// After the error the rest of the list is skipped for recovery only, and
+    /// only as far as it stays balanced: never past a `;` outside brackets, a
+    /// closing bracket it did not open, or the end of the file.
     fn skipTypeArgs(self: *Parser) void {
         if (self.current.kind != .lt) return;
         _ = self.bump();
-        var depth: i32 = 1;
-        while (depth > 0 and self.current.kind != .eof) {
-            if (self.current.kind == .lt) depth += 1;
-            if (self.current.kind == .gt) depth -= 1;
+        var angle: i32 = 1;
+        // Open `(`, `[` and `{` groups. No depth cap: the Python, Ruby and
+        // Java tiers have none, and a 65-deep tuple type compiled before.
+        var groups: std.ArrayListUnmanaged(TokenKind) = .empty;
+        defer groups.deinit(self.allocator);
+        var operand = false;
+        var failed = false;
+        while (angle > 0) {
+            const k = self.current.kind;
+            if (failed) {
+                switch (k) {
+                    .eof => return,
+                    .lparen, .lbracket, .lbrace => groups.append(self.allocator, k) catch return,
+                    .rparen, .rbracket, .rbrace => {
+                        const n = groups.items.len;
+                        if (n == 0 or !closes(groups.items[n - 1], k)) return;
+                        groups.items.len = n - 1;
+                    },
+                    .semicolon => if (groups.items.len == 0) return,
+                    .lt => if (groups.items.len == 0) {
+                        angle += 1;
+                    },
+                    .gt => if (groups.items.len == 0) {
+                        angle -= 1;
+                    },
+                    else => {},
+                }
+                _ = self.bump();
+                continue;
+            }
+            const n = groups.items.len;
+            const saved_angle = angle;
+            // The token is consumed only when `ok`; the group change is
+            // applied then too, so a refused token leaves `groups` as it was.
+            var push = false;
+            var pop = false;
+            var ok = true;
+            if (n > 0) {
+                switch (k) {
+                    .lbracket, .lbrace => push = true,
+                    .rparen, .rbracket, .rbrace => {
+                        ok = closes(groups.items[n - 1], k);
+                        pop = true;
+                        operand = true;
+                    },
+                    .semicolon => ok = groups.items[n - 1] == .lbrace,
+                    .ident, .number, .string_literal, .comma, .dot, .pipe, .ampersand, .colon, .question, .arrow, .lt, .gt => {},
+                    else => ok = false,
+                }
+            } else switch (k) {
+                .ident, .number, .string_literal => {
+                    ok = !operand;
+                    operand = !(k == .ident and inList(&ts_type_prefix_operators, self.current.text));
+                },
+                .lparen, .lbrace, .lbracket => {
+                    ok = k == .lbracket or !operand;
+                    push = true;
+                },
+                .lt => {
+                    ok = operand;
+                    angle += 1;
+                    operand = false;
+                },
+                .gt => {
+                    ok = operand;
+                    angle -= 1;
+                },
+                .comma, .pipe, .ampersand, .dot, .arrow => {
+                    ok = operand;
+                    operand = false;
+                },
+                else => ok = false,
+            }
+            if (!ok) {
+                self.addErrorFmt("'>' expected to close the type argument list, got '{s}'", .{self.current.text});
+                failed = true;
+                angle = saved_angle;
+                continue;
+            }
+            if (pop) groups.items.len = n - 1;
+            if (push) groups.append(self.allocator, k) catch {
+                self.addError("out of memory in a type argument list");
+                return;
+            };
             _ = self.bump();
         }
+    }
+
+    fn closes(open: TokenKind, close: TokenKind) bool {
+        return (open == .lparen and close == .rparen) or
+            (open == .lbracket and close == .rbracket) or
+            (open == .lbrace and close == .rbrace);
     }
 
     pub fn resolveTsTypeName(name: []const u8) TypeNode {
@@ -1507,6 +1838,12 @@ const Parser = struct {
         }
         const name_tok = self.bump();
 
+        // F-0260 round 2: `let fee!: bigint;` (definite-assignment marker) is
+        // an uninitialised declaration too. Only that spelling is taken here;
+        // `!` with an initializer keeps the refusal it always had.
+        var bang_tok: ?Token = null;
+        if (self.current.kind == .bang and self.nextKind() == .colon) bang_tok = self.bump();
+
         // Optional type annotation
         var ti: ?RunarType = null;
         var spelled: []const u8 = "";
@@ -1517,7 +1854,22 @@ const Parser = struct {
             spelled = types.typeNodeName(tn);
         }
 
-        // Initializer
+        if (bang_tok != null and self.current.kind == .assign) {
+            self.addErrorAt(bang_tok.?, "expected assign, got '!'");
+            return null;
+        }
+
+        // Initializer. F-0260: a declaration without one is refused with the
+        // TS reference's text, whatever follows it (`;`, or a new line with no
+        // `;`, which is legal TypeScript); the zero placeholder only keeps the
+        // AST well-formed after the error.
+        if (self.current.kind != .assign) {
+            types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, loc, name_tok.text);
+            if (self.current.kind == .semicolon) _ = self.bump();
+            const zero: Expression = .{ .literal_int = 0 };
+            if (mutable) return .{ .let_decl = .{ .name = name_tok.text, .type_info = ti, .value = zero, .source_loc = loc, .type_name = spelled } };
+            return .{ .const_decl = .{ .name = name_tok.text, .type_info = ti, .value = zero, .source_loc = loc, .type_name = spelled } };
+        }
         if (self.expect(.assign) == null) return null;
         const val = self.parseExpression() orelse return null;
         if (self.current.kind == .semicolon) _ = self.bump(); // F-064: one terminator; a second `;` is an EmptyStatement
@@ -1586,6 +1938,7 @@ const Parser = struct {
         // N-137: the START's counterpart to `bound_is_const` below.
         var init_is_const: bool = true;
         var bound: i64 = 0;
+        var cond_op: ?types.BinOperator = null;
         var descending: bool = false;
         var inclusive: bool = false;
         // Only a genuine integer-literal bound is unrollable. A runtime bound
@@ -1599,16 +1952,28 @@ const Parser = struct {
         var cond_tests_iter: bool = true;
         // N-342: a `const` initializer cannot be advanced by the loop's `i++`.
         var init_is_const_decl: bool = false;
+        // F-0189: the literal endpoints, for the oversize refusal.
+        var start_ep: ?loop_condition.Endpoint = null;
+        var bound_ep: ?loop_condition.Endpoint = null;
+        // F-0638: a literal bound too wide for an i64 (see `ForStmt.bound_oversize`).
+        var big_bound_ep: ?loop_condition.Endpoint = null;
+        var bound_oversize: ?[]const u8 = null;
 
         // Initializer: let/const varname = expr
         if (self.checkIdent("let") or self.checkIdent("const") or self.checkIdent("var")) {
             init_is_const_decl = self.checkIdent("const");
             _ = self.bump();
             if (self.current.kind == .ident) {
+                const decl_loc = self.currentSourceLoc();
                 var_name = self.bump().text;
                 if (self.current.kind == .colon) {
                     _ = self.bump();
                     _ = self.parseTypeAnnotation();
+                }
+                // F-0260: a for-initializer without `= start` is refused with
+                // the TS reference's text; it used to unroll from 0 silently.
+                if (self.current.kind != .assign) {
+                    types.refuseMissingInitializer(self.allocator, &self.errors, self.file_name, decl_loc, var_name);
                 }
                 if (self.current.kind == .assign) {
                     _ = self.bump();
@@ -1622,13 +1987,19 @@ const Parser = struct {
                     if (self.current.kind == .minus) {
                         _ = self.bump();
                         if (self.current.kind == .number) {
-                            init_value = -(std.fmt.parseInt(i64, self.bump().text, 10) catch 0);
+                            // F-0189: a start that does not fit in an i64 is
+                            // refused below; it used to be read as 0.
+                            const ep = loop_condition.readEndpoint(self.bump().text, 10, true);
+                            start_ep = ep;
+                            init_value = ep.value orelse 0;
                         } else {
                             _ = self.parseExpression();
                             init_is_const = false;
                         }
                     } else if (self.current.kind == .number) {
-                        init_value = std.fmt.parseInt(i64, self.bump().text, 10) catch 0;
+                        const ep = loop_condition.readEndpoint(self.bump().text, 10, false);
+                        start_ep = ep;
+                        init_value = ep.value orelse 0;
                     } else {
                         _ = self.parseExpression();
                         init_is_const = false;
@@ -1662,6 +2033,8 @@ const Parser = struct {
                 loop_condition.normalize(expr, var_name);
                 switch (expr) {
                     .binary_op => |bop| {
+                        // F-0257: the operator itself, for the validator.
+                        cond_op = bop.op;
                         descending = bop.op == .gt or bop.op == .gte;
                         // Issue #121: record inclusivity (`<=`/`>=`) so anf-lower
                         // adds one to the iteration count.
@@ -1679,7 +2052,10 @@ const Parser = struct {
                         // sentence rather than the runtime-bound one.
                         if (loopBoundLiteral(bop.right)) |v| {
                             bound = v;
+                            bound_ep = loop_condition.Endpoint.of(v);
                             bound_is_const = true;
+                        } else if (loop_condition.oversizeLiteralEndpoint(bop.right)) |ep| {
+                            big_bound_ep = ep;
                         } else if (bop.right == .identifier) {
                             bound_ident = bop.right.identifier;
                         }
@@ -1718,10 +2094,16 @@ const Parser = struct {
             self.addErrorAt(for_tok, "For loop must have an update expression");
         }
         if (self.expect(.rparen) == null) return null;
+        if (loop_condition.oversizeRefusal(self.allocator, start_ep, bound_ep, descending, inclusive)) |m| {
+            self.addErrorAt(for_tok, m);
+        }
+        if (big_bound_ep) |bep| {
+            bound_oversize = loop_condition.oversizeRefusal(self.allocator, start_ep, bep, descending, inclusive);
+        }
 
         const body = self.parseBlockOrStatement();
 
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .bound = bound, .descending = descending, .inclusive = inclusive, .bound_is_const = bound_is_const, .bound_ident = bound_ident, .init_is_const = init_is_const, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc } };
+        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .bound = bound, .descending = descending, .inclusive = inclusive, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .init_is_const = init_is_const, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {
@@ -1772,6 +2154,10 @@ const Parser = struct {
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
+        if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+            return null;
+        }
         const is_prop = types.targetIsProperty(target);
         switch (target) {
             .property_access => |pa| {
@@ -1807,11 +2193,15 @@ const Parser = struct {
                     self.addError("continuationAmount() is read-only and cannot be assigned");
                     return null;
                 }
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
             else => {
                 // For more complex targets, use identifier name if possible
-                return .{ .assign = .{ .target = "unknown", .value = value, .source_loc = loc, .target_is_property = is_prop } };
+                // F-0034: not a writable target (see types.appendUnwritableTarget).
+                types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+                return null;
             },
         }
     }
@@ -2483,14 +2873,23 @@ const Parser = struct {
                     self.addErrorFmt("Unknown opcode '{s}' in asm() body array. Expected an OP_* identifier or a push(...) call.", .{tok.text});
                 }
             } else {
-                // Skip unexpected tokens until comma or `]`.
-                _ = self.bump();
+                // F-0430: an element that is neither an opcode identifier nor
+                // push(...) is refused, with the six other tiers' sentence. It
+                // used to be skipped silently, so the emitted script was
+                // shorter than the body as written.
+                self.addErrorFmt("asm() body array element must be an opcode identifier (e.g. OP_DUP) or a push(<literal>) call; got '{s}'", .{self.current.text});
+                self.skipAsmArrayElement();
             }
 
             if (self.current.kind == .comma) {
                 _ = self.bump();
-            } else if (self.current.kind != .rbracket) {
-                // Allow newlines/separators inside the array — keep scanning.
+            } else if (self.current.kind != .rbracket and self.current.kind != .eof) {
+                // F-0430: two elements without a `,` between them
+                // (`[OP_1 OP_VERIFY]`) are refused; the next one used to be
+                // read as if the comma were there.
+                self.addErrorFmt("expected ',' or ']' in asm() body array, got '{s}'", .{self.current.text});
+                self.skipAsmArrayElement();
+                if (self.current.kind == .comma) _ = self.bump();
             }
         }
         _ = self.expect(.rbracket);
@@ -2501,21 +2900,56 @@ const Parser = struct {
         return hex;
     }
 
+    /// F-0430: skip the rest of a refused asm() body array element, up to
+    /// (not including) the `,` or `]` that ends it, so one bad element
+    /// reports once. Brackets nested inside the element are balanced; a stray
+    /// `)` or `}` is consumed as part of the element, so the scan always
+    /// makes progress; EOF stops it.
+    fn skipAsmArrayElement(self: *Parser) void {
+        var depth: usize = 0;
+        while (self.current.kind != .eof) {
+            switch (self.current.kind) {
+                .lparen, .lbracket, .lbrace => depth += 1,
+                .rparen, .rbrace => {
+                    if (depth > 0) depth -= 1;
+                },
+                .rbracket => {
+                    if (depth == 0) return;
+                    depth -= 1;
+                },
+                .comma => if (depth == 0) return,
+                else => {},
+            }
+            _ = self.bump();
+        }
+    }
+
+    /// Copy of a number token's text without `_` digit separators, as long
+    /// as the text itself. Caller owns the result.
+    fn stripDigitSeparators(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+        const out = try allocator.alloc(u8, text.len - std.mem.count(u8, text, "_"));
+        var len: usize = 0;
+        for (text) |ch| {
+            if (ch != '_') {
+                out[len] = ch;
+                len += 1;
+            }
+        }
+        return out;
+    }
+
     /// Encode a single literal argument of push(...) inside an asm() body
     /// array. Writes the encoded bytes to `writer`. Returns false (with a
     /// diagnostic pushed) if the literal is unrecognised.
     fn encodeAsmPushLiteral(self: *Parser, writer: anytype) !void {
         if (self.current.kind == .number) {
             const tok = self.bump();
-            var stripped_buf: [64]u8 = undefined;
-            var stripped_len: usize = 0;
-            for (tok.text) |ch| {
-                if (ch != '_' and stripped_len < stripped_buf.len) {
-                    stripped_buf[stripped_len] = ch;
-                    stripped_len += 1;
-                }
-            }
-            const stripped = stripped_buf[0..stripped_len];
+            // F-0134: sized from the literal, never a fixed buffer. A
+            // `[64]u8` copy here dropped every digit past the 64th, and the
+            // truncated text then went to the oversize fallback below as a
+            // different number (secp256k1 n, 2^256 - 1, ...).
+            const stripped = try stripDigitSeparators(self.allocator, tok.text);
+            defer self.allocator.free(stripped);
             const val = std.fmt.parseInt(i64, stripped, 0) catch |err| {
                 // A decimal literal whose magnitude overflows `i64` is still
                 // a valid Bitcoin Script number (e.g. the 256-bit secp256k1
@@ -2542,29 +2976,19 @@ const Parser = struct {
                 return;
             }
             const tok = self.bump();
-            var stripped_buf: [64]u8 = undefined;
-            var stripped_len: usize = 0;
-            for (tok.text) |ch| {
-                if (ch != '_' and stripped_len < stripped_buf.len) {
-                    stripped_buf[stripped_len] = ch;
-                    stripped_len += 1;
-                }
-            }
-            const stripped = stripped_buf[0..stripped_len];
+            // F-0134: sized from the literal (see the positive branch).
+            const stripped = try stripDigitSeparators(self.allocator, tok.text);
+            defer self.allocator.free(stripped);
             const val_abs = std.fmt.parseInt(i64, stripped, 0) catch |err| {
                 // Same oversize-magnitude fallback as the positive branch
                 // above, with a '-' prefixed onto the digits before handing
                 // them to the arbitrary-precision decimal push encoder.
                 if (err == error.Overflow) {
-                    var neg_buf: [65]u8 = undefined;
-                    if (stripped.len < neg_buf.len) {
-                        neg_buf[0] = '-';
-                        @memcpy(neg_buf[1 .. 1 + stripped.len], stripped);
-                        const neg_decimal = neg_buf[0 .. stripped.len + 1];
-                        if (opcodes.encodeScriptNumberFromDecimal(self.allocator, writer, neg_decimal)) |_| {
-                            return;
-                        } else |_| {}
-                    }
+                    const neg_decimal = try std.fmt.allocPrint(self.allocator, "-{s}", .{stripped});
+                    defer self.allocator.free(neg_decimal);
+                    if (opcodes.encodeScriptNumberFromDecimal(self.allocator, writer, neg_decimal)) |_| {
+                        return;
+                    } else |_| {}
                 }
                 self.addErrorFmt("push() argument is not a valid integer literal: '{s}'", .{tok.text});
                 return;

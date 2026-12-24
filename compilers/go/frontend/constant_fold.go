@@ -620,6 +620,10 @@ func foldValue(value *ir.ANFValue, env *constEnv) *ir.ANFValue {
 		for n := range rebound {
 			bodyEnv.remove(n)
 		}
+		// F-0092: the iteration variable shadows any outer binding of the
+		// same name inside the body (stack lowering resolves a body read of
+		// it to the per-iteration slot), so an outer constant must not fold it.
+		bodyEnv.remove(value.IterVar)
 		foldedBody := foldBindings(value.Body, bodyEnv)
 		for n := range rebound {
 			env.remove(n)

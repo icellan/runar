@@ -60,6 +60,7 @@ import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runa
 import { Transaction } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { testKey, validateContractInput } from '../oracle/real-crypto-execution.js';
+import { describeNative } from './helpers/native-compilers.js';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 const TMP = mkdtempSync(join(tmpdir(), 'runar-f035-'));
@@ -205,7 +206,7 @@ const TIERS = ['ts', ...Object.keys(NATIVE)];
 
 for (const tier of TIERS) {
   for (const disableFold of [true, false]) {
-    describe(`F-035 [${tier}, fold ${disableFold ? 'off' : 'on'}] — Rabin state fields are 8-byte words`, () => {
+    describeNative([tier], `F-035 [${tier}, fold ${disableFold ? 'off' : 'on'}] — Rabin state fields are 8-byte words`, () => {
       const artifact = artifactFor(tier, disableFold);
 
       it('deploys the hand-derived layout; rotate ACCEPTED twice, state carried through', async () => {

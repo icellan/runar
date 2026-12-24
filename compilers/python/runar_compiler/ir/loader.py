@@ -11,12 +11,15 @@ import json
 from pathlib import Path
 
 from .required_fields import assert_required_ir_fields
+from .ref_scope import assert_ir_ref_scope
 from .stateful_scaffold import continuation_binding_error, stateful_scaffold_error
 from .continuation_rules import dropped_continuation_error
 from .synthetic_array_chain import assert_synthetic_array_chains
 from .preimage_rules import assert_preimage_rules, assert_unique_method_names
+from .sighash_usage import assert_ir_sighash_usage
 from .locktime_domain import locktime_domain_error
 from .rabin_key_provenance import assert_rabin_key_provenance
+from .method_call_targets import assert_method_call_targets
 from .types import (
     ANFBinding,
     ANFMethod,
@@ -132,6 +135,98 @@ def load_ir(source: str) -> ANFProgram:
     except ValueError as exc:
         raise ValueError(f"decoding constants: {exc}") from exc
 
+    _validate_decoded(program)
+
+    return program
+
+
+def validate_program(program: ANFProgram) -> None:
+    """The loader's rules, run on a program handed over as an object.
+
+    F-0090: ``compile_from_program`` runs them too, so a program handed to
+    the API as an object is refused exactly as the same program read from an
+    IR file is. Raises ``ValueError`` with the loader's diagnostic.
+
+    The float-syntax (N-131) and required-fields (N-069) passes read the JSON
+    document, and besides field presence the required-fields pass carries
+    rules about values a typed program can still violate: the check_preimage
+    sighashFlag set, a public method's flag against its declared sigHashType,
+    bindingVariant, the parentClass enum and non-empty identifiers. Both run
+    here over the program's own serialization (the --emit-ir shape the loader
+    reads), with the loader's own functions and diagnostics, in the loader's
+    order. The size and nesting bounds are not run: they guard the JSON
+    decoder, which the object path never enters.
+    """
+    # The --emit-ir serializer, not compiler._serialize_anf_program (the
+    # artifact's copy), which omits array_literal ``elements``.
+    from runar_compiler.__main__ import _anf_to_camel_dict
+
+    from .input_limits import IRFloatValueError, reject_json_constant, reject_json_float
+
+    try:
+        text = json.dumps(_anf_to_camel_dict(program), default=str)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"IR validation: {exc}") from exc
+    try:
+        doc = json.loads(text, parse_float=reject_json_float, parse_constant=reject_json_constant)
+    except IRFloatValueError as exc:
+        raise ValueError(str(exc)) from exc
+    assert_required_ir_fields(doc)
+    # N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
+    _assert_no_reserved_ir_names(program)
+    _assert_constants_decoded(program, doc)
+    _validate_decoded(program)
+
+
+_DECODED_CONST_FIELDS = ("const_bool", "const_int", "const_big_int", "const_string")
+
+
+def _assert_constants_decoded(program: ANFProgram, doc: dict) -> None:
+    """Hold the program's decoded constants to the raw values its
+    serialization carries.
+
+    F-0090 r3: the checks above read the serialization (``raw_value``), while
+    codegen reads the decoded twins (``const_bool`` / ``const_int`` /
+    ``const_string``; the rule modules read ``const_big_int``) and pushes 0
+    for a ``load_const`` that has none. The loader fills them
+    (``decode_constants``); a program built with ``anf_program_from_dict``
+    alone, or edited after loading, may not have them, and then compiled to a
+    script whose constants were all OP_0.
+
+    The serialization is decoded the way the loader decodes it (so a constant
+    the loader cannot decode is refused with the loader's diagnostic), and
+    each twin must equal, in type and value, what that decode produces.
+    Refuse-only: nothing is filled in for the caller. Loop ``start`` needs no
+    check: Python holds it decoded only.
+    """
+    shadow = anf_program_from_dict(doc)
+    try:
+        decode_constants(shadow)
+    except ValueError as exc:
+        raise ValueError(f"decoding constants: {exc}") from exc
+    for got, want in zip(program.methods, shadow.methods):
+        _compare_decoded_bindings(got.name, got.body or [], want.body or [])
+
+
+def _compare_decoded_bindings(method: str, got: list, want: list) -> None:
+    for g, w in zip(got, want):
+        gv, wv = g.value, w.value
+        if gv.kind == "load_const":
+            for f in _DECODED_CONST_FIELDS:
+                a, b = getattr(gv, f), getattr(wv, f)
+                if type(a) is not type(b) or a != b:
+                    raise ValueError(
+                        f"IR validation: method {method} binding {g.name}: the decoded "
+                        f"load_const value does not match its serialized value "
+                        f"{json.dumps(gv.raw_value, default=str)}; decode the program "
+                        f"with decode_constants (as the IR loader does) before compiling it"
+                    )
+        for gs, ws in ((gv.then, wv.then), (gv.else_, wv.else_), (gv.body, wv.body)):
+            if gs:
+                _compare_decoded_bindings(method, gs, ws or [])
+
+
+def _validate_decoded(program: ANFProgram) -> None:
     # D15 / GK-BUG-015: a repeated method name, before anything looks a
     # method up by name.
     assert_unique_method_names(program)
@@ -143,6 +238,10 @@ def load_ir(source: str) -> ANFProgram:
     # N-096: a syntheticArrayChain must be one expand-fixed-arrays could have
     # written (shared rule and diagnostic, 7 tiers).
     assert_synthetic_array_chains(program)
+
+    # F-0173: a method_call must name a private method (or getStateScript);
+    # see method_call_targets.py.
+    assert_method_call_targets(program)
 
     # N-205: F-286's verifyRabinSig key provenance, and the write rule for a
     # mutable key property (shared rule and diagnostics, 7 tiers).
@@ -158,6 +257,10 @@ def load_ir(source: str) -> ANFProgram:
     if d26_error:
         raise ValueError(f"IR validation: {d26_error}")
 
+    # F-0128: IR input skips the validator's @sighash field-usage rules
+    # (#123); see sighash_usage.py.
+    assert_ir_sighash_usage(program, _effective_parent_class(program))
+
     # D25: a StatefulSmartContract's continuations must be bound to their
     # input (SINGLE, or the hidden spent-outpoint field); checked last among
     # the IR frontend rules so every earlier, more specific diagnostic keeps
@@ -167,7 +270,10 @@ def load_ir(source: str) -> ANFProgram:
         if d25_error:
             raise ValueError(d25_error)
 
-    return program
+    # F-0164 S2: every operand names an earlier binding on its path
+    # (ir/ref_scope.py). Last, so every earlier IR rule keeps its own
+    # diagnostic. S1 runs after stack lowering (compiler.py).
+    assert_ir_ref_scope(program)
 
 
 def _assert_no_reserved_ir_names(program: ANFProgram) -> None:
@@ -304,6 +410,15 @@ def validate_ir(program: ANFProgram) -> list[str]:
             )
         )
 
+    # F-0171: a binding NAMED like a compiler-injected parameter is how a
+    # write to that parameter lowers (``txPreimage = fake`` binds
+    # ``txPreimage``), and every later load_param of it then reads the
+    # binding, the auto-injected continuation check included. No lowering
+    # mints one. Shared sentence with frontend/validator.py.
+    injected_error = _injected_param_binding_error(program)
+    if injected_error:
+        errors.append(injected_error)
+
     for i, prop in enumerate(program.properties):
         if not prop.name:
             errors.append(f"properties[{i}].name must be a non-empty string")
@@ -421,6 +536,33 @@ _STATEFUL_ONLY_KINDS = frozenset({
     "add_output", "add_raw_output", "add_data_output",
     "get_state_script", "deserialize_state",
 })
+
+
+def _injected_param_binding_error(program: ANFProgram) -> str | None:
+    """F-0171: the first binding, at any nesting depth, named like a
+    compiler-injected parameter (see validator ``_is_injected_param_name``)."""
+    from runar_compiler.frontend.validator import _is_injected_param_name
+
+    stateful = _effective_parent_class(program) == "StatefulSmartContract"
+
+    def walk(bindings: list[ANFBinding] | None) -> str | None:
+        for binding in bindings or []:
+            if _is_injected_param_name(binding.name or "", stateful):
+                return binding.name
+            for nested in (binding.value.then, binding.value.else_, binding.value.body):
+                hit = walk(nested)
+                if hit is not None:
+                    return hit
+        return None
+
+    for method in program.methods:
+        hit = walk(method.body)
+        if hit is not None:
+            return (
+                f"method '{method.name}': cannot assign to compiler-injected "
+                f"parameter '{hit}'; it is read-only"
+            )
+    return None
 
 
 def _walk_values(bindings: list[ANFBinding] | None):

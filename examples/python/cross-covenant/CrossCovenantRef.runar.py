@@ -5,10 +5,10 @@ transaction's output, enabling cross-covenant communication on BSV.
 
 How it works:
   1. The unlocking script passes the referenced output data as a parameter
-  2. The covenant hashes it and compares against a known script hash
-  3. If the hash matches, the data is authentic -- extract fields from it
+  2. The covenant hashes it and compares against a digest fixed at construction
+  3. A match is byte authentication against that digest only; it does not show where the bytes came from
 
-Use cases:
+Use cases (each also needs the digest bound to a real output, which this contract cannot check):
   - Bridge covenant reading state covenant's state root
   - Side-chain anchor verifying main-chain commitments
   - Oracle covenant referencing price feed covenant's data
@@ -37,11 +37,11 @@ class CrossCovenantRef(SmartContract):
         state_root_offset: Bigint,
     ):
         """Verify a referenced output and extract a 32-byte state root."""
-        # Step 1: Hash the referenced output and verify it matches the known script hash.
+        # Step 1: Hash the referenced output and verify it matches the committed hash256 digest. The digest is the hash256 of the whole argument, every byte of it.
         output_hash = hash256(referenced_output)
         assert_(output_hash == self.source_script_hash)
 
-        # Step 2: Extract the state root from the referenced output.
+        # Step 2: Extract the state root from the referenced output. Offsets count from byte 0 of the hashed bytes (not script-relative); no output framing is parsed.
         state_root = substr(referenced_output, state_root_offset, 32)
 
         # Step 3: Verify the extracted state root matches the expected value.

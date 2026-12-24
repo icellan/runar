@@ -193,11 +193,14 @@ export function parseScriptBytes(script: Uint8Array): ParsedOpcode[] {
         });
         break;
       }
+      // F-0078: unsigned. A signed `b3 << 24` made lengths >= 0x80000000
+      // negative, so the bounds check passed and the cursor moved backwards.
       const dataLen =
-        script[i]! |
-        (script[i + 1]! << 8) |
-        (script[i + 2]! << 16) |
-        (script[i + 3]! << 24);
+        (script[i]! |
+          (script[i + 1]! << 8) |
+          (script[i + 2]! << 16) |
+          (script[i + 3]! << 24)) >>>
+        0;
       i += 4;
       const available = Math.min(dataLen, script.length - i);
       const data = script.slice(i, i + available);

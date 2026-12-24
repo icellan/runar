@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Script 21 — Provably Fair Blackjack</title>
-<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+<title>Script 21 — Blackjack Demo</title>
+<script defer src="/static/alpine-3.17.5.min.js"></script>
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -216,7 +216,7 @@
   }
 
   .card-back::after {
-    content: "\u2666";
+    content: "\2666";
     font-size: 2rem;
     color: rgba(255,255,255,0.15);
   }
@@ -533,7 +533,7 @@
 <div class="container" x-data="blackjack()">
   <header>
     <h1>SCRIPT 21</h1>
-    <div class="sub">Provably Fair Blackjack on Bitcoin Script</div>
+    <div class="sub">Blackjack on Bitcoin Script (commit-reveal demo, house-operated oracle)</div>
   </header>
 
   <!-- Welcome Screen -->
@@ -711,7 +711,8 @@
       <template x-if="showVerify">
         <div class="modal-overlay" @click.self="showVerify = false">
           <div class="modal">
-            <h2>Deck Integrity Verification</h2>
+            <h2>Deck Commitment Check</h2>
+            <div style="font-size:0.65rem;color:var(--dim);margin-bottom:8px;">These checks read the audit data and the commit transaction from the same server that shuffled the deck and holds the house and oracle keys. A match shows the revealed deck is the one the house committed to. It does not prove the shuffle was fair.</div>
             <div style="font-size:0.75rem;line-height:2;">
               <template x-for="(step, si) in verifySteps" :key="si">
                 <div style="padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
@@ -721,7 +722,7 @@
                       <div style="font-weight:bold;margin-bottom:4px;" :style="{ color: step.pass === true ? 'var(--green)' : step.pass === false ? 'var(--red)' : 'var(--dim)' }" x-text="'Step ' + (si + 1) + ': ' + step.title"></div>
                       <div style="font-size:0.65rem;color:var(--dim);margin-bottom:4px;" x-text="step.description"></div>
                       <template x-if="step.detail">
-                        <pre style="font-size:0.6rem;margin-top:4px;padding:8px;background:var(--bg);border-radius:4px;white-space:pre-wrap;word-break:break-all;" x-html="step.detailHtml || step.detail"></pre>
+                        <pre style="font-size:0.6rem;margin-top:4px;padding:8px;background:var(--bg);border-radius:4px;white-space:pre-wrap;word-break:break-all;" x-text="step.detail"></pre>
                       </template>
                     </div>
                   </div>
@@ -729,7 +730,7 @@
               </template>
               <div style="margin-top:16px;padding:12px;border-radius:6px;text-align:center;font-weight:bold;letter-spacing:0.1em;"
                    :style="{ background: verifyAllPass ? 'rgba(0,255,136,0.1)' : 'rgba(255,51,85,0.1)', color: verifyAllPass ? 'var(--green)' : 'var(--red)', border: '1px solid ' + (verifyAllPass ? 'var(--green)' : 'var(--red)') }"
-                   x-text="verifyAllPass ? 'DECK INTEGRITY VERIFIED' : 'VERIFICATION FAILED'">
+                   x-text="verifyAllPass ? 'DECK MATCHES COMMITMENT' : 'VERIFICATION FAILED'">
               </div>
             </div>
             <div style="margin-top:12px;">
@@ -756,6 +757,7 @@
   </template>
 </div>
 
+<script src="/static/deal-order.js"></script>
 <script>
 function blackjack() {
   return {
@@ -779,6 +781,27 @@ function blackjack() {
         throw new Error(err.error || resp.statusText);
       }
       return resp.json();
+    },
+
+    // F-0513: the server keeps the table in the visitor's session, so a reload
+    // must pick it up instead of showing START GAME (which the server refuses
+    // mid-round). Alpine calls init() when it mounts the component. "welcome"
+    // (no session) and "setup" (a new-game that failed part-way, which new-game
+    // may retry) keep the welcome screen; any live phase is adopted as is, and a
+    // settled table also reloads its audit.
+    async init() {
+      try {
+        const s = await this.api('GET', '/api/state');
+        if (this.state.phase !== 'welcome') return; // the user already acted
+        if (!s || !['ready', 'player-turns', 'dealer-turn', 'settlement'].includes(s.phase)) return;
+        this.state = s;
+        if (s.numPlayers) this.numPlayers = s.numPlayers;
+        if (s.phase === 'settlement') {
+          this.auditData = await this.api('GET', '/api/audit').catch(() => null);
+        }
+      } catch (e) {
+        // No readable session: stay on the welcome screen.
+      }
     },
 
     async newGame() {
@@ -844,22 +867,24 @@ function blackjack() {
 
       steps.push({
         title: 'Retrieve on-chain deck commitment',
-        description: 'Fetch the commitment transaction broadcast before cards were dealt and extract the OP_RETURN data.',
+        description: 'Fetch the deck commitment transaction through this app\'s RPC proxy and extract the OP_RETURN data.',
         detail: 'Txid: ' + (a.deckCommitTxid || 'N/A'),
         pass: null
       });
 
       let onChainHash = null;
+      let commitConfirmations = null;
       if (a.deckCommitTxid) {
         try {
           const tx = await this.api('GET', '/api/tx?txid=' + encodeURIComponent(a.deckCommitTxid));
+          commitConfirmations = tx.confirmations;
           const nullOut = tx.vout.find(v => v.scriptPubKey && v.scriptPubKey.type === 'nulldata');
           if (nullOut) {
             const hex = nullOut.scriptPubKey.hex;
             const decoded = this.decodeOpReturnHex(hex);
             if (decoded && decoded.length > 0) {
               onChainHash = decoded[decoded.length - 1].display;
-              steps[0].detail = 'Txid: ' + a.deckCommitTxid + '\nOn-chain hash: ' + onChainHash;
+              steps[0].detail = 'Txid: ' + a.deckCommitTxid + '\nOn-chain hash: ' + onChainHash + '\nConfirmations: ' + (commitConfirmations == null ? 'unknown' : commitConfirmations);
               steps[0].pass = true;
             }
           }
@@ -919,33 +944,23 @@ function blackjack() {
 
       steps.push({
         title: 'Compare computed hash with on-chain commitment',
-        description: 'Verify the SHA-256 output matches the hash stored on the blockchain BEFORE cards were dealt. This proves the deck order was locked in before the game started.',
-        detail: 'On-chain:  ' + (onChainHash || 'N/A') + '\nComputed:  ' + (computedHash || 'N/A') + '\nMatch: ' + (chainMatch ? 'YES' : 'NO'),
+        description: 'Verify the SHA-256 output equals the hash in the commitment transaction. This shows hash consistency only: it does not prove the commitment preceded play. Ordering also needs that transaction confirmed and its block compared with the deal, which this check does not do.',
+        detail: 'On-chain:  ' + (onChainHash || 'N/A') + '\nComputed:  ' + (computedHash || 'N/A') + '\nMatch: ' + (chainMatch ? 'YES' : 'NO') + '\nCommitment confirmations: ' + (commitConfirmations == null ? 'unknown' : commitConfirmations) + '\nOrdering relative to the deal: not established by this check',
         pass: chainMatch
       });
 
-      const cardsDealt = [];
-      if (deckOrder && a.players) {
-        let pos = 0;
-        for (const p of a.players) {
-          if (p.hand) {
-            for (const c of p.hand) cardsDealt.push({ pos: pos++, expected: deckOrder[cardsDealt.length], actual: c, who: p.name });
-          }
-        }
-        if (a.dealerHand) {
-          for (const c of a.dealerHand) cardsDealt.push({ pos: pos++, expected: deckOrder[cardsDealt.length], actual: c, who: 'Dealer' });
-        }
-      }
+      // F-0077: walk the deck in the server's deal order (static/deal-order.js).
+      const cardsDealt = dealtCardChecks(a);
 
       const dealOk = cardsDealt.length > 0 && cardsDealt.every(d => d.expected && d.actual && d.expected.rank === d.actual.rank && d.expected.suit === d.actual.suit);
       const dealDetail = cardsDealt.map(d => {
         const ok = d.expected && d.actual && d.expected.rank === d.actual.rank && d.expected.suit === d.actual.suit;
-        return (ok ? 'OK' : 'MISMATCH') + '  deck[' + d.pos + '] = ' + d.expected.rank + ':' + d.expected.suit + '  ->  ' + d.who;
+        return (ok ? 'OK' : 'MISMATCH') + '  deck[' + d.pos + '] = ' + (d.expected ? d.expected.rank + ':' + d.expected.suit : 'none') + '  ->  ' + d.who;
       }).join('\n');
 
       steps.push({
         title: 'Verify dealt cards match committed deck order',
-        description: 'Check that every card dealt to players and the dealer matches the pre-committed deck sequence.',
+        description: 'Check that every card dealt to players and the dealer matches the committed deck sequence.',
         detail: dealDetail || 'No cards to verify',
         pass: dealOk
       });
@@ -1022,7 +1037,9 @@ function blackjack() {
           len = bytes[pos] | (bytes[pos + 1] << 8);
           pos += 2;
         } else if (op === 0x4e) {
-          len = bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24);
+          // `>>> 0`: `<< 24` is a signed int32, and a negative length would move
+          // pos backwards onto this same opcode and loop forever (F-0648).
+          len = (bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24)) >>> 0;
           pos += 4;
         } else {
           break;

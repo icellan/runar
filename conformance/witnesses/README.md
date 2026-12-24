@@ -98,6 +98,13 @@ interpreter — real secp256k1, real BIP-143 sighash, real `OP_CHECKSIG` /
   ~4.7 MB script). A `stateless-signed` reject may set `vmErrorPattern` too
   (GK-BUG-013's `sha256-finalize` rows pin the sign-byte `OP_EQUALVERIFY`).
 
+`real-crypto-execution.test.ts` runs the `stateless-signed` and `stateful`
+kinds on fold-ON bytes. `fold-equivalence.test.ts` replays every one of their
+spends fold-OFF (F-0106). It checks every `goldenHashes` pin against disk. It
+requires the TS fold-OFF compile to equal `expected-script.hex`. It then runs
+each spend on exactly those golden bytes and asserts the same declared verdict
+and `expectedState`. Both lanes read the specs through `real-crypto-spec.ts`.
+
 Each fixture carries ≥1 accept and ≥1 reject/near-miss, ENFORCED in code by
 `coverage-claims.test.ts` (same `acceptOnly` opt-out convention as above). A
 near-miss is a wrong key, a wrong signer (`owner` ≠ the call signer), or a

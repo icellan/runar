@@ -58,7 +58,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-runar = { package = "runar-lang", version = "0.4" }
+runar = { package = "runar-lang", version = "1.0.0-rc.1" }
 ```
 
 The crate is **published as `runar-lang`** and conventionally renamed to
@@ -69,8 +69,10 @@ paths in this README reduce to `runar_lang::…` instead of `runar::…`.
 The proc-macro crate `runar-lang-macros` is pulled in transitively; you do not
 need to declare it explicitly.
 
-Minimum supported Rust version: **1.70** (the SDK uses `let-else`, GATs in trait
-return types, and standard `?` propagation).
+Minimum supported Rust version: **1.87**. `runar-lang` declares no
+`rust-version` of its own; the floor comes from its `runar-compiler-rust`
+dependency (`rust-version = "1.87"` in
+[`compilers/rust/Cargo.toml`](../../compilers/rust/Cargo.toml)).
 
 The SDK has no compile-time feature flags — every provider, signer, and codegen
 helper compiles by default. The transitive dependency surface is documented in
@@ -108,9 +110,9 @@ impl Counter {
 End-to-end deploy + call against a `MockProvider`:
 
 ```rust
-use std::collections::HashMap;
+use runar::sdk::script_utils::build_p2pkh_script;
 use runar::sdk::{
-    DeployOptions, MockProvider, MockSigner,
+    DeployOptions, LocalSigner, MockProvider,
     RunarArtifact, RunarContract, SdkValue, Signer, Utxo,
 };
 
@@ -124,21 +126,24 @@ fn main() -> Result<(), String> {
     // 2. Construct the contract with `count = 0`.
     let mut contract = RunarContract::new(artifact, vec![SdkValue::Int(0)]);
 
-    // 3. Wire up provider + signer (use real ones in production).
+    // 3. Wire up provider + signer. `MockProvider` validates every broadcast by
+    //    executing the inputs it knows, so the funding UTXO must pay to the
+    //    signer's real key: use a `LocalSigner`, not a `MockSigner`.
     let mut provider = MockProvider::testnet();
-    let signer = MockSigner::new();
-    provider.add_utxo(&signer.get_address()?, Utxo {
+    let signer = LocalSigner::new("0000000000000000000000000000000000000000000000000000000000000007")?;
+    let address = signer.get_address()?;
+    provider.add_utxo(&address, Utxo {
         txid: "aa".repeat(32),
         output_index: 0,
         satoshis: 50_000,
-        script: format!("76a914{}88ac", "00".repeat(20)),
+        script: build_p2pkh_script(&address),
     });
 
     // 4. Deploy.
     let (deploy_txid, _tx) = contract.deploy(
         &mut provider,
         &signer,
-        &DeployOptions { satoshis: 5_000, change_address: None },
+        &DeployOptions { satoshis: 5_000, ..Default::default() },
     )?;
     println!("deployed at {}", deploy_txid);
 
@@ -154,12 +159,26 @@ fn main() -> Result<(), String> {
 }
 ```
 
-The `MockProvider` records broadcast hex but does not exercise the on-chain VM.
-For a real chain, swap `MockProvider` → `RPCProvider`, `WhatsOnChainProvider`,
-or `WalletProvider<W>` (Section 12), and `MockSigner` → `LocalSigner` or
-`WalletSigner<W>` (Section 13). The reference end-to-end flow against a
+`MockProvider::testnet()` validates every broadcast (see "How fund-path tests
+fail closed in the Rust tier" below): it runs each input it knows on the bundled
+`bsv-sdk` script interpreter and checks value conservation. That is why the
+example signs with a `LocalSigner` and funds a real P2PKH UTXO: a
+`MockSigner`'s placeholder signature is refused when the funding input runs.
+The stateful covenant input itself cannot be run by that interpreter and is
+reported as unvalidatable. For a real chain, swap `MockProvider` →
+`RPCProvider`, `WhatsOnChainProvider`, or `WalletProvider<W>` (Section 12), and
+`LocalSigner` → `WalletSigner<W>` if the wallet holds the keys (Section 13). The reference end-to-end flow against a
 regtest node lives in
 [`integration/rust/tests/counter.rs`](../../integration/rust/tests/counter.rs).
+
+`RPCProvider` transport rules: an `https://` node URL goes over TLS with
+certificate and hostname verification (ureq + rustls, webpki roots, no
+redirects). A plain `http://` URL (or a scheme-less `host:port`) may carry the
+RPC user and password only to a loopback host: `localhost`, `127.0.0.0/8` or
+`[::1]`. Any other `http://` URL with credentials is refused before a socket
+opens, as is a URL with `user:pass@` in it. There is no opt-in. This is a
+breaking change: to reach a remote node, put TLS in front of it or tunnel its
+RPC port to localhost.
 
 ---
 
@@ -556,8 +575,16 @@ signing are `sighash`, `preimage`, `tx_hex`, and `sig_indices`. There is no
 ON-CHAIN, so there is no spender-supplied signature to expose. The remaining
 fields are opaque — `finalize_call` consumes them.
 
-`prepared.sighash` is `hash256(preimage)` — `sha256(sha256(preimage))`, the
-BIP-143 digest `OP_CHECKSIG` verifies against. External signers (including
+`prepared.sighash` is the input-0 BIP-143 SIGHASH_ALL|FORKID digest —
+`sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's
+`Sig` argument(s) against; every `Sig` of the method signs this one value. It
+equals `hash256(prepared.preimage)` only when the method's covenant preimage is
+itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty
+`prepared.preimage` but still gets a `sighash` (over the full locking script).
+`sighash` is empty when there is no covenant preimage and the method has no
+`Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the
+SDK cannot determine the post-separator subscript there, so it hands out no
+digest rather than a wrong one. External signers (including
 `WalletSigner::sign_hash`) ECDSA-sign it **directly**, with no further hashing.
 
 ### 7c. BRC-100 wallet signing (`WalletProvider<W>` + `WalletSigner<W>`)
@@ -708,10 +735,12 @@ For every public (`pub fn`) method on a stateful contract, the compiler injects:
    `checkSig` only commits to the post-separator subscript.
 
 The SDK fills all of these in automatically — you only ever pass the
-user-visible arguments to `call()`. The OP_PUSH_TX signature (computed against
-private key `k=1` so the script can derive the corresponding pubkey on its
-own) is also auto-computed; see
-[`compute_op_push_tx_with_code_sep`](src/sdk/oppushtx.rs).
+user-visible arguments to `call()`. The BIP-143 preimage the covenant checks is
+built automatically; see
+[`compute_op_push_tx_preimage_with_code_sep_sighash`](src/sdk/oppushtx.rs). No
+OP_PUSH_TX signature is pushed: since BUG-100 the script derives it on chain
+(against private key `k=1`) from that preimage. `compute_op_push_tx` still
+computes such a signature for callers that want one.
 
 ### ANF auto-state
 
@@ -1011,8 +1040,8 @@ Derived from `map_type_to_rust` in `src/sdk/codegen.rs`:
 |-----------------------------------------------------------------------------------------|---------------------|-------------------------|
 | `bigint`                                                                                | `BigInt`            | `SdkValue::BigInt(_)`   |
 | `boolean`                                                                               | `bool`              | `SdkValue::Bool(_)`     |
-| `Sig`, `PubKey`                                                                         | `String` (elided)   | `SdkValue::Auto`        |
-| `ByteString`, `Addr`, `Ripemd160`, `Sha256`, `Point`, `SigHashPreimage`                 | `String` (hex)      | `SdkValue::Bytes(_)`    |
+| `Sig`                                                                                   | `String` (elided from method signatures) | `SdkValue::Auto`        |
+| `PubKey`, `ByteString`, `Addr`, `Ripemd160`, `Sha256`, `Point`, `SigHashPreimage`       | `String` (hex)      | `SdkValue::Bytes(_)`    |
 | anything else                                                                           | `SdkValue`          | passed through verbatim |
 
 Method names that would shadow the wrapper's own surface (`connect`,
@@ -1079,34 +1108,37 @@ bugs. See [`src/prelude.rs`](src/prelude.rs) for the full list and
 **SDK smoke test** — drive the deploy/call flow against `MockProvider`:
 
 ```rust
+use runar::sdk::script_utils::build_p2pkh_script;
 use runar::sdk::{
-    DeployOptions, MockProvider, MockSigner, RunarContract, SdkValue, Signer, Utxo,
+    DeployOptions, LocalSigner, MockProvider, RunarContract, SdkValue, Signer, Utxo,
 };
 
 fn smoke_test_counter(artifact: runar::sdk::RunarArtifact) -> Result<(), String> {
     let mut contract = RunarContract::new(artifact, vec![SdkValue::Int(0)]);
     let mut provider = MockProvider::testnet();
-    let signer = MockSigner::new();
+    let signer = LocalSigner::new("0000000000000000000000000000000000000000000000000000000000000007")?;
+    let address = signer.get_address()?;
 
-    // Inject a funding UTXO at the signer's mock address.
-    provider.add_utxo(&signer.get_address()?, Utxo {
+    // Inject a funding UTXO that pays to the signer's key: the provider runs
+    // this P2PKH input when it validates the broadcast.
+    provider.add_utxo(&address, Utxo {
         txid: "aa".repeat(32),
         output_index: 0,
         satoshis: 50_000,
-        script: format!("76a914{}88ac", "00".repeat(20)),
+        script: build_p2pkh_script(&address),
     });
 
     let (deploy_txid, _tx) = contract.deploy(
         &mut provider,
         &signer,
-        &DeployOptions { satoshis: 5_000, change_address: None },
+        &DeployOptions { satoshis: 5_000, ..Default::default() },
     )?;
     assert!(!deploy_txid.is_empty());
     Ok(())
 }
 ```
 
-Note the `Signer` import — `MockSigner::get_address()` is on the trait.
+Note the `Signer` import — `LocalSigner::get_address()` is on the trait.
 
 ### 11b. Integration testing against a regtest node
 
@@ -1175,7 +1207,7 @@ mod counter_integration_example {
 [`conformance/sdk-output/`](../../conformance/sdk-output/) cross-validates
 that this SDK emits **byte-identical deployed locking scripts** as every
 other Rúnar SDK (TS, Go, Python, Zig, Ruby, Java) for the same artifact +
-constructor args. The Counter contract is one of the 83 fixtures.
+constructor args. The Counter contract is one of the 89 fixtures.
 
 ---
 
@@ -1886,7 +1918,7 @@ fn try_deploy(
     provider: &mut dyn Provider,
     signer:   &dyn Signer,
 ) -> Result<(String, TransactionData), String> {
-    match contract.deploy(provider, signer, &DeployOptions { satoshis: 5_000, change_address: None }) {
+    match contract.deploy(provider, signer, &DeployOptions { satoshis: 5_000, ..Default::default() }) {
         Ok(ok) => Ok(ok),
         Err(e) if e.contains("no UTXOs found") => {
             eprintln!("wallet is empty: {}", e);
@@ -2011,28 +2043,25 @@ provider; the SDK doesn't poll.
 
 ## 16. Versioning and Stability
 
-The Rúnar Rust SDK follows semantic versioning. As of this README the crate
-version is `0.5.x`; the `0.x` line carries the **unstable** marker — minor
-bumps may break public APIs. We do however commit to the following:
+The Rúnar Rust SDK follows semantic versioning. The crate version is
+`1.0.0-rc.1` (see [`Cargo.toml`](Cargo.toml)), the first release candidate for
+the `1.0.0` line. Until `1.0.0` ships, public APIs may still change between
+release candidates, and no deprecation window is promised: a breaking change
+can land without a prior deprecation. Breaking changes are listed in
+[`CHANGELOG.md`](../../CHANGELOG.md) under a `BREAKING` entry (for example,
+`PreparedCall.op_push_tx_sig` was removed outright).
 
-- `RunarContract::deploy` / `::call` / `::prepare_call` / `::finalize_call`
-  signatures are frozen for the `0.5.x` line. Optional `CallOptions` fields
-  may be added in patch releases (additive change, default value preserves
-  behaviour).
-- `Provider` and `Signer` trait methods are frozen for the `0.5.x` line.
-- Wire formats (artifact JSON, `SdkValue`'s mapping to script bytes) are
-  governed by the `version` field on the artifact and validated by the
-  cross-SDK conformance suite — they will not change incompatibly within a
-  language version.
+The artifact JSON carries a `version` field (`runar-v<compiler version>`), but
+no SDK tier reads or checks it (see "Backward Compatibility" in
+[`spec/artifact-format.md`](../../spec/artifact-format.md)), so it does not
+govern compatibility. What holds the wire formats (artifact JSON, `SdkValue`'s
+mapping to script bytes) steady across SDKs is the cross-SDK conformance suite.
 
-**Cross-SDK byte identity** — every `0.5.x` release of the seven Rúnar SDKs
+**Cross-SDK byte identity** — every release of the seven Rúnar SDKs
 (TS, Go, Rust, Python, Zig, Ruby, Java) produces byte-identical deployed
 locking scripts for the same artifact + constructor args. This is verified
 by [`conformance/sdk-output/`](../../conformance/sdk-output/) on every CI
 run. If you observe a divergence, please file an issue.
-
-When the language reaches `1.0` the SDK will follow with the same
-guarantees, locking the trait surface for the entire `1.x` line.
 
 ---
 

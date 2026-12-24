@@ -415,6 +415,18 @@ pub fn fundWallet(allocator: std.mem.Allocator, wallet: *const Wallet, btc_amoun
 // RPC-based Provider for the Runar SDK
 // ---------------------------------------------------------------------------
 
+/// Convert a JSON BTC amount from the node (`amount` / `value`) to satoshis.
+/// A double is rounded, not truncated: `0.00994993 * 1e8` is 994992.9999999999,
+/// and a one-satoshi shortfall in a funding UTXO's recorded value changes the
+/// BIP-143 sighash the SDK signs, so the spend fails with a bad signature.
+pub fn btcToSats(v: std.json.Value) i64 {
+    return switch (v) {
+        .float => |f| @intFromFloat(@round(f * 1e8)),
+        .integer => |i| i * 100_000_000,
+        else => 0,
+    };
+}
+
 pub const RPCProvider = struct {
     allocator: std.mem.Allocator,
     /// Number of times the SDK actually handed a transaction to the node.
@@ -537,11 +549,7 @@ pub const RPCProvider = struct {
                 for (vout_val.array.items) |vout_item| {
                     if (vout_item != .object) continue;
                     const val_btc = vout_item.object.get("value") orelse continue;
-                    const sats: i64 = switch (val_btc) {
-                        .float => @intFromFloat(val_btc.float * 1e8),
-                        .integer => val_btc.integer * 100_000_000,
-                        else => 0,
-                    };
+                    const sats = btcToSats(val_btc);
                     var script_hex: []const u8 = "";
                     if (vout_item.object.get("scriptPubKey")) |sp| {
                         if (sp == .object) {
@@ -617,11 +625,7 @@ pub const RPCProvider = struct {
             const amount_val = item.object.get("amount") orelse continue;
             const script_val = item.object.get("scriptPubKey") orelse continue;
 
-            const sats: i64 = switch (amount_val) {
-                .float => @intFromFloat(amount_val.float * 1e8),
-                .integer => amount_val.integer * 100_000_000,
-                else => 0,
-            };
+            const sats = btcToSats(amount_val);
 
             const txid_str = allocator.dupe(u8, txid_val.string) catch return runar.sdk_provider.ProviderError.OutOfMemory;
             const script_str = allocator.dupe(u8, script_val.string) catch return runar.sdk_provider.ProviderError.OutOfMemory;

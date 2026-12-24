@@ -99,6 +99,40 @@ describe('PriceBet (Solidity)', () => {
     expect(result.success).toBe(false);
   });
 
+  it('rejects a positive-price settlement whose oracle proof authenticates a different price', () => {
+    // Isolates the oracle check (F-1139): price > 0, both party signatures
+    // valid, only the Rabin proof is bound to another price. The price-zero
+    // case above cannot do this: it fails on require(price > 0) whether or
+    // not the oracle check works.
+    const bet = makeBet();
+    const price = 60000n;
+    const honest = signPrice(price);
+    const other = signPrice(70000n);
+    // Accepted control: same call shape, proof for the supplied price.
+    const control = bet.call('settle', {
+      price,
+      rabinSig: honest.rabinSig,
+      padding: honest.padding,
+      aliceSig: ALICE_SIG,
+      bobSig: BOB_SIG,
+    });
+    expect(control.success).toBe(true);
+
+    const result = makeBet().call('settle', {
+      price,
+      rabinSig: other.rabinSig,
+      padding: other.padding,
+      aliceSig: ALICE_SIG,
+      bobSig: BOB_SIG,
+    });
+    expect(result.success).toBe(false);
+    // The interpreter reports a bare "assert failed" without naming the
+    // require, so isolation comes from construction: the accepted control above
+    // differs from this call ONLY in the Rabin proof, and price > 0 and both
+    // signatures hold, so the oracle require is the only one that can fail.
+    expect(result.error).toMatch(/assert/i);
+  });
+
   it('cancel succeeds with both signatures', () => {
     const bet = makeBet();
     const result = bet.call('cancel', {

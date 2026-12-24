@@ -34,9 +34,60 @@ import pytest
 
 from conftest import (
     compile_contract, create_provider, create_funded_wallet,
-    wots_keygen, wots_sign, _hash160,
+    wots_keygen, wots_sign, _hash160, assert_node_rejected,
 )
-from runar.sdk import RunarContract, DeployOptions
+from runar.sdk import RunarContract, DeployOptions, insert_unlocking_script
+from runar.sdk.state import encode_push_data
+
+
+def _deploy_and_sign_spend(provider, wallet, kp):
+    """Deploy the wallet and build the ECDSA-signed transaction that spends it.
+
+    ``contract.call()`` cannot drive this contract: the WOTS+ signature is an
+    ordinary ByteString argument that must cover the ECDSA signature bytes, and
+    call() only produces those after the arguments are fixed. So the spend is
+    built by hand, as integration/go/wots_test.go does: one input (the contract
+    UTXO), one P2PKH output, sign, then WOTS-sign the signature.
+
+    Returns ``(ecdsa_sig_bytes, unlock)`` where ``unlock(wots_sig)`` gives the
+    raw transaction hex carrying <wotsSig> <wotsPK> <ecdsaSig> <ecdsaPubKey>.
+    The unlocking script is not part of the BIP-143 preimage, so the ECDSA
+    signature stays valid whatever ``unlock`` attaches.
+    """
+    artifact = compile_contract("examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts")
+    wots_pk_hash = _hash160(bytes.fromhex(kp["pk"]))
+    contract = RunarContract(artifact, [wallet["pubKeyHash"], wots_pk_hash])
+    contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=10000))
+    # Contract is deployed with correct hash commitments
+    assert contract.get_utxo() is not None
+    utxo = contract.get_utxo()
+
+    receiver = "76a914" + wallet["pubKeyHash"] + "88ac"
+    unsigned = (
+        "01000000" + "01"
+        + bytes.fromhex(utxo.txid)[::-1].hex() + utxo.output_index.to_bytes(4, "little").hex()
+        + "00" + "ffffffff"
+        + "01" + (9000).to_bytes(8, "little").hex() + f"{len(receiver) // 2:02x}" + receiver
+        + "00000000"
+    )
+    ecdsa_sig_hex = wallet["signer"].sign(unsigned, 0, utxo.script, utxo.satoshis)
+
+    def unlock(wots_sig: bytes) -> str:
+        return insert_unlocking_script(
+            unsigned, 0,
+            encode_push_data(wots_sig.hex()) + encode_push_data(kp["pk"])
+            + encode_push_data(ecdsa_sig_hex) + encode_push_data(wallet["pubKeyHex"]),
+        )
+
+    return bytes.fromhex(ecdsa_sig_hex), unlock
+
+
+def _test_keypair():
+    seed = bytearray(32)
+    seed[0] = 0x42
+    pub_seed = bytearray(32)
+    pub_seed[0] = 0x01
+    return wots_keygen(bytes(seed), bytes(pub_seed))
 
 
 class TestPostQuantumWallet:
@@ -107,34 +158,36 @@ class TestPostQuantumWallet:
         assert txid
 
     def test_spend_valid_sig(self):
-        """Deploy and verify UTXO exists (full spend requires raw tx construction).
+        """Deploy, then broadcast a spend carrying a valid ECDSA + WOTS+ pair.
 
-        The hybrid pattern requires:
-            1. Build unsigned spending transaction
-            2. ECDSA-sign the transaction input
-            3. WOTS-sign the ECDSA signature bytes
-            4. Construct unlocking script: <wotsSig> <wotsPK> <ecdsaSig> <ecdsaPubKey>
-
-        This two-pass signing pattern is fully tested in the Go integration suite
-        (TestWOTS_ValidSpend) which uses raw transaction construction.
+        The node executes the ~10 KB locking script and must accept. Proves the
+        compiled verifyWOTS accepts an honest signature over the ECDSA
+        signature bytes; the signer is this suite's own conftest helper, not an
+        independent implementation.
         """
-        artifact = compile_contract("examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts")
-
         provider = create_provider()
         wallet = create_funded_wallet(provider)
+        kp = _test_keypair()
 
-        seed = bytearray(32)
-        seed[0] = 0x42
-        seed = bytes(seed)
-        pub_seed = bytearray(32)
-        pub_seed[0] = 0x01
-        pub_seed = bytes(pub_seed)
+        ecdsa_sig, unlock = _deploy_and_sign_spend(provider, wallet, kp)
 
-        kp = wots_keygen(seed, pub_seed)
-        wots_pk_hash = _hash160(bytes.fromhex(kp["pk"]))
+        # WOTS+ signs the ECDSA signature bytes (DER + sighash flag).
+        txid = provider.broadcast(unlock(wots_sign(ecdsa_sig, kp["sk"], kp["pubSeed"])))
+        assert len(txid) == 64
 
-        contract = RunarContract(artifact, [wallet["pubKeyHash"], wots_pk_hash])
-        contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=10000))
+    def test_spend_wots_over_other_message_rejected(self):
+        """Control for test_spend_valid_sig, and the attack the contract stops:
+        a valid ECDSA signature the WOTS+ key holder never authorised. The
+        WOTS+ signature is genuine but covers different bytes, so the ECDSA
+        half verifies and only verifyWOTS can refuse the spend.
+        """
+        provider = create_provider()
+        wallet = create_funded_wallet(provider)
+        kp = _test_keypair()
 
-        # Contract is deployed with correct hash commitments
-        assert contract.get_utxo() is not None
+        ecdsa_sig, unlock = _deploy_and_sign_spend(provider, wallet, kp)
+
+        other = bytearray(ecdsa_sig)
+        other[0] ^= 0xFF
+        with assert_node_rejected(provider):
+            provider.broadcast(unlock(wots_sign(bytes(other), kp["sk"], kp["pubSeed"])))

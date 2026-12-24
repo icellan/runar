@@ -45,7 +45,10 @@ fn deployCounter(
     };
 }
 
-test "Counter_Increment" {
+// Deploy-only: asserts the initial UTXO and count == 0. It used to be named
+// "Counter_Increment" while never incrementing (F-0012); the increment that
+// reaches the node is "Counter_Call_Increment" below.
+test "Counter_Deploy_InitialState" {
     const allocator = std.testing.allocator;
 
     helpers.requireNodeAvailable(allocator);

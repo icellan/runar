@@ -91,7 +91,7 @@ module RunarCompiler
             _make_stack_op(op: "opcode", code: "OP_SHA256"),       # F result
             _make_stack_op(op: "swap"),                             # pubSeed new_X digit(=0)
           ]
-          emit.call(_make_stack_op(op: "if", then_ops: then_ops, else_: else_ops))
+          emit.call(_make_stack_op(op: "if", then: then_ops, else_: else_ops))
         end
         emit.call(_make_stack_op(op: "drop")) # drop digit
 

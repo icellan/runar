@@ -302,3 +302,97 @@ describe('rewriteBaseline() (--update flag)', () => {
     expect(next.ok).toBe(3);
   });
 });
+
+// ---------------------------------------------------------------------------
+// F-0734 (CX-BUG-012): the loader only checked that `fixtures` was truthy. A
+// non-numeric or negative byte count, or a bad tolerance, reached the delta
+// arithmetic; (current - "abc") / "abc" is NaN, every ordered comparison on
+// NaN is false, and classify() fell through to its final `ok` branch, so a
+// corrupt baseline entry PASSED. The checked-in-baseline test asserts positive
+// integers, but the standalone CLI never enforced that contract.
+//
+// What this proves: loadBaseline and runComparison reject a baseline whose
+// fixtures map is not an object, whose byte count for any entry is not a
+// non-negative integer, or whose tolerances are not finite numbers in range,
+// with an error naming the offending fixture or field; classify() never
+// returns `ok` for a corrupt baseline count.
+// What it does not prove: that a well-formed baseline number is the RIGHT size
+// (the exact-match test against the real tree owns that).
+// ---------------------------------------------------------------------------
+
+describe('F-0734: malformed baseline metadata fails verification', () => {
+  let sandbox: SandboxedTree;
+  beforeEach(() => {
+    sandbox = makeSandbox();
+  });
+  afterEach(() => sandbox.cleanup());
+
+  const BAD_COUNTS: Array<[string, string]> = [
+    ['string', '"abc"'],
+    ['numeric string', '"100"'],
+    ['null', 'null'],
+    ['negative', '-5'],
+    ['fraction', '1.5'],
+    ['boolean', 'true'],
+    ['array', '[100]'],
+    ['object', '{"bytes":100}'],
+    ['overflow to Infinity', '1e999'],
+  ];
+  for (const [label, literal] of BAD_COUNTS) {
+    it(`loadBaseline rejects a ${label} byte count and names the fixture`, () => {
+      writeFixture(sandbox.testsDir, 'victim', 100);
+      writeFileSync(
+        sandbox.baselinePath,
+        `{"fixtures":{"victim":${literal},"fine":10}}`,
+        'utf8',
+      );
+      expect(() => loadBaseline(sandbox.baselinePath)).toThrow(/victim/);
+    });
+  }
+
+  it('runComparison fails closed on an in-memory baseline with a corrupt count', () => {
+    writeFixture(sandbox.testsDir, 'victim', 100);
+    const baseline = { fixtures: { victim: 'abc' } } as unknown as Baseline;
+    expect(() => runComparison(baseline, sandbox.testsDir)).toThrow(/victim/);
+  });
+
+  it('classify never reports ok for a non-numeric baseline', () => {
+    const r = classify('victim', 'abc' as unknown as number, 100);
+    expect(r.status).toBe('fail');
+    expect(r.message).toMatch(/victim/);
+  });
+
+  for (const [label, literal] of [
+    ['an array', '[]'],
+    ['a string', '"x"'],
+    ['null', 'null'],
+  ] as const) {
+    it(`loadBaseline rejects fixtures that is ${label}`, () => {
+      writeFileSync(sandbox.baselinePath, `{"fixtures":${literal}}`, 'utf8');
+      expect(() => loadBaseline(sandbox.baselinePath)).toThrow(/fixtures/);
+    });
+  }
+
+  for (const [field, literal] of [
+    ['_tolerance_growth_percent', '"10"'],
+    ['_tolerance_growth_percent', '-1'],
+    ['_tolerance_growth_percent', 'null'],
+    ['_tolerance_shrink_percent', '"50"'],
+    ['_tolerance_shrink_percent', '150'],
+    ['_tolerance_shrink_percent', '-1'],
+  ] as const) {
+    it(`loadBaseline rejects ${field} = ${literal}`, () => {
+      writeFileSync(
+        sandbox.baselinePath,
+        `{"${field}":${literal},"fixtures":{"a":10}}`,
+        'utf8',
+      );
+      expect(() => loadBaseline(sandbox.baselinePath)).toThrow(new RegExp(field));
+    });
+  }
+
+  it('still accepts a well-formed baseline, with or without tolerance fields', () => {
+    writeFileSync(sandbox.baselinePath, '{"fixtures":{"a":10,"z":0}}', 'utf8');
+    expect(loadBaseline(sandbox.baselinePath).fixtures).toEqual({ a: 10, z: 0 });
+  });
+});

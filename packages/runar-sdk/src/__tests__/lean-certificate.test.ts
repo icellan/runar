@@ -218,7 +218,7 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
         constructor: { params: [{ name: 'count', type: 'bigint' }] },
         methods: [{ name: 'increment', params: [], isPublic: true }],
       },
-      stateFields: [{ name: 'count', type: 'bigint', index: 0 }],
+      stateFields: [{ name: 'count', type: 'bigint', index: 0, ctorParamIndex: 0 }],
     };
     const sfRes = verifyDeployedLockingScript(statefulArtifact, [42n]);
     expect(sfRes.valid).toBe(true);

@@ -2,180 +2,60 @@
   "documentation": "Escape hatch for the must-move-a-golden gate (conformance/scripts/wire-format-pr-audit.ts). An entry suppresses ONE exact wire-format path for the PR that adds it, when that change genuinely cannot move any pinned bytes (e.g. a comment-only touch, or a private-helper rename proven byte-identical over the state value-class matrix). Every field is required: \"path\" (exact, no globs), \"reason\" (>= 20 chars), \"date\" (ISO, when it was granted), \"expires\" (ISO, at most 180 days after \"date\" — hard failure once passed), \"sha256\" (64 hex chars: the sha256 of that file's REVIEWED content, so the entry authorises one version of the file and self-invalidates on the next edit, exactly like conformance/golden-provenance-allowlist.json), and \"reviewer\" (sign-off marker, e.g. \"gh:handle\"). Entries are printed on EVERY run of the gate and are reviewed in the diff like any other code. The entry COUNT is asserted to be zero by scripts/__tests__/wire-format-pr-audit.test.ts, so adding one is a deliberate, reviewed edit to that assertion — never a quiet JSON append. Prefer moving a golden. See conformance/README.md -> 'Encoding-change checklist'.",
   "entries": [
     {
-      "path": "packages/runar-sdk/src/contract.ts",
-      "reason": "Adds only finalizeCall's optional lateArgs (checkLateArgs + one substitution loop): a byte-string argument supplied after signing, which must equal its prepareCall placeholder's byte length. No constructor-slot splicing, state framing or locking-script code changed, so no pinned locking bytes can move. The unlocking bytes lateArgs affects are executed on @bsv/sdk Spend by finalizecall-late-args.test.ts (placeholder rejected on-chain, late value accepted) and wots-plus-wallet.test.ts (wallet spend accepted by the compiled verifier). PR #255.",
-      "date": "2026-12-08",
-      "expires": "2027-06-06",
-      "sha256": "38ceddfca9f16955999f23e9f02fdff3d092e94db44a26fb7cb4d3b0e43603c8",
-      "reviewer": "gh:icellan"
+      "path": "packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java",
+      "reason": "refuse-only / bookkeeping-only (F-0593, F-0677): prepareCall refuses a wrong user-arg count and an oversized script before any tx is built; finalizeCall of an already-committed PreparedCall no longer moves the tracked currentUtxo back to the spent output; no encoder or splicing path changes, so no pinned byte can move",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "cc3f60c15ec1f6a81e9e546438bdf17493f8245b21c682bb6b079a72c2874a22",
+      "reviewer": "fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)"
+    },
+    {
+      "path": "packages/runar-zig/src/sdk_call.zig",
+      "reason": "refuse-only (F-0639): checked satoshi sums, fee product and output-index casts return typed errors on inputs that previously panicked, and estimateCallFee saturates on overflow; in-range inputs build the same bytes, so no pinned byte can move",
+      "date": "2026-12-18",
+      "expires": "2027-06-16",
+      "sha256": "c9a9d84971689c6977f662642e59816f4b792091be4addd45561073432d342ed",
+      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
     },
     {
       "path": "packages/runar-zig/src/sdk_contract.zig",
-      "reason": "Zig's stateful prepareCall now derives the post-call state from the artifact's ANF via autoComputeState, the same call Zig's call() already makes, whose results are pinned cross-SDK by the conformance/anf-interpreter expectations; an explicit new_state still wins, and a method whose ANF emits data/raw outputs is refused (PrepareCallExtraOutputsUnsupported). No splicing or framing code changed. Tested in sdk_wots_plus_wallet_test.zig: state advances to 1 without new_state, an explicit new_state of 7 yields exactly a count-7 contract's locking script, and a data-output method is refused. PR #262.",
-      "date": "2026-12-10",
-      "expires": "2027-06-08",
-      "sha256": "26791013543c80dc4b364bd988b06c410161a8764c8981aed02b1fb2f732cf98",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-ir-schema/src/artifact.ts",
-      "reason": "Adds only the optional RunarArtifact.leanCertificate attestation field (and LeanCertificate interface) emitted exclusively when the user passes `runar compile --verify-lean`. No locking-script, state-framing, constructor-slot, ABI, or preimage wire bytes can move; absent from all default artifacts. Verified by verify-lean-flag.test.ts and r245-artifact-definition-sync.test.ts. PR #300.",
+      "reason": "refuse-only (F-0639, F-0641, F-0642): overflow, OOM, fee-rate and unresolved-state errors now propagate instead of silent defaults; F-0642 resizes the allPrevouts placeholder only for calls funded by more than one input, and no pinned call vector covers allPrevouts; no splicing code changed",
       "date": "2026-12-18",
       "expires": "2027-06-16",
-      "sha256": "b9f18dc316e2dc151cc9859d0e18f4876d1b9e829c59541cdea983b23ad3aeef",
-      "reviewer": "gh:icellan"
+      "sha256": "e13f50416402b3988feebec8f97d4d5502d8e204ee43400c6e6a72878f0c04fc",
+      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
     },
     {
-      "path": "packages/runar-ir-schema/src/schemas/artifact.schema.json",
-      "reason": "Adds only the optional `leanCertificate` property and `$defs.LeanCertificate` definition to the artifact JSON Schema so artifacts emitted with `runar compile --verify-lean` pass schema validation. Additive optional metadata; no existing artifact or script/state wire bytes can move. Verified by packages/runar-ir-schema validators.test.ts and verify-lean-flag.test.ts. PR #300.",
+      "path": "packages/runar-zig/src/sdk_state.zig",
+      "reason": "refuse-only (F-0639): encodeBigScriptNumber refuses non-decimal digits, and minInt(i64), which previously panicked, now encodes to the 9-byte script number Go produces; every other value encodes as before, so no pinned byte can move",
       "date": "2026-12-18",
       "expires": "2027-06-16",
-      "sha256": "f14514ee1e44d82c77fc916e8e7b7646ec291b3a86429e365b9d2f4d8857abe9",
-      "reviewer": "gh:icellan"
+      "sha256": "7c7c18f1999c40f33e80af2ef0557b3f05e262b75b033be39cbca4476adfe687",
+      "reviewer": "fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)"
     },
     {
-      "path": "packages/runar-compiler/src/artifact/assembler.ts",
-      "reason": "Type-only edit syncing the optional `RunarArtifact.leanCertificate` field and `LeanCertificate` interface across the three R-245 artifact declarations (`runar-ir-schema`, `compiler/ir`, `compiler/artifact/assembler`). No runtime assembler code, OP_CODESEPARATOR emission, or script/state bytes changed. Verified by r245-artifact-definition-sync.test.ts and r306-spec-matches-code.test.ts. PR #300.",
-      "date": "2026-12-18",
-      "expires": "2027-06-16",
-      "sha256": "b88f88d6ec06a2f46c335d9c770d00ac03928218b3a055e115e3d3c949158a9b",
-      "reviewer": "gh:icellan"
+      "path": "packages/runar-py/runar/sdk/local_signer.py",
+      "reason": "byte-neutral (F-0074, F-0226, F-0332, F-0321): the network option only picks the get_address version byte (default mainnet unchanged, signing untouched); private keys outside [1, n-1] and non-int/negative/out-of-range input indices are refused; the fallback's private raw-tx parser is replaced by the shared oppushtx._parse_raw_tx, which returns the same fields in the same shape and additionally refuses trailing bytes. Byte-identity of the signing preimage is evidenced by conformance/sdk-bip143/fixtures.json, replayed through LocalSigner's fallback backend (and its bsv backend where bsv-sdk is installed) by packages/runar-py/tests/test_bip143_interop.py; the fixture did not move because no preimage byte did",
+      "date": "2026-12-20",
+      "expires": "2027-06-18",
+      "sha256": "d51a2000f1faa99d14e7ce824b1e19a10854e30da81d21a6e1b7c21101978974",
+      "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
     },
     {
-      "path": "packages/runar-compiler/src/ir/artifact.ts",
-      "reason": "Type-only edit syncing the optional `RunarArtifact.leanCertificate` field and `LeanCertificate` interface across the three R-245 artifact declarations (`runar-ir-schema`, `compiler/ir`, `compiler/artifact/assembler`). No runtime emission or wire bytes changed. Verified by r245-artifact-definition-sync.test.ts. PR #300.",
-      "date": "2026-12-18",
-      "expires": "2027-06-16",
-      "sha256": "1a526cd39c2379ea80084d71151ce02cd7beb2b0c1cd2b8f46dffbbc2410f050",
-      "reviewer": "gh:icellan"
+      "path": "packages/runar-rb/lib/runar/sdk/bip143.rb",
+      "reason": "refuse-only (F-0321): bip143_preimage now raises before serializing unless input_index is an Integer in [0, inputs.length) and satoshis an Integer in [0, 2^63-1] (a negative index used to alias the last input; pack('Q<') wrapped out-of-range satoshis); no serialization line changed, so in-range inputs build the same preimage. Evidenced by conformance/sdk-bip143/fixtures.json, replayed through BIP143 and LocalSigner by packages/runar-rb/spec/runar/sdk/bip143_interop_spec.rb; the fixture did not move because no preimage byte did",
+      "date": "2026-12-20",
+      "expires": "2027-06-18",
+      "sha256": "b0a141bd2405313f786429e459865bda14c6a8f531aeb44d52c758277ba43a03",
+      "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
     },
     {
-      "path": "packages/runar-compiler/src/passes/05-stack-lower.ts",
-      "reason": "Wave 65 fixes the `sinkBelow` over-sinking bug in `adoptDeclaredResults` (Bugs A & B: shallower subsequent shadowed parent slot must decrement `sinkBelow` instead of `Math.max`). None of the 103 conformance goldens triggers multi-result non-adjacent sinking; verified by 6-tier live bytewise parity on Bug A & Bug B, 9/9 BSV Script VM runtime tests, 16/16 TS-to-Lean certified control-flow suite, 12/12 branch-inherited-layout-directions-vm, and 18/18 stack-frame-mutation-pins (re-stamped W4 SinkDistance). PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "cb642a03f443a61791a8b8c9241233f58b02f0fb5137069bba6a3e0a02673ba8",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "compilers/go/codegen/stack.go",
-      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Go compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Rust/Python/Ruby/Java/Lean on Bug A & Bug B. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "7d11c2c084e26ae4ce5cbbe3fe54c7a0f8caa190057168a02fc881e93f08557b",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "compilers/rust/src/codegen/stack.rs",
-      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Rust compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Go/Python/Ruby/Java/Lean on Bug A & Bug B. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "0f0f2cb0d6d076f91e91ed2ab2cd0479b9c6310ed00aabbb6825498a1e98a32a",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "compilers/python/runar_compiler/codegen/stack.py",
-      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Python compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Go/Rust/Ruby/Java/Lean on Bug A & Bug B. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "e9e4708fc9983e67ab822c899e73a4efc63f1db10fb9cb8f39244953e980b4f3",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "compilers/ruby/lib/runar_compiler/codegen/stack.rb",
-      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Ruby compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Go/Rust/Python/Java/Lean on Bug A & Bug B. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "a39825b2c0e8306767abd98df231d69b1bee13942c46c8890603cc12f314e912",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "compilers/java/src/main/java/runar/compiler/passes/StackLower.java",
-      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Java compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified byte-identical to TS/Go/Rust/Python/Ruby/Lean on Bug A & Bug B and CompanionVerifier N-468 source-map parity. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "527c197de0c7aacbd949a41b361aab7359646ee1f692cf416d6c21a4ccb78c6b",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "compilers/zig/src/passes/stack_lower.zig",
-      "reason": "Wave 65 ports the identical `sinkBelow` over-sinking fix in `adoptDeclaredResults` (Bugs A & B) to the Zig compiler tier for 7-tier bytewise parity. No existing conformance golden triggers multi-result non-adjacent sinking; verified by cross-compiler bytewise diff and CompanionVerifier N-467 source-map parity. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "9a571e647dcf4285d96eaa79a3563488c7a92cdcb0d366bd834b0cbebf5f3576",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-go/sdk_types.go",
-      "reason": "Wave 62 adds only the optional `LeanCertificate` struct and `RunarArtifact.LeanCertificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "cd79b1b6a65c08bf196d3b34a682d155d3aae056dc3557c218fba061d6aefe35",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-java/src/main/java/runar/lang/sdk/RunarArtifact.java",
-      "reason": "Wave 62 adds only the optional `LeanCertificate` class and `RunarArtifact.leanCertificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "b586f548daee95d9c6c8d29bbe31baa9a9325b1fdb882b76f5a6357431c8abed",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-py/runar/sdk/types.py",
-      "reason": "Wave 62 adds only the optional `LeanCertificate` dataclass and `RunarArtifact.lean_certificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "4de3c610c5cc59230cbcdfa075a4329aba75423c530683518b776baf8fa03bc6",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-rb/lib/runar/sdk/types.rb",
-      "reason": "Wave 62 adds only the optional `LeanCertificate` struct and `RunarArtifact.lean_certificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "5f3e54828703d6716b2fbcb1d6d38b10142b142493d4fabe7a8449752cdd96f3",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-rs/src/sdk/types.rs",
-      "reason": "Wave 62 adds only the optional `LeanCertificate` struct and `RunarArtifact.lean_certificate` serde metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "5f8ff3b984e00126489a6269e4cfe2da2d836d66fb56d301f7a3bbceaf90237a",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-zig/src/sdk_types.zig",
-      "reason": "Wave 62 adds only the optional `LeanCertificate` struct and `RunarArtifact.lean_certificate` JSON metadata field (mirroring PR #300's `artifact.ts` addition). No locking-script, state-framing, constructor-slot, or OP_CODESEPARATOR bytes changed; verified by shared 12-vector `conformance/lean-certificate-vectors.json` suite. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "0923646bda4081d88b084ab620f725140fce09b2069ad272dcbd0c301c9b9fe0",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-rs/src/sdk/contract.rs",
-      "reason": "Wave 62 adds only `lean_certificate: None,` to `#[cfg(test)]` `RunarArtifact` struct literals required by the new optional field in `sdk/types.rs`. Zero production constructor-slot splicing or runtime lines changed. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "0b1cda9367b988ed11d4616a8141eaaa270af7375414f75d41e841eb5eb09829",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-rs/src/sdk/script_utils.rs",
-      "reason": "Wave 62 adds only `lean_certificate: None,` to `#[cfg(test)]` `RunarArtifact` struct literals required by the new optional field in `sdk/types.rs`. Zero production push-data encoding or runtime lines changed. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "276141a6eab312630cbdd4b7fbc55be784def52bfca30a96def33af1fff1f452",
-      "reviewer": "gh:icellan"
-    },
-    {
-      "path": "packages/runar-rs/src/sdk/state.rs",
-      "reason": "Wave 62 adds only `lean_certificate: None,` to `#[cfg(test)]` `RunarArtifact` struct literals required by the new optional field in `sdk/types.rs`. Zero production state-serialization or runtime lines changed. PR #315.",
-      "date": "2026-12-21",
-      "expires": "2027-06-19",
-      "sha256": "eb954dde038111dd4d42a2dd1a2a01488343013571694b53358753ccd262a06b",
-      "reviewer": "gh:icellan"
+      "path": "packages/runar-rs/src/sdk/signer.rs",
+      "reason": "address-only (F-0074): LocalSigner gains an address_version field used solely by get_address (0x00 from new, unchanged; 0x6f from the new with_network for testnet/regtest; other networks refused); no BIP-143 preimage or signing line changed, so no preimage or signature byte can move. The sign path stays evidenced by conformance/sdk-bip143/fixtures.json via packages/runar-rs/tests/bip143_interop.rs (LocalSigner::new)",
+      "date": "2026-12-20",
+      "expires": "2027-06-18",
+      "sha256": "ea041cd136d8f0adda86f4daf7d20830980bf802609b6f69a2d72494126a1f28",
+      "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
     }
   ]
 }

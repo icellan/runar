@@ -55,6 +55,34 @@ fn req<'a>(obj: &'a Obj, key: &str, path: &str) -> R<&'a Value> {
     }
 }
 
+/// F-0415: a loop's `count` is required and a present `step` must be 1 or
+/// -1. Any other step compiled (0 to a constant iterator, 2 to a stride)
+/// although no frontend can produce a non-unit step, and Go and Zig compiled a
+/// different script from the same input. Same rule in all seven tiers: count
+/// present and numeric (its range is checked by the loader), step absent,
+/// null, 1 or -1.
+fn check_loop_count_step(v: &Obj, path: &str) -> R<()> {
+    let c = req(v, "count", path)?;
+    if !c.is_number() {
+        return Err(malformed(&field_path(path, "count"), "an integer", Some(c)));
+    }
+    match v.get("step") {
+        None | Some(Value::Null) => Ok(()),
+        Some(s) if s.as_i64() == Some(1) || s.as_i64() == Some(-1) => Ok(()),
+        Some(s) => {
+            let shown = match s {
+                Value::Number(n) => n.to_string(),
+                other => json_type(Some(other)).to_string(),
+            };
+            Err(format!(
+                "IR validation: {} must be 1 or -1, got {}",
+                field_path(path, "step"),
+                shown
+            ))
+        }
+    }
+}
+
 fn req_str(obj: &Obj, path: &str, keys: &[&str]) -> R<()> {
     for key in keys {
         let v = req(obj, key, path)?;
@@ -133,6 +161,7 @@ fn check_value(v: &Obj, path: &str) -> R<()> {
         }
         "loop" => {
             check_bindings(v, "body", path)?;
+            check_loop_count_step(v, path)?;
             req_str(v, path, &["iterVar"])
         }
         "assert" => req_str(v, path, &["value"]),

@@ -6,7 +6,10 @@
  *   - release(sellerSig, arbiterSig) — seller + arbiter both sign to release funds
  *   - refund(buyerSig, arbiterSig) — buyer + arbiter both sign to refund
  *
- * No single party can act unilaterally — the arbiter serves as a trust anchor.
+ * No single party can act unilaterally — the arbiter serves as a trust anchor — but only when the
+ * buyer, seller and arbiter keys are distinct and independently controlled. The deploy test uses
+ * three distinct keys, but the spend tests use one key for two roles (seller and arbiter for
+ * release, buyer and arbiter for refund; see below), so they exercise the script, not that guarantee.
  *
  * The SDK's contract.call() auto-computes Sig params set to null using the
  * single signer's private key. For dual-sig testing, we use the same key for

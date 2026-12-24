@@ -39,7 +39,12 @@ import type { SideEffectSummary } from './side-effect-summary.js';
 import { SIGHASH_DEFAULT } from './sighash-directive.js';
 import { emitOutpointBinding, emitStatefulContinuation, emitStatefulPrologue } from './stateful-scaffold.js';
 import { injectContinuationBinding, TWIN_BINDING_FIELD } from './continuation-binding.js';
-import { loopOutputIntrinsicMessage, ternaryOutputIntrinsicMessage } from './02-validate.js';
+import {
+  loopOutputIntrinsicMessage,
+  loopVariableReadOnlyMessage,
+  ternaryOutputIntrinsicMessage,
+} from './02-validate.js';
+import { findLoopVariableWrites } from './loop-var-write.js';
 import type { MethodNode, PropertyNode } from '../ir/runar-ast.js';
 import type { BindingVariant } from '../ir/anf-ir.js';
 import { UnknownANFKindError } from 'runar-ir-schema';
@@ -75,7 +80,7 @@ export function lowerToANF(contract: ContractNode): ANFProgram {
   // This prevents phantom stack entries in stack lowering for patterns like
   // position dispatch (different properties updated in different branches).
   for (const method of methods) {
-    method.body = liftBranchUpdateProps(method.body);
+    method.body = liftBranchUpdateProps(method.body, liftMutableProps(contract), !method.isPublic);
     if (method.isPublic) dropTerminalIfResults(method.body);
   }
 
@@ -303,6 +308,7 @@ function lowerMethods(contract: ContractNode): ANFMethod[] {
 
   // Lower constructor
   const ctorCtx = new LoweringContext(contract, sideEffects);
+  ctorCtx.liftUntrustedInputs = true;
   ctorCtx.setMethodParamTypes(contract.constructor.params);
   lowerStatements(contract.constructor.body, ctorCtx);
   result.push({
@@ -315,6 +321,7 @@ function lowerMethods(contract: ContractNode): ANFMethod[] {
   // Lower each method
   for (const method of contract.methods) {
     const methodCtx = new LoweringContext(contract, sideEffects);
+    methodCtx.liftUntrustedInputs = method.visibility !== 'public';
     methodCtx.setMethodParamTypes(method.params);
     // Issue #123: non-default @sighash mode drives the OP_PUSH_TX binding flag
     // for any checkPreimage (auto-injected below, or a manual call) in this method.
@@ -567,6 +574,21 @@ class MethodScope {
     this.shadowSeq += 1;
     return `${name}@${this.shadowSeq}`;
   }
+
+  /**
+   * F-0167: the binding names declared by each inlined helper body being
+   * lowered (innermost last), and every binding name an inlined body that has
+   * already been left declared in this method. A helper that ends on a named
+   * local hands the caller that local's NAME as the call's value, and the
+   * helper's scope is gone by the time a second inline in the same expression
+   * declares the same name, so `this.h(a) + this.h(b)` read the second binding
+   * twice. A declaration in an inlined body is therefore renamed when a
+   * FINISHED inlined body already bound its name. A body's names join the set
+   * only when the body is left, so sibling scopes inside one body keep their
+   * names, and a helper inlined once keeps its IR.
+   */
+  readonly inlinedBodies: Set<string>[] = [];
+  readonly inlinedBindingNames: Set<string> = new Set();
 }
 
 /** N-047: the caller scope saved around an inlined helper body. */
@@ -810,11 +832,20 @@ class LoweringContext {
       this.isLocal(this.localName(name)) ||
       this.isParam(name) ||
       this.getParamAlias(name) !== undefined ||
-      this.loopVars.has(name);
-    if (!inScope) return this.localName(name);
-    const fresh = this.methodScope.nextShadowName(name);
-    this.scopeRenames.set(name, fresh);
-    return fresh;
+      this.loopVars.has(name) ||
+      // F-0167: taken by an earlier inlined helper body in this method.
+      (this.methodScope.inlinedBodies.length > 0 &&
+        this.methodScope.inlinedBindingNames.has(this.localName(name)));
+    let binding: string;
+    if (!inScope) {
+      binding = this.localName(name);
+    } else {
+      binding = this.methodScope.nextShadowName(name);
+      this.scopeRenames.set(name, binding);
+    }
+    const body = this.methodScope.inlinedBodies[this.methodScope.inlinedBodies.length - 1];
+    if (body !== undefined) body.add(binding);
+    return binding;
   }
 
   /** N-046: the renamed binding of `name` in this scope, if any. */
@@ -840,10 +871,12 @@ class LoweringContext {
       loopVars: new Set(this.loopVars),
     };
     this.scopeRenames = new Map();
+    this.methodScope.inlinedBodies.push(new Set());
     return saved;
   }
 
   leaveInlinedScope(saved: InlinedScopeState): void {
+    for (const n of this.methodScope.inlinedBodies.pop()!) this.methodScope.inlinedBindingNames.add(n);
     this.scopeRenames = saved.scopeRenames;
     replaceSet(this.localNames, saved.localNames);
     replaceSet(this.loopVars, saved.loopVars);
@@ -874,6 +907,19 @@ class LoweringContext {
   propertyNames(): string[] {
     return this.contract.properties.map(p => p.name);
   }
+
+  /** F-0169: the contract's mutable (non-readonly) property names. */
+  mutablePropertyNames(): string[] {
+    return liftMutableProps(this.contract);
+  }
+
+  /**
+   * F-0169: this context lowers a method that is not public (a private
+   * helper that stays a `method_call`, or the constructor). Its parameters
+   * and the properties it reads hold whatever its caller passed or stored,
+   * so the lift trusts none of them (see liftSeedWritten).
+   */
+  liftUntrustedInputs = false;
 
   /** Check if name matches a private method on the contract. */
   isPrivateMethod(name: string): boolean {
@@ -1309,6 +1355,48 @@ function localTarget(name: string, ctx: LoweringContext): string {
 }
 
 /**
+ * F-0170: a bare read of a local is the local's own binding NAME, and it is
+ * consumed only when its parent operation is emitted, after every later
+ * sibling has been lowered. A later sibling that `++`/`--`es the same local
+ * rebinds that name first, so the earlier read would see the new value
+ * (`x + x++`, `x += x++`, `x === x++`, `max(x, x++)`, `x + ++x`). Such an
+ * expression is refused, the same in every tier. A read AFTER the update in
+ * evaluation order (`x++ + x`) is correct and is not affected; neither is a
+ * read through a fresh temp (a parameter, a property, an if-merged alias).
+ */
+const READ_BEFORE_INCREMENT_DIAGNOSTIC = (name: string): string =>
+  `Local variable '${name}' is read and then changed by ++/-- later in the same expression; ` +
+  `the read would see the changed value, which is not source order. ` +
+  `Copy it into a separate local in an earlier statement first`;
+
+/** Whether reading `name` lowers to the bare binding name a `++`/`--` of it rebinds. */
+function isBareLocalRead(name: string, ctx: LoweringContext): boolean {
+  let local: string;
+  const renamed = ctx.scopeRename(name);
+  if (renamed !== undefined) {
+    local = renamed;
+  } else if (ctx.getParamAlias(name) !== undefined || ctx.isParam(name)) {
+    return false;
+  } else {
+    local = ctx.localName(name);
+  }
+  return ctx.isLocal(local) && ctx.getLocalAlias(local) === undefined && local === localTarget(name, ctx);
+}
+
+/** F-0170: refuse a bare local operand that a later sibling operand `++`/`--`es. */
+function refuseReadBeforeIncrement(operands: readonly Expression[], ctx: LoweringContext): void {
+  for (let i = 0; i + 1 < operands.length; i++) {
+    const e = operands[i]!;
+    if (e.kind !== 'identifier' || !isBareLocalRead(e.name, ctx)) continue;
+    for (let j = i + 1; j < operands.length; j++) {
+      if (expressionReassigns(operands[j]!, e.name)) {
+        throw new Error(READ_BEFORE_INCREMENT_DIAGNOSTIC(e.name));
+      }
+    }
+  }
+}
+
+/**
  * N-360: whether any statement writes the bare identifier `name` — an
  * assignment to it, or a `++` / `--` of it — anywhere, nested blocks included.
  */
@@ -1589,7 +1677,8 @@ function lowerIfStatement(
   // strips a declared block before matching (see `stripDeclaredResults`). The
   // enclosing chain is still recognised and still lifted, and the lift
   // discards the inner node (block and all), so the chain's bytes do not move.
-  const lifted = collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings);
+  const lifted = collectUpdateBranches(condRef, thenCtx.bindings, elseCtx.bindings, liftWrittenNames(ctx.bindings, ctx.mutablePropertyNames(),
+    liftSeedWritten(ctx.liftUntrustedInputs, ctx.mutablePropertyNames())));
   const willBeLifted = !ctx.nested && lifted !== null && lifted.length >= 2;
   const declaresResults =
     !branchHasOutputs &&
@@ -1900,6 +1989,14 @@ function lowerForStatement(
     );
   }
 
+  // F-0028 backstop. The trip count above comes from the header alone and the
+  // iterator is rebound on every lap, so a body write to it would be ignored
+  // and the source's skipped lap would still run. The validator refuses this
+  // with a location; `lowerToANF` is a public export, so refuse here too.
+  if (findLoopVariableWrites(stmt.body, stmt.init.name).length > 0) {
+    throw new Error(loopVariableReadOnlyMessage(stmt.init.name));
+  }
+
   // Lower body into sub-context. The body repeats, so every read anywhere in
   // it is a read that happens after any given statement inside it.
   const bodyReads = new Set(readsAfter);
@@ -2059,8 +2156,20 @@ function extractLoopStep(
     if (e.kind === 'increment_expr') return 1;
     if (e.kind === 'decrement_expr') return -1;
   }
-  // Fall back to the comparison direction for other unit-step spellings
-  // (e.g. `i = i + 1n`): `<`/`<=` counts up, `>`/`>=` counts down.
+  // `i += 1` / `i -= 1` reach the AST as `i = i + 1` / `i = i - 1` (zig,
+  // java and go surfaces). Read the direction off the operator rather than
+  // guessing it from the comparison: `while (i < 3) : (i -= 1)` never
+  // terminates in the source, and taking the sign from `<` compiled it as an
+  // upward three-lap loop. With the operator's sign `extractLoopShape` refuses
+  // the mismatch ("counting down (i--) must use '>' or '>='"), as it does for
+  // `i--` under `<` and as the Rust (R-029) and Zig tiers already did (F-0053).
+  if (update.kind === 'assignment' && update.value.kind === 'binary_expr') {
+    if (update.value.op === '+') return 1;
+    if (update.value.op === '-') return -1;
+  }
+  // Fall back to the comparison direction for the effect-free no-op sentinel
+  // a while-shaped frontend synthesizes when the source carries no continue
+  // expression: `<`/`<=` counts up, `>`/`>=` counts down.
   if (stmt.condition.kind === 'binary_expr') {
     const op = stmt.condition.op;
     if (op === '>' || op === '>=') return -1;
@@ -2081,7 +2190,18 @@ function lowerExpressionStatement(
   stmt: Extract<Statement, { kind: 'expression_statement' }>,
   ctx: LoweringContext,
 ): void {
-  lowerExprToRef(stmt.expression, ctx);
+  // F-0170: a statement `x++;` has no value, so it never needs the old-value
+  // copy a postfix expression makes.
+  const e = stmt.expression;
+  if (e.kind === 'increment_expr') {
+    lowerIncrementExpr(e, ctx, true);
+    return;
+  }
+  if (e.kind === 'decrement_expr') {
+    lowerDecrementExpr(e, ctx, true);
+    return;
+  }
+  lowerExprToRef(e, ctx);
 }
 
 function lowerReturnStatement(
@@ -2096,8 +2216,14 @@ function lowerReturnStatement(
     // `let count = 0n; if (...) { count += 1n; } return count;`).  Without
     // this, the last binding is the if, not `count`, so inlineMethodCall in
     // stack lowering can't find the return value.
+    //
+    // F-0131: an EMPTY context needs the load too. `if (c) { return r; }` with
+    // `r` an outer local lowers its arm into a fresh sub-context in which
+    // `lowerIdentifier` emits nothing, so without the load the arm carried no
+    // value and the helper silently returned something else (always 0 in the
+    // measured cases), in every tier.
     const lastBinding = ctx.bindings[ctx.bindings.length - 1];
-    if (lastBinding && lastBinding.name !== ref) {
+    if (!lastBinding || lastBinding.name !== ref) {
       ctx.emit({ kind: 'load_const', value: `@ref:${ref}` });
     }
   }
@@ -2156,6 +2282,7 @@ function lowerExprToRef(expr: Expression, ctx: LoweringContext): string {
       return lowerTernaryExpr(expr, ctx);
 
     case 'index_access':
+      refuseReadBeforeIncrement([expr.object, expr.index], ctx);
       return lowerIndexAccess(expr, ctx);
 
     case 'increment_expr':
@@ -2165,6 +2292,7 @@ function lowerExprToRef(expr: Expression, ctx: LoweringContext): string {
       return lowerDecrementExpr(expr, ctx);
 
     case 'array_literal': {
+      refuseReadBeforeIncrement(expr.elements, ctx);
       const elementRefs = expr.elements.map(elem => lowerExprToRef(elem, ctx));
       return ctx.emit({ kind: 'array_literal', elements: elementRefs });
     }
@@ -2308,6 +2436,7 @@ function lowerBinaryExpr(
     );
   }
 
+  refuseReadBeforeIncrement([expr.left, expr.right], ctx);
   const leftRef = lowerExprToRef(expr.left, ctx);
   const rightRef = lowerExprToRef(expr.right, ctx);
 
@@ -2340,6 +2469,8 @@ function lowerCallExpr(
 ): string {
   const callee = expr.callee;
   const normalizedAddOutputArgs = flattenAddOutputArgs(expr.args);
+  refuseReadBeforeIncrement(expr.args, ctx);
+  refuseReadBeforeIncrement(normalizedAddOutputArgs, ctx);
 
   // `toByteString('<hex>')` IS the ByteStringLiteral production -- see
   // spec/grammar.md section 11:
@@ -2972,8 +3103,17 @@ function lowerIndexAccess(
 function lowerIncrementExpr(
   expr: Extract<Expression, { kind: 'increment_expr' }>,
   ctx: LoweringContext,
+  valueDiscarded = false,
 ): string {
   const operandRef = lowerExprToRef(expr.operand, ctx);
+  // F-0170: for a local, the operand's ref is the local's own name, which the
+  // rebind below makes mean the NEW value. A postfix whose value is used
+  // copies the old value to a fresh temp first and yields that temp.
+  const oldRef =
+    !expr.prefix && !valueDiscarded &&
+    expr.operand.kind === 'identifier' && operandRef === localTarget(expr.operand.name, ctx)
+      ? ctx.emit({ kind: 'load_const', value: `@ref:${operandRef}` })
+      : operandRef;
   const oneRef = ctx.emit({ kind: 'load_const', value: 1n });
   const result = ctx.emit({ kind: 'bin_op', op: '+', left: operandRef, right: oneRef });
 
@@ -2986,14 +3126,23 @@ function lowerIncrementExpr(
   }
 
   // Prefix: return new value. Postfix: return original value.
-  return expr.prefix ? result : operandRef;
+  return expr.prefix ? result : oldRef;
 }
 
 function lowerDecrementExpr(
   expr: Extract<Expression, { kind: 'decrement_expr' }>,
   ctx: LoweringContext,
+  valueDiscarded = false,
 ): string {
   const operandRef = lowerExprToRef(expr.operand, ctx);
+  // F-0170: for a local, the operand's ref is the local's own name, which the
+  // rebind below makes mean the NEW value. A postfix whose value is used
+  // copies the old value to a fresh temp first and yields that temp.
+  const oldRef =
+    !expr.prefix && !valueDiscarded &&
+    expr.operand.kind === 'identifier' && operandRef === localTarget(expr.operand.name, ctx)
+      ? ctx.emit({ kind: 'load_const', value: `@ref:${operandRef}` })
+      : operandRef;
   const oneRef = ctx.emit({ kind: 'load_const', value: 1n });
   const result = ctx.emit({ kind: 'bin_op', op: '-', left: operandRef, right: oneRef });
 
@@ -3005,7 +3154,7 @@ function lowerDecrementExpr(
     ctx.emit({ kind: 'update_prop', name: expr.operand.property, value: result });
   }
 
-  return expr.prefix ? result : operandRef;
+  return expr.prefix ? result : oldRef;
 }
 
 // ---------------------------------------------------------------------------
@@ -3129,6 +3278,7 @@ function collectUpdateBranches(
   ifCond: string,
   thenBindings: ANFBinding[],
   elseBindings: ANFBinding[],
+  written: Set<string>,
 ): UpdateBranch[] | null {
   const thenUpdate = extractBranchUpdate(thenBindings);
   if (!thenUpdate) return null;
@@ -3146,12 +3296,13 @@ function collectUpdateBranches(
   if (lastElse.value.kind === 'if') {
     const innerIf = lastElse.value;
     const condSetup = elseBindings.slice(0, -1);
-    if (!allBindingsSideEffectFree(condSetup)) return null;
+    if (!allBindingsSideEffectFree(condSetup) || !condSetupCannotAbort(condSetup, written)) return null;
 
     const innerBranches = collectUpdateBranches(
       innerIf.cond,
       stripDeclaredResults(innerIf.then, innerIf.results),
       stripDeclaredResults(innerIf.else, innerIf.results),
+      written,
     );
     if (!innerBranches) return null;
 
@@ -3220,12 +3371,132 @@ function isAssertFalseElse(bindings: ANFBinding[]): boolean {
   return false;
 }
 
+/**
+ * Whether an arm prefix (or an else-if's condition setup) can be hoisted out of
+ * its arm by `liftBranchUpdateProps`: every binding is a pure computation AND
+ * is bound to a compiler temp.
+ *
+ * The temp-name half is F-0027. The lift copies these bindings under FRESH
+ * temp names, so a binding named after a local or a parameter slot — a
+ * reassignment such as `k = p + 5n` inside the arm — stopped rebinding that
+ * name, and the excluded `if` declared no results either: code after the chain
+ * read the pre-branch value on every path (a guard bypass, or an unspendable
+ * method). Such a chain is not lifted; its `if` declares results like any
+ * other. `t<digits>` is exactly the temp family (reserved-names.ts refuses it
+ * as a source identifier).
+ */
 function allBindingsSideEffectFree(bindings: ANFBinding[]): boolean {
   return bindings.every(b => {
+    if (!/^t[0-9]+$/.test(b.name)) return false;
     const k = b.value.kind;
     return k === 'load_prop' || k === 'load_param' || k === 'load_const' ||
            k === 'bin_op' || k === 'unary_op';
   });
+}
+
+/**
+ * Binary operators that cannot fail when both operands are minimally encoded
+ * numbers (or, for `===` / `!==` with `result_type: "bytes"`, any byte
+ * strings: OP_EQUAL never fails), and whose result is again minimal:
+ * OP_ADD / OP_SUB / OP_MUL (the number size limit is out of reach of any
+ * practical spend), the comparisons, OP_BOOLAND / OP_BOOLOR. `+` on bytes is
+ * OP_CAT and is not admitted.
+ */
+const LIFT_SAFE_BIN_OPS = new Set(['+', '-', '*', '===', '!==', '<', '>', '<=', '>=', '&&', '||']);
+
+/** OP_NOT and OP_NEGATE: cannot fail on a minimal number, and return one. */
+const LIFT_SAFE_UNARY_OPS = new Set(['!', '-']);
+
+/**
+ * A name no identifier can take: in `written`, it marks EVERY parameter as
+ * rebound, so condSetupCannotAbort trusts no `load_param`.
+ */
+const LIFT_ALL_PARAMS = '*params';
+
+/**
+ * The `written` set a method's prefix starts from. A public method's
+ * parameters are the spender's own pushes and its properties come from the
+ * deserialized state, so nothing is seeded. A method that is not public (a
+ * private helper that stays a `method_call`, or the constructor) receives
+ * its parameters and the mutable property values from its caller, which may
+ * pass a non-minimal number (`this.pick(sel, ~d)`, or `this.b = ~d` before
+ * the call): every parameter and every mutable property counts as rebound.
+ * Readonly properties and literals stay trusted.
+ */
+function liftSeedWritten(untrusted: boolean, mutable: string[]): Set<string> {
+  return untrusted ? new Set([LIFT_ALL_PARAMS, ...mutable]) : new Set();
+}
+
+/** The contract's mutable (non-readonly) property names, for liftWrittenNames. */
+function liftMutableProps(contract: ContractNode): string[] {
+  return contract.properties.filter(p => !p.readonly).map(p => p.name);
+}
+
+/**
+ * Names a method prefix may have rebound: every binding that is not a
+ * compiler temp (locals, reassigned parameters, merge temps) and every
+ * property an `update_prop` writes, at any depth. A `load_param` or
+ * `load_prop` of such a name reads whatever was stored there, which need not
+ * be a minimal number (`d = ~d`, `this.b = ~d`). A `method_call` (a private
+ * helper that stays a call) can write any mutable property, so it counts as
+ * writing all of `mutable`.
+ */
+function liftWrittenNames(bindings: ANFBinding[], mutable: string[], into: Set<string> = new Set()): Set<string> {
+  for (const b of bindings) {
+    if (!/^t[0-9]+$/.test(b.name)) into.add(b.name);
+    const v = b.value;
+    if (v.kind === 'update_prop') into.add(v.name);
+    else if (v.kind === 'method_call') for (const m of mutable) into.add(m);
+    else if (v.kind === 'if') {
+      liftWrittenNames(v.then, mutable, into);
+      liftWrittenNames(v.else, mutable, into);
+    } else if (v.kind === 'loop') liftWrittenNames(v.body, mutable, into);
+  }
+  return into;
+}
+
+/**
+ * Whether an else-if's condition setup provably cannot abort the script
+ * (F-0169). The lift hoists that setup in front of the whole chain, so it runs
+ * on paths where an earlier condition held and the source never evaluates it:
+ * `if (d === 0n) {...} else if (100n / d > 5n) {...}` divided by zero for
+ * d = 0, and `const x = ~d; ... else if (x > 5n)` fed a non-minimal number to
+ * OP_GREATERTHAN. Fail-closed: every binding must be a literal, a read of a
+ * parameter or property that `written` shows was not rebound before the
+ * chain, or a LIFT_SAFE operator over operands bound earlier in this same
+ * setup. Anything else (`/`, `%`, shifts, bitwise ops, `~`, a `@ref` alias, a
+ * local, an outer temp, a call) keeps the chain un-lifted: it lowers as a
+ * nested `if` with declared results, which keeps the condition inside its arm.
+ */
+function condSetupCannotAbort(bindings: ANFBinding[], written: Set<string>): boolean {
+  const own = new Set<string>();
+  for (const b of bindings) {
+    const v = b.value;
+    let ok: boolean;
+    switch (v.kind) {
+      case 'load_const':
+        ok = !(typeof v.value === 'string' && v.value.startsWith('@ref:'));
+        break;
+      case 'load_param':
+        ok = !written.has(v.name) && !written.has(LIFT_ALL_PARAMS);
+        break;
+      case 'load_prop':
+        ok = !written.has(v.name);
+        break;
+      case 'bin_op':
+        ok = LIFT_SAFE_BIN_OPS.has(v.op) && !(v.op === '+' && v.result_type === 'bytes') &&
+             own.has(v.left) && own.has(v.right);
+        break;
+      case 'unary_op':
+        ok = LIFT_SAFE_UNARY_OPS.has(v.op) && own.has(v.operand);
+        break;
+      default:
+        ok = false;
+    }
+    if (!ok) return false;
+    own.add(b.name);
+  }
+  return true;
 }
 
 /**
@@ -3355,14 +3626,17 @@ function dropTerminalIfResults(bindings: ANFBinding[]): void {
  * Walk a method body and transform if-bindings whose branches all end
  * with update_prop into flat conditional assignments.
  */
-function liftBranchUpdateProps(bindings: ANFBinding[]): ANFBinding[] {
+function liftBranchUpdateProps(bindings: ANFBinding[], mutable: string[], untrusted: boolean): ANFBinding[] {
   let nextIdx = maxTempIndex(bindings) + 1;
   const fresh = () => `t${nextIdx++}`;
 
   const result: ANFBinding[] = [];
+  // F-0169: names rebound by the bindings before the current one.
+  const written = liftSeedWritten(untrusted, mutable);
 
   for (const binding of bindings) {
     if (binding.value.kind !== 'if') {
+      liftWrittenNames([binding], mutable, written);
       result.push(binding);
       continue;
     }
@@ -3378,7 +3652,10 @@ function liftBranchUpdateProps(bindings: ANFBinding[]): ANFBinding[] {
       ifVal.cond,
       stripDeclaredResults(ifVal.then, ifVal.results),
       stripDeclaredResults(ifVal.else, ifVal.results),
+      written,
     );
+    // Only now: the chain's own names are not part of its prefix.
+    liftWrittenNames([binding], mutable, written);
 
     if (!branches || branches.length < 2) {
       result.push(binding);

@@ -52,6 +52,17 @@ test "CovenantVault spend rejects the wrong signature" {
     try root.expectAssertFailure("covenant-vault-wrong-sig");
 }
 
+// -- Control: the adversarial probes' own helper output is accepted ---------
+//
+// F-0443: the probes below build their outputs with assert_probe.zig's
+// `covenantExpectedOutput`, which used ASCII "1976a914"/"88ac" and so never
+// matched the contract: every probe aborted whatever the output shape. This
+// control runs the unmodified helper output through the same probe binary and
+// must exit 0. It does NOT prove on-chain behaviour (native Zig run only).
+test "CovenantVault spend accepts the adversarial probes' unmodified required output" {
+    try root.expectProbeSucceeds("covenant-vault-control");
+}
+
 // -- Adversarial: wrong output count --------------------------------------
 
 test "CovenantVault spend rejects a transaction that commits zero outputs" {
@@ -62,10 +73,15 @@ test "CovenantVault spend rejects a transaction that commits an extra output" {
     try root.expectAssertFailure("covenant-vault-extra-output");
 }
 
-// -- Adversarial: swapped output order ------------------------------------
+// -- Adversarial: extra output placed before the required one --------------
+//
+// F-1023: this is NOT an order-only probe. CovenantVault commits to exactly one
+// output, so it has no accepted multi-output baseline to reorder; prepending an
+// unauthorised output changes the count and the position together. It is named for
+// what it varies.
 
-test "CovenantVault spend rejects a transaction with the required output reordered" {
-    try root.expectAssertFailure("covenant-vault-reordered");
+test "CovenantVault spend rejects a transaction that commits an extra output before the required one" {
+    try root.expectAssertFailure("covenant-vault-prepended-output");
 }
 
 // -- Adversarial: value at boundary ---------------------------------------

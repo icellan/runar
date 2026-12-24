@@ -11,6 +11,11 @@ keywords = ["bitcoin", "smart-contracts", "bsv", "compiler"]
 categories = ["compilers"]
 
 [dependencies]
+# F-0114: ranges, not exact `=` pins. runar-lang path-depends on this crate,
+# so an exact pin reaches every downstream consumer (the old `=1.0.203` serde
+# pin made e.g. `serde_json = "1.0.149"` unresolvable). Gated by
+# tests/f0114-rust-published-crates-no-exact-pins.test.ts, which allows exactly
+# one exception: swc_ecma_parser below.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 clap = { version = "4.5", features = ["derive"] }
@@ -23,7 +28,10 @@ num-traits = "0.2"
 swc_common = "28"
 # `unstable` exposes the lexer's token types, which the F-213 token guard
 # (src/frontend/ts_nesting.rs) needs to implement the parser's `Tokens`
-# trait. They are outside swc's semver promise, so the version is pinned.
+# trait and the parser.rs pre-scans (`ts_tokens`) match on. They are outside
+# swc's semver promise, so the exact pin is deliberate and is the one
+# exception the F-0114 gate allows (only with `unstable` enabled). Porting off
+# the `unstable` types, so this can become a range, is a tracked follow-up.
 swc_ecma_parser = { version = "=48.1.1", features = ["unstable"] }
 swc_ecma_ast = "31"
 # Atom, for the token guard's `Tokens::read_atom`.

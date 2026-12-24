@@ -48,8 +48,6 @@ import {
   emitKBExt4Inv0, emitKBExt4Inv1, emitKBExt4Inv2, emitKBExt4Inv3,
 } from './koalabear-codegen.js';
 import { emitMerkleRootSha256, emitMerkleRootHash256 } from './merkle-codegen.js';
-import { emitPoseidon2KBPermute, emitPoseidon2KBCompress } from './poseidon2-koalabear-codegen.js';
-import { emitPoseidon2MerkleRoot } from './poseidon2-merkle-codegen.js';
 import {
   emitP256Add, emitP256Mul, emitP256MulGen, emitP256Negate, emitP256OnCurve,
   emitP256EncodeCompressed, emitVerifyECDSA_P256,
@@ -278,6 +276,13 @@ class StackMap {
   /** Check if a named value exists on the stack. */
   has(name: string): boolean {
     return this.slots.includes(name);
+  }
+
+  /** How many slots carry the given name (F-0165). */
+  count(name: string): number {
+    let n = 0;
+    for (const s of this.slots) if (s === name) n++;
+    return n;
   }
 
   /** Remove a value at a given position from bottom (used after ROLL). */
@@ -666,14 +671,22 @@ function helperOuterReads(
   const direct = (m: ANFMethod): { reads: Set<string>; callees: ANFMethod[] } => {
     const reads = new Set<string>();
     const callees: ANFMethod[] = [];
-    const work: ANFBinding[][] = [m.body];
+    // F-0165: `iters` holds the iteration variables of the loops enclosing a
+    // block of THIS method. A loop reads its iterator through `load_param
+    // <iterVar>`, and that read resolves to the iterator's own slot, never to
+    // a caller slot of the same name; counting it made the caller protect its
+    // same-named slot across the call, so a helper local of that name was
+    // left above it and answered the caller's later read.
+    const work: Array<{ bs: ANFBinding[]; iters: ReadonlySet<string> }> = [{ bs: m.body, iters: new Set() }];
     while (work.length > 0) {
-      for (const b of work.pop()!) {
+      const { bs, iters } = work.pop()!;
+      for (const b of bs) {
         const v = b.value;
-        if (v.kind === 'load_param') reads.add(v.name);
-        else if (v.kind === 'load_prop' && !propertyNames.has(v.name)) reads.add(v.name);
-        else if (v.kind === 'if') work.push(v.then, v.else);
-        else if (v.kind === 'loop') work.push(v.body);
+        if (v.kind === 'load_param') {
+          if (!iters.has(v.name)) reads.add(v.name);
+        } else if (v.kind === 'load_prop' && !propertyNames.has(v.name)) reads.add(v.name);
+        else if (v.kind === 'if') work.push({ bs: v.then, iters }, { bs: v.else, iters });
+        else if (v.kind === 'loop') work.push({ bs: v.body, iters: new Set([...iters, v.iterVar]) });
         else if (v.kind === 'method_call') {
           const callee = privateMethods.get(v.method);
           if (callee) callees.push(callee);
@@ -706,6 +719,30 @@ function helperOuterReads(
     onPath.delete(top.m.name);
   }
   return memo.get(method.name) ?? new Set();
+}
+
+/**
+ * X-0004 / X-0005: every name an inlined private method can put a slot under:
+ * its parameters, the bindings of its body (temporaries included, through if
+ * arms and loop bodies) and its loops' iteration variables. Names of the
+ * methods IT calls are not included: each of those calls is inlined, and
+ * hidden from, on its own.
+ */
+function inlinedHelperNames(method: ANFMethod): string[] {
+  const names = new Set<string>(method.params.map((p) => p.name));
+  const work: ANFBinding[][] = [method.body];
+  while (work.length > 0) {
+    for (const b of work.pop()!) {
+      names.add(b.name);
+      const v = b.value;
+      if (v.kind === 'if') work.push(v.then, v.else);
+      else if (v.kind === 'loop') {
+        names.add(v.iterVar);
+        work.push(v.body);
+      }
+    }
+  }
+  return [...names];
 }
 
 /**
@@ -837,6 +874,22 @@ class LoweringContext {
   private localBindings: Set<string> = new Set();
   /** Parent-scope refs that must not be consumed (used after the current if-branch). */
   private outerProtectedRefs: Set<string> | null = null;
+  /**
+   * F-0130: also set on the arms of an `if` without results that is nested
+   * in such an arm (it then carries the enclosing results).
+   *
+   * F-0130: set on the arm of an `if` that declares results. How often the
+   * parent holds each name, and the declared results. `null` everywhere else,
+   * and while an inlined helper's body is lowered. See `dropRebindPredecessors`.
+   */
+  private declaredArm: { parentCounts: Map<string, number>; results: readonly string[] } | null = null;
+  /**
+   * F-0130: true while an inlined helper's body is lowered, and in every arm
+   * context created under it. An `if` there never sets `declaredArm`: the
+   * helper's bindings are numbered from `t0` again, so a name its loop body
+   * binds can also name a slot of the CALLER that is live across the call.
+   */
+  private inInlinedHelper = false;
   /** True when executing inside an if-branch. update_prop skips old-value
    *  removal so that the same-property detection in lowerIf can handle it. */
   private _insideBranch = false;
@@ -1628,6 +1681,53 @@ class LoweringContext {
   }
 
   /**
+   * F-0130: a loop body in the arm of an `if` that declares results has just
+   * bound `name`. When `name` is an enclosing name that is not one of those
+   * results, drop the slots it supersedes, so the arm goes on holding the name
+   * exactly as often as the parent does, the new value on top.
+   *
+   * An arm rebinds such a name in place when the rebinding consumes the old
+   * slot. A loop body often cannot: a local it rebinds and reads back
+   * (`acc += 1n; b = acc;`) is loop-carried, so the old slot is COPIED, and a
+   * plain assignment (`x = i;`) never reads the old slot at all. The arm then
+   * held the name once more than the parent, the live value on top of the
+   * stale one. `inheritedSlots` matches a name's DEEPEST occurrences to the
+   * parent, so the trim to the declared results kept the stale slot and
+   * dropped the live one, and everything after the `if` read the pre-`if`
+   * value: a script that accepts what the source rejects, byte-identical in
+   * all seven tiers.
+   *
+   * Done here, at the rebinding, because this is the one place the new slot is
+   * known to BE that name's new value: a block-scoped shadow has its own ANF
+   * name (`x@1`), and an inlined helper's parameters and locals, which can
+   * share a caller's name, are lowered with `declaredArm` cleared (and an `if`
+   * inside the helper never sets it, see `inInlinedHelper`). Dropping
+   * the extra same-named slots at the end of the arm instead cannot tell a
+   * rebinding from such a helper leftover.
+   *
+   * Emits nothing outside such an arm, for a result, or for a name the arm
+   * still holds no more often than the parent.
+   */
+  private dropRebindPredecessors(name: string): void {
+    const arm = this.declaredArm;
+    if (arm === null || arm.results.includes(name)) return;
+    const held = arm.parentCounts.get(name) ?? 0;
+    if (held === 0) return;
+    if (this.stackMap.depth === 0 || this.stackMap.peekAtDepth(0) !== name) return;
+    for (;;) {
+      let count = 0;
+      let predecessor = -1;
+      for (let d = 0; d < this.stackMap.depth; d++) {
+        if (this.stackMap.peekAtDepth(d) !== name) continue;
+        count++;
+        if (count === 2) predecessor = d;
+      }
+      if (count <= held) return;
+      this.dropSlotAtDepth(predecessor);
+    }
+  }
+
+  /**
    * The slots this arm inherited from the parent, as arm stack indices (bottom
    * = 0) in the arm's current order. A slot is matched to the parent by name
    * and multiplicity: for each name, the deepest `min(parent count, arm count)`
@@ -1833,7 +1933,7 @@ class LoweringContext {
         this.lowerCall(name, value.func, value.args, bindingIndex, lastUses);
         break;
       case 'method_call':
-        yield this.lowerMethodCallTask(name, value.object, value.method, value.args, bindingIndex, lastUses);
+        yield this.lowerMethodCallTask(name, value.object, value.method, value.args, bindingIndex, lastUses, value);
         break;
       case 'if':
         yield this.lowerIfTask(name, value.cond, value.then, value.else, value.results ?? [], bindingIndex, lastUses);
@@ -1848,7 +1948,7 @@ class LoweringContext {
         this.lowerUpdateProp(value.name, value.value, bindingIndex, lastUses);
         break;
       case 'get_state_script':
-        this.lowerGetStateScript(name);
+        this.lowerGetStateScript(name, value);
         break;
       case 'check_preimage':
         this.lowerCheckPreimage(name, value.preimage, value.sighashFlag, value.bindingVariant, bindingIndex, lastUses);
@@ -2396,16 +2496,11 @@ class LoweringContext {
       return;
     }
 
-    // KoalaBear Poseidon2 builtins
-    if (func === 'poseidon2KBPermute' || func === 'poseidon2KBCompress') {
-      this.lowerKBPoseidon2Builtin(bindingName, func, args, bindingIndex, lastUses);
-      return;
-    }
-
-    // KoalaBear Poseidon2 Merkle proof verification
-    if (func === 'poseidon2MerkleRoot') {
-      this.lowerPoseidon2MerkleRoot(bindingName, args, bindingIndex, lastUses);
-      return;
+    // F-0054: Poseidon2 KoalaBear names no Rúnar surface spells and no other
+    // tier accepts. Refused, never lowered (see refuseGoOnlyPoseidon2Call).
+    if (func === 'poseidon2KBPermute' || func === 'poseidon2KBCompress' ||
+        func === 'poseidon2MerkleRoot') {
+      this.refuseGoOnlyPoseidon2Call(bindingName, func, args);
     }
 
     // Merkle proof verification builtins
@@ -2704,20 +2799,8 @@ class LoweringContext {
     args: string[],
     bindingIndex: number,
     lastUses: Map<string, number>,
+    value?: ANFValue,
   ): LowerTask {
-    // Method calls on `this` are treated as builtin calls
-    // e.g. this.getStateScript(), this.buildP2PKH(addr)
-    if (method === 'getStateScript') {
-      // Consume the @this object before dispatching
-      if (this.stackMap.has(object)) {
-        this.bringToTop(object, true);
-        this.emitOp({ op: 'drop' });
-        this.stackMap.pop();
-      }
-      this.lowerGetStateScript(bindingName);
-      return;
-    }
-
     const privateMethod = this.privateMethods.get(method);
     if (privateMethod) {
       // Consume the @this object reference — it's a compile-time concept,
@@ -2731,8 +2814,15 @@ class LoweringContext {
       return;
     }
 
-    // For other method calls, treat like a function call
-    this.lowerCall(bindingName, method, args, bindingIndex, lastUses);
+    // F-0173: a method_call that names no private method used to fall
+    // through to the builtin of that name, as if it were a `call`, skipping
+    // every IR rule keyed on kind `call` (Rabin key provenance, D14, D26,
+    // arity, super). The source path reaches it too (`this.<publicName>(..)`
+    // lowers to a method_call), so it is an error here, not only in the IR
+    // gates. `getStateScript` is not exempt: the frontend lowers
+    // `this.getStateScript()` to the `get_state_script` kind.
+    void value;
+    throw new Error(methodCallTargetMessage(method));
   }
 
   private *inlineMethodCallTask(
@@ -2743,12 +2833,6 @@ class LoweringContext {
     lastUses: Map<string, number>,
   ): LowerTask {
     if (containsOutputIntrinsic(method.body)) throw new Error(IR_OUTPUT_DELEGATION_ERROR);
-
-    // Track shadowed names so we can restore them after the body runs.
-    // When a param name already exists on the stack, temporarily rename
-    // the existing entry to avoid duplicate names which break Set-based
-    // branch reconciliation in lowerIf.
-    const shadowed: { paramName: string; shadowedName: string; depth: number }[] = [];
 
     // N-111: arity is checked HERE, for the same reason `lowerCheckMultiSig`
     // checks its own — "checking in the lowerer rather than the typechecker
@@ -2787,27 +2871,26 @@ class LoweringContext {
       );
     }
 
-    // Bind call arguments to private method params.
+    // Bind call arguments to private method params. X-0004: each bound
+    // argument waits under a placeholder until every argument is on top, so
+    // a later argument that names a caller slot (`h(a, i)` with the caller's
+    // `i`) can never resolve to an earlier parameter of the same name.
     for (let i = 0; i < args.length; i++) {
       if (i < method.params.length) {
         const arg = args[i]!;
-        const paramName = method.params[i]!.name;
         const consume = this.operandConsume(arg, args, bindingIndex, lastUses);
         this.bringToTop(arg, consume);
         this.stackMap.pop();
-
-        // If paramName already exists on the stack, temporarily rename
-        // the existing entry to prevent duplicate-name issues.
-        if (this.stackMap.has(paramName)) {
-          const existingDepth = this.stackMap.findDepth(paramName);
-          const shadowedName = `__shadowed_${bindingIndex}_${paramName}`;
-          this.stackMap.renameAtDepth(existingDepth, shadowedName);
-          shadowed.push({ paramName, shadowedName, depth: existingDepth });
-        }
-
-        this.stackMap.push(paramName);
+        this.stackMap.push(`${method.params[i]!.name}#@arg`);
       }
     }
+    for (let i = 0; i < args.length; i++) {
+      this.stackMap.renameAtDepth(args.length - 1 - i, method.params[i]!.name);
+    }
+
+    // X-0004 / X-0005: the caller's slots that carry one of the helper's own
+    // names are out of the helper's sight while its body is lowered.
+    const hidden = this.hideCallerSlots(method, args.length);
 
     // A caller-scope slot the helper reads and the caller reads again after
     // this call must survive the helper's body: protect it exactly as lowerIf
@@ -2819,25 +2902,94 @@ class LoweringContext {
       if ((lastUses.get(n) ?? -1) > bindingIndex && this.stackMap.has(n)) protectedRefs.add(n);
     }
     this.outerProtectedRefs = protectedRefs.size > 0 ? protectedRefs : prevProtected;
+    // F-0130: the helper's own bindings are not rebindings of the caller's
+    // names, even where they share one. See `dropRebindPredecessors`.
+    const prevDeclaredArm = this.declaredArm;
+    const prevInInlinedHelper = this.inInlinedHelper;
+    this.declaredArm = null;
+    this.inInlinedHelper = true;
     yield this.lowerBindingsTask(method.body);
+    this.inInlinedHelper = prevInInlinedHelper;
+    this.declaredArm = prevDeclaredArm;
     this.outerProtectedRefs = prevProtected;
 
-    // Restore shadowed names so the caller's scope sees its original entries.
-    for (const { paramName, shadowedName } of shadowed) {
-      if (this.stackMap.has(shadowedName)) {
-        const depth = this.stackMap.findDepth(shadowedName);
-        this.stackMap.renameAtDepth(depth, paramName);
-      }
+    // Method return value is the last binding result, on top. It is
+    // identified here, by position, before any renaming below.
+    const resultOnTop = method.body.length > 0 && this.stackMap.depth > 0 &&
+      this.stackMap.peekAtDepth(0) === method.body[method.body.length - 1]!.name;
+
+    // X-0004 / X-0005: what the helper left below its result under a name it
+    // hid from the caller (an unread parameter, an unread local) must not
+    // answer the caller's later read of that name once the caller's slots
+    // are back under their names. It is renamed to a name no source
+    // identifier can spell; the epilogue still removes it as before.
+    for (let d = resultOnTop ? 1 : 0; d < this.stackMap.depth; d++) {
+      const n = this.stackMap.peekAtDepth(d);
+      if (n !== null && hidden.names.has(n)) this.stackMap.renameAtDepth(d, `${n}#${method.name}`);
     }
 
-    // Method return value is the last binding result.
-    if (method.body.length > 0) {
-      const lastBindingName = method.body[method.body.length - 1]!.name;
-      if (this.stackMap.depth > 0 && this.stackMap.peekAtDepth(0) === lastBindingName) {
-        this.stackMap.pop();
-        this.stackMap.push(bindingName);
+    if (resultOnTop) {
+      this.stackMap.pop();
+      this.stackMap.push(bindingName);
+    }
+
+    // The caller's hidden slots get their names back.
+    for (let d = 0; d < this.stackMap.depth; d++) {
+      const n = this.stackMap.peekAtDepth(d);
+      if (n !== null && n.endsWith(hidden.suffix)) {
+        this.stackMap.renameAtDepth(d, n.slice(0, n.length - hidden.suffix.length));
       }
     }
+  }
+
+  /**
+   * X-0004 / X-0005: rename, for the duration of an inlined helper's body,
+   * every CALLER slot whose name is also one of the helper's own names (its
+   * parameters, its bindings including temporaries and arm-local ones, its
+   * loops' iteration variables; see {@link inlinedHelperNames}).
+   *
+   * Private helpers are inlined into the caller's stack, and slots are found
+   * by name, shallowest first. While the two methods shared one namespace, a
+   * name of the helper could resolve to, consume, or "rebind" a caller slot:
+   * an arm-local `let i` of the helper was merged as a rebind of the caller's
+   * `i` and consumed it (X-0005), and after the call a helper slot left under
+   * its name (an unread parameter or local) answered the caller's later read
+   * (X-0004). Hiding the caller's slot removes the collision before the body
+   * is lowered instead of repairing it afterwards. This replaces the old
+   * `__shadowed_` renaming, which only covered the topmost caller slot named
+   * like a parameter.
+   *
+   * Exempt (still visible) unless the name is one of the helper's parameters:
+   * a name the helper reads from its caller's scope (`helperReads`, e.g.
+   * `txPreimage`) and a contract property name, both of which the body has
+   * to find on the caller's side. The `argCount` parameter slots on top are
+   * the helper's own and are never hidden.
+   *
+   * The hidden name is the original plus `#@<level>`, where level is one
+   * more than the deepest level already on the stack, so a helper inlined
+   * inside another helper (or inside one of its arms, whose stack is a copy)
+   * can never confuse its hidden slots with the outer call's. Only names
+   * change: no opcode is emitted. With no shared name nothing is renamed.
+   */
+  private hideCallerSlots(method: ANFMethod, argCount: number): { names: Set<string>; suffix: string } {
+    const helperNames = new Set(inlinedHelperNames(method));
+    const params = new Set(method.params.map((p) => p.name));
+    const exempt = new Set([...this.helperReads(method), ...this._properties.map((p) => p.name)]);
+    let level = 0;
+    for (let d = 0; d < this.stackMap.depth; d++) {
+      const m = /#@(\d+)$/.exec(this.stackMap.peekAtDepth(d) ?? '');
+      if (m) level = Math.max(level, Number(m[1]));
+    }
+    const suffix = `#@${level + 1}`;
+    const names = new Set<string>();
+    for (let d = argCount; d < this.stackMap.depth; d++) {
+      const n = this.stackMap.peekAtDepth(d);
+      if (n === null || !helperNames.has(n)) continue;
+      if (!params.has(n) && exempt.has(n)) continue;
+      this.stackMap.renameAtDepth(d, n + suffix);
+      names.add(n);
+    }
+    return { names, suffix };
   }
 
   /** Physically remove the stack slot `depth` places below the top. */
@@ -3026,6 +3178,24 @@ class LoweringContext {
     // "array_literal metadata missing".
     thenCtx.inheritArrays(this);
     thenCtx._insideBranch = true;
+    // F-0130: see `dropRebindPredecessors`. An `if` that declares results
+    // trims its arms down to them, so its arms get the rule. An `if` WITHOUT
+    // results nested in such an arm gets it too, against its own parent's
+    // counts and with the enclosing results: whatever its arms leave behind
+    // flows straight into the enclosing arm's trim. Every other `if` keeps its
+    // existing paths.
+    let declaredArm: { parentCounts: Map<string, number>; results: readonly string[] } | null = null;
+    const enclosingResults = results.length > 0 ? results : this.declaredArm?.results;
+    if (enclosingResults !== undefined && !terminalAssert && !this.inInlinedHelper) {
+      const parentCounts = new Map<string, number>();
+      for (let d = 0; d < this.stackMap.depth; d++) {
+        const n = this.stackMap.peekAtDepth(d);
+        if (n !== null) parentCounts.set(n, (parentCounts.get(n) ?? 0) + 1);
+      }
+      declaredArm = { parentCounts, results: enclosingResults };
+    }
+    thenCtx.declaredArm = declaredArm;
+    thenCtx.inInlinedHelper = this.inInlinedHelper;
     yield thenCtx.lowerBindingsTask(thenBindings, terminalAssert, this.arrayElements);
 
     thenCtx.drainBranchPrivateResidue(preIfNames);
@@ -3074,6 +3244,8 @@ class LoweringContext {
     for (const [param, slot] of this.renamedParams) elseCtx.renamedParams.set(param, slot); // N-007, see thenCtx
     elseCtx.inheritArrays(this); // F-081, see thenCtx
     elseCtx._insideBranch = true;
+    elseCtx.declaredArm = declaredArm; // F-0130, see thenCtx
+    elseCtx.inInlinedHelper = this.inInlinedHelper;
     yield elseCtx.lowerBindingsTask(elseBindings, terminalAssert, this.arrayElements);
 
     elseCtx.drainBranchPrivateResidue(preIfNames);
@@ -3289,6 +3461,31 @@ class LoweringContext {
       const targetDepth = this.stackMap.depth - consumedFromParent + nDeclared;
       for (const ctx of [thenCtx, elseCtx]) {
         while (ctx.stackMap.depth > targetDepth) {
+          // X-0032: the trim assumes every slot beneath the results is dead.
+          // That fails for a local the arm reassigns only inside a NESTED
+          // conditional: 04-anf-lower collects merged locals from the arm's
+          // own bindings, so the name is not among `results`, its new value
+          // sits here, and an earlier copy of it stays deeper. Dropping the
+          // new value leaves every later read on the earlier copy: the script
+          // checks a value the source never computed. Refuse when the slot
+          // about to go carries a name read after the conditional that is
+          // not a result, while a deeper copy of it remains. Emits no
+          // opcodes, so it moves no bytes.
+          const doomed = ctx.stackMap.peekAtDepth(nDeclared);
+          if (
+            doomed !== null &&
+            protectedRefs.has(doomed) &&
+            !results.includes(doomed) &&
+            ctx.stackMap.count(doomed) > 1
+          ) {
+            throw new Error(
+              `conditional reassigns local '${doomed}' only inside a nested conditional ` +
+              `of one arm, so '${doomed}' is not among the values the conditional merges ` +
+              `and its new value would be discarded in favour of an earlier copy. ` +
+              `Refusing rather than emit a script that checks the wrong value: ` +
+              `also assign '${doomed}' directly in that arm, after the nested conditional.`,
+            );
+          }
           ctx.dropSlotAtDepth(nDeclared);
         }
       }
@@ -3492,6 +3689,29 @@ class LoweringContext {
         return tn !== null && tn === elseCtx.stackMap.peekAtDepth(i);
       });
 
+    // X-0032, zero-result route: an `if` that declares no results and ends in
+    // the fallback below registers the slot the arms left on top under the
+    // `if`'s own name. When an arm's top slot is a local the arm reassigned
+    // only inside a nested conditional (so 04-anf-lower did not list it as a
+    // result), that slot IS the new value, the parent keeps the earlier copy
+    // under the local's name, and every later read takes the earlier copy.
+    // Refuse when an arm's top slot names a local that is read after the
+    // conditional and that the parent still holds. Emits no opcodes.
+    const refuseStaleFallbackAdopt = (): void => {
+      for (const ctx of [thenCtx, elseCtx]) {
+        const top = ctx.stackMap.depth > 0 ? ctx.stackMap.peekAtDepth(0) : null;
+        if (top !== null && top !== bindingName && protectedRefs.has(top) && this.stackMap.has(top)) {
+          throw new Error(
+            `conditional reassigns local '${top}' only inside a nested conditional ` +
+            `of one arm, so '${top}' is not among the values the conditional merges ` +
+            `and its new value would be discarded in favour of an earlier copy. ` +
+            `Refusing rather than emit a script that checks the wrong value: ` +
+            `also assign '${top}' directly in that arm, after the nested conditional.`,
+          );
+        }
+      }
+    };
+
     // The if expression may produce a result value on top.
     if (nDeclared >= 1) {
       // DECLARED RESULTS. Both arms were normalised by `appendBranchResults`
@@ -3559,6 +3779,27 @@ class LoweringContext {
       // depths it recorded before the branch — true on every path.
       if (sinkBelow > 0) {
         const windowSize = nDeclared + sinkBelow;
+        // F-0031: the lift is only sound for slots the results do not shadow.
+        // `x = x + 1n` copies `x` when the name is read again later, so the
+        // previous value stays behind as a dead slot still NAMED `x`. Lifting
+        // that slot puts it above the adopted result `x`, names resolve to
+        // their shallowest slot, and every later read of `x` takes the stale
+        // value: the script accepts what the source rejects. Refuse instead.
+        // Emits no opcodes, so it moves no bytes; some correctly compiling
+        // programs are now refused (n512 lists the measured ones).
+        for (let d = nDeclared; d < windowSize; d++) {
+          const dead = this.stackMap.peekAtDepth(d);
+          if (dead !== null && results.includes(dead)) {
+            throw new Error(
+              `conditional reassigns local '${dead}' while an earlier copy of it is still ` +
+              `on the stack, and restoring the stack order after the conditional would ` +
+              `make every later read of '${dead}' take that stale copy. Refusing rather ` +
+              `than emit a script that checks the wrong value: assign the value computed ` +
+              `before the conditional to a new local instead of reassigning '${dead}';` +
+              ` when the conditional is nested, that reassignment of '${dead}' may be earlier in the enclosing branch.`,
+            );
+          }
+        }
         for (let j = 0; j < sinkBelow; j++) {
           this.emitOp({ op: 'push', value: BigInt(windowSize - 1) });
           this.stackMap.push(null);
@@ -3682,10 +3923,12 @@ class LoweringContext {
           }
         }
       } else {
+        refuseStaleFallbackAdopt();
         this.stackMap.push(bindingName);
       }
     } else if (elseCtx.stackMap.depth > this.stackMap.depth) {
       // The else-branch produced a value even though the then-branch didn't.
+      refuseStaleFallbackAdopt();
       this.stackMap.push(bindingName);
     } else {
       // Neither branch increased depth beyond the (post-reconciliation) parent
@@ -3813,6 +4056,9 @@ class LoweringContext {
       // Iteration `i` binds `start + i*step` (issue #121); zero-start
       // counting-up loops (start=0, step=1) reduce to `BigInt(i)`, preserving
       // the historical byte-for-byte lowering.
+      // F-0165: slots already carrying the iterator's name belong to an
+      // enclosing scope (an inlined helper's loop named like a caller local).
+      const shadowed = this.stackMap.count(_iterVar);
       this.emitOp({ op: 'push', value: start + BigInt(i) * BigInt(step) });
       this.stackMap.push(_iterVar);
 
@@ -3847,6 +4093,7 @@ class LoweringContext {
       for (let j = 0; j < body.length; j++) {
         this.currentSourceLoc = body[j]!.sourceLoc ?? loopLoc;
         yield this.lowerBindingTask(body[j]!, j, lastUses);
+        this.dropRebindPredecessors(body[j]!.name); // F-0130
         this.currentSourceLoc = loopLoc;
       }
 
@@ -3865,7 +4112,23 @@ class LoweringContext {
       // Removing it wherever it sits is the same operation
       // `drainBranchPrivateResidue` performs, spelled the same way, so the two
       // stay comparable: OP_NIP at depth 1, ROLL-to-top then OP_DROP below that.
-      if (this.stackMap.has(_iterVar)) {
+      //
+      // F-0165: inside an inlined helper, only when the body left the
+      // iterator's OWN slot. A name lookup alone also finds an enclosing slot
+      // of the same name — the caller's local — and dropped it once the body
+      // had consumed the iterator: the caller's live value was gone and a dead
+      // residue answered its later reads (script accepts what the source
+      // rejects), or a later read was refused. The iterator is pushed above
+      // every such slot and every lookup of the name resolves to it while it
+      // lives, so when the count exceeds `shadowed` the shallowest match is the
+      // iterator. With no collision `shadowed` is 0: the old condition.
+      // Outside a helper the name test is kept as it was: the frontend
+      // alpha-renames a same-method collision (N-046), so only hand-built
+      // `--ir` reaches one, and its pinned bytes (F-0092) stay put.
+      const ownSlotLeft = this.inInlinedHelper
+        ? this.stackMap.count(_iterVar) > shadowed
+        : this.stackMap.has(_iterVar);
+      if (ownSlotLeft) {
         const depth = this.stackMap.findDepth(_iterVar);
         if (depth === 0) {
           this.emitOp({ op: 'drop' });
@@ -3954,7 +4217,7 @@ class LoweringContext {
     this.trackDepth();
   }
 
-  private lowerGetStateScript(bindingName: string): void {
+  private lowerGetStateScript(bindingName: string, value?: ANFValue): void {
     // Emit state serialization: concatenate all non-readonly properties.
     // For bigint properties, use OP_NUM2BIN with 8-byte width to convert
     // to fixed-width byte representation before concatenation.
@@ -3971,12 +4234,17 @@ class LoweringContext {
     }
 
     // Bring each state property to the top and concatenate.
-    // Use consume=true: the raw property value is dead after serialization
-    // (only the serialized stateBytes are needed for state hash verification).
+    // F-0048: a slot is consumed only when nothing after this call reads the
+    // property (see `consumableStateProps`). That is always the case for the
+    // auto-injected continuation, the last reader, so its bytes are
+    // unchanged. A user call followed by a read copies instead: consuming it
+    // made every later `this.<field>` read fall back to the deploy-time
+    // placeholder and the continuation to a literal 0.
+    const consumable = value !== undefined ? getStateScriptConsumable.get(value) : undefined;
     let first = true;
     for (const prop of stateProps) {
       if (this.stackMap.has(prop.name)) {
-        this.bringToTop(prop.name, true);
+        this.bringToTop(prop.name, consumable?.has(prop.name) ?? false);
       } else if (prop.initialValue !== undefined) {
         this.pushValue(prop.initialValue);
         this.stackMap.push(null);
@@ -4097,14 +4365,18 @@ class LoweringContext {
     this.bringToTop('_codePart', false);
     // --- Stack: [..., stateBytes, codePart] ---
 
-    // Append OP_RETURN + stateBytes
-    this.emitOp({ op: 'push', value: new Uint8Array([0x6a]) });
-    this.stackMap.push(null);
-    this.emitOp({ op: 'opcode', code: 'OP_CAT' });
-    this.stackMap.pop();
-    this.stackMap.pop();
-    this.stackMap.push(null);
-    // --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+    // Append OP_RETURN + stateBytes. F-0052: the separator only when there
+    // is a state section (as lowerAddOutput, R-010): with zero mutable
+    // properties the deployed script is the bare code part.
+    if (this.hasStateSection()) {
+      this.emitOp({ op: 'push', value: new Uint8Array([0x6a]) });
+      this.stackMap.push(null);
+      this.emitOp({ op: 'opcode', code: 'OP_CAT' });
+      this.stackMap.pop();
+      this.stackMap.pop();
+      this.stackMap.push(null);
+    }
+    // --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
     this.emitOp({ op: 'swap' });
     this.stackMap.swap();
@@ -4193,14 +4465,17 @@ class LoweringContext {
     this.bringToTop('_codePart', false);
     // --- Stack: [..., stateBytes, codePart] ---
 
-    // Step 4: Append OP_RETURN + stateBytes
-    this.emitOp({ op: 'push', value: new Uint8Array([0x6a]) });
-    this.stackMap.push(null);
-    this.emitOp({ op: 'opcode', code: 'OP_CAT' });
-    this.stackMap.pop();
-    this.stackMap.pop();
-    this.stackMap.push(null);
-    // --- Stack: [..., stateBytes, codePart+OP_RETURN] ---
+    // Step 4: Append OP_RETURN + stateBytes. F-0052: the separator only
+    // when there is a state section (as lowerAddOutput, R-010).
+    if (this.hasStateSection()) {
+      this.emitOp({ op: 'push', value: new Uint8Array([0x6a]) });
+      this.stackMap.push(null);
+      this.emitOp({ op: 'opcode', code: 'OP_CAT' });
+      this.stackMap.pop();
+      this.stackMap.pop();
+      this.stackMap.push(null);
+    }
+    // --- Stack: [..., stateBytes, codePart(+OP_RETURN when stateful)] ---
 
     this.emitOp({ op: 'swap' });
     this.stackMap.swap();
@@ -6666,94 +6941,40 @@ class LoweringContext {
   }
 
   // =========================================================================
-  // KoalaBear Poseidon2 builtins — delegates to poseidon2-koalabear-codegen.ts
+  // F-0054: Go-only Poseidon2 KoalaBear call names, refused on every path
   // =========================================================================
 
-  private lowerKBPoseidon2Builtin(
-    bindingName: string,
-    func: string,
-    args: string[],
-    bindingIndex: number,
-    lastUses: Map<string, number>,
-  ): void {
-    // poseidon2KBPermute(s0, s1, ..., s15): 16 args → 16-element result
-    // poseidon2KBCompress(s0, s1, ..., s15): 16 args → 8-element result
-    // For our stack lowering purposes the codegen functions handle the
-    // internal stack manipulation; we just bring all args to top then call.
-    const expectedArgs = 16;
-    if (args.length !== expectedArgs) {
-      throw new Error(`${func} requires exactly ${expectedArgs} arguments, got ${args.length}`);
+  /**
+   * `poseidon2KBPermute`, `poseidon2KBCompress` and `poseidon2MerkleRoot` are
+   * not Rúnar builtins: no surface spells them (the typechecker answers
+   * "Unknown function"), and Go, Rust, Python, Zig, Ruby and Java all refuse
+   * them on `--ir`. Go's Poseidon2 KoalaBear builtin is `merkleRootPoseidon2KB`
+   * (Go refuses `verifySP1FRI` at its frontend, R-147), and the family is scoped to the Go tier by project
+   * policy, whose rule for the other tiers is "refuse it, or match Go byte for
+   * byte". There is no Go call of these names to match, so this refuses.
+   *
+   * It used to lower them, reachable only through `--from-ir` /
+   * `compileFromANF` (no frontend runs there): the arms popped the arguments
+   * and recorded ONE stack-map slot while the permute emitter leaves 16 items
+   * and compress 8, so every later PICK/ROLL in the method was 15 (or 7) slots
+   * off; and the Merkle arm used a 4-argument ABI matching no tier's
+   * `merkleRootPoseidon2KB`, without its canonical-limb gates or root pack.
+   *
+   * The 16-argument guard comes first and keeps its words (R-063 pins it).
+   * The emitter modules are left in place: `fiat-shamir-kb-codegen.ts` still
+   * imports the KoalaBear one; `poseidon2-merkle-codegen.ts` has no importer
+   * left (whether to delete it is the open R-037 policy question).
+   */
+  private refuseGoOnlyPoseidon2Call(bindingName: string, func: string, args: string[]): never {
+    if (func !== 'poseidon2MerkleRoot' && args.length !== 16) {
+      throw new Error(`${func} requires exactly 16 arguments, got ${args.length}`);
     }
-
-    for (const arg of args) {
-      this.bringToTop(arg, this.operandConsume(arg, args, bindingIndex, lastUses));
-    }
-    for (let i = 0; i < args.length; i++) this.stackMap.pop();
-
-    const emitFn = (op: StackOp) => this.emitOp(op);
-
-    switch (func) {
-      case 'poseidon2KBPermute': emitPoseidon2KBPermute(emitFn); break;
-      case 'poseidon2KBCompress': emitPoseidon2KBCompress(emitFn); break;
-      default: throw new Error(`Unknown KoalaBear Poseidon2 builtin: ${func}`);
-    }
-
-    this.stackMap.push(bindingName);
-    this.trackDepth();
-  }
-
-  // =========================================================================
-  // Poseidon2 Merkle proof verification — delegates to poseidon2-merkle-codegen.ts
-  // =========================================================================
-
-  private lowerPoseidon2MerkleRoot(
-    bindingName: string,
-    args: string[],
-    bindingIndex: number,
-    lastUses: Map<string, number>,
-  ): void {
-    // poseidon2MerkleRoot(leaf0..7, proof, index, depth)
-    // args: [leaf0..leaf7 (8 elems), proof (8*depth elems), index, depth]
-    // For simplicity we model this as: args = [leaf, proof, index, depth]
-    // where leaf is a conceptual name for all 8 leaf elements.
-    // The actual calling convention expects exactly 4 args at the ANF level.
-    if (args.length !== 4) {
-      throw new Error(`poseidon2MerkleRoot requires exactly 4 arguments (leaf, proof, index, depth)`);
-    }
-
-    // Extract depth constant from ANF binding
-    const depthArg = args[3]!;
-    const depthValue = this.getConstantValue(depthArg);
-    if (depthValue === null || typeof depthValue !== 'bigint') {
-      throw new Error(
-        `poseidon2MerkleRoot: depth (4th argument) must be a compile-time constant integer literal. ` +
-        `Got a runtime value for '${depthArg}'.`,
-      );
-    }
-    const depth = Number(depthValue);
-    if (depth < 1 || depth > 32) {
-      throw new Error(`poseidon2MerkleRoot: depth must be between 1 and 32, got ${depth}`);
-    }
-
-    // Remove depth value from the real stack FIRST (consumed at compile time).
-    if (this.stackMap.has(depthArg)) {
-      this.bringToTop(depthArg, true);
-      this.emitOp({ op: 'drop' });
-      this.stackMap.pop();
-    }
-
-    // Bring leaf, proof, index to stack top
-    for (let i = 0; i < 3; i++) {
-      const arg = args[i]!;
-      this.bringToTop(arg, this.operandConsume(arg, args, bindingIndex, lastUses));
-    }
-    for (let i = 0; i < 3; i++) this.stackMap.pop();
-
-    const emitFn = (op: StackOp) => this.emitOp(op);
-    emitPoseidon2MerkleRoot(emitFn, depth);
-
-    this.stackMap.push(bindingName);
-    this.trackDepth();
+    throw new Error(
+      `stack lowering: call to unknown function "${func}" (binding "${bindingName}"). ` +
+        `It is not a Rúnar builtin: Poseidon2 KoalaBear is scoped to the Go tier by project policy ` +
+        `(CLAUDE.md, "EVM/STARK proof-system primitives"); the Go tier's Poseidon2 surface is ` +
+        `merkleRootPoseidon2KB, and no tier compiles this name.`,
+    );
   }
 
   // =========================================================================
@@ -6931,7 +7152,7 @@ class LoweringContext {
    * Lower `__array_access(data, index)` — ByteString byte-level indexing.
    *
    * Compiled to:
-   *   <data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP OP_BIN2NUM
+   *   <data> <index> OP_SPLIT OP_NIP 1 OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM
    *
    * Stack trace:
    *   [..., data, index]
@@ -6940,7 +7161,12 @@ class LoweringContext {
    *   push 1    → [..., right, 1]
    *   OP_SPLIT  → [..., firstByte, rest]   (split off first byte)
    *   OP_DROP   → [..., firstByte]         (discard rest)
-   *   OP_BIN2NUM → [..., numericValue]     (convert byte to bigint)
+   *   <00> OP_CAT OP_BIN2NUM → [..., numericValue]  (byte read UNSIGNED, 0..255)
+   *
+   * F-0166: a bare OP_BIN2NUM reads the byte sign-magnitude (0x80 = -0,
+   * 0x81..0xff = -1..-127) while the interpreter and the source read 0..255,
+   * so `assert(data[0n] < 100n)` accepted 0xff on chain. Appending a zero byte
+   * (emitUnsignedBin2Num) makes every byte read as itself.
    */
   private lowerArrayAccess(
     bindingName: string,
@@ -6992,9 +7218,9 @@ class LoweringContext {
     this.stackMap.pop();
     this.stackMap.push(null);
 
-    // OP_BIN2NUM: convert single byte to numeric value
+    // <00> OP_CAT OP_BIN2NUM: convert the byte to an UNSIGNED number (F-0166)
+    this.emitUnsignedBin2Num();
     this.stackMap.pop();
-    this.emitOp({ op: 'opcode', code: 'OP_BIN2NUM' });
 
     this.stackMap.push(bindingName);
     this.trackDepth();
@@ -7509,8 +7735,78 @@ function methodReadsVarLenState(
   return someReachableBinding(
     bindings,
     privateMethods,
-    (b) => b.value.kind === 'load_prop' && varLenProps.has(b.value.name),
+    // F-0048: `getStateScript()` reads every mutable property.
+    (b) => (b.value.kind === 'load_prop' && varLenProps.has(b.value.name))
+      || (varLenProps.size > 0 && isGetStateScript(b.value)),
   );
+}
+
+/** True for a `this.getStateScript()` binding, in either ANF spelling. */
+function isGetStateScript(v: ANFValue): boolean {
+  return v.kind === 'get_state_script' || (v.kind === 'method_call' && v.method === 'getStateScript');
+}
+
+/**
+ * The mutable properties `bindings` READ, at any `if` / `loop` depth and
+ * through private helpers: a `load_prop` reads its property, a
+ * `getStateScript()` reads every mutable property.
+ */
+function stateReadsIn(
+  bindings: ANFBinding[],
+  properties: ANFProperty[],
+  privateMethods: Map<string, ANFMethod>,
+): Set<string> {
+  const mutable = properties.filter(p => !p.readonly).map(p => p.name);
+  const reads = new Set<string>();
+  someReachableBinding(bindings, privateMethods, (b) => {
+    if (isGetStateScript(b.value)) for (const n of mutable) reads.add(n);
+    else if (b.value.kind === 'load_prop' && mutable.includes(b.value.name)) reads.add(b.value.name);
+    return false;
+  });
+  return reads;
+}
+
+/**
+ * F-0048: which mutable-property slots each `getStateScript()` may CONSUME.
+ *
+ * Recorded only for a call in the method's own body or an `if` arm of it
+ * (any depth): there "later" is well defined, and a property no later binding
+ * reads (`readAfter` carries what the enclosing scopes read after the arm) is
+ * consumed exactly as before. A call in a loop body runs again on the next
+ * iteration and a call in a private helper can be inlined at several sites,
+ * so those are not recorded and copy every slot; the leftover slots are
+ * removed by the method's final cleanup.
+ */
+const getStateScriptConsumable = new WeakMap<ANFValue, Set<string>>();
+
+function recordConsumableStateProps(
+  bindings: ANFBinding[],
+  readAfter: ReadonlySet<string>,
+  properties: ANFProperty[],
+  privateMethods: Map<string, ANFMethod>,
+): void {
+  const mutable = properties.filter(p => !p.readonly).map(p => p.name);
+  let after = new Set(readAfter);
+  for (let i = bindings.length - 1; i >= 0; i--) {
+    const v = bindings[i]!.value;
+    if (isGetStateScript(v)) {
+      getStateScriptConsumable.set(v, new Set(mutable.filter(n => !after.has(n))));
+    } else if (v.kind === 'if') {
+      recordConsumableStateProps(v.then, after, properties, privateMethods);
+      recordConsumableStateProps(v.else, after, properties, privateMethods);
+    }
+    after = new Set([...after, ...stateReadsIn([bindings[i]!], properties, privateMethods)]);
+  }
+}
+
+/**
+ * F-0173: the one sentence every tier gives a `method_call` whose method is
+ * not a private method of the contract (stack lowering here; the IR gates
+ * prefix it with "IR validation: method '<m>': ").
+ */
+export function methodCallTargetMessage(target: string): string {
+  return `method_call '${target}' does not name a private method of this contract; ` +
+    `a builtin is a 'call', where the IR rules that guard it apply`;
 }
 
 /**
@@ -7647,6 +7943,12 @@ function lowerMethod(
         ctx.emitFixedWidthParamGate(param.name, param.type);
       }
     }
+  }
+
+  // Only a method holding a recordable call pays for the walk (helpers are
+  // not searched: a call there is never recorded).
+  if (someReachableBinding(method.body, undefined, (b) => isGetStateScript(b.value))) {
+    recordConsumableStateProps(method.body, new Set(), properties, privateMethods);
   }
 
   // Pass terminalAssert=true for public methods so the last assert leaves

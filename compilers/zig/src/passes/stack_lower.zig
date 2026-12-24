@@ -78,6 +78,16 @@ pub const StackMap = struct {
         return val;
     }
 
+    /// How many slots carry the given name (F-0165).
+    pub fn count(self: *const StackMap, name: []const u8) usize {
+        var n: usize = 0;
+        for (self.slots.items) |slot_opt| {
+            const slot = slot_opt orelse continue;
+            if (std.mem.eql(u8, slot, name)) n += 1;
+        }
+        return n;
+    }
+
     /// Find the stack depth (0 = top) of a named variable — O(1) via hash map.
     pub fn findDepth(self: *const StackMap, name: []const u8) ?usize {
         var i = self.slots.items.len;
@@ -268,6 +278,16 @@ const LowerError = error{
     /// inherit different parent slots, or the parent's post-ENDIF model is not
     /// the inherited order the arms were rolled into.
     BranchLayoutMismatch,
+    /// F-0031: a conditional reassigns a local while an earlier, dead copy of
+    /// it still sits between the adopted results and the stale slots. The
+    /// post-ENDIF sink would lift that copy above the result and every later
+    /// read of the local would take the stale value, so it is refused.
+    ConditionalReassignsLocalOverStaleCopy,
+    /// X-0032: a conditional's arm reassigns a local only inside a nested
+    /// conditional, so the local is not among the conditional's declared
+    /// results and the result trim would drop its new value while an earlier
+    /// copy stays deeper: every later read would take that earlier copy.
+    ConditionalReassignsLocalOnlyInNestedConditional,
     /// N-111: a `method_call` passing MORE arguments than the callee declares.
     /// Surplus args were skipped by the binding loop, which is not the same as
     /// ignoring them: an unbound ref is never consumed, so it stays live on the
@@ -292,6 +312,10 @@ const LowerError = error{
     /// refused at compile time rather than defended against with extra
     /// opcodes, which would move bytes for every existing valid contract.
     DegenerateMultiSigThreshold,
+    /// F-0173: a `method_call` whose method is not a private method. It used
+    /// to fall through to the builtin of that name, skipping every IR rule
+    /// keyed on kind `call`. The sentence is in `methodCallTargetDiag()`.
+    MethodCallTarget,
 };
 
 // ============================================================================
@@ -437,6 +461,7 @@ const BindingsTask = struct {
             const idx = t.idx;
             const binding = t.bindings[idx];
             self.current_idx = idx;
+            self.current_binding = &t.bindings[idx]; // F-0048
             self.current_source_loc = binding.source_loc;
             const child: ?LowerTask = if (terminal_assert_idx != null and idx == terminal_assert_idx.?)
                 switch (binding.value) {
@@ -468,20 +493,19 @@ const BindingsTask = struct {
     }
 };
 
-const ShadowedName = struct {
-    param_name: []const u8,
-    shadowed_name: []const u8,
-};
-
 /// `inlineMethodCall` as a resumable task (N-264). `destroy` runs what the
 /// recursive version's two `defer`s did, in the same order: restore the
 /// caller's last_uses / force_copy_bindings / copy_ref_aliases (once they were
-/// saved), then free the shadowed names.
+/// saved), then free the list of hidden names.
 const InlineTask = struct {
     ctx: *LowerCtx,
     bind_name: []const u8,
     method: types.ANFMethod,
-    shadowed: std.ArrayListUnmanaged(ShadowedName) = .empty,
+    /// X-0004 / X-0005: the names hidden from the helper and the suffix that
+    /// hid them (see `hideCallerSlots`). The suffix and every renamed slot
+    /// name are owned by `owned_push_data`.
+    hidden_names: std.ArrayListUnmanaged([]const u8) = .empty,
+    hidden_suffix: []const u8 = "",
     saved: ?struct {
         last_uses: std.StringHashMapUnmanaged(usize),
         force_copy_bindings: std.StringHashMapUnmanaged(void),
@@ -493,13 +517,25 @@ const InlineTask = struct {
     protected: std.StringHashMapUnmanaged(void) = .empty,
     has_protected: bool = false,
     prev_protected: ?*const std.StringHashMapUnmanaged(void) = null,
+    /// F-0130: the caller's `declared_arm`, cleared while the body lowers.
+    prev_declared_arm: ?DeclaredArm = null,
+    prev_in_inlined_helper: bool = false,
 
     fn step(t: *InlineTask) LowerError!?LowerTask {
         if (!t.body_lowered) {
             t.body_lowered = true;
             if (t.has_protected) t.ctx.outer_protected_refs = &t.protected;
+            // F-0130: the helper's own bindings are not rebindings of the
+            // caller's names, even where they share one. See
+            // `dropRebindPredecessors`.
+            t.prev_declared_arm = t.ctx.declared_arm;
+            t.prev_in_inlined_helper = t.ctx.in_inlined_helper;
+            t.ctx.declared_arm = null;
+            t.ctx.in_inlined_helper = true;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
+        t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
+        t.ctx.declared_arm = t.prev_declared_arm;
         t.ctx.outer_protected_refs = t.prev_protected;
         try t.ctx.inlineMethodCallTail(t);
         return null;
@@ -518,10 +554,7 @@ const InlineTask = struct {
             self.last_uses = saved.last_uses;
             self.copy_ref_aliases = saved.copy_ref_aliases;
         }
-        for (t.shadowed.items) |entry| {
-            self.allocator.free(entry.shadowed_name);
-        }
-        t.shadowed.deinit(self.allocator);
+        t.hidden_names.deinit(self.allocator);
         self.allocator.destroy(t);
     }
 };
@@ -529,12 +562,22 @@ const InlineTask = struct {
 /// `lowerIfExpr` as a resumable task (N-264). `destroy` runs what the
 /// recursive version's `defer`s did: deinit both arm contexts and the
 /// protected-ref / pre-if-name / base-stack snapshots.
+/// F-0130: what the arm of an `if` that declares results knows about that
+/// `if`: how often the parent holds each name (owned by the `IfTask`), and the
+/// declared results.
+const DeclaredArm = struct {
+    parent_counts: *const std.StringHashMapUnmanaged(usize),
+    results: []const []const u8,
+};
+
 const IfTask = struct {
     parent: *LowerCtx,
     bind_name: []const u8,
     ie: types.ANFIfExpr,
     terminal_assert: bool,
     base_stack: StackMap = .{},
+    /// F-0130: how often the parent holds each name, for `declared_arm`.
+    parent_counts: std.StringHashMapUnmanaged(usize) = .empty,
     pre_if_names: std.StringHashMapUnmanaged(void) = .empty,
     protected_refs: std.StringHashMapUnmanaged(void) = .empty,
     then_ctx: LowerCtx,
@@ -566,6 +609,7 @@ const IfTask = struct {
         t.then_ctx.deinit();
         t.protected_refs.deinit(allocator);
         t.pre_if_names.deinit(allocator);
+        t.parent_counts.deinit(allocator);
         t.base_stack.deinit(allocator);
         allocator.destroy(t);
     }
@@ -591,12 +635,15 @@ const LoopTask = struct {
     enclosing_last_uses: std.StringHashMapUnmanaged(usize) = .empty,
     loop_loc: ?types.SourceLocation = null,
     awaiting_child: bool = false,
+    /// F-0165: slots named like the iterator before this lap pushed it.
+    shadowed: usize = 0,
 
     fn step(t: *LoopTask) LowerError!?LowerTask {
         const self = t.ctx;
         const fl = &t.fl;
         if (t.awaiting_child) {
             t.awaiting_child = false;
+            try self.dropRebindPredecessors(fl.body_bindings[t.j.?].name); // F-0130
             self.current_source_loc = t.loop_loc;
             t.j = t.j.? + 1;
         }
@@ -607,8 +654,16 @@ const LoopTask = struct {
                     // Iteration `n` binds `start + n*step` (issue #121). Zero-start
                     // counting-up loops (start=0, step=1) reduce to `n`, preserving the
                     // historical byte-for-byte lowering.
-                    const iter_val: i64 = fl.start + @as(i64, @intCast(n)) * fl.step;
-                    try self.emitPushInt(iter_val);
+                    // F-0024: summed in i128. `start` is an i64 at either
+                    // extreme of its range on the `--ir` path, so the i64 sum
+                    // overflowed (an abort in safe builds, undefined behaviour
+                    // in ReleaseFast). A value outside i64 takes the
+                    // arbitrary-precision push, matching the Go tier's bytes.
+                    const iter_val: i128 = @as(i128, fl.start) + @as(i128, n) * fl.step;
+                    // F-0165: slots already carrying the iterator's name belong to an
+                    // enclosing scope (an inlined helper's loop named like a caller local).
+                    t.shadowed = self.stack.count(fl.var_name);
+                    try self.emitPushConstInteger(iter_val);
                     try self.stack.push(self.allocator, fl.var_name);
                     self.trackDepth();
 
@@ -652,6 +707,7 @@ const LoopTask = struct {
                 const idx = t.j.?;
                 const binding = fl.body_bindings[idx];
                 self.current_idx = idx;
+                self.current_binding = null; // F-0048: a loop body never consumes state
                 if (binding.source_loc) |loc| self.current_source_loc = loc;
                 const child = self.lowerBindingTask(binding) catch |err| {
                     self.current_source_loc = t.loop_loc;
@@ -661,6 +717,7 @@ const LoopTask = struct {
                     t.awaiting_child = true;
                     return c;
                 }
+                try self.dropRebindPredecessors(binding.name); // F-0130
                 self.current_source_loc = t.loop_loc;
                 t.j = idx + 1;
             }
@@ -677,8 +734,25 @@ const LoopTask = struct {
                 // alone crossed the peers' MAX_STACK_DEPTH and they refused a
                 // contract with a working set of three. `removeBranchValueAtDepth`
                 // is the same removal `drainBranchPrivateResidue` uses.
-                if (self.stack.findDepth(fl.var_name)) |d| {
-                    try LowerCtx.removeBranchValueAtDepth(self, d);
+                //
+                // F-0165: inside an inlined helper, only when the body left the
+                // iterator's OWN slot. A name lookup alone also finds an enclosing
+                // slot of the same name — the caller's local — and dropped it once
+                // the body had consumed the iterator. The iterator is pushed above
+                // every such slot and every lookup of the name resolves to it while
+                // it lives, so when the count exceeds `shadowed` the shallowest
+                // match is the iterator. With no collision `shadowed` is 0: the old
+                // condition. Outside a helper the name test is kept as it was: the
+                // frontend alpha-renames a same-method collision (N-046), so only
+                // hand-built --ir reaches one, and its pinned bytes (F-0092) stay put.
+                const own_slot_left = if (self.in_inlined_helper)
+                    self.stack.count(fl.var_name) > t.shadowed
+                else
+                    self.stack.findDepth(fl.var_name) != null;
+                if (own_slot_left) {
+                    if (self.stack.findDepth(fl.var_name)) |d| {
+                        try LowerCtx.removeBranchValueAtDepth(self, d);
+                    }
                 }
             t.n += 1;
             t.j = null;
@@ -789,6 +863,18 @@ const LowerCtx = struct {
     copy_ref_aliases: bool,
     current_idx: usize,
     in_branch: bool,
+    /// F-0130: also set on the arms of an `if` without results that is nested
+    /// in such an arm (it then carries the enclosing results).
+    /// F-0130: set on the arm of an `if` that declares results. Null everywhere
+    /// else, and while an inlined helper's body is lowered. See
+    /// `dropRebindPredecessors`.
+    declared_arm: ?DeclaredArm = null,
+    /// F-0130: true while an inlined helper's body is lowered, and in every
+    /// arm context created under it. An `if` there never sets `declared_arm`:
+    /// the helper's bindings are numbered from `t0` again, so a name its loop
+    /// body binds can also name a slot of the CALLER that is live across the
+    /// call.
+    in_inlined_helper: bool = false,
     /// Refs from the enclosing scope that must not be consumed inside branches
     /// (used by lowerIfExpr to protect outer values). Mirrors TS
     /// `outerProtectedRefs` — a pointer so it can be shared without copying.
@@ -798,6 +884,15 @@ const LowerCtx = struct {
     /// computes each helper's reads once.
     helper_reads_memo: std.StringHashMapUnmanaged(NameSet) = .empty,
     shared_helper_reads: ?*std.StringHashMapUnmanaged(NameSet) = null,
+    /// F-0048: for each `getStateScript()` in the method body or an `if` arm
+    /// of it (keyed by the binding's address in its ANF slice), the mutable
+    /// properties it may CONSUME -- those no later binding reads. A branch-arm
+    /// context points `shared_gss` at its parent's. A call not in the map
+    /// (loop body, inlined helper) copies every slot.
+    gss_consumable: GssMap = .empty,
+    shared_gss: ?*const GssMap = null,
+    /// The binding `BindingsTask` is lowering (null inside a loop body).
+    current_binding: ?*const types.ANFBinding = null,
     updated_props: std.StringHashMapUnmanaged(void),
     max_depth: u32,
     /// Method params whose names collide with a MUTABLE property, mapped to the
@@ -865,6 +960,13 @@ const LowerCtx = struct {
         var it_hr = self.helper_reads_memo.valueIterator();
         while (it_hr.next()) |set| set.deinit(self.allocator);
         self.helper_reads_memo.deinit(self.allocator);
+        var it_gss = self.gss_consumable.valueIterator();
+        while (it_gss.next()) |set| set.deinit(self.allocator);
+        self.gss_consumable.deinit(self.allocator);
+    }
+
+    fn gssMap(self: *const LowerCtx) *const GssMap {
+        return self.shared_gss orelse &self.gss_consumable;
     }
 
     /// The caller-scope slots `method` reads (see `helperOuterReads`).
@@ -1299,7 +1401,12 @@ const LowerCtx = struct {
     // ========================================================================
 
     fn bringToTop(self: *LowerCtx, name: []const u8, consume: bool) !void {
-        const d = self.stack.findDepth(name) orelse return LowerError.VariableNotFound;
+        const d = self.stack.findDepth(name) orelse {
+            // F-0130 review: name the value, as the six peers do. The error
+            // set carries no payload, so the name goes to the log.
+            std.log.warn("stack lowering: value '{s}' not found on stack", .{name});
+            return LowerError.VariableNotFound;
+        };
 
         if (d == 0 and !consume) {
             try self.emitOp(.op_dup);
@@ -1515,6 +1622,57 @@ const LowerCtx = struct {
         std.mem.sort(usize, drain_depths.items, {}, std.sort.desc(usize));
         for (drain_depths.items) |depth| {
             try removeBranchValueAtDepth(self, depth);
+        }
+    }
+
+    /// F-0130: a loop body in the arm of an `if` that declares results has just
+    /// bound `name`. When `name` is an enclosing name that is not one of those
+    /// results, drop the slots it supersedes, so the arm goes on holding the
+    /// name exactly as often as the parent does, the new value on top.
+    ///
+    /// An arm rebinds such a name in place when the rebinding consumes the old
+    /// slot. A loop body often cannot: a local it rebinds and reads back
+    /// (`acc += 1n; b = acc;`) is loop-carried, so the old slot is COPIED, and
+    /// a plain assignment (`x = i;`) never reads the old slot at all. The arm
+    /// then held the name once more than the parent, the live value on top of
+    /// the stale one. `inheritedSlots` matches a name's DEEPEST occurrences to
+    /// the parent, so the trim to the declared results kept the stale slot and
+    /// dropped the live one, and everything after the `if` read the pre-`if`
+    /// value: a script that accepts what the source rejects, byte-identical in
+    /// all seven tiers.
+    ///
+    /// Done here, at the rebinding, because this is the one place the new slot
+    /// is known to BE that name's new value: a block-scoped shadow has its own
+    /// ANF name (`x@1`), and an inlined helper's parameters and locals, which
+    /// can share a caller's name, are lowered with `declared_arm` cleared (and
+    /// an `if` inside the helper never sets it, see `in_inlined_helper`).
+    /// Dropping the extra same-named slots at the end of the arm instead
+    /// cannot tell a rebinding from such a helper leftover.
+    ///
+    /// Emits nothing outside such an arm, for a result, or for a name the arm
+    /// still holds no more often than the parent.
+    fn dropRebindPredecessors(self: *LowerCtx, name: []const u8) !void {
+        const arm = self.declared_arm orelse return;
+        for (arm.results) |r| {
+            if (std.mem.eql(u8, r, name)) return;
+        }
+        const held = arm.parent_counts.get(name) orelse 0;
+        if (held == 0) return;
+        if (self.stack.depth() == 0) return;
+        const top = self.stack.peekAtDepth(0) orelse return;
+        if (!std.mem.eql(u8, top, name)) return;
+        while (true) {
+            var count: usize = 0;
+            var predecessor: usize = 0;
+            var d: usize = 0;
+            while (d < self.stack.depth()) : (d += 1) {
+                const slot = self.stack.peekAtDepth(d) orelse continue;
+                if (!std.mem.eql(u8, slot, name)) continue;
+                count += 1;
+                if (count == 2) predecessor = d;
+            }
+            if (count <= held) return;
+            try removeBranchValueAtDepth(self, predecessor);
         }
     }
 
@@ -2030,16 +2188,6 @@ const LowerCtx = struct {
 
     /// Returns the inlining task for a private-method call (N-264), else null.
     fn lowerMethodCallTask(self: *LowerCtx, bind_name: []const u8, mc: types.ANFMethodCall) LowerError!?LowerTask {
-        if (std.mem.eql(u8, mc.method, "getStateScript")) {
-            if (self.stack.findDepth(mc.object) != null) {
-                try self.bringToTop(mc.object, true);
-                try self.emitOp(.op_drop);
-                _ = self.stack.pop();
-            }
-            try self.lowerGetStateScript(bind_name);
-            return null;
-        }
-
         if (findPrivateMethod(self.program.methods, mc.method)) |method| {
             if (self.stack.findDepth(mc.object) != null) {
                 try self.bringToTop(mc.object, true);
@@ -2049,20 +2197,26 @@ const LowerCtx = struct {
             return try self.startInlineTask(bind_name, method, mc.args);
         }
 
-        try self.lowerBuiltinCall(bind_name, .{ .name = mc.method, .args = mc.args });
-        return null;
+        // F-0173: a method_call that names no private method used to fall
+        // through to the builtin of that name, as if it were a `call`,
+        // skipping every IR rule keyed on kind `call`. The source path reaches
+        // it too (`this.<publicName>(...)`), so it is refused here, not only
+        // in the IR gate (ir/json.zig assertMethodCallTargets).
+        // `getStateScript` is not exempt: the frontend lowers
+        // `this.getStateScript()` to the `get_state_script` kind.
+        setMethodCallTargetDiag(mc.method);
+        return LowerError.MethodCallTarget;
     }
 
     /// `inlineMethodCall` up to its body (N-264): binds the arguments and
-    /// returns the task that lowers the body in THIS context, then restores
-    /// shadowed names and renames the result (`inlineMethodCallTail`).
+    /// returns the task that lowers the body in THIS context, then renames the
+    /// result and restores the caller's hidden names (`inlineMethodCallTail`).
     fn startInlineTask(self: *LowerCtx, bind_name: []const u8, method: types.ANFMethod, args: []const []const u8) LowerError!LowerTask {
         if (containsOutputIntrinsic(method.body)) return LowerError.IROutputDelegation;
 
         const t = try self.allocator.create(InlineTask);
         t.* = .{ .ctx = self, .bind_name = bind_name, .method = method };
         errdefer t.destroy();
-        const shadowed = &t.shadowed;
 
         // N-111: arity is checked HERE, for the same reason lowerCheckMultiSig
         // checks its own -- checking in the lowerer rather than the typechecker also
@@ -2090,22 +2244,30 @@ const LowerCtx = struct {
         // tests.
         if (args.len > method.params.len) return LowerError.MethodCallArityMismatch;
 
+        // X-0004: each bound argument waits under a placeholder until every
+        // argument is on top, so a later argument that names a caller slot
+        // (`h(a, i)` with the caller's `i`) can never resolve to an earlier
+        // parameter of the same name. The placeholders are owned by
+        // `owned_push_data`.
         for (args, 0..) |arg, idx| {
             if (idx >= method.params.len) break;
             const param_name = method.params[idx].name;
             const consume = self.operandConsume(arg, args);
             try self.bringToTop(arg, consume);
             _ = self.stack.pop();
-
-            if (self.stack.findDepth(param_name)) |depth| {
-                const shadowed_name = try std.fmt.allocPrint(self.allocator, "__shadowed_{d}_{s}", .{ self.current_idx, param_name });
-                try shadowed.append(self.allocator, .{ .param_name = param_name, .shadowed_name = shadowed_name });
-                try self.stack.renameAtDepth(self.allocator, depth, shadowed_name);
-            }
-
-            try self.stack.push(self.allocator, param_name);
+            const placeholder = try std.fmt.allocPrint(self.allocator, "{s}#@arg", .{param_name});
+            try self.owned_push_data.append(self.allocator, placeholder);
+            try self.stack.push(self.allocator, placeholder);
             self.trackDepth();
         }
+        const bound = @min(args.len, method.params.len);
+        for (0..bound) |idx| {
+            try self.stack.renameAtDepth(self.allocator, bound - 1 - idx, method.params[idx].name);
+        }
+
+        // X-0004 / X-0005: the caller's slots that carry one of the helper's
+        // own names are out of the helper's sight while its body is lowered.
+        try self.hideCallerSlots(t, @min(args.len, method.params.len));
 
         // Match TS reference compiler: `inlineMethodCall` calls
         // `this.lowerBindings(method.body)`, which overwrites
@@ -2151,34 +2313,134 @@ const LowerCtx = struct {
 
     /// The part of `inlineMethodCall` after the body is lowered (N-264).
     fn inlineMethodCallTail(self: *LowerCtx, t: *InlineTask) LowerError!void {
-        const shadowed = &t.shadowed;
         const method = t.method;
         const bind_name = t.bind_name;
         const saved_force_copy_bindings = &t.saved.?.force_copy_bindings;
 
-        for (shadowed.items) |entry| {
-            if (self.stack.findDepth(entry.shadowed_name)) |depth| {
-                try self.stack.renameAtDepth(self.allocator, depth, entry.param_name);
+        // The last binding's result should be on top of the stack. It is
+        // identified here, by position, before any renaming below.
+        var result_on_top = false;
+        if (method.body.len > 0 and self.stack.depth() > 0) {
+            if (self.stack.peekAtDepth(0)) |top_name| {
+                result_on_top = std.mem.eql(u8, top_name, method.body[method.body.len - 1].name);
             }
         }
 
-        if (method.body.len > 0 and self.stack.depth() > 0) {
-            const last_binding = method.body[method.body.len - 1];
-            const last_binding_name = last_binding.name;
-            if (self.stack.peekAtDepth(0)) |top_name| {
-                if (std.mem.eql(u8, top_name, last_binding_name)) {
-                    try self.stack.renameAtDepth(self.allocator, 0, bind_name);
-                    const should_force_copy =
-                        self.isForceCopyBinding(last_binding_name) or
-                        switch (last_binding.value) {
-                            .call, .method_call => true,
-                            else => false,
-                        };
-                    if (should_force_copy) {
-                        try saved_force_copy_bindings.put(self.allocator, bind_name, {});
-                    }
+        // X-0004 / X-0005: what the helper left below its result under a name
+        // it hid from the caller (an unread parameter, an unread local) must
+        // not answer the caller's later read of that name once the caller's
+        // slots are back under their names. It is renamed to a name no source
+        // identifier can spell; the epilogue still removes it as before.
+        var d: usize = if (result_on_top) 1 else 0;
+        while (d < self.stack.depth()) : (d += 1) {
+            const n = self.stack.peekAtDepth(d) orelse continue;
+            for (t.hidden_names.items) |h| {
+                if (std.mem.eql(u8, n, h)) {
+                    const dead = try std.fmt.allocPrint(self.allocator, "{s}#{s}", .{ n, method.name });
+                    try self.owned_push_data.append(self.allocator, dead);
+                    try self.stack.renameAtDepth(self.allocator, d, dead);
+                    break;
                 }
             }
+        }
+
+        if (result_on_top) {
+            const last_binding = method.body[method.body.len - 1];
+            const last_binding_name = last_binding.name;
+            try self.stack.renameAtDepth(self.allocator, 0, bind_name);
+            const should_force_copy =
+                self.isForceCopyBinding(last_binding_name) or
+                switch (last_binding.value) {
+                    .call, .method_call => true,
+                    else => false,
+                };
+            if (should_force_copy) {
+                try saved_force_copy_bindings.put(self.allocator, bind_name, {});
+            }
+        }
+
+        // The caller's hidden slots get their names back.
+        d = 0;
+        while (d < self.stack.depth()) : (d += 1) {
+            const n = self.stack.peekAtDepth(d) orelse continue;
+            if (t.hidden_suffix.len > 0 and std.mem.endsWith(u8, n, t.hidden_suffix)) {
+                try self.stack.renameAtDepth(self.allocator, d, n[0 .. n.len - t.hidden_suffix.len]);
+            }
+        }
+    }
+
+    /// X-0004 / X-0005: rename, for the duration of an inlined helper's body,
+    /// every CALLER slot whose name is also one of the helper's own names (its
+    /// parameters, its bindings including temporaries and arm-local ones, its
+    /// loops' iteration variables; see `inlinedHelperNames`).
+    ///
+    /// Private helpers are inlined into the caller's stack, and slots are
+    /// found by name, shallowest first. While the two methods shared one
+    /// namespace, a name of the helper could resolve to, consume, or "rebind"
+    /// a caller slot: an arm-local `let i` of the helper was merged as a
+    /// rebind of the caller's `i` and consumed it (X-0005), and after the call
+    /// a helper slot left under its name (an unread parameter or local)
+    /// answered the caller's later read (X-0004). Hiding the caller's slot
+    /// removes the collision before the body is lowered instead of repairing
+    /// it afterwards. This replaces the old `__shadowed_` renaming, which only
+    /// covered the topmost caller slot named like a parameter.
+    ///
+    /// Exempt (still visible) unless the name is one of the helper's
+    /// parameters: a name the helper reads from its caller's scope
+    /// (`helperReads`, e.g. `txPreimage`) and a contract property name, both
+    /// of which the body has to find on the caller's side. The `arg_count`
+    /// parameter slots on top are the helper's own and are never hidden.
+    ///
+    /// The hidden name is the original plus `#@<level>`, where level is one
+    /// more than the deepest level already on the stack, so a helper inlined
+    /// inside another helper (or inside one of its arms, whose stack is a
+    /// copy) can never confuse its hidden slots with the outer call's. Only
+    /// names change: no opcode is emitted. With no shared name nothing is
+    /// renamed. The new names are owned by `owned_push_data`.
+    fn hideCallerSlots(self: *LowerCtx, t: *InlineTask, arg_count: usize) LowerError!void {
+        const method = t.method;
+        var helper_names: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer helper_names.deinit(self.allocator);
+        try inlinedHelperNames(self.allocator, method, &helper_names);
+        const reads = try self.helperReads(method);
+
+        var level: u64 = 0;
+        var d: usize = 0;
+        while (d < self.stack.depth()) : (d += 1) {
+            const n = self.stack.peekAtDepth(d) orelse continue;
+            const i = std.mem.lastIndexOf(u8, n, "#@") orelse continue;
+            const k = std.fmt.parseInt(u64, n[i + 2 ..], 10) catch continue;
+            if (k > level) level = k;
+        }
+        const suffix = try std.fmt.allocPrint(self.allocator, "#@{d}", .{level + 1});
+        try self.owned_push_data.append(self.allocator, suffix);
+        t.hidden_suffix = suffix;
+
+        d = arg_count;
+        while (d < self.stack.depth()) : (d += 1) {
+            const n = self.stack.peekAtDepth(d) orelse continue;
+            var is_helper_name = false;
+            for (helper_names.items) |h| {
+                if (std.mem.eql(u8, h, n)) is_helper_name = true;
+            }
+            if (!is_helper_name) continue;
+            var is_param = false;
+            for (method.params) |p| {
+                if (std.mem.eql(u8, p.name, n)) is_param = true;
+            }
+            var exempt = reads.contains(n);
+            for (self.program.properties) |prop| {
+                if (std.mem.eql(u8, prop.name, n)) exempt = true;
+            }
+            if (!is_param and exempt) continue;
+            const hidden = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ n, suffix });
+            try self.owned_push_data.append(self.allocator, hidden);
+            var known = false;
+            for (t.hidden_names.items) |h| {
+                if (std.mem.eql(u8, h, n)) known = true;
+            }
+            if (!known) try t.hidden_names.append(self.allocator, n);
+            try self.stack.renameAtDepth(self.allocator, d, hidden);
         }
     }
 
@@ -2436,6 +2698,11 @@ const LowerCtx = struct {
             try self.emitOp(.op_not);
         } else if (std.mem.eql(u8, uop.op, "~")) {
             try self.emitOp(.op_invert);
+        } else {
+            // F-0414: any other operator used to emit nothing and rename the
+            // operand slot, compiling `!flag` spelled "not" as `flag`. The
+            // six peer tiers refuse it; so does this one.
+            return LowerError.UnsupportedOperation;
         }
 
         _ = self.stack.pop();
@@ -2588,6 +2855,10 @@ const LowerCtx = struct {
         super_call,
     };
 
+    // F-0518: only names some Rúnar surface can spell. `size`, `blake3` and
+    // `slhDsaVerify` used to be listed too: no typechecker registers them, so
+    // they were reachable only from `--ir` input, where the six other tiers
+    // refuse them as unknown functions. An unlisted name is InvalidBuiltin.
     const builtin_map = std.StaticStringMap(BuiltinId).initComptime(.{
         .{ "sha256", .sha256 },
         .{ "hash160", .hash160 },
@@ -2596,7 +2867,6 @@ const LowerCtx = struct {
         .{ "checkSig", .checkSig },
         .{ "checkMultiSig", .checkMultiSig },
         .{ "len", .len },
-        .{ "size", .len },
         .{ "cat", .cat },
         .{ "num2bin", .num2bin },
         .{ "bin2num", .bin2num },
@@ -2661,7 +2931,6 @@ const LowerCtx = struct {
         .{ "sha256Finalize", .sha256Finalize },
         .{ "blake3Compress", .blake3 },
         .{ "blake3Hash", .blake3 },
-        .{ "blake3", .blake3 },
         .{ "ecAdd", .ecAdd },
         .{ "ecMul", .ecMul },
         .{ "verifySLHDSA_SHA2_128s", .slhDsaVerify },
@@ -2670,7 +2939,6 @@ const LowerCtx = struct {
         .{ "verifySLHDSA_SHA2_192f", .slhDsaVerify },
         .{ "verifySLHDSA_SHA2_256s", .slhDsaVerify },
         .{ "verifySLHDSA_SHA2_256f", .slhDsaVerify },
-        .{ "slhDsaVerify", .slhDsaVerify },
         .{ "bbFieldAdd", .bbFieldAdd },
         .{ "bbFieldSub", .bbFieldSub },
         .{ "bbFieldMul", .bbFieldMul },
@@ -2883,7 +3151,15 @@ const LowerCtx = struct {
     }
 
     fn lowerCryptoBuiltin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: crypto_builtins.CryptoBuiltin) LowerError!void {
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        // F-0018: exact, not a lower bound. Every argument is pushed and popped
+        // from the stack model, and the emitter consumes a fixed number, so a
+        // surplus argument stays on the real stack and every later pick lands
+        // one slot off (for verifyRabinSig the fifth argument IS the modulus
+        // the script checks). The --ir loader refuses these by name
+        // (ir/builtin_arity.zig); this also covers a name that table does not
+        // carry, such as the `blake3` alias. Same rule in the eight sibling
+        // family lowerers below.
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -2921,7 +3197,7 @@ const LowerCtx = struct {
     }
 
     fn lowerSha256Builtin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: sha256_emitters.Sha256Builtin) LowerError!void {
-        if (args.len < sha256_emitters.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != sha256_emitters.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -2959,7 +3235,7 @@ const LowerCtx = struct {
             .blake3 => blake3_emitters.Blake3Builtin.blake3,
             else => return LowerError.InvalidBuiltin,
         };
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -2991,7 +3267,7 @@ const LowerCtx = struct {
     }
 
     fn lowerPqBuiltin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: crypto_builtins.CryptoBuiltin) LowerError!void {
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3081,7 +3357,7 @@ const LowerCtx = struct {
     }
 
     fn lowerEcBuiltin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: crypto_builtins.CryptoBuiltin) LowerError!void {
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3106,7 +3382,7 @@ const LowerCtx = struct {
     }
 
     fn lowerNistEcBuiltin(self: *LowerCtx, bind_name: []const u8, args: []const []const u8, builtin: crypto_builtins.CryptoBuiltin) LowerError!void {
-        if (args.len < crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
+        if (args.len != crypto_builtins.requiredArgCount(builtin)) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3136,7 +3412,7 @@ const LowerCtx = struct {
             .bb_ext4_mul0, .bb_ext4_mul1, .bb_ext4_mul2, .bb_ext4_mul3 => 8,
             .bb_ext4_inv0, .bb_ext4_inv1, .bb_ext4_inv2, .bb_ext4_inv3 => 4,
         };
-        if (args.len < required) return LowerError.InvalidBuiltin;
+        if (args.len != required) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3166,7 +3442,7 @@ const LowerCtx = struct {
             .kb_ext4_mul0, .kb_ext4_mul1, .kb_ext4_mul2, .kb_ext4_mul3 => 8,
             .kb_ext4_inv0, .kb_ext4_inv1, .kb_ext4_inv2, .kb_ext4_inv3 => 4,
         };
-        if (args.len < required) return LowerError.InvalidBuiltin;
+        if (args.len != required) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3194,7 +3470,7 @@ const LowerCtx = struct {
             .bn254_field_add, .bn254_field_sub, .bn254_field_mul, .bn254_g1_add, .bn254_g1_scalar_mul => 2,
             .bn254_field_inv, .bn254_field_neg, .bn254_g1_negate, .bn254_g1_on_curve => 1,
         };
-        if (args.len < required) return LowerError.InvalidBuiltin;
+        if (args.len != required) return LowerError.InvalidBuiltin;
 
         for (args) |arg| {
             try self.bringToTopOperand(arg, args);
@@ -3259,8 +3535,17 @@ const LowerCtx = struct {
 
         // Bring all runtime args (leaf*8 + proof*depth*8 + index) to stack top in order.
         const runtime_args = args[0 .. n_args - 1];
-        for (runtime_args) |arg| {
+        for (runtime_args, 0..) |arg, i| {
             try self.bringToTopOperand(arg, args);
+            // F-0046: every leaf/sibling limb must be canonical (0 <= x < p);
+            // the index (last runtime arg) has its own R-120 gate. Mirrors Go.
+            if (i < runtime_args.len - 1) {
+                var gate = try poseidon2_merkle.buildPoseidon2KBCanonicalLimbGateOps(self.allocator);
+                defer gate.deinit();
+                for (gate.ops) |op| {
+                    try self.emitEcStackOp(op);
+                }
+            }
         }
         // Pop all runtime args -- the codegen consumes them and produces 8 results.
         for (runtime_args) |_| {
@@ -4630,12 +4915,19 @@ const LowerCtx = struct {
             return;
         }
 
+        // F-0048: a slot is consumed only when nothing after this call reads
+        // the property. That always holds for the auto-injected continuation
+        // (the last reader), so its bytes are unchanged; a user call followed
+        // by a read copies, or every later read fell back to the deploy-time
+        // placeholder and the continuation to a literal 0.
+        const consumable: ?NameSet = if (self.current_binding) |b| self.gssMap().get(b) else null;
         var first = true;
         for (self.program.properties) |prop| {
             if (prop.readonly) continue;
 
             if (self.stack.findDepth(prop.name) != null) {
-                try self.bringToTop(prop.name, true);
+                const consume = if (consumable) |c| c.contains(prop.name) else false;
+                try self.bringToTop(prop.name, consume);
             } else if (prop.initial_value) |iv| {
                 switch (iv) {
                     .boolean => |b| try self.emitPushBool(b),
@@ -5271,12 +5563,16 @@ const LowerCtx = struct {
         try self.bringToTopOperand(args[1], args);
         try self.bringToTop("_codePart", false);
 
-        try self.emitPushData(&stateful_templates.op_return_byte);
-        try self.stack.push(self.allocator, null);
-        try self.emitOp(.op_cat);
-        _ = self.stack.pop();
-        _ = self.stack.pop();
-        try self.stack.push(self.allocator, null);
+        // F-0052: the separator only when there is a state section (as
+        // lowerAddOutput, R-010).
+        if (self.hasStateSection()) {
+            try self.emitPushData(&stateful_templates.op_return_byte);
+            try self.stack.push(self.allocator, null);
+            try self.emitOp(.op_cat);
+            _ = self.stack.pop();
+            _ = self.stack.pop();
+            try self.stack.push(self.allocator, null);
+        }
 
         try self.emitOp(.op_swap);
         const code_part_with_op_return = self.stack.pop();
@@ -5353,12 +5649,16 @@ const LowerCtx = struct {
         _ = self.stack.pop();
 
         try self.bringToTop("_codePart", false);
-        try self.emitPushData(&stateful_templates.op_return_byte);
-        try self.stack.push(self.allocator, null);
-        try self.emitOp(.op_cat);
-        _ = self.stack.pop();
-        _ = self.stack.pop();
-        try self.stack.push(self.allocator, null);
+        // F-0052: the separator only when there is a state section (as
+        // lowerAddOutput, R-010).
+        if (self.hasStateSection()) {
+            try self.emitPushData(&stateful_templates.op_return_byte);
+            try self.stack.push(self.allocator, null);
+            try self.emitOp(.op_cat);
+            _ = self.stack.pop();
+            _ = self.stack.pop();
+            try self.stack.push(self.allocator, null);
+        }
 
         try self.emitSwapTracked();
         try self.emitOp(.op_cat);
@@ -5879,6 +6179,8 @@ const LowerCtx = struct {
         errdefer t.destroy();
         t.then_ctx.shared_helper_reads = self.helperReadsMemo();
         t.else_ctx.shared_helper_reads = self.helperReadsMemo();
+        t.then_ctx.shared_gss = self.gssMap(); // F-0048
+        t.else_ctx.shared_gss = self.gssMap();
         const ie = &t.ie;
         // The ANF wire format has no version field, and `--ir` / `--ir-parity`
         // are documented surfaces that feed a checked-in ANF JSON straight into
@@ -6009,6 +6311,26 @@ const LowerCtx = struct {
         then_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         then_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         then_ctx.in_branch = true;
+        // F-0130: see `dropRebindPredecessors`. Only an `if` that declares
+        // results trims its arms down to them; every other `if` keeps its
+        // existing paths. The else-arm takes the same value in `lowerIfMid`.
+        then_ctx.in_inlined_helper = self.in_inlined_helper;
+        // An `if` WITHOUT results nested in such an arm gets the rule too,
+        // against its own parent's counts and with the enclosing results:
+        // whatever its arms leave behind flows straight into the enclosing
+        // arm's trim.
+        const enclosing_results: ?[]const []const u8 = if (ie.results.len > 0)
+            ie.results
+        else if (self.declared_arm) |arm|
+            arm.results
+        else
+            null;
+        if (enclosing_results) |er| {
+            if (!t.terminal_assert and !self.in_inlined_helper) {
+                t.parent_counts = try t.base_stack.nameCounts(self.allocator);
+                then_ctx.declared_arm = .{ .parent_counts = &t.parent_counts, .results = er };
+            }
+        }
         then_ctx.copy_ref_aliases = self.copy_ref_aliases;
         then_ctx.script_level_code_separator = self.script_level_code_separator;
         // N-007 / issue #130: the arm's cloned stack carries the parent's
@@ -6063,6 +6385,8 @@ const LowerCtx = struct {
         else_ctx.updated_props = try cloneVoidMap(self.allocator, self.updated_props);
         else_ctx.force_copy_bindings = try cloneVoidMap(self.allocator, self.force_copy_bindings);
         else_ctx.in_branch = true;
+        else_ctx.declared_arm = then_ctx.declared_arm; // F-0130, see then_ctx
+        else_ctx.in_inlined_helper = self.in_inlined_helper;
         else_ctx.copy_ref_aliases = self.copy_ref_aliases;
         else_ctx.script_level_code_separator = self.script_level_code_separator;
         else_ctx.renamed_params = try self.renamed_params.clone(self.allocator); // N-007, see then_ctx
@@ -6249,6 +6573,22 @@ const LowerCtx = struct {
             const target_depth = self.stack.depth() - consumed_from_parent + n_declared;
             for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
                 while (arm_ctx.stack.depth() > target_depth) {
+                    // X-0032: the trim assumes every slot beneath the results
+                    // is dead. A local the arm reassigns only inside a NESTED
+                    // conditional is not among `results`, its new value sits
+                    // here and an earlier copy stays deeper; dropping it leaves
+                    // every later read on the earlier copy. Refuse (emits no
+                    // opcodes). Same rule as the TS reference; the lowerer is
+                    // an error-enum channel, so the name is the diagnostic.
+                    if (arm_ctx.stack.peekAtDepth(n_declared)) |doomed| {
+                        if (t.protected_refs.contains(doomed) and arm_ctx.stack.count(doomed) > 1) {
+                            var doomed_is_result = false;
+                            for (ie.results) |r| {
+                                if (std.mem.eql(u8, r, doomed)) doomed_is_result = true;
+                            }
+                            if (!doomed_is_result) return LowerError.ConditionalReassignsLocalOnlyInNestedConditional;
+                        }
+                    }
                     try removeBranchValueAtDepth(arm_ctx, n_declared);
                 }
             }
@@ -6500,6 +6840,23 @@ const LowerCtx = struct {
             }
         }
 
+        // X-0032, zero-result route: the fallback below registers the arms'
+        // top slot under the `if`'s own name. When that slot is a local an arm
+        // reassigned only inside a nested conditional, the parent keeps the
+        // earlier copy under the local's name and every later read takes it.
+        // Computed here (pure reads; the parent is not changed before the
+        // fallback on any path that reaches it) and raised only on the two
+        // fallback paths. Same rule as the TS reference.
+        var stale_fallback_adopt = false;
+        for ([_]*LowerCtx{ then_ctx, else_ctx }) |arm_ctx| {
+            if (arm_ctx.stack.depth() == 0) continue;
+            if (arm_ctx.stack.peekAtDepth(0)) |top| {
+                if (!std.mem.eql(u8, top, bind_name) and t.protected_refs.contains(top) and self.stack.findDepth(top) != null) {
+                    stale_fallback_adopt = true;
+                }
+            }
+        }
+
         if (n_declared >= 1) {
             // DECLARED RESULTS. Both arms were normalised by
             // `appendBranchResults` and the layout check above proved they hold
@@ -6591,6 +6948,24 @@ const LowerCtx = struct {
             // depths it recorded before the branch -- true on every path.
             if (sink_below > 0) {
                 const window_size = n_declared + sink_below;
+                // F-0031: the lift is only sound for slots the results do not shadow.
+                // `x = x + 1n` copies `x` when the name is read again later, so the
+                // previous value stays behind as a dead slot still NAMED `x`. Lifting
+                // that slot puts it above the adopted result `x`, names resolve to
+                // their shallowest slot, and every later read of `x` takes the stale
+                // value: the script accepts what the source rejects. Refuse instead.
+                // Emits no opcodes, so it moves no bytes; some correctly compiling
+                // programs are now refused (n512 lists the measured ones).
+                // The lowerer is an error-enum channel, so the name is the
+                // diagnostic.
+                var dd: usize = n_declared;
+                while (dd < window_size) : (dd += 1) {
+                    if (self.stack.peekAtDepth(dd)) |dead| {
+                        for (ie.results) |r| {
+                            if (std.mem.eql(u8, r, dead)) return LowerError.ConditionalReassignsLocalOverStaleCopy;
+                        }
+                    }
+                }
                 var sj: usize = 0;
                 while (sj < sink_below) : (sj += 1) {
                     // N-231: TS emits `push(window_size - 1) +
@@ -6675,9 +7050,11 @@ const LowerCtx = struct {
                     }
                 }
             } else {
+                if (stale_fallback_adopt) return LowerError.ConditionalReassignsLocalOnlyInNestedConditional;
                 try self.stack.push(self.allocator, bind_name);
             }
         } else if (else_ctx.stack.depth() > self.stack.depth()) {
+            if (stale_fallback_adopt) return LowerError.ConditionalReassignsLocalOnlyInNestedConditional;
             try self.stack.push(self.allocator, bind_name);
         }
 
@@ -7314,6 +7691,11 @@ pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgra
 
         // Use body or bindings (whichever is populated)
         const bindings = if (method.body.len > 0) method.body else method.bindings;
+        // F-0048: only a method holding a recordable call pays for the walk.
+        if (holdsGetStateScript(bindings)) {
+            var none: NameSet = .empty;
+            try recordConsumableStateProps(allocator, bindings, &none, program.properties, program.methods, &ctx.gss_consumable);
+        }
         try ctx.lowerBindings(bindings, method.is_public);
         // CLEANSTACK: drop excess items left below the top-of-stack boolean.
         // cleanupExcessStack() is a no-op when depth <= 1, so running it for
@@ -7743,30 +8125,51 @@ fn methodUsesCheckPreimage(
     bindings: []const types.ANFBinding,
     methods: []const types.ANFMethod,
 ) bool {
-    return methodUsesCheckPreimageRec(bindings, methods, 0);
+    return methodUsesCheckPreimageRec(bindings, methods, null);
 }
 
-const MAX_PREIMAGE_RECURSION_DEPTH: u32 = 64;
+/// F-0048: the private helpers on the current call path of a predicate walk,
+/// as a parent-linked chain held on the native stack. A helper already on the
+/// path is not entered again, which is all a call cycle needs; there is NO
+/// depth cap. The cap that used to stand here (64 hops, answering "false")
+/// made `methodReadsVarLenStateRec` report "reads no state" for a read 65 or
+/// more helper hops deep, so Zig alone skipped `_codePart` and the
+/// deserialization. Same rule as the per-descent `seen` map in Go's
+/// `methodUsesCheckPreimageRec` / `methodReadsVarLenStateRec`.
+const HelperPath = struct {
+    name: []const u8,
+    prev: ?*const HelperPath,
+
+    fn contains(path: ?*const HelperPath, name: []const u8) bool {
+        var cur = path;
+        while (cur) |p| : (cur = p.prev) {
+            if (std.mem.eql(u8, p.name, name)) return true;
+        }
+        return false;
+    }
+};
 
 fn methodUsesCheckPreimageRec(
     bindings: []const types.ANFBinding,
     methods: []const types.ANFMethod,
-    depth: u32,
+    path: ?*const HelperPath,
 ) bool {
-    if (depth > MAX_PREIMAGE_RECURSION_DEPTH) return false;
     for (bindings) |binding| {
         switch (binding.value) {
             .check_preimage => return true,
             .@"if" => |ie| {
-                if (methodUsesCheckPreimageRec(ie.then, methods, depth)) return true;
-                if (methodUsesCheckPreimageRec(ie.@"else", methods, depth)) return true;
+                if (methodUsesCheckPreimageRec(ie.then, methods, path)) return true;
+                if (methodUsesCheckPreimageRec(ie.@"else", methods, path)) return true;
             },
             .loop => |loop| {
-                if (methodUsesCheckPreimageRec(loop.body, methods, depth)) return true;
+                if (methodUsesCheckPreimageRec(loop.body, methods, path)) return true;
             },
             .method_call => |mc| {
                 if (findPrivateMethod(methods, mc.method)) |target| {
-                    if (methodUsesCheckPreimageRec(methodBindings(target), methods, depth + 1)) return true;
+                    if (!HelperPath.contains(path, target.name)) {
+                        const next: HelperPath = .{ .name = target.name, .prev = path };
+                        if (methodUsesCheckPreimageRec(methodBindings(target), methods, &next)) return true;
+                    }
                 }
             },
             else => {},
@@ -7777,6 +8180,27 @@ fn methodUsesCheckPreimageRec(
 
 /// N-055: the one diagnostic all seven tiers give an `--ir` program whose
 /// `method_call` reaches a private method holding an output intrinsic.
+/// F-0173: the shared sentence, without the IR gate's "method '<m>': " prefix.
+pub const method_call_target_fmt = "method_call '{s}' does not name a private method of this contract; " ++
+    "a builtin is a 'call', where the IR rules that guard it apply";
+
+threadlocal var method_call_target_buf: [1024]u8 = undefined;
+threadlocal var method_call_target_len: usize = 0;
+
+fn setMethodCallTargetDiag(target: []const u8) void {
+    const msg = std.fmt.bufPrint(&method_call_target_buf, method_call_target_fmt, .{target}) catch {
+        method_call_target_len = 0;
+        return;
+    };
+    method_call_target_len = msg.len;
+}
+
+/// The sentence recorded by the last `MethodCallTarget` refusal on this thread.
+pub fn methodCallTargetDiag() []const u8 {
+    if (method_call_target_len == 0) return "method_call does not name a private method of this contract";
+    return method_call_target_buf[0..method_call_target_len];
+}
+
 pub const ir_output_delegation_error = "output intrinsics must be called from the public method or an inlined helper; --ir method_call delegation is not supported";
 
 /// True if `bindings`, at any `if` / `loop` depth, hold an output intrinsic.
@@ -7854,8 +8278,8 @@ fn methodUsesCodePart(bindings: []const types.ANFBinding) bool {
 /// `method_call`. `lowerMethodCall` INLINES private methods into the caller's
 /// stack context, so that load_prop really does execute here — recurse through
 /// private method bodies exactly like `methodUsesCheckPreimageRec` does (same
-/// `findPrivateMethod` lookup the inliner uses, same depth guard against
-/// mutually recursive helpers). Without it a public method whose only
+/// `findPrivateMethod` lookup the inliner uses, same `HelperPath` guard against
+/// mutually recursive helpers, no depth cap). Without it a public method whose only
 /// var-length state read sits behind a helper silently skips `_codePart` and
 /// falls back to the deploy-time constant instead of the live on-chain state.
 fn methodReadsVarLenState(
@@ -7871,7 +8295,7 @@ fn methodReadsVarLenState(
         }
     }
     if (!has_var_len) return false;
-    return methodReadsVarLenStateRec(bindings, properties, methods, has_var_len, 0);
+    return methodReadsVarLenStateRec(bindings, properties, methods, has_var_len, null);
 }
 
 fn methodReadsVarLenStateRec(
@@ -7879,9 +8303,8 @@ fn methodReadsVarLenStateRec(
     properties: []const types.ANFProperty,
     methods: []const types.ANFMethod,
     has_var_len: bool,
-    depth: u32,
+    path: ?*const HelperPath,
 ) bool {
-    if (depth > MAX_PREIMAGE_RECURSION_DEPTH) return false;
     for (bindings) |binding| {
         switch (binding.value) {
             .load_prop => |lp| {
@@ -7894,16 +8317,22 @@ fn methodReadsVarLenStateRec(
                         std.mem.eql(u8, prop.name, lp.name)) return true;
                 }
             },
+            // F-0048: getStateScript() reads every mutable property.
+            .get_state_script => if (has_var_len) return true,
             .@"if" => |ie| {
-                if (methodReadsVarLenStateRec(ie.then, properties, methods, has_var_len, depth) or
-                    methodReadsVarLenStateRec(ie.@"else", properties, methods, has_var_len, depth)) return true;
+                if (methodReadsVarLenStateRec(ie.then, properties, methods, has_var_len, path) or
+                    methodReadsVarLenStateRec(ie.@"else", properties, methods, has_var_len, path)) return true;
             },
             .loop => |loop| {
-                if (methodReadsVarLenStateRec(loop.body, properties, methods, has_var_len, depth)) return true;
+                if (methodReadsVarLenStateRec(loop.body, properties, methods, has_var_len, path)) return true;
             },
             .method_call => |mc| {
+                if (has_var_len and std.mem.eql(u8, mc.method, "getStateScript")) return true; // F-0048
                 if (findPrivateMethod(methods, mc.method)) |target| {
-                    if (methodReadsVarLenStateRec(methodBindings(target), properties, methods, has_var_len, depth + 1)) return true;
+                    if (!HelperPath.contains(path, target.name)) {
+                        const next: HelperPath = .{ .name = target.name, .prev = path };
+                        if (methodReadsVarLenStateRec(methodBindings(target), properties, methods, has_var_len, &next)) return true;
+                    }
                 }
             },
             else => {},
@@ -7926,6 +8355,111 @@ pub fn methodUsesCodePartFull(
 
 
 const NameSet = std.StringHashMapUnmanaged(void);
+const GssMap = std.AutoHashMapUnmanaged(*const types.ANFBinding, NameSet);
+
+/// True for a `this.getStateScript()` binding, in either ANF spelling.
+fn isGetStateScript(v: types.ANFValue) bool {
+    return switch (v) {
+        .get_state_script => true,
+        .method_call => |mc| std.mem.eql(u8, mc.method, "getStateScript"),
+        else => false,
+    };
+}
+
+/// A `getStateScript()` at any if / loop depth (helpers not searched).
+fn holdsGetStateScript(bindings: []const types.ANFBinding) bool {
+    for (bindings) |b| {
+        if (isGetStateScript(b.value)) return true;
+        switch (b.value) {
+            .@"if" => |ie| if (holdsGetStateScript(ie.then) or holdsGetStateScript(ie.@"else")) return true,
+            .loop => |loop| if (holdsGetStateScript(loop.body)) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// F-0048: add to `reads` every mutable property `bindings` read, at any
+/// if / loop depth and through private helpers: a load_prop reads its
+/// property, a getStateScript() reads every mutable property. Each helper is
+/// walked once (`seen`), with no depth cap: a cap that stops early reports
+/// "no read after", which consumes the slot -- the defect this guards.
+fn stateReadsIn(
+    allocator: std.mem.Allocator,
+    bindings: []const types.ANFBinding,
+    properties: []const types.ANFProperty,
+    methods: []const types.ANFMethod,
+    reads: *NameSet,
+    seen: *NameSet,
+) !void {
+    for (bindings) |b| {
+        if (isGetStateScript(b.value)) {
+            for (properties) |prop| if (!prop.readonly) try reads.put(allocator, prop.name, {});
+        }
+        switch (b.value) {
+            .load_prop => |lp| for (properties) |prop| {
+                if (!prop.readonly and std.mem.eql(u8, prop.name, lp.name)) try reads.put(allocator, prop.name, {});
+            },
+            .@"if" => |ie| {
+                try stateReadsIn(allocator, ie.then, properties, methods, reads, seen);
+                try stateReadsIn(allocator, ie.@"else", properties, methods, reads, seen);
+            },
+            .loop => |loop| try stateReadsIn(allocator, loop.body, properties, methods, reads, seen),
+            .method_call => |mc| if (findPrivateMethod(methods, mc.method)) |target| {
+                if (!seen.contains(target.name)) {
+                    try seen.put(allocator, target.name, {});
+                    try stateReadsIn(allocator, methodBindings(target), properties, methods, reads, seen);
+                }
+            },
+            else => {},
+        }
+    }
+}
+
+/// F-0048: which mutable-property slots each `getStateScript()` may CONSUME.
+/// Recorded only for a call in the method body or an `if` arm of it (any
+/// depth): there "later" is well defined, and a property no later binding
+/// reads (`read_after` carries what the enclosing scopes read after the arm)
+/// is consumed exactly as before. A call in a loop body runs again on the
+/// next iteration and a call in a private helper can be inlined at several
+/// sites, so those are not recorded and copy every slot; the leftover slots
+/// are removed by the method's final cleanup.
+fn recordConsumableStateProps(
+    allocator: std.mem.Allocator,
+    bindings: []const types.ANFBinding,
+    read_after: *const NameSet,
+    properties: []const types.ANFProperty,
+    methods: []const types.ANFMethod,
+    out: *GssMap,
+) !void {
+    var after = try read_after.clone(allocator);
+    defer after.deinit(allocator);
+    var i = bindings.len;
+    while (i > 0) {
+        i -= 1;
+        const b = &bindings[i];
+        if (isGetStateScript(b.value)) {
+            var consumable: NameSet = .empty;
+            errdefer consumable.deinit(allocator);
+            for (properties) |prop| {
+                if (!prop.readonly and !after.contains(prop.name)) try consumable.put(allocator, prop.name, {});
+            }
+            if (try out.fetchPut(allocator, b, consumable)) |old| {
+                var prev = old.value;
+                prev.deinit(allocator);
+            }
+        } else switch (b.value) {
+            .@"if" => |ie| {
+                try recordConsumableStateProps(allocator, ie.then, &after, properties, methods, out);
+                try recordConsumableStateProps(allocator, ie.@"else", &after, properties, methods, out);
+            },
+            else => {},
+        }
+        var seen: NameSet = .empty;
+        defer seen.deinit(allocator);
+        try stateReadsIn(allocator, bindings[i .. i + 1], properties, methods, &after, &seen);
+    }
+}
 
 /// The caller-scope stack slots a private method reads: every `load_param`
 /// name that is not one of its own parameters and every `load_prop` name that
@@ -7939,6 +8473,51 @@ const NameSet = std.StringHashMapUnmanaged(void);
 /// helper read it. N-264: an explicit work list over both the nesting and the
 /// call graph; a call cycle (`--ir` only) contributes nothing. Mirrors
 /// helperOuterReads in 05-stack-lower.ts. The result is owned by `memo`.
+/// X-0004 / X-0005: every name an inlined private method can put a slot
+/// under: its parameters, the bindings of its body (temporaries included,
+/// through if arms and loop bodies) and its loops' iteration variables. Names
+/// of the methods IT calls are not included: each of those calls is inlined,
+/// and hidden from, on its own. The names are borrowed from the ANF.
+fn inlinedHelperNames(
+    allocator: Allocator,
+    method: types.ANFMethod,
+    out: *std.ArrayListUnmanaged([]const u8),
+) Allocator.Error!void {
+    var seen: NameSet = .empty;
+    defer seen.deinit(allocator);
+    for (method.params) |p| {
+        if (!seen.contains(p.name)) {
+            try seen.put(allocator, p.name, {});
+            try out.append(allocator, p.name);
+        }
+    }
+    var work: std.ArrayListUnmanaged([]const types.ANFBinding) = .empty;
+    defer work.deinit(allocator);
+    try work.append(allocator, method.body);
+    while (work.pop()) |bs| {
+        for (bs) |b| {
+            if (!seen.contains(b.name)) {
+                try seen.put(allocator, b.name, {});
+                try out.append(allocator, b.name);
+            }
+            switch (b.value) {
+                .@"if" => |ie| {
+                    try work.append(allocator, ie.then);
+                    try work.append(allocator, ie.@"else");
+                },
+                .loop => |lp| {
+                    if (!seen.contains(lp.iter_var)) {
+                        try seen.put(allocator, lp.iter_var, {});
+                        try out.append(allocator, lp.iter_var);
+                    }
+                    try work.append(allocator, lp.body);
+                },
+                else => {},
+            }
+        }
+    }
+}
+
 fn helperOuterReads(
     allocator: Allocator,
     program: types.ANFProgram,
@@ -7961,8 +8540,18 @@ fn helperOuterReads(
     }
     var on_path: NameSet = .empty;
     defer on_path.deinit(allocator);
-    var work: std.ArrayListUnmanaged([]const types.ANFBinding) = .empty;
+    // F-0165: each work item carries the iteration variables of the loops
+    // enclosing that block of THIS method. A loop reads its iterator through
+    // `load_param <iter_var>`, and that read resolves to the iterator's own
+    // slot, never to a caller slot of the same name; counting it made the
+    // caller protect its same-named slot across the call, so a helper local of
+    // that name was left above it and answered the caller's later read. The
+    // per-block name lists live in `iter_arena`.
+    const Work = struct { bs: []const types.ANFBinding, iters: []const []const u8 };
+    var work: std.ArrayListUnmanaged(Work) = .empty;
     defer work.deinit(allocator);
+    var iter_arena = std.heap.ArenaAllocator.init(allocator);
+    defer iter_arena.deinit();
 
     try stack.append(allocator, .{ .m = method });
     while (stack.items.len > 0) {
@@ -7976,11 +8565,17 @@ fn helperOuterReads(
         if (!top.expanded) {
             top.expanded = true;
             work.clearRetainingCapacity();
-            try work.append(allocator, top.m.body);
-            while (work.pop()) |bs| {
-                for (bs) |b| {
+            try work.append(allocator, .{ .bs = top.m.body, .iters = &.{} });
+            while (work.pop()) |w| {
+                for (w.bs) |b| {
                     switch (b.value) {
-                        .load_param => |lp| try top.reads.put(allocator, lp.name, {}),
+                        .load_param => |lp| {
+                            var is_iter = false;
+                            for (w.iters) |it| {
+                                if (std.mem.eql(u8, it, lp.name)) is_iter = true;
+                            }
+                            if (!is_iter) try top.reads.put(allocator, lp.name, {});
+                        },
                         .load_prop => |lp| {
                             var is_prop = false;
                             for (program.properties) |prop| {
@@ -7989,10 +8584,15 @@ fn helperOuterReads(
                             if (!is_prop) try top.reads.put(allocator, lp.name, {});
                         },
                         .@"if" => |ie| {
-                            try work.append(allocator, ie.then);
-                            try work.append(allocator, ie.@"else");
+                            try work.append(allocator, .{ .bs = ie.then, .iters = w.iters });
+                            try work.append(allocator, .{ .bs = ie.@"else", .iters = w.iters });
                         },
-                        .loop => |lp| try work.append(allocator, lp.body),
+                        .loop => |lp| {
+                            const inner = try iter_arena.allocator().alloc([]const u8, w.iters.len + 1);
+                            @memcpy(inner[0..w.iters.len], w.iters);
+                            inner[w.iters.len] = lp.iter_var;
+                            try work.append(allocator, .{ .bs = lp.body, .iters = inner });
+                        },
                         .method_call => |mc| {
                             if (findPrivateMethod(program.methods, mc.method)) |callee| {
                                 try top.callees.append(allocator, callee);

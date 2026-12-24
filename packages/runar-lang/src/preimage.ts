@@ -97,10 +97,17 @@ export function extractInputIndex(_txPreimage: SigHashPreimage): bigint {
 }
 
 /**
- * Extract the scriptCode field from the preimage.  The scriptCode starts at
- * byte 104 with a varint length prefix followed by the script bytes.
+ * Extract the scriptCode field from the preimage, INCLUDING its CompactSize
+ * length prefix.  The result is `CompactSize(len) || scriptCode`, i.e.
+ * preimage[104 .. length-52]: a 1-byte prefix for scripts shorter than 253
+ * bytes, `0xfd` plus 2 little-endian bytes up to 65535 bytes, and `0xfe` plus
+ * 4 bytes above that.  Strip the prefix yourself before comparing the script
+ * bytes (a contract whose script is 253..65535 bytes sees a `0xfd` first byte
+ * and a 3-byte prefix).
  *
- * The compiler resolves the variable-length offset at compile time.
+ * The length is not known when the contract is compiled; the compiler emits
+ * run-time splits relative to the end of the preimage and does not resolve any
+ * offset at compile time.
  */
 export function extractScriptCode(_txPreimage: SigHashPreimage): ByteString {
   return compilerStub('extractScriptCode');

@@ -3,10 +3,12 @@ const runar = @import("runar");
 
 const Auction = @import("auction/Auction.runar.zig").Auction;
 const BitwiseOps = @import("bitwise-ops/BitwiseOps.runar.zig").BitwiseOps;
+const BabyBearExt4Demo = @import("babybear-ext4/BabyBearExt4Demo.runar.zig").BabyBearExt4Demo;
 const Blake3Test = @import("blake3/Blake3Test.runar.zig").Blake3Test;
 const BSV20Token = @import("bsv20-token/BSV20Token.runar.zig").BSV20Token;
 const BSV21Token = @import("bsv21-token/BSV21Token.runar.zig").BSV21Token;
 const ConvergenceProof = @import("convergence-proof/ConvergenceProof.runar.zig").ConvergenceProof;
+const CrossCovenantRef = @import("cross-covenant/CrossCovenantRef.runar.zig").CrossCovenantRef;
 const CovenantVault = @import("covenant-vault/CovenantVault.runar.zig").CovenantVault;
 const ECDemo = @import("ec-demo/ECDemo.runar.zig").ECDemo;
 const FunctionPatterns = @import("function-patterns/FunctionPatterns.runar.zig").FunctionPatterns;
@@ -18,6 +20,7 @@ const OrdinalNFT = @import("ordinal-nft/OrdinalNFT.runar.zig").OrdinalNFT;
 const P2Blake3PKH = @import("p2blake3pkh/P2Blake3PKH.runar.zig").P2Blake3PKH;
 const P2PKH = @import("p2pkh/P2PKH.runar.zig").P2PKH;
 const PostQuantumWallet = @import("post-quantum-wallet/PostQuantumWallet.runar.zig").PostQuantumWallet;
+const PostQuantumWOTSNaiveInsecure = @import("post-quantum-wots-naive-INSECURE/PostQuantumWOTSNaiveInsecure.runar.zig").PostQuantumWOTSNaiveInsecure;
 const PostQuantumWOTSPlusWallet = @import("post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.zig").PostQuantumWOTSPlusWallet;
 const BoundedCounter = @import("property-initializers/BoundedCounter.runar.zig").BoundedCounter;
 // SchnorrZKP omitted — see examples/zig/schnorr-zkp/SchnorrZKP_test.zig
@@ -29,6 +32,7 @@ const Sha256FinalizeTest = @import("sha256-finalize/Sha256FinalizeTest.runar.zig
 const sphincs_fixtures = @import("sphincs-wallet/fixtures.zig");
 const SPHINCSWallet = @import("sphincs-wallet/SPHINCSWallet.runar.zig").SPHINCSWallet;
 const StateCovenant = @import("state-covenant/StateCovenant.runar.zig").StateCovenant;
+const EndToEndPriceBet = @import("price_bet_example").PriceBet;
 const state_covenant_witness = @import("state-covenant/witness.zig");
 const IntentCurrentBlockHeight = @import("intent-current-block-height/IntentCurrentBlockHeight.runar.zig").IntentCurrentBlockHeight;
 const IntentOutputP2PKH = @import("intent-output-p2pkh/IntentOutputP2PKH.runar.zig").IntentOutputP2PKH;
@@ -39,6 +43,7 @@ const p256_vectors = @import("p256-encode-negate/vectors.zig");
 const P384EncodeNegate = @import("p384-encode-negate/P384EncodeNegate.runar.zig").P384EncodeNegate;
 const p384_vectors = @import("p384-encode-negate/vectors.zig");
 const Counter = @import("stateful-counter/Counter.runar.zig").Counter;
+const Stateful = @import("stateful/Stateful.runar.zig").Stateful;
 const AnnotatedVault = @import("annotated-vault/AnnotatedVault.runar.zig").AnnotatedVault;
 const CountdownLoop = @import("countdown-loop/CountdownLoop.runar.zig").CountdownLoop;
 const LoopShapes = @import("loop-shapes/LoopShapes.runar.zig").LoopShapes;
@@ -57,6 +62,7 @@ const SLHDSANaive256f = @import("post-quantum-slhdsa-naive-INSECURE-256f/PostQua
 const SLHDSANaive256s = @import("post-quantum-slhdsa-naive-INSECURE-256s/PostQuantumSLHDSANaiveInsecure256s.runar.zig").PostQuantumSLHDSANaiveInsecure256s;
 const TicTacToe = @import("tic-tac-toe/TicTacToe.runar.zig").TicTacToe;
 const FungibleTokenExample = @import("token-ft/FungibleTokenExample.runar.zig").FungibleToken;
+const ft_pair = @import("token-ft/pair_fixture.zig");
 const NFTExample = @import("token-nft/NFTExample.runar.zig").SimpleNFT;
 
 pub const assert_panic_tag = "RUNAR_ASSERT_PANIC";
@@ -97,6 +103,16 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "bsv21-token-wrong-sig")) return probeBSV21TokenWrongSig();
     if (std.mem.eql(u8, probe_case, "ordinal-nft-wrong-pubkey")) return probeOrdinalNFTWrongPubkey();
     if (std.mem.eql(u8, probe_case, "ordinal-nft-wrong-sig")) return probeOrdinalNFTWrongSig();
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-control")) return probeBabyBearExt4Mul(4);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-mut-0")) return probeBabyBearExt4Mul(0);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-mut-1")) return probeBabyBearExt4Mul(1);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-mut-2")) return probeBabyBearExt4Mul(2);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-mul-mut-3")) return probeBabyBearExt4Mul(3);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-control")) return probeBabyBearExt4Fold(4);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-0")) return probeBabyBearExt4Fold(0);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-1")) return probeBabyBearExt4Fold(1);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-2")) return probeBabyBearExt4Fold(2);
+    if (std.mem.eql(u8, probe_case, "babybear-ext4-fold-mut-3")) return probeBabyBearExt4Fold(3);
     if (std.mem.eql(u8, probe_case, "bitwise-ops-wrong-shift")) return probeBitwiseOpsWrongShift();
     if (std.mem.eql(u8, probe_case, "bitwise-ops-wrong-bitwise")) return probeBitwiseOpsWrongBitwise();
     if (std.mem.eql(u8, probe_case, "shift-ops-wrong-left")) return probeShiftOpsWrongLeft();
@@ -105,6 +121,9 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "blake3-compress-mismatch")) return probeBlake3CompressMismatch();
     if (std.mem.eql(u8, probe_case, "sha256-compress-mismatch")) return probeSha256CompressMismatch();
     if (std.mem.eql(u8, probe_case, "sha256-finalize-mismatch")) return probeSha256FinalizeMismatch();
+    if (std.mem.eql(u8, probe_case, "cross-covenant-valid-control")) return probeCrossCovenant(xc_output_hex, xc_root_hex, true, true);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-tampered-output")) return probeCrossCovenant(xc_tampered_hex, xc_root_hex, false, true);
+    if (std.mem.eql(u8, probe_case, "cross-covenant-wrong-root")) return probeCrossCovenant(xc_output_hex, xc_wrong_root_hex, true, false);
     if (std.mem.eql(u8, probe_case, "function-patterns-wrong-owner")) return probeFunctionPatternsWrongOwner();
     if (std.mem.eql(u8, probe_case, "function-patterns-overdraw")) return probeFunctionPatternsOverdraw();
     if (std.mem.eql(u8, probe_case, "math-demo-overdraw")) return probeMathDemoOverdraw();
@@ -118,9 +137,10 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "auction-close-wrong-sig")) return probeAuctionCloseWrongSig();
     if (std.mem.eql(u8, probe_case, "covenant-vault-wrong-output")) return probeCovenantVaultWrongOutput();
     if (std.mem.eql(u8, probe_case, "covenant-vault-wrong-sig")) return probeCovenantVaultWrongSig();
+    if (std.mem.eql(u8, probe_case, "covenant-vault-control")) return probeCovenantVaultControl();
     if (std.mem.eql(u8, probe_case, "covenant-vault-zero-outputs")) return probeCovenantVaultZeroOutputs();
     if (std.mem.eql(u8, probe_case, "covenant-vault-extra-output")) return probeCovenantVaultExtraOutput();
-    if (std.mem.eql(u8, probe_case, "covenant-vault-reordered")) return probeCovenantVaultReordered();
+    if (std.mem.eql(u8, probe_case, "covenant-vault-prepended-output")) return probeCovenantVaultPrependedOutput();
     if (std.mem.eql(u8, probe_case, "covenant-vault-amount-minus-one")) return probeCovenantVaultAmountMinusOne();
     if (std.mem.eql(u8, probe_case, "covenant-vault-amount-plus-one")) return probeCovenantVaultAmountPlusOne();
     if (std.mem.eql(u8, probe_case, "oracle-price-wrong-rabin-proof")) return probeOraclePriceWrongRabinProof();
@@ -128,8 +148,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "oracle-price-wrong-receiver-sig")) return probeOraclePriceWrongReceiverSig();
     if (std.mem.eql(u8, probe_case, "tictactoe-join-twice")) return probeTicTacToeJoinTwice();
     if (std.mem.eql(u8, probe_case, "tictactoe-join-unpaid")) return probeTicTacToeJoinWithContinuation(10000);
-    if (std.mem.eql(u8, probe_case, "tictactoe-join-short")) return probeTicTacToeJoinWithContinuation(10000 + 100 - 1);
-    if (std.mem.eql(u8, probe_case, "tictactoe-join-over")) return probeTicTacToeJoinWithContinuation(10000 + 100 + 1);
+    if (std.mem.eql(u8, probe_case, "tictactoe-join-short")) return probeTicTacToeJoinWithContinuation(10000 + ttt_joinable_bet - 1);
+    if (std.mem.eql(u8, probe_case, "tictactoe-join-over")) return probeTicTacToeJoinWithContinuation(10000 + ttt_joinable_bet + 1);
     if (std.mem.eql(u8, probe_case, "tictactoe-move-wrong-player")) return probeTicTacToeMoveWrongPlayer();
     if (std.mem.eql(u8, probe_case, "tictactoe-move-occupied-cell")) return probeTicTacToeMoveOccupiedCell();
     if (std.mem.eql(u8, probe_case, "tictactoe-cancel-before-join-wrong-sig")) return probeTicTacToeCancelBeforeJoinWrongSig();
@@ -145,9 +165,16 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "token-ft-transfer-wrong-sig")) return probeTokenFTTransferWrongSig();
     if (std.mem.eql(u8, probe_case, "token-ft-merge-prevouts-mismatch")) return probeTokenFTMergePrevoutsMismatch();
     if (std.mem.eql(u8, probe_case, "token-ft-merge-dummy-parent")) return probeTokenFTMergeDummyParent();
+    if (std.mem.eql(u8, probe_case, "token-ft-merge-companion-code-differs")) return probeTokenFTMergeCompanionCodeDiffers();
+    if (std.mem.eql(u8, probe_case, "token-ft-send-wrong-sig")) return probeTokenFTSendWrongSig();
+    if (std.mem.eql(u8, probe_case, "token-ft-merge-wrong-sig")) return probeTokenFTMergeWrongSig();
+    if (std.mem.eql(u8, probe_case, "token-ft-transfer-zero-satoshis")) return probeTokenFTTransferZeroSatoshis();
+    if (std.mem.eql(u8, probe_case, "token-ft-send-zero-satoshis")) return probeTokenFTSendZeroSatoshis();
+    if (std.mem.eql(u8, probe_case, "token-ft-merge-zero-satoshis")) return probeTokenFTMergeZeroSatoshis();
     if (std.mem.eql(u8, probe_case, "token-nft-transfer-wrong-sig")) return probeTokenNFTTransferWrongSig();
     if (std.mem.eql(u8, probe_case, "token-nft-transfer-invalid-satoshis")) return probeTokenNFTTransferInvalidSatoshis();
     if (std.mem.eql(u8, probe_case, "token-nft-burn-wrong-sig")) return probeTokenNFTBurnWrongSig();
+    if (std.mem.eql(u8, probe_case, "token-nft-successor-old-owner-sig")) return probeTokenNFTSuccessorOldOwnerSig();
     if (std.mem.eql(u8, probe_case, "ec-demo-wrong-x")) return probeECDemoWrongX();
     if (std.mem.eql(u8, probe_case, "ec-demo-wrong-encoding")) return probeECDemoWrongEncoding();
     if (std.mem.eql(u8, probe_case, "convergence-proof-invalid-point")) return probeConvergenceProofInvalidPoint();
@@ -156,6 +183,9 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-ecdsa-sig")) return probePostQuantumWalletWrongECDSASig();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-wrong-wots-key")) return probePostQuantumWalletWrongWOTSKey();
     if (std.mem.eql(u8, probe_case, "post-quantum-wallet-invalid-wots-proof")) return probePostQuantumWalletInvalidWOTSProof();
+    if (std.mem.eql(u8, probe_case, "post-quantum-wots-naive-valid-control")) return probeWOTSNaiveValidControl();
+    if (std.mem.eql(u8, probe_case, "post-quantum-wots-naive-tampered-sig")) return probeWOTSNaiveTamperedSig();
+    if (std.mem.eql(u8, probe_case, "post-quantum-wots-naive-wrong-message")) return probeWOTSNaiveWrongMessage();
     if (std.mem.eql(u8, probe_case, "post-quantum-wots-plus-wallet-invalid-proof")) return probeWOTSPlusWalletInvalidProof();
     if (std.mem.eql(u8, probe_case, "post-quantum-wots-plus-wallet-wrong-digest")) return probeWOTSPlusWalletWrongDigest();
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-wrong-ecdsa-pubkey")) return probeSPHINCSWalletWrongECDSAPubkey();
@@ -163,6 +193,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-wrong-slhdsa-key")) return probeSPHINCSWalletWrongSLHDSAKey();
     if (std.mem.eql(u8, probe_case, "sphincs-wallet-invalid-slhdsa-proof")) return probeSPHINCSWalletInvalidSLHDSAProof();
     // schnorr-zkp-invalid-r-point omitted — see SchnorrZKP_test.zig (BUG-001).
+    if (std.mem.eql(u8, probe_case, "price-bet-end2end-settle-control")) return probePriceBetEndToEndSettle(60_000, 60_000);
+    if (std.mem.eql(u8, probe_case, "price-bet-end2end-settle-proof-for-other-price")) return probePriceBetEndToEndSettle(60_000, 30_000);
     if (std.mem.eql(u8, probe_case, "state-covenant-block-not-increasing")) return probeStateCovenantBlockNotIncreasing();
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-prestate-root")) return probeStateCovenantWrongPreStateRoot();
     if (std.mem.eql(u8, probe_case, "state-covenant-wrong-babybear-proof")) return probeStateCovenantWrongBabyBearProof();
@@ -178,6 +210,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "r1-k1-wallet-wrong-k1-sig")) return probeR1K1WrongSig();
     if (std.mem.eql(u8, probe_case, "selector-out-of-range")) return probeSelectorOutOfRange();
     if (std.mem.eql(u8, probe_case, "sighash-single-stateful-reset-zero")) return probeSingleCounterResetZero();
+    if (std.mem.eql(u8, probe_case, "stateful-increment-at-ceiling-control")) return probeStatefulIncrementAtCeilingControl();
+    if (std.mem.eql(u8, probe_case, "stateful-increment-past-ceiling")) return probeStatefulIncrementPastCeiling();
     if (std.mem.eql(u8, probe_case, "stateful-wots-gate-tampered-sig")) return probeStatefulWOTSGateTamperedSig();
     if (std.mem.eql(u8, probe_case, "terminal-varlen-read-too-short")) return probeTerminalVarlenReadTooShort();
     if (std.mem.eql(u8, probe_case, "token-wallet-transfer-wrong-sig")) return probeWalletTokenTransferWrongSig();
@@ -195,6 +229,8 @@ fn runCase(probe_case: []const u8) !void {
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-pkh")) return probeIntentOutputP2PKHWrongPkh();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-wrong-amount")) return probeIntentOutputP2PKHWrongAmount();
     if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-no-outputs")) return probeIntentOutputP2PKHNoOutputs();
+    if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-match-only-at-index-1")) return probeIntentOutputP2PKHMatchOnlyAtIndex1();
+    if (std.mem.eql(u8, probe_case, "intent-output-p2pkh-index-0-wrong-script-form")) return probeIntentOutputP2PKHIndex0WrongScriptForm();
     if (std.mem.eql(u8, probe_case, "intent-prev-output-script-wrong-hash")) return probeIntentPrevOutputScriptWrongHash();
     if (std.mem.eql(u8, probe_case, "intent-prev-output-script-no-witness")) return probeIntentPrevOutputScriptNoWitness();
     if (std.mem.eql(u8, probe_case, "intent-prev-output-script-empty-witness")) return probeIntentPrevOutputScriptEmptyWitness();
@@ -298,6 +334,35 @@ fn probeIntentOutputP2PKHNoOutputs() !void {
     c.payBond();
 }
 
+// F-1261: the exact payment exists, but only at output 1; output 0 pays a
+// DIFFERENT recipient with a well-formed P2PKH. requireOutputP2PKH(0, ...) must
+// look at output 0 only, so this must abort.
+fn probeIntentOutputP2PKHMatchOnlyAtIndex1() !void {
+    const alice = runar.hash160(runar.ALICE.pubKey);
+    const decoy = runar.buildChangeOutput(runar.hash160(runar.BOB.pubKey), 5000);
+    const exact = runar.buildChangeOutput(alice, 5000);
+    _ = runar.setMockSerialisedOutputs(runar.cat(decoy, exact));
+    var c = IntentOutputP2PKH.init(alice, 5000, 0);
+    c.payBond();
+}
+
+// F-1261: output 0 carries the right amount and the right 20-byte hash but a
+// DIFFERENT locking-script form (a 23-byte P2SH-shaped script, a9 14 <hash> 87,
+// instead of the 25-byte P2PKH 76 a9 14 <hash> 88 ac); the exact P2PKH payment
+// is only the next output. The 34-byte window at offset 0 therefore spills into
+// output 1's bytes and cannot equal the P2PKH encoding, so this must abort.
+fn probeIntentOutputP2PKHIndex0WrongScriptForm() !void {
+    const alice = runar.hash160(runar.ALICE.pubKey);
+    const p2sh_shaped = runar.cat(
+        runar.cat(runar.num2bin(@as(i64, 5000), 8), runar.hexToBytes("17a914")),
+        runar.cat(alice, runar.hexToBytes("87")),
+    );
+    const exact = runar.buildChangeOutput(alice, 5000);
+    _ = runar.setMockSerialisedOutputs(runar.cat(p2sh_shaped, exact));
+    var c = IntentOutputP2PKH.init(alice, 5000, 0);
+    c.payBond();
+}
+
 fn probeIntentPrevOutputScriptWrongHash() !void {
     _ = runar.setMockPrevOutputScript(0, "attacker-script");
     var c = IntentPrevOutputScript.init(runar.hash256("prev-output-script"), 0);
@@ -361,6 +426,52 @@ fn probeSelectorOutOfRange() !void {
 fn probeSingleCounterResetZero() !void {
     var c = SingleCounter.init(0);
     c.reset();
+}
+
+// F-0856: the naive WOTS example had no rejection test. The control spends a
+// valid signature with the same key/message plumbing, so the two attacked
+// probes below differ from it only in the tampered byte / the message.
+fn probeWOTSNaiveValidControl() !void {
+    const seed = [_]u8{0x42} ** 32;
+    const pub_seed = [_]u8{0x13} ** 32;
+    const wots_pub_key = runar.testing.wotsPublicKeyFromSeed(&seed, &pub_seed);
+    const wots_sig = runar.testing.wotsSignDeterministic("naive-wots-spend", &seed, &pub_seed);
+    const c = PostQuantumWOTSNaiveInsecure.init(&wots_pub_key);
+    c.spend("naive-wots-spend", &wots_sig);
+}
+
+fn probeWOTSNaiveTamperedSig() !void {
+    const seed = [_]u8{0x42} ** 32;
+    const pub_seed = [_]u8{0x13} ** 32;
+    const wots_pub_key = runar.testing.wotsPublicKeyFromSeed(&seed, &pub_seed);
+    var wots_sig = runar.testing.wotsSignDeterministic("naive-wots-spend", &seed, &pub_seed);
+    wots_sig[17] ^= 0xff;
+    const c = PostQuantumWOTSNaiveInsecure.init(&wots_pub_key);
+    c.spend("naive-wots-spend", &wots_sig);
+}
+
+fn probeWOTSNaiveWrongMessage() !void {
+    const seed = [_]u8{0x42} ** 32;
+    const pub_seed = [_]u8{0x13} ** 32;
+    const wots_pub_key = runar.testing.wotsPublicKeyFromSeed(&seed, &pub_seed);
+    const wots_sig = runar.testing.wotsSignDeterministic("naive-wots-spend", &seed, &pub_seed);
+    const c = PostQuantumWOTSNaiveInsecure.init(&wots_pub_key);
+    c.spend("a-different-message", &wots_sig);
+}
+
+/// F-1148 control: the ceiling is inclusive, so reaching maxCount exactly runs
+/// to completion. Pairs with `probeStatefulIncrementPastCeiling`, which differs
+/// only by one unit of `amount`.
+fn probeStatefulIncrementAtCeilingControl() !void {
+    var c = Stateful.init(0, 10);
+    c.increment(10);
+}
+
+/// F-1148: from (count = 10, maxCount = 10) `increment(1)` must abort through
+/// `runar.assert(self.count <= self.maxCount)`.
+fn probeStatefulIncrementPastCeiling() !void {
+    var c = Stateful.init(10, 10);
+    c.increment(1);
 }
 
 fn probeStatefulWOTSGateTamperedSig() !void {
@@ -592,6 +703,40 @@ fn probeAuctionCloseWrongSig() !void {
     auction.close(ctx, runar.signTestMessage(runar.BOB));
 }
 
+// F-1028 / F-1030: independently computed BabyBear Ext4 vectors (p = 2013265921,
+// quartic extension x^4 = 11). The mul vector comes from a plain-Python schoolbook
+// product + reduction that shares no code with the repo (the same reference
+// reproduces all 226 vectors of tests/vectors/babybear_ext4_mul.json); the fold
+// vector is the Plonky3-generated "generator power: x = g^1" row of
+// tests/vectors/fri_colinearity.json. `mutated` 0..3 adds one to that single expected
+// coordinate (mod p); 4 leaves the tuple unmodified (the control, which must exit 0).
+fn probeBabyBearExt4Mul(mutated: usize) !void {
+    const p: i64 = 2013265921;
+    const a = [_]i64{ 2013265920, 2013265919, 2013265900, 1234567 };
+    const b = [_]i64{ 2013265919, 2013265918, 7, 2013265800 };
+    var e = [_]i64{ 1972526257, 95089617, 370057285, 2010796957 };
+    if (mutated < 4) e[mutated] = @mod(e[mutated] + 1, p);
+    const c = BabyBearExt4Demo.init();
+    c.checkMul(a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], e[0], e[1], e[2], e[3]);
+}
+
+fn probeBabyBearExt4Fold(mutated: usize) !void {
+    const p: i64 = 2013265921;
+    const fx = [_]i64{ 1082605915, 1318806220, 797456116, 1030451475 };
+    const fnx = [_]i64{ 1911913, 1095584267, 552172615, 686283703 };
+    const alpha = [_]i64{ 151366831, 679764828, 1591477843, 518711627 };
+    var eg = [_]i64{ 1199941803, 1032289871, 927308593, 1013705011 };
+    if (mutated < 4) eg[mutated] = @mod(eg[mutated] + 1, p);
+    const c = BabyBearExt4Demo.init();
+    c.checkFriFold(
+        31,
+        fx[0], fx[1], fx[2], fx[3],
+        fnx[0], fnx[1], fnx[2], fnx[3],
+        alpha[0], alpha[1], alpha[2], alpha[3],
+        eg[0], eg[1], eg[2], eg[3],
+    );
+}
+
 fn probeCovenantVaultWrongOutput() !void {
     const recipient = runar.BOB.pubKeyHash;
     const vault = CovenantVault.init(runar.ALICE.pubKey, recipient, 5000);
@@ -613,15 +758,33 @@ fn probeCovenantVaultWrongSig() !void {
 
 // -- Adversarial output-shape probes ----------------------------------------
 //
-// These build the *contract-shaped* expected output (ASCII-bytes 1976a914 ‖
-// pkh ‖ 88ac — matching how `runar.cat("1976a914", recipient)` evaluates
-// natively in Zig). The happy-path test in CovenantVault_test.zig uses the
-// same helper, so the adversarial cases differ from it in exactly the
-// attacker-controlled dimension (count / order / value).
+// These build the *contract-shaped* expected output: num2bin(amount, 8) ‖
+// 0x19 76 a9 14 ‖ pkh ‖ 88 ac, decoded with `runar.hexToBytes` exactly as
+// CovenantVault.runar.zig and the happy-path helper in CovenantVault_test.zig
+// build it, so the adversarial cases differ from the accepted output in
+// exactly the attacker-controlled dimension (count / order / value).
+//
+// F-0443: this helper used to concatenate the ASCII strings "1976a914" and
+// "88ac" (8 + 4 bytes instead of 4 + 2), so its output never matched the
+// contract's and every probe below aborted whatever the output shape: the
+// probes could not detect a regression in the covenant's output check. The
+// `covenant-vault-control` case proves the unmodified helper output is
+// accepted.
 fn covenantExpectedOutput(recipient: []const u8, amount: i64) []const u8 {
-    const script_prefix = runar.cat("1976a914", recipient);
-    const p2pkh_script = runar.cat(script_prefix, "88ac");
+    const script_prefix = runar.cat(runar.hexToBytes("1976a914"), recipient);
+    const p2pkh_script = runar.cat(script_prefix, runar.hexToBytes("88ac"));
     return runar.cat(runar.num2bin(amount, 8), p2pkh_script);
+}
+
+/// F-0443 control: the required output alone, built by the same helper the
+/// adversarial probes use, must be ACCEPTED (the process exits 0).
+fn probeCovenantVaultControl() !void {
+    const recipient = runar.BOB.pubKeyHash;
+    const vault = CovenantVault.init(runar.ALICE.pubKey, recipient, 5000);
+    const preimage = runar.mockPreimage(.{
+        .outputHash = runar.hash256(covenantExpectedOutput(recipient, 5000)),
+    });
+    vault.spend(runar.signTestMessage(runar.ALICE), preimage);
 }
 
 fn probeCovenantVaultZeroOutputs() !void {
@@ -646,7 +809,15 @@ fn probeCovenantVaultExtraOutput() !void {
     vault.spend(runar.signTestMessage(runar.ALICE), preimage);
 }
 
-fn probeCovenantVaultReordered() !void {
+// F-1023: this probe used to be named "reordered", but the contract commits to a
+// SINGLE required output, so there is no accepted multi-output baseline to reorder.
+// The case changes two dimensions at once versus the control (output count 1 -> 2
+// AND the required entry's position 0 -> 1); a rejection therefore cannot be
+// attributed to order alone, and the name now says what it does: an unauthorised
+// output placed BEFORE the required one. (`covenant-vault-extra-output` is the same
+// count change with the extra entry placed AFTER.) An order-only probe would need a
+// fixture whose baseline accepts two outputs; CovenantVault does not.
+fn probeCovenantVaultPrependedOutput() !void {
     const recipient = runar.BOB.pubKeyHash;
     const vault = CovenantVault.init(runar.ALICE.pubKey, recipient, 5000);
     const required = covenantExpectedOutput(recipient, 5000);
@@ -709,6 +880,12 @@ fn probeOraclePriceWrongReceiverSig() !void {
     contract.settle(price, &[_]u8{0x00}, padding, runar.signTestMessage(runar.BOB));
 }
 
+/// F-0097: join also asserts extractAmount(txPreimage) == betAmount, and the
+/// off-chain extractAmount is 10000, so every probe that must get PAST join (to
+/// fail at a later assert) declares a 10000 bet. With the old 100 bet those
+/// probes would abort at the F-0097 assert and pass vacuously.
+const ttt_joinable_bet: i64 = 10000;
+
 /// Join paying exactly the bet: extractAmount (the input, player X's bet) is
 /// 10000 off-chain, so the continuation is 10000 + betAmount (N-027).
 fn ticTacToeJoinPaying(game: *TicTacToe, ctx: runar.StatefulContext, joiner: runar.TestKeyPair) void {
@@ -721,7 +898,7 @@ fn probeTicTacToeJoinTwice() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     ticTacToeJoinPaying(&game, ctx, runar.BOB);
     ticTacToeJoinPaying(&game, ctx, runar.CHARLIE);
 }
@@ -732,7 +909,7 @@ fn probeTicTacToeJoinWithContinuation(amount: i64) !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     _ = runar.setMockContinuationAmount(amount);
     game.join(ctx, runar.BOB.pubKey, runar.signTestMessage(runar.BOB));
 }
@@ -741,7 +918,7 @@ fn probeTicTacToeMoveWrongPlayer() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     ticTacToeJoinPaying(&game, ctx, runar.BOB);
     game.move(0, runar.BOB.pubKey, runar.signTestMessage(runar.BOB));
 }
@@ -750,7 +927,7 @@ fn probeTicTacToeMoveOccupiedCell() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     ticTacToeJoinPaying(&game, ctx, runar.BOB);
     game.move(0, runar.ALICE.pubKey, runar.signTestMessage(runar.ALICE));
     game.move(0, runar.BOB.pubKey, runar.signTestMessage(runar.BOB));
@@ -780,9 +957,9 @@ fn probeTicTacToeCancelBeforeJoinWrongOutput() !void {
 fn probeTicTacToeCancelWrongSigX() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
-    const out1 = payoutOutput(100, runar.ALICE.pubKey);
-    const out2 = payoutOutput(100, runar.BOB.pubKey);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
+    const out1 = payoutOutput(ttt_joinable_bet, runar.ALICE.pubKey);
+    const out2 = payoutOutput(ttt_joinable_bet, runar.BOB.pubKey);
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
         .outputHash = runar.hash256(runar.cat(out1, out2)),
     }));
@@ -793,9 +970,9 @@ fn probeTicTacToeCancelWrongSigX() !void {
 fn probeTicTacToeCancelWrongSigO() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
-    const out1 = payoutOutput(100, runar.ALICE.pubKey);
-    const out2 = payoutOutput(100, runar.BOB.pubKey);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
+    const out1 = payoutOutput(ttt_joinable_bet, runar.ALICE.pubKey);
+    const out2 = payoutOutput(ttt_joinable_bet, runar.BOB.pubKey);
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
         .outputHash = runar.hash256(runar.cat(out1, out2)),
     }));
@@ -806,7 +983,7 @@ fn probeTicTacToeCancelWrongSigO() !void {
 fn probeTicTacToeCancelWrongOutput() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
-    var game = TicTacToe.init(runar.ALICE.pubKey, 100);
+    var game = TicTacToe.init(runar.ALICE.pubKey, ttt_joinable_bet);
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
         .outputHash = runar.hash256("wrong-output"),
     }));
@@ -888,6 +1065,82 @@ fn probeTokenFTMergePrevoutsMismatch() !void {
     token.merge(ctx, runar.signTestMessage(runar.ALICE), 12, all_prevouts[0..], dummy_parent[0..], 1);
 }
 
+/// F-1154: the valid pair fixture of FungibleTokenExample_test.zig (30 first, 70
+/// second, accepted in-process) with ONE change: one byte of the companion's
+/// code body differs. Lengths, outpoints, parent hash and totals stay
+/// consistent, so only the code-prefix identity assertion can refuse it.
+fn probeTokenFTMergeCompanionCodeDiffers() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 30, 0, "token");
+    const p = ft_pair.prepare(30, 0, 50, 20, true, true);
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
+        .hashPrevouts = runar.hash256(p.all_prevouts[0..]),
+        .outpoint = p.my_outpoint[0..],
+        .scriptCode = p.my_script[2..],
+    }));
+    token.merge(ctx, runar.signTestMessage(runar.ALICE), p.other_total, p.all_prevouts[0..], p.other_parent[0..], 1);
+}
+
+/// F-1156: `send` from the owner's perspective with BOB's signature. The
+/// accepted control is the in-process "send records a single full-balance
+/// output" test, which differs only in the signature.
+fn probeTokenFTSendWrongSig() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 25, 5, "token");
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    token.send(ctx, runar.signTestMessage(runar.BOB), runar.BOB.pubKey, 1);
+}
+
+/// F-1156: `merge` over the valid pair fixture (30 first, 70 second, accepted
+/// in-process with the owner's signature) with BOB's signature. Every other
+/// argument is the accepted control's, so only the owner check can refuse it.
+fn probeTokenFTMergeWrongSig() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 30, 0, "token");
+    const p = ft_pair.prepare(30, 0, 50, 20, true, false);
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
+        .hashPrevouts = runar.hash256(p.all_prevouts[0..]),
+        .outpoint = p.my_outpoint[0..],
+        .scriptCode = p.my_script[2..],
+    }));
+    token.merge(ctx, runar.signTestMessage(runar.BOB), p.other_total, p.all_prevouts[0..], p.other_parent[0..], 1);
+}
+
+/// F-1157: the funding guard `outputSatoshis >= 1`. Each probe is the accepted
+/// in-process call of the same method (outputSatoshis 1) with only the funding
+/// changed to 0, owner signature valid.
+fn probeTokenFTTransferZeroSatoshis() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 40, 10, "token");
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    token.transfer(ctx, runar.signTestMessage(runar.ALICE), runar.BOB.pubKey, 30, 0);
+}
+
+fn probeTokenFTSendZeroSatoshis() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 25, 5, "token");
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    token.send(ctx, runar.signTestMessage(runar.ALICE), runar.BOB.pubKey, 0);
+}
+
+fn probeTokenFTMergeZeroSatoshis() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var token = FungibleTokenExample.init(runar.ALICE.pubKey, 30, 0, "token");
+    const p = ft_pair.prepare(30, 0, 50, 20, true, false);
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{
+        .hashPrevouts = runar.hash256(p.all_prevouts[0..]),
+        .outpoint = p.my_outpoint[0..],
+        .scriptCode = p.my_script[2..],
+    }));
+    token.merge(ctx, runar.signTestMessage(runar.ALICE), p.other_total, p.all_prevouts[0..], p.other_parent[0..], 0);
+}
+
 fn probeTokenFTMergeDummyParent() !void {
     var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
     defer runtime.deinit();
@@ -917,6 +1170,28 @@ fn probeTokenNFTTransferInvalidSatoshis() !void {
     var nft = NFTExample.init(runar.ALICE.pubKey, "token", "metadata");
     const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
     nft.transfer(ctx, runar.signTestMessage(runar.ALICE), runar.BOB.pubKey, 0);
+}
+
+/// F-1160: transfer ALICE -> BOB, rebuild the successor from the produced
+/// output, then spend it with ALICE's (the previous owner's) signature. The
+/// accepted control is the in-process test that spends the same successor with
+/// BOB's signature.
+fn probeTokenNFTSuccessorOldOwnerSig() !void {
+    var runtime = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime.deinit();
+    var nft = NFTExample.init(runar.ALICE.pubKey, "token", "metadata");
+    const ctx = try runar.StatefulContext.init(&runtime, runar.mockPreimage(.{}));
+    nft.transfer(ctx, runar.signTestMessage(runar.ALICE), runar.BOB.pubKey, 1);
+    const produced_owner = switch (ctx.outputs()[0].values[0]) {
+        .bytes => |bytes| bytes,
+        else => return error.UnexpectedOutputValue,
+    };
+
+    var successor = NFTExample.init(produced_owner, nft.tokenId, nft.metadata);
+    var runtime2 = runar.StatefulSmartContract.init(std.heap.page_allocator);
+    defer runtime2.deinit();
+    const ctx2 = try runar.StatefulContext.init(&runtime2, runar.mockPreimage(.{}));
+    successor.transfer(ctx2, runar.signTestMessage(runar.ALICE), runar.ALICE.pubKey, 1);
 }
 
 fn probeTokenNFTBurnWrongSig() !void {
@@ -1056,6 +1331,28 @@ fn probeSPHINCSWalletInvalidSLHDSAProof() !void {
 // exactly one field corrupted, so the panic is attributable to the named
 // assertion and not an earlier one in the sequence.
 
+/// F-1165: examples/end2end-example/zig/PriceBet.runar.zig `settle` at a positive
+/// price above the strike (50_000), alice's winning-branch signature VALID, with a
+/// Rabin proof the oracle issued for `proof_price`. With proof_price == price it is
+/// the accepted control; with another price only the oracle assertion's message
+/// binding is wrong.
+fn probePriceBetEndToEndSettle(price: i64, proof_price: i64) !void {
+    const bet = EndToEndPriceBet.init(
+        runar.ALICE.pubKey,
+        runar.BOB.pubKey,
+        &runar.testing.rabin_test_key_n,
+        50_000,
+    );
+    const proof = runar.testing.oraclePriceProof(proof_price).?;
+    bet.settle(
+        price,
+        proof.sig,
+        proof.padding,
+        runar.signTestMessage(runar.ALICE),
+        runar.signTestMessage(runar.ALICE),
+    );
+}
+
 fn probeStateCovenantBlockNotIncreasing() !void {
     const w = state_covenant_witness.valid();
     // Init the covenant's blockNumber at the same value as newBlockNumber:
@@ -1089,4 +1386,32 @@ fn probeStateCovenantWrongBatchHash() !void {
     var c = StateCovenant.init(w.preStateRoot, 0, w.verifyingKeyHash);
     const wrong_batch_hash = "zz" ** 32;
     c.advanceState(w.newStateRoot, w.newBlockNumber, wrong_batch_hash, w.preStateRoot, w.proofFieldA, w.proofFieldB, w.proofFieldC, w.merkleLeaf, w.merkleProof, w.merkleIndex);
+}
+
+// F-1252: CrossCovenantRef.verifyAndExtract checks two independent conditions,
+// the hash256 digest of the whole argument and the extracted root. Each probe
+// breaks exactly one and keeps the other valid, and `digest_matches` /
+// `root_matches` state which; the probe evaluates both from the bytes BEFORE it
+// calls the contract and returns error.FixtureError (no assertion marker, so
+// expectAssertFailure fails and expectProbeSucceeds fails) when the fixture
+// does not have that shape. Both contract asserts print the same marker, so the
+// isolation comes from these preconditions, not from the abort text.
+const xc_root_hex = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+const xc_output_hex = "aabbccddee0011223344556677889900" ++ xc_root_hex ++ "0102030405060708";
+const xc_tampered_hex = "ffbbccddee0011223344556677889900" ++ xc_root_hex ++ "0102030405060708";
+const xc_wrong_root_hex = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn probeCrossCovenant(
+    comptime output_hex: []const u8,
+    comptime expected_root_hex: []const u8,
+    comptime digest_matches: bool,
+    comptime root_matches: bool,
+) !void {
+    const digest = runar.hash256(runar.hexToBytes(xc_output_hex));
+    const output = runar.hexToBytes(output_hex);
+    const expected_root = runar.hexToBytes(expected_root_hex);
+    if (runar.bytesEq(runar.hash256(output), digest) != digest_matches) return error.FixtureError;
+    if (runar.bytesEq(runar.substr(output, 16, 32), expected_root) != root_matches) return error.FixtureError;
+    const contract = CrossCovenantRef.init(digest);
+    contract.verifyAndExtract(output, expected_root, 16);
 }

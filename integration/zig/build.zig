@@ -27,11 +27,6 @@ pub fn build(b: *std.Build) void {
     runar_module.addImport("runar_frontend", frontend_module);
     runar_module.addImport("bsvz", bsvz_module);
 
-    // Build options for runar (it checks for bsvz_runar_harness)
-    const build_options = b.addOptions();
-    build_options.addOption(bool, "has_bsvz_runar_harness", false);
-    runar_module.addOptions("build_options", build_options);
-
     // Create root module for the integration tests
     const test_module = b.createModule(.{
         .root_source_file = b.path("src/main_test.zig"),

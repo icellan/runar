@@ -81,6 +81,11 @@ public final class ZigParser {
         } catch (ParserDispatch.ParseException e) {
             throw new ParseException(e.getMessage());
         }
+        // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+        String loneCr = ParserDispatch.loneCarriageReturnMessage(source);
+        if (loneCr != null) {
+            throw new ParseException(loneCr);
+        }
         List<String> lex = new ArrayList<>();
         List<Token> tokens = tokenize(source, filename, lex);
         // F-011: refuse an unterminated literal before parsing what follows it.
@@ -1643,9 +1648,14 @@ public final class ZigParser {
                 }
                 return new Identifier(tok.value, new SourceLocation(file, tok.line, tok.col));
             }
-            // Fallback: emit an Identifier placeholder.
+            // F-0724: nothing in the Zig surface can start an expression with
+            // this token. It used to become an Identifier named after it, so
+            // `_ = ;` swallowed the `;` and `_ = }` the brace closing an `if`
+            // arm. Reported as the TS reference does.
+            errors.add(file + ":" + tok.line + ":" + tok.col + ": Unexpected token in expression: '"
+                + (tok.value == null || tok.value.isEmpty() ? tok.kind.toString() : tok.value) + "'");
             advance();
-            return new Identifier(tok.value == null || tok.value.isEmpty() ? "unknown" : tok.value);
+            return new BigIntLiteral(BigInteger.ZERO);
         }
 
         /**
@@ -1898,9 +1908,22 @@ public final class ZigParser {
         for (Statement s : body) collectMutatedInStmt(s, out);
     }
 
+    /**
+     * The property an assignment target writes: {@code self.p} and also an
+     * indexed write into it, {@code self.p[i]} or {@code self.p[i][j]}
+     * (F-0132). Only the indexed object is followed; a property read inside
+     * an index expression is not a write. Null when the target is no property.
+     */
+    private static String writtenProperty(Expression target) {
+        Expression node = target;
+        while (node instanceof IndexAccessExpr ia) node = ia.object();
+        return node instanceof PropertyAccessExpr pa ? pa.property() : null;
+    }
+
     private static void collectMutatedInStmt(Statement s, Set<String> out) {
         if (s instanceof AssignmentStatement as) {
-            if (as.target() instanceof PropertyAccessExpr pa) out.add(pa.property());
+            String written = writtenProperty(as.target());
+            if (written != null) out.add(written);
             collectMutatedInExpr(as.target(), out);
             collectMutatedInExpr(as.value(), out);
         } else if (s instanceof VariableDeclStatement vds) {

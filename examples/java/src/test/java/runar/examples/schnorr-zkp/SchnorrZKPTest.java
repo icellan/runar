@@ -8,6 +8,7 @@ import runar.lang.runtime.MockCrypto;
 import runar.lang.runtime.MockCrypto.Point;
 import runar.lang.types.ByteString;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -68,7 +69,7 @@ class SchnorrZKPTest {
         ContractSimulator sim = ContractSimulator.stateless(c);
         // Any wrong s should make ec_mul_gen(s) != R + e*P.
         assertThrows(
-            Throwable.class,
+            AssertionError.class,
             () -> sim.call("verify", rPoint, s.add(BigInteger.ONE))
         );
     }
@@ -85,7 +86,7 @@ class SchnorrZKPTest {
         SchnorrZKP c = new SchnorrZKP(pubKey);
         ContractSimulator sim = ContractSimulator.stateless(c);
         assertThrows(
-            Throwable.class,
+            AssertionError.class,
             () -> sim.call("verify", rPoint, MockCrypto.EC_N)
         );
     }
@@ -99,9 +100,45 @@ class SchnorrZKPTest {
         SchnorrZKP c = new SchnorrZKP(pubKey);
         ContractSimulator sim = ContractSimulator.stateless(c);
         assertThrows(
-            Throwable.class,
+            AssertionError.class,
             () -> sim.call("verify", rPoint, BigInteger.ZERO)
         );
+    }
+
+    @Test
+    void rejectsSPlusNOnHonestProof() {
+        // F-0842: the real malleability witness. rejectsSAtN / rejectsSZero above
+        // pass an R that is not the commitment for that s, so the proof equation
+        // rejects them whether or not the s-bound gate exists. Here an honest
+        // proof (R, s) is accepted and the same proof as (R, s + n) is rejected.
+        // The precondition below shows the proof equation holds for s + n
+        // (k*G == (k + n)*G), so the `within(s, 1, n)` gate is the only assert
+        // that can fire. Builtins.within is a static import and cannot be
+        // stubbed from the test; deleting the assertThat(within(...)) block in
+        // SchnorrZKP.runar.java by hand makes this test fail with "Expected
+        // java.lang.AssertionError to be thrown, but nothing was thrown".
+        BigInteger k = BigInteger.valueOf(12345);
+        Point pubKey = MockCrypto.ecMulGen(k);
+        BigInteger r = BigInteger.valueOf(67890);
+        Point rPoint = MockCrypto.ecMulGen(r);
+        BigInteger e = deriveChallenge(rPoint, pubKey);
+        BigInteger s = r.add(e.multiply(k)).mod(MockCrypto.EC_N);
+        BigInteger sPlusN = s.add(MockCrypto.EC_N);
+
+        assertEquals(
+            MockCrypto.ecMulGen(s),
+            MockCrypto.ecMulGen(sPlusN),
+            "precondition: s*G == (s + n)*G, so only the s-bound gate can reject"
+        );
+
+        SchnorrZKP c = new SchnorrZKP(pubKey);
+        ContractSimulator sim = ContractSimulator.stateless(c);
+        sim.call("verify", rPoint, s);
+        AssertionError err = assertThrows(
+            AssertionError.class,
+            () -> sim.call("verify", rPoint, sPlusN)
+        );
+        assertEquals("Rúnar contract assertion failed", err.getMessage());
     }
 
     @Test

@@ -104,6 +104,9 @@ type CallOptions struct {
 	// off-chain via bn254witness.BuildFromProofWithInputs from a real
 	// Groth16 proof + the same VK that was baked into the contract at
 	// compile time via CompileOptions.Groth16WAVKey.
+	//
+	// Not supported together with TerminalOutputs: PrepareCall returns an
+	// error rather than silently dropping the witness.
 	Groth16WAWitness *bn254witness.Witness `json:"-"`
 
 	// DataOutputs is an optional explicit override for data outputs
@@ -178,6 +181,9 @@ type PreparedCall struct {
 	// signature parameter is accepted for call-site compatibility but ignored
 	// (see its "_ = opSigHex" discard), so there was nothing for an external
 	// signer to produce or push here. Mirrors F-369's TS fix.
+	// F-0083: with no covenant preimage Sighash is still the input-0
+	// ALL|FORKID digest for the method's Sig(s), or "" when the method
+	// executes an OP_CODESEPARATOR (subscript unknown; fail closed).
 	Sighash    string `json:"sighash"`    // 64-char hex — hash256(preimage), the BIP-143 digest external signers ECDSA-sign directly
 	Preimage   string `json:"preimage"`   // hex — full BIP-143 preimage
 	TxHex      string `json:"txHex"`      // hex — built TX (for backward compat / JSON serialization)
@@ -356,11 +362,18 @@ type ABIParam struct {
 
 // StateField describes a state field in a stateful contract.
 type StateField struct {
-	Name         string         `json:"name"`
-	Type         string         `json:"type"`
-	Index        int            `json:"index"`
-	InitialValue interface{}    `json:"initialValue,omitempty"`
-	FixedArray   *ABIFixedArray `json:"fixedArray,omitempty"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+	// Index is the declaration position among ALL (expanded) properties,
+	// initialized ones included. Ordering only: it is not a
+	// constructor-argument position (F-0182).
+	Index int `json:"index"`
+	// CtorParamIndex (F-0182) is the position in ABI.Constructor.Params of
+	// the argument that seeds this field at deploy. The compiler sets it
+	// exactly when InitialValue is absent.
+	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
+	InitialValue   interface{}    `json:"initialValue,omitempty"`
+	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
 }
 
 // ConstructorSlot describes where a constructor parameter placeholder

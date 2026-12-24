@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { runTriModalExecution } from '../oracle/index.js';
+import { runTriModalExecution, testKey } from '../oracle/index.js';
+import { hexToBytes } from '../vm/index.js';
 
 // A pure-arithmetic stateless contract: verify(a, b) asserts a + b === target.
 const SUM_SRC = `
@@ -128,5 +129,52 @@ describe('runTriModalExecution', () => {
     });
     expect(reject.spendAccepted).toBe(false);
     expect(reject.agrees).toBe(true);
+  });
+});
+
+// F-0658 (CL-BUG-463): the Spend leg was built with sourceSatoshis 1 while sign
+// markers are signed over SYNTHETIC_SPEND_CONTEXT (100 000 sats). The amount is
+// part of the BIP-143 preimage, so a {signWith} witness verified on the ScriptVM
+// leg but failed ONLY on the Spend leg, a false divergence.
+//
+// Proves: for a P2PKH with a signWith marker, the Spend leg reaches the same
+// verdict as the ScriptVM leg (both accept the honest spend), and both reject a
+// wrong key.
+// Does not prove: that the interpreter leg agrees (it signs a different
+// message by design, see differential-execution.ts), hence `agrees` is not asserted.
+describe('runTriModalExecution with a signWith witness (F-0658)', () => {
+  const P2PKH_SRC = `
+import { SmartContract, assert, hash160, checkSig } from 'runar-lang';
+import type { Addr, PubKey, Sig } from 'runar-lang';
+
+export class P2PKH extends SmartContract {
+  readonly pubKeyHash: Addr;
+  constructor(pubKeyHash: Addr) { super(pubKeyHash); this.pubKeyHash = pubKeyHash; }
+  public unlock(sig: Sig, pubKey: PubKey): void {
+    assert(hash160(pubKey) === this.pubKeyHash);
+    assert(checkSig(sig, pubKey));
+  }
+}
+`;
+  const alice = testKey('alice');
+  const run = (signer: string) =>
+    runTriModalExecution({
+      source: P2PKH_SRC,
+      fileName: 'P2PKH.runar.ts',
+      method: 'unlock',
+      args: [{ signWith: signer }, hexToBytes(alice.pubKey)],
+      constructorArgs: { pubKeyHash: alice.pubKeyHash },
+    });
+
+  it('the Spend leg accepts exactly what the ScriptVM leg accepts', () => {
+    const honest = run('alice');
+    expect(honest.vmAccepted, honest.vmError).toBe(true);
+    expect(honest.spendAccepted, honest.spendError).toBe(honest.vmAccepted);
+  });
+
+  it('both legs reject a signature by the wrong key', () => {
+    const wrong = run('bob');
+    expect(wrong.vmAccepted).toBe(false);
+    expect(wrong.spendAccepted).toBe(false);
   });
 });

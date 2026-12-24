@@ -33,7 +33,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -53,6 +53,10 @@ pub fn parse_move(source: &str, file_name: Option<&str>) -> ParseResult {
             errors: vec![Diagnostic::error(sse.to_string(), None)],
             source_size_err: Some(sse),
         };
+    }
+    // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
+    if let Some(r) = super::parser::lone_cr_guard_result(source) {
+        return r;
     }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
@@ -294,14 +298,27 @@ fn tokenize(
             continue;
         }
 
-        // Block comments
+        // Block comments. F-0183: they nest, as in the Move compiler: each
+        // `/*` opens a level and each `*/` closes one, so a function commented
+        // out around an inner comment stays commented out. A comment still
+        // open at end of file is refused.
         if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
+            let open = i;
             i += 2;
-            while i + 1 < len && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
+            let mut depth = 1usize;
+            while depth > 0 && i < len {
+                if i + 1 < len && chars[i] == '/' && chars[i + 1] == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < len && chars[i] == '*' && chars[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             }
-            if i + 1 < len {
-                i += 2;
+            if depth > 0 {
+                errors.push(lex_error_at_index(UNTERMINATED_BLOCK_COMMENT, file, &chars, open));
             }
             continue;
         }
@@ -1204,7 +1221,14 @@ impl<'a> MoveParser<'a> {
             if *self.peek() == Token::RParen {
                 break;
             }
-            params.push(self.parse_one_param());
+            // F-0176: a later `self` / `contract` parameter is the receiver
+            // spelling too, and is dropped like the first one, as the six
+            // other tiers' Move parsers do. Keeping it made it a real
+            // parameter here only (`7c009c77` against `009c`).
+            let p = self.parse_one_param();
+            if p.name != "self" && p.name != "contract" {
+                params.push(p);
+            }
         }
         params
     }
