@@ -18,9 +18,9 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { checkInvariants } from '../check-bn254-pairing-invariants.mjs';
+import { checkInvariants } from '../conformance/scripts/check-bn254-pairing-invariants.mjs';
 
-const FILE = resolve(__dirname, '../../../tests/vectors/bn254_pairing.json');
+const FILE = resolve(__dirname, 'vectors/bn254_pairing.json');
 interface Vec { op: string; g1_points: string[]; g2_points: string[]; group?: string; expected_gt: string[]; is_one: boolean; description: string }
 const load = (): { vectors: Vec[] } => JSON.parse(readFileSync(FILE, 'utf8'));
 const hex = (n: bigint) => n.toString(16).padStart(64, '0');
