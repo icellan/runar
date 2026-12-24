@@ -4253,27 +4253,27 @@
       "sha256": "78475480a05d390924251f5fbc84d20e60bda1f5493736093f00f9fd83a03f7a",
       "verified-against": "second-implementation",
       "reason": "F-0290: NEW compiler vector, no existing golden moved. One StatefulSmartContract with a readonly integer past 2^53 - 1, one past 128 bits, a ByteString of decimal digits, a boolean and a nested FixedArray, and the JSON text of each initial value. The texts were written by hand from the source literals, not stamped by a compiler. Oracles actually run: conformance/negatives/f0290-artifact-big-int-parity.test.ts requires all seven compilers to write the texts in the artifact and in --emit-ir, and to give the same script and texts from that IR and from the same IR with bare numbers. TS, Rust (source path) and Java already wrote them; Go, Python and Ruby did not before this change, nor did Rust from bare IR numbers. The Zig rows pass with the current source in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run. Known gap, held by the test: Zig writes no initialValue for a FixedArray in stateFields.",
-      "reviewer": "fix-session: F-0290 initial values",
+      "reviewer": "fix-session: F-0290 initial values; independent review: remediation/reviews/group-initval.md (Fable); Zig not verified locally",
       "date": "2026-12-24",
-      "review-status": "pending"
+      "review-status": "reviewed"
     },
     {
       "path": "conformance/anf-interpreter/expected/initial-value-consts.json",
       "sha256": "ef96c318777f6e3636b44c687f451579cd435da9e7f0b352e1ead328727d867f",
       "verified-against": "differential-oracle",
       "reason": "F-0290: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/InitialValueConsts.runar.ts uses readonly properties with compile-time values past 2^53 - 1 with each other (>, +, unary -, &, ^, <<), so an interpreter must read them from the quoted initialValue in the ANF. The golden was written by hand from the literals and the script's byte rules, not from an interpreter. The input carries a scriptOracle block: cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and the decoded continuation state equals the lenient golden. Before the fix the TS, Python and Ruby interpreters refused the call ('>' on ByteString operands). The TS SDK and the Go, Python, Ruby, Rust and Java drivers reproduce it; the Java driver was built from this tree. The Zig driver binary of 2026-12-07 reproduces it too, but was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
-      "reviewer": "fix-session: F-0290 initial values",
+      "reviewer": "fix-session: F-0290 initial values; independent review: remediation/reviews/group-initval.md (Fable); Zig not verified locally",
       "date": "2026-12-24",
-      "review-status": "pending"
+      "review-status": "reviewed"
     },
     {
       "path": "conformance/anf-interpreter/expected-strict/initial-value-consts.json",
       "sha256": "ef96c318777f6e3636b44c687f451579cd435da9e7f0b352e1ead328727d867f",
       "verified-against": "differential-oracle",
       "reason": "F-0290: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/InitialValueConsts.runar.ts uses readonly properties with compile-time values past 2^53 - 1 with each other (>, +, unary -, &, ^, <<), so an interpreter must read them from the quoted initialValue in the ANF. The golden was written by hand from the literals and the script's byte rules, not from an interpreter. The input carries a scriptOracle block: cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and the decoded continuation state equals the lenient golden, whose state is identical to this strict one. Before the fix the TS, Python and Ruby interpreters refused the call ('>' on ByteString operands). The TS SDK and the Go, Python, Ruby, Rust and Java drivers reproduce it; the Java driver was built from this tree. The Zig driver binary of 2026-12-07 reproduces it too, but was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
-      "reviewer": "fix-session: F-0290 initial values",
+      "reviewer": "fix-session: F-0290 initial values; independent review: remediation/reviews/group-initval.md (Fable); Zig not verified locally",
       "date": "2026-12-24",
-      "review-status": "pending"
+      "review-status": "reviewed"
     }
   ]
 }
