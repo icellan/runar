@@ -2936,7 +2936,7 @@ theorem compileHexSafe_complete_stateful_bsvConsensus_txBound_verifyOnly_acceptA
     (initAbsStk : List AbsSlot)
     (hPG : flags.postGenesis = true)
     (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
-    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag) (ANF.Eval.Crypto.hash256 realPre))
     (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
     (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
       (fullLockingScript.extract targetOff fullLockingScript.size) (pushTxFlagByte sp.flag) = some realPre)

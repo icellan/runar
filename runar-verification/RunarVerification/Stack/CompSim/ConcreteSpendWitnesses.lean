@@ -106,17 +106,62 @@ theorem ecdsaVerifyDerSecp256k1_anySPubKey_eq (derSig digest : ByteArray) :
   rw [hEq, hNe]
   cases parseDerSigRS derSig <;> rfl
 
-/-- **Wave 72A Theorem 2 (`ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForAnyS`):**
-Lifts Wave 67's `EcdsaVerifySoundForAnyS` directly onto the general multi-key secp256k1
-DER verifier `ecdsaVerifyDerSecp256k1`! -/
-theorem ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForAnyS (flag : UInt8)
-    (hAllNe : ∀ h : ByteArray, h.size = 32 → (beUnsignedInt h + 1) % CURVE_N ≠ 0)
-    (hAllDistinct : ∀ h e : ByteArray, h.size = 32 → e.size = 32 → DigestDistinctModCurveN h e) :
-    EcdsaVerifySoundForAnyS ecdsaVerifyDerSecp256k1 flag := by
-  intro h expectedHash hh he
+/-- **Wave 77A Theorem 2a (`ecdsaVerifyDerSecp256k1_anySDerSig_iff`, ZERO hypotheses):**
+Exact biconditional for the general multi-key secp256k1 DER verifier `ecdsaVerifyDerSecp256k1`
+on `anySDerSig h flag` under `anySPubKey` — zero side hypotheses! -/
+theorem ecdsaVerifyDerSecp256k1_anySDerSig_iff (h expectedHash : ByteArray) (flag : UInt8) :
+    let sig := anySDerSig h flag
+    ecdsaVerifyDerSecp256k1 (sig.extract 0 (sig.size - 1)) anySPubKey expectedHash = true ↔
+      ((beUnsignedInt h + 1) % CURVE_N ≠ 0 ∧
+       ((beUnsignedInt expectedHash + 1) % CURVE_N = (beUnsignedInt h + 1) % CURVE_N ∨
+        (beUnsignedInt expectedHash + 1) % CURVE_N = CURVE_N - (beUnsignedInt h + 1) % CURVE_N)) := by
   dsimp only
   rw [ecdsaVerifyDerSecp256k1_anySPubKey_eq]
-  exact ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForAnyS flag hAllNe hAllDistinct h expectedHash hh he
+  exact ecdsaVerifyDerAnyS_anySDerSig_iff h expectedHash flag
+
+/-- **Wave 77A Theorem 2b (`ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForTxHash`):**
+Lifts the satisfiable digest-scoped `EcdsaVerifySoundForTxHash` directly onto
+`ecdsaVerifyDerSecp256k1` from ONLY:
+1. `(beUnsignedInt expectedHash + 1) % CURVE_N ≠ 0` (decidably verifiable on any concrete tx hash), and
+2. `Hash256NoModNCollision expectedHash` (standard double-SHA256 non-collision against the
+   $\le 3$ mod-`CURVE_N` targets of `expectedHash`) — ZERO impossible universal premises! -/
+theorem ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForTxHash
+    (flag : UInt8) (expectedHash : ByteArray)
+    (hTargetNe : (beUnsignedInt expectedHash + 1) % CURVE_N ≠ 0)
+    (hNoColl : Hash256NoModNCollision expectedHash) :
+    EcdsaVerifySoundForTxHash ecdsaVerifyDerSecp256k1 flag expectedHash := by
+  intro pre
+  dsimp only
+  rw [ecdsaVerifyDerSecp256k1_anySPubKey_eq]
+  exact ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForTxHash flag expectedHash hTargetNe hNoColl pre
+
+/-- **Wave 77A Concrete Kernel-Checked Non-Vacuity Witness:**
+Proves by kernel reduction (`decide +kernel`) + `ecdsaVerifyDerSecp256k1_anySDerSig_iff` that
+on a concrete BIP-143-sized preimage pair `(preA, preB)`, `(beUnsignedInt (hash256 preA) + 1) % CURVE_N ≠ 0`
+holds, `ecdsaVerifyDerSecp256k1` accepts `anySDerSig (hash256 preA) 0x41` against `hash256 preA`,
+and rejects `anySDerSig (hash256 preB) 0x41` against `hash256 preA`! -/
+theorem ecdsaVerifyDerSecp256k1_concrete_txHash_witness :
+    let hA := ANF.Eval.Crypto.hash256 (ByteArray.mk #[0x01, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00])
+    let hB := ANF.Eval.Crypto.hash256 (ByteArray.mk #[0x01, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00])
+    let sigA := anySDerSig hA 0x41
+    let sigB := anySDerSig hB 0x41
+    (beUnsignedInt hA + 1) % CURVE_N ≠ 0 ∧
+    ecdsaVerifyDerSecp256k1 (sigA.extract 0 (sigA.size - 1)) anySPubKey hA = true ∧
+    ecdsaVerifyDerSecp256k1 (sigB.extract 0 (sigB.size - 1)) anySPubKey hA = false := by
+  dsimp only
+  let hA := ANF.Eval.Crypto.hash256 (ByteArray.mk #[0x01, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00])
+  let hB := ANF.Eval.Crypto.hash256 (ByteArray.mk #[0x01, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00])
+  have hNeA : (beUnsignedInt hA + 1) % CURVE_N ≠ 0 := by decide +kernel
+  have hDiff1 : (beUnsignedInt hA + 1) % CURVE_N ≠ (beUnsignedInt hB + 1) % CURVE_N := by decide +kernel
+  have hDiff2 : (beUnsignedInt hA + 1) % CURVE_N ≠ CURVE_N - (beUnsignedInt hB + 1) % CURVE_N := by decide +kernel
+  refine ⟨hNeA, (ecdsaVerifyDerSecp256k1_anySDerSig_iff hA hA 0x41).mpr ⟨hNeA, Or.inl rfl⟩, ?_⟩
+  cases hVer : ecdsaVerifyDerSecp256k1 ((anySDerSig hB 0x41).extract 0 ((anySDerSig hB 0x41).size - 1)) anySPubKey hA with
+  | false => rfl
+  | true =>
+      have ⟨_, hOr⟩ := (ecdsaVerifyDerSecp256k1_anySDerSig_iff hB hA 0x41).mp hVer
+      rcases hOr with h1 | h2
+      · exact absurd h1 hDiff1
+      · exact absurd h2 hDiff2
 
 /-- Deterministic `k = 1` low-S secp256k1 ECDSA scalar for private key `privKey` and digest `digest`:
 `s = lowS((beUnsignedInt digest + GEN_X * privKey) % CURVE_N)`. -/
@@ -1428,7 +1473,9 @@ def runAllConcreteSpendWitnesses : Bool × List ConcreteWitnessReport :=
 /-! ## Part 3: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
 #audit_axioms ecdsaVerifyDerSecp256k1_anySPubKey_eq
-#audit_axioms ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForAnyS
+#audit_axioms ecdsaVerifyDerSecp256k1_anySDerSig_iff
+#audit_axioms ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForTxHash
+#audit_axioms ecdsaVerifyDerSecp256k1_concrete_txHash_witness
 #audit_axioms ecdsaVerifySecp256k1_sign_k1_sound
 #audit_axioms ecDecompressPubKeyRaw_ecEncodeCompressed
 #audit_axioms ecDecompressPubKey_ecEncodeCompressed

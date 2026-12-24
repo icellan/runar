@@ -96,6 +96,7 @@ program
   .option('--fold', 'enable ANF constant folding when certifying embedded template IR')
   .option('--ec-opt', 'enable EC algebraic optimizer when certifying embedded template IR')
   .option('--require-direct', 'forbid canonical-ctor fallback when certifying embedded template IR')
+  .option('--allow-assembly-only', 'allow assembly-only splicing check when artifact has no embedded IR')
   .option('--json', 'emit machine-readable JSON output')
   .action(async (artifact: string, opts) => {
     await verifyDeployedCommand(artifact, opts);

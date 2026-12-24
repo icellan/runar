@@ -821,11 +821,16 @@ def verifyOne (name : String) (fold : Bool) (allowUncertified : Bool)
   | .ok p =>
       verifyParsed name fold allowUncertified p expectedHex? requireDirect ecOpt
 
-/-- Wave 72B: Result of `--verify-deployed <spec.json>` translation validation of a concrete
-deployed locking script against `DeployedLockingScriptCapstone.sdkGetLockingScript`. -/
+/-- Wave 72B / Wave 77B: Result of `--verify-deployed <spec.json>` translation validation of a
+concrete deployed locking script against `DeployedLockingScriptCapstone.sdkGetLockingScript`.
+Separates `assemblyMatch` (byte-level splicing + `OP_RETURN` split + `MINIMALDATA`) from
+`templateVerified` (strict zero-axiom template IR certification) and emits `theoremName` ONLY
+for the theorem whose premises were actually checked! -/
 structure DeployedVerifyResult where
   name : String
   ok : Bool
+  assemblyMatch : Bool
+  verificationScope : String
   deployedByteMatch : Bool
   codePrefixClean : Bool
   inscriptionClean : Bool
@@ -835,7 +840,7 @@ structure DeployedVerifyResult where
   codeBytes : Nat
   codePartBytes : Nat
   deployedBytes : Nat
-  theoremName : String
+  theoremName : Option String
   error : Option String
   deriving Repr
 
@@ -844,7 +849,7 @@ def DeployedVerifyResult.toJson (r : DeployedVerifyResult) : String :=
     | some true => "true"
     | some false => "false"
     | none => "null"
-  s!"\{\"schemaVersion\":2,\"mode\":\"verify-deployed\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"deployedByteMatch\":{r.deployedByteMatch},\"codePrefixClean\":{r.codePrefixClean},\"inscriptionClean\":{r.inscriptionClean},\"deployedMinimalData\":{r.deployedMinimalData},\"stateSplitExact\":{r.stateSplitExact},\"templateVerified\":{tvJson},\"codeBytes\":{r.codeBytes},\"codePartBytes\":{r.codePartBytes},\"deployedBytes\":{r.deployedBytes},\"theorem\":\"{jsonEscape r.theoremName}\",\"error\":{optStrJson r.error}}"
+  s!"\{\"schemaVersion\":2,\"mode\":\"verify-deployed\",\"name\":\"{jsonEscape r.name}\",\"ok\":{r.ok},\"assemblyMatch\":{r.assemblyMatch},\"verificationScope\":\"{jsonEscape r.verificationScope}\",\"deployedByteMatch\":{r.deployedByteMatch},\"codePrefixClean\":{r.codePrefixClean},\"inscriptionClean\":{r.inscriptionClean},\"deployedMinimalData\":{r.deployedMinimalData},\"stateSplitExact\":{r.stateSplitExact},\"templateVerified\":{tvJson},\"codeBytes\":{r.codeBytes},\"codePartBytes\":{r.codePartBytes},\"deployedBytes\":{r.deployedBytes},\"theorem\":{optStrJson r.theoremName},\"error\":{optStrJson r.error}}"
 
 private def getOptJsonField (j : Lean.Json) (k : String) : Option Lean.Json :=
   match j.getObjVal? k with
@@ -921,15 +926,23 @@ private def parseInscriptionOpt (j : Lean.Json) :
       | none => throw s!"invalid hex in inscription.dataHex: {dHex}"
 
 /-- Translation-validate a concrete deployed locking script specification JSON against Lean's
-verified `DeployedLockingScriptCapstone.sdkGetLockingScript` model (+ optional template IR). -/
+verified `DeployedLockingScriptCapstone.sdkGetLockingScript` model (+ template IR certification).
+Wave 77B strictness:
+- Rejects missing `ir` unless `allowAssemblyOnly = true` (assembly-only checks NEVER print
+  `DEPLOYED VERIFIED` or claim a spendability/execution capstone).
+- Rejects out-of-range `constructorSlots[i].paramIndex ≥ encodedConstructorArgs.size` instead of
+  silently defaulting to `0x00`.
+- Sets `templateVerified` from `vr.certified && vr.ok` (never `vr.ok` alone under `--allow-uncertified`).
+- Emits `theoremName` ONLY for the exact theorem whose checked premises hold on this input! -/
 def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Bool)
-    (requireDirect : Bool) (ecOpt : Bool) : DeployedVerifyResult :=
-  let thm := "RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone"
+    (requireDirect : Bool) (ecOpt : Bool) (allowAssemblyOnly : Bool := false) : DeployedVerifyResult :=
+  let splitThm := "RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_splits_codePart_and_state"
   let fail (nm msg : String) : DeployedVerifyResult :=
-    { name := nm, ok := false, deployedByteMatch := false, codePrefixClean := false,
+    { name := nm, ok := false, assemblyMatch := false, verificationScope := "failed",
+      deployedByteMatch := false, codePrefixClean := false,
       inscriptionClean := false, deployedMinimalData := false, stateSplitExact := false,
       templateVerified := none, codeBytes := 0, codePartBytes := 0, deployedBytes := 0,
-      theoremName := thm, error := some msg }
+      theoremName := none, error := some msg }
   match Lean.Json.parse specJson with
   | .error e => fail "deployed" s!"JSON parse failed: {e}"
   | .ok j =>
@@ -949,6 +962,9 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
         let csSlots ← parseCodeSepSlots j
         let lenSlots ← parseCodePartLenSlots j
         let encArgs ← parseEncodedCtorArgs j
+        for slot in ctorSlots do
+          if slot.paramIndex ≥ encArgs.size then
+            throw s!"missing encodedConstructorArgs[{slot.paramIndex}] (only {encArgs.size} provided)"
         let ins? ← parseInscriptionOpt j
         let state? ← match getOptJsonField j "stateHex" with
           | none => pure none
@@ -962,19 +978,27 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
         pure (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, state?)) with
       | .error e => fail nm e
       | .ok (tplHex, tplBytes, depBytes, ctorSlots, csSlots, lenSlots, encArgs, ins?, state?) =>
-          let (tplVer?, tplErr?) : Option Bool × Option String :=
+          let (tplCert?, tplThm?, tplErr?) : Option Bool × Option String × Option String :=
             match getOptJsonField j "ir" with
-            | none => (none, none)
+            | none => (none, none, none)
             | some irJ =>
                 let vr := verifyOne nm fold allowUncertified (Lean.Json.compress irJ) (some tplHex) requireDirect ecOpt
-                (some vr.ok, if vr.ok then none else some s!"template IR verification failed: {vr.error.getD "unknown"}")
+                let isCert := vr.ok && vr.certified
+                let tName? := vr.cert.map (·.theoremName)
+                let tErr? :=
+                  if isCert then none
+                  else if vr.ok && !vr.certified then
+                    some "template IR was not zero-axiom certified (--allow-uncertified cannot certify deployed scripts)"
+                  else
+                    some s!"template IR verification failed: {vr.error.getD "unknown"}"
+                (some isCert, tName?, tErr?)
           let artifact : CompSim.DeployedLockingScriptCapstone.SdkArtifact :=
             { templateBytes := tplBytes
               constructorSlots := ctorSlots
               codeSepIndexSlots := csSlots
               codePartLenSlots := lenSlots }
           let encArgFn (idx : Nat) : ByteArray :=
-            encArgs.getD idx (ByteArray.mk #[0x00])
+            encArgs.getD idx ByteArray.empty
           match CompSim.DeployedLockingScriptCapstone.sdkBuildCodeScript artifact encArgFn ins?,
                 CompSim.DeployedLockingScriptCapstone.sdkGetCodePart artifact encArgFn ins?,
                 CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript artifact encArgFn ins? state? with
@@ -986,22 +1010,48 @@ def verifyDeployedJson (specJson : String) (fold : Bool) (allowUncertified : Boo
                 | some ins => decide (ins.contentType.size < 2 ^ 32) && decide (ins.data.size < 2 ^ 32)
               let depMin := checkMinimalDataBytesFast codeBs
               let splitExact := CompSim.BsvConsensusSemantics.splitTopLevelOpReturn computedDep == (codePartBs, state?)
-              let tplOk := tplVer?.getD true
-              let ok := depMatch && codeClean && insClean && depMin && splitExact && tplOk
-              let err? :=
-                if let some te := tplErr? then some te
-                else if !depMatch then
-                  let diff := firstDiffByte (normalizeHex (ANF.toHex computedDep)) (normalizeHex (ANF.toHex depBytes))
-                  some s!"deployed script mismatch at byte {diff.getD 0}: leanSdk={computedDep.size}B vs deployedHex={depBytes.size}B"
-                else if !codeClean then some "code prefix contains top-level OP_RETURN or unbalanced IF"
-                else if !insClean then some "inscription exceeds 2^32 byte limit"
-                else if !depMin then some "spliced code script failed BIP-62 MINIMALDATA check"
-                else if !splitExact then some "post-Genesis OP_RETURN state split did not match (codePart, stateTail?)"
-                else none
-              { name := nm, ok, deployedByteMatch := depMatch, codePrefixClean := codeClean,
+              let asmMatch := depMatch && codeClean && insClean && depMin && splitExact
+              let (scope, ok, thm?, err?) : String × Bool × Option String × Option String :=
+                match tplCert? with
+                | some true =>
+                    if asmMatch then
+                      let combinedThm := match tplThm? with
+                        | some t => s!"{t} + {splitThm}"
+                        | none => splitThm
+                      ("template-and-assembly", true, some combinedThm, none)
+                    else
+                      let msg :=
+                        if !depMatch then
+                          let diff := firstDiffByte (normalizeHex (ANF.toHex computedDep)) (normalizeHex (ANF.toHex depBytes))
+                          s!"deployed script mismatch at byte {diff.getD 0}: leanSdk={computedDep.size}B vs deployedHex={depBytes.size}B"
+                        else if !codeClean then "code prefix contains top-level OP_RETURN or unbalanced IF"
+                        else if !insClean then "inscription exceeds 2^32 byte limit"
+                        else if !depMin then "spliced code script failed BIP-62 MINIMALDATA check"
+                        else "post-Genesis OP_RETURN state split did not match (codePart, stateTail?)"
+                      ("failed", false, none, some msg)
+                | some false =>
+                    ("failed", false, none, tplErr?)
+                | none =>
+                    if !asmMatch then
+                      let msg :=
+                        if !depMatch then
+                          let diff := firstDiffByte (normalizeHex (ANF.toHex computedDep)) (normalizeHex (ANF.toHex depBytes))
+                          s!"deployed script mismatch at byte {diff.getD 0}: leanSdk={computedDep.size}B vs deployedHex={depBytes.size}B"
+                        else if !codeClean then "code prefix contains top-level OP_RETURN or unbalanced IF"
+                        else if !insClean then "inscription exceeds 2^32 byte limit"
+                        else if !depMin then "spliced code script failed BIP-62 MINIMALDATA check"
+                        else "post-Genesis OP_RETURN state split did not match (codePart, stateTail?)"
+                      ("failed", false, none, some msg)
+                    else if allowAssemblyOnly then
+                      ("assembly-only", true, some splitThm, none)
+                    else
+                      ("assembly-only", false, none,
+                        some "missing 'ir' field: assembly-only check cannot certify contract semantics (pass --allow-assembly-only for splicing-only check)")
+              { name := nm, ok, assemblyMatch := asmMatch, verificationScope := scope,
+                deployedByteMatch := depMatch, codePrefixClean := codeClean,
                 inscriptionClean := insClean, deployedMinimalData := depMin, stateSplitExact := splitExact,
-                templateVerified := tplVer?, codeBytes := codeBs.size, codePartBytes := codePartBs.size,
-                deployedBytes := computedDep.size, theoremName := thm, error := err? }
+                templateVerified := tplCert?, codeBytes := codeBs.size, codePartBytes := codePartBs.size,
+                deployedBytes := computedDep.size, theoremName := thm?, error := err? }
           | _, _, _ =>
               fail nm "sdkGetLockingScript failed (invalid codePartLenSlots or slot bounds)"
 
@@ -1019,17 +1069,32 @@ def runConcreteWitnessesCmd (jsonOut : Bool) : IO UInt32 := do
       IO.println s!"  {r.contractName} ({r.compiledBytes}B code / {r.deployedBytes}B deployed): {r.detail}"
   return if allOk then 0 else 1
 
-/-- Built-in self-test for `--verify-deployed` (Wave 72B): checks valid + tampered deployed scripts. -/
+/-- Built-in self-test for `--verify-deployed` (Waves 72B & 77B):
+1. Synthetic splicing fixture WITHOUT `ir` MUST be rejected in strict mode (`ok = false`,
+   `assemblyMatch = true`), and accepted ONLY with `allowAssemblyOnly = true` reporting
+   `verificationScope = "assembly-only"` and `sdkGetLockingScript_splits_codePart_and_state`.
+2. Missing constructor arg MUST be rejected (never silently defaulted to `0x00`).
+3. Tampered deployed bytes MUST be rejected (`ok = false`, `deployedByteMatch = false`). -/
 private def runVerifyDeployedSelfChecks : Array String := Id.run do
   let mut errs : Array String := #[]
   let validSpec :=
     "{\"name\":\"sample-deployed-full\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"03aabbccab540429000000819c69510063036f7264510a746578742f706c61696e000568656c6c6f686adead\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"codeSepIndexSlots\":[{\"byteOffset\":2,\"codeSepIndex\":1}],\"codePartLenSlots\":[{\"byteOffset\":4}],\"encodedConstructorArgs\":[\"03aabbcc\"],\"inscription\":{\"contentType\":\"text/plain\",\"dataHex\":\"68656c6c6f\"},\"stateHex\":\"dead\"}"
-  let rValid := verifyDeployedJson validSpec false false false false
-  if !rValid.ok then
-    errs := errs.push s!"[verify-deployed] valid sample rejected: {rValid.error.getD "unknown"}"
+  let rStrictNoIr := verifyDeployedJson validSpec false false false false false
+  if rStrictNoIr.ok || !rStrictNoIr.assemblyMatch then
+    errs := errs.push "[verify-deployed] missing-IR fixture must fail strict mode while reporting assemblyMatch=true"
+  let rAsmOnly := verifyDeployedJson validSpec false false false false true
+  if !rAsmOnly.ok || !rAsmOnly.assemblyMatch || rAsmOnly.verificationScope != "assembly-only" then
+    errs := errs.push s!"[verify-deployed] assembly-only sample rejected: {rAsmOnly.error.getD "unknown"}"
+  if rAsmOnly.theoremName != some "RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_splits_codePart_and_state" then
+    errs := errs.push s!"[verify-deployed] assembly-only sample reported wrong theorem: {rAsmOnly.theoremName.getD "none"}"
+  let missingArgSpec :=
+    "{\"name\":\"sample-missing-arg\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"00ab000400000000819c6951\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"encodedConstructorArgs\":[]}"
+  let rMissing := verifyDeployedJson missingArgSpec false false false false true
+  if rMissing.ok then
+    errs := errs.push "[verify-deployed] missing constructor arg was unexpectedly accepted"
   let tamperedSpec :=
     "{\"name\":\"sample-deployed-tampered\",\"templateHex\":\"00ab000400000000819c6951\",\"deployedHex\":\"03aabbccab540429000000819c69510063036f7264510a746578742f706c61696e000568656c6c6f686adeae\",\"constructorSlots\":[{\"paramIndex\":0,\"byteOffset\":0}],\"codeSepIndexSlots\":[{\"byteOffset\":2,\"codeSepIndex\":1}],\"codePartLenSlots\":[{\"byteOffset\":4}],\"encodedConstructorArgs\":[\"03aabbcc\"],\"inscription\":{\"contentType\":\"text/plain\",\"dataHex\":\"68656c6c6f\"},\"stateHex\":\"dead\"}"
-  let rTampered := verifyDeployedJson tamperedSpec false false false false
+  let rTampered := verifyDeployedJson tamperedSpec false false false false true
   if rTampered.ok || rTampered.deployedByteMatch then
     errs := errs.push "[verify-deployed] tampered deployed script was unexpectedly accepted"
   return errs
@@ -1288,7 +1353,7 @@ def printUsage : IO Unit := do
   IO.println "Usage:"
   IO.println "  runarVerify [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] [--hex <hex>] <ir.json> [script.hex]"
   IO.println "  runarVerify --batch [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] <manifest.tsv>"
-  IO.println "  runarVerify --verify-deployed [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] <deployed-spec.json>"
+  IO.println "  runarVerify --verify-deployed [--fold] [--ec-opt] [--json] [--require-direct] [--allow-uncertified] [--allow-assembly-only] <deployed-spec.json>"
   IO.println "  runarVerify --verify-concrete-witnesses [--json]"
   IO.println "  runarVerify --self-test"
 
@@ -1307,6 +1372,7 @@ def main (args : List String) : IO UInt32 := do
   let mut ecOpt := false
   let mut jsonOut := false
   let mut allowUncertified := false
+  let mut allowAssemblyOnly := false
   let mut requireDirect := false
   let mut batchPath? : Option String := none
   let mut deployedPath? : Option String := none
@@ -1319,6 +1385,7 @@ def main (args : List String) : IO UInt32 := do
     | some "--ec-opt" => ecOpt := true; i := i + 1
     | some "--json" => jsonOut := true; i := i + 1
     | some "--allow-uncertified" => allowUncertified := true; i := i + 1
+    | some "--allow-assembly-only" => allowAssemblyOnly := true; i := i + 1
     | some "--require-direct" => requireDirect := true; i := i + 1
     | some "--batch" =>
         batchPath? := args[i + 1]?
@@ -1336,12 +1403,13 @@ def main (args : List String) : IO UInt32 := do
 
   if let some dp := deployedPath? then
     let specJson ← IO.FS.readFile dp
-    let dr := RunarVerify.verifyDeployedJson specJson fold allowUncertified requireDirect ecOpt
+    let dr := RunarVerify.verifyDeployedJson specJson fold allowUncertified requireDirect ecOpt allowAssemblyOnly
     if jsonOut then
       IO.println dr.toJson
     else
       if dr.ok then
-        IO.println s!"DEPLOYED VERIFIED: {dr.name} ({dr.codeBytes}B code / {dr.codePartBytes}B codePart / {dr.deployedBytes}B deployed, clean={dr.codePrefixClean}, minimalData={dr.deployedMinimalData}, stateSplitExact={dr.stateSplitExact}) — {dr.theoremName}"
+        let label := if dr.verificationScope == "assembly-only" then "ASSEMBLY MATCH ONLY (no template IR certified)" else s!"DEPLOYED VERIFIED ({dr.verificationScope})"
+        IO.println s!"{label}: {dr.name} ({dr.codeBytes}B code / {dr.codePartBytes}B codePart / {dr.deployedBytes}B deployed, clean={dr.codePrefixClean}, minimalData={dr.deployedMinimalData}, stateSplitExact={dr.stateSplitExact}) — {dr.theoremName.getD "none"}"
       else
         IO.println s!"DEPLOYED FAILED: {dr.name} — {dr.error.getD "unknown error"}"
     return if dr.ok then 0 else 1

@@ -326,16 +326,28 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       expect(spec.stateHex).toBe(stateHex);
       expect(spec.encodedConstructorArgs[0]).toBe('03aabbcc');
       writeFileSync(specPath, JSON.stringify(spec), 'utf8');
-      const out = execFileSync(verifyBin, ['--verify-deployed', specPath, '--json'], { encoding: 'utf8' });
+      // Strict mode rejects missing IR while still reporting assemblyMatch=true
+      const strictRun = spawnSync(verifyBin, ['--verify-deployed', specPath, '--json'], { encoding: 'utf8' });
+      expect(strictRun.status).toBe(1);
+      const strictRes = JSON.parse(strictRun.stdout);
+      expect(strictRes.ok).toBe(false);
+      expect(strictRes.assemblyMatch).toBe(true);
+      expect(strictRes.verificationScope).toBe('assembly-only');
+      expect(strictRes.theorem).toBeNull();
+
+      // Explicit --allow-assembly-only succeeds and names the honest assembly-split theorem
+      const out = execFileSync(verifyBin, ['--verify-deployed', specPath, '--allow-assembly-only', '--json'], { encoding: 'utf8' });
       const res = JSON.parse(out);
       expect(res.ok).toBe(true);
+      expect(res.assemblyMatch).toBe(true);
+      expect(res.verificationScope).toBe('assembly-only');
       expect(res.deployedByteMatch).toBe(true);
       expect(res.codePrefixClean).toBe(true);
       expect(res.inscriptionClean).toBe(true);
       expect(res.deployedMinimalData).toBe(true);
       expect(res.stateSplitExact).toBe(true);
       expect(res.theorem).toBe(
-        'RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone',
+        'RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_splits_codePart_and_state',
       );
 
       // Tampered deployed script must fail closed
@@ -399,9 +411,14 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const p2pkhOut = execFileSync(verifyBin, ['--verify-deployed', p2pkhSpecPath, '--json'], { encoding: 'utf8' });
       const p2pkhRes = JSON.parse(p2pkhOut);
       expect(p2pkhRes.ok).toBe(true);
+      expect(p2pkhRes.assemblyMatch).toBe(true);
+      expect(p2pkhRes.verificationScope).toBe('template-and-assembly');
       expect(p2pkhRes.templateVerified).toBe(true);
       expect(p2pkhRes.deployedByteMatch).toBe(true);
       expect(p2pkhRes.deployedMinimalData).toBe(true);
+      expect(p2pkhRes.theorem).toContain('compileSafe_compSim_straightLine_acceptAgrees');
+      expect(p2pkhRes.theorem).toContain('sdkGetLockingScript_splits_codePart_and_state');
+      expect(p2pkhRes.theorem).not.toContain('txBound_verifyOnly_capstone');
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

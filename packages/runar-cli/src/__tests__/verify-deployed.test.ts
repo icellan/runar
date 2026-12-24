@@ -62,6 +62,8 @@ process.stdout.write(JSON.stringify({
   mode: 'verify-deployed',
   name: spec.name,
   ok: true,
+  assemblyMatch: true,
+  verificationScope: 'assembly-only',
   deployedByteMatch: true,
   codePrefixClean: true,
   inscriptionClean: true,
@@ -71,7 +73,7 @@ process.stdout.write(JSON.stringify({
   codeBytes: 25,
   codePartBytes: 25,
   deployedBytes: 25,
-  theorem: 'RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone',
+  theorem: 'RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_splits_codePart_and_state',
   error: null,
 }) + '\\n');
 `,
@@ -120,26 +122,49 @@ process.stdout.write(JSON.stringify({
     };
     fs.writeFileSync(artifactPath, JSON.stringify(artifact), 'utf-8');
 
-    const okRes = await verifyDeployedCommand(artifactPath, {
+    // Strict mode (without --allow-assembly-only) must reject missing IR while still reporting assemblyMatch=true
+    const strictRes = await verifyDeployedCommand(artifactPath, {
       args: ['aabbcc', '42'],
       inscriptionType: 'text/plain',
       inscriptionData: '68656c6c6f',
       json: true,
     });
+    expect(process.exitCode).toBe(1);
+    expect(strictRes?.ok).toBe(false);
+    expect(strictRes?.assemblyMatch).toBe(true);
+    expect(strictRes?.verificationScope).toBe('assembly-only');
+    expect(strictRes?.theorem).toBeNull();
+
+    // Explicit --allow-assembly-only succeeds and honestly names sdkGetLockingScript_splits_codePart_and_state
+    process.exitCode = undefined;
+    const okRes = await verifyDeployedCommand(artifactPath, {
+      args: ['aabbcc', '42'],
+      inscriptionType: 'text/plain',
+      inscriptionData: '68656c6c6f',
+      allowAssemblyOnly: true,
+      json: true,
+    });
     expect(process.exitCode).toBeUndefined();
     expect(okRes?.ok).toBe(true);
+    expect(okRes?.assemblyMatch).toBe(true);
+    expect(okRes?.verificationScope).toBe('assembly-only');
     expect(okRes?.deployedByteMatch).toBe(true);
     expect(okRes?.stateSplitExact).toBe(true);
+    expect(okRes?.theorem).toBe(
+      'RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_splits_codePart_and_state',
+    );
 
     const badRes = await verifyDeployedCommand(artifactPath, {
       args: ['aabbcc', '42'],
       inscriptionType: 'text/plain',
       inscriptionData: '68656c6c6f',
+      allowAssemblyOnly: true,
       deployedHex: '00',
       json: true,
     });
     expect(process.exitCode).toBe(1);
     expect(badRes?.ok).toBe(false);
+    expect(badRes?.assemblyMatch).toBe(false);
     expect(badRes?.deployedByteMatch).toBe(false);
   });
 });

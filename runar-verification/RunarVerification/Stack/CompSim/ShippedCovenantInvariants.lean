@@ -642,7 +642,7 @@ theorem shippedCovenantVault_compileHexSafe_bsvConsensus_txBound_implies_spec
     (hex : String) (sp : StatefulBodySplit) (initialStack : StackState)
     (hPG : flags.postGenesis = true)
     (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag) (ANF.Eval.Crypto.hash256 realPre))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hRealPre : serializeBip143Preimage tx inputIdx prevScriptCode (pushTxFlagByte sp.flag) = some realPre)
     (hPreCtx : initialStack.preimage = encodeTxAuthKey tx inputIdx prevScriptCode (pushTxFlagByte sp.flag))

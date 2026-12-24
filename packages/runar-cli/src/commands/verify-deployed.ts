@@ -21,6 +21,7 @@ export interface VerifyDeployedCommandOptions {
   fold?: boolean;
   ecOpt?: boolean;
   requireDirect?: boolean;
+  allowAssemblyOnly?: boolean;
   json?: boolean;
 }
 
@@ -29,6 +30,8 @@ export interface LeanDeployedVerifyOutput {
   mode: string;
   name: string;
   ok: boolean;
+  assemblyMatch: boolean;
+  verificationScope: string;
   deployedByteMatch: boolean;
   codePrefixClean: boolean;
   inscriptionClean: boolean;
@@ -38,7 +41,7 @@ export interface LeanDeployedVerifyOutput {
   codeBytes: number;
   codePartBytes: number;
   deployedBytes: number;
-  theorem: string;
+  theorem: string | null;
   error: string | null;
 }
 
@@ -129,6 +132,7 @@ export async function verifyDeployedCommand(
     if (options.fold) cliArgs.push('--fold');
     if (options.ecOpt) cliArgs.push('--ec-opt');
     if (options.requireDirect) cliArgs.push('--require-direct');
+    if (options.allowAssemblyOnly) cliArgs.push('--allow-assembly-only');
 
     let stdout: string;
     try {
@@ -152,8 +156,12 @@ export async function verifyDeployedCommand(
     if (options.json) {
       console.log(JSON.stringify(parsed));
     } else if (parsed.ok) {
+      const label =
+        parsed.verificationScope === 'assembly-only'
+          ? 'ASSEMBLY MATCH ONLY (no template IR certified)'
+          : `DEPLOYED VERIFIED (${parsed.verificationScope})`;
       console.log(
-        `DEPLOYED VERIFIED: ${parsed.name} (${parsed.codeBytes}B code / ${parsed.codePartBytes}B codePart / ${parsed.deployedBytes}B deployed, clean=${parsed.codePrefixClean}, minimalData=${parsed.deployedMinimalData}, stateSplitExact=${parsed.stateSplitExact}) — ${parsed.theorem}`,
+        `${label}: ${parsed.name} (${parsed.codeBytes}B code / ${parsed.codePartBytes}B codePart / ${parsed.deployedBytes}B deployed, clean=${parsed.codePrefixClean}, minimalData=${parsed.deployedMinimalData}, stateSplitExact=${parsed.stateSplitExact}) — ${parsed.theorem ?? 'none'}`,
       );
     } else {
       console.error(`DEPLOYED FAILED: ${parsed.name} — ${parsed.error ?? 'verification rejected'}`);
