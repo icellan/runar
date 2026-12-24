@@ -5,12 +5,15 @@
  * the node accepted the attack but a later step failed.
  *
  * Every tier has a helper that reads what each broadcast came to and pins the
- * node's reason (Ruby: `expect_node_rejected`). Four negatives in
- * integration/ruby/spec/state_covenant_spec.rb still used a bare
- * `raise_error(RuntimeError)`.
+ * node's reason (Ruby: `expect_node_rejected`, Go: `CheckNodeRejected`). Four
+ * negatives in integration/ruby/spec/state_covenant_spec.rb still used a bare
+ * `raise_error(RuntimeError)`, and the wrong-signature negatives in
+ * integration/go/p256_wallet_test.go and p384_wallet_test.go stopped at
+ * `callErr == nil` (F-0237).
  *
  * Proves: statically, that no Ruby integration spec asserts a failure without
- * naming its reason.
+ * naming its reason, and that every Go integration function which fails the
+ * test when a contract call succeeds also classifies the error.
  *
  * Does NOT prove: that the node rejects any of these spends. The regtest jobs
  * do that. The scan is textual and reads only files directly in the directory.
@@ -58,4 +61,57 @@ describe('F-0240: Ruby integration negatives name the reason they fail for', () 
     const spec = readFileSync(join(ROOT, 'integration/ruby/spec/state_covenant_spec.rb'), 'utf8');
     expect(spec.match(/expect_node_rejected\(provider\) do/g) ?? []).toHaveLength(4);
   });
+});
+
+/**
+ * Go functions that call a contract, fail the test when that call returns no
+ * error, and never classify the error, as `name:function`. An error is
+ * classified by CheckNodeRejected, or, for a call the SDK itself must refuse
+ * (TestMathDemo_DivideByZero_Rejected), by requiring that nothing was
+ * broadcast. One classification
+ * per function is enough for this scan, so a second unclassified negative in
+ * the same function is not seen.
+ */
+function unclassifiedNegatives(name: string, text: string): string[] {
+  const out: string[] = [];
+  for (const chunk of text.split(/^(?=func )/m)) {
+    const fn = /^func (?:\([^)]*\) )?(\w+)/.exec(chunk)?.[1];
+    if (!fn) continue;
+    const body = chunk.replace(/^\s*\/\/.*$/gm, '');
+    const spends = /\.(?:Call|FinalizeCall|CallWithWitness)\(/.test(body);
+    const wantsError = /\b\w*[eE]rr == nil \{\s*t\.(?:Fatal|Error)/.test(body);
+    const classified =
+      /\bCheckNodeRejected\(/.test(body) || /\.BroadcastAttempts != before \{\s*t\.Fatal/.test(body);
+    if (spends && wantsError && !classified) out.push(`${name}:${fn}`);
+  }
+  return out;
+}
+
+describe('F-0237: Go integration negatives classify the rejection', () => {
+  const negative = (tail: string) =>
+    `func TestX(t *testing.T) {\n\t_, _, callErr := c.Call("spend", nil, p, s, nil)\n\tif callErr == nil {\n\t\tt.Fatal("accepted")\n\t}\n${tail}}\n`;
+
+  it('the scanner flags an unclassified negative and accepts a classified one', () => {
+    expect(unclassifiedNegatives('x', negative(''))).toEqual(['x:TestX']);
+    expect(unclassifiedNegatives('x', negative('\t// CheckNodeRejected(...)\n'))).toEqual(['x:TestX']);
+    expect(
+      unclassifiedNegatives('x', negative('\tif bad := helpers.CheckNodeRejected(p, before, callErr, r); bad != nil {}\n')),
+    ).toEqual([]);
+    expect(
+      unclassifiedNegatives('x', negative('\tif p.BroadcastAttempts != before {\n\t\tt.Fatalf("reached the node")\n\t}\n')),
+    ).toEqual([]);
+  });
+
+  it('no Go integration test leaves a negative unclassified', () => {
+    const files = sources('integration/go', /_test\.go$/);
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.flatMap((f) => unclassifiedNegatives(f.name, f.text))).toEqual([]);
+  });
+
+  for (const curve of ['p256', 'p384']) {
+    it(`${curve}_wallet_test.go pins the script-verify refusal of a wrong signature`, () => {
+      const src = readFileSync(join(ROOT, `integration/go/${curve}_wallet_test.go`), 'utf8');
+      expect(src).toContain('helpers.CheckNodeRejected(provider, before, callErr, helpers.ScriptVerifyFailed)');
+    });
+  }
 });
