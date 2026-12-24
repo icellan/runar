@@ -714,7 +714,7 @@ export function splitCmd(s: string): { cmd: string; args: string[] } {
  * Uses `node --import tsx` instead of `npx tsx` to avoid the package-manager
  * resolution overhead that `npx` pays on every invocation.
  */
-async function runTsCompiler(source: string, sourceFile: string): Promise<CompilerOutput> {
+async function runTsCompiler(source: string, sourceFile: string, fold: readonly string[] = foldFlag()): Promise<CompilerOutput> {
   const start = performance.now();
   let tmpFile = '';
   let artifactDir = '';
@@ -742,7 +742,7 @@ async function runTsCompiler(source: string, sourceFile: string): Promise<Compil
     const tsxLoader = resolveTsxLoader();
     const result = await runCmd(
       'node',
-      ['--import', tsxLoader, cliEntry, 'compile', tmpFile, '--ir', ...foldFlag(), '-o', artifactDir],
+      ['--import', tsxLoader, cliEntry, 'compile', tmpFile, '--ir', ...fold, '-o', artifactDir],
       // 180_000ms: tsx pays a cold-start cost per invocation; the prior 30s
       // budget tripped on arithmetic / blake3 / convergence-proof on slower
       // hosts.
@@ -3323,7 +3323,10 @@ export async function updateGoldenFiles(
   const sourceFile = resolveSourceFile(testDir, testName);
   const source = readFileSync(sourceFile, 'utf-8');
 
-  const tsResult = await (deps.runTs ?? runTsCompiler)(source, sourceFile);
+  // F-0268: goldens are fold-OFF by definition, whatever
+  // RUNAR_DISABLE_CONSTANT_FOLDING says in this shell.
+  const runTs = deps.runTs ?? ((src: string, file: string) => runTsCompiler(src, file, ['--disable-constant-folding']));
+  const tsResult = await runTs(source, sourceFile);
   if (!tsResult.success) {
     throw new Error(`Cannot update golden files: TS compiler failed: ${tsResult.error}`);
   }
