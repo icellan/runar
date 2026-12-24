@@ -140,9 +140,9 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     # Replace preStateRoot (index 3) with a wrong value
     args[3] = 'ff' + hex_zeros32[2..]
 
-    expect do
+    expect_node_rejected(provider) do
       contract.call('advanceState', args, provider, wallet[:signer])
-    end.to raise_error(RuntimeError)
+    end
   end
 
   it 'rejects non-increasing block number' do
@@ -158,9 +158,9 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     args2 = build_call_args(pre, 0)
     args2[1] = 0 # force block number 0
 
-    expect do
+    expect_node_rejected(provider) do
       contract.call('advanceState', args2, provider, wallet[:signer])
-    end.to raise_error(RuntimeError)
+    end
   end
 
   it 'rejects invalid Baby Bear proof' do
@@ -170,9 +170,9 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     args = build_call_args(hex_zeros32, 1)
     args[6] = 99_999 # wrong proofFieldC
 
-    expect do
+    expect_node_rejected(provider) do
       contract.call('advanceState', args, provider, wallet[:signer])
-    end.to raise_error(RuntimeError)
+    end
   end
 
   it 'rejects invalid Merkle proof' do
@@ -183,8 +183,8 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     # wrong merkleLeaf
     args[7] = 'aa' + hex_zeros32[2..]
 
-    expect do
+    expect_node_rejected(provider) do
       contract.call('advanceState', args, provider, wallet[:signer])
-    end.to raise_error(RuntimeError)
+    end
   end
 end
