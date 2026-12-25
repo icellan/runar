@@ -118,6 +118,28 @@ The constructor args, the state (stateful contracts) and any inscription are rea
 runar verify <txid> --artifact <path> --network <net>
 ```
 
+### `runar verify-deployed`
+
+Translation-validate a concrete deployed locking script against the Lean 4 `runarVerify --verify-deployed` checker. Recomputes the patched code script (and optional 1sat ordinals inscription envelope) from the artifact's constructor arguments, verifies the artifact's embedded template IR and certificate against the Lean verified compiler, and cross-checks byte-for-byte equality with `--deployed-hex` when provided.
+
+```bash
+runar verify-deployed <artifact> [options]
+```
+
+**Options:**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--args <values...>` | — | Constructor argument values in ABI order |
+| `--deployed-hex <hex>` | — | External or on-chain deployed locking script hex to cross-check |
+| `--inscription-type <mime>` | — | 1sat ordinals inscription `contentType` (e.g. `text/plain`) |
+| `--inscription-data <hex>` | — | 1sat ordinals inscription payload hex |
+| `--fold` | `false` | Enable ANF constant folding when certifying embedded template IR |
+| `--ec-opt` | `false` | Enable EC algebraic optimizer when certifying embedded template IR |
+| `--require-direct` | `false` | Forbid canonical-ctor fallback when certifying embedded template IR |
+| `--allow-assembly-only` | `false` | Allow assembly-only splicing check when artifact has no embedded IR |
+| `--json` | `false` | Emit machine-readable JSON output |
+
 ### `runar codegen`
 
 Generate typed wrapper classes from compiled artifact JSON files. The generated wrappers provide type-safe method signatures, automatic signature handling, and clean terminal output APIs — eliminating the need to use stringly-typed `contract.call()`.
