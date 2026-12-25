@@ -266,6 +266,13 @@ module RunarCompiler
       # (ref_scope.rb). Last, so every earlier IR rule keeps its own
       # diagnostic. S1 runs after stack lowering (compiler.rb).
       RefScope.assert!(program)
+
+      # F-0631: an inferred StatefulSmartContract is proven by its own nodes, so
+      # keep it. Without it a contract with no mutable property got an artifact
+      # with no parentClass, anf or isTerminal, and the SDK signed the wrong
+      # scriptCode. The other two inferred classes are guesses and stay absent.
+      stateful = "StatefulSmartContract"
+      program.parent_class = stateful if _effective_parent_class(program) == stateful
     end
 
     # Load an ANF IR program from a JSON file on disk.

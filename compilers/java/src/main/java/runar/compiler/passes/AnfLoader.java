@@ -261,7 +261,13 @@ public final class AnfLoader {
         if ("StatefulSmartContract".equals(effectiveClass)) {
             StatefulScaffold.checkContinuationBinding(props, methods);
         }
-        return new AnfProgram(name, props, methods, parentClass);
+        // F-0631: an inferred StatefulSmartContract is proven by its own nodes,
+        // so keep it. Without it a contract with no mutable property got an
+        // artifact with no parentClass, anf or isTerminal, and the SDK signed
+        // the wrong scriptCode. The other two inferred classes are guesses and
+        // stay absent.
+        return new AnfProgram(name, props, methods,
+            "StatefulSmartContract".equals(effectiveClass) ? effectiveClass : parentClass);
     }
 
     private static final java.util.Set<String> STATEFUL_ONLY_KINDS = java.util.Set.of(

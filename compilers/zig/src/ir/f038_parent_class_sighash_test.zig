@@ -100,6 +100,41 @@ test "F-038 IR without parentClass yields an artifact without one" {
     try testing.expect(std.mem.indexOf(u8, art, "parentClass") == null);
 }
 
+// F-0631: an add_raw_output is legal only in a StatefulSmartContract, so the
+// class is proven even though the IR omits it. RawPay has no mutable property,
+// so nothing but parentClass tells the artifact writer it is stateful.
+test "F-0631 IR without parentClass keeps a StatefulSmartContract its nodes prove" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const work = arena.allocator();
+
+    const src =
+        \\import { StatefulSmartContract, assert, checkSig } from 'runar-lang';
+        \\class RawPay extends StatefulSmartContract {
+        \\  readonly owner: PubKey;
+        \\  constructor(owner: PubKey) { super(owner); this.owner = owner; }
+        \\  public pay(sig: Sig, dest: ByteString) {
+        \\    assert(checkSig(sig, this.owner));
+        \\    this.addRawOutput(1000n, dest);
+        \\  }
+        \\  public claim(sig: Sig) { assert(checkSig(sig, this.owner)); }
+        \\}
+    ;
+    var diag: compiler_api.Diagnostics = .{};
+    const pipeline = try compiler_api.runPipeline(work, src, "RawPay.runar.ts", .{
+        .disable_constant_folding = true,
+    }, &diag);
+    const ir = try json.serializeCanonicalJSON(work, pipeline.program.?);
+    const line = "  \"parentClass\": \"StatefulSmartContract\",\n";
+    const at = std.mem.indexOf(u8, ir, line) orelse return error.TestUnexpectedResult;
+    const stripped = try std.mem.concat(work, u8, &.{ ir[0..at], ir[at + line.len ..] });
+    try testing.expect(std.mem.indexOf(u8, stripped, "parentClass") == null);
+
+    try testing.expectEqualStrings(try artifactFromIr(work, ir), try artifactFromIr(work, stripped));
+    const program = try json.parseANFProgram(work, stripped);
+    try testing.expectEqual(@as(?types.ParentClass, .stateful_smart_contract), program.parent_class);
+}
+
 fn withField(comptime where: []const u8, comptime field: []const u8) []const u8 {
     @setEvalBranchQuota(100_000);
     const i = std.mem.indexOf(u8, control, where) orelse @compileError("pattern not in control: " ++ where);

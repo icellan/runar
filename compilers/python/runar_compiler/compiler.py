@@ -702,6 +702,18 @@ def _compile_from_program(
     constructor_args: dict[str, object] | None = None,
     ir_input: bool = False,
 ) -> Artifact:
+    if ir_input and not program.parent_class:
+        # F-0631: an inferred StatefulSmartContract is proven by its own nodes,
+        # so keep it. Without it a contract with no mutable property got an
+        # artifact with no parentClass, anf or isTerminal, and the SDK signed
+        # the wrong scriptCode. The other two inferred classes are guesses and
+        # stay absent.
+        from runar_compiler.ir.loader import _effective_parent_class
+
+        if _effective_parent_class(program) == "StatefulSmartContract":
+            program = copy.copy(program)
+            program.parent_class = "StatefulSmartContract"
+
     if constructor_args:
         program = copy.copy(program)
         program.properties = [copy.copy(p) for p in program.properties]

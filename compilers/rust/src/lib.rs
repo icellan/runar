@@ -1132,6 +1132,13 @@ fn compile_program_checked(program: &ir::ANFProgram, opts: &CompileOptions, prei
     }
 
     let mut program = program.clone();
+    // F-0631: an inferred StatefulSmartContract is proven by its own nodes, so
+    // keep it. Without it a contract with no mutable property got an artifact
+    // with no parentClass, anf or isTerminal, and the SDK signed the wrong
+    // scriptCode. The other two inferred classes are guesses and stay absent.
+    if program.parent_class.is_empty() && parent_class == "StatefulSmartContract" {
+        program.parent_class = parent_class;
+    }
 
     // F-103: bake constructor args (validated first) on the IR / direct-program
     // entry points too, as the TS `compileFromANF` does. The source pipelines

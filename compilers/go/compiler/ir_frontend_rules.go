@@ -50,6 +50,13 @@ func checkIRFrontendRules(program *ir.ANFProgram) error {
 	if err != nil {
 		return err
 	}
+	// F-0631: an inferred StatefulSmartContract is proven by its own nodes, so
+	// keep it. Without it a contract with no mutable property got an artifact
+	// with no parentClass, anf or isTerminal, and the SDK signed the wrong
+	// scriptCode. The other two inferred classes are guesses and stay absent.
+	if program.ParentClass == "" && parentClass == "StatefulSmartContract" {
+		program.ParentClass = parentClass
+	}
 
 	for i := range program.Methods {
 		m := &program.Methods[i]

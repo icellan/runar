@@ -617,7 +617,12 @@ fn parseProgram(allocator: std.mem.Allocator, root: std.json.Value) !types.ANFPr
 
     return types.ANFProgram{
         .contract_name = try allocator.dupe(u8, contract_name),
-        .parent_class = parent_class,
+        // F-0631: an inferred StatefulSmartContract is proven by its own nodes,
+        // so keep it. Without it a contract with no mutable property got an
+        // artifact with no parentClass, anf or isTerminal, and the SDK signed
+        // the wrong scriptCode. The other two inferred classes are guesses and
+        // stay absent.
+        .parent_class = if (effective_class == .stateful_smart_contract) effective_class else parent_class,
         .properties = properties,
         .methods = try method_list.toOwnedSlice(allocator),
     };
