@@ -1,6 +1,6 @@
 {
   "fixture_version": 1,
-  "notes": "matchesArtifact must accept only what RunarContract writes at a constructor slot: encodeArg(value), i.e. a push or a small-integer opcode, the same bytes at every reference of a param, and exactly fixedValueByteLength bytes where the slot declares one; and a stateful artifact (stateFields non-empty) must have an OP_RETURN after its code part. Case fields as codesep.json; artifact names a key of artifacts. \"owner2\" is synthetic (one PubKey param referenced twice); \"fixed1\" is synthetic (a 1-byte fixed-width ByteString slot, so an OP_N value counts as one byte). \"slotMatrix\" is conformance/sdk-vertical/artifacts/SlotMatrix.json (TS-compiler output; templateDigest dropped, asm and buildTimestamp blanked). Honest = RunarContract.getLockingScript(). All seven SDKs replay it: matches-artifact-slot-values.test.ts (TypeScript) and its ports in Go, Rust, Python, Zig, Ruby and Java (matches_artifact_slot_values / MatchesArtifactSlotValuesTest). \"stateful\" and \"statefulLiteral\" are synthetic stateful artifacts (with and without slots).",
+  "notes": "matchesArtifact must accept only what RunarContract writes at a constructor slot: encodeArg(value), i.e. a push or a small-integer opcode, the same bytes at every reference of a param, and exactly fixedValueByteLength bytes where the slot declares one; and a stateful artifact (stateFields non-empty) must have an OP_RETURN after its code part. Case fields as codesep.json; artifact names a key of artifacts. \"owner2\" is synthetic (one PubKey param referenced twice); \"fixed1\" is synthetic (a 1-byte fixed-width ByteString slot, so an OP_N value counts as one byte). \"slotMatrix\" is conformance/sdk-vertical/artifacts/SlotMatrix.json (TS-compiler output; templateDigest dropped, asm and buildTimestamp blanked). Honest = RunarContract.getLockingScript(). All seven SDKs replay it: matches-artifact-slot-values.test.ts (TypeScript) and its ports in Go, Rust, Python, Zig, Ruby and Java (matches_artifact_slot_values / MatchesArtifactSlotValuesTest). \"stateful\" and \"statefulLiteral\" are synthetic stateful artifacts (with and without slots). \"manySlots\" is TS-compiler output (asm and buildTimestamp blanked) for a contract that reads its one bigint param inside a 70-iteration loop, so it has 70 slots at 70 distinct offsets.",
   "artifacts": {
     "owner2": {
       "version": "runar-v1.0.0-rc.1",
@@ -225,6 +225,532 @@
           "ctorParamIndex": 0
         }
       ]
+    },
+    "manySlots": {
+      "version": "runar-v1.0.0-rc.1",
+      "compilerVersion": "1.0.0-rc.1",
+      "asm": "",
+      "buildTimestamp": "",
+      "contractName": "ManySlots",
+      "abi": {
+        "constructor": {
+          "params": [
+            {
+              "name": "k",
+              "type": "bigint"
+            }
+          ]
+        },
+        "methods": [
+          {
+            "name": "m",
+            "params": [
+              {
+                "name": "x",
+                "type": "bigint"
+              },
+              {
+                "name": "want",
+                "type": "bigint"
+              }
+            ],
+            "isPublic": true
+          }
+        ]
+      },
+      "script": "0000537900957b7c937751537900957b7c937752537900957b7c937753537900957b7c937754537900957b7c937755537900957b7c937756537900957b7c937757537900957b7c937758537900957b7c937759537900957b7c93775a537900957b7c93775b537900957b7c93775c537900957b7c93775d537900957b7c93775e537900957b7c93775f537900957b7c937760537900957b7c93770111537900957b7c93770112537900957b7c93770113537900957b7c93770114537900957b7c93770115537900957b7c93770116537900957b7c93770117537900957b7c93770118537900957b7c93770119537900957b7c9377011a537900957b7c9377011b537900957b7c9377011c537900957b7c9377011d537900957b7c9377011e537900957b7c9377011f537900957b7c93770120537900957b7c93770121537900957b7c93770122537900957b7c93770123537900957b7c93770124537900957b7c93770125537900957b7c93770126537900957b7c93770127537900957b7c93770128537900957b7c93770129537900957b7c9377012a537900957b7c9377012b537900957b7c9377012c537900957b7c9377012d537900957b7c9377012e537900957b7c9377012f537900957b7c93770130537900957b7c93770131537900957b7c93770132537900957b7c93770133537900957b7c93770134537900957b7c93770135537900957b7c93770136537900957b7c93770137537900957b7c93770138537900957b7c93770139537900957b7c9377013a537900957b7c9377013b537900957b7c9377013c537900957b7c9377013d537900957b7c9377013e537900957b7c9377013f537900957b7c93770140537900957b7c93770141537900957b7c93770142537900957b7c93770143537900957b7c93770144537900957b7c93770145537a00957b7c93777c9c",
+      "constructorSlots": [
+        {
+          "paramIndex": 0,
+          "byteOffset": 4,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 13,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 22,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 31,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 40,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 49,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 58,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 67,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 76,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 85,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 94,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 103,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 112,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 121,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 130,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 139,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 148,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 158,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 168,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 178,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 188,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 198,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 208,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 218,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 228,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 238,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 248,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 258,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 268,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 278,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 288,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 298,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 308,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 318,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 328,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 338,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 348,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 358,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 368,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 378,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 388,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 398,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 408,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 418,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 428,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 438,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 448,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 458,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 468,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 478,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 488,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 498,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 508,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 518,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 528,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 538,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 548,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 558,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 568,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 578,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 588,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 598,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 608,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 618,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 628,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 638,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 648,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 658,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 668,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        },
+        {
+          "paramIndex": 0,
+          "byteOffset": 678,
+          "name": "k",
+          "type": "bigint",
+          "valueEncoding": "scriptnum"
+        }
+      ]
     }
   },
   "cases": [
@@ -416,6 +942,41 @@
       "script_hex": "76a988ac",
       "expected": false,
       "why": "The slot-free stateful template with no OP_RETURN after it."
+    },
+    {
+      "name": "many-slots-honest-op-n",
+      "artifact": "manySlots",
+      "script_hex": "0000537957957b7c937751537957957b7c937752537957957b7c937753537957957b7c937754537957957b7c937755537957957b7c937756537957957b7c937757537957957b7c937758537957957b7c937759537957957b7c93775a537957957b7c93775b537957957b7c93775c537957957b7c93775d537957957b7c93775e537957957b7c93775f537957957b7c937760537957957b7c93770111537957957b7c93770112537957957b7c93770113537957957b7c93770114537957957b7c93770115537957957b7c93770116537957957b7c93770117537957957b7c93770118537957957b7c93770119537957957b7c9377011a537957957b7c9377011b537957957b7c9377011c537957957b7c9377011d537957957b7c9377011e537957957b7c9377011f537957957b7c93770120537957957b7c93770121537957957b7c93770122537957957b7c93770123537957957b7c93770124537957957b7c93770125537957957b7c93770126537957957b7c93770127537957957b7c93770128537957957b7c93770129537957957b7c9377012a537957957b7c9377012b537957957b7c9377012c537957957b7c9377012d537957957b7c9377012e537957957b7c9377012f537957957b7c93770130537957957b7c93770131537957957b7c93770132537957957b7c93770133537957957b7c93770134537957957b7c93770135537957957b7c93770136537957957b7c93770137537957957b7c93770138537957957b7c93770139537957957b7c9377013a537957957b7c9377013b537957957b7c9377013c537957957b7c9377013d537957957b7c9377013e537957957b7c9377013f537957957b7c93770140537957957b7c93770141537957957b7c93770142537957957b7c93770143537957957b7c93770144537957957b7c93770145537a57957b7c93777c9c",
+      "expected": true,
+      "why": "RunarContract.getLockingScript() with k = 7 at 70 distinct slot offsets (F-1200)."
+    },
+    {
+      "name": "many-slots-honest-wide",
+      "artifact": "manySlots",
+      "script_hex": "00005379022c01957b7c9377515379022c01957b7c9377525379022c01957b7c9377535379022c01957b7c9377545379022c01957b7c9377555379022c01957b7c9377565379022c01957b7c9377575379022c01957b7c9377585379022c01957b7c9377595379022c01957b7c93775a5379022c01957b7c93775b5379022c01957b7c93775c5379022c01957b7c93775d5379022c01957b7c93775e5379022c01957b7c93775f5379022c01957b7c9377605379022c01957b7c937701115379022c01957b7c937701125379022c01957b7c937701135379022c01957b7c937701145379022c01957b7c937701155379022c01957b7c937701165379022c01957b7c937701175379022c01957b7c937701185379022c01957b7c937701195379022c01957b7c9377011a5379022c01957b7c9377011b5379022c01957b7c9377011c5379022c01957b7c9377011d5379022c01957b7c9377011e5379022c01957b7c9377011f5379022c01957b7c937701205379022c01957b7c937701215379022c01957b7c937701225379022c01957b7c937701235379022c01957b7c937701245379022c01957b7c937701255379022c01957b7c937701265379022c01957b7c937701275379022c01957b7c937701285379022c01957b7c937701295379022c01957b7c9377012a5379022c01957b7c9377012b5379022c01957b7c9377012c5379022c01957b7c9377012d5379022c01957b7c9377012e5379022c01957b7c9377012f5379022c01957b7c937701305379022c01957b7c937701315379022c01957b7c937701325379022c01957b7c937701335379022c01957b7c937701345379022c01957b7c937701355379022c01957b7c937701365379022c01957b7c937701375379022c01957b7c937701385379022c01957b7c937701395379022c01957b7c9377013a5379022c01957b7c9377013b5379022c01957b7c9377013c5379022c01957b7c9377013d5379022c01957b7c9377013e5379022c01957b7c9377013f5379022c01957b7c937701405379022c01957b7c937701415379022c01957b7c937701425379022c01957b7c937701435379022c01957b7c937701445379022c01957b7c93770145537a022c01957b7c93777c9c",
+      "expected": true,
+      "why": "RunarContract.getLockingScript() with k = 300: every one of the 70 slots grows by two bytes."
+    },
+    {
+      "name": "many-slots-last-reference-differs",
+      "artifact": "manySlots",
+      "script_hex": "00005379022c01957b7c9377515379022c01957b7c9377525379022c01957b7c9377535379022c01957b7c9377545379022c01957b7c9377555379022c01957b7c9377565379022c01957b7c9377575379022c01957b7c9377585379022c01957b7c9377595379022c01957b7c93775a5379022c01957b7c93775b5379022c01957b7c93775c5379022c01957b7c93775d5379022c01957b7c93775e5379022c01957b7c93775f5379022c01957b7c9377605379022c01957b7c937701115379022c01957b7c937701125379022c01957b7c937701135379022c01957b7c937701145379022c01957b7c937701155379022c01957b7c937701165379022c01957b7c937701175379022c01957b7c937701185379022c01957b7c937701195379022c01957b7c9377011a5379022c01957b7c9377011b5379022c01957b7c9377011c5379022c01957b7c9377011d5379022c01957b7c9377011e5379022c01957b7c9377011f5379022c01957b7c937701205379022c01957b7c937701215379022c01957b7c937701225379022c01957b7c937701235379022c01957b7c937701245379022c01957b7c937701255379022c01957b7c937701265379022c01957b7c937701275379022c01957b7c937701285379022c01957b7c937701295379022c01957b7c9377012a5379022c01957b7c9377012b5379022c01957b7c9377012c5379022c01957b7c9377012d5379022c01957b7c9377012e5379022c01957b7c9377012f5379022c01957b7c937701305379022c01957b7c937701315379022c01957b7c937701325379022c01957b7c937701335379022c01957b7c937701345379022c01957b7c937701355379022c01957b7c937701365379022c01957b7c937701375379022c01957b7c937701385379022c01957b7c937701395379022c01957b7c9377013a5379022c01957b7c9377013b5379022c01957b7c9377013c5379022c01957b7c9377013d5379022c01957b7c9377013e5379022c01957b7c9377013f5379022c01957b7c937701405379022c01957b7c937701415379022c01957b7c937701425379022c01957b7c937701435379022c01957b7c937701445379022c01957b7c93770145537a022d01957b7c93777c9c",
+      "expected": false,
+      "why": "The honest k = 300 script with 301 at the 70th reference only."
+    },
+    {
+      "name": "many-slots-non-push-at-66",
+      "artifact": "manySlots",
+      "script_hex": "0000537957957b7c937751537957957b7c937752537957957b7c937753537957957b7c937754537957957b7c937755537957957b7c937756537957957b7c937757537957957b7c937758537957957b7c937759537957957b7c93775a537957957b7c93775b537957957b7c93775c537957957b7c93775d537957957b7c93775e537957957b7c93775f537957957b7c937760537957957b7c93770111537957957b7c93770112537957957b7c93770113537957957b7c93770114537957957b7c93770115537957957b7c93770116537957957b7c93770117537957957b7c93770118537957957b7c93770119537957957b7c9377011a537957957b7c9377011b537957957b7c9377011c537957957b7c9377011d537957957b7c9377011e537957957b7c9377011f537957957b7c93770120537957957b7c93770121537957957b7c93770122537957957b7c93770123537957957b7c93770124537957957b7c93770125537957957b7c93770126537957957b7c93770127537957957b7c93770128537957957b7c93770129537957957b7c9377012a537957957b7c9377012b537957957b7c9377012c537957957b7c9377012d537957957b7c9377012e537957957b7c9377012f537957957b7c93770130537957957b7c93770131537957957b7c93770132537957957b7c93770133537957957b7c93770134537957957b7c93770135537957957b7c93770136537957957b7c93770137537957957b7c93770138537957957b7c93770139537957957b7c9377013a537957957b7c9377013b537957957b7c9377013c537957957b7c9377013d537957957b7c9377013e537957957b7c9377013f537957957b7c93770140537957957b7c93770141537976957b7c93770142537957957b7c93770143537957957b7c93770144537957957b7c93770145537a57957b7c93777c9c",
+      "expected": false,
+      "why": "The honest k = 7 script with OP_DUP at the 66th slot."
+    },
+    {
+      "name": "many-slots-tail-differs",
+      "artifact": "manySlots",
+      "script_hex": "0000537957957b7c937751537957957b7c937752537957957b7c937753537957957b7c937754537957957b7c937755537957957b7c937756537957957b7c937757537957957b7c937758537957957b7c937759537957957b7c93775a537957957b7c93775b537957957b7c93775c537957957b7c93775d537957957b7c93775e537957957b7c93775f537957957b7c937760537957957b7c93770111537957957b7c93770112537957957b7c93770113537957957b7c93770114537957957b7c93770115537957957b7c93770116537957957b7c93770117537957957b7c93770118537957957b7c93770119537957957b7c9377011a537957957b7c9377011b537957957b7c9377011c537957957b7c9377011d537957957b7c9377011e537957957b7c9377011f537957957b7c93770120537957957b7c93770121537957957b7c93770122537957957b7c93770123537957957b7c93770124537957957b7c93770125537957957b7c93770126537957957b7c93770127537957957b7c93770128537957957b7c93770129537957957b7c9377012a537957957b7c9377012b537957957b7c9377012c537957957b7c9377012d537957957b7c9377012e537957957b7c9377012f537957957b7c93770130537957957b7c93770131537957957b7c93770132537957957b7c93770133537957957b7c93770134537957957b7c93770135537957957b7c93770136537957957b7c93770137537957957b7c93770138537957957b7c93770139537957957b7c9377013a537957957b7c9377013b537957957b7c9377013c537957957b7c9377013d537957957b7c9377013e537957957b7c9377013f537957957b7c93770140537957957b7c93770141537957957b7c93770142537957957b7c93770143537957957b7c93770144537957957b7c93770145537a57957b7c93777c69",
+      "expected": false,
+      "why": "The honest k = 7 script with its last code byte changed, after all 70 slots."
     }
   ]
 }

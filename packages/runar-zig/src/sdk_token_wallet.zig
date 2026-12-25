@@ -97,7 +97,10 @@ pub const TokenWallet = struct {
                 }
                 // A script that is not well-formed at the artifact's slot
                 // offsets (F-238) is not an instance of this contract.
-                break :blk script_utils.matchesArtifact(self.artifact, code_hex) catch false;
+                break :blk script_utils.matchesArtifact(self.artifact, code_hex) catch |err| switch (err) {
+                    error.MalformedScript => false,
+                    error.OutOfMemory => return TokenWalletError.OutOfMemory,
+                };
             };
             if (keep) {
                 const cloned = u.clone(allocator) catch return TokenWalletError.OutOfMemory;
