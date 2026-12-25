@@ -31,10 +31,10 @@ Spending Limitation
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet, create_wallet,
 )
-from runar.sdk import RunarContract, DeployOptions
+from runar.sdk import RunarContract, CallOptions, DeployOptions
 
 
 class TestCovenantVault:
@@ -139,11 +139,14 @@ class TestCovenantVault:
 
         contract.deploy(provider, owner_wallet["signer"], DeployOptions(satoshis=5000))
 
-        # Call spend with walletB -- checkSig will fail on-chain
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # Both spends pay the registered recipient, so the output covenant holds
+        # and only checkSig(sig, owner) can refuse the wrong signer.
+        recipient_script = "76a914" + recipient["pubKeyHash"] + "88ac"
+
+        def spend(signer):
             contract.call(
-                "spend", [None, None], provider, wrong_wallet["signer"],
+                "spend", [None, None], provider, signer,
+                CallOptions(terminal_outputs=[{"script_hex": recipient_script, "satoshis": 1000}]),
             )
+
+        assert_only_change_rejected(provider, spend, bad=wrong_wallet["signer"], good=owner_wallet["signer"])

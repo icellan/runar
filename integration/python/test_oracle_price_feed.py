@@ -34,7 +34,7 @@ Important Notes
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet, create_wallet,
     generate_rabin_key_pair, rabin_sign,
 )
@@ -155,20 +155,17 @@ class TestOraclePriceFeed:
         ])
         contract.deploy(provider, receiver_wallet["signer"], DeployOptions(satoshis=5000))
 
-        # Oracle signs price=49999 (below 50000 threshold)
-        price = 49999
-        msg_bytes = num2bin_le(price, 8)
-        result = rabin_sign(msg_bytes, rabin_kp)
-
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # The oracle genuinely signs each price, so only assert(price > 50000)
+        # can refuse the bad one; 50000 and 50001 are the two sides of it.
+        def spend(price):
+            result = rabin_sign(num2bin_le(price, 8), rabin_kp)
             contract.call(
                 "settle",
                 [price, result["sig"], result["padding"], None],
                 provider, receiver_wallet["signer"],
             )
+
+        assert_only_change_rejected(provider, spend, bad=50000, good=50001)
 
     def test_wrong_receiver_rejected(self):
         """Settle with wrong receiver signer should be rejected."""
@@ -191,12 +188,12 @@ class TestOraclePriceFeed:
         result = rabin_sign(msg_bytes, rabin_kp)
 
         # Try to settle with wrong signer (not the receiver)
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+
+        def spend(signer):
             contract.call(
                 "settle",
                 [price, result["sig"], result["padding"], None],
-                provider, wrong_wallet["signer"],
+                provider, signer,
             )
+
+        assert_only_change_rejected(provider, spend, bad=wrong_wallet["signer"], good=receiver_wallet["signer"])

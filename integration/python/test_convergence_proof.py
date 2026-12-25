@@ -8,7 +8,7 @@ We verify compilation, deployment, and spending (valid + invalid deltaO).
 """
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet,
     ec_mul_gen, encode_point, EC_N,
 )
@@ -86,13 +86,11 @@ class TestConvergenceProof:
 
         contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
 
-        import pytest
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(delta):
             contract.call(
                 "proveConvergence",
-                [test_data["wrongDelta"]],
+                [delta],
                 provider, wallet["signer"],
             )
+
+        assert_only_change_rejected(provider, spend, bad=test_data["wrongDelta"], good=test_data["deltaO"])

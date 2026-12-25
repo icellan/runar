@@ -38,7 +38,7 @@ import hashlib
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet,
     ec_mul_gen, encode_point, EC_N,
 )
@@ -185,12 +185,11 @@ class TestSchnorrZKP:
         # Tamper s by adding 1
         tampered_s = (s + 1) % EC_N
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(s_value):
             contract.call(
                 "verify",
-                [r_point_hex, tampered_s],
+                [r_point_hex, s_value],
                 provider, wallet["signer"],
             )
+
+        assert_only_change_rejected(provider, spend, bad=tampered_s, good=s)

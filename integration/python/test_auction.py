@@ -14,7 +14,7 @@ The SDK auto-computes Sig params when None is passed.
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet, create_wallet,
 )
 from runar.sdk import RunarContract, DeployOptions, CallOptions
@@ -142,11 +142,11 @@ class TestAuction:
 
         # locktime is set so the ONLY reason for rejection is the wrong signer,
         # not an unsatisfied deadline.
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+
+        def spend(signer):
             contract.call(
-                "close", [None], provider, wrong_wallet["signer"],
+                "close", [None], provider, signer,
                 CallOptions(locktime=1),
             )
+
+        assert_only_change_rejected(provider, spend, bad=wrong_wallet["signer"], good=auctioneer_wallet["signer"])

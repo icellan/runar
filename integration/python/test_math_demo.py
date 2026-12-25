@@ -7,7 +7,7 @@ Methods: divideBy(n), clampValue(lo, hi), squareRoot(), exponentiate(n),
 """
 
 import pytest
-from conftest import compile_contract, create_provider, create_funded_wallet, assert_node_rejected
+from conftest import compile_contract, create_provider, create_funded_wallet, assert_only_change_rejected
 from runar.sdk import RunarContract, CallOptions, DeployOptions
 
 
@@ -165,14 +165,13 @@ class TestMathDemo:
 
         contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(value):
             contract.call(
                 "divideBy", [10], provider, wallet["signer"],
-                CallOptions(new_state={"value": 999}),
+                CallOptions(new_state={"value": value}),
             )
+
+        assert_only_change_rejected(provider, spend, bad=999, good=100)
 
     def test_normalize(self):
         """normalize: sign(-42) = -1."""

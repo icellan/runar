@@ -14,7 +14,7 @@ import tempfile
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet,
 )
 from runar_compiler.compiler import compile_from_source, artifact_to_json
@@ -136,7 +136,7 @@ class TestMerkleProof:
     def test_merkle_sha256_wrong_leaf_rejected(self):
         """merkleRootSha256: wrong leaf rejected on-chain."""
         tree = build_test_tree()
-        proof, _ = get_proof(tree, 0)
+        proof, leaf = get_proof(tree, 0)
         wrong_leaf = sha256_hex("ff")
 
         artifact = _compile_source(MERKLE_SHA256_SOURCE, "MerkleSha256Test.runar.ts")
@@ -148,8 +148,7 @@ class TestMerkleProof:
 
         contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=5000))
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
-            contract.call("verify", [wrong_leaf, proof, 0], provider, wallet["signer"])
+        def spend(leaf_hex):
+            contract.call("verify", [leaf_hex, proof, 0], provider, wallet["signer"])
+
+        assert_only_change_rejected(provider, spend, bad=wrong_leaf, good=leaf)

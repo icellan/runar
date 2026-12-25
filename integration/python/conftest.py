@@ -310,6 +310,39 @@ def assert_node_rejected(provider: RPCProvider, reason: str = SCRIPT_VERIFY_FAIL
     pytest.fail("the spend was ACCEPTED (the call raised nothing), so nothing was rejected")
 
 
+def assert_only_change_rejected(provider: RPCProvider, spend, bad, good, deploy=None) -> None:
+    """Pair a negative with an accepted control that differs in ONE input (F-0259).
+
+    ``spend(value)`` builds and broadcasts the spend from the one input under
+    test. The node must refuse ``spend(bad)`` and must then accept
+    ``spend(good)``. When the input is fixed at deploy time, pass
+    ``deploy(value)``; it runs before the node is asked to refuse anything and
+    its result becomes the second argument, ``spend(value, deployed)``.
+
+    The node reports every failing guard with the same text, so
+    :func:`assert_node_rejected` alone passes when the spend is refused for a
+    reason the test never meant (a malformed unlock, a second guard). The
+    accepted control rules out everything the two spends share. It cannot rule
+    out two guards that read the SAME input, so choose a ``bad`` value that
+    violates only the guard named by the test.
+    """
+    def args(value):
+        return (value,) if deploy is None else (value, deploy(value))
+
+    bad_args = args(bad)
+    with assert_node_rejected(provider):
+        spend(*bad_args)
+    good_args = args(good)
+    before = len(provider.broadcast_log)
+    try:
+        spend(*good_args)
+    except Exception as err:  # noqa: BLE001 -- reported, not swallowed
+        pytest.fail(f"the control must be accepted, or the rejection proves nothing: {err!r}")
+    added = provider.broadcast_log[before:]
+    if not added or added[-1][0] != ACCEPTED:
+        pytest.fail(f"the control never had a spend accepted by the node: {added!r}")
+
+
 def _instrument_broadcast(provider: RPCProvider) -> RPCProvider:
     """Patch ``provider.broadcast`` so each call logs the raw tx size in
     bytes to stderr before delegating to the SDK implementation. The SDK

@@ -25,7 +25,7 @@ The SDK auto-computes Sig params when None is passed.
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet, create_wallet,
 )
 from runar.sdk import RunarContract, DeployOptions, CallOptions, TerminalOutput
@@ -196,7 +196,7 @@ class TestTicTacToe:
         assert len(call_txid) == 64
 
     def test_wrong_player_rejected(self):
-        """Move with wrong player's signer should be rejected (checkSig fails)."""
+        """Move by the player whose turn it is not should be rejected (assertCorrectPlayer)."""
         artifact = compile_contract("examples/ts/tic-tac-toe/TicTacToe.runar.ts")
 
         provider = create_provider()
@@ -222,17 +222,16 @@ class TestTicTacToe:
         )
 
         # It's Player X's turn (turn=1), but Player O tries to move
-        # Passing playerO's pubkey with playerO's signer -- assertCorrectPlayer
-        # will fail because turn==1 expects playerX's pubkey
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # Each player passes their own pubkey and signs with it, so checkSig
+        # holds and only assertCorrectPlayer (turn==1 expects X) can refuse O.
+        def spend(player):
             contract.call(
                 "move",
-                [4, player_o_wallet["pubKeyHex"], None],
-                provider, player_o_wallet["signer"],
+                [4, player["pubKeyHex"], None],
+                provider, player["signer"],
             )
+
+        assert_only_change_rejected(provider, spend, bad=player_o_wallet, good=player_x_wallet)
 
     def test_join_after_playing_rejected(self):
         """Calling join after the game has already started should be rejected."""
@@ -243,32 +242,36 @@ class TestTicTacToe:
         player_o_wallet = create_funded_wallet(provider)
         intruder_wallet = create_funded_wallet(provider)
 
-        contract = RunarContract(artifact, [
-            player_x_wallet["pubKeyHex"],
-            5000,
-        ])
+        # The one input is whether player O has joined before the intruder does.
+        # status == 0 is the guard that fires, but it cannot be isolated on
+        # chain: a joined game holds at least 2 * bet (the continuation never
+        # drops below its input), so assert(input == bet) (F-0097) refuses the
+        # second join as well. The control shows the join is otherwise valid.
+        def deploy(already_joined):
+            contract = RunarContract(artifact, [player_x_wallet["pubKeyHex"], 5000])
+            contract.deploy(
+                provider, player_x_wallet["signer"],
+                DeployOptions(satoshis=5000),
+            )
+            pot = 5000
+            if already_joined:
+                pot += 5000  # N-027: the join pays the 5000 bet
+                joined_txid, _ = contract.call(
+                    "join",
+                    [player_o_wallet["pubKeyHex"], None],
+                    provider, player_o_wallet["signer"],
+                    CallOptions(satoshis=pot),
+                )
+                assert joined_txid
+            return contract, pot
 
-        contract.deploy(
-            provider, player_x_wallet["signer"],
-            DeployOptions(satoshis=5000),
-        )
-
-        # Player O joins
-        contract.call(
-            "join",
-            [player_o_wallet["pubKeyHex"], None],
-            provider, player_o_wallet["signer"],
-            CallOptions(satoshis=10000),  # N-027: the join pays the 5000 bet
-        )
-
-        # Another player tries to join again -- status is now 1, assert(status==0) fails
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(_already_joined, deployed):
+            contract, pot = deployed
             contract.call(
                 "join",
                 [intruder_wallet["pubKeyHex"], None],
                 provider, intruder_wallet["signer"],
-                CallOptions(satoshis=15000),  # paid (N-027); rejected by the status guard and by F-0097 (input 2 * bet != bet)
+                CallOptions(satoshis=pot + 5000),
             )
+
+        assert_only_change_rejected(provider, spend, bad=True, good=False, deploy=deploy)

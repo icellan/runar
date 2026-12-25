@@ -12,7 +12,7 @@ The SDK auto-computes Sig params when None is passed.
 import pytest
 
 from conftest import (
-    assert_node_rejected,
+    assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet, create_wallet,
 )
 from runar.sdk import RunarContract, DeployOptions, CallOptions
@@ -147,18 +147,17 @@ class TestFungibleToken:
 
         contract.deploy(provider, owner_wallet["signer"], DeployOptions(satoshis=5000))
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(signer):
             contract.call(
                 "send",
                 [None, recipient["pubKeyHex"], 5000],
-                provider, wrong_wallet["signer"],
+                provider, signer,
                 options=CallOptions(outputs=[
                     {"satoshis": 5000, "state": {"owner": recipient["pubKeyHex"], "balance": 1000, "mergeBalance": 0}},
                 ]),
             )
+
+        assert_only_change_rejected(provider, spend, bad=wrong_wallet["signer"], good=owner_wallet["signer"])
 
     def test_transfer(self):
         """Transfer using SDK multi-output support: split 1 UTXO into 2 outputs."""
@@ -214,7 +213,11 @@ class TestFungibleToken:
         assert len(call_txid) == 64
 
     def test_merge_inflated_total(self):
-        """Attacker claims inflated otherBalance. hashOutputs mismatch should reject."""
+        """Attacker claims an inflated otherBalance. The companion-parent balance check should reject.
+
+        Args and claimed output agree with each other, so hashOutputs matches on
+        input 0; assert(otherPrimary + otherMerge === otherBalance) is what fails.
+        """
         artifact = compile_contract("examples/ts/token-ft/FungibleTokenExample.runar.ts")
         provider = create_provider()
         owner_wallet = create_funded_wallet(provider)
@@ -228,23 +231,29 @@ class TestFungibleToken:
 
         parent1, parent2, utxo2 = _merge_parents(provider, contract1, contract2)
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # Each input claims the other's balance; the honest claims are 600 and 400.
+        def spend(claimed):
             contract1.call(
                 "merge",
-                [None, 1600, None, parent2, 4000],
+                [None, claimed, None, parent2, 4000],
                 provider, owner_wallet["signer"],
                 options=CallOptions(
                     additional_contract_inputs=[utxo2],
-                    additional_contract_input_args=[[None, 1400, None, parent1, 4000]],
-                    outputs=[{"satoshis": 4000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 400, "mergeBalance": 1600}}],
+                    additional_contract_input_args=[[None, claimed - 200, None, parent1, 4000]],
+                    outputs=[{"satoshis": 4000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 400, "mergeBalance": claimed}}],
                 ),
             )
 
+        assert_only_change_rejected(provider, spend, bad=1600, good=600)
+
     def test_merge_deflated(self):
-        """Negative otherBalance fails assert(otherBalance >= 0)."""
+        """Attacker claims a deflated otherBalance (negative on input 1).
+
+        assert(otherBalance >= 0) fires on input 1 but cannot be isolated: the
+        companion balance is decoded as unsigned, so a negative claim always fails
+        assert(otherPrimary + otherMerge === otherBalance) as well, and input 0
+        fails that check on its own.
+        """
         artifact = compile_contract("examples/ts/token-ft/FungibleTokenExample.runar.ts")
         provider = create_provider()
         owner_wallet = create_funded_wallet(provider)
@@ -258,20 +267,20 @@ class TestFungibleToken:
 
         parent1, parent2, utxo2 = _merge_parents(provider, contract1, contract2)
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # Each input claims the other's balance; the honest claims are 600 and 400.
+        def spend(claimed):
             contract1.call(
                 "merge",
-                [None, 100, None, parent2, 4000],
+                [None, claimed, None, parent2, 4000],
                 provider, owner_wallet["signer"],
                 options=CallOptions(
                     additional_contract_inputs=[utxo2],
-                    additional_contract_input_args=[[None, -100, None, parent1, 4000]],
-                    outputs=[{"satoshis": 4000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 400, "mergeBalance": 100}}],
+                    additional_contract_input_args=[[None, claimed - 200, None, parent1, 4000]],
+                    outputs=[{"satoshis": 4000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 400, "mergeBalance": claimed}}],
                 ),
             )
+
+        assert_only_change_rejected(provider, spend, bad=100, good=600)
 
     def test_merge_zero_balance(self):
         """Edge case: one zero-balance UTXO merged with a non-zero one. Should succeed."""
@@ -317,20 +326,19 @@ class TestFungibleToken:
 
         parent1, parent2, utxo2 = _merge_parents(provider, contract1, contract2)
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(signer):
             contract1.call(
                 "merge",
                 [None, 600, None, parent2, 4000],
-                provider, wrong_wallet["signer"],
+                provider, signer,
                 options=CallOptions(
                     additional_contract_inputs=[utxo2],
                     additional_contract_input_args=[[None, 400, None, parent1, 4000]],
                     outputs=[{"satoshis": 4000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 400, "mergeBalance": 600}}],
                 ),
             )
+
+        assert_only_change_rejected(provider, spend, bad=wrong_wallet["signer"], good=owner_wallet["signer"])
 
     def test_transfer_exact_balance(self):
         """Transfer entire balance to recipient. Should produce 1 output (no change)."""
@@ -369,20 +377,19 @@ class TestFungibleToken:
         ])
         contract.deploy(provider, owner_wallet["signer"], DeployOptions(satoshis=5000))
 
-        # Claim recipient gets 800, sender keeps 500 = 1300 total (inflated from 1000)
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # Recipient gets 800; the sender keeping 500 makes 1300 (inflated from 1000).
+        def spend(sender_keeps):
             contract.call(
                 "transfer",
                 [None, recipient["pubKeyHex"], 800, 2000],
                 provider, owner_wallet["signer"],
                 options=CallOptions(outputs=[
                     {"satoshis": 2000, "state": {"owner": recipient["pubKeyHex"], "balance": 800, "mergeBalance": 0}},
-                    {"satoshis": 2000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 500, "mergeBalance": 0}},
+                    {"satoshis": 2000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": sender_keeps, "mergeBalance": 0}},
                 ]),
             )
+
+        assert_only_change_rejected(provider, spend, bad=500, good=200)
 
     def test_transfer_deflated_balance(self):
         """Attacker deflates output balances to steal tokens. Should be rejected."""
@@ -397,20 +404,19 @@ class TestFungibleToken:
         ])
         contract.deploy(provider, owner_wallet["signer"], DeployOptions(satoshis=5000))
 
-        # Claim recipient gets 300, sender keeps 200 = 500 total (deflated from 1000)
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        # Recipient gets 300; the sender keeping 200 makes 500 (deflated from 1000).
+        def spend(sender_keeps):
             contract.call(
                 "transfer",
                 [None, recipient["pubKeyHex"], 300, 2000],
                 provider, owner_wallet["signer"],
                 options=CallOptions(outputs=[
                     {"satoshis": 2000, "state": {"owner": recipient["pubKeyHex"], "balance": 300, "mergeBalance": 0}},
-                    {"satoshis": 2000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 200, "mergeBalance": 0}},
+                    {"satoshis": 2000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": sender_keeps, "mergeBalance": 0}},
                 ]),
             )
+
+        assert_only_change_rejected(provider, spend, bad=200, good=700)
 
     def test_transfer_zero_amount_rejected(self):
         """Transfer of zero amount should fail assert(amount > 0)."""
@@ -425,19 +431,18 @@ class TestFungibleToken:
         ])
         contract.deploy(provider, owner_wallet["signer"], DeployOptions(satoshis=5000))
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(amount):
             contract.call(
                 "transfer",
-                [None, recipient["pubKeyHex"], 0, 2000],
+                [None, recipient["pubKeyHex"], amount, 2000],
                 provider, owner_wallet["signer"],
                 options=CallOptions(outputs=[
-                    {"satoshis": 2000, "state": {"owner": recipient["pubKeyHex"], "balance": 0, "mergeBalance": 0}},
-                    {"satoshis": 2000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 1000, "mergeBalance": 0}},
+                    {"satoshis": 2000, "state": {"owner": recipient["pubKeyHex"], "balance": amount, "mergeBalance": 0}},
+                    {"satoshis": 2000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 1000 - amount, "mergeBalance": 0}},
                 ]),
             )
+
+        assert_only_change_rejected(provider, spend, bad=0, good=1)
 
     def test_transfer_exceeds_balance_rejected(self):
         """Transfer exceeding balance should fail assert(amount <= totalBalance)."""
@@ -452,18 +457,17 @@ class TestFungibleToken:
         ])
         contract.deploy(provider, owner_wallet["signer"], DeployOptions(satoshis=5000))
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(amount):
             contract.call(
                 "transfer",
-                [None, recipient["pubKeyHex"], 2000, 2000],
+                [None, recipient["pubKeyHex"], amount, 2000],
                 provider, owner_wallet["signer"],
                 options=CallOptions(outputs=[
-                    {"satoshis": 2000, "state": {"owner": recipient["pubKeyHex"], "balance": 2000, "mergeBalance": 0}},
+                    {"satoshis": 2000, "state": {"owner": recipient["pubKeyHex"], "balance": amount, "mergeBalance": 0}},
                 ]),
             )
+
+        assert_only_change_rejected(provider, spend, bad=1001, good=1000)
 
     def test_transfer_wrong_signer(self):
         """Wrong signer tries to transfer. Should fail checkSig."""
@@ -477,16 +481,15 @@ class TestFungibleToken:
         contract = RunarContract(artifact, [owner_wallet["pubKeyHex"], 1000, 0, token_id_hex])
         contract.deploy(provider, owner_wallet["signer"], DeployOptions(satoshis=5000))
 
-        # A negative test must prove the NODE refused this spend, and why:
-        # an accepted tx whose confirming mine fails also raises after a
-        # broadcast (GK-BUG-004). See conftest.assert_node_rejected.
-        with assert_node_rejected(provider):
+        def spend(signer):
             contract.call(
                 "transfer",
                 [None, recipient["pubKeyHex"], 300, 2000],
-                provider, wrong_wallet["signer"],
+                provider, signer,
                 options=CallOptions(outputs=[
                     {"satoshis": 2000, "state": {"owner": recipient["pubKeyHex"], "balance": 300, "mergeBalance": 0}},
                     {"satoshis": 2000, "state": {"owner": owner_wallet["pubKeyHex"], "balance": 700, "mergeBalance": 0}},
                 ]),
             )
+
+        assert_only_change_rejected(provider, spend, bad=wrong_wallet["signer"], good=owner_wallet["signer"])
