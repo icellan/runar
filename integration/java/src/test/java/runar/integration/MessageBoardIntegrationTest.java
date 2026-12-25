@@ -76,12 +76,8 @@ class MessageBoardIntegrationTest extends IntegrationBase {
 
         ArrayList<Object> args = new ArrayList<>();
         args.add(null);
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("burn", args, null, provider, attacker.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        NodeRejection.assertOnlyChangeRejected(provider, attacker, owner, signer ->
+            contract.call("burn", args, null, provider, signer.signer()));
     }
 
     @Test

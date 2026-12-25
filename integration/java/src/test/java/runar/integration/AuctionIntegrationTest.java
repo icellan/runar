@@ -108,15 +108,11 @@ class AuctionIntegrationTest extends IntegrationBase {
 
         java.util.ArrayList<Object> args = new java.util.ArrayList<>();
         args.add(null);
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
+        NodeRejection.assertOnlyChangeRejected(provider, attacker, auctioneer, signer ->
             contract.callWithOptions(
                 "close", args, new CallOptions(null, null, null, 1),
-                provider, attacker.signer()
-            ),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+                provider, signer.signer()
+            ));
     }
 
     @Test

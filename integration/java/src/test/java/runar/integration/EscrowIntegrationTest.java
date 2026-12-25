@@ -2,6 +2,7 @@ package runar.integration;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -86,34 +87,38 @@ class EscrowIntegrationTest extends IntegrationBase {
     }
 
     @Test
-    @DisplayName("wrong signer rejected by the node (unilateral release)")
+    @DisplayName("release rejected by the node when either signature is wrong")
     void wrongSignerRejected() {
         RunarArtifact artifact = ContractCompiler.compileRelative(
             "examples/ts/escrow/Escrow.runar.ts"
         );
 
         RpcProvider provider = new RpcProvider(rpc);
-        IntegrationWallet buyer = IntegrationWallet.createFunded(rpc, 1.0);
-        IntegrationWallet seller = IntegrationWallet.createFunded(rpc, 1.0);
-        IntegrationWallet arbiter = IntegrationWallet.createFunded(rpc, 1.0);
-        IntegrationWallet attacker = IntegrationWallet.createFunded(rpc, 1.0);
+        IntegrationWallet buyer = IntegrationWallet.create();
+        IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
+        IntegrationWallet stranger = IntegrationWallet.create();
 
-        RunarContract contract = new RunarContract(
-            artifact,
-            List.of(buyer.pubKeyHex(), seller.pubKeyHex(), arbiter.pubKeyHex())
-        );
-        contract.deploy(provider, buyer.signer(), 5_000L);
-
-        // Attacker has none of the registered pubkeys — release must fail.
+        // release needs BOTH the seller and the arbiter signature. One signer
+        // produces both; an attacker who is neither left both checkSig guards
+        // failing, so the second was never shown to matter. Each entry gets
+        // exactly one key wrong: the seller's, then the arbiter's.
+        // The keys are constructor arguments, so each spend deploys its own contract.
+        Function<List<String>, RunarContract> lockTo = keys -> {
+            RunarContract contract = new RunarContract(
+                artifact, List.of(buyer.pubKeyHex(), keys.get(0), keys.get(1))
+            );
+            contract.deploy(provider, wallet.signer(), 5_000L);
+            return contract;
+        };
+        String mine = wallet.pubKeyHex();
+        String theirs = stranger.pubKeyHex();
         List<Object> args = new ArrayList<>();
         args.add(null);
         args.add(null);
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("release", args, null, provider, attacker.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        for (List<String> bad : List.of(List.of(theirs, mine), List.of(mine, theirs))) {
+            NodeRejection.assertOnlyChangeRejected(provider, bad, List.of(mine, mine), lockTo, contract ->
+                contract.call("release", args, null, provider, wallet.signer()));
+        }
     }
 
     @Test

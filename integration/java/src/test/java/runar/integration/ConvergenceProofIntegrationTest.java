@@ -84,14 +84,10 @@ class ConvergenceProofIntegrationTest extends IntegrationBase {
         RunarContract contract = new RunarContract(a, List.of(td[0], td[1]));
         contract.deploy(provider, wallet.signer(), 5_000L);
 
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
+        NodeRejection.assertOnlyChangeRejected(provider, new BigInteger(td[3]), new BigInteger(td[2]), delta ->
             contract.call(
-                "proveConvergence", List.of(new BigInteger(td[3])), null, provider, wallet.signer()
-            ),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+                "proveConvergence", List.of(delta), null, provider, wallet.signer()
+            ));
     }
 
     @Test

@@ -1,9 +1,9 @@
 package runar.integration;
 
 import java.math.BigInteger;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -113,14 +113,8 @@ class CounterIntegrationTest extends IntegrationBase {
         );
         contract.deploy(provider, wallet.signer(), 5_000L);
 
-        Map<String, Object> badState = new HashMap<>();
-        badState.put("count", BigInteger.valueOf(99));
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("increment", List.of(), badState, provider, wallet.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        NodeRejection.assertOnlyChangeRejected(provider, 99L, 1L, count ->
+            contract.call("increment", List.of(), Map.of("count", BigInteger.valueOf(count)), provider, wallet.signer()));
     }
 
     @Test
@@ -133,17 +127,16 @@ class CounterIntegrationTest extends IntegrationBase {
         RpcProvider provider = new RpcProvider(rpc);
         IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
 
-        RunarContract contract = new RunarContract(
-            artifact, List.of(BigInteger.ZERO)
-        );
-        contract.deploy(provider, wallet.signer(), 5_000L);
-
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("decrement", List.of(), null, provider, wallet.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        // The input is fixed at deploy, so each spend deploys its own contract.
+        Function<BigInteger, RunarContract> startCount = count -> {
+            RunarContract contract = new RunarContract(artifact, List.of(count));
+            contract.deploy(provider, wallet.signer(), 5_000L);
+            return contract;
+        };
+        // The SDK claims the honest count - 1 as the next state in both spends,
+        // so only assert(count > 0) can refuse 0.
+        NodeRejection.assertOnlyChangeRejected(provider, BigInteger.ZERO, BigInteger.ONE, startCount, contract ->
+            contract.call("decrement", List.of(), null, provider, wallet.signer()));
     }
 
     @Test

@@ -76,7 +76,7 @@ class OraclePriceFeedIntegrationTest extends IntegrationBase {
     }
 
     @Test
-    @DisplayName("settle with price below 50000 threshold rejected")
+    @DisplayName("settle at the 50000 threshold rejected, just above it accepted")
     void settleBelowThresholdRejected() {
         RunarArtifact a = ContractCompiler.compileRelative(SOURCE);
         RpcProvider provider = new RpcProvider(rpc);
@@ -87,24 +87,20 @@ class OraclePriceFeedIntegrationTest extends IntegrationBase {
         ));
         contract.deploy(provider, receiver.signer(), 5_000L);
 
-        long price = 49999L;
-        byte[] msg = RabinHelpers.num2binLE(price, 8);
-        RabinHelpers.Signature sig = RabinHelpers.sign(msg);
-
-        ArrayList<Object> args = new ArrayList<>();
-        args.add(BigInteger.valueOf(price));
-        args.add(sig.sig());
-        // Padding must be pushed as a script-number (it feeds OP_ADD inside
-        // verifyRabinSig). Mirrors the Go integration test's
-        // EncodePushBigInt(rabinSig.Padding).
-        args.add(sig.padding());
-        args.add(null);
-        // A negative test must prove the NODE rejected this spend: an
-        // exception plus a moved broadcast counter is not enough, because an
-        // ACCEPTED tx whose confirming mine fails throws too (GK-BUG-004).
-        NodeRejection.assertNodeRejected(provider, () ->
-            contract.call("settle", args, null, provider, receiver.signer()),
-            NodeRejection.SCRIPT_VERIFY_FAILED);
+        // The oracle genuinely signs each price, so only assert(price > 50000)
+        // can refuse the bad one; the two prices are the two sides of it.
+        NodeRejection.assertOnlyChangeRejected(provider, 50_000L, 50_001L, price -> {
+            RabinHelpers.Signature sig = RabinHelpers.sign(RabinHelpers.num2binLE(price, 8));
+            ArrayList<Object> args = new ArrayList<>();
+            args.add(BigInteger.valueOf(price));
+            args.add(sig.sig());
+            // Padding must be pushed as a script-number (it feeds OP_ADD inside
+            // verifyRabinSig). Mirrors the Go integration test's
+            // EncodePushBigInt(rabinSig.Padding).
+            args.add(sig.padding());
+            args.add(null);
+            contract.call("settle", args, null, provider, receiver.signer());
+        });
     }
 
     @Test

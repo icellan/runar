@@ -2,12 +2,15 @@ package runar.integration.helpers;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.function.ThrowingConsumer;
 
 import runar.integration.helpers.RpcProvider.BroadcastKind;
 import runar.integration.helpers.RpcProvider.BroadcastOutcome;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -42,6 +45,43 @@ public final class NodeRejection {
         check(log.subList(before, log.size()), reason).ifPresent(why ->
             fail("not a node rejection: " + why + "; call error: " + e));
         return e;
+    }
+
+    /**
+     * Pairs a negative with an accepted control that differs in ONE input
+     * (F-0259). {@code spend} builds and broadcasts the spend from the one input
+     * under test: the node must refuse {@code bad} and must then accept
+     * {@code good}.
+     *
+     * <p>The node reports every failing guard with the same text, so
+     * {@link #assertNodeRejected} alone passes when the spend is refused for a
+     * reason the test never meant (a malformed unlock, a second guard). The
+     * accepted control rules out everything the two spends share. It cannot rule
+     * out two guards that read the SAME input, so choose a {@code bad} value that
+     * violates only the guard named by the test.
+     */
+    public static <V> void assertOnlyChangeRejected(RpcProvider provider, V bad, V good, ThrowingConsumer<V> spend) {
+        assertOnlyChangeRejected(provider, bad, good, Function.identity(), spend);
+    }
+
+    /**
+     * As above, for an input fixed at deploy time: {@code deploy} runs before the
+     * node is asked to refuse anything, and {@code spend} receives its result.
+     */
+    public static <V, D> void assertOnlyChangeRejected(
+        RpcProvider provider, V bad, V good, Function<V, D> deploy, ThrowingConsumer<D> spend
+    ) {
+        D refused = deploy.apply(bad);
+        assertNodeRejected(provider, () -> spend.accept(refused), SCRIPT_VERIFY_FAILED);
+
+        D accepted = deploy.apply(good);
+        int before = provider.broadcastLog().size();
+        assertDoesNotThrow(() -> spend.accept(accepted),
+            "the control must be accepted, or the rejection proves nothing");
+        List<BroadcastOutcome> log = provider.broadcastLog();
+        if (log.size() == before || log.get(log.size() - 1).kind() != BroadcastKind.ACCEPTED) {
+            fail("the control never had a spend accepted by the node: " + log.subList(before, log.size()));
+        }
     }
 
     /**
