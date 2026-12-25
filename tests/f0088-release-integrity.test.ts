@@ -367,7 +367,10 @@ describe('F-0088 (a): release.sh refuses an unreleasable checkout before anythin
     expect(res.log).toMatch(/^git (-C \S+ )?commit\b/m);
     expect(res.log).toMatch(/^git (-C \S+ )?tag v9\.9\.9$/m);
     expect(res.log).toMatch(/^git (-C \S+ )?tag compilers\/go\/v9\.9\.9$/m);
-    expect(res.log).toMatch(/^git (-C \S+ )?push origin v9\.9\.9 compilers\/go\/v9\.9\.9 packages\/runar-go\/v9\.9\.9$/m);
+    // F-0297: one atomic push, to the upstream branch, with full ref names.
+    expect(res.log.match(/^git (-C \S+ )?push\b.*$/gm)).toEqual([
+      'git push --atomic --no-follow-tags origin HEAD:refs/heads/main refs/tags/v9.9.9 refs/tags/compilers/go/v9.9.9 refs/tags/packages/runar-go/v9.9.9',
+    ]);
     expect(res.log).toMatch(/^pnpm -r publish\b/m);
     expect(git(r.work, 'tag', '-l')).toBe(['compilers/go/v9.9.9', 'packages/runar-go/v9.9.9', 'v9.9.9'].join('\n'));
   });
@@ -401,7 +404,7 @@ describe('F-0088 (a): release.sh refuses an unreleasable checkout before anythin
       at(/^pnpm run build/m),
       at(/^git (-C \S+ )?commit\b/m),
       at(/^git (-C \S+ )?tag v9\.9\.9$/m),
-      at(/^git push$/m),
+      at(/^git push --atomic .* HEAD:refs\/heads\/main /m),
       at(/^pnpm -r publish\b/m),
     ];
     expect(order.every((i) => i >= 0), res.log).toBe(true);

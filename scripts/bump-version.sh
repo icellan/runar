@@ -730,7 +730,7 @@ bump_version() {
   git -C "$ROOT" tag "v$NEW"
   echo "  ✓ committed and tagged v$NEW"
   echo ""
-  echo "Push with:  git push origin main --tags"
+  echo "Finish the release with:  ./scripts/release.sh $NEW"
 }
 
 # --- Entry point ---

@@ -16,6 +16,16 @@ set -euo pipefail
 # release is worse than no release: the tag exists on one machine only, and the
 # next attempt trips over it again.
 #
+# --- All refs or none, and resumable (F-0297) --------------------------------
+# The branch and the three release tags go out in ONE `git push --atomic` to the
+# remote and branch Step 0 verified, so a rejected ref leaves the remote as it
+# was. There is no non-atomic fallback: a remote without atomic support refuses
+# the push. If a release stops after the bump was committed, run the same
+# command again. With package.json already at <new-version> the bump is not
+# repeated; Step 0 instead requires HEAD to be that bump commit, at its upstream
+# or exactly one commit ahead of it, and every release tag that already exists,
+# locally or on the remote, to name HEAD. Anything else is refused.
+#
 # --- Verification gate -------------------------------------------------------
 # Nothing is committed, tagged, pushed or published until every gate has
 # passed. The gates run FIRST, before bump-version.sh mutates anything, so a
@@ -91,6 +101,8 @@ DRY_RUN=""
 CHECK=""
 SKIP_TESTS=""
 PUBLISH_ARGS=()
+RESUME=""
+BARE_CHECK=""
 NEW=""
 
 # RUNAR_RELEASE_ROOT exists for the sourced-library path below, where $0 is
@@ -203,16 +215,39 @@ gate_native_outputs() {
 #     commits ship; behind means `git push` is rejected AFTER bump-version.sh
 #     has already committed and tagged locally (the half-finished release the
 #     composition contract above warns about);
-#   * no v$NEW / Go-module tag yet: bump-version.sh would commit, then die on
-#     `git tag`.
+#   * no v$NEW / Go-module tag yet, here or on the remote: bump-version.sh would
+#     commit, then die on `git tag`, or the push would be rejected.
+# When resuming (see the top of this file) HEAD is the bump commit instead, and
+# the tags may exist if they name it.
 # Runs first, under --skip-tests too: it is integrity, not a test gate.
 RELEASE_BRANCH="${RUNAR_RELEASE_BRANCH:-main}"
 
+# Where the release is pushed. Step 0 replaces these with the branch's
+# configured upstream; the defaults only label a --dry-run plan.
+RELEASE_REMOTE=origin
+RELEASE_REF="refs/heads/$RELEASE_BRANCH"
+RELEASE_HEAD=""
+RELEASE_UPSTREAM=""
+
+release_tags() {
+  printf '%s\n' "v$1" "compilers/go/v$1" "packages/runar-go/v$1"
+}
+
+# ls_remote_commit <ls-remote output> <refname>: the commit it names there, or
+# nothing. An annotated tag is listed twice; the peeled `^{}` line has its commit.
+ls_remote_commit() {
+  printf '%s\n' "$1" | awk -v ref="$2" '$2 == ref { sha = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : sha) }'
+}
+
 gate_release_checkout() {
   local new="$1"
-  local dirty branch remote head upstream t
+  local dirty branch remote ref urls remote_refs head upstream t sha
   if [ -n "$DRY_RUN" ]; then
-    echo "[dry-run] git fetch, then require: clean tree, branch $RELEASE_BRANCH, HEAD == its upstream, no v$new tags  # abort otherwise"
+    if [ -n "$RESUME" ]; then
+      echo "[dry-run] git fetch, then require: clean tree, branch $RELEASE_BRANCH, HEAD is the v$new bump commit, at its upstream or one ahead, existing v$new tags name HEAD  # abort otherwise"
+    else
+      echo "[dry-run] git fetch, then require: clean tree, branch $RELEASE_BRANCH, HEAD == its upstream, no v$new tags  # abort otherwise"
+    fi
     return 0
   fi
   if ! dirty=$(git -C "$ROOT" status --porcelain); then
@@ -232,30 +267,104 @@ gate_release_checkout() {
     return 1
   fi
   remote=$(git -C "$ROOT" config "branch.$branch.remote" || true)
-  if [ -z "$remote" ] || ! git -C "$ROOT" rev-parse --verify --quiet '@{upstream}' >/dev/null; then
+  ref=$(git -C "$ROOT" config "branch.$branch.merge" || true)
+  # A remote of `.` is another branch of this checkout, not a published upstream.
+  if [ -z "$remote" ] || [ "$remote" = "." ] || [ -z "$ref" ] || ! git -C "$ROOT" rev-parse --verify --quiet '@{upstream}' >/dev/null; then
     echo "FAIL: branch '$branch' has no upstream; the release would push and tag an unpublished commit." >&2
+    return 1
+  fi
+  urls=$(git -C "$ROOT" remote get-url --push --all "$remote")
+  if [ "$(printf '%s\n' "$urls" | wc -l | tr -d ' ')" -ne 1 ]; then
+    echo "FAIL: remote '$remote' has more than one push URL; one push cannot update them all or none." >&2
     return 1
   fi
   if ! git -C "$ROOT" fetch --quiet "$remote"; then
     echo "FAIL: could not fetch '$remote' to compare HEAD with its upstream." >&2
     return 1
   fi
+  # The push URL may differ from the fetch URL; ask the one that gets the refs.
+  if ! remote_refs=$(git -C "$ROOT" ls-remote "$urls"); then
+    echo "FAIL: could not list the refs of '$remote' at its push URL." >&2
+    return 1
+  fi
   head=$(git -C "$ROOT" rev-parse HEAD)
   upstream=$(git -C "$ROOT" rev-parse '@{upstream}')
-  if [ "$head" != "$upstream" ]; then
+  if [ "$(ls_remote_commit "$remote_refs" "$ref")" != "$upstream" ]; then
+    echo "FAIL: $ref at the push URL of '$remote' is not the fetched upstream ($upstream)." >&2
+    return 1
+  fi
+  if [ -n "$RESUME" ]; then
+    if [ "$(git -C "$ROOT" log -1 --format=%s HEAD)" != "chore: bump all compiler and package versions to $new" ]; then
+      echo "FAIL: package.json is already at $new, but HEAD ($head) is not the version-bump commit." >&2
+      echo "      Only a release that stopped after its own bump can be resumed." >&2
+      return 1
+    fi
+    if [ "$head" != "$upstream" ] && [ "$(git -C "$ROOT" rev-parse 'HEAD^')" != "$upstream" ]; then
+      echo "FAIL: the v$new bump commit ($head) is neither its upstream nor directly on top of it ($upstream)." >&2
+      echo "      If v$new is already pushed, check out the tag and run scripts/publish-all.sh." >&2
+      echo "      If it is not, drop the bump commit and its local tags, pull, and release again." >&2
+      return 1
+    fi
+  elif [ "$head" != "$upstream" ]; then
     echo "FAIL: HEAD ($head) is not its upstream ($upstream)." >&2
     echo "      Pull or push first; release only a commit the upstream already has." >&2
     return 1
   fi
   # A bare `--check` labels its plan with the current, already-released
-  # version, whose tags exist by design; only a real target must be untagged.
-  for t in "v$new" "compilers/go/v$new" "packages/runar-go/v$new"; do
-    if { [ -z "$CHECK" ] || [ "$new" != "$OLD" ]; } && git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$t" >/dev/null; then
-      echo "FAIL: tag $t already exists." >&2
-      return 1
-    fi
-  done
-  echo "  ok: clean $RELEASE_BRANCH at $head, in sync with its upstream, no v$new tags"
+  # version, whose tags exist by design; only a real target is checked.
+  if [ -z "$BARE_CHECK" ]; then
+    for t in $(release_tags "$new"); do
+      for sha in "$(git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$t^{commit}" || true)" \
+                 "$(ls_remote_commit "$remote_refs" "refs/tags/$t")"; do
+        [ -n "$sha" ] || continue
+        if [ -z "$RESUME" ]; then
+          echo "FAIL: tag $t already exists (at $sha)." >&2
+          return 1
+        elif [ "$sha" != "$head" ]; then
+          echo "FAIL: tag $t names $sha, not HEAD ($head); this is not the release being resumed." >&2
+          return 1
+        fi
+      done
+    done
+  fi
+  RELEASE_REMOTE="$remote"
+  RELEASE_REF="$ref"
+  RELEASE_HEAD="$head"
+  RELEASE_UPSTREAM="$upstream"
+  if [ -n "$RESUME" ]; then
+    echo "  ok: resuming v$new: clean $RELEASE_BRANCH at its bump commit $head, existing v$new tags name it"
+  else
+    echo "  ok: clean $RELEASE_BRANCH at $head, in sync with its upstream, no v$new tags"
+  fi
+}
+
+# The gates between Step 0 and the bump take long. Look again right before the
+# first mutation: a branch that moved would have the push rejected with the bump
+# already committed locally.
+gate_checkout_unmoved() {
+  if [ -n "$DRY_RUN" ]; then
+    echo "[dry-run] git fetch, then require: HEAD and its upstream unchanged since Step 0  # abort otherwise"
+    return 0
+  fi
+  if ! git -C "$ROOT" fetch --quiet "$RELEASE_REMOTE"; then
+    echo "FAIL: could not fetch '$RELEASE_REMOTE' again before the bump." >&2
+    return 1
+  fi
+  if [ "$(git -C "$ROOT" rev-parse HEAD)" != "$RELEASE_HEAD" ] || [ "$(git -C "$ROOT" rev-parse '@{upstream}')" != "$RELEASE_UPSTREAM" ]; then
+    echo "FAIL: HEAD or its upstream moved while the gates ran; they verified $RELEASE_HEAD." >&2
+    echo "      Nothing was committed or tagged. Start the release again." >&2
+    return 1
+  fi
+}
+
+# Create a release tag on HEAD. When resuming it may exist; Step 0 has then
+# checked that it names HEAD.
+create_tag() {
+  if [ -n "$RESUME" ] && git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$1" >/dev/null; then
+    echo "  tag $1 already exists on HEAD"
+  else
+    mutate git tag "$1"
+  fi
 }
 
 # --- Gate: 7-tier golden conformance ----------------------------------------
@@ -451,6 +560,7 @@ NEW="${NEW#v}"
 if [ -z "$NEW" ]; then
   if [ -n "$CHECK" ]; then
     NEW="$OLD"
+    BARE_CHECK=1
   else
     usage >&2
     exit 1
@@ -474,7 +584,15 @@ if [ -n "$NEW_HAS_NEWLINE" ] || ! printf '%s\n' "$NEW" | grep -Eq "$SEMVER_ERE";
   exit 1
 fi
 
+# The target version is already in the checkout: finish that release (F-0297).
+if [ "$NEW" = "$OLD" ] && [ -z "$BARE_CHECK" ]; then
+  RESUME=1
+fi
+
 echo "=== Release v$NEW (current: v$OLD) ==="
+if [ -n "$RESUME" ]; then
+  echo "=== RESUME — package.json is already at $NEW; the bump is not repeated ==="
+fi
 if [ -n "$DRY_RUN" ]; then
   echo "=== DRY RUN — no command below is executed ==="
 fi
@@ -542,21 +660,34 @@ fi
 # bump-version.sh also stages, commits and creates the v$NEW tag. Do not repeat
 # any of those below — see the composition contract at the top of this file.
 echo "--- Step 4: Bump versions (commits and tags v$NEW) ---"
-mutate "$ROOT/scripts/bump-version.sh" "$NEW"
+gate_checkout_unmoved
+if [ -n "$RESUME" ]; then
+  echo "  (resuming: HEAD is already the bump commit)"
+  create_tag "v$NEW"
+else
+  mutate "$ROOT/scripts/bump-version.sh" "$NEW"
+fi
 echo ""
 
 # --- Step 5: Tag the Go modules ----------------------------------------------
 # Go modules are versioned by path-prefixed tags, which bump-version.sh does
 # not create. v$NEW is NOT re-created here; it already exists.
 echo "--- Step 5: Tag Go modules ---"
-mutate git tag "compilers/go/v$NEW"
-mutate git tag "packages/runar-go/v$NEW"
+create_tag "compilers/go/v$NEW"
+create_tag "packages/runar-go/v$NEW"
 echo ""
 
 # --- Step 6: Push ------------------------------------------------------------
+# One atomic push with explicit refs: all four move, or none does.
 echo "--- Step 6: Push ---"
-mutate git push
-mutate git push origin "v$NEW" "compilers/go/v$NEW" "packages/runar-go/v$NEW"
+if ! mutate git push --atomic --no-follow-tags "$RELEASE_REMOTE" "HEAD:$RELEASE_REF" \
+  "refs/tags/v$NEW" "refs/tags/compilers/go/v$NEW" "refs/tags/packages/runar-go/v$NEW"; then
+  echo "FAIL: the push failed. It is atomic: the remote took all release refs or none." >&2
+  echo "      Nothing was published." >&2
+  echo "      The bump commit and tags exist locally. Fix the cause, then run the" >&2
+  echo "      same command again to finish v$NEW." >&2
+  exit 1
+fi
 echo ""
 
 # --- Step 7: Publish ---------------------------------------------------------

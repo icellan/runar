@@ -128,24 +128,25 @@ describe('scripts/release.sh — dry-run command plan', () => {
     expect(steps).toContain(`git tag packages/runar-go/v${VERSION}`);
   });
 
-  it('pushes the branch and all three tags, then publishes, in that order', () => {
-    const pushBranch = indexOfStep(steps, /^git push$/);
-    const pushTags = indexOfStep(steps, /^git push origin /);
+  it('pushes the branch and all three tags in one atomic push, then publishes', () => {
+    // F-0297: this pinned `git push` followed by `git push origin <tags>`, the
+    // two-step push that could leave the branch public without its tags.
+    const pushes = steps.filter((s) => /^git push\b/.test(s));
+    expect(pushes, 'expected exactly one push').toHaveLength(1);
+    const push = steps.indexOf(pushes[0]!);
     // F-0298: the plan also runs `publish-all.sh --preflight`, before the bump.
     const publish = indexOfStep(steps, /scripts\/publish-all\.sh$/);
 
-    expect(pushBranch, 'no `git push` in plan').toBeGreaterThanOrEqual(0);
-    expect(pushTags, 'no tag push in plan').toBeGreaterThanOrEqual(0);
     expect(publish, 'no publish-all.sh in plan').toBeGreaterThanOrEqual(0);
 
-    expect(steps[pushTags]).toContain(`v${VERSION}`);
-    expect(steps[pushTags]).toContain(`compilers/go/v${VERSION}`);
-    expect(steps[pushTags]).toContain(`packages/runar-go/v${VERSION}`);
+    expect(steps[push]).toBe(
+      `git push --atomic --no-follow-tags origin HEAD:refs/heads/main refs/tags/v${VERSION} ` +
+        `refs/tags/compilers/go/v${VERSION} refs/tags/packages/runar-go/v${VERSION}`,
+    );
 
     const bump = indexOfStep(steps, 'scripts/bump-version.sh');
-    expect(bump).toBeLessThan(pushBranch);
-    expect(pushBranch).toBeLessThan(pushTags);
-    expect(pushTags).toBeLessThan(publish);
+    expect(bump).toBeLessThan(push);
+    expect(push).toBeLessThan(publish);
     expect(publish, 'publish must be the last step').toBe(steps.length - 1);
 
     const preflight = indexOfStep(steps, /scripts\/publish-all\.sh --preflight$/);
@@ -173,17 +174,20 @@ describe('scripts/release.sh — dry-run command plan', () => {
 function tagPushProblems(steps: string[], version: string): string[] {
   const problems: string[] = [];
   const goTags = [`compilers/go/v${version}`, `packages/runar-go/v${version}`];
-  const expected = [`v${version}`, ...goTags].sort();
+  // F-0297: the branch travels in the same atomic push, and refs are full names.
+  const expected = ['HEAD:refs/heads/main', ...[`v${version}`, ...goTags].map((t) => `refs/tags/${t}`)].sort();
 
   const pushes = steps
     .map((s, i) => [i, s] as const)
-    .filter(([, s]) => /^git push origin(\s|$)/.test(s));
+    .filter(([, s]) => /^git push(\s|$)/.test(s));
   if (pushes.length !== 1) {
     problems.push(`expected exactly one tag push, found ${pushes.length}`);
     return problems;
   }
   const [pushIdx, pushStep] = pushes[0]!;
-  const refs = pushStep.split(/\s+/).slice(3).sort();
+  const words = pushStep.split(/\s+/).slice(2);
+  if (!words.includes('--atomic')) problems.push('the push is not --atomic');
+  const refs = words.filter((w) => !w.startsWith('--')).slice(1).sort();
   if (JSON.stringify(refs) !== JSON.stringify(expected)) {
     problems.push(`tag push refs [${refs.join(', ')}] != expected [${expected.join(', ')}]`);
   }
@@ -204,8 +208,7 @@ describe('scripts/release.sh — the tag push carries exactly the three release 
     'scripts/bump-version.sh ' + V,
     `git tag compilers/go/v${V}`,
     `git tag packages/runar-go/v${V}`,
-    'git push',
-    `git push origin v${V} compilers/go/v${V} packages/runar-go/v${V}`,
+    `git push --atomic origin HEAD:refs/heads/main refs/tags/v${V} refs/tags/compilers/go/v${V} refs/tags/packages/runar-go/v${V}`,
     'scripts/publish-all.sh',
   ];
 
@@ -218,17 +221,17 @@ describe('scripts/release.sh — the tag push carries exactly the three release 
   it('accepts a well-formed plan whatever the ref order', () => {
     expect(tagPushProblems(good, V)).toEqual([]);
     const reordered = [...good];
-    reordered[4] = `git push origin packages/runar-go/v${V} v${V} compilers/go/v${V}`;
+    reordered[3] = `git push --atomic origin refs/tags/packages/runar-go/v${V} refs/tags/v${V} HEAD:refs/heads/main refs/tags/compilers/go/v${V}`;
     expect(tagPushProblems(reordered, V)).toEqual([]);
   });
 
   it('rejects a push of both Go refs that omits the main release ref', () => {
     const broken = [...good];
-    broken[4] = `git push origin compilers/go/v${V} packages/runar-go/v${V}`;
+    broken[3] = `git push --atomic origin HEAD:refs/heads/main refs/tags/compilers/go/v${V} refs/tags/packages/runar-go/v${V}`;
     // The old assertions (substring checks on the same string) all pass here.
-    expect(broken[4]).toContain(`v${V}`);
-    expect(broken[4]).toContain(`compilers/go/v${V}`);
-    expect(broken[4]).toContain(`packages/runar-go/v${V}`);
+    expect(broken[3]).toContain(`v${V}`);
+    expect(broken[3]).toContain(`compilers/go/v${V}`);
+    expect(broken[3]).toContain(`packages/runar-go/v${V}`);
     const problems = tagPushProblems(broken, V);
     expect(problems.length).toBeGreaterThan(0);
     expect(problems.join('\n')).toMatch(/!= expected/);
@@ -236,23 +239,29 @@ describe('scripts/release.sh — the tag push carries exactly the three release 
 
   it('rejects a push with an extra or duplicated ref', () => {
     const extra = [...good];
-    extra[4] = `${good[4]} v0.0.1`;
+    extra[3] = `${good[3]} refs/tags/v0.0.1`;
     expect(tagPushProblems(extra, V)).not.toEqual([]);
     const dup = [...good];
-    dup[4] = `${good[4]} compilers/go/v${V}`;
+    dup[3] = `${good[3]} refs/tags/compilers/go/v${V}`;
     expect(tagPushProblems(dup, V)).not.toEqual([]);
   });
 
   it('rejects a Go tag created after the push, or never created', () => {
-    const late = [good[0]!, good[2]!, good[3]!, good[4]!, good[1]!, good[5]!];
+    const late = [good[0]!, good[2]!, good[3]!, good[1]!, good[4]!];
     expect(tagPushProblems(late, V).join('\n')).toMatch(/does not precede/);
     const never = good.filter((s) => s !== `git tag packages/runar-go/v${V}`);
     expect(tagPushProblems(never, V).join('\n')).toMatch(/exactly one `git tag packages\/runar-go/);
   });
 
+  it('rejects a push that is not atomic, that omits the branch, or a separate branch push (F-0297)', () => {
+    expect(tagPushProblems(good.map((s) => s.replace(' --atomic', '')), V)).toEqual(['the push is not --atomic']);
+    expect(tagPushProblems(good.map((s) => s.replace(' HEAD:refs/heads/main', '')), V).join('\n')).toMatch(/!= expected/);
+    expect(tagPushProblems([...good.slice(0, 3), 'git push', ...good.slice(3)], V)).not.toEqual([]);
+  });
+
   it('rejects a plan with no tag push, or two', () => {
-    expect(tagPushProblems(good.filter((s) => !s.startsWith('git push origin')), V)).not.toEqual([]);
-    expect(tagPushProblems([...good, good[4]!], V)).not.toEqual([]);
+    expect(tagPushProblems(good.filter((s) => !s.startsWith('git push')), V)).not.toEqual([]);
+    expect(tagPushProblems([...good, good[3]!], V)).not.toEqual([]);
   });
 });
 
@@ -303,7 +312,7 @@ describe('scripts/release.sh — the dry run must not touch git state', () => {
       .filter(([, line]) => !line.trimStart().startsWith('#'))
       // A bare `git push` / `git tag` / `git commit` / `pnpm -r publish` at the
       // start of a statement bypasses the guard and would fire for real.
-      .filter(([, line]) => /(^|;|&&|\|\|)\s*(git\s+(push|tag|commit|add)|pnpm\s+-r\s+publish|cargo\s+publish|npm\s+publish)\b/.test(line));
+      .filter(([, line]) => /(^|;|&&|\|\||!)\s*(git\s+(push|tag|commit|add)|pnpm\s+-r\s+publish|cargo\s+publish|npm\s+publish)\b/.test(line));
     expect(
       offenders.map(([n, l]) => `${n}: ${l.trim()}`),
       'unguarded side-effecting command in release.sh',
@@ -542,11 +551,22 @@ describe('scripts/release.sh — --check', () => {
     // runs the gates for real must not be able to reach a git or publish
     // command.
     const src = readFileSync(RELEASE_SH, 'utf8');
-    const mutating = src.split('\n').filter((l) => /^\s*mutate\s/.test(l));
-    expect(
-      mutating.length,
-      'no mutate-guarded commands found — did the guard get renamed?',
-    ).toBeGreaterThanOrEqual(6);
+    // Named, not counted: a count (it was `>= 6`) says nothing about which
+    // command lost its guard, and F-0297 merged two pushes into one.
+    for (const cmd of [
+      /^\s*mutate "\$ROOT\/scripts\/bump-version\.sh"/m,
+      /^\s*mutate git tag "\$1"/m,
+      /^\s*if ! mutate git push --atomic /m,
+      /^\s*mutate "\$ROOT\/scripts\/publish-all\.sh"/m,
+    ]) {
+      expect(src, `not mutate-guarded: ${cmd}`).toMatch(cmd);
+    }
+    // Every mention of a mutating script outside those lines is the pre-flight.
+    const calls = src
+      .split('\n')
+      .filter((l) => /^[^#]*"\$ROOT\/scripts\/(bump-version|publish-all)\.sh"/.test(l) && !/^\s*mutate /.test(l));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatch(/^gate "\$ROOT\/scripts\/publish-all\.sh" --preflight /);
     expect(src).toMatch(/if \[ -n "\$DRY_RUN" \] \|\| \[ -n "\$CHECK" \]/);
   });
 });
