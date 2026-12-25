@@ -451,62 +451,43 @@ impl<W: WalletClient> Provider for WalletProvider<W> {
     }
 
     fn get_transaction(&self, txid: &str) -> Result<TransactionData, String> {
-        // Check local cache first
-        if let Some(raw) = self.tx_cache.get(txid) {
-            // Best-effort: parse the cached bytes to populate inputs/outputs so
-            // callers (e.g. RunarContract::from_txid indexing tx.outputs[i]) can
-            // find the contract UTXO. Unparseable cache (placeholder/partial hex)
-            // is NOT fatal — fall back to the raw hex with empty inputs/outputs,
-            // preserving the historical cache-hit shape.
-            let (version, inputs, outputs, locktime) = match hex_to_bytes(raw)
-                .and_then(|bytes| oppushtx::parse_raw_tx(&bytes))
-            {
-                Ok(parsed) => {
-                    let inputs = parsed
-                        .inputs
-                        .iter()
-                        .map(|i| {
-                            // Display order = reverse of wire (little-endian) bytes.
-                            let mut disp = i.prev_txid_bytes;
-                            disp.reverse();
-                            TxInput {
-                                txid: bytes_to_hex(&disp),
-                                output_index: i.prev_output_index,
-                                script: bytes_to_hex(&i.script),
-                                sequence: i.sequence,
-                            }
-                        })
-                        .collect();
-                    let outputs = parsed
-                        .outputs
-                        .iter()
-                        .map(|o| TxOutput {
-                            satoshis: o.satoshis as i64,
-                            script: bytes_to_hex(&o.script),
-                        })
-                        .collect();
-                    (parsed.version, inputs, outputs, parsed.locktime)
+        // F-0584: bytes that cannot be fetched, do not hash to `txid` or do not
+        // parse are an error. They used to come back as an empty transaction,
+        // which a caller cannot tell from a real one.
+        let raw = self.get_raw_transaction(txid)?;
+        let parsed = hex_to_bytes(&raw)
+            .and_then(|bytes| oppushtx::parse_raw_tx(&bytes))
+            .map_err(|e| format!("WalletProvider: raw tx for {} did not parse: {}", txid, e))?;
+        let inputs = parsed
+            .inputs
+            .iter()
+            .map(|i| {
+                // Display order = reverse of wire (little-endian) bytes.
+                let mut disp = i.prev_txid_bytes;
+                disp.reverse();
+                TxInput {
+                    txid: bytes_to_hex(&disp),
+                    output_index: i.prev_output_index,
+                    script: bytes_to_hex(&i.script),
+                    sequence: i.sequence,
                 }
-                Err(_) => (1, vec![], vec![], 0),
-            };
-            return Ok(TransactionData {
-                txid: txid.to_string(),
-                version,
-                inputs,
-                outputs,
-                locktime,
-                raw: Some(raw.clone()),
-            });
-        }
-
-        // Minimal fallback
+            })
+            .collect();
+        let outputs = parsed
+            .outputs
+            .iter()
+            .map(|o| TxOutput {
+                satoshis: o.satoshis as i64,
+                script: bytes_to_hex(&o.script),
+            })
+            .collect();
         Ok(TransactionData {
             txid: txid.to_string(),
-            version: 1,
-            inputs: vec![],
-            outputs: vec![],
-            locktime: 0,
-            raw: None,
+            version: parsed.version,
+            inputs,
+            outputs,
+            locktime: parsed.locktime,
+            raw: Some(raw),
         })
     }
 
@@ -524,17 +505,31 @@ impl<W: WalletClient> Provider for WalletProvider<W> {
     }
 
     fn get_raw_transaction(&self, txid: &str) -> Result<String, String> {
-        // Check local cache
+        // Check local cache. Bytes from it or from the overlay must hash to
+        // `txid` (F-0584).
         if let Some(raw) = self.tx_cache.get(txid) {
+            verify_raw_tx_txid(txid, raw, "the cached raw tx")?;
             return Ok(raw.clone());
         }
 
         // Try overlay service if configured
         if let Some(ref overlay_url) = self.overlay_url {
             let url = format!("{}/api/tx/{}/hex", overlay_url, txid);
-            if let Ok(resp) = ureq::get(&url).call() {
-                if let Ok(body) = resp.into_string() {
-                    return Ok(body.trim().to_string());
+            match ureq::get(&url).call() {
+                Ok(resp) => {
+                    let body = resp.into_string().map_err(|e| {
+                        format!("WalletProvider: reading the overlay response for tx {}: {}", txid, e)
+                    })?;
+                    let raw = body.trim();
+                    verify_raw_tx_txid(txid, raw, "the overlay answer")?;
+                    return Ok(raw.to_string());
+                }
+                Err(ureq::Error::Status(404, _)) => {}
+                Err(ureq::Error::Status(code, _)) => {
+                    return Err(format!("WalletProvider: overlay returned HTTP {} for tx {}", code, txid));
+                }
+                Err(e) => {
+                    return Err(format!("WalletProvider: overlay request failed for tx {}: {}", txid, e));
                 }
             }
         }
@@ -840,6 +835,24 @@ fn compute_txid(raw_bytes: &[u8]) -> String {
     bytes_to_hex(&reversed)
 }
 
+/// Refuse `raw_hex` unless it is non-empty hex whose txid is `txid` (F-0584).
+/// The overlay service is untrusted, and the cache can be filled by a path that
+/// did not check. The digits are checked first: `hex_to_bytes` accepts "+f" and
+/// panics on a multi-byte character.
+fn verify_raw_tx_txid(txid: &str, raw_hex: &str, source: &str) -> Result<(), String> {
+    if raw_hex.is_empty() || raw_hex.len() % 2 != 0 || !raw_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("WalletProvider: {} for tx {} is not a non-empty hex string", source, txid));
+    }
+    let got = compute_txid(&hex_to_bytes(raw_hex)?);
+    if got != txid.to_ascii_lowercase() {
+        return Err(format!(
+            "WalletProvider: txid mismatch: {} hashes to {}, requested {}",
+            source, got, txid
+        ));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1090,19 +1103,21 @@ mod tests {
     /// second copy of oppushtx's, with the same `*offset + n > len` check. A
     /// 0xff script-length varint of u64::MAX overflowed that addition (debug
     /// panic; release wrap, then a slice panic), taking down get_transaction
-    /// on a cached raw tx instead of falling back to the empty shape.
-    /// Proves: get_transaction on that hostile cached hex does not panic and
-    /// returns the documented best-effort fallback (no inputs/outputs).
+    /// on a cached raw tx.
+    /// Proves: get_transaction on that hostile cached hex, cached under its own
+    /// txid so that it reaches the parser, does not panic and returns an error
+    /// (F-0584; it used to return an empty transaction).
     /// Does not prove: anything about the network path (no cache hit).
     #[test]
     fn f0328_hostile_varint_in_cached_tx_does_not_panic() {
         let mut provider = provider_for(None, None);
         let hostile = format!("01000000{}{}{}{}", "01", "00".repeat(36), "ff", "ff".repeat(8));
-        provider.cache_tx("aa", &hostile);
-        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.get_transaction("aa")))
+        let txid = compute_txid(&hex_to_bytes(&hostile).unwrap());
+        provider.cache_tx(&txid, &hostile);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.get_transaction(&txid)))
             .expect("get_transaction panicked on a hostile cached varint");
-        let data = out.expect("unparseable cache falls back, not errors");
-        assert!(data.inputs.is_empty() && data.outputs.is_empty());
+        let err = out.err().expect("an unparseable cached tx must be an error");
+        assert!(err.contains("did not parse"), "got: {}", err);
     }
 
     #[test]
@@ -1203,8 +1218,8 @@ mod tests {
             None, None, None, None, None,
         );
 
-        let txid = "aa".repeat(32);
         let raw_hex = "deadbeef";
+        let txid = compute_txid(&hex_to_bytes(raw_hex).unwrap());
         provider.cache_tx(&txid, raw_hex);
 
         let raw = provider.get_raw_transaction(&txid).unwrap();
@@ -1462,15 +1477,16 @@ mod tests {
             None, None, None, None, None,
         );
 
-        let txid = "cc".repeat(32);
-        provider.cache_tx(&txid, "01000000deadbeef");
+        let raw = minimal_raw_tx_hex();
+        let txid = f042_local_txid();
+        provider.cache_tx(&txid, &raw);
         let tx = provider.get_transaction(&txid).unwrap();
         assert_eq!(tx.txid, txid);
-        assert_eq!(tx.raw.as_deref(), Some("01000000deadbeef"));
+        assert_eq!(tx.raw.as_deref(), Some(raw.as_str()));
     }
 
     #[test]
-    fn wallet_provider_get_transaction_fallback() {
+    fn wallet_provider_get_transaction_unknown_is_an_error() {
         let wallet = MockWalletClient::new();
         let provider = WalletProvider::new(
             wallet,
@@ -1481,9 +1497,8 @@ mod tests {
         );
 
         let txid = "dd".repeat(32);
-        let tx = provider.get_transaction(&txid).unwrap();
-        assert_eq!(tx.txid, txid);
-        assert!(tx.raw.is_none());
+        let err = provider.get_transaction(&txid).err().expect("an unknown tx must be an error");
+        assert!(err.contains("not in cache") && err.contains(&txid), "got: {}", err);
     }
 
     // -----------------------------------------------------------------------
@@ -1713,7 +1728,7 @@ mod tests {
     fn r2_get_transaction_populates_inputs_and_outputs_from_cache() {
         let mut provider = provider_with_arc(dead_arc_url());
         let raw = minimal_raw_tx_hex();
-        let txid = "ab".repeat(32);
+        let txid = f042_local_txid();
         provider.cache_tx(&txid, &raw);
 
         let tx = provider.get_transaction(&txid).unwrap();
@@ -1728,16 +1743,15 @@ mod tests {
     }
 
     #[test]
-    fn r2_get_transaction_unparseable_cache_still_returns_raw() {
-        // Best-effort: garbage cached hex is not fatal — raw preserved,
-        // inputs/outputs empty (same shape the pre-existing from_cache test needs).
+    fn r2_get_transaction_unparseable_cache_is_an_error() {
+        // F-0584: this used to return the raw hex with empty inputs/outputs.
+        // Cached under its own txid, so it is the parser that refuses it.
         let mut provider = provider_with_arc(dead_arc_url());
-        let txid = "cd".repeat(32);
-        provider.cache_tx(&txid, "01000000deadbeef");
-        let tx = provider.get_transaction(&txid).unwrap();
-        assert_eq!(tx.raw.as_deref(), Some("01000000deadbeef"));
-        assert!(tx.inputs.is_empty());
-        assert!(tx.outputs.is_empty());
+        let raw = "01000000deadbeef";
+        let txid = compute_txid(&hex_to_bytes(raw).unwrap());
+        provider.cache_tx(&txid, raw);
+        let err = provider.get_transaction(&txid).err().expect("must be an error");
+        assert!(err.contains("did not parse"), "got: {}", err);
     }
 
     // -----------------------------------------------------------------------
@@ -1959,7 +1973,7 @@ mod tests {
         assert!(msg.contains(&foreign), "error {:?} does not mention the foreign txid {:?}", msg, foreign);
         assert!(msg.contains(&local), "error {:?} does not mention the local txid {:?}", msg, local);
         assert!(
-            provider.get_raw_transaction(&foreign).is_err(),
+            provider.tx_cache.is_empty(),
             "N-040: a rejected broadcast must not cache the raw tx under the foreign txid"
         );
     }
