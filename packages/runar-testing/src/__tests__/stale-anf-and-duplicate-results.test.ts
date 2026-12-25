@@ -35,14 +35,19 @@
  * slot NAMES against `results`, and both slots are named `count`, so it is
  * satisfied by coincidentally-equal names and the substitution goes unnoticed.
  *
- * These are asserted at the compiler boundary rather than through a spend,
- * because both are REFUSALS: the correct behaviour is a diagnostic, and there
- * is no script to execute.
+ * P1-2 is asserted at the compiler boundary, because it is a REFUSAL: the
+ * correct behaviour is a diagnostic, and there is no script to execute.
+ *
+ * P1-3 compiles today: the local is renamed (`count@local`), so the two results
+ * no longer share a name. Distinct names do not show that each slot holds the
+ * right VALUE, so F-1549 also spends the script (last describe).
  */
 
 import { describe, it, expect } from 'vitest';
 import { compile, compileFromANF } from 'runar-compiler';
 import { MERGED_LOCAL_TEMP_PREFIX } from 'runar-ir-schema';
+import { RunarContract, MockProvider, LocalSigner } from 'runar-sdk';
+import { PrivateKey } from '@bsv/sdk';
 
 /**
  * A contract whose `if` DOES declare results, so the compiler emits a real
@@ -189,5 +194,85 @@ export class Shadow extends StatefulSmartContract {
       expect(r.diagnostics.map((d) => d.message).join(' '))
         .toMatch(/shadow/i);
     }
+  });
+});
+
+/**
+ * F-1549: the same shape, executed. The original defect replaced the merged
+ * local's value with the property's; `want` is what the script must find in the
+ * LOCAL after the `if`, so every wrong slot has its own wrong `want`.
+ *
+ * Proves: for the TS tier, fold OFF and ON, on `@bsv/sdk`'s strict `Spend`, each
+ * arm accepts the local's own value and rejects the property's value, the
+ * pre-branch local and the other arm's local, and the property write lands in
+ * the continuation only from the arm that makes it.
+ * Does not prove: the other six tiers (they are not run here), or any other
+ * shape in which a local shares a property's name.
+ */
+describe('F-1549: a local shadowing a property keeps its own value, executed', () => {
+  const EXECUTED = `import { StatefulSmartContract, assert } from 'runar-lang';
+
+export class Shadow extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+
+  public go(x: bigint, flag: bigint, want: bigint) {
+    let count: bigint = 1n;
+    if (flag > 0n) { count = x + 1n; this.count = x + 2n; }
+    else { count = x + 3n; }
+    assert(count === want);
+  }
+}
+`;
+  const SEED = 90n;
+  const PRIV = PrivateKey.fromString('b1'.repeat(32), 16);
+
+  async function spend(disableConstantFolding: boolean, args: [bigint, bigint, bigint]): Promise<unknown> {
+    const r = compile(EXECUTED, { fileName: 'Shadow.runar.ts', disableConstantFolding });
+    if (!r.success || !r.artifact) {
+      throw new Error(`compile failed: ${r.diagnostics.map((d) => d.message).join('; ')}`);
+    }
+    const signer = new LocalSigner(PRIV.toString());
+    const provider = new MockProvider();
+    provider.enableBroadcastValidation();
+    provider.addUtxo(await signer.getAddress(), {
+      txid: 'ee'.repeat(32),
+      outputIndex: 0,
+      satoshis: 1_000_000,
+      script: `76a914${PRIV.toPublicKey().toHash('hex') as string}88ac`,
+    });
+    const c = new RunarContract(r.artifact as never, [SEED]);
+    c.connect(provider, signer);
+    await c.deploy({ satoshis: 1000 });
+    await c.call('go', args, { satoshis: 1000 });
+    return (c.state as Record<string, unknown>).count;
+  }
+
+  /** The script itself must refuse: not a compile, SDK or provider error. */
+  const SCRIPT_REFUSAL = /refusing to broadcast invalid transaction[\s\S]*Script evaluation error/;
+
+  describe.each([
+    ['fold OFF', true],
+    ['fold ON', false],
+  ])('%s', (_label, foldOff) => {
+    it('else arm (x=5, flag=0): the local is 8 and the property is untouched', async () => {
+      expect(await spend(foldOff, [5n, 0n, 8n])).toBe(SEED);
+    });
+
+    it('then arm (x=5, flag=1): the local is 6 and the property becomes 7', async () => {
+      expect(await spend(foldOff, [5n, 1n, 6n])).toBe(7n);
+    });
+
+    it.each([
+      ['else arm, the property value', 0n, SEED],
+      ['else arm, the pre-branch local', 0n, 1n],
+      ['else arm, the other arm\'s local', 0n, 6n],
+      ['then arm, the property value just written', 1n, 7n],
+      ['then arm, the old property value', 1n, SEED],
+      ['then arm, the pre-branch local', 1n, 1n],
+      ['then arm, the other arm\'s local', 1n, 8n],
+    ])('rejects %s', async (_name, flag, want) => {
+      await expect(spend(foldOff, [5n, flag, want])).rejects.toThrow(SCRIPT_REFUSAL);
+    });
   });
 });
