@@ -4,7 +4,7 @@
 
 import { Hash, Utils } from '@bsv/sdk';
 import type { LeanCertificate, RunarArtifact } from 'runar-ir-schema';
-import { RunarContract } from './contract.js';
+import { RunarContract, encodeArg } from './contract.js';
 import type { DeployOptions, TransactionData } from './types.js';
 import type { Provider } from './providers/provider.js';
 import type { Signer } from './signers/signer.js';
@@ -408,4 +408,97 @@ export async function deployVerifiedContract(
   }
   const { txid, tx } = await contract.deploy(provider, signer, deployOptions);
   return { contract, txid, tx, certificate, coverageLevel: dep.coverageLevel };
+}
+
+/**
+ * Wave 74: JSON specification consumed directly by `runarVerify --verify-deployed <spec.json>`
+ * (backed by Lean's `DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone`).
+ */
+export interface LeanDeployedVerifySpec {
+  name: string;
+  templateHex: string;
+  deployedHex: string;
+  constructorSlots: Array<{ paramIndex: number; byteOffset: number }>;
+  codeSepIndexSlots: Array<{ byteOffset: number; codeSepIndex: number }>;
+  codePartLenSlots: Array<{ byteOffset: number }>;
+  encodedConstructorArgs: string[];
+  inscription?: { contentType: string; dataHex: string };
+  stateHex?: string;
+  ir?: unknown;
+}
+
+export interface BuildLeanDeployedVerifySpecOptions {
+  /** Override the spec name (defaults to `artifact.contractName`). */
+  name?: string;
+  /** Override `deployedHex` (e.g. to verify an on-chain/external script against the contract). */
+  deployedHex?: string;
+  /** Include `artifact.ir.anf` in the spec when present (defaults to `true`). */
+  includeIr?: boolean;
+}
+
+/**
+ * Wave 74: Build the exact JSON specification consumed by Lean's
+ * `runarVerify --verify-deployed <spec.json>` from a live `RunarContract` instance
+ * and its constructor arguments. Pure and browser-safe (zero Node dependencies).
+ */
+export function buildLeanDeployedVerifySpec(
+  contract: RunarContract,
+  constructorArgs: unknown[],
+  options: BuildLeanDeployedVerifySpecOptions = {},
+): LeanDeployedVerifySpec {
+  const artifact = contract.artifact;
+  const computedDeployed = contract.getLockingScript().toLowerCase();
+  const codePartHex = contract.getCodePartHex().toLowerCase();
+  const deployedHex = (options.deployedHex ?? computedDeployed).toLowerCase();
+
+  let stateHex: string | undefined;
+  if (computedDeployed.length > codePartHex.length && computedDeployed.startsWith(`${codePartHex}6a`)) {
+    stateHex = computedDeployed.slice(codePartHex.length + 2);
+  }
+
+  const ctorSlots = (artifact.constructorSlots ?? []).map((s) => ({
+    paramIndex: s.paramIndex,
+    byteOffset: s.byteOffset,
+  }));
+  const csSlots = (artifact.codeSepIndexSlots ?? []).map((s) => ({
+    byteOffset: s.byteOffset,
+    codeSepIndex: s.codeSepIndex,
+  }));
+  const lenSlots = (artifact.codePartLenSlots ?? []).map((s) => ({
+    byteOffset: s.byteOffset,
+  }));
+
+  const maxParamIdx = ctorSlots.reduce((m, s) => Math.max(m, s.paramIndex), constructorArgs.length - 1);
+  const encodedConstructorArgs: string[] = [];
+  for (let i = 0; i <= maxParamIdx; i++) {
+    if (i < constructorArgs.length && constructorArgs[i] !== undefined) {
+      encodedConstructorArgs.push(encodeArg(constructorArgs[i]).toLowerCase());
+    } else {
+      encodedConstructorArgs.push('00');
+    }
+  }
+
+  const spec: LeanDeployedVerifySpec = {
+    name: options.name ?? artifact.contractName,
+    templateHex: artifact.script.toLowerCase(),
+    deployedHex,
+    constructorSlots: ctorSlots,
+    codeSepIndexSlots: csSlots,
+    codePartLenSlots: lenSlots,
+    encodedConstructorArgs,
+  };
+
+  if (contract.inscription) {
+    spec.inscription = {
+      contentType: contract.inscription.contentType,
+      dataHex: contract.inscription.data.toLowerCase(),
+    };
+  }
+  if (stateHex && stateHex.length > 0) {
+    spec.stateHex = stateHex;
+  }
+  if (options.includeIr !== false && artifact.ir?.anf) {
+    spec.ir = artifact.ir.anf;
+  }
+  return spec;
 }

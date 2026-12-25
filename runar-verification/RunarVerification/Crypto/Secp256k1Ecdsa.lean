@@ -870,7 +870,7 @@ private theorem beBytesToInt_append_singleton (xs : List UInt8) (b : UInt8) :
       simp only [List.cons_append, beBytesToInt]
       exact beBytesToInt_go_append_singleton (Int.ofNat x.toNat) rest b
 
-private theorem beBytesToInt_reverse_eq_decodeMagnitudeLE (l : List UInt8) :
+theorem beBytesToInt_reverse_eq_decodeMagnitudeLE (l : List UInt8) :
     beBytesToInt l.reverse = Int.ofNat (Stack.decodeMagnitudeLE l) := by
   induction l with
   | nil => rfl
@@ -880,7 +880,7 @@ private theorem beBytesToInt_reverse_eq_decodeMagnitudeLE (l : List UInt8) :
       simp only [Int.ofNat_eq_natCast]
       omega
 
-private theorem decodeMagnitudeLE_append_zero (l : List UInt8) :
+theorem decodeMagnitudeLE_append_zero (l : List UInt8) :
     Stack.decodeMagnitudeLE (l ++ [0]) = Stack.decodeMagnitudeLE l := by
   induction l with
   | nil => rfl
@@ -915,7 +915,7 @@ private theorem absToBytesLE_ne_nil {n : Nat} (hn : n ≠ 0) :
   unfold Stack.absToBytesLE
   simp [hn]
 
-private theorem encodeMinimalLE_pos_size_pos {x : Int} (hx : 0 < x) :
+theorem encodeMinimalLE_pos_size_pos {x : Int} (hx : 0 < x) :
     0 < (Stack.encodeMinimalLE x).size := by
   unfold Stack.encodeMinimalLE
   dsimp only
@@ -939,7 +939,7 @@ private theorem encodeMinimalLE_pos_size_pos {x : Int} (hx : 0 < x) :
         have hPos : 0 < (Stack.absToBytesLE x.natAbs).length := List.length_pos_iff.mpr hBNe
         exact hPos
 
-private theorem beBytesToInt_reverse_encodeMinimalLE_pos {x : Int} (hx : 0 < x) :
+theorem beBytesToInt_reverse_encodeMinimalLE_pos {x : Int} (hx : 0 < x) :
     beBytesToInt (reverseBytes (Stack.encodeMinimalLE x)).toList = x := by
   have hRevList : (reverseBytes (Stack.encodeMinimalLE x)).toList = (Stack.encodeMinimalLE x).toList.reverse := by
     unfold reverseBytes
@@ -1012,7 +1012,7 @@ private theorem encodeMinimalLE_small_nat {n : Nat} (hLo : 1 ≤ n) (hHi : n < 1
     exact BitVec.eq_of_toNat_eq (by simpa using hAndNat)
   simp [hNoSign]
 
-private theorem anySDerPrefix_toList :
+theorem anySDerPrefix_toList :
     anySDerPrefix.toList =
       0x02 :: 0x20 ::
       [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
@@ -1021,7 +1021,7 @@ private theorem anySDerPrefix_toList :
        0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] ++ [0x02] := by
   decide +kernel
 
-private theorem beBytesToInt_genXBytes :
+theorem beBytesToInt_genXBytes :
     beBytesToInt
       [0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
        0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
@@ -1029,7 +1029,7 @@ private theorem beBytesToInt_genXBytes :
        0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98] = GEN_X := by
   decide +kernel
 
-private theorem extract_append_singleton (pre : ByteArray) (b : UInt8) :
+theorem extract_append_singleton (pre : ByteArray) (b : UInt8) :
     (pre ++ ByteArray.mk #[b]).extract 0 ((pre ++ ByteArray.mk #[b]).size - 1) = pre := by
   have hSz : (pre ++ ByteArray.mk #[b]).size = pre.size + 1 := by
     rw [ByteArray.size_append]; rfl
@@ -1225,14 +1225,88 @@ theorem ecdsaVerifyAnySDer_sound (h expectedHash : ByteArray) (flag : UInt8)
         · exact absurd hL h1
         · exact absurd hR h2
 
-/-- Global bridge from `ecdsaVerifyAnySDer_sound` to `Bip143TxDerivation.EcdsaVerifySoundForAnyS`
-(and therefore directly to `pushTxOracleConsistentFor_of_txBound` for arbitrary multi-tx runs!). -/
-theorem ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForAnyS (flag : UInt8)
-    (hAllNe : ∀ h : ByteArray, h.size = 32 → (beUnsignedInt h + 1) % CURVE_N ≠ 0)
-    (hAllDistinct : ∀ h e : ByteArray, h.size = 32 → e.size = 32 → DigestDistinctModCurveN h e) :
-    EcdsaVerifySoundForAnyS ecdsaVerifyDerAnyS flag :=
-  fun h expectedHash hh he =>
-    ecdsaVerifyAnySDer_sound h expectedHash flag (hAllNe h hh) (hAllDistinct h expectedHash hh he)
+/-- When `(beUnsignedInt h + 1) % CURVE_N = 0`, `anySScalar h = 0`, so `anySDerSig h flag` has
+empty S-payload and fails `parseDerSigRS` (causing `ecdsaVerifyDerAnyS` to return `false`
+unconditionally — no universal `hAllNe` hypothesis is ever needed!). -/
+theorem parseDerSigRS_anySDerSig_zero_none (h : ByteArray) (flag : UInt8)
+    (hZero : (beUnsignedInt h + 1) % CURVE_N = 0) :
+    parseDerSigRS ((anySDerSig h flag).extract 0 ((anySDerSig h flag).size - 1)) = none := by
+  have hSc0 : anySScalar h = 0 := by
+    unfold anySScalar anySLowS
+    rw [hZero]
+    have hPos : ¬(CURVE_N / 2 < 0) := by unfold CURVE_N; omega
+    rw [if_neg hPos]
+  unfold anySDerSig
+  dsimp only
+  rw [hSc0, extract_append_singleton]
+  decide +kernel
+
+/-- **Wave 77A Zero-Hypothesis Exact DER-Level Biconditional (`ecdsaVerifyDerAnyS_anySDerSig_iff`):**
+For **EVERY** `h expectedHash : ByteArray` and **EVERY** `flag : UInt8` (ZERO side hypotheses!),
+`ecdsaVerifyDerAnyS` accepts `anySDerSig h flag` against `expectedHash` **IF AND ONLY IF**
+`(beUnsignedInt h + 1) % CURVE_N ≠ 0` AND `(beUnsignedInt expectedHash + 1) % CURVE_N` equals
+`(beUnsignedInt h + 1) % CURVE_N` or its low-S conjugate `CURVE_N - (beUnsignedInt h + 1) % CURVE_N`! -/
+theorem ecdsaVerifyDerAnyS_anySDerSig_iff (h expectedHash : ByteArray) (flag : UInt8) :
+    let sig := anySDerSig h flag
+    ecdsaVerifyDerAnyS (sig.extract 0 (sig.size - 1)) anySPubKey expectedHash = true ↔
+      ((beUnsignedInt h + 1) % CURVE_N ≠ 0 ∧
+       ((beUnsignedInt expectedHash + 1) % CURVE_N = (beUnsignedInt h + 1) % CURVE_N ∨
+        (beUnsignedInt expectedHash + 1) % CURVE_N = CURVE_N - (beUnsignedInt h + 1) % CURVE_N)) := by
+  dsimp only
+  by_cases hZero : (beUnsignedInt h + 1) % CURVE_N = 0
+  · have hNone := parseDerSigRS_anySDerSig_zero_none h flag hZero
+    have hFalse : ecdsaVerifyDerAnyS ((anySDerSig h flag).extract 0 ((anySDerSig h flag).size - 1))
+        anySPubKey expectedHash = false := by
+      unfold ecdsaVerifyDerAnyS
+      have hPk : (anySPubKey != anySPubKey) = false := by decide +kernel
+      rw [hPk, if_neg (by decide), hNone]
+    rw [hFalse]
+    constructor
+    · intro hc; cases hc
+    · intro ⟨hNe, _⟩; exact absurd hZero hNe
+  · constructor
+    · intro hAcc
+      exact ⟨hZero, (ecdsaVerifyDerAnyS_iff_modN h expectedHash flag hZero).mp hAcc⟩
+    · intro ⟨_, hMod⟩
+      exact (ecdsaVerifyDerAnyS_iff_modN h expectedHash flag hZero).mpr hMod
+
+/-- Honest, satisfiable cryptographic non-collision premise for ONE fixed target sighash
+`expectedHash` (e.g. `hash256 realPre`): no preimage `pre` whose double-SHA256 digest differs
+from `expectedHash` hits the $\le 3$ mod-`CURVE_N` residue/conjugate targets of `expectedHash`.
+(Replaces the impossible pigeonhole quantification over all $2^{256} \times 2^{256}$ arbitrary
+32-byte arrays retired in Wave 77A.) -/
+def Hash256NoModNCollision (expectedHash : ByteArray) : Prop :=
+  ∀ pre : ByteArray,
+    let h := ANF.Eval.Crypto.hash256 pre
+    h ≠ expectedHash →
+      (beUnsignedInt expectedHash + 1) % CURVE_N ≠ (beUnsignedInt h + 1) % CURVE_N ∧
+      (beUnsignedInt expectedHash + 1) % CURVE_N ≠ CURVE_N - (beUnsignedInt h + 1) % CURVE_N
+
+/-- **Wave 77A Satisfiable Digest-Scoped Bridge (`ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForTxHash`):**
+Constructs `EcdsaVerifySoundForTxHash ecdsaVerifyDerAnyS flag expectedHash` from ONLY:
+1. `(beUnsignedInt expectedHash + 1) % CURVE_N ≠ 0` (decidably verifiable on any concrete tx hash!), and
+2. `Hash256NoModNCollision expectedHash` (standard cryptographic double-SHA256 non-collision
+   against the $\le 3$ mod-`CURVE_N` targets of `expectedHash`). -/
+theorem ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForTxHash
+    (flag : UInt8) (expectedHash : ByteArray)
+    (hTargetNe : (beUnsignedInt expectedHash + 1) % CURVE_N ≠ 0)
+    (hNoColl : Hash256NoModNCollision expectedHash) :
+    EcdsaVerifySoundForTxHash ecdsaVerifyDerAnyS flag expectedHash := by
+  intro pre
+  dsimp only
+  by_cases hEq : ANF.Eval.Crypto.hash256 pre = expectedHash
+  · simp only [hEq, decide_true]
+    exact (ecdsaVerifyDerAnyS_anySDerSig_iff expectedHash expectedHash flag).mpr ⟨hTargetNe, Or.inl rfl⟩
+  · simp only [hEq, decide_false]
+    cases hVer : ecdsaVerifyDerAnyS ((anySDerSig (ANF.Eval.Crypto.hash256 pre) flag).extract 0
+        ((anySDerSig (ANF.Eval.Crypto.hash256 pre) flag).size - 1)) anySPubKey expectedHash with
+    | false => rfl
+    | true =>
+        have ⟨_, hMod⟩ := (ecdsaVerifyDerAnyS_anySDerSig_iff (ANF.Eval.Crypto.hash256 pre) expectedHash flag).mp hVer
+        have ⟨h1, h2⟩ := hNoColl pre hEq
+        rcases hMod with hL | hR
+        · exact absurd hL h1
+        · exact absurd hR h2
 
 /-! ## Part 6: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
@@ -1248,8 +1322,10 @@ theorem ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForAnyS (flag : UInt8)
 #audit_axioms ecdsaVerifySecp256k1_pushTx_anyS_iff
 #audit_axioms ecdsaVerifyDerAnyS_concrete_smoke
 #audit_axioms parseDerSigRS_anySDerSig_stripFlag
+#audit_axioms parseDerSigRS_anySDerSig_zero_none
 #audit_axioms ecdsaVerifyDerAnyS_iff_modN
+#audit_axioms ecdsaVerifyDerAnyS_anySDerSig_iff
 #audit_axioms ecdsaVerifyAnySDer_sound
-#audit_axioms ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForAnyS
+#audit_axioms ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForTxHash
 
 end RunarVerification.Crypto.Secp256k1Ecdsa

@@ -715,25 +715,46 @@ theorem op0NotEqual_bytes_17_accepts :
 /-! ## Part 3: Transaction-Bound `OP_CHECKSIG` + `OP_CODESEPARATOR` + `NULLFAIL` (F3, D2) -/
 
 /-- BSV execution policy/consensus flags relevant to script verification.
-Wave 66: separates BIP-147 `requireNullDummy` from BIP-146 `requireNullFail` and provides
-explicit `nVersion1` (strict numeric `MINIMALDATA`) and `nVersion2` (Chronicle / relaxed
-numeric `MINIMALDATA`) presets. -/
+Wave 66 / Wave 78B: separates BIP-147 `requireNullDummy`, BIP-146 `requireNullFail`, numeric
+`SCRIPT_VERIFY_MINIMALDATA` (`requireMinimalNum`), push-opcode `SCRIPT_VERIFY_MINIMALDATA`
+(`requireMinimalPush`), and optional BTC/SegWit `SCRIPT_VERIFY_MINIMALIF` (`requireMinimalIf`).
+Provides explicit `nVersion1` (strict BSV `nVersion = 1`: minimal pushes + minimal script numbers
++ `NULLFAIL` + `NULLDUMMY`), `nVersion2` (BSV Chronicle: relaxed `MINIMALDATA` while retaining
+`NULLFAIL` + `NULLDUMMY`), `noNullFail` (permissive non-BIP-146 mode for static non-verify sig
+lifting), and `strictAll` (`nVersion1` + `MINIMALIF`). -/
 structure BsvExecFlags where
   requireNullFail : Bool := true
   requireNullDummy : Bool := true
   requireMinimalNum : Bool := true
+  requireMinimalPush : Bool := false
+  requireMinimalIf : Bool := false
   postGenesis : Bool := true
   deriving Repr, DecidableEq
 
 /-- Post-Genesis BSV consensus flags for `nVersion = 1` transactions (`SCRIPT_VERIFY_MINIMALDATA`
-+ BIP-146 `NULLFAIL` + BIP-147 `NULLDUMMY`). -/
+on BOTH push opcodes and script numbers + BIP-146 `NULLFAIL` + BIP-147 `NULLDUMMY`). -/
 def BsvExecFlags.nVersion1 : BsvExecFlags :=
-  { requireNullFail := true, requireNullDummy := true, requireMinimalNum := true, postGenesis := true }
+  { requireNullFail := true, requireNullDummy := true, requireMinimalNum := true,
+    requireMinimalPush := true, requireMinimalIf := false, postGenesis := true }
 
 /-- Post-Genesis BSV execution flags for `nVersion = 2` (Chronicle) transactions, where
-`@bsv/sdk` and `go-sdk` relax numeric `MINIMALDATA` checks while retaining `NULLFAIL` + `NULLDUMMY`. -/
+`@bsv/sdk` and `go-sdk` relax `MINIMALDATA` checks while retaining `NULLFAIL` + `NULLDUMMY`. -/
 def BsvExecFlags.nVersion2 : BsvExecFlags :=
-  { requireNullFail := true, requireNullDummy := true, requireMinimalNum := false, postGenesis := true }
+  { requireNullFail := true, requireNullDummy := true, requireMinimalNum := false,
+    requireMinimalPush := false, requireMinimalIf := false, postGenesis := true }
+
+/-- Permissive non-BIP-146 (`requireNullFail = false`) execution preset — distinct from BSV
+Chronicle `nVersion2` (which retains `requireNullFail = true`). Instantiates the static
+non-verify signature lifting theorem `bsvConsensusBytesAligned_of_static_txBound_noNullFail`. -/
+def BsvExecFlags.noNullFail : BsvExecFlags :=
+  { requireNullFail := false, requireNullDummy := true, requireMinimalNum := true,
+    requireMinimalPush := true, requireMinimalIf := false, postGenesis := true }
+
+/-- Maximum strictness preset: BSV `nVersion = 1` plus optional `SCRIPT_VERIFY_MINIMALIF`
+(rejecting non-minimal `OP_IF`/`OP_NOTIF` conditions such as `OP_2 OP_IF`). -/
+def BsvExecFlags.strictAll : BsvExecFlags :=
+  { requireNullFail := true, requireNullDummy := true, requireMinimalNum := true,
+    requireMinimalPush := true, requireMinimalIf := true, postGenesis := true }
 
 /-- Transaction-bound `OP_CHECKSIG` step parameterized by an explicit ECDSA verifier
 `ecdsaVerify (derSig, pubKey, sighash32)`, a BIP-143 sighash computation

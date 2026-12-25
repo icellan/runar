@@ -309,23 +309,31 @@ theorem evalValuePFuel_foldValue_eq (p : ANFProgram) :
               exact ⟨v, hv, hKeep.trans hb⟩
   | fuel, .loop count body iv start step, env, s, h => by
       simp only [foldValue]
-      have hBodyEnv : ConstEnvAgrees (env.deleteMany (boundNames body)) s :=
-        h.of_deleteMany (boundNames body)
-      have hDisj : ∀ x c, (env.deleteMany (boundNames body)).lookup x = some c → x ∉ boundNames body := by
+      have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
+        (h.of_deleteMany (boundNames body)).of_delete iv
+      have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
-        rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
-        simp at hl
-      have hLoop := runLoopPFuel_foldBindings_eq p fuel count body iv (env.deleteMany (boundNames body)) hDisj s start step hBodyEnv
+        rw [ConstEnv.lookup_delete] at hl
+        split at hl
+        · cases hl
+        · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
+          simp at hl
+      have hLoop := runLoopPFuel_foldBindings_eq p fuel count body iv ((env.deleteMany (boundNames body)).delete iv) hDisj s start step hBodyEnv
       refine ⟨?_, ?_⟩
       · unfold evalValuePFuel; simp only [Bind.bind, Except.bind, hLoop.1]
       · intro val s' hEv
-        unfold evalValuePFuel at hEv
-        cases hL : runLoopPFuel fuel p.methods count body iv s start step with
-        | error _ => simp [hL, Bind.bind, Except.bind] at hEv
-        | ok sl =>
-            simp only [hL, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hEv
-            rcases hEv with ⟨_, rfl⟩
-            exact hLoop.2 sl hL
+        intro x c hl
+        rw [ConstEnv.lookup_deleteMany] at hl
+        cases hCb : (boundNames body).contains x with
+        | true => simp only [hCb, ↓reduceIte] at hl; cases hl
+        | false =>
+            simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
+            have hNotB : x ∉ boundNames body := by
+              intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
+            obtain ⟨v, hv, hb⟩ := h x c hl
+            have hKeep := evalValuePFuel_preserves_not_boundNames fuel p.methods (.loop count body iv start step) s s' val hEv x
+              (by simpa [boundNamesVal] using hNotB)
+            exact ⟨v, hv, hKeep.trans hb⟩
   | 0, .methodCall obj method args, env, s, h =>
       ⟨by unfold foldValue evalValuePFuel; rfl,
        fun val s' hEv => by simp [evalValuePFuel] at hEv⟩
@@ -893,23 +901,31 @@ theorem evalValuePSFuel_foldValue_eq (p : ANFProgram) :
               exact ⟨v, hv, hKeep.trans hb⟩
   | fuel, .loop count body iv start step, env, s, h => by
       simp only [foldValue]
-      have hBodyEnv : ConstEnvAgrees (env.deleteMany (boundNames body)) s :=
-        h.of_deleteMany (boundNames body)
-      have hDisj : ∀ x c, (env.deleteMany (boundNames body)).lookup x = some c → x ∉ boundNames body := by
+      have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
+        (h.of_deleteMany (boundNames body)).of_delete iv
+      have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
-        rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
-        simp at hl
-      have hLoop := runLoopPSFuel_foldBindings_eq p fuel iv body count (env.deleteMany (boundNames body)) hDisj s start step hBodyEnv
+        rw [ConstEnv.lookup_delete] at hl
+        split at hl
+        · cases hl
+        · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
+          simp at hl
+      have hLoop := runLoopPSFuel_foldBindings_eq p fuel iv body count ((env.deleteMany (boundNames body)).delete iv) hDisj s start step hBodyEnv
       refine ⟨?_, ?_⟩
       · unfold evalValuePSFuel; simp only [Bind.bind, Except.bind, hLoop.1]
       · intro val s' hEv
-        unfold evalValuePSFuel at hEv
-        cases hL : runLoopPSFuel props uc cp fuel p.methods iv body count s start step with
-        | error _ => simp [hL, Bind.bind, Except.bind] at hEv
-        | ok sl =>
-            simp only [hL, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hEv
-            rcases hEv with ⟨_, rfl⟩
-            exact hLoop.2 sl hL
+        intro x c hl
+        rw [ConstEnv.lookup_deleteMany] at hl
+        cases hCb : (boundNames body).contains x with
+        | true => simp only [hCb, ↓reduceIte] at hl; cases hl
+        | false =>
+            simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
+            have hNotB : x ∉ boundNames body := by
+              intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
+            obtain ⟨v, hv, hb⟩ := h x c hl
+            have hKeep := evalValuePSFuel_preserves_not_boundNames props uc cp fuel p.methods (.loop count body iv start step) s s' val hEv x
+              (by simpa [boundNamesVal] using hNotB)
+            exact ⟨v, hv, hKeep.trans hb⟩
   | 0, .methodCall obj method args, env, s, h =>
       ⟨by unfold foldValue evalValuePSFuel; rfl,
        fun val s' hEv => by simp [evalValuePSFuel] at hEv⟩

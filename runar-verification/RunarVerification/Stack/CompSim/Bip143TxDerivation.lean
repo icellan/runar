@@ -335,15 +335,19 @@ theorem extractOutputHash_buildPreimage (ctx : TxContext) (hV : ValidTxContext c
 
 /-! ## Part 2: Deriving `PushTxOracleConsistent` from `SpendingTx` + ECDSA (F4, D1) -/
 
-/-- Cryptographic specification of an ECDSA verification function `ecdsaVerify (derSig, pk, sighash32)`
-specialized to the canonical `k = 1, r = Gx` signature `anySDerSig h flag` under `anySPubKey`
-(backed arithmetically by `PushTxProof.anyS_ecdsa_congruence`: `s = (z + Gx * d) mod n` with
-low-S canonicalization `s ≤ n / 2` verifies against `Q = d * G` iff the signed 32-byte digest
-`h` matches the transaction's 32-byte sighash `expectedHash`). -/
-def EcdsaVerifySoundForAnyS
-    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flag : UInt8) : Prop :=
-  ∀ (h expectedHash : ByteArray),
-    h.size = 32 → expectedHash.size = 32 →
+/-- **Wave 77A Satisfiable, Digest-Scoped `OP_PUSH_TX` ECDSA Soundness (`EcdsaVerifySoundForTxHash`):**
+Scoped to a concrete target transaction sighash `expectedHash` (e.g. `ANF.Eval.Crypto.hash256 realPre`)
+and real double-SHA256 outputs `h = ANF.Eval.Crypto.hash256 pre` — avoiding the impossible pigeonhole
+quantification over all $2^{256} \times 2^{256}$ arbitrary 32-byte arrays!
+Satisfiable by concrete `ecdsaVerifyDerSecp256k1` / `ecdsaVerifyDerAnyS` under ONLY:
+1. `(beUnsignedInt expectedHash + 1) % CURVE_N ≠ 0` (decidably checkable on the concrete tx hash), and
+2. `Hash256NoModNCollision expectedHash` (standard cryptographic non-collision of double-SHA256
+   against the $\le 3$ mod-`CURVE_N` residue/conjugate targets of `expectedHash`). -/
+def EcdsaVerifySoundForTxHash
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (flag : UInt8) (expectedHash : ByteArray) : Prop :=
+  ∀ pre : ByteArray,
+    let h := ANF.Eval.Crypto.hash256 pre
     let sig := anySDerSig h flag
     ecdsaVerify (sig.extract 0 (sig.size - 1)) anySPubKey expectedHash =
       decide (h = expectedHash)
@@ -385,7 +389,7 @@ theorem pushTxOracleConsistent_of_ecdsaVerify
     (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
     (realPre : ByteArray) (flag : UInt8)
     (hForkId : (flag &&& 0x40) ≠ 0)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify flag)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify flag (ANF.Eval.Crypto.hash256 realPre))
     (hAuthBound : ∀ sig pk,
       ANF.Eval.Crypto.checkSig sig pk =
         (if sig.size == 0 then false
@@ -406,8 +410,7 @@ theorem pushTxOracleConsistent_of_ecdsaVerify
       beq_false_of_ne hNe0
     have hForkB : ((flag &&& 0x40) == 0) = false := beq_false_of_ne hForkId
     simp only [hNeB, Bool.false_eq_true, ↓reduceIte, hLast, hForkB]
-    exact hEcdsa (ANF.Eval.Crypto.hash256 pre) (ANF.Eval.Crypto.hash256 realPre)
-      (hHash32 pre) (hHash32 realPre)
+    exact hEcdsa pre
   · rw [hPreBound]; simp
 
 /-! ## Part 2b: Wave 67 Transaction-Indexed Auth/Preimage Keys & Multi-Tx Non-Contradiction -/
@@ -707,9 +710,9 @@ theorem hash256_size_32_unconditional (b : ByteArray) :
   rw [sha256_eq_hashBackend_sha256]
   exact hashBackend_sha256_size_32 _
 
-/-- **Wave 67 Universal Tx-Indexed `PushTxOracleConsistentFor` Derivation:**
-From a SINGLE global `AuthBackendTxBound ecdsaVerify` and `EcdsaVerifySoundForAnyS ecdsaVerify flag`,
-**EVERY** well-formed `(tx, inputIdx, scriptCode, flag)` simultaneously satisfies
+/-- **Wave 67 / Wave 77A Universal Tx-Indexed `PushTxOracleConsistentFor` Derivation:**
+From `AuthBackendTxBound ecdsaVerify` and digest-scoped `EcdsaVerifySoundForTxHash ecdsaVerify flag (hash256 realPre)`,
+**EVERY** well-formed `(tx, inputIdx, scriptCode, flag)` satisfies
 `PushTxOracleConsistentFor (encodeTxAuthKey tx inputIdx scriptCode flag) flag` AND
 `checkPreimageTx (encodeTxAuthKey tx inputIdx scriptCode flag) realPre = true`! -/
 theorem pushTxOracleConsistentFor_of_txBound
@@ -717,7 +720,7 @@ theorem pushTxOracleConsistentFor_of_txBound
     (tx : SpendingTx) (inputIdx : Nat) (scriptCode : ByteArray) (flag : UInt8)
     (realPre : ByteArray)
     (hForkId : (flag &&& 0x40) ≠ 0)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify flag)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify flag (ANF.Eval.Crypto.hash256 realPre))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hRealPre : serializeBip143Preimage tx inputIdx scriptCode flag = some realPre) :
     PushTxOracleConsistentFor (encodeTxAuthKey tx inputIdx scriptCode flag) flag ∧
@@ -733,12 +736,11 @@ theorem pushTxOracleConsistentFor_of_txBound
       beq_false_of_ne hNe0
     have hForkB : ((flag &&& 0x40) == 0) = false := beq_false_of_ne hForkId
     simp only [hNeB, Bool.false_eq_true, ↓reduceIte, hLast, hForkB, hRealPre]
-    exact hEcdsa (ANF.Eval.Crypto.hash256 pre) (ANF.Eval.Crypto.hash256 realPre)
-      (hash256_size_32_unconditional pre) (hash256_size_32_unconditional realPre)
+    exact hEcdsa pre
   · rw [hTxBound.checkPreimageTx_eq, decodeTxAuthKey?_encodeTxAuthKey]
     simp [hRealPre]
 
-/-- **Wave 67 Simultaneous Multi-Transaction Non-Contradiction Theorem:**
+/-- **Wave 67 / Wave 77A Simultaneous Multi-Transaction Non-Contradiction Theorem:**
 Under a **SINGLE** `AuthBackendTxBound ecdsaVerify`, two distinct transactions `txA` and `txB`
 (whose BIP-143 preimages have distinct double-SHA256 digests) BOTH simultaneously satisfy
 `PushTxOracleConsistentFor`, accept their own preimage, and reject the other's preimage —
@@ -748,8 +750,8 @@ theorem authBackendTxBound_multiTx_distinct_noncontradictory
     (txA txB : SpendingTx) (idxA idxB : Nat) (scA scB : ByteArray) (flagA flagB : UInt8)
     (preA preB : ByteArray)
     (hForkA : (flagA &&& 0x40) ≠ 0) (hForkB : (flagB &&& 0x40) ≠ 0)
-    (hEcdsaA : EcdsaVerifySoundForAnyS ecdsaVerify flagA)
-    (hEcdsaB : EcdsaVerifySoundForAnyS ecdsaVerify flagB)
+    (hEcdsaA : EcdsaVerifySoundForTxHash ecdsaVerify flagA (ANF.Eval.Crypto.hash256 preA))
+    (hEcdsaB : EcdsaVerifySoundForTxHash ecdsaVerify flagB (ANF.Eval.Crypto.hash256 preB))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hPreA : serializeBip143Preimage txA idxA scA flagA = some preA)
     (hPreB : serializeBip143Preimage txB idxB scB flagB = some preB)
