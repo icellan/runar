@@ -14,19 +14,25 @@ This test pins:
   * The unroll factor: changing ``range(N)`` produces exactly N copies, not
     N-1 or N+1.
 
-The audit (D9 row) flagged this gap: prior to this test the Python compiler
-had no explicit assertion-grade probe of its loop lowering, so a regression
-in the unroll count or body emission would only surface as a hex divergence
-in the conformance suite.
+Those are structural pins: they count opcodes and say nothing about what the
+script computes. ``TestLoopExecution`` (F-0887) runs the unrolled script on
+bsv-sdk's ``Spend`` through ``runar.sdk.script_vm`` and compares accept/reject
+with the same loop run as plain Python. Its bodies include locals that are
+assigned without being read first, the shape F-0032 miscompiled in all seven
+compilers. It does not cover nested loops (``test_loop_outer_refs.py``) or
+stateful contracts.
 """
 
 from __future__ import annotations
 
+import importlib
+import os
 import textwrap
 
 import pytest
 
 from runar_compiler.codegen.stack import StackOp, lower_to_stack
+from runar_compiler.compiler import compile_from_source
 from runar_compiler.frontend.anf_lower import lower_to_anf
 from runar_compiler.frontend.parser_dispatch import parse_source
 from runar_compiler.frontend.typecheck import type_check
@@ -228,3 +234,145 @@ def test_verify_total_op_count_pinned():
     assert len(flat) == EXPECTED_VERIFY_OP_COUNT_RANGE_5, (
         f"verify op count drift: got {len(flat)} want {EXPECTED_VERIFY_OP_COUNT_RANGE_5}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Execution (F-0887)
+# ---------------------------------------------------------------------------
+
+def _push_int(n: int) -> bytes:
+    """Minimal push of a Script number."""
+    if n == 0:
+        return b"\x00"
+    if n == -1:
+        return b"\x4f"
+    if 1 <= n <= 16:
+        return bytes([0x50 + n])
+    magnitude = abs(n)
+    data = bytearray(magnitude.to_bytes((magnitude.bit_length() + 7) // 8, "little"))
+    if data[-1] & 0x80:
+        data.append(0)
+    if n < 0:
+        data[-1] |= 0x80
+    return bytes([len(data)]) + bytes(data)
+
+
+def _two_local_source(body: str, loop_count: int) -> str:
+    """A contract that runs ``body`` ``loop_count`` times over the locals
+    ``acc`` and ``w`` and asserts both final values."""
+    lines = "\n".join(" " * 12 + line for line in body.splitlines())
+    return f"""\
+from runar import SmartContract, Bigint, public, assert_
+
+class LoopLocals(SmartContract):
+    def __init__(self):
+        super().__init__()
+
+    @public
+    def verify(self, step: Bigint, exp_acc: Bigint, exp_w: Bigint):
+        acc: Bigint = 0
+        w: Bigint = 0
+        for i in range({loop_count}):
+{lines}
+        assert_(acc == exp_acc)
+        assert_(w == exp_w)
+"""
+
+
+def _run_natively(body: str, loop_count: int, step: int) -> tuple[int, int]:
+    """The reference result: the same body, executed by Python."""
+    scope = {"step": step, "acc": 0, "w": 0}
+    for i in range(loop_count):
+        scope["i"] = i
+        exec(body, {}, scope)
+    return scope["acc"], scope["w"]
+
+
+TWO_LOCAL_BODIES = {
+    # DYN-19 / F-0032: acc is assigned without being read first, then read.
+    "write_then_read": "acc = step + i\nw = w + acc",
+    "write_only": "acc = step + i\nw = w + step",
+    "write_then_read_twice": "acc = step + i\nw = w + acc\nw = w + acc * i",
+    "read_then_write": "w = w + acc\nacc = step + i",
+    "write_in_branch": "if i < 1:\n    acc = step + i\nw = w + acc",
+}
+
+
+class TestLoopExecution:
+    @pytest.fixture(scope="class")
+    def script_vm(self):
+        """``runar.sdk.script_vm``. Only the execution tests need it, so a missing
+        optional dependency skips those alone, and fails them in CI (N-209)."""
+        try:
+            importlib.import_module("bsv")
+            return importlib.import_module("runar.sdk.script_vm")
+        except ImportError as exc:
+            message = f"needs bsv-sdk and packages/runar-py on PYTHONPATH: {exc}"
+            if os.environ.get("CI"):
+                pytest.fail(message, pytrace=False)
+            pytest.skip(message)
+
+    @staticmethod
+    def _compile(tmp_path, source: str, fold: bool, **constructor_args) -> bytes:
+        path = tmp_path / "Loop.runar.py"
+        path.write_text(source, encoding="utf-8")
+        artifact = compile_from_source(
+            str(path),
+            disable_constant_folding=not fold,
+            constructor_args=constructor_args or None,
+        )
+        return bytes.fromhex(artifact.script)
+
+    @staticmethod
+    def _accepts(script_vm, locking: bytes, *args: int) -> bool:
+        unlocking = b"".join(_push_int(a) for a in args)
+        result = script_vm.ScriptVM().execute(unlocking, locking)
+        # A reject must be a false assertion, not a malformed script.
+        assert (
+            result.success
+            or "VERIFY" in result.error
+            or "evaluated to false" in result.error
+        ), result.error
+        return result.success
+
+    @pytest.mark.parametrize("fold", [False, True], ids=["fold_off", "fold_on"])
+    @pytest.mark.parametrize("loop_count", [1, 2, 3, 5])
+    @pytest.mark.parametrize("name", TWO_LOCAL_BODIES)
+    def test_two_locals_match_native_python(
+        self, script_vm, tmp_path, name, loop_count, fold
+    ):
+        body = TWO_LOCAL_BODIES[name]
+        locking = self._compile(tmp_path, _two_local_source(body, loop_count), fold)
+        for step in (-3, 1, 20):
+            acc, w = _run_natively(body, loop_count, step)
+            assert self._accepts(script_vm, locking, step, acc, w)
+            # Each assert is load-bearing, and a stale acc (0, the value from
+            # before the loop) is refused.
+            for wrong in {(acc + 1, w), (acc, w + 1), (0, w)} - {(acc, w)}:
+                assert not self._accepts(script_vm, locking, step, *wrong), wrong
+
+    def test_dyn19_witness(self, script_vm, tmp_path):
+        """The reported spend: with step=1 the source requires (2, 3). The
+        miscompiled script accepted (0, 3) alone."""
+        source = _two_local_source(TWO_LOCAL_BODIES["write_then_read"], 2)
+        locking = self._compile(tmp_path, source, fold=True)
+        accepted = [
+            (acc, w)
+            for acc in range(4)
+            for w in range(6)
+            if self._accepts(script_vm, locking, 1, acc, w)
+        ]
+        assert accepted == [(2, 3)]
+
+    @pytest.mark.parametrize("loop_count", [1, 3, 5])
+    def test_accumulator_accepts_only_the_native_sum(
+        self, script_vm, tmp_path, loop_count
+    ):
+        """The contract the structural pins above count opcodes of."""
+        start = 7
+        expected = sum(start + i for i in range(loop_count))
+        locking = self._compile(
+            tmp_path, _make_source(loop_count), fold=True, expectedSum=expected
+        )
+        accepted = [s for s in range(12) if self._accepts(script_vm, locking, s)]
+        assert accepted == [start]
