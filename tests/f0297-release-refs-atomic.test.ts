@@ -15,7 +15,8 @@
  * branch's own upstream, not a literal `origin`; the same command completes a
  * release that stopped after the bump, after a rejected push, or after a legacy
  * branch-only push; and a tag that names another commit, locally or only on the
- * remote, or a HEAD that is not the bump commit, is refused with no new ref.
+ * remote, or a HEAD that is not the bump commit, is refused with no new ref;
+ * so is a tag moved while the gates run, or one whose remote tag object differs.
  * Does not prove: GitHub's own atomic-push behaviour, or anything about the
  * registries.
  */
@@ -298,7 +299,7 @@ describe('F-0297: a retry is refused unless every existing ref is this release',
     const r = new Repo();
     git(r.work, 'remote', 'set-url', '--add', '--push', 'origin', r.remote);
     git(r.work, 'remote', 'set-url', '--add', '--push', 'origin', join(r.dir, 'seed'));
-    refuses(r, /push URL/);
+    refuses(r, /more than one push URL/);
   });
 });
 
@@ -313,6 +314,65 @@ it('the upstream moving while the gates run stops the release before the bump', 
   expect(res.status, res.out).not.toBe(0);
   expect(res.log).not.toMatch(/^(bump |git push|git tag \S)/m);
   expect(r.head(), 'a local release commit was left behind').toBe(r.baseCommit);
+});
+
+for (const tag of TAGS) {
+  it(`a resumed release stops when ${tag} is moved off HEAD while the gates run`, () => {
+    const r = new Repo();
+    r.bumpCommit();
+    for (const t of TAGS) git(r.work, 'tag', t);
+    const refs = r.remoteRefs();
+    writeFileSync(
+      join(r.dir, 'stubs/pnpm'),
+      `#!/bin/sh\nprintf 'pnpm %s\\n' "$*" >> "$STUB_LOG"\n"${realGit}" tag -f "${tag}" "${r.baseCommit}"\n`,
+    );
+    const res = r.release();
+    expect(git(r.work, 'rev-parse', tag), 'the stub did not move the tag').toBe(r.baseCommit);
+    expect(res.status, res.out).not.toBe(0);
+    expect(res.out).toContain(`tag ${tag} no longer names HEAD`);
+    expect(res.log).not.toMatch(/^git push/m);
+    expect(res.log).not.toMatch(PUBLISHED);
+    expect(r.remoteRefs()).toEqual(refs);
+  });
+}
+
+describe('F-0297: a remote release tag on HEAD that is a different tag object', () => {
+  // Pushing over it is rejected every time, so "run it again" would loop.
+  for (const local of ['no local tag', 'a lightweight local tag']) {
+    it(`annotated on the remote, ${local}: refused at Step 0, and the printed command fixes it`, () => {
+      const r = new Repo();
+      const bump = r.bumpCommit();
+      git(r.work, 'push', '-q', 'origin', 'main');
+      git(r.remote, 'tag', '-a', '-m', 'signed off', `v${V}`, bump);
+      git(r.work, 'config', 'remote.origin.tagOpt', '--no-tags');
+      if (local !== 'no local tag') git(r.work, 'tag', `v${V}`);
+      const refs = r.remoteRefs();
+
+      const res = r.release();
+      expect(res.status, res.out).not.toBe(0);
+      expect(res.log).not.toMatch(/^(git push|git tag \S|pnpm )/m);
+      expect(r.remoteRefs()).toEqual(refs);
+      const fix = res.out.match(/^\s+git (fetch --force origin refs\/tags\/\S+)$/m);
+      expect(fix, `no fetch command in:\n${res.out}`).not.toBeNull();
+
+      git(r.work, ...fix![1]!.split(' '));
+      const again = r.release();
+      expect(again.status, again.out).toBe(0);
+      const after = r.remoteRefs();
+      for (const ref of refs) expect(after, 'an existing remote ref changed').toContain(ref);
+      expect(after).toHaveLength(4);
+    });
+  }
+});
+
+it('a --dry-run plan of a resume does not claim that a stale local tag is on HEAD', () => {
+  const r = new Repo();
+  git(r.work, 'tag', `v${V}`);
+  r.bumpCommit();
+  const res = r.release(['--dry-run', '--skip-tests', V]);
+  expect(res.status, res.out).toBe(0);
+  expect(res.out).toContain(`[dry-run] git tag v${V}`);
+  expect(res.out).not.toMatch(/already exists on HEAD/);
 });
 
 it('release.sh recognises exactly the commit subject bump-version.sh writes', () => {

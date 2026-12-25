@@ -241,7 +241,7 @@ ls_remote_commit() {
 
 gate_release_checkout() {
   local new="$1"
-  local dirty branch remote ref urls remote_refs head upstream t sha
+  local dirty branch remote ref urls remote_refs head upstream t sha local_tag remote_tag
   if [ -n "$DRY_RUN" ]; then
     if [ -n "$RESUME" ]; then
       echo "[dry-run] git fetch, then require: clean tree, branch $RELEASE_BRANCH, HEAD is the v$new bump commit, at its upstream or one ahead, existing v$new tags name HEAD  # abort otherwise"
@@ -325,6 +325,17 @@ gate_release_checkout() {
           return 1
         fi
       done
+      # Same commit, but the remote rejects a push of a different tag object
+      # (annotated there, lightweight here) every time. A missing local tag is
+      # created lightweight, so its object would be HEAD itself.
+      remote_tag=$(printf '%s\n' "$remote_refs" | awk -v ref="refs/tags/$t" '$2 == ref { print $1 }')
+      local_tag=$(git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$t" || echo "$head")
+      if [ -n "$remote_tag" ] && [ "$remote_tag" != "$local_tag" ]; then
+        echo "FAIL: tag $t on '$remote' names HEAD but is a different tag object ($remote_tag)," >&2
+        echo "      so pushing the local one would be rejected. Take the remote's tag, then retry:" >&2
+        echo "        git fetch --force $remote refs/tags/$t:refs/tags/$t" >&2
+        return 1
+      fi
     done
   fi
   RELEASE_REMOTE="$remote"
@@ -357,10 +368,15 @@ gate_checkout_unmoved() {
   fi
 }
 
-# Create a release tag on HEAD. When resuming it may exist; Step 0 has then
-# checked that it names HEAD.
+# Create a release tag on HEAD. When resuming it may exist. Step 0 checked it,
+# but the gates have run since, so check again here that it names HEAD: a pushed
+# tag on the wrong commit is hard to take back.
 create_tag() {
-  if [ -n "$RESUME" ] && git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$1" >/dev/null; then
+  if [ -n "$RESUME" ] && [ -z "$DRY_RUN" ] && git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$1" >/dev/null; then
+    if [ "$(git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$1^{commit}" || true)" != "$(git -C "$ROOT" rev-parse HEAD)" ]; then
+      echo "FAIL: tag $1 no longer names HEAD. Nothing was pushed." >&2
+      return 1
+    fi
     echo "  tag $1 already exists on HEAD"
   else
     mutate git tag "$1"
