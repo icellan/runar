@@ -137,6 +137,54 @@ def assert_ir_local_names(program: ANFProgram) -> None:
             walk(m.body, m.name)
 
 
+def if_results_message(method: str, binding: str, prop: str) -> str:
+    return (
+        f"IR validation: method '{method}': if '{binding}' has an arm that writes this.{prop}, but its "
+        f"results do not list '{prop}'; stack lowering keeps only the listed values, so the write would be lost"
+    )
+
+
+def assert_ir_if_results(program: ANFProgram) -> None:
+    """S5: the `results` of an `if` must list every property its arms write, nested `if`
+    arms and loop bodies included. Stack lowering trims each arm to the listed results,
+    so an unlisted write was dropped and the state continuation committed to the old
+    value. Without a list, both arms of an `if` with an else arm must write the property
+    themselves, not in a nested block; without an else arm lowering keeps the old values
+    by name. The frontends build the list from the same walk. A write made by a private
+    method the arm calls is not seen, here or there, and is still lost. The constructor
+    is exempt.
+    Runs after stack lowering, so a refusal lowering raises keeps its own message."""
+
+    def writes(bindings, prop: str) -> bool:
+        # Whether one of the bindings itself, not one nested in it, writes prop.
+        return any(b.value.kind == "update_prop" and b.value.name == prop for b in bindings or [])
+
+    def walk(bindings, method: str) -> list[str]:
+        # Every property the bindings write, in program order. Also checks each if in them.
+        written: list[str] = []
+        for b in bindings or []:
+            v = b.value
+            if v.kind == "update_prop":
+                written.append(v.name)
+            elif v.kind == "loop":
+                written += walk(v.body, method)
+            elif v.kind == "if":
+                in_arms = walk(v.then, method) + walk(v.else_, method)
+                for prop in in_arms:
+                    if v.results:
+                        kept = prop in v.results
+                    else:
+                        kept = not v.else_ or (writes(v.then, prop) and writes(v.else_, prop))
+                    if not kept:
+                        raise ValueError(if_results_message(method, b.name, prop))
+                written += in_arms
+        return written
+
+    for m in program.methods:
+        if m.name != "constructor":
+            walk(m.body, m.name)
+
+
 def method_call_object_message(method: str, binding: str, obj: str) -> str:
     return (
         f"IR validation: method '{method}': method_call '{binding}' has object '{obj}', which is not "

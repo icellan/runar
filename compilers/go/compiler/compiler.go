@@ -457,6 +457,10 @@ func compileFromProgram(program *ir.ANFProgram, irInput bool, opts ...CompileOpt
 		if err := ir.AssertIRMethodCallObjects(program); err != nil {
 			return nil, err
 		}
+		// S5: no property write is missing from its if's results.
+		if err := ir.AssertIRIfResults(program); err != nil {
+			return nil, err
+		}
 	}
 
 	// Peephole optimization — runs on Stack IR before emission.

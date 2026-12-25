@@ -476,6 +476,7 @@ public final class Cli {
             try {
                 IrRefScope.checkUniquePropertyNames(anf.properties());
                 IrRefScope.checkLocalNames(anf.properties(), anf.methods());
+                IrRefScope.checkIfResults(anf.methods());
             } catch (RuntimeException e) {
                 err.println("runar-java: ir validation error: " + e.getMessage());
                 return 65;
@@ -860,6 +861,8 @@ public final class Cli {
             // F-0987: no local stands in for a property.
             IrRefScope.checkLocalNames(anf.properties(), anf.methods());
             IrRefScope.checkMethodCallObjects(anf.properties(), anf.methods());
+            // S5: no property write is missing from its if's results.
+            IrRefScope.checkIfResults(anf.methods());
         }
         return stack;
     }

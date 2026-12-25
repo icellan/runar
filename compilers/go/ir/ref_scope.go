@@ -2,6 +2,7 @@ package ir
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -163,6 +164,81 @@ func refScopeLocalNames(bindings []ANFBinding, props map[string]bool, method str
 		}
 	}
 	return nil
+}
+
+// IfResultsMessage is the S5 diagnostic, shared verbatim by all seven tiers.
+func IfResultsMessage(method, binding, prop string) string {
+	return "IR validation: method '" + method + "': if '" + binding + "' has an arm that writes this." + prop + ", but its results do not list '" + prop + "'; " +
+		"stack lowering keeps only the listed values, so the write would be lost"
+}
+
+// AssertIRIfResults is S5: the `results` of an `if` must list every property its arms write, nested `if`
+// arms and loop bodies included. Stack lowering trims each arm to the listed results,
+// so an unlisted write was dropped and the state continuation committed to the old
+// value. Without a list, both arms of an `if` with an else arm must write the property
+// themselves, not in a nested block; without an else arm lowering keeps the old values
+// by name. The frontends build the list from the same walk. A write made by a private
+// method the arm calls is not seen, here or there, and is still lost. The constructor
+// is exempt.
+// Runs after stack lowering, so a refusal lowering raises keeps its own message.
+func AssertIRIfResults(program *ANFProgram) error {
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if m.Name == "constructor" {
+			continue
+		}
+		if _, err := refScopeIfResults(m.Body, m.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refScopeWrites reports whether one of the bindings itself, not one nested in
+// it, writes prop.
+func refScopeWrites(bindings []ANFBinding, prop string) bool {
+	return slices.ContainsFunc(bindings, func(b ANFBinding) bool {
+		return b.Value.Kind == "update_prop" && b.Value.Name == prop
+	})
+}
+
+// refScopeIfResults returns every property the bindings write, in program order,
+// and checks each if in them.
+func refScopeIfResults(bindings []ANFBinding, method string) (written []string, err error) {
+	for i := range bindings {
+		b := &bindings[i]
+		switch b.Value.Kind {
+		case "update_prop":
+			written = append(written, b.Value.Name)
+		case "loop":
+			inBody, err := refScopeIfResults(b.Value.Body, method)
+			if err != nil {
+				return nil, err
+			}
+			written = append(written, inBody...)
+		case "if":
+			inThen, err := refScopeIfResults(b.Value.Then, method)
+			if err != nil {
+				return nil, err
+			}
+			inElse, err := refScopeIfResults(b.Value.Else, method)
+			if err != nil {
+				return nil, err
+			}
+			inArms := slices.Concat(inThen, inElse)
+			for _, p := range inArms {
+				kept := len(b.Value.Else) == 0 || (refScopeWrites(b.Value.Then, p) && refScopeWrites(b.Value.Else, p))
+				if len(b.Value.Results) > 0 {
+					kept = slices.Contains(b.Value.Results, p)
+				}
+				if !kept {
+					return nil, fmt.Errorf("%s", IfResultsMessage(method, b.Name, p))
+				}
+			}
+			written = append(written, inArms...)
+		}
+	}
+	return written, nil
 }
 
 // MethodCallObjectMessage is the S4 diagnostic, shared verbatim by all seven tiers.

@@ -195,6 +195,61 @@ public final class IrRefScope {
         }
     }
 
+    public static String ifResultsMessage(String method, String binding, String prop) {
+        return "IR validation: method '" + method + "': if '" + binding + "' has an arm that writes this." + prop
+            + ", but its results do not list '" + prop
+            + "'; stack lowering keeps only the listed values, so the write would be lost";
+    }
+
+    /**
+     * S5: the `results` of an `if` must list every property its arms write, nested `if`
+     * arms and loop bodies included. Stack lowering trims each arm to the listed results,
+     * so an unlisted write was dropped and the state continuation committed to the old
+     * value. Without a list, both arms of an `if` with an else arm must write the property
+     * themselves, not in a nested block; without an else arm lowering keeps the old values
+     * by name. The frontends build the list from the same walk. A write made by a private
+     * method the arm calls is not seen, here or there, and is still lost. The constructor
+     * is exempt.
+     * Runs after stack lowering, so a refusal lowering raises keeps its own message.
+     */
+    public static void checkIfResults(List<AnfMethod> methods) {
+        for (AnfMethod m : methods) {
+            if (!"constructor".equals(m.name())) writtenProps(m.body(), m.name());
+        }
+    }
+
+    /** Whether one of the bindings itself, not one nested in it, writes {@code prop}. */
+    private static boolean writes(List<AnfBinding> bindings, String prop) {
+        return bindings != null
+            && bindings.stream().anyMatch(b -> b.value() instanceof UpdateProp up && up.name().equals(prop));
+    }
+
+    /** Every property the bindings write, in program order. Also checks each {@code if} in them. */
+    private static List<String> writtenProps(List<AnfBinding> bindings, String method) {
+        List<String> written = new ArrayList<>();
+        if (bindings == null) return written;
+        for (AnfBinding b : bindings) {
+            if (b.value() instanceof UpdateProp up) {
+                written.add(up.name());
+            } else if (b.value() instanceof Loop l) {
+                written.addAll(writtenProps(l.body(), method));
+            } else if (b.value() instanceof If iv) {
+                List<String> inArms = writtenProps(iv.thenBranch(), method);
+                inArms.addAll(writtenProps(iv.elseBranch(), method));
+                boolean listed = iv.results() != null && !iv.results().isEmpty();
+                boolean noElse = iv.elseBranch() == null || iv.elseBranch().isEmpty();
+                for (String p : inArms) {
+                    boolean kept = listed
+                        ? iv.results().contains(p)
+                        : noElse || (writes(iv.thenBranch(), p) && writes(iv.elseBranch(), p));
+                    if (!kept) throw new RuntimeException(ifResultsMessage(method, b.name(), p));
+                }
+                written.addAll(inArms);
+            }
+        }
+        return written;
+    }
+
     public static String methodCallObjectMessage(String method, String binding, String object) {
         return "IR validation: method '" + method + "': method_call '" + binding + "' has object '" + object
             + "', which is not bound to @this only; stack lowering drops the value of that name before the call";

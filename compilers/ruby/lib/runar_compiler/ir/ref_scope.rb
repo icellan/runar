@@ -140,6 +140,49 @@ module RunarCompiler
         end
       end
 
+      def self.if_results_message(method, binding, prop)
+        "IR validation: method '#{method}': if '#{binding}' has an arm that writes this.#{prop}, but its " \
+          "results do not list '#{prop}'; stack lowering keeps only the listed values, so the write would be lost"
+      end
+
+      # S5: the `results` of an `if` must list every property its arms write, nested `if`
+      # arms and loop bodies included. Stack lowering trims each arm to the listed results,
+      # so an unlisted write was dropped and the state continuation committed to the old
+      # value. Without a list, both arms of an `if` with an else arm must write the property
+      # themselves, not in a nested block; without an else arm lowering keeps the old values
+      # by name. The frontends build the list from the same walk. A write made by a private
+      # method the arm calls is not seen, here or there, and is still lost. The constructor
+      # is exempt.
+      # Runs after stack lowering, so a refusal lowering raises keeps its own message.
+      def self.assert_if_results!(program)
+        program.methods.each { |m| check_if_results(m.body, m.name) unless m.name == "constructor" }
+      end
+
+      # The properties the bindings write themselves, not in a nested block.
+      def self.own_writes(bindings)
+        (bindings || []).select { |b| b.value.kind == "update_prop" }.map { |b| b.value.name }
+      end
+
+      # Returns every property the bindings write, in program order, and checks each if in them.
+      def self.check_if_results(bindings, method)
+        (bindings || []).flat_map do |b|
+          v = b.value
+          case v.kind
+          when "update_prop" then [v.name]
+          when "loop" then check_if_results(v.body, method)
+          when "if"
+            in_arms = check_if_results(v.then, method) + check_if_results(v.else_, method)
+            kept = v.results || []
+            kept = (v.else_ || []).empty? ? in_arms : own_writes(v.then) & own_writes(v.else_) if kept.empty?
+            lost = in_arms.find { |p| !kept.include?(p) }
+            raise ArgumentError, if_results_message(method, b.name, lost) if lost
+
+            in_arms
+          else []
+          end
+        end
+      end
+
       def self.method_call_object_message(method, binding, object)
         "IR validation: method '#{method}': method_call '#{binding}' has object '#{object}', which is not " \
           "bound to @this only; stack lowering drops the value of that name before the call"

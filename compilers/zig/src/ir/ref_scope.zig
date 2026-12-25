@@ -142,6 +142,74 @@ fn checkLocalNames(bindings: []const types.ANFBinding, props: *const Scope, meth
     }
 }
 
+/// S5: the `results` of an `if` must list every property its arms write, nested `if`
+/// arms and loop bodies included. Stack lowering trims each arm to the listed results,
+/// so an unlisted write was dropped and the state continuation committed to the old
+/// value. Without a list, both arms of an `if` with an else arm must write the property
+/// themselves, not in a nested block; without an else arm lowering keeps the old values
+/// by name. The frontends build the list from the same walk. A write made by a private
+/// method the arm calls is not seen, here or there, and is still lost. The constructor
+/// is exempt.
+/// Runs after stack lowering, so a refusal lowering raises keeps its own message.
+pub fn checkIfResults(allocator: Allocator, methods: []const types.ANFMethod) Error!void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    for (methods) |m| {
+        if (std.mem.eql(u8, m.name, "constructor")) continue;
+        var written: std.ArrayListUnmanaged([]const u8) = .empty;
+        try collectWrites(arena_state.allocator(), methodBindings(m), m.name, &written);
+    }
+}
+
+fn containsName(names: []const []const u8, name: []const u8) bool {
+    for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
+/// Whether one of the bindings itself, not one nested in it, writes `prop`.
+fn writesProp(bindings: []const types.ANFBinding, prop: []const u8) bool {
+    for (bindings) |b| {
+        if (b.value == .update_prop and std.mem.eql(u8, b.value.update_prop.name, prop)) return true;
+    }
+    return false;
+}
+
+/// Appends every property the bindings write, in program order, to `written`, and
+/// checks each `if` in them.
+fn collectWrites(
+    a: Allocator,
+    bindings: []const types.ANFBinding,
+    method: []const u8,
+    written: *std.ArrayListUnmanaged([]const u8),
+) Error!void {
+    for (bindings) |b| {
+        switch (b.value) {
+            .update_prop => |up| try written.append(a, up.name),
+            .loop => |lp| try collectWrites(a, lp.body, method, written),
+            .@"if" => |iv| {
+                const start = written.items.len;
+                try collectWrites(a, iv.then, method, written);
+                try collectWrites(a, iv.@"else", method, written);
+                for (written.items[start..]) |prop| {
+                    const kept = if (iv.results.len > 0)
+                        containsName(iv.results, prop)
+                    else
+                        iv.@"else".len == 0 or (writesProp(iv.then, prop) and writesProp(iv.@"else", prop));
+                    if (!kept) {
+                        required_fields.setDiag(
+                            "IR validation: method '{s}': if '{s}' has an arm that writes this.{s}, but its results do not list '{s}'; " ++
+                                "stack lowering keeps only the listed values, so the write would be lost",
+                            .{ method, b.name, prop, prop },
+                        );
+                        return error.RefScopeViolation;
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+}
+
 fn collectNames(
     a: Allocator,
     bindings: []const types.ANFBinding,

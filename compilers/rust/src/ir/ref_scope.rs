@@ -184,6 +184,60 @@ fn check_local_names(bindings: &[ANFBinding], props: &HashSet<&str>, method: &st
     Ok(())
 }
 
+pub fn if_results_message(method: &str, binding: &str, prop: &str) -> String {
+    format!(
+        "IR validation: method '{}': if '{}' has an arm that writes this.{}, but its results do not list '{}'; \
+         stack lowering keeps only the listed values, so the write would be lost",
+        method, binding, prop, prop
+    )
+}
+
+/// S5: the `results` of an `if` must list every property its arms write, nested `if`
+/// arms and loop bodies included. Stack lowering trims each arm to the listed results,
+/// so an unlisted write was dropped and the state continuation committed to the old
+/// value. Without a list, both arms of an `if` with an else arm must write the property
+/// themselves, not in a nested block; without an else arm lowering keeps the old values
+/// by name. The frontends build the list from the same walk. A write made by a private
+/// method the arm calls is not seen, here or there, and is still lost. The constructor
+/// is exempt.
+/// Runs after stack lowering, so a refusal lowering raises keeps its own message.
+pub fn assert_ir_if_results(program: &ANFProgram) -> Result<(), String> {
+    for m in program.methods.iter().filter(|m| m.name != "constructor") {
+        check_if_results(&m.body, &m.name)?;
+    }
+    Ok(())
+}
+
+/// Whether one of the bindings itself, not one nested in it, writes `prop`.
+fn writes(bindings: &[ANFBinding], prop: &str) -> bool {
+    bindings.iter().any(|b| matches!(&b.value, ANFValue::UpdateProp { name, .. } if name == prop))
+}
+
+/// Returns every property the bindings write, in program order, and checks each `if` in them.
+fn check_if_results<'a>(bindings: &'a [ANFBinding], method: &str) -> Result<Vec<&'a String>, String> {
+    let mut written = Vec::new();
+    for b in bindings {
+        match &b.value {
+            ANFValue::UpdateProp { name, .. } => written.push(name),
+            ANFValue::Loop { body, .. } => written.extend(check_if_results(body, method)?),
+            ANFValue::If { then, else_branch, results, .. } => {
+                let mut in_arms = check_if_results(then, method)?;
+                in_arms.extend(check_if_results(else_branch, method)?);
+                let kept = |p: &&String| match results.is_empty() {
+                    false => results.contains(p),
+                    true => else_branch.is_empty() || (writes(then, p) && writes(else_branch, p)),
+                };
+                if let Some(lost) = in_arms.iter().find(|p| !kept(p)) {
+                    return Err(if_results_message(method, &b.name, lost));
+                }
+                written.extend(in_arms);
+            }
+            _ => {}
+        }
+    }
+    Ok(written)
+}
+
 pub fn method_call_object_message(method: &str, binding: &str, object: &str) -> String {
     format!(
         "IR validation: method '{}': method_call '{}' has object '{}', which is not bound to @this only; \

@@ -138,7 +138,7 @@ import { MAX_LOOP_COUNT } from './ir/index.js';
 import { assertRequiredIrFields } from './ir/anf-required-fields.js';
 import { assertSyntheticArrayChains } from './ir/synthetic-array-chain.js';
 import { assertRabinKeyProvenance } from './ir/rabin-key-provenance.js';
-import { assertIrLocalNames, assertIrMethodCallObjects, assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
+import { assertIrIfResults, assertIrLocalNames, assertIrMethodCallObjects, assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
 import { builtinArityViolation } from './ir/builtin-arity.js';
 import { isReservedIrName, reservedNameMessage, isInjectedParamName } from './passes/reserved-names.js';
 import { assertIrContinuationBinding, assertIrStatefulScaffolding } from './passes/stateful-scaffold.js';
@@ -779,6 +779,8 @@ export function compileFromANF(
   // F-0987: no local stands in for a property.
   assertIrLocalNames(optimizedAnf);
   assertIrMethodCallObjects(optimizedAnf);
+  // S5: no property write is missing from its if's results.
+  assertIrIfResults(optimizedAnf);
   if (!opts.disablePeephole) {
     for (const method of stackProgram.methods) {
       method.ops = optimizeStackIR(method.ops);
