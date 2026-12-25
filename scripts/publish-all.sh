@@ -23,6 +23,11 @@ set -euo pipefail
 # missing twine is discovered only once the release tags are public. crates.io,
 # PyPI and RubyGems credentials are NOT checked.
 #
+# --- Re-runs and duplicates (F-0299) -----------------------------------------
+# A re-run skips what is already published, but a "duplicate version" message
+# only ever excuses the one artifact it is about, never a batch: twine and cargo
+# are called once per file / crate, and any failure of the npm batch is fatal.
+#
 # --- npm dist-tag for prereleases (F-0119) -----------------------------------
 # A version with a prerelease part (1.0.0-rc.1) is published with
 # `--tag <identifier>` (the leading letters of the first prerelease
@@ -268,14 +273,15 @@ if [ -n "$DRY_RUN" ]; then
   echo "[dry-run] (cd $ROOT && pnpm ${npm_publish_args[*]})"
 else
   cd "$ROOT"
-  # Tolerate "already exists" so re-runs continue to later stages.
+  # pnpm skips every package whose version the registry already has, so a re-run
+  # of a finished batch exits 0. It stops at the first package that fails, so a
+  # failure, a "previously published" one included, leaves the rest unpublished.
   if output=$(pnpm "${npm_publish_args[@]}" 2>&1); then
     echo "$output"
-  elif echo "$output" | grep -q "previously published"; then
-    echo "$output"
-    echo "  (some packages already published, continuing)"
   else
     echo "$output" >&2
+    echo "Error: the npm batch did not complete; some packages may be unpublished." >&2
+    echo "  Re-run this script: packages already on the registry are skipped." >&2
     exit 1
   fi
 fi
@@ -343,24 +349,26 @@ if [ "$SKIP_PYTHON" = "0" ]; then
     name=$(basename "$pkg")
     echo "  Publishing $name..."
     if [ -n "$DRY_RUN" ]; then
-      echo "[dry-run] (cd $pkg && rm -rf dist/ && python3 -m build && $TWINE_CMD upload dist/*)"
+      echo "[dry-run] (cd $pkg && rm -rf dist/ && python3 -m build && $TWINE_CMD upload dist/<file>)  # one upload per file"
       continue
     fi
     cd "$pkg"
     rm -rf dist/
     python3 -m build
-    if output=$($TWINE_CMD upload dist/* 2>&1); then
-      echo "$output"
-    elif echo "$output" | grep -q "already exists"; then
-      echo "  (already published, skipping)"
-    else
-      # `return 1` used to live here. In a script body — not a function —
-      # bash answers "return: can only `return' from a function or sourced
-      # script" and exits 1 anyway, so the operator saw a shell diagnostic
-      # instead of the twine error. Say what we mean.
-      echo "$output" >&2
-      exit 1
-    fi
+    for dist_file in dist/*; do
+      if output=$($TWINE_CMD upload "$dist_file" 2>&1); then
+        echo "$output"
+      elif echo "$output" | grep -q "already exists"; then
+        echo "  ($dist_file already published, skipping)"
+      else
+        # `return 1` used to live here. In a script body — not a function —
+        # bash answers "return: can only `return' from a function or sourced
+        # script" and exits 1 anyway, so the operator saw a shell diagnostic
+        # instead of the twine error. Say what we mean.
+        echo "$output" >&2
+        exit 1
+      fi
+    done
   done
 
   ok "Python packages published"
