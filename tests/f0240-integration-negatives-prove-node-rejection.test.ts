@@ -57,9 +57,11 @@ describe('F-0240: Ruby integration negatives name the reason they fail for', () 
     expect(files.flatMap((f) => bareRaiseErrors(f.name, f.text))).toEqual([]);
   });
 
+  // F-0259 replaced the plain node-rejection assertions named here with the
+  // stricter pair: the node refuses the bad input, then accepts the good one.
   it('the StateCovenant spec keeps its four node-rejection assertions', () => {
     const spec = readFileSync(join(ROOT, 'integration/ruby/spec/state_covenant_spec.rb'), 'utf8');
-    expect(spec.match(/expect_node_rejected\(provider\) do/g) ?? []).toHaveLength(4);
+    expect(spec.match(/expect_only_change_rejected\(\s*provider, bad:/g) ?? []).toHaveLength(4);
   });
 });
 
@@ -111,7 +113,7 @@ describe('F-0237: Go integration negatives classify the rejection', () => {
   for (const curve of ['p256', 'p384']) {
     it(`${curve}_wallet_test.go pins the script-verify refusal of a wrong signature`, () => {
       const src = readFileSync(join(ROOT, `integration/go/${curve}_wallet_test.go`), 'utf8');
-      expect(src).toContain('helpers.CheckNodeRejected(provider, before, callErr, helpers.ScriptVerifyFailed)');
+      expect(src).toContain('helpers.AssertOnlyChangeRejected(t, provider, badSigHex, goodSigHex, ');
     });
   }
 });

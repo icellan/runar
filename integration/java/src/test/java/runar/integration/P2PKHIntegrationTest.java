@@ -121,6 +121,12 @@ class P2PKHIntegrationTest extends IntegrationBase {
         );
         contract.deploy(provider, a.signer(), 5_000L);
 
+        // With the other signer's own pubkey the hash160 guard refuses first; the accepted
+        // control below is the owner's signature and pubkey over the same spend.
+        NodeRejection.assertNodeRejected(provider, () ->
+            contract.call("unlock", java.util.Arrays.asList(null, b.pubKeyHex()), null, provider, b.signer()),
+            NodeRejection.SCRIPT_VERIFY_FAILED);
+
         java.util.List<Object> args = new java.util.ArrayList<>();
         args.add(null);
         // Both spends push the owner's pubkey, so the hash160 guard passes and

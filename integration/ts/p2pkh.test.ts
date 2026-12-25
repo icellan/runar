@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet, createWallet } from './helpers/wallet.js';
-import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
+import { createProvider, expectNodeRejected, expectOnlyChangeRejected } from './helpers/node.js';
 
 describe('P2PKH', () => {
   it('should compile and deploy with a valid pubKeyHash', async () => {
@@ -69,10 +69,16 @@ describe('P2PKH', () => {
     const contract = new RunarContract(artifact, [walletA.pubKeyHash]);
     await contract.deploy(provider, walletA.signer, { satoshis: 5000 });
 
-    // Both spends push walletA's pubkey, so the hash160 guard passes and only
-    // checkSig can refuse walletB's signature.
     const walletB = await createFundedWallet(provider);
 
+    // With walletB's own pubkey the hash160 guard refuses first; the accepted
+    // control below is walletA's signature and pubkey over the same spend.
+    await expectNodeRejected(provider, () =>
+      contract.call('unlock', [null, walletB.pubKeyHex], provider, walletB.signer),
+    );
+
+    // Both spends push walletA's pubkey, so the hash160 guard passes and only
+    // checkSig can refuse walletB's signature.
     await expectOnlyChangeRejected(provider, { bad: walletB.signer, good: walletA.signer }, (signer) =>
       contract.call('unlock', [null, walletA.pubKeyHex], provider, signer),
     );

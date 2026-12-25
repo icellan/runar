@@ -112,7 +112,8 @@ RSpec.describe NodeRejection do # rubocop:disable RSpec/FilePath
 
     it 'passes when the negative is refused and the control accepted' do
       p = paired(refusing, 'bad' => :node_rejected, 'good' => :accepted)
-      expect { expect_only_change_rejected(p, bad: 'bad', good: 'good') { |raw| p.broadcast(raw) } }.not_to raise_error
+      expect_only_change_rejected(p, bad: 'bad', good: 'good') { |raw| p.broadcast(raw) }
+      expect(p.broadcast_log.length).to eq(2)
     end
   end
 end

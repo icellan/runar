@@ -74,7 +74,9 @@ const TIERS: Record<string, Tier> = {
     dir: 'integration/python',
     file: /^test_.*\.py$/,
     test: /^\s*def (test_\w+)\(/,
-    helper: /^\s*def ((?!test_)\w+)\(/,
+    // Module level or class level only: a deeper `def` is a closure of the test
+    // around it, and its body belongs to that test.
+    helper: /^(?: {4})?def ((?!test_)\w+)\(/,
   },
   rust: {
     dir: 'integration/rust/tests',
@@ -173,6 +175,8 @@ const EXECUTES = new RegExp(
     String.raw`expect_?node_?rejected`,
     String.raw`assert_?node_?rejected`,
     String.raw`assert_?tx_?(accepted|rejected)`,
+    // F-0259 pair: the node refuses one spend, then accepts its control.
+    String.raw`(assert|expect)_?only_?change_?\w*rejected`,
     String.raw`script_?vm`,
   ].join('|'),
   'i',

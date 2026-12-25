@@ -8,6 +8,7 @@ and the matching public key. The SDK auto-computes Sig params when None is passe
 import pytest
 
 from conftest import (
+    assert_node_rejected,
     assert_only_change_rejected,
     compile_contract, create_provider, create_funded_wallet, create_wallet,
 )
@@ -73,6 +74,11 @@ class TestP2PKH:
         # Lock to wallet_a's pubKeyHash
         contract = RunarContract(artifact, [wallet_a["pubKeyHash"]])
         contract.deploy(provider, wallet_a["signer"], DeployOptions(satoshis=5000))
+
+        # With wallet_b's own pubkey the hash160 guard refuses first; the accepted
+        # control below is wallet_a's signature and pubkey over the same spend.
+        with assert_node_rejected(provider):
+            contract.call("unlock", [None, wallet_b["pubKeyHex"]], provider, wallet_b["signer"])
 
         # Both spends push wallet_a's pubkey, so the hash160 guard passes and only
         # checkSig can refuse wallet_b's signature.
