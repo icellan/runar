@@ -227,3 +227,23 @@ def test_loader_refuses_malformed_values(program_extra, method_extra, error):
     with pytest.raises(ValueError) as exc:
         load_ir(_with(program_extra, method_extra))
     assert str(exc.value) == error
+
+
+def test_f0631_ir_without_parent_class_keeps_a_proven_stateful_class(tmp_path):
+    """An add_raw_output is legal only in a StatefulSmartContract, so the class
+    is proven even when the IR omits parentClass. RawPay has no mutable
+    property, so nothing but parentClass tells the artifact writer it is
+    stateful. The SDK spend is in conformance/ir-roundtrip."""
+    source = (PKG_ROOT.parents[1] / "conformance/ir-roundtrip/RawPay.runar.ts").read_text()
+    direct, ir, _ = _compile(tmp_path, "RawPay.runar.ts", source)
+    assert ir.pop("parentClass") == "StatefulSmartContract"
+    stripped = tmp_path / "stripped.ir.json"
+    stripped.write_text(json.dumps(ir))
+    out = tmp_path / "stripped.json"
+    res = _run("--ir", str(stripped), "--output", str(out))
+    assert res.returncode == 0, res.stderr
+    artifact = json.loads(out.read_text())
+    assert artifact.get("parentClass") == "StatefulSmartContract"
+    assert artifact["script"] == direct["script"]
+    assert artifact["abi"] == direct["abi"]
+    assert "anf" in artifact

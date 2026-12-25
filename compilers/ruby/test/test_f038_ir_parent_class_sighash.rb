@@ -99,6 +99,23 @@ class TestF038IRParentClassSighash < Minitest::Test
     assert_same_artifact(direct, via_ir)
   end
 
+  # F-0631: an add_raw_output is legal only in a StatefulSmartContract, so the
+  # class is proven even when the IR omits parentClass. RawPay has no mutable
+  # property, so nothing but parentClass tells the artifact writer it is
+  # stateful. The SDK spend is in conformance/ir-roundtrip.
+  def test_f0631_ir_without_parent_class_keeps_a_proven_stateful_class
+    direct, _via_ir, ir = round_trip(File.join(REPO_ROOT, "conformance/ir-roundtrip/RawPay.runar.ts"))
+    assert_equal "StatefulSmartContract", ir.delete("parentClass")
+    Dir.mktmpdir("f0631") do |dir|
+      path = File.join(dir, "stripped.json")
+      File.write(path, JSON.generate(ir))
+      stripped = JSON.parse(run_cli("--ir", path))
+      assert_equal "StatefulSmartContract", stripped["parentClass"]
+      assert_same_artifact(direct, stripped)
+      assert stripped.key?("anf"), "the --ir artifact has no anf"
+    end
+  end
+
   def test_fixed_array_stateful_round_trips
     direct, via_ir, ir = round_trip(FIXED_ARRAY)
     assert_equal "StatefulSmartContract", ir["parentClass"]
