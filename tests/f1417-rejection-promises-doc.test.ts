@@ -1,13 +1,15 @@
 /**
  * F-1417: docs promised rejections and isolation the compiler does not provide.
  *
- * Each case compiles the construct and, while it is still accepted, requires the
- * matching warning. Once a compiler fix refuses the construct the case stops
- * constraining the doc, so the fix is not blocked by this test.
+ * The bare-read and Rust cases compile the construct and, while it is still
+ * accepted, require the matching warning. Once a compiler fix refuses the
+ * construct the case stops constraining the doc, so the fix is not blocked by
+ * this test. The built-in-named helper case is unconditional: F-0029 refuses
+ * the bare call, and the docs must say so.
  *
  * Proves: the warnings exist while the TypeScript compiler accepts a bare
- * property read, a test-module impl block (Rust DSL) and a private helper named
- * like a built-in (.runar.ts).
+ * property read and a test-module impl block (Rust DSL); for a .runar.ts
+ * private method named like a built-in, the compiler behaves as the docs say.
  * Does not prove: behaviour of the other six compilers, or that the list of
  * such constructs is complete. Iterator writes, bare property writes and the
  * Rabin bare-helper call are refused or handled now and need no warning.
@@ -31,10 +33,33 @@ describe('F-1417: rejection promises', () => {
   });
 
   it('built-in-named private helper', () => {
-    const r = run('C.runar.ts', ts('assert(checkSig(s, this.a));', 'private checkSig(x: Sig, y: PubKey): boolean { return true; }'));
-    if (!r.success || r.artifact!.asm.includes('OP_CHECKSIG')) return;
+    const helper = 'private checkSig(x: Sig, y: PubKey): boolean { return true; }';
+
+    // The bare call is refused (F-0029).
+    const bare = run('C.runar.ts', ts('assert(checkSig(s, this.a));', helper));
+    expect(bare.success).toBe(false);
+    expect(bare.diagnostics.map((d) => d.message).join('\n')).toContain(
+      "Private method 'checkSig' is named like a built-in function",
+    );
+
+    // `this.checkSig` is the contract's own method: no signature check.
+    const own = run('C.runar.ts', ts('assert(this.checkSig(s, this.a));', helper));
+    expect(own.success).toBe(true);
+    expect(own.artifact!.asm).not.toContain('OP_CHECKSIG');
+
+    // A bare `assert` stays the built-in; the private method of that name is skipped.
+    const skipped = run(
+      'C.runar.ts',
+      ts('assert(checkSig(s, this.a));', 'private assert(x: boolean): void {}'),
+    );
+    expect(skipped.success).toBe(true);
+    expect(skipped.artifact!.asm).toContain('OP_CHECKSIG');
+
     for (const p of ['docs/formats/typescript.md', 'docs/language-reference.md']) {
-      expect(read(p), p).toContain('replaces the built-in');
+      const doc = read(p);
+      expect(doc, p).not.toMatch(/replaces the built-in/i);
+      expect(doc, p).toContain('the compiler refuses the bare call');
+      expect(doc, p).toContain('stay the built-in on a bare call');
     }
   });
 

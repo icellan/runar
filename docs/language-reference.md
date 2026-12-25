@@ -206,7 +206,7 @@ private square(x: bigint): bigint {
 - Cannot be called from outside the contract.
 - Recursion (direct or mutual) is disallowed.
 
-> **Warning:** do not give a private method the name of a built-in. In `.runar.ts` a private method named like a built-in replaces the built-in at bare call sites (`checkSig(...)` then runs your method, with no signature check). The other surfaces refuse such a call.
+> **Warning:** do not give a private method the name of a built-in. In `.runar.ts` the compiler refuses the bare call: `checkSig(sig, pk)` in a class with a private `checkSig` does not compile (`Private method 'checkSig' is named like a built-in function, ...`). `this.checkSig(...)` is not refused: it runs your method, so no signature is checked unless the method checks one. A few built-ins (`assert`, `checkPreimage`, `extractPrevOutputScript`, `requireOutputP2PKH`, `continuationAmount`, `currentBlockHeight`, and `toByteString` with a literal) stay the built-in on a bare call, so your method of that name is silently skipped. The other surfaces have their own refusal rules; see [the grammar](../spec/grammar.md).
 
 ---
 

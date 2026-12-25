@@ -138,7 +138,7 @@ this.pubKeyHash    // always write the this. prefix
 
 Unlike the Solidity-like and Move-like surfaces (which allow bare property names), TypeScript Rúnar requires the explicit `this.` prefix. A bare **write** to a property name (`count = 1n`, `count++`) is refused by the compiler. A bare read is currently accepted and resolves to the property, so do not rely on the compiler to catch a missing `this.` when reading.
 
-> **Warning: a private method named like a built-in replaces the built-in.** In `.runar.ts`, `checkSig(sig, pk)` calls your private method if the class has one called `checkSig`, and the script then performs no signature check. Never name a private method after a built-in. The other surfaces refuse such a call.
+> **Warning: never name a private method after a built-in.** In `.runar.ts` the compiler refuses the bare call: `checkSig(sig, pk)` in a class with a private `checkSig` does not compile (`Private method 'checkSig' is named like a built-in function, ...`). `this.checkSig(...)` is not refused: it runs your method, so no signature is checked unless the method checks one. A few built-ins (`assert`, `checkPreimage`, `extractPrevOutputScript`, `requireOutputP2PKH`, `continuationAmount`, `currentBlockHeight`, and `toByteString` with a literal) stay the built-in on a bare call, so your method of that name is silently skipped. The other surfaces have their own refusal rules; see [the grammar](../../spec/grammar.md).
 
 ---
 
