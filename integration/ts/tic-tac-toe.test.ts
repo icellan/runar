@@ -23,7 +23,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet, createWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 describe('TicTacToe', () => {
   it('should compile the TicTacToe contract', () => {
@@ -159,8 +159,8 @@ describe('TicTacToe', () => {
     // Player O tries to move when it's X's turn
     // checkSig(sig, playerO.pubKey) passes, but assertCorrectPlayer fails
     // because turn=1 expects playerX's pubkey
-    await expectNodeRejected(provider, () =>
-      contract.call('move', [4n, playerO.pubKeyHex, null], provider, playerO.signer),
+    await expectOnlyChangeRejected(provider, { bad: playerO, good: playerX }, (player) =>
+      contract.call('move', [4n, player.pubKeyHex, null], provider, player.signer),
     );
   });
 
@@ -171,18 +171,25 @@ describe('TicTacToe', () => {
     const playerX = await createFundedWallet(provider);
     const playerO = await createFundedWallet(provider);
 
-    const contract = new RunarContract(artifact, [playerX.pubKeyHex, 5000n]);
-    await contract.deploy(provider, playerX.signer, { satoshis: 5000 });
-
-    // Player O joins — status becomes 1
-    await contract.call('join', [playerO.pubKeyHex, null], provider, playerO.signer, { satoshis: 10000 }); // N-027: pays the bet
-    expect(contract.state.status).toBe(1n);
-
-    // Second join attempt — assert(status == 0) fails on-chain
     const anotherPlayer = await createFundedWallet(provider);
-    await expectNodeRejected(provider, () =>
-      // Paid (N-027); rejected by the status guard and by F-0097 (input 2 * bet != bet).
-      contract.call('join', [anotherPlayer.pubKeyHex, null], provider, anotherPlayer.signer, { satoshis: 15000 }),
+
+    // The one input is whether player O has joined before the intruder does.
+    // status == 0 is the guard that fires, but it cannot be isolated on chain: a
+    // joined game holds at least 2 * bet (the continuation never drops below its
+    // input), so assert(input == bet) (F-0097) refuses the second join as well.
+    // The control shows the join is otherwise valid.
+    const deploy = async (alreadyJoined: boolean) => {
+      const contract = new RunarContract(artifact, [playerX.pubKeyHex, 5000n]);
+      await contract.deploy(provider, playerX.signer, { satoshis: 5000 });
+      if (!alreadyJoined) return { contract, pot: 5000 };
+      // N-027: the join pays the 5000 bet
+      await contract.call('join', [playerO.pubKeyHex, null], provider, playerO.signer, { satoshis: 10000 });
+      expect(contract.state.status).toBe(1n);
+      return { contract, pot: 10000 };
+    };
+
+    await expectOnlyChangeRejected(provider, { bad: true, good: false, deploy }, (_joined, { contract, pot }) =>
+      contract.call('join', [anotherPlayer.pubKeyHex, null], provider, anotherPlayer.signer, { satoshis: pot + 5000 }),
     );
   });
 });

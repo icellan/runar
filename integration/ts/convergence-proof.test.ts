@@ -12,7 +12,7 @@ import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
 import { ecMulGen, encodePoint, EC_N } from './helpers/crypto.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 /**
  * Generate test data for ConvergenceProof:
@@ -82,7 +82,7 @@ describe('ConvergenceProof', () => {
 
   it('should reject invalid deltaO', async () => {
     const artifact = compileContract('examples/ts/convergence-proof/ConvergenceProof.runar.ts');
-    const { rA, rB, wrongDelta } = generateTestData();
+    const { rA, rB, deltaO, wrongDelta } = generateTestData();
 
     const contract = new RunarContract(artifact, [rA, rB]);
 
@@ -91,8 +91,8 @@ describe('ConvergenceProof', () => {
 
     await contract.deploy(provider, signer, {});
 
-    await expectNodeRejected(provider, () =>
-      contract.call('proveConvergence', [wrongDelta], provider, signer),
+    await expectOnlyChangeRejected(provider, { bad: wrongDelta, good: deltaO }, (delta) =>
+      contract.call('proveConvergence', [delta], provider, signer),
     );
   });
 });

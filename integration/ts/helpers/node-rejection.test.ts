@@ -19,7 +19,7 @@ import { createServer, type Server } from 'node:http';
 import { AddressInfo, createServer as createNetServer } from 'node:net';
 import { Transaction } from '@bsv/sdk';
 import { RPCProvider } from 'runar-sdk';
-import { instrumentBroadcast, expectNodeRejected, SCRIPT_VERIFY_FAILED } from './node.js';
+import { instrumentBroadcast, expectNodeRejected, expectOnlyChangeRejected, SCRIPT_VERIFY_FAILED } from './node.js';
 
 const TXID = 'ab'.repeat(32);
 const SCRIPT_FAILURE = 'mandatory-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)';
@@ -91,5 +91,53 @@ describe('expectNodeRejected', () => {
     const p = await stubNode({ sendrawtransaction: err(-26, SCRIPT_FAILURE) });
     await expectNodeRejected(p, () => broadcast(p), SCRIPT_VERIFY_FAILED);
     expect(p.broadcastLog).toEqual([{ kind: 'node-rejected', detail: SCRIPT_FAILURE }]);
+  });
+});
+
+/**
+ * expectOnlyChangeRejected (F-0259): the rejection only counts if the same
+ * spend with the one input corrected is accepted. Verdicts are logged per value
+ * in place of a node.
+ */
+describe('expectOnlyChangeRejected', () => {
+  async function paired(verdicts: Record<string, 'accepted' | 'node-rejected'>) {
+    const provider = await stubNode({});
+    const spend = async (value: string) => {
+      const kind = verdicts[value];
+      if (kind === undefined) return;
+      provider.broadcastLog.push({ kind, detail: SCRIPT_FAILURE });
+      if (kind !== 'accepted') throw new Error(SCRIPT_FAILURE);
+    };
+    return { provider, spend };
+  }
+  const input = { bad: 'bad', good: 'good' };
+
+  it('a refused control fails the pair', async () => {
+    const { provider, spend } = await paired({ bad: 'node-rejected', good: 'node-rejected' });
+    await expect(expectOnlyChangeRejected(provider, input, spend)).rejects.toThrow(/control must be accepted/);
+  });
+
+  it('a control that never broadcasts fails the pair', async () => {
+    const { provider, spend } = await paired({ bad: 'node-rejected' });
+    await expect(expectOnlyChangeRejected(provider, input, spend)).rejects.toThrow(/never had a spend accepted/);
+  });
+
+  it('an accepted negative fails the pair', async () => {
+    const { provider, spend } = await paired({ bad: 'accepted', good: 'accepted' });
+    await expect(expectOnlyChangeRejected(provider, input, spend)).rejects.toThrow(/ACCEPTED/);
+  });
+
+  it('refused then accepted passes, and deploy runs outside the rejection window', async () => {
+    const { provider, spend } = await paired({ bad: 'node-rejected', good: 'accepted' });
+    const deploy = async (value: string) => {
+      provider.broadcastLog.push({ kind: 'accepted', detail: TXID });
+      return `deployed ${value}`;
+    };
+    const seen: string[] = [];
+    await expectOnlyChangeRejected(provider, { ...input, deploy }, (value, deployed) => {
+      seen.push(deployed);
+      return spend(value);
+    });
+    expect(seen).toEqual(['deployed bad', 'deployed good']);
   });
 });

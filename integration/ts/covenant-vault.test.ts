@@ -47,7 +47,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet, createWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 describe('CovenantVault', () => {
   it('should compile the CovenantVault contract', () => {
@@ -152,13 +152,17 @@ describe('CovenantVault', () => {
       1000n,
     ]);
 
-    await contract.deploy(provider, ownerSigner, {});
+    await contract.deploy(provider, ownerSigner, { satoshis: 5000 });
 
-    // Call spend with walletB — checkSig will fail on-chain
+    // Both spends pay the registered recipient, so the output covenant holds and
+    // only checkSig(sig, owner) can refuse the wrong signer.
+    const recipientScript = '76a914' + recipient.pubKeyHash + '88ac';
     const { signer: wrongSigner } = await createFundedWallet(provider);
 
-    await expectNodeRejected(provider, () =>
-      contract.call('spend', [null, null], provider, wrongSigner),
+    await expectOnlyChangeRejected(provider, { bad: wrongSigner, good: ownerSigner }, (signer) =>
+      contract.call('spend', [null, null], provider, signer, {
+        terminalOutputs: [{ scriptHex: recipientScript, satoshis: 1000 }],
+      }),
     );
   });
 });

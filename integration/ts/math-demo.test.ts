@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 describe('MathDemo', () => {
   it('should deploy with initial value 1000', async () => {
@@ -186,9 +186,9 @@ describe('MathDemo', () => {
     await contract.deploy(provider, signer, { satoshis: 5000 });
 
     // Claim value=999 instead of 100 — hashOutputs mismatch
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: 999n, good: 100n }, (value) =>
       contract.call('divideBy', [10n], provider, signer, {
-        newState: { value: 999n },
+        newState: { value },
       }),
     );
   });

@@ -38,7 +38,7 @@ import type { TestWallet } from './helpers/wallet.js';
 import { wotsKeygen, wotsSign, wotsPubKeyHex } from './helpers/crypto.js';
 import type { WOTSKeyPair } from './helpers/crypto.js';
 import { createHash } from 'node:crypto';
-import { createProvider, expectNodeRejected, rpcCall } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected, rpcCall } from './helpers/node.js';
 
 function hash160hex(data: Buffer): string {
   const sha = createHash('sha256').update(data).digest();
@@ -183,10 +183,11 @@ describe('PostQuantumWallet', () => {
 
     // An otherwise honest spend with one WOTS+ chain value corrupted: the
     // ECDSA half still verifies, so only verifyWOTS can refuse it.
-    const tampered = Buffer.from(wotsSign(ecdsaSig, kp.sk, pubSeed));
+    const honest = Buffer.from(wotsSign(ecdsaSig, kp.sk, pubSeed));
+    const tampered = Buffer.from(honest);
     tampered[100] ^= 0xff;
 
-    await expectNodeRejected(provider, () => provider.broadcast(unlock(tampered)));
+    await expectOnlyChangeRejected(provider, { bad: tampered, good: honest }, (wotsSig) => provider.broadcast(unlock(wotsSig)));
   });
 
   it('should reject spend with wrong message', async () => {
@@ -202,6 +203,6 @@ describe('PostQuantumWallet', () => {
     const otherMsg = Buffer.from(ecdsaSig);
     otherMsg[0] ^= 0xff;
 
-    await expectNodeRejected(provider, () => provider.broadcast(unlock(wotsSign(otherMsg, kp.sk, pubSeed))));
+    await expectOnlyChangeRejected(provider, { bad: otherMsg, good: Buffer.from(ecdsaSig) }, (message) => provider.broadcast(unlock(wotsSign(message, kp.sk, pubSeed))));
   });
 });

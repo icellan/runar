@@ -15,7 +15,7 @@ import { describe, it, expect } from 'vitest';
 import { compileSource } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet, createWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 // A minimal multi-method stateful contract:
 // - Method 0 (advanceState): no checkSig, just updates state
@@ -263,14 +263,16 @@ describe('NULLFAIL multi-method reproduction', () => {
     const { signer, pubKeyHex } = await createFundedWallet(provider);
 
     const initialRoot = 'aa'.repeat(32);
-    // Deploy with frozen=1
-    const contract = new RunarContract(artifact, [initialRoot, 0n, 1n, pubKeyHex]);
-
-    await contract.deploy(provider, signer, { satoshis: 100000 });
+    // The frozen flag is fixed at deploy, so each spend deploys its own contract.
+    const deploy = async (frozen: bigint) => {
+      const contract = new RunarContract(artifact, [initialRoot, 0n, frozen, pubKeyHex]);
+      await contract.deploy(provider, signer, { satoshis: 100000 });
+      return contract;
+    };
 
     // advanceState should fail because frozen=1
     const newRoot = 'bb'.repeat(32);
-    await expectNodeRejected(provider, () =>
+    await expectOnlyChangeRejected(provider, { bad: 1n, good: 0n, deploy }, (_frozen, contract) =>
       contract.call('advanceState', [newRoot, 1n], provider, signer),
     );
   });

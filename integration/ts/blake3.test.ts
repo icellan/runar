@@ -15,7 +15,7 @@ import { describe, it, expect } from 'vitest';
 import { compileSource } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 // ---- BLAKE3 reference implementation ----
 
@@ -250,14 +250,18 @@ class Blake3CompressReject extends SmartContract {
       const wrongExpected = '00'.repeat(32);
 
       const artifact = compileSource(source, 'Blake3CompressReject.runar.ts');
-      const contract = new RunarContract(artifact, [wrongExpected]);
 
       const provider = createProvider();
       const { signer } = await createFundedWallet(provider);
 
-      await contract.deploy(provider, signer, { satoshis: 500000 });
+      // The expected value is a constructor argument, so each spend deploys its own contract.
+      const deploy = async (expected: string) => {
+        const contract = new RunarContract(artifact, [expected]);
+        await contract.deploy(provider, signer, { satoshis: 500000 });
+        return contract;
+      };
 
-      await expectNodeRejected(provider, () =>
+      await expectOnlyChangeRejected(provider, { bad: wrongExpected, good: referenceBlake3Compress(BLAKE3_IV_HEX, block, 64), deploy }, (_expected, contract) =>
         contract.call('verify', [BLAKE3_IV_HEX, block], provider, signer),
       );
     });
@@ -332,14 +336,18 @@ class Blake3HashReject extends SmartContract {
       const wrongExpected = 'ff'.repeat(32);
 
       const artifact = compileSource(source, 'Blake3HashReject.runar.ts');
-      const contract = new RunarContract(artifact, [wrongExpected]);
 
       const provider = createProvider();
       const { signer } = await createFundedWallet(provider);
 
-      await contract.deploy(provider, signer, { satoshis: 500000 });
+      // The expected value is a constructor argument, so each spend deploys its own contract.
+      const deploy = async (expected: string) => {
+        const contract = new RunarContract(artifact, [expected]);
+        await contract.deploy(provider, signer, { satoshis: 500000 });
+        return contract;
+      };
 
-      await expectNodeRejected(provider, () =>
+      await expectOnlyChangeRejected(provider, { bad: wrongExpected, good: referenceBlake3Hash('616263'), deploy }, (_expected, contract) =>
         contract.call('verify', ['616263'], provider, signer),
       );
     });

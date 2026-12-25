@@ -127,6 +127,46 @@ export async function expectNodeRejected(
   return error;
 }
 
+/**
+ * Pair a negative with an accepted control that differs in ONE input (F-0259).
+ *
+ * `spend(value)` builds and broadcasts the spend from the one input under test:
+ * the node must refuse `spend(bad)` and must then accept `spend(good)`. When the
+ * input is fixed at deploy time pass `deploy(value)`; it runs before the node is
+ * asked to refuse anything and its result is `spend`'s second argument.
+ *
+ * The node reports every failing guard with the same text, so
+ * `expectNodeRejected` alone passes when the spend is refused for a reason the
+ * test never meant (a malformed unlock, a second guard). The accepted control
+ * rules out everything the two spends share. It cannot rule out two guards that
+ * read the SAME input, so choose a `bad` value that violates only the guard
+ * named by the test.
+ */
+export async function expectOnlyChangeRejected<T, D = undefined>(
+  provider: RPCProvider,
+  input: { bad: T; good: T; deploy?: (value: T) => Promise<D> },
+  spend: (value: T, deployed: D) => Promise<unknown>,
+): Promise<void> {
+  const { bad, good, deploy } = input;
+  const setUp = async (value: T): Promise<D> => (deploy ? deploy(value) : (undefined as D));
+
+  const badDeployed = await setUp(bad);
+  await expectNodeRejected(provider, () => spend(bad, badDeployed));
+
+  const goodDeployed = await setUp(good);
+  const log = (provider as InstrumentedProvider).broadcastLog;
+  const before = log.length;
+  try {
+    await spend(good, goodDeployed);
+  } catch (e) {
+    throw new Error(`the control must be accepted, or the rejection proves nothing: ${String(e)}`);
+  }
+  const added = log.slice(before);
+  if (added[added.length - 1]?.kind !== 'accepted') {
+    throw new Error(`the control never had a spend accepted by the node: ${JSON.stringify(added)}`);
+  }
+}
+
 /** Create an RPCProvider using env-configured credentials. */
 export function createProvider(): InstrumentedProvider {
   return instrumentBroadcast(

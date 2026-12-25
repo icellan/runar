@@ -20,7 +20,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet, createWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 describe('Escrow', () => {
   it('should compile the Escrow contract', () => {
@@ -125,53 +125,55 @@ describe('Escrow', () => {
     expect(callTxid.length).toBe(64);
   });
 
+  // release needs BOTH the seller and the arbiter signature. One signer produces
+  // both; making it neither party left both checkSig guards failing, so the
+  // second was never shown to matter. Each half gets exactly one key wrong.
   it('should reject release with wrong signer', async () => {
     const artifact = compileContract('examples/ts/escrow/Escrow.runar.ts');
 
     const provider = createProvider();
-    const buyer = createWallet();
+    const other = createWallet();
+    const { signer, pubKeyHex: mine } = await createFundedWallet(provider);
+    const theirs = createWallet().pubKeyHex;
 
-    // Deploy with seller=walletA, arbiter=walletA (same key)
-    const { signer: correctSigner, pubKeyHex: correctPubKey } = await createFundedWallet(provider);
+    // The keys are constructor arguments, so each spend deploys its own contract.
+    const deploy = async ([firstKey, arbiterKey]: string[]) => {
+      const contract = new RunarContract(artifact, [other.pubKeyHex, firstKey, arbiterKey]);
+      await contract.deploy(provider, signer, { satoshis: 5000 });
+      return contract;
+    };
 
-    const contract = new RunarContract(artifact, [
-      buyer.pubKeyHex,
-      correctPubKey,  // seller
-      correctPubKey,  // arbiter
-    ]);
-
-    await contract.deploy(provider, correctSigner, { satoshis: 5000 });
-
-    // Call with wrong signer — checkSig will fail on-chain
-    const { signer: wrongSigner } = await createFundedWallet(provider);
-
-    await expectNodeRejected(provider, () =>
-      contract.call('release', [null, null], provider, wrongSigner),
-    );
+    // seller signature wrong, then arbiter signature wrong
+    for (const bad of [[theirs, mine], [mine, theirs]]) {
+      await expectOnlyChangeRejected(provider, { bad, good: [mine, mine], deploy }, (_keys, contract) =>
+        contract.call('release', [null, null], provider, signer),
+      );
+    }
   });
 
+  // refund needs BOTH the buyer and the arbiter signature. One signer produces
+  // both; making it neither party left both checkSig guards failing, so the
+  // second was never shown to matter. Each half gets exactly one key wrong.
   it('should reject refund with wrong signer', async () => {
     const artifact = compileContract('examples/ts/escrow/Escrow.runar.ts');
 
     const provider = createProvider();
-    const seller = createWallet();
+    const other = createWallet();
+    const { signer, pubKeyHex: mine } = await createFundedWallet(provider);
+    const theirs = createWallet().pubKeyHex;
 
-    // Deploy with buyer=walletA, arbiter=walletA (same key)
-    const { signer: correctSigner, pubKeyHex: correctPubKey } = await createFundedWallet(provider);
+    // The keys are constructor arguments, so each spend deploys its own contract.
+    const deploy = async ([firstKey, arbiterKey]: string[]) => {
+      const contract = new RunarContract(artifact, [firstKey, other.pubKeyHex, arbiterKey]);
+      await contract.deploy(provider, signer, { satoshis: 5000 });
+      return contract;
+    };
 
-    const contract = new RunarContract(artifact, [
-      correctPubKey,  // buyer
-      seller.pubKeyHex,
-      correctPubKey,  // arbiter
-    ]);
-
-    await contract.deploy(provider, correctSigner, { satoshis: 5000 });
-
-    // Call refund with wrong signer — checkSig will fail on-chain
-    const { signer: wrongSigner } = await createFundedWallet(provider);
-
-    await expectNodeRejected(provider, () =>
-      contract.call('refund', [null, null], provider, wrongSigner),
-    );
+    // buyer signature wrong, then arbiter signature wrong
+    for (const bad of [[theirs, mine], [mine, theirs]]) {
+      await expectOnlyChangeRejected(provider, { bad, good: [mine, mine], deploy }, (_keys, contract) =>
+        contract.call('refund', [null, null], provider, signer),
+      );
+    }
   });
 });

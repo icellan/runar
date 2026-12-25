@@ -10,9 +10,21 @@ import { LocalSigner } from 'runar-sdk';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet, createWallet } from './helpers/wallet.js';
-import { createProvider, expectNodeRejected } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 const SOURCE = 'integration/contracts/crypto/MultiSig2of3.runar.ts';
+
+/** Spends `contract` with slot N signed by the Nth wallet. */
+const unlockSignedBy = (contract: RunarContract) => async (signers: { privKeyHex: string }[]) => {
+  const prepared = await contract.prepareCall('unlock', [null, null]);
+  const utxo = contract.getUtxo()!;
+  const txHex = prepared.tx.toHex();
+  const sigs: Record<number, string> = {};
+  for (const [slot, wallet] of signers.entries()) {
+    sigs[slot] = await new LocalSigner(wallet.privKeyHex).sign(txHex, 0, utxo.script, utxo.satoshis);
+  }
+  return contract.finalizeCall(prepared, sigs);
+};
 
 describe('MultiSig2of3 (regtest)', () => {
   it('deploys and spends with distinct pk1+pk2 of three keys', async () => {
@@ -65,16 +77,10 @@ describe('MultiSig2of3 (regtest)', () => {
     await contract.deploy(provider, funder.signer, { satoshis: 5000 });
     contract.connect(provider, funder.signer);
 
-    const prepared = await contract.prepareCall('unlock', [null, null]);
-    const utxo = contract.getUtxo()!;
-    const a1 = new LocalSigner(attacker1.privKeyHex);
-    const a2 = new LocalSigner(attacker2.privKeyHex);
-    const txHex = prepared.tx.toHex();
-    const sig0 = await a1.sign(txHex, 0, utxo.script, utxo.satoshis);
-    const sig1 = await a2.sign(txHex, 0, utxo.script, utxo.satoshis);
-
-    await expectNodeRejected(provider, () =>
-      contract.finalizeCall(prepared, { 0: sig0, 1: sig1 }),
+    await expectOnlyChangeRejected(
+      provider,
+      { bad: [attacker1, attacker2], good: [alice, bob] },
+      unlockSignedBy(contract),
     );
   });
 
@@ -94,17 +100,11 @@ describe('MultiSig2of3 (regtest)', () => {
     await contract.deploy(provider, funder.signer, { satoshis: 5000 });
     contract.connect(provider, funder.signer);
 
-    const prepared = await contract.prepareCall('unlock', [null, null]);
-    const utxo = contract.getUtxo()!;
-    const aliceSigner = new LocalSigner(alice.privKeyHex);
-    const bobSigner = new LocalSigner(bob.privKeyHex);
-    const txHex = prepared.tx.toHex();
-    const sigAlice = await aliceSigner.sign(txHex, 0, utxo.script, utxo.satoshis);
-    const sigBob = await bobSigner.sign(txHex, 0, utxo.script, utxo.satoshis);
-
     // Wrong order: slot0=bob, slot1=alice — CHECKMULTISIG key walk fails
-    await expectNodeRejected(provider, () =>
-      contract.finalizeCall(prepared, { 0: sigBob, 1: sigAlice }),
+    await expectOnlyChangeRejected(
+      provider,
+      { bad: [bob, alice], good: [alice, bob] },
+      unlockSignedBy(contract),
     );
   });
 });
