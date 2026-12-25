@@ -32,7 +32,7 @@
 //! Tests without the gate (pure compile/script-size checks) run by default.
 
 use crate::helpers::*;
-use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
+use runar_lang::sdk::{CallOptions, DeployOptions, RunarContract, SdkValue, TerminalOutput};
 
 #[test]
 fn test_covenant_vault_compile() {
@@ -170,7 +170,7 @@ fn test_covenant_vault_wrong_signer_rejected() {
 
     let mut contract = RunarContract::new(artifact, vec![
         SdkValue::Bytes(owner_wallet.pub_key_hex.clone()),
-        SdkValue::Bytes(recipient.pub_key_hash),
+        SdkValue::Bytes(recipient.pub_key_hash.clone()),
         SdkValue::Int(1000),
     ]);
 
@@ -182,15 +182,23 @@ fn test_covenant_vault_wrong_signer_rejected() {
         })
         .expect("deploy failed");
 
-    // Call spend with walletB — checkSig will fail on-chain
+    // Both spends pay the registered recipient, so the output covenant holds and
+    // only checkSig(sig, owner) can refuse the wrong signer.
+    let call_opts = CallOptions {
+        terminal_outputs: Some(vec![TerminalOutput {
+            script_hex: format!("76a914{}88ac", recipient.pub_key_hash),
+            satoshis: 1000,
+        }]),
+        ..Default::default()
+    };
     let (wrong_signer, _) = create_funded_wallet(&mut provider);
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "spend",
-        &[SdkValue::Auto, SdkValue::Auto],
-        &mut provider,
-        &*wrong_signer,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &*wrong_signer, &*owner_signer, |provider, signer| {
+        contract.call(
+            "spend",
+            &[SdkValue::Auto, SdkValue::Auto],
+            provider,
+            signer,
+            Some(&call_opts),
+        )
+    });
 }

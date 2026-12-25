@@ -275,14 +275,15 @@ fn test_tic_tac_toe_wrong_player_rejected() {
         &mut provider, &*signer_o, Some(&paying(5000 + 5000)),
     ).expect("join failed");
 
-    // Player O tries to move on player X's turn — should fail
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "move",
-        &[SdkValue::Int(4), SdkValue::Bytes(po.clone()), SdkValue::Auto],
-        &mut provider, &*signer_o, None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // Each player passes their own pubkey and signs with it, so checkSig holds
+    // and only assertCorrectPlayer (turn == 1 expects X) can refuse O.
+    assert_only_change_rejected(&mut provider, (po, &*signer_o), (&player_x_wallet.pub_key_hex, &*signer_x), |provider, (player, signer)| {
+        contract.call(
+            "move",
+            &[SdkValue::Int(4), SdkValue::Bytes(player.clone()), SdkValue::Auto],
+            provider, signer, None,
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -298,30 +299,30 @@ fn test_tic_tac_toe_join_after_playing_rejected() {
     let (signer_x, player_x_wallet) = create_funded_wallet(&mut provider);
     let (signer_o, player_o_wallet) = create_funded_wallet(&mut provider);
 
-    let mut contract = deploy_game(
-        &mut provider,
-        &*signer_x,
-        &player_x_wallet.pub_key_hex,
-        5000,
-    );
+    let (intruder_signer, intruder) = create_funded_wallet(&mut provider);
 
-    let po = &player_o_wallet.pub_key_hex;
-
-    // Join
-    contract.call(
-        "join",
-        &[SdkValue::Bytes(po.clone()), SdkValue::Auto],
-        &mut provider, &*signer_o, Some(&paying(5000 + 5000)),
-    ).expect("join failed");
-
-    // Try joining again — status is now 1 (playing), assert(status==0) should fail
-    let intruder = create_wallet();
-    let (intruder_signer, _) = create_funded_wallet(&mut provider);
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "join",
-        &[SdkValue::Bytes(intruder.pub_key_hex.clone()), SdkValue::Auto],
-        &mut provider, &*intruder_signer, Some(&paying(5000 + 5000 + 5000)),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    // The one input is whether player O has joined before the intruder does.
+    // status == 0 is the guard that fires, but it cannot be isolated on chain: a
+    // joined game holds at least 2 * bet (the continuation never drops below its
+    // input), so assert(input == bet) (F-0097) refuses the second join as well.
+    // The control shows the join is otherwise valid.
+    let deploy = |provider: &mut LoggingRPCProvider, already_joined: bool| {
+        let mut contract = deploy_game(provider, &*signer_x, &player_x_wallet.pub_key_hex, 5000);
+        if !already_joined {
+            return (contract, 5000);
+        }
+        contract.call(
+            "join",
+            &[SdkValue::Bytes(player_o_wallet.pub_key_hex.clone()), SdkValue::Auto],
+            provider, &*signer_o, Some(&paying(5000 + 5000)),
+        ).expect("join failed");
+        (contract, 5000 + 5000)
+    };
+    assert_only_change_rejected_deployed(&mut provider, true, false, deploy, |provider, (mut contract, pot)| {
+        contract.call(
+            "join",
+            &[SdkValue::Bytes(intruder.pub_key_hex.clone()), SdkValue::Auto],
+            provider, &*intruder_signer, Some(&paying(pot + 5000)),
+        )
+    });
 }

@@ -175,7 +175,7 @@ fn test_schnorr_zkp_invalid_s_rejected() {
     let (signer, _wallet) = create_funded_wallet(&mut provider);
 
     // Generate valid proof, then tamper with s
-    let (pub_key_hex, r_point_hex, _s_script_hex) = generate_schnorr_proof_fs(42, 7777);
+    let (pub_key_hex, r_point_hex, s_script_hex) = generate_schnorr_proof_fs(42, 7777);
 
     // Deploy with the public key P
     let mut contract = RunarContract::new(artifact, vec![
@@ -189,19 +189,19 @@ fn test_schnorr_zkp_invalid_s_rejected() {
         })
         .expect("deploy failed");
 
-    // Tamper: use a completely wrong s value
-    let tampered_s: i64 = 1; // s=1 (very wrong)
+    // s + 1 is still a scalar in range, so only the curve equation can refuse it
+    let s = script_num_hex_to_bigint(&s_script_hex);
 
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "verify",
-        &[
-            SdkValue::Bytes(r_point_hex),
-            SdkValue::Int(tampered_s),
-        ],
-        &mut provider,
-        &*signer,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &s + 1, s.clone(), |provider, s_value| {
+        contract.call(
+            "verify",
+            &[
+                SdkValue::Bytes(r_point_hex.clone()),
+                SdkValue::BigInt(s_value),
+            ],
+            provider,
+            &*signer,
+            None,
+        )
+    });
 }

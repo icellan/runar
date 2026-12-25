@@ -201,28 +201,26 @@ fn test_oracle_price_feed_below_threshold_rejected() {
         })
         .expect("deploy failed");
 
-    // Oracle signs price=49999 (below 50000 threshold)
-    let price: i64 = 49999;
-    let msg_bytes = num2bin_le(price, 8);
-    let rabin_result = rabin_sign(&msg_bytes, &rabin_kp);
-
+    // The oracle genuinely signs each price, so only assert(price > 50000) can
+    // refuse the bad one; 50000 and 50001 are the two sides of it.
     use num_traits::ToPrimitive;
-    let padding_i64: i64 = rabin_result.padding.to_i64().expect("padding too large for i64");
 
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "settle",
-        &[
-            SdkValue::Int(price),
-            SdkValue::BigInt(rabin_result.sig.clone()),
-            SdkValue::Int(padding_i64),
-            SdkValue::Auto,
-        ],
-        &mut provider,
-        &*receiver_signer,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 50000, 50001, |provider, price| {
+        let rabin_result = rabin_sign(&num2bin_le(price, 8), &rabin_kp);
+        let padding_i64: i64 = rabin_result.padding.to_i64().expect("padding too large for i64");
+        contract.call(
+            "settle",
+            &[
+                SdkValue::Int(price),
+                SdkValue::BigInt(rabin_result.sig.clone()),
+                SdkValue::Int(padding_i64),
+                SdkValue::Auto,
+            ],
+            provider,
+            &*receiver_signer,
+            None,
+        )
+    });
 }
 
 #[test]
@@ -260,18 +258,18 @@ fn test_oracle_price_feed_wrong_receiver_rejected() {
 
     // Call settle with a different signer — should be rejected
     let (signer_b, _wallet_b) = create_funded_wallet(&mut provider);
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "settle",
-        &[
-            SdkValue::Int(price),
-            SdkValue::BigInt(rabin_result.sig.clone()),
-            SdkValue::Int(padding_i64),
-            SdkValue::Auto,
-        ],
-        &mut provider,
-        &*signer_b,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &*signer_b, &*signer_a, |provider, signer| {
+        contract.call(
+            "settle",
+            &[
+                SdkValue::Int(price),
+                SdkValue::BigInt(rabin_result.sig.clone()),
+                SdkValue::Int(padding_i64),
+                SdkValue::Auto,
+            ],
+            provider,
+            signer,
+            None,
+        )
+    });
 }

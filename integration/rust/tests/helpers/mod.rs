@@ -137,6 +137,58 @@ pub fn assert_node_rejected<T>(
     err
 }
 
+/// Pair a negative with an accepted control that differs in ONE input (F-0259).
+///
+/// `spend(provider, value)` builds and broadcasts the spend from the one input
+/// under test: the node must refuse `bad` and must then accept `good`.
+///
+/// The node reports every failing guard with the same text, so
+/// `assert_node_rejected` alone passes when the spend is refused for a reason
+/// the test never meant (a malformed unlock, a second guard). The accepted
+/// control rules out everything the two spends share. It cannot rule out two
+/// guards that read the SAME input, so choose a `bad` value that violates only
+/// the guard named by the test.
+pub fn assert_only_change_rejected<V, T>(
+    provider: &mut LoggingRPCProvider,
+    bad: V,
+    good: V,
+    mut spend: impl FnMut(&mut LoggingRPCProvider, V) -> Result<T, String>,
+) {
+    assert_only_change_rejected_deployed(provider, bad, good, |_, v| v, |provider, v| spend(provider, v))
+}
+
+/// [`assert_only_change_rejected`] for an input fixed at deploy time.
+/// `deploy(provider, value)` runs before the node is asked to refuse anything;
+/// `spend` receives what it returns.
+pub fn assert_only_change_rejected_deployed<V, D, T>(
+    provider: &mut LoggingRPCProvider,
+    bad: V,
+    good: V,
+    mut deploy: impl FnMut(&mut LoggingRPCProvider, V) -> D,
+    mut spend: impl FnMut(&mut LoggingRPCProvider, D) -> Result<T, String>,
+) {
+    let deployed = deploy(provider, bad);
+    let probe = provider.rejection_probe();
+    let result = spend(provider, deployed);
+    assert_node_rejected(provider, probe, result, SCRIPT_VERIFY_FAILED);
+
+    let deployed = deploy(provider, good);
+    let probe = provider.rejection_probe();
+    let result = spend(provider, deployed).map(|_| ());
+    if let Err(why) = check_control_accepted(&provider.broadcast_log[probe.attempts..], result) {
+        panic!("{why}");
+    }
+}
+
+/// The pure check behind the control half of `assert_only_change_rejected`.
+pub fn check_control_accepted(added: &[BroadcastOutcome], result: Result<(), String>) -> Result<(), String> {
+    result.map_err(|e| format!("the control must be accepted, or the rejection proves nothing: {e}"))?;
+    match added.last() {
+        Some(BroadcastOutcome::Accepted) => Ok(()),
+        _ => Err(format!("the control never had a spend accepted by the node: {added:?}")),
+    }
+}
+
 impl Provider for LoggingRPCProvider {
     fn get_transaction(&self, txid: &str) -> Result<TransactionData, String> {
         self.inner.get_transaction(txid)
@@ -695,7 +747,7 @@ mod regtest_guard_tests {
 // binary that includes this module, with no node and no `regtest` feature.
 #[cfg(test)]
 mod node_rejection_tests {
-    use super::{check_node_rejected, classify_broadcast, BroadcastOutcome, SCRIPT_VERIFY_FAILED};
+    use super::{check_control_accepted, check_node_rejected, classify_broadcast, BroadcastOutcome, SCRIPT_VERIFY_FAILED};
 
     const NODE_MSG: &str =
         "mandatory-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)";
@@ -752,5 +804,16 @@ mod node_rejection_tests {
     fn a_genuine_script_rejection_passes() {
         let added = [BroadcastOutcome::NodeRejected(NODE_MSG.into())];
         check_node_rejected(&added, NODE_MSG, SCRIPT_VERIFY_FAILED).unwrap();
+    }
+
+    // F-0259: a rejection counts only if its control was accepted.
+    #[test]
+    fn a_control_counts_only_when_the_node_accepted_it() {
+        let refused = [BroadcastOutcome::NodeRejected(NODE_MSG.into())];
+        let why = check_control_accepted(&refused, Err(NODE_MSG.into())).unwrap_err();
+        assert!(why.contains("control must be accepted"), "{why}");
+        let why = check_control_accepted(&[], Ok(())).unwrap_err();
+        assert!(why.contains("never had a spend accepted"), "{why}");
+        check_control_accepted(&[BroadcastOutcome::Accepted], Ok(())).unwrap();
     }
 }

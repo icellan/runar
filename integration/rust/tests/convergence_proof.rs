@@ -120,13 +120,13 @@ fn test_convergence_proof_spend_invalid_rejected() {
         .expect("deploy failed");
 
     // Wrong deltaO — should be rejected
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "proveConvergence",
-        &[SdkValue::Int(42)],
-        &mut provider,
-        &*signer,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, 42, 12345 - 6789, |provider, delta_o| {
+        contract.call(
+            "proveConvergence",
+            &[SdkValue::Int(delta_o)],
+            provider,
+            &*signer,
+            None,
+        )
+    });
 }

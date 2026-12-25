@@ -126,15 +126,16 @@ fn test_p2pkh_wrong_signer_rejected() {
         })
         .expect("deploy failed");
 
-    // Call unlock with a different signer — should be rejected
+    // Both spends push walletA's pubkey, so the hash160 guard passes and only
+    // checkSig can refuse walletB's signature.
     let (signer_b, _wallet_b) = create_funded_wallet(&mut provider);
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "unlock",
-        &[SdkValue::Auto, SdkValue::Auto],
-        &mut provider,
-        &*signer_b,
-        None,
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &*signer_b, &*signer_a, |provider, signer| {
+        contract.call(
+            "unlock",
+            &[SdkValue::Auto, SdkValue::Bytes(wallet_a.pub_key_hex.clone())],
+            provider,
+            signer,
+            None,
+        )
+    });
 }

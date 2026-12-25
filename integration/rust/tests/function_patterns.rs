@@ -248,16 +248,16 @@ fn test_function_patterns_wrong_owner_rejected() {
     let mut new_state = HashMap::new();
     new_state.insert("balance".to_string(), SdkValue::Int(1050));
 
-    let probe = provider.rejection_probe();
-    let result = contract.call(
-        "deposit",
-        &[SdkValue::Auto, SdkValue::Int(50)],
-        &mut provider,
-        &*signer_b,
-        Some(&CallOptions {
-            new_state: Some(new_state),
-            ..Default::default()
-        }),
-    );
-    assert_node_rejected(&provider, probe, result, SCRIPT_VERIFY_FAILED);
+    assert_only_change_rejected(&mut provider, &*signer_b, &*signer_a, |provider, signer| {
+        contract.call(
+            "deposit",
+            &[SdkValue::Auto, SdkValue::Int(50)],
+            provider,
+            signer,
+            Some(&CallOptions {
+                new_state: Some(new_state.clone()),
+                ..Default::default()
+            }),
+        )
+    });
 }
