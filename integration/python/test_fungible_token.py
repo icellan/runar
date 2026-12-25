@@ -213,10 +213,12 @@ class TestFungibleToken:
         assert len(call_txid) == 64
 
     def test_merge_inflated_total(self):
-        """Attacker claims an inflated otherBalance. The companion-parent balance check should reject.
+        """Attacker claims an inflated otherBalance. Should be rejected.
 
-        Args and claimed output agree with each other, so hashOutputs matches on
-        input 0; assert(otherPrimary + otherMerge === otherBalance) is what fails.
+        The claimed output agrees with input 0's args, so hashOutputs matches there.
+        Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+        on both inputs, and hashOutputs on input 1, which builds a different output.
+        Neither can be isolated with two token inputs.
         """
         artifact = compile_contract("examples/ts/token-ft/FungibleTokenExample.runar.ts")
         provider = create_provider()
@@ -249,10 +251,10 @@ class TestFungibleToken:
     def test_merge_deflated(self):
         """Attacker claims a deflated otherBalance (negative on input 1).
 
-        assert(otherBalance >= 0) fires on input 1 but cannot be isolated: the
-        companion balance is decoded as unsigned, so a negative claim always fails
-        assert(otherPrimary + otherMerge === otherBalance) as well, and input 0
-        fails that check on its own.
+        Three checks refuse the lie, and none can be isolated with two token inputs:
+        assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+        input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+        is decoded as unsigned, so a negative claim always fails the first check too.
         """
         artifact = compile_contract("examples/ts/token-ft/FungibleTokenExample.runar.ts")
         provider = create_provider()

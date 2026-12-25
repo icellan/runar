@@ -19,10 +19,11 @@
 #   The compiler inserts an implicit _opPushTxSig parameter before the declared params.
 #   The full unlocking script order is: <opPushTxSig> <sig> <txPreimage>
 #
-# Spending Limitation
-#   Covenant spending requires constructing a transaction whose outputs exactly match
-#   what the contract expects. The SDK's generic call() creates default outputs that
-#   don't match. For real applications, developers use the SDK's raw transaction builder.
+# Spending
+#   Covenant spending requires a transaction whose outputs exactly match what the
+#   contract expects (a P2PKH output to the recipient for minAmount satoshis). The
+#   SDK's call() builds different outputs by default, so the spend here names them
+#   with CallOptions terminal_outputs.
 
 require 'spec_helper'
 

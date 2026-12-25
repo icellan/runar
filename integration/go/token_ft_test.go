@@ -270,9 +270,11 @@ func TestFungibleToken_Merge(t *testing.T) {
 
 func TestFungibleToken_MergeInflatedOtherBalance(t *testing.T) {
 	// Attacker lies about otherBalance: 1600 and 1400 instead of the honest 600
-	// and 400. The claimed output agrees with the args, so hashOutputs matches on
-	// input 0; what refuses the lie is the check of each claim against the
-	// companion's parent transaction.
+	// and 400.
+	// The claimed output agrees with input 0's args, so hashOutputs matches there.
+	// Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+	// on both inputs, and hashOutputs on input 1, which builds a different output.
+	// Neither can be isolated with two token inputs.
 	alice := helpers.NewWallet()
 	balance1 := int64(400)
 	balance2 := int64(600)
@@ -305,10 +307,11 @@ func TestFungibleToken_MergeInflatedOtherBalance(t *testing.T) {
 }
 
 func TestFungibleToken_MergeNegativeOtherBalance(t *testing.T) {
-	// Input 1 claims -100 (honest: 400), which fails assert(otherBalance >= 0).
-	// That guard cannot be isolated: the companion balance is decoded as unsigned,
-	// so a negative claim always fails the companion-parent balance check as well,
-	// and input 0 fails that check on its own.
+	// Input 0 claims 100 (honest: 600) and input 1 claims -100 (honest: 400).
+	// Three checks refuse the lie, and none can be isolated with two token inputs:
+	// assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+	// input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+	// is decoded as unsigned, so a negative claim always fails the first check too.
 	alice := helpers.NewWallet()
 	balance1 := int64(400)
 	balance2 := int64(600)

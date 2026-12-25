@@ -351,7 +351,7 @@ fn test_fungible_token_merge() {
 }
 
 // ---------------------------------------------------------------------------
-// Merge — attacker inflates otherBalance (hashOutputs mismatch rejects it)
+// Merge — attacker inflates otherBalance (companion-parent check and hashOutputs)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -398,8 +398,10 @@ fn test_fungible_token_merge_inflated_other_balance() {
     let parent2 = provider.get_raw_transaction(&utxo2.txid).expect("parent2");
 
     // Each input claims the other's balance; the honest claims are 600 and 400.
-    // Args and claimed output agree with each other, so hashOutputs matches on
-    // input 0; assert(otherPrimary + otherMerge === otherBalance) is what fails.
+    // The claimed output agrees with input 0's args, so hashOutputs matches there.
+    // Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+    // on both inputs, and hashOutputs on input 1, which builds a different output.
+    // Neither can be isolated with two token inputs.
     assert_only_change_rejected(&mut provider, 1600, 600, |provider, claimed| {
         let call_opts = CallOptions {
             additional_contract_inputs: Some(vec![utxo2.clone()]),
@@ -425,7 +427,7 @@ fn test_fungible_token_merge_inflated_other_balance() {
 }
 
 // ---------------------------------------------------------------------------
-// Merge — negative otherBalance (fails assert >= 0)
+// Merge — negative otherBalance (companion-parent check, >= 0 and hashOutputs)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -472,10 +474,10 @@ fn test_fungible_token_merge_negative_other_balance() {
     let parent2 = provider.get_raw_transaction(&utxo2.txid).expect("parent2");
 
     // Each input claims the other's balance; the honest claims are 600 and 400.
-    // assert(otherBalance >= 0) fires on input 1 but cannot be isolated: the
-    // companion balance is decoded as unsigned, so a negative claim always fails
-    // assert(otherPrimary + otherMerge === otherBalance) as well, and input 0
-    // fails that check on its own.
+    // Three checks refuse the lie, and none can be isolated with two token inputs:
+    // assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+    // input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+    // is decoded as unsigned, so a negative claim always fails the first check too.
     assert_only_change_rejected(&mut provider, 100, 600, |provider, claimed| {
         let call_opts = CallOptions {
             additional_contract_inputs: Some(vec![utxo2.clone()]),

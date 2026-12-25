@@ -187,10 +187,12 @@ class TokenFtIntegrationTest extends IntegrationBase {
 
         // Supply inflation: input 0 claims its partner holds 1600 (really 600),
         // input 1 claims ITS partner holds 1400 (really 400), which between them
-        // would mint 1000 tokens from nothing. The claimed output agrees with the
-        // args, so hashOutputs matches on input 0; what refuses the lie is the
-        // check of each claim against the companion's parent transaction. The
-        // control makes the honest claims, 600 and 400.
+        // would mint 1000 tokens from nothing. The control makes the honest claims,
+        // 600 and 400.
+        // The claimed output agrees with input 0's args, so hashOutputs matches there.
+        // Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+        // on both inputs, and hashOutputs on input 1, which builds a different output.
+        // Neither can be isolated with two token inputs.
         UTXO utxo1 = c1.currentUtxo();
         UTXO utxo2 = c2.currentUtxo();
         String parent1 = provider.getRawTransaction(utxo1.txid());

@@ -233,8 +233,10 @@ describe('FungibleToken', () => {
     await contract2.deploy(provider, signer, {});
 
     // Each input claims the other's balance; the honest claims are 600 and 400.
-    // Args and claimed output agree with each other, so hashOutputs matches on
-    // input 0; assert(otherPrimary + otherMerge === otherBalance) is what fails.
+    // The claimed output agrees with input 0's args, so hashOutputs matches there.
+    // Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+    // on both inputs, and hashOutputs on input 1, which builds a different output.
+    // Neither can be isolated with two token inputs.
     const utxo2 = contract2.getUtxo()!;
     const parent1 = await provider.getRawTransaction(contract1.getUtxo()!.txid);
     const parent2 = await provider.getRawTransaction(utxo2.txid);
@@ -265,10 +267,10 @@ describe('FungibleToken', () => {
     await contract2.deploy(provider, signer, {});
 
     // Each input claims the other's balance; the honest claims are 600 and 400.
-    // assert(otherBalance >= 0) fires on input 1 but cannot be isolated: the
-    // companion balance is decoded as unsigned, so a negative claim always fails
-    // assert(otherPrimary + otherMerge === otherBalance) as well, and input 0
-    // fails that check on its own.
+    // Three checks refuse the lie, and none can be isolated with two token inputs:
+    // assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+    // input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+    // is decoded as unsigned, so a negative claim always fails the first check too.
     const utxo2 = contract2.getUtxo()!;
     const parent1 = await provider.getRawTransaction(contract1.getUtxo()!.txid);
     const parent2 = await provider.getRawTransaction(utxo2.txid);

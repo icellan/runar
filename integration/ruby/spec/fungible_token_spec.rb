@@ -203,7 +203,7 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
     expect(call_txid.length).to eq(64)
   end
 
-  it 'rejects merge with inflated total (companion-parent balance check)' do
+  it 'rejects merge with inflated total (companion-parent balance check and hashOutputs)' do
     artifact = compile_contract('examples/ts/token-ft/FungibleTokenExample.runar.ts')
 
     provider     = create_provider
@@ -218,8 +218,10 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
 
     parent1, parent2, utxo2 = merge_parents(provider, contract1, contract2)
 
-    # Args and claimed output agree with each other, so hashOutputs matches on
-    # input 0; assert(otherPrimary + otherMerge === otherBalance) is what fails.
+    # The claimed output agrees with input 0's args, so hashOutputs matches there.
+    # Two checks refuse the lie: assert(otherPrimary + otherMerge === otherBalance)
+    # on both inputs, and hashOutputs on input 1, which builds a different output.
+    # Neither can be isolated with two token inputs.
     # Each input claims the other's balance; the honest claims are 600 and 400.
     expect_only_change_rejected(provider, bad: 1600, good: 600) do |claimed|
       contract1.call(
@@ -235,7 +237,7 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
     end
   end
 
-  it 'rejects merge with deflated total (companion-parent balance check)' do
+  it 'rejects merge with deflated total (companion-parent balance check, otherBalance >= 0 and hashOutputs)' do
     artifact = compile_contract('examples/ts/token-ft/FungibleTokenExample.runar.ts')
 
     provider     = create_provider
@@ -250,10 +252,10 @@ RSpec.describe 'FungibleToken' do # rubocop:disable RSpec/DescribeClass
 
     parent1, parent2, utxo2 = merge_parents(provider, contract1, contract2)
 
-    # assert(otherBalance >= 0) fires on input 1 but cannot be isolated: the
-    # companion balance is decoded as unsigned, so a negative claim always fails
-    # assert(otherPrimary + otherMerge === otherBalance) as well, and input 0
-    # fails that check on its own.
+    # Three checks refuse the lie, and none can be isolated with two token inputs:
+    # assert(otherPrimary + otherMerge === otherBalance) on both inputs, and on
+    # input 1 also assert(otherBalance >= 0) and hashOutputs. The companion balance
+    # is decoded as unsigned, so a negative claim always fails the first check too.
     # Each input claims the other's balance; the honest claims are 600 and 400.
     expect_only_change_rejected(provider, bad: 100, good: 600) do |claimed|
       contract1.call(
