@@ -1259,7 +1259,7 @@ func main() {
 		fixture string
 		ext     string
 		srcPath string
-		expHex  string
+		hexPath string
 	}
 	var items []workItem
 
@@ -1277,11 +1277,6 @@ func main() {
 		if err != nil || hexInfo.Size() > 200000 {
 			continue
 		}
-		expHexBytes, err := os.ReadFile(hexPath)
-		if err != nil {
-			continue
-		}
-		expHex := strings.TrimSpace(string(expHexBytes))
 
 		// Discover sources via source.json or direct files in fixture directory
 		sources := make(map[string]string)
@@ -1316,7 +1311,7 @@ func main() {
 			if _, err := os.Stat(srcPath); err != nil {
 				continue
 			}
-			items = append(items, workItem{fixture: e.Name(), ext: ext, srcPath: srcPath, expHex: expHex})
+			items = append(items, workItem{fixture: e.Name(), ext: ext, srcPath: srcPath, hexPath: hexPath})
 		}
 	}
 
@@ -1369,7 +1364,7 @@ func main() {
 					mu.Unlock()
 					continue
 				}
-				args := []string{"--ast-json", astPath, "--hex", it.expHex}
+				args := []string{"--ast-json", astPath, "--hex-file", it.hexPath}
 				if stateful {
 					args = append(args, "--stateful")
 				}
