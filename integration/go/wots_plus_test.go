@@ -118,21 +118,27 @@ func TestWOTSPlus_TamperedSig_Rejected(t *testing.T) {
 	if testing.Short() {
 		t.Skip("WOTS+ is slow, skipping in short mode")
 	}
-	helpers.AssertTxRejected(t, wotsPlusSpend(t, func(_, sig []byte) []byte {
+	// The control is the untouched signature.
+	helpers.AssertOnlyChangeTxRejected(t, func(_, sig []byte) []byte {
 		sig[100] ^= 0xff
 		return sig
-	}))
+	}, nil, func(tweak func(digest, wotsSig []byte) []byte) string {
+		return wotsPlusSpend(t, tweak)
+	})
 }
 
 func TestWOTSPlus_WrongDigest_Rejected(t *testing.T) {
 	if testing.Short() {
 		t.Skip("WOTS+ is slow, skipping in short mode")
 	}
-	helpers.AssertTxRejected(t, wotsPlusSpend(t, func(digest, _ []byte) []byte {
+	// The control is the untouched signature.
+	helpers.AssertOnlyChangeTxRejected(t, func(digest, _ []byte) []byte {
 		other := append([]byte{}, digest...)
 		other[0] ^= 0xff
 		return runar.WotsPlusSign(other, wotsPlusTestKey())
-	}))
+	}, nil, func(tweak func(digest, wotsSig []byte) []byte) string {
+		return wotsPlusSpend(t, tweak)
+	})
 }
 
 func TestWOTSPlus_ShortSig_Rejected(t *testing.T) {
@@ -140,7 +146,10 @@ func TestWOTSPlus_ShortSig_Rejected(t *testing.T) {
 		t.Skip("WOTS+ is slow, skipping in short mode")
 	}
 	// Signature truncated by one byte: the sig length gate must fire on-chain.
-	helpers.AssertTxRejected(t, wotsPlusSpend(t, func(_, sig []byte) []byte {
+	// The control is the untouched signature.
+	helpers.AssertOnlyChangeTxRejected(t, func(_, sig []byte) []byte {
 		return sig[:len(sig)-1]
-	}))
+	}, nil, func(tweak func(digest, wotsSig []byte) []byte) string {
+		return wotsPlusSpend(t, tweak)
+	})
 }

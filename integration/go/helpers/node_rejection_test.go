@@ -306,3 +306,42 @@ func TestScriptRefusal_TeranodeWording(t *testing.T) {
 		}
 	}
 }
+
+// TestOnlyChangeRejected_NeedsAnAcceptedControl (F-0259): a rejection counts
+// only if the control, which differs in one input, was accepted by the node.
+func TestOnlyChangeRejected_NeedsAnAcceptedControl(t *testing.T) {
+	refused := map[string]string{"sendrawtransaction": rpcErrorBody(-26, "16: "+ScriptVerifyFailed)}
+	accepted := map[string]string{
+		"sendrawtransaction": okBody(`"` + stubTxid + `"`),
+		"generate":           okBody("[]"),
+		"generatetoaddress":  okBody("[]"),
+		"getnewaddress":      okBody(`"addr"`),
+	}
+	same := func(v map[string]string) map[string]string { return v }
+	run := func(bad, good map[string]string) error {
+		p := NewRPCProvider()
+		return checkOnlyChangeRejected(p, bad, good, same, func(node map[string]string) error {
+			if node == nil {
+				return nil // never broadcasts
+			}
+			stubNode(t, node)
+			return broadcastThroughStub(t, p)
+		})
+	}
+	if why := run(refused, accepted); why != nil {
+		t.Fatalf("refused, then accepted, must pass: %v", why)
+	}
+	for _, c := range []struct {
+		what      string
+		bad, good map[string]string
+		want      string
+	}{
+		{"the control is refused too", refused, refused, "control must be accepted"},
+		{"the control never broadcasts", refused, nil, "never had a spend accepted"},
+		{"the negative is accepted", accepted, accepted, "not a node rejection"},
+	} {
+		if why := run(c.bad, c.good); why == nil || !strings.Contains(why.Error(), c.want) {
+			t.Fatalf("%s: want %q, got %v", c.what, c.want, why)
+		}
+	}
+}

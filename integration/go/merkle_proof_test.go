@@ -182,7 +182,7 @@ func TestMerkle_Sha256_LeafIndex7(t *testing.T) {
 
 func TestMerkle_Sha256_WrongLeaf_Rejected(t *testing.T) {
 	tree := buildTestTree()
-	proof, _ := tree.getProof(0)
+	proof, rightLeaf := tree.getProof(0)
 	wrongLeaf := sha256Hex("ff")
 
 	artifact := getMerkleSha256Artifact(t)
@@ -208,13 +208,8 @@ func TestMerkle_Sha256_WrongLeaf_Rejected(t *testing.T) {
 		t.Fatalf("deploy: %v", err)
 	}
 
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("verify", []interface{}{wrongLeaf, proof, big.NewInt(0)}, provider, signer, nil)
-	if err == nil {
-		t.Fatalf("expected call with wrong leaf to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, wrongLeaf, rightLeaf, func(leaf string) error {
+		_, _, err := contract.Call("verify", []interface{}{leaf, proof, big.NewInt(0)}, provider, signer, nil)
+		return err
+	})
 }

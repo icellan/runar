@@ -197,10 +197,15 @@ func TestEscrow_WrongSigner_Rejected(t *testing.T) {
 	buyer, seller, arbiter := helpers.NewWallet(), helpers.NewWallet(), helpers.NewWallet()
 	provider := helpers.NewBatchRPCProvider()
 	defer provider.MineAll()
-	contract := deployEscrow(t, buyer, seller, arbiter, seller, provider)
-	// Use buyer's sig where seller's is expected — should fail
-	spendHex := spendEscrowDualSig(t, contract, buyer, arbiter, 0)
-	helpers.AssertTxRejected(t, spendHex)
+	// release needs the seller's AND the arbiter's signature; get each one wrong
+	// in turn, so each checkSig is the only guard that can refuse.
+	good := [2]*helpers.Wallet{seller, arbiter}
+	for _, bad := range [][2]*helpers.Wallet{{buyer, arbiter}, {seller, buyer}} {
+		contract := deployEscrow(t, buyer, seller, arbiter, seller, provider)
+		helpers.AssertOnlyChangeTxRejected(t, bad, good, func(signers [2]*helpers.Wallet) string {
+			return spendEscrowDualSig(t, contract, signers[0], signers[1], 0)
+		})
+	}
 }
 
 func TestEscrow_InvalidMethodIndex_Rejected(t *testing.T) {
@@ -208,7 +213,10 @@ func TestEscrow_InvalidMethodIndex_Rejected(t *testing.T) {
 	provider := helpers.NewBatchRPCProvider()
 	defer provider.MineAll()
 	contract := deployEscrow(t, buyer, seller, arbiter, seller, provider)
-	// Method index 5 doesn't exist — only 0 (release) and 1 (refund)
-	spendHex := spendEscrowDualSig(t, contract, seller, arbiter, 5)
-	helpers.AssertTxRejected(t, spendHex)
+	// Method index 5 doesn't exist — only 0 (release) and 1 (refund). The last
+	// method is the dispatch fall-through, so sign for refund: then nothing but
+	// the index check can refuse the spend.
+	helpers.AssertOnlyChangeTxRejected(t, 5, 1, func(methodIdx int) string {
+		return spendEscrowDualSig(t, contract, buyer, arbiter, methodIdx)
+	})
 }

@@ -191,35 +191,36 @@ func TestOracle_PriceBelowThreshold_Rejected(t *testing.T) {
 
 	utxo := helpers.SDKUtxoToHelper(contract.GetCurrentUtxo())
 
-	// Price 49999 is below the 50000 threshold
-	price := int64(49999)
-	msgBytes := helpers.Num2binLE(big.NewInt(price), 8)
-	rabinSig, err := helpers.RabinSign(msgBytes, oracleKP)
-	if err != nil {
-		t.Fatalf("rabin sign: %v", err)
-	}
+	// The oracle genuinely signs each price, so only assert(price > 50000) can
+	// refuse the bad one; the two prices are the two sides of it.
+	helpers.AssertOnlyChangeTxRejected(t, int64(50000), int64(50001), func(price int64) string {
+		msgBytes := helpers.Num2binLE(big.NewInt(price), 8)
+		rabinSig, err := helpers.RabinSign(msgBytes, oracleKP)
+		if err != nil {
+			t.Fatalf("rabin sign: %v", err)
+		}
 
-	spendTx, err := helpers.BuildSpendTx(utxo, receiver.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("build spend: %v", err)
-	}
-	receiverSigHex, err := helpers.SignInput(spendTx, 0, receiver.PrivKey)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	receiverSigBytes, _ := hex.DecodeString(receiverSigHex)
+		spendTx, err := helpers.BuildSpendTx(utxo, receiver.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("build spend: %v", err)
+		}
+		receiverSigHex, err := helpers.SignInput(spendTx, 0, receiver.PrivKey)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		receiverSigBytes, _ := hex.DecodeString(receiverSigHex)
 
-	unlockHex := helpers.EncodePushInt(price) +
-		helpers.EncodePushBigInt(rabinSig.Sig) +
-		helpers.EncodePushBigInt(rabinSig.Padding) +
-		helpers.EncodePushBytes(receiverSigBytes)
+		unlockHex := helpers.EncodePushInt(price) +
+			helpers.EncodePushBigInt(rabinSig.Sig) +
+			helpers.EncodePushBigInt(rabinSig.Padding) +
+			helpers.EncodePushBytes(receiverSigBytes)
 
-	spendHex, err := helpers.SpendContract(utxo, unlockHex, receiver.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("spend: %v", err)
-	}
-
-	helpers.AssertTxRejected(t, spendHex)
+		spendHex, err := helpers.SpendContract(utxo, unlockHex, receiver.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("spend: %v", err)
+		}
+		return spendHex
+	})
 }
 
 func TestOracle_WrongReceiver_Rejected(t *testing.T) {
@@ -241,26 +242,27 @@ func TestOracle_WrongReceiver_Rejected(t *testing.T) {
 		t.Fatalf("rabin sign: %v", err)
 	}
 
-	// Sign with wrong key (not the receiver)
-	spendTx, err := helpers.BuildSpendTx(utxo, wrongKey.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("build spend: %v", err)
-	}
-	wrongSigHex, err := helpers.SignInput(spendTx, 0, wrongKey.PrivKey)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	wrongSigBytes, _ := hex.DecodeString(wrongSigHex)
+	helpers.AssertOnlyChangeTxRejected(t, wrongKey, receiver, func(signer *helpers.Wallet) string {
+		// Sign with wrong key (not the receiver)
+		spendTx, err := helpers.BuildSpendTx(utxo, signer.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("build spend: %v", err)
+		}
+		sigHex, err := helpers.SignInput(spendTx, 0, signer.PrivKey)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		sigBytes, _ := hex.DecodeString(sigHex)
 
-	unlockHex := helpers.EncodePushInt(price) +
-		helpers.EncodePushBigInt(rabinSig.Sig) +
-		helpers.EncodePushBigInt(rabinSig.Padding) +
-		helpers.EncodePushBytes(wrongSigBytes)
+		unlockHex := helpers.EncodePushInt(price) +
+			helpers.EncodePushBigInt(rabinSig.Sig) +
+			helpers.EncodePushBigInt(rabinSig.Padding) +
+			helpers.EncodePushBytes(sigBytes)
 
-	spendHex, err := helpers.SpendContract(utxo, unlockHex, wrongKey.P2PKHScript(), 4500)
-	if err != nil {
-		t.Fatalf("spend: %v", err)
-	}
-
-	helpers.AssertTxRejected(t, spendHex)
+		spendHex, err := helpers.SpendContract(utxo, unlockHex, signer.P2PKHScript(), 4500)
+		if err != nil {
+			t.Fatalf("spend: %v", err)
+		}
+		return spendHex
+	})
 }

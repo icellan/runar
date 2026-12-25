@@ -126,6 +126,7 @@ func TestP256Verify_WrongSigFails(t *testing.T) {
 	kp2 := runar.P256Keygen()
 	badSig := runar.P256Sign(testMsg, kp2.SK)
 	badSigHex := hex.EncodeToString(badSig)
+	goodSigHex := hex.EncodeToString(runar.P256Sign(testMsg, kp1.SK))
 	pubKey1Hex := hex.EncodeToString([]byte(p256PubKey1))
 
 	artifact, err := helpers.CompileSourceStringToSDKArtifact(
@@ -157,15 +158,10 @@ func TestP256Verify_WrongSigFails(t *testing.T) {
 	}
 
 	// Call must fail because the P-256 signature is from a different keypair.
-	before := provider.BroadcastAttempts
-	_, _, callErr := contract.Call("spend", []interface{}{badSigHex, pubKey1Hex}, provider, signer, nil)
-	if callErr == nil {
-		t.Fatal("expected call to fail with wrong P-256 signature, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, callErr, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected bad P-256 signature: %v", callErr)
+	helpers.AssertOnlyChangeRejected(t, provider, badSigHex, goodSigHex, func(sigHex string) error {
+		_, _, err := contract.Call("spend", []interface{}{sigHex, pubKey1Hex}, provider, signer, nil)
+		return err
+	})
 }
 
 // ---------------------------------------------------------------------------

@@ -88,17 +88,12 @@ func TestMathDemo_WrongState_Rejected(t *testing.T) {
 	contract, provider, signer := setupMathDemo(t, 1000)
 
 	// divideBy(10) should give 100, but we claim 999
-	before := provider.BroadcastAttempts
-	_, _, err := contract.Call("divideBy", []interface{}{int64(10)}, provider, signer, &runar.CallOptions{
-		NewState: map[string]interface{}{"value": int64(999)},
+	helpers.AssertOnlyChangeRejected(t, provider, int64(999), int64(100), func(value int64) error {
+		_, _, err := contract.Call("divideBy", []interface{}{int64(10)}, provider, signer, &runar.CallOptions{
+			NewState: map[string]interface{}{"value": value},
+		})
+		return err
 	})
-	if err == nil {
-		t.Fatalf("expected wrong state to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
 }
 
 func TestMathDemo_DivideBy(t *testing.T) {
@@ -257,6 +252,10 @@ func TestMathDemo_WithdrawWithFee_Overdraw_Rejected(t *testing.T) {
 	contract, provider, signer := setupMathDemo(t, 1024)
 	expectNodeRejects(t, "withdrawal over the balance", contract, provider, signer,
 		"withdrawWithFee", []interface{}{int64(1000), int64(250)}, nil)
+	// 1000 plus its 2.5% fee is 1025 of 1024; 999 plus its fee is 1023.
+	if _, _, err := contract.Call("withdrawWithFee", []interface{}{int64(999), int64(250)}, provider, signer, nil); err != nil {
+		t.Fatalf("control: a withdrawal within the balance must be accepted: %v", err)
+	}
 }
 
 // TestMathDemo_AssertWithin: the range is [lo, hi).

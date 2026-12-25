@@ -241,7 +241,7 @@ func TestTicTacToe_WrongPlayerRejected(t *testing.T) {
 	provider := helpers.NewBatchRPCProvider()
 	defer provider.MineAll()
 
-	contract, _, _ := deployTicTacToe(t, playerX, 5000, provider)
+	contract, _, playerXSigner := deployTicTacToe(t, playerX, 5000, provider)
 
 	// Fund playerO
 	helpers.RPCCall("importaddress", playerO.Address, "", false)
@@ -263,18 +263,18 @@ func TestTicTacToe_WrongPlayerRejected(t *testing.T) {
 	}
 
 	// After join, turn=1 (X's turn). Try to move with O's key — should fail
-	// because assertCorrectPlayer checks player == playerX when turn==1
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("move",
-		[]interface{}{int64(4), playerO.PubKeyHex(), nil},
-		provider, playerOSigner, nil)
-	if err == nil {
-		t.Fatalf("expected move with wrong player to be rejected, but it succeeded")
+	// because assertCorrectPlayer checks player == playerX when turn==1. Each
+	// player passes their own pubkey and signs with it, so checkSig holds.
+	type player struct {
+		*helpers.Wallet
+		signer runar.Signer
 	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected wrong player: %v", err)
+	helpers.AssertOnlyChangeRejected(t, provider, player{playerO, playerOSigner}, player{playerX, playerXSigner}, func(p player) error {
+		_, _, err := contract.Call("move",
+			[]interface{}{int64(4), p.PubKeyHex(), nil},
+			provider, p.signer, nil)
+		return err
+	})
 }
 
 func TestTicTacToe_JoinAfterPlayingRejected(t *testing.T) {
@@ -283,8 +283,6 @@ func TestTicTacToe_JoinAfterPlayingRejected(t *testing.T) {
 
 	provider := helpers.NewBatchRPCProvider()
 	defer provider.MineAll()
-
-	contract, _, _ := deployTicTacToe(t, playerX, 5000, provider)
 
 	// Fund playerO
 	helpers.RPCCall("importaddress", playerO.Address, "", false)
@@ -297,26 +295,32 @@ func TestTicTacToe_JoinAfterPlayingRejected(t *testing.T) {
 		t.Fatalf("playerO signer: %v", err)
 	}
 
-	// Join
-	_, _, err = contract.Call("join",
-		[]interface{}{playerO.PubKeyHex(), nil},
-		provider, playerOSigner, &runar.CallOptions{Satoshis: 10000}) // N-027: the join pays the 5000 bet
-	if err != nil {
-		t.Fatalf("join: %v", err)
+	// The one input is whether a player has already joined. status == 0 is the
+	// guard that fires, but it cannot be isolated on chain: a joined game holds at
+	// least 2 * bet, so assert(input == bet) (F-0097) refuses the second join too.
+	// The control shows the join is otherwise valid.
+	type game struct {
+		contract *runar.RunarContract
+		pot      int64
 	}
-
-	// Try to join again — should fail because status != 0
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("join",
-		[]interface{}{playerO.PubKeyHex(), nil},
-		provider, playerOSigner, &runar.CallOptions{Satoshis: 15000}) // N-027: paid; rejected by the status guard and by F-0097 (input 2 * bet != bet)
-	if err == nil {
-		t.Fatalf("expected second join to be rejected, but it succeeded")
+	deploy := func(alreadyJoined bool) game {
+		contract, _, _ := deployTicTacToe(t, playerX, 5000, provider)
+		if !alreadyJoined {
+			return game{contract, 5000}
+		}
+		if _, _, err := contract.Call("join",
+			[]interface{}{playerO.PubKeyHex(), nil},
+			provider, playerOSigner, &runar.CallOptions{Satoshis: 10000}); err != nil { // N-027: the join pays the 5000 bet
+			t.Fatalf("join: %v", err)
+		}
+		return game{contract, 10000}
 	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected second join: %v", err)
+	helpers.AssertOnlyChangeRejectedDeployed(t, provider, true, false, deploy, func(g game) error {
+		_, _, err := g.contract.Call("join",
+			[]interface{}{playerO.PubKeyHex(), nil},
+			provider, playerOSigner, &runar.CallOptions{Satoshis: g.pot + 5000}) // N-027: the join pays the bet
+		return err
+	})
 }
 
 // tttGame is a TicTacToe contract with two funded players (F-0303).

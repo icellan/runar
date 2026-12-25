@@ -245,17 +245,18 @@ func TestSLHDSA_TamperedSig_Rejected(t *testing.T) {
 	copy(tampered, slhdsaSig)
 	tampered[500] ^= 0xff
 
-	unlockHex := helpers.EncodePushBytes(tampered) +
-		helpers.EncodePushBytes(slhdsaTestKP.PK) +
-		helpers.EncodePushBytes(ecdsaSigBytes) +
-		helpers.EncodePushBytes(ecdsaWallet.PubKeyBytes)
+	helpers.AssertOnlyChangeTxRejected(t, tampered, slhdsaSig, func(pqSig []byte) string {
+		unlockHex := helpers.EncodePushBytes(pqSig) +
+			helpers.EncodePushBytes(slhdsaTestKP.PK) +
+			helpers.EncodePushBytes(ecdsaSigBytes) +
+			helpers.EncodePushBytes(ecdsaWallet.PubKeyBytes)
 
-	spendHex, err := helpers.SpendContract(utxo, unlockHex, receiverScript, 49000)
-	if err != nil {
-		t.Fatalf("spend contract: %v", err)
-	}
-
-	helpers.AssertTxRejected(t, spendHex)
+		spendHex, err := helpers.SpendContract(utxo, unlockHex, receiverScript, 49000)
+		if err != nil {
+			t.Fatalf("spend contract: %v", err)
+		}
+		return spendHex
+	})
 }
 
 func TestSLHDSA_WrongECDSASig_Rejected(t *testing.T) {
@@ -286,17 +287,18 @@ func TestSLHDSA_WrongECDSASig_Rejected(t *testing.T) {
 	wrongMsg := make([]byte, len(ecdsaSigBytes))
 	copy(wrongMsg, ecdsaSigBytes)
 	wrongMsg[0] ^= 0xff
-	slhdsaSig := runar.SLHSign(runar.SLH_SHA2_128s, wrongMsg, slhdsaTestKP.SK)
+	helpers.AssertOnlyChangeTxRejected(t, wrongMsg, ecdsaSigBytes, func(msg []byte) string {
+		slhdsaSig := runar.SLHSign(runar.SLH_SHA2_128s, msg, slhdsaTestKP.SK)
 
-	unlockHex := helpers.EncodePushBytes(slhdsaSig) +
-		helpers.EncodePushBytes(slhdsaTestKP.PK) +
-		helpers.EncodePushBytes(ecdsaSigBytes) +
-		helpers.EncodePushBytes(ecdsaWallet.PubKeyBytes)
+		unlockHex := helpers.EncodePushBytes(slhdsaSig) +
+			helpers.EncodePushBytes(slhdsaTestKP.PK) +
+			helpers.EncodePushBytes(ecdsaSigBytes) +
+			helpers.EncodePushBytes(ecdsaWallet.PubKeyBytes)
 
-	spendHex, err := helpers.SpendContract(utxo, unlockHex, receiverScript, 49000)
-	if err != nil {
-		t.Fatalf("spend contract: %v", err)
-	}
-
-	helpers.AssertTxRejected(t, spendHex)
+		spendHex, err := helpers.SpendContract(utxo, unlockHex, receiverScript, 49000)
+		if err != nil {
+			t.Fatalf("spend contract: %v", err)
+		}
+		return spendHex
+	})
 }

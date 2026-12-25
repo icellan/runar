@@ -372,14 +372,15 @@ func TestSchnorr_InvalidS_Rejected(t *testing.T) {
 		t.Fatalf("no current UTXO after deploy")
 	}
 
-	// Unlocking: <rPoint> <sBad>
-	unlockHex := helpers.EncodePushPoint(rx, ry) +
-		helpers.EncodePushBigInt(sBad)
+	helpers.AssertOnlyChangeTxRejected(t, sBad, s, func(sValue *big.Int) string {
+		// Unlocking: <rPoint> <s>
+		unlockHex := helpers.EncodePushPoint(rx, ry) +
+			helpers.EncodePushBigInt(sValue)
 
-	spendHex, err := helpers.SpendContract(contractUTXO, unlockHex, funder.P2PKHScript(), 49000)
-	if err != nil {
-		t.Fatalf("spend: %v", err)
-	}
-
-	helpers.AssertTxRejected(t, spendHex)
+		spendHex, err := helpers.SpendContract(contractUTXO, unlockHex, funder.P2PKHScript(), 49000)
+		if err != nil {
+			t.Fatalf("spend: %v", err)
+		}
+		return spendHex
+	})
 }

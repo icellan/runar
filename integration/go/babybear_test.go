@@ -107,8 +107,6 @@ func TestBB_FieldAdd_WrongResult_Rejected(t *testing.T) {
 	}
 
 	// Wrong expected: 3+7=10, not 11
-	contract := runar.NewRunarContract(artifact, []interface{}{big.NewInt(11)})
-
 	wallet := helpers.NewWallet()
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	_, err = helpers.FundWallet(wallet, 1.0)
@@ -123,18 +121,17 @@ func TestBB_FieldAdd_WrongResult_Rejected(t *testing.T) {
 		t.Fatalf("signer: %v", err)
 	}
 
-	_, _, err = contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 500000})
-	if err != nil {
-		t.Fatalf("deploy: %v", err)
+	// The input is fixed at deploy, so each spend deploys its own contract.
+	deploy := func(value *big.Int) *runar.RunarContract {
+		contract := runar.NewRunarContract(artifact, []interface{}{value})
+		if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 500000}); err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		return contract
 	}
 
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("verify", []interface{}{big.NewInt(3), big.NewInt(7)}, provider, signer, nil)
-	if err == nil {
-		t.Fatalf("expected call with wrong expected to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
+	helpers.AssertOnlyChangeRejectedDeployed(t, provider, big.NewInt(11), big.NewInt(10), deploy, func(contract *runar.RunarContract) error {
+		_, _, err := contract.Call("verify", []interface{}{big.NewInt(3), big.NewInt(7)}, provider, signer, nil)
+		return err
+	})
 }

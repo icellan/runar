@@ -162,15 +162,11 @@ func TestConvergenceProof_WrongDelta_Rejected(t *testing.T) {
 
 	// Wrong deltaO — should be rejected
 	wrongDelta := big.NewInt(42)
-	before := provider.BroadcastAttempts
-	_, _, err = contract.Call("proveConvergence", []interface{}{wrongDelta}, provider, signer, nil)
-	if err == nil {
-		t.Fatalf("expected call with wrong delta to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, err, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
-	t.Logf("correctly rejected: %v", err)
+	rightDelta := new(big.Int).Mod(new(big.Int).Sub(a, b), ecN)
+	helpers.AssertOnlyChangeRejected(t, provider, wrongDelta, rightDelta, func(delta *big.Int) error {
+		_, _, err := contract.Call("proveConvergence", []interface{}{delta}, provider, signer, nil)
+		return err
+	})
 }
 
 // bigIntToScriptNumHex encodes a *big.Int as a Bitcoin Script number hex string.

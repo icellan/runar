@@ -3,6 +3,7 @@ package helpers
 import (
 	"fmt"
 	"strings"
+	"testing"
 )
 
 // ScriptVerifyFailed is the reason SV Node gives for a spend whose unlocking
@@ -99,4 +100,56 @@ func CheckNodeRejected(src broadcastStateSource, before int, err error, reason s
 			reason, last.Detail)
 	}
 	return nil
+}
+
+// AssertOnlyChangeRejected pairs a negative with an accepted control that
+// differs in ONE input (F-0259). spend builds and broadcasts the spend from
+// the one input under test: the node must refuse bad and must then accept good.
+//
+// The node reports every failing guard with the same text, so CheckNodeRejected
+// alone passes when the spend is refused for a reason the test never meant (a
+// malformed unlock, a second guard). The accepted control rules out everything
+// the two spends share. It cannot rule out two guards that read the SAME input,
+// so choose a bad value that violates only the guard named by the test.
+func AssertOnlyChangeRejected[V any](t *testing.T, p broadcastStateSource, bad, good V, spend func(V) error) {
+	t.Helper()
+	AssertOnlyChangeRejectedDeployed(t, p, bad, good, func(v V) V { return v }, spend)
+}
+
+// AssertOnlyChangeRejectedDeployed is AssertOnlyChangeRejected for an input
+// fixed at deploy time: deploy runs before the node is asked to refuse
+// anything, and spend receives its result.
+func AssertOnlyChangeRejectedDeployed[V, D any](t *testing.T, p broadcastStateSource, bad, good V, deploy func(V) D, spend func(D) error) {
+	t.Helper()
+	if why := checkOnlyChangeRejected(p, bad, good, deploy, spend); why != nil {
+		t.Fatal(why)
+	}
+}
+
+// checkOnlyChangeRejected is the pure check behind AssertOnlyChangeRejected.
+func checkOnlyChangeRejected[V, D any](p broadcastStateSource, bad, good V, deploy func(V) D, spend func(D) error) error {
+	deployed := deploy(bad)
+	before := p.broadcastState().BroadcastAttempts
+	if why := CheckNodeRejected(p, before, spend(deployed), ScriptVerifyFailed); why != nil {
+		return fmt.Errorf("not a node rejection: %w", why)
+	}
+
+	deployed = deploy(good)
+	before = p.broadcastState().BroadcastAttempts
+	if err := spend(deployed); err != nil {
+		return fmt.Errorf("the control must be accepted, or the rejection proves nothing: %w", err)
+	}
+	log := p.broadcastState().BroadcastLog
+	if len(log) <= before || log[len(log)-1].Kind != BroadcastAccepted {
+		return fmt.Errorf("the control never had a spend accepted by the node")
+	}
+	return nil
+}
+
+// AssertOnlyChangeTxRejected is AssertOnlyChangeRejected for a spend built as a
+// raw transaction: build returns the hex for the one input under test.
+func AssertOnlyChangeTxRejected[V any](t *testing.T, bad, good V, build func(V) string) {
+	t.Helper()
+	AssertTxRejected(t, build(bad))
+	AssertTxAccepted(t, build(good))
 }

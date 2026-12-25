@@ -347,8 +347,6 @@ func TestSha256Compress_RejectsWrongDigest(t *testing.T) {
 			"0000000000000000000000000000000000000000000000000000000000000018"
 	wrong := strings.Repeat("00", 32)
 
-	contract := runar.NewRunarContract(artifact, []interface{}{wrong})
-
 	wallet := helpers.NewWallet()
 	helpers.RPCCall("importaddress", wallet.Address, "", false)
 	if _, err := helpers.FundWallet(wallet, 1.0); err != nil {
@@ -360,15 +358,16 @@ func TestSha256Compress_RejectsWrongDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("signer: %v", err)
 	}
-	if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 500000}); err != nil {
-		t.Fatalf("deploy: %v", err)
+	// The input is fixed at deploy, so each spend deploys its own contract.
+	deploy := func(value string) *runar.RunarContract {
+		contract := runar.NewRunarContract(artifact, []interface{}{value})
+		if _, _, err := contract.Deploy(provider, signer, runar.DeployOptions{Satoshis: 500000}); err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		return contract
 	}
-	before := provider.BroadcastAttempts
-	_, _, callErr := contract.Call("verify", []interface{}{sha256Init, block}, provider, signer, nil)
-	if callErr == nil {
-		t.Fatalf("expected wrong-digest verify call to be rejected, but it succeeded")
-	}
-	if bad := helpers.CheckNodeRejected(provider, before, callErr, helpers.ScriptVerifyFailed); bad != nil {
-		t.Fatalf("not a node rejection: %v", bad)
-	}
+	helpers.AssertOnlyChangeRejectedDeployed(t, provider, wrong, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", deploy, func(contract *runar.RunarContract) error {
+		_, _, err := contract.Call("verify", []interface{}{sha256Init, block}, provider, signer, nil)
+		return err
+	})
 }

@@ -535,6 +535,7 @@ func TestGroth16WA_Regtest_TamperedProofA_Rejected(t *testing.T) {
 
 	contract, _, _ := deployGroth16WA(t, fix, provider, 50000)
 	spendGroth16WAExpectReject(t, contract, badUnlock)
+	spendGroth16WA(t, contract, fix.unlockingHex) // control: the honest witness is accepted
 }
 
 // TestGroth16WA_Regtest_TamperedGradient_Rejected flips one Miller
@@ -572,4 +573,5 @@ func TestGroth16WA_Regtest_TamperedGradient_Rejected(t *testing.T) {
 
 	contract, _, _ := deployGroth16WA(t, fix, provider, 50000)
 	spendGroth16WAExpectReject(t, contract, badUnlock)
+	spendGroth16WA(t, contract, fix.unlockingHex) // control: the honest witness is accepted
 }

@@ -232,4 +232,13 @@ func TestGroth16WASDK_RejectsTamperedWitness(t *testing.T) {
 		t.Fatalf("not a node rejection: %v", bad)
 	}
 	t.Logf("tampered witness correctly rejected: %v", err)
+
+	// Control: the witness of the untampered proof spends the same output.
+	goodW, err := bn254witness.BuildFromProofWithInputs(fix.vk, fix.proof, fix.publicInputs)
+	if err != nil {
+		t.Fatalf("BuildFromProofWithInputs: %v", err)
+	}
+	if _, _, err := g.CallWithWitness(provider, nil, goodW, "", receiverScriptHex); err != nil {
+		t.Fatalf("control: the honest witness must be accepted: %v", err)
+	}
 }
