@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: ./scripts/release.sh [--dry-run | --check] [--skip-tests] <new-version>
+# Usage: ./scripts/release.sh [--dry-run | --check] [--skip-tests] [--skip rust|python|ruby]... <new-version>
 #
 # Full release flow: verify, bump versions, tag the Go modules, push, publish.
 #
@@ -73,9 +73,16 @@ set -euo pipefail
 #               printed plan.
 # --skip-tests  Skip the verification gates. Opt-out, never the default, and
 #               loudly warned. Nothing in this script skips a gate on its own.
+# --skip <tier> Release without uploading that tier (rust, python or ruby;
+#               repeatable). Passed to publish-all.sh, which reports it.
+#
+# The publisher's own pre-flight (publish-all.sh --preflight: publish tools and
+# npm login) runs before anything is built, committed or pushed, and under
+# --skip-tests too (F-0298). Without it a missing twine or gem was found only
+# after the release tags were public.
 
 usage() {
-  echo "Usage: $0 [--dry-run | --check] [--skip-tests] <new-version>"
+  echo "Usage: $0 [--dry-run | --check] [--skip-tests] [--skip rust|python|ruby]... <new-version>"
   echo "       $0 --check            # run every gate, release nothing"
   echo "Example: $0 0.4.0"
 }
@@ -83,6 +90,7 @@ usage() {
 DRY_RUN=""
 CHECK=""
 SKIP_TESTS=""
+PUBLISH_ARGS=()
 NEW=""
 
 # RUNAR_RELEASE_ROOT exists for the sourced-library path below, where $0 is
@@ -404,6 +412,10 @@ while [ $# -gt 0 ]; do
     --dry-run)   DRY_RUN=1; shift ;;
     --check)     CHECK=1; shift ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
+    --skip)
+      # publish-all.sh validates the tier, in its pre-flight below.
+      if [ $# -lt 2 ]; then usage >&2; exit 1; fi
+      PUBLISH_ARGS+=(--skip "$2"); shift 2 ;;
     -h|--help)   usage; exit 0 ;;
     -*)          echo "Unknown flag: $1" >&2; usage >&2; exit 1 ;;
     *)
@@ -488,6 +500,8 @@ if [ -n "$SKIP_TESTS" ]; then
 else
   gate_toolchains
 fi
+# The expansion guards an empty array against `set -u` in bash 3.2 (macOS).
+gate "$ROOT/scripts/publish-all.sh" --preflight ${PUBLISH_ARGS[@]+"${PUBLISH_ARGS[@]}"}
 echo ""
 
 # --- Step 2: Build -----------------------------------------------------------
@@ -547,7 +561,7 @@ echo ""
 
 # --- Step 7: Publish ---------------------------------------------------------
 echo "--- Step 7: Publish ---"
-mutate "$ROOT/scripts/publish-all.sh"
+mutate "$ROOT/scripts/publish-all.sh" ${PUBLISH_ARGS[@]+"${PUBLISH_ARGS[@]}"}
 
 if [ -n "$CHECK" ]; then
   echo ""

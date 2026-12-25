@@ -131,7 +131,8 @@ describe('scripts/release.sh — dry-run command plan', () => {
   it('pushes the branch and all three tags, then publishes, in that order', () => {
     const pushBranch = indexOfStep(steps, /^git push$/);
     const pushTags = indexOfStep(steps, /^git push origin /);
-    const publish = indexOfStep(steps, 'scripts/publish-all.sh');
+    // F-0298: the plan also runs `publish-all.sh --preflight`, before the bump.
+    const publish = indexOfStep(steps, /scripts\/publish-all\.sh$/);
 
     expect(pushBranch, 'no `git push` in plan').toBeGreaterThanOrEqual(0);
     expect(pushTags, 'no tag push in plan').toBeGreaterThanOrEqual(0);
@@ -146,6 +147,11 @@ describe('scripts/release.sh — dry-run command plan', () => {
     expect(pushBranch).toBeLessThan(pushTags);
     expect(pushTags).toBeLessThan(publish);
     expect(publish, 'publish must be the last step').toBe(steps.length - 1);
+
+    const preflight = indexOfStep(steps, /scripts\/publish-all\.sh --preflight$/);
+    expect(preflight, 'no publisher pre-flight in plan').toBeGreaterThanOrEqual(0);
+    expect(preflight, 'the publisher pre-flight must precede the bump').toBeLessThan(bump);
+    expect(steps.filter((s) => s.includes('publish-all.sh'))).toHaveLength(2);
   });
 });
 
@@ -265,7 +271,8 @@ describe('scripts/release.sh — flags', () => {
       'scripts/bump-version.sh',
       `git tag compilers/go/v${VERSION}`,
       'git push',
-      'scripts/publish-all.sh',
+      /scripts\/publish-all\.sh --preflight$/,
+      /scripts\/publish-all\.sh$/,
     ]) {
       expect(indexOfStep(skipped.steps, needle), `--skip-tests dropped ${needle}`).toBeGreaterThanOrEqual(0);
     }
