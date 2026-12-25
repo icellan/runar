@@ -314,6 +314,25 @@ pub const ParamNode = struct { name: []const u8, type_info: RunarType = .unknown
 pub fn spelledIfUnknown(ti: RunarType, spelled: []const u8) []const u8 {
     return if (ti == .unknown) spelled else "";
 }
+
+/// F-0036: whether `p` was written with no type annotation (or the word
+/// "unknown"). The validator refuses every such method parameter.
+pub fn isUntypedParam(p: ParamNode) bool {
+    return p.type_info == .unknown and (p.spelled_type.len == 0 or std.mem.eql(u8, p.spelled_type, "unknown"));
+}
+
+/// Whether a method declares `this` as a parameter with no type annotation.
+/// The validator then refuses the method with the F-0036 sentence, which the
+/// other six tiers report alone: they apply the F-0254 rule only after
+/// validation. This tier applies it in the .py and .rb parsers, so those skip
+/// it for such a method. Never use this for a constructor: the validator does
+/// not check that its parameters are annotated.
+pub fn hasUntypedThisParam(params: []const ParamNode) bool {
+    for (params) |p| {
+        if (std.mem.eql(u8, p.name, "this") and isUntypedParam(p)) return true;
+    }
+    return false;
+}
 pub const ANFParam = ParamNode;
 pub const AssignmentNode = struct { target: []const u8, value: Expression };
 

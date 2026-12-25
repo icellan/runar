@@ -800,6 +800,9 @@ const Parser = struct {
     /// F-0035: the current method's parameters, and the statement-list
     /// nesting (1 is the method body itself).
     method_params: []const ParamNode = &.{},
+    /// The method being parsed declares an untyped `this`, which the validator
+    /// refuses; see `types.hasUntypedThisParam`. False in a constructor.
+    this_is_untyped_param: bool = false,
     /// F-0428 (round 2): every `for` loop variable of the class, checked
     /// against the property names once the whole class is parsed.
     loop_vars: std.ArrayListUnmanaged(types.LoopVarRef) = .empty,
@@ -1500,6 +1503,7 @@ const Parser = struct {
             _ = self.expect(.rparen);
         }
         self.method_params = params;
+        self.this_is_untyped_param = !std.mem.eql(u8, raw_name, "initialize") and types.hasUntypedThisParam(params);
 
         self.skipNewlines();
 
@@ -2242,6 +2246,7 @@ const Parser = struct {
     /// and as the base of an index.
     /// Called after the member name; the current token decides.
     fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        if (self.this_is_untyped_param) return;
         const next = self.peek().kind;
         if (next == .lbracket) {
             types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);

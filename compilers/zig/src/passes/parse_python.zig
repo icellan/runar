@@ -840,6 +840,9 @@ const Parser = struct {
     /// `this` is an ordinary name on this surface, but the receiver has the
     /// same spelling in this tier's AST; see `refuseBareThisTarget`.
     bare_this_loc: ?types.SourceLocation = null,
+    /// The method being parsed declares an untyped `this`, which the validator
+    /// refuses; see `types.hasUntypedThisParam`. False in a constructor.
+    this_is_untyped_param: bool = false,
     file_name: []const u8,
     /// N-492: parenthesised-primary positions, for operand locations.
     operand_locs: operand_loc.OperandLocs(Token) = .{},
@@ -1408,6 +1411,7 @@ const Parser = struct {
 
         const params = self.parsePyParams();
         self.method_params = params;
+        self.this_is_untyped_param = false;
 
         // Optional return type: -> Type
         if (self.match(.arrow)) {
@@ -1563,6 +1567,7 @@ const Parser = struct {
 
         const params = self.parsePyParams();
         self.method_params = params;
+        self.this_is_untyped_param = types.hasUntypedThisParam(params);
 
         // Optional return type: -> Type. N-331 refuses an unknown name. `None`
         // is Python's spelling of "returns nothing". D12 FE-F4: the declared
@@ -2037,6 +2042,7 @@ const Parser = struct {
     /// six peers refuse it as an assignment target and as the base of an index.
     /// Called after the member name; the current token decides.
     fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        if (self.this_is_untyped_param) return;
         const next = self.current.kind;
         if (next == .lbracket) {
             types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);

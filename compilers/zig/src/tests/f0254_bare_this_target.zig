@@ -274,3 +274,60 @@ test "F-0254: a bare this is not a writable or indexable receiver" {
         }
     }
 }
+
+const validate = @import("../passes/validate.zig");
+
+// F-0036 comes first: when the method declares `this` as a parameter with no
+// type, the other six tiers report only that, from their validators. This tier
+// refuses a bare `this` in the parser, so it must leave such a method to its
+// validator, and must still refuse everywhere the validator would not.
+fn expectPriority(a: std.mem.Allocator, ext: []const u8, src: []const u8, parser_msg: ?[]const u8) !void {
+    const errs = errorsOf(a, ext, src);
+    if (parser_msg) |m| {
+        try std.testing.expectEqual(@as(usize, 1), errs.len);
+        try std.testing.expect(std.mem.indexOf(u8, errs[0], m) != null);
+        return;
+    }
+    try std.testing.expectEqual(@as(usize, 0), errs.len);
+    const contract = if (std.mem.eql(u8, ext, "py")) parse_python.parsePython(a, src, "P.runar.py").contract.? else parse_ruby.parseRuby(a, src, "P.runar.rb").contract.?;
+    const v = try validate.validate(a, contract);
+    for (v.errors) |e| {
+        if (std.mem.eql(u8, e.message, "Parameter 'this' in method 'go' must have a type annotation")) return;
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "F-0254: an untyped this parameter is left to the F-0036 validator rule" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const stmts = [_][]const u8{ "this.count = 5", "this.count += 1", "this.arr[1] = 5", "RECVcount = this.arr[1]" };
+    const msgs = [_][]const u8{ W, W, I, I };
+    const Decl = struct { param: []const u8, ruby_types: []const u8, untyped: bool };
+    for ([_]Decl{
+        .{ .param = "this", .ruby_types = "", .untyped = true },
+        .{ .param = "this: Bigint", .ruby_types = " this: Bigint", .untyped = false },
+        // The validator accepts this spelling, so the parser must refuse.
+        .{ .param = "this: StatefulContext", .ruby_types = " this: StatefulContext", .untyped = false },
+    }) |d| {
+        for (stmts, msgs) |stmt, msg| {
+            const want: ?[]const u8 = if (d.untyped) null else msg;
+            const py_stmt = try std.mem.replaceOwned(u8, a, stmt, "RECV", "self.");
+            const rb_stmt = try std.mem.replaceOwned(u8, a, stmt, "RECV", "@");
+            const py_head = try std.mem.replaceOwned(u8, a, SURFACES[0].before, "def go(self)", try std.fmt.allocPrint(a, "def go({s})", .{d.param}));
+            const rb_head = try std.mem.replaceOwned(u8, a, SURFACES[1].before, "runar_public\n  def go", try std.fmt.allocPrint(a, "runar_public{s}\n  def go(this)", .{d.ruby_types}));
+            try expectPriority(a, "py", try std.mem.concat(a, u8, &.{ py_head, "        ", py_stmt, SURFACES[0].after }), want);
+            try expectPriority(a, "rb", try std.mem.concat(a, u8, &.{ rb_head, "    ", rb_stmt, SURFACES[1].after }), want);
+        }
+    }
+
+    // A constructor's parameters are not under the F-0036 rule, and an untyped
+    // `this` in one method says nothing about the next.
+    const py_ctor = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, SURFACES[0].before, "__init__(self, count", "__init__(this, count"), "self.count = count", "this.count = count");
+    try expectPriority(a, "py", try std.mem.concat(a, u8, &.{ py_ctor, "        self.count = 5", SURFACES[0].after }), W);
+    const rb_ctor = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, SURFACES[1].before, "initialize(count)", "initialize(count, this)"), "@count = count", "this.count = count");
+    try expectPriority(a, "rb", try std.mem.concat(a, u8, &.{ rb_ctor, "    @count = 5", SURFACES[1].after }), W);
+    try expectPriority(a, "py", try std.mem.concat(a, u8, &.{ SURFACES[0].before, "        self.count = 5\n\n    def a(this):\n        this.count = 5\n\n    def b(self):\n        this.count = 5", SURFACES[0].after }), W);
+    try expectPriority(a, "rb", try std.mem.concat(a, u8, &.{ SURFACES[1].before, "    @count = 5\n  end\n\n  def a(this)\n    this.count = 5\n  end\n\n  def b\n    this.count = 5", SURFACES[1].after }), W);
+}
