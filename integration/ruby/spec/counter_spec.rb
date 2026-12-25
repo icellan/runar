@@ -75,27 +75,33 @@ RSpec.describe 'Counter' do # rubocop:disable RSpec/DescribeClass
 
     contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: 99, good: 1) do |count|
       contract.call(
         'increment', [], provider, wallet[:signer],
-        Runar::SDK::CallOptions.new(new_state: { 'count' => 99 })
+        Runar::SDK::CallOptions.new(new_state: { 'count' => count })
       )
     end
   end
 
   it 'rejects decrement from 0 (assert count > 0)' do
     artifact = compile_contract('examples/ts/stateful-counter/Counter.runar.ts')
-    contract = Runar::SDK::RunarContract.new(artifact, [0])
 
     provider = create_provider
     wallet   = create_funded_wallet(provider)
 
-    contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
+    # The initial count is the one input, so each spend deploys its own contract.
+    # Both claim the honest count - 1 as the next state, so the continuation is
+    # right and only assert(count > 0) can refuse 0.
+    deploy = lambda do |count|
+      contract = Runar::SDK::RunarContract.new(artifact, [count])
+      contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
+      contract
+    end
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: 0, good: 1, deploy: deploy) do |count, contract|
       contract.call(
         'decrement', [], provider, wallet[:signer],
-        Runar::SDK::CallOptions.new(new_state: { 'count' => -1 })
+        Runar::SDK::CallOptions.new(new_state: { 'count' => count - 1 })
       )
     end
   end

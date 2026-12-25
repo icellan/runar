@@ -122,15 +122,19 @@ RSpec.describe 'Baby Bear field arithmetic' do # rubocop:disable RSpec/DescribeC
     TS
 
     artifact = compile_source_bb(source, 'BBAddReject.runar.ts')
-    # Wrong expected: 3+7=10, not 11
-    contract = Runar::SDK::RunarContract.new(artifact, [11])
 
     provider = create_provider
     wallet   = create_funded_wallet(provider)
 
-    contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
+    # The expected value is a constructor argument, so each spend deploys its own contract.
+    deploy = lambda do |expected|
+      contract = Runar::SDK::RunarContract.new(artifact, [expected])
+      contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
+      contract
+    end
 
-    expect_node_rejected(provider) do
+    # 3+7=10, not 11
+    expect_only_change_rejected(provider, bad: 11, good: 10, deploy: deploy) do |_expected, contract|
       contract.call('verify', [3, 7], provider, wallet[:signer])
     end
   end

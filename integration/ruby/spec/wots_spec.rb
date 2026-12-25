@@ -96,12 +96,10 @@ RSpec.describe 'verifyWOTS' do # rubocop:disable RSpec/DescribeClass
     sig_hex = wots_sign(WOTS_SPEND_MSG.b, kp[:sk], kp[:pub_seed])
     tampered = (sig_hex[0, 2].to_i(16) ^ 0x01).to_s(16).rjust(2, '0') + sig_hex[2..]
 
-    before = provider.broadcast_attempts
-    expect do
-      contract.call('verify', [WOTS_SPEND_MSG.b.unpack1('H*'), tampered], provider, wallet[:signer])
-    end.to raise_error(RuntimeError, /mandatory-script-verify-flag-failed/)
-    # The attack transaction reached the node; the refusal is consensus, not
-    # an SDK-side failure before broadcast.
-    expect(provider.broadcast_attempts).to be > before
+    # The attack transaction reaches the node, so the refusal is consensus and not
+    # an SDK-side failure; the honest signature over the same message is accepted.
+    expect_only_change_rejected(provider, bad: tampered, good: sig_hex) do |wots_sig|
+      contract.call('verify', [WOTS_SPEND_MSG.b.unpack1('H*'), wots_sig], provider, wallet[:signer])
+    end
   end
 end

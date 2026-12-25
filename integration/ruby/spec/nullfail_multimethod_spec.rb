@@ -90,17 +90,19 @@ RSpec.describe 'NULLFAIL multi-method' do # rubocop:disable RSpec/DescribeClass
     wallet   = create_funded_wallet(provider)
 
     initial_root = '00' * 32
-    contract = Runar::SDK::RunarContract.new(
-      artifact, [initial_root, 0, 1, wallet[:pub_key_hex]] # already frozen
-    )
-    contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 50_000))
+    # The frozen flag is fixed at deploy, so each spend deploys its own contract.
+    deploy = lambda do |frozen|
+      contract = Runar::SDK::RunarContract.new(artifact, [initial_root, 0, frozen, wallet[:pub_key_hex]])
+      contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 50_000))
+      contract
+    end
 
     new_root = '01' * 32
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: 1, good: 0, deploy: deploy) do |frozen, contract|
       contract.call(
         'advanceState', [new_root, 1], provider, wallet[:signer],
         Runar::SDK::CallOptions.new(
-          new_state: { 'stateRoot' => new_root, 'blockNumber' => 1, 'frozen' => 1 }
+          new_state: { 'stateRoot' => new_root, 'blockNumber' => 1, 'frozen' => frozen }
         )
       )
     end

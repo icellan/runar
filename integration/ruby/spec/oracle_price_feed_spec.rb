@@ -124,12 +124,10 @@ RSpec.describe 'OraclePriceFeed' do # rubocop:disable RSpec/DescribeClass
     ])
     contract.deploy(provider, receiver_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    # Oracle signs price=49999 (below 50000 threshold)
-    price     = 49999
-    msg_bytes = num2bin_le(price, 8)
-    result    = rabin_sign(msg_bytes, rabin_kp)
-
-    expect_node_rejected(provider) do
+    # The oracle genuinely signs each price, so only assert(price > 50000) can
+    # refuse the bad one; 50000 and 50001 are the two sides of it.
+    expect_only_change_rejected(provider, bad: 50000, good: 50001) do |price|
+      result = rabin_sign(num2bin_le(price, 8), rabin_kp)
       contract.call(
         'settle',
         [price, result[:sig], result[:padding], nil],
@@ -158,11 +156,11 @@ RSpec.describe 'OraclePriceFeed' do # rubocop:disable RSpec/DescribeClass
     result    = rabin_sign(msg_bytes, rabin_kp)
 
     # Try to settle with wrong signer (not the receiver)
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: receiver_wallet[:signer]) do |signer|
       contract.call(
         'settle',
         [price, result[:sig], result[:padding], nil],
-        provider, wrong_wallet[:signer]
+        provider, signer
       )
     end
   end

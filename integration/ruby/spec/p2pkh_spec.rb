@@ -63,9 +63,10 @@ RSpec.describe 'P2PKH' do # rubocop:disable RSpec/DescribeClass
     contract = Runar::SDK::RunarContract.new(artifact, [wallet_a[:pub_key_hash]])
     contract.deploy(provider, wallet_a[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    # Try to unlock with wallet_b's signer
-    expect_node_rejected(provider) do
-      contract.call('unlock', [nil, nil], provider, wallet_b[:signer])
+    # Both spends push wallet_a's pubkey, so the hash160 guard passes and only
+    # checkSig can refuse wallet_b's signature.
+    expect_only_change_rejected(provider, bad: wallet_b[:signer], good: wallet_a[:signer]) do |signer|
+      contract.call('unlock', [nil, wallet_a[:pub_key_hex]], provider, signer)
     end
   end
 end

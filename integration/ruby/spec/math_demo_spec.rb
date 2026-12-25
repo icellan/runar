@@ -168,10 +168,10 @@ RSpec.describe 'MathDemo' do # rubocop:disable RSpec/DescribeClass
 
     contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: 999, good: 100) do |value|
       contract.call(
         'divideBy', [10], provider, wallet[:signer],
-        Runar::SDK::CallOptions.new(new_state: { 'value' => 999 })
+        Runar::SDK::CallOptions.new(new_state: { 'value' => value })
       )
     end
   end

@@ -136,11 +136,11 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     contract, wallet = deploy_state_covenant
     provider = create_provider
 
-    args = build_call_args(hex_zeros32, 1)
-    # Replace preStateRoot (index 3) with a wrong value
-    args[3] = 'ff' + hex_zeros32[2..]
-
-    expect_node_rejected(provider) do
+    # build_call_args hashes the given pre-state root into batchDataHash, so the
+    # batch-hash guard holds for the wrong root too and only
+    # assert(preStateRoot === this.stateRoot) can refuse it.
+    expect_only_change_rejected(provider, bad: 'ff' + hex_zeros32[2..], good: hex_zeros32) do |pre_state_root|
+      args = build_call_args(pre_state_root, 1)
       contract.call('advanceState', args, provider, wallet[:signer])
     end
   end
@@ -153,12 +153,9 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     args1 = build_call_args(hex_zeros32, 1)
     contract.call('advanceState', args1, provider, wallet[:signer])
 
-    # Try to advance to block 0 (not increasing)
-    pre = hex_state_root(1)
-    args2 = build_call_args(pre, 0)
-    args2[1] = 0 # force block number 0
-
-    expect_node_rejected(provider) do
+    # Staying on block 1 is not an increase; block 2 is.
+    expect_only_change_rejected(provider, bad: 1, good: 2) do |block_number|
+      args2 = build_call_args(hex_state_root(1), block_number)
       contract.call('advanceState', args2, provider, wallet[:signer])
     end
   end
@@ -167,10 +164,9 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     contract, wallet = deploy_state_covenant
     provider = create_provider
 
-    args = build_call_args(hex_zeros32, 1)
-    args[6] = 99_999 # wrong proofFieldC
-
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: 99_999, good: bb_mul_field(1_000_000, 2_000_000)) do |proof_field_c|
+      args = build_call_args(hex_zeros32, 1)
+      args[6] = proof_field_c
       contract.call('advanceState', args, provider, wallet[:signer])
     end
   end
@@ -179,11 +175,10 @@ RSpec.describe 'StateCovenant' do # rubocop:disable RSpec/DescribeClass
     contract, wallet = deploy_state_covenant
     provider = create_provider
 
-    args = build_call_args(hex_zeros32, 1)
-    # wrong merkleLeaf
-    args[7] = 'aa' + hex_zeros32[2..]
-
-    expect_node_rejected(provider) do
+    right_leaf, = merkle_get_proof(sc_test_tree, SC_LEAF_IDX)
+    expect_only_change_rejected(provider, bad: 'aa' + hex_zeros32[2..], good: right_leaf) do |merkle_leaf|
+      args = build_call_args(hex_zeros32, 1)
+      args[7] = merkle_leaf
       contract.call('advanceState', args, provider, wallet[:signer])
     end
   end

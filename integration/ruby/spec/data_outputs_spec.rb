@@ -85,10 +85,10 @@ RSpec.describe 'DataOutputs (addDataOutput)' do # rubocop:disable RSpec/Describe
 
     # Claim counter=99 instead of 1; the OP_HASH256 continuation check
     # rejects the spending tx.
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: 99, good: 1) do |counter|
       contract.call(
         'emit', [payload], provider, wallet[:signer],
-        Runar::SDK::CallOptions.new(new_state: { 'counter' => 99 })
+        Runar::SDK::CallOptions.new(new_state: { 'counter' => counter })
       )
     end
   end

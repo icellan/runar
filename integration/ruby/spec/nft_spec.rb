@@ -155,11 +155,11 @@ RSpec.describe 'SimpleNFT' do # rubocop:disable RSpec/DescribeClass
 
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: owner_wallet[:signer]) do |signer|
       contract.call(
         'transfer',
         [nil, new_owner[:pub_key_hex], 5000],
-        provider, wrong_wallet[:signer],
+        provider, signer,
         Runar::SDK::CallOptions.new(new_state: { 'owner' => new_owner[:pub_key_hex] })
       )
     end

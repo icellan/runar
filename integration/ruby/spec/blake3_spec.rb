@@ -137,17 +137,22 @@ RSpec.describe 'BLAKE3' do # rubocop:disable RSpec/DescribeClass
       TS
 
       block          = '00' * 64
+      right_expected = reference_blake3_compress(BLAKE3_IV_HEX, block, 64)
       wrong_expected = '00' * 32
 
       artifact = compile_source_blake3(source, 'Blake3CompressReject.runar.ts')
-      contract = Runar::SDK::RunarContract.new(artifact, [wrong_expected])
 
       provider = create_provider
       wallet   = create_funded_wallet(provider)
 
-      contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 500_000))
+      # The expected value is a constructor argument, so each spend deploys its own contract.
+      deploy = lambda do |expected|
+        contract = Runar::SDK::RunarContract.new(artifact, [expected])
+        contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 500_000))
+        contract
+      end
 
-      expect_node_rejected(provider) do
+      expect_only_change_rejected(provider, bad: wrong_expected, good: right_expected, deploy: deploy) do |_expected, contract|
         contract.call('verify', [BLAKE3_IV_HEX, block], provider, wallet[:signer])
       end
     end

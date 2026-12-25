@@ -77,10 +77,10 @@ RSpec.describe 'ConvergenceProof' do # rubocop:disable RSpec/DescribeClass
 
     contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    expect_node_rejected(provider) do
+    expect_only_change_rejected(provider, bad: test_data[:wrong_delta], good: test_data[:delta_o]) do |delta|
       contract.call(
         'proveConvergence',
-        [test_data[:wrong_delta]],
+        [delta],
         provider, wallet[:signer]
       )
     end

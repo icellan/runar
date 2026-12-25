@@ -66,8 +66,8 @@ RSpec.describe 'MessageBoard' do # rubocop:disable RSpec/DescribeClass
     contract.deploy(provider, owner[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
     # burn() requires the owner's signature — attacker's signer must fail.
-    expect_node_rejected(provider) do
-      contract.call('burn', [nil], provider, attacker[:signer])
+    expect_only_change_rejected(provider, bad: attacker[:signer], good: owner[:signer]) do |signer|
+      contract.call('burn', [nil], provider, signer)
     end
   end
 end

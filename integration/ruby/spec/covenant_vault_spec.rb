@@ -125,9 +125,14 @@ RSpec.describe 'CovenantVault' do # rubocop:disable RSpec/DescribeClass
 
     contract.deploy(provider, owner_wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
 
-    # Call spend with wrong_wallet -- checkSig will fail on-chain
-    expect_node_rejected(provider) do
-      contract.call('spend', [nil, nil], provider, wrong_wallet[:signer])
+    # Both spends pay the registered recipient, so the output covenant holds and
+    # only checkSig(sig, owner) can refuse the wrong signer.
+    recipient_script = "76a914#{recipient[:pub_key_hash]}88ac"
+    expect_only_change_rejected(provider, bad: wrong_wallet[:signer], good: owner_wallet[:signer]) do |signer|
+      contract.call(
+        'spend', [nil, nil], provider, signer,
+        Runar::SDK::CallOptions.new(terminal_outputs: [Runar::SDK::TerminalOutput.new(script_hex: recipient_script, satoshis: 1000)])
+      )
     end
   end
 end
