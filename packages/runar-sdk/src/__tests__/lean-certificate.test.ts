@@ -312,7 +312,7 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
         constructorSlots: [{ paramIndex: 0, byteOffset: 0 }],
         codeSepIndexSlots: [{ byteOffset: 2, codeSepIndex: 1 }],
         codePartLenSlots: [{ byteOffset: 4 }],
-        stateFields: [{ name: 'count', type: 'bigint', index: 1 }],
+        stateFields: [{ name: 'count', type: 'bigint', index: 1, ctorParamIndex: 1 }],
       };
       const contract = new RunarContract(fullArtifact, ['aabbcc', 42n]);
       contract.withInscription({ contentType: 'text/plain', data: '68656c6c6f' });
@@ -374,6 +374,26 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const badRes = JSON.parse(badRun.stdout);
       expect(badRes.ok).toBe(false);
       expect(badRes.deployedByteMatch).toBe(false);
+
+      // Case 1b (F-0141): codePartLenSlots-only artifact (empty ctorSlots & codeSepIndexSlots)
+      const lenOnlyArtifact: RunarArtifact = {
+        ...makeFullCertifiedArtifact({ deployment: 'direct' }),
+        script: '0400000000819c6951',
+        abi: {
+          constructor: { params: [] },
+          methods: [{ name: 'unlock', params: [], isPublic: true }],
+        },
+        codePartLenSlots: [{ byteOffset: 1 }],
+      };
+      const lenOnlyContract = new RunarContract(lenOnlyArtifact, []);
+      const lenOnlySpec = buildLeanDeployedVerifySpec(lenOnlyContract, [], { name: 'sdk-f0141-len-only' });
+      expect(lenOnlySpec.deployedHex).toBe('0409000000819c6951');
+      const lenOnlyPath = join(tmpDir, 'deployed-len-only.json');
+      writeFileSync(lenOnlyPath, JSON.stringify(lenOnlySpec), 'utf8');
+      const lenOnlyOut = execFileSync(verifyBin, ['--verify-deployed', lenOnlyPath, '--allow-assembly-only', '--json'], { encoding: 'utf8' });
+      const lenOnlyRes = JSON.parse(lenOnlyOut);
+      expect(lenOnlyRes.ok).toBe(true);
+      expect(lenOnlyRes.deployedByteMatch).toBe(true);
 
       // Case 2: Real conformance P2PKH template IR + live constructor-spliced deployed script
       const p2pkhIr = JSON.parse(

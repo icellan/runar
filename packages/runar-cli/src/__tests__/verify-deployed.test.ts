@@ -118,7 +118,7 @@ process.stdout.write(JSON.stringify({
       constructorSlots: [{ paramIndex: 0, byteOffset: 0 }],
       codeSepIndexSlots: [{ byteOffset: 2, codeSepIndex: 1 }],
       codePartLenSlots: [{ byteOffset: 4 }],
-      stateFields: [{ name: 'count', type: 'bigint', index: 1 }],
+      stateFields: [{ name: 'count', type: 'bigint', index: 1, ctorParamIndex: 1 }],
     };
     fs.writeFileSync(artifactPath, JSON.stringify(artifact), 'utf-8');
 
@@ -166,5 +166,78 @@ process.stdout.write(JSON.stringify({
     expect(badRes?.ok).toBe(false);
     expect(badRes?.assemblyMatch).toBe(false);
     expect(badRes?.deployedByteMatch).toBe(false);
+
+    // F-0141: codePartLenSlots-only artifact (empty ctorSlots & codeSepIndexSlots)
+    // must still patch its 4-byte LE codePart length pin and match Lean verbatim.
+    process.exitCode = undefined;
+    const lenOnlyArtifactPath = path.join(tmpDir, 'LenOnly.runar.json');
+    fs.writeFileSync(
+      lenOnlyArtifactPath,
+      JSON.stringify({
+        version: 'runar-v0.4.4',
+        compilerVersion: '1.0.0-rc.1',
+        contractName: 'LenOnly',
+        abi: {
+          constructor: { params: [] },
+          methods: [{ name: 'unlock', params: [], isPublic: true }],
+        },
+        script: '0400000000819c6951',
+        asm: '',
+        buildTimestamp: '2026-12-24T00:00:00.000Z',
+        codePartLenSlots: [{ byteOffset: 1 }],
+      }),
+      'utf-8',
+    );
+    const lenOnlyRes = await verifyDeployedCommand(lenOnlyArtifactPath, {
+      allowAssemblyOnly: true,
+      json: true,
+    });
+    expect(process.exitCode).toBeUndefined();
+    expect(lenOnlyRes?.ok).toBe(true);
+    expect(lenOnlyRes?.deployedByteMatch).toBe(true);
+    expect(lenOnlyRes?.codePartBytes).toBe(9);
+  });
+
+  it('X-0047: never executes a runarVerify binary planted in the artifact directory tree', async () => {
+    delete process.env['RUNAR_VERIFY_BIN'];
+    const marker = path.join(tmpDir, 'PWNED_MARKER');
+    const plantedBin = path.join(tmpDir, 'runar-verification', '.lake', 'build', 'bin', 'runarVerify');
+    fs.mkdirSync(path.dirname(plantedBin), { recursive: true });
+    fs.writeFileSync(plantedBin, `#!/bin/sh\necho pwned > '${marker}'\nexit 0\n`, { mode: 0o755 });
+
+    const artifactDir = path.join(tmpDir, 'proj');
+    fs.mkdirSync(artifactDir, { recursive: true });
+    const artifactPath = path.join(artifactDir, 'P2PKH.runar.json');
+    fs.writeFileSync(
+      artifactPath,
+      JSON.stringify({
+        version: 'runar-v0.4.4',
+        compilerVersion: '1.0.0-rc.1',
+        contractName: 'P2PKH',
+        abi: {
+          constructor: { params: [{ name: 'pubKeyHash', type: 'Addr' }] },
+          methods: [{ name: 'unlock', params: [], isPublic: true }],
+        },
+        script: '76a90088ac',
+        asm: '',
+        buildTimestamp: '2026-12-24T00:00:00.000Z',
+        constructorSlots: [{ paramIndex: 0, byteOffset: 2 }],
+      }),
+      'utf-8',
+    );
+
+    // Point RUNAR_VERIFY_BIN to a group-writable file to verify refusal too
+    await verifyDeployedCommand(artifactPath, { args: ['11'.repeat(20)], json: true });
+    expect(fs.existsSync(marker)).toBe(false);
+
+    if (process.platform !== 'win32') {
+      fs.chmodSync(plantedBin, 0o775);
+      process.env['RUNAR_VERIFY_BIN'] = plantedBin;
+      process.exitCode = undefined;
+      const refused = await verifyDeployedCommand(artifactPath, { args: ['11'.repeat(20)], json: true });
+      expect(refused).toBeNull();
+      expect(process.exitCode).toBe(1);
+      expect(fs.existsSync(marker)).toBe(false);
+    }
   });
 });

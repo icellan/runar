@@ -355,6 +355,14 @@ theorem ConstEnvAgrees.of_deleteMany {env : ConstEnv} {s : State} (h : ConstEnvA
   · cases hl
   · exact h name c hl
 
+theorem ConstEnvAgrees.of_delete {env : ConstEnv} {s : State} (h : ConstEnvAgrees env s)
+    (k : String) : ConstEnvAgrees (env.delete k) s := by
+  intro name c hl
+  rw [ConstEnv.lookup_delete] at hl
+  split at hl
+  · cases hl
+  · exact h name c hl
+
 theorem lookupBinding_addBinding (s : State) (nm : String) (val : Value) (x : String) :
     (s.addBinding nm val).lookupBinding x =
     if (nm == x) then some val else s.lookupBinding x := by
@@ -1078,15 +1086,18 @@ theorem evalValue_foldValue_eq :
               exact ⟨v, hv, hKeep.trans hb⟩
   | .loop cnt body iv st sp, env, s, h => by
       simp only [foldValue]
-      have hBodyEnv : ConstEnvAgrees (env.deleteMany (boundNames body)) s :=
-        h.of_deleteMany (boundNames body)
-      have hDisj : ∀ x c, (env.deleteMany (boundNames body)).lookup x = some c → x ∉ boundNames body := by
+      have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
+        (h.of_deleteMany (boundNames body)).of_delete iv
+      have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
-        rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
-        simp at hl
-      have hRun := runLoop_foldBindings_aux body iv (env.deleteMany (boundNames body)) hDisj
+        rw [ConstEnv.lookup_delete] at hl
+        split at hl
+        · cases hl
+        · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
+          simp at hl
+      have hRun := runLoop_foldBindings_aux body iv ((env.deleteMany (boundNames body)).delete iv) hDisj
         (fun s0 h0 => (evalBindings_foldBindings_eq body _ s0 h0).1) cnt s st sp hBodyEnv
-      have hEq : evalValue s (.loop cnt (foldBindings (env.deleteMany (boundNames body)) body).1 iv st sp) =
+      have hEq : evalValue s (.loop cnt (foldBindings ((env.deleteMany (boundNames body)).delete iv) body).1 iv st sp) =
                  evalValue s (.loop cnt body iv st sp) := by
         unfold evalValue
         simp only [Bind.bind, Except.bind]
@@ -1098,7 +1109,18 @@ theorem evalValue_foldValue_eq :
       | ok sl =>
           simp only [hL, Except.ok.injEq, Prod.mk.injEq] at hEv
           obtain ⟨_, rfl⟩ := hEv
-          exact hRun.2 sl hL
+          intro x c hl
+          rw [ConstEnv.lookup_deleteMany] at hl
+          cases hCb : (boundNames body).contains x with
+          | true => simp only [hCb, ↓reduceIte] at hl; cases hl
+          | false =>
+              simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
+              have hNotB : x ∉ boundNames body := by
+                intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
+              obtain ⟨v, hv, hb⟩ := h x c hl
+              have hKeep := runLoop_preserves_not_boundNames_aux body iv
+                (evalBindings_preserves_not_boundNames body) cnt s sl st sp hL x hNotB
+              exact ⟨v, hv, hKeep.trans hb⟩
   | .loadParam _, env, s, h | .loadProp _, env, s, h | .loadConst _, env, s, h
   | .methodCall _ _ _, env, s, h | .assert _, env, s, h | .updateProp _ _, env, s, h
   | .getStateScript, env, s, h | .checkPreimage _ _ _, env, s, h
@@ -1495,15 +1517,18 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
               exact ⟨v, hv, hKeep.trans hb⟩
   | .loop cnt body iv st sp, env, s, h => by
       simp only [foldValue]
-      have hBodyEnv : ConstEnvAgrees (env.deleteMany (boundNames body)) s :=
-        h.of_deleteMany (boundNames body)
-      have hDisj : ∀ x c, (env.deleteMany (boundNames body)).lookup x = some c → x ∉ boundNames body := by
+      have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
+        (h.of_deleteMany (boundNames body)).of_delete iv
+      have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
-        rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
-        simp at hl
-      have hRun := runLoopP_foldBindings_aux p body iv (env.deleteMany (boundNames body)) hDisj
+        rw [ConstEnv.lookup_delete] at hl
+        split at hl
+        · cases hl
+        · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
+          simp at hl
+      have hRun := runLoopP_foldBindings_aux p body iv ((env.deleteMany (boundNames body)).delete iv) hDisj
         (fun s0 h0 => (evalBindingsP_foldBindings_eq p body _ s0 h0).1) cnt s st sp hBodyEnv
-      have hEq : evalValueP (foldConstants p).methods s (.loop cnt (foldBindings (env.deleteMany (boundNames body)) body).1 iv st sp) =
+      have hEq : evalValueP (foldConstants p).methods s (.loop cnt (foldBindings ((env.deleteMany (boundNames body)).delete iv) body).1 iv st sp) =
                  evalValueP p.methods s (.loop cnt body iv st sp) := by
         unfold evalValueP
         simp only [Bind.bind, Except.bind]
@@ -1515,7 +1540,18 @@ theorem evalValueP_foldValue_eq (p : ANFProgram) :
       | ok sl =>
           simp only [hL, Except.ok.injEq, Prod.mk.injEq] at hEv
           obtain ⟨_, rfl⟩ := hEv
-          exact hRun.2 sl hL
+          intro x c hl
+          rw [ConstEnv.lookup_deleteMany] at hl
+          cases hCb : (boundNames body).contains x with
+          | true => simp only [hCb, ↓reduceIte] at hl; cases hl
+          | false =>
+              simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
+              have hNotB : x ∉ boundNames body := by
+                intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
+              obtain ⟨v, hv, hb⟩ := h x c hl
+              have hKeep := runLoopP_preserves_not_boundNames_aux p.methods body iv
+                (evalBindingsP_preserves_not_boundNames p.methods body) cnt s sl st sp hL x hNotB
+              exact ⟨v, hv, hKeep.trans hb⟩
   | .loadParam _, env, s, h | .loadProp _, env, s, h
   | .loadConst (.int _), env, s, h | .loadConst (.bool _), env, s, h
   | .loadConst (.bytes _), env, s, h | .loadConst (.refAlias _), env, s, h
@@ -1853,15 +1889,18 @@ theorem evalValuePSNoCall_foldValue_eq :
               exact ⟨v, hv, hKeep.trans hb⟩
   | .loop cnt body iv st sp, env, s, h => by
       simp only [foldValue]
-      have hBodyEnv : ConstEnvAgrees (env.deleteMany (boundNames body)) s :=
-        h.of_deleteMany (boundNames body)
-      have hDisj : ∀ x c, (env.deleteMany (boundNames body)).lookup x = some c → x ∉ boundNames body := by
+      have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
+        (h.of_deleteMany (boundNames body)).of_delete iv
+      have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
-        rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
-        simp at hl
-      have hRun := runLoopPSNoCall_foldBindings_aux props uc cp body iv (env.deleteMany (boundNames body)) hDisj
+        rw [ConstEnv.lookup_delete] at hl
+        split at hl
+        · cases hl
+        · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
+          simp at hl
+      have hRun := runLoopPSNoCall_foldBindings_aux props uc cp body iv ((env.deleteMany (boundNames body)).delete iv) hDisj
         (fun s0 h0 => (evalBindingsPSNoCall_foldBindings_eq body _ s0 h0).1) cnt s st sp hBodyEnv
-      have hEq : evalValuePSNoCall props uc cp s (.loop cnt (foldBindings (env.deleteMany (boundNames body)) body).1 iv st sp) =
+      have hEq : evalValuePSNoCall props uc cp s (.loop cnt (foldBindings ((env.deleteMany (boundNames body)).delete iv) body).1 iv st sp) =
                  evalValuePSNoCall props uc cp s (.loop cnt body iv st sp) := by
         unfold evalValuePSNoCall
         simp only [Bind.bind, Except.bind]
@@ -1870,7 +1909,19 @@ theorem evalValuePSNoCall_foldValue_eq :
       unfold evalValuePSNoCall at hEv
       obtain ⟨sl, hL, hEv⟩ := except_bind_ok hEv
       have hs : sl = s' := by injection hEv with h; exact (Prod.mk.inj h).2
-      exact hs ▸ hRun.2 sl hL
+      subst hs
+      intro x c hl
+      rw [ConstEnv.lookup_deleteMany] at hl
+      cases hCb : (boundNames body).contains x with
+      | true => simp only [hCb, ↓reduceIte] at hl; cases hl
+      | false =>
+          simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
+          have hNotB : x ∉ boundNames body := by
+            intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
+          obtain ⟨v, hv, hb⟩ := h x c hl
+          have hKeep := runLoopPSNoCall_preserves_not_boundNames_aux props uc cp body iv
+            (evalBindingsPSNoCall_preserves_not_boundNames props uc cp body) cnt s sl st sp hL x hNotB
+          exact ⟨v, hv, hKeep.trans hb⟩
   | .loadParam _, env, s, h | .loadProp _, env, s, h
   | .loadConst (.int _), env, s, h | .loadConst (.bool _), env, s, h
   | .loadConst (.bytes _), env, s, h | .loadConst (.refAlias _), env, s, h
@@ -2222,15 +2273,18 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
               exact ⟨v, hv, hKeep.trans hb⟩
   | .loop cnt body iv st sp, env, s, h => by
       simp only [foldValue]
-      have hBodyEnv : ConstEnvAgrees (env.deleteMany (boundNames body)) s :=
-        h.of_deleteMany (boundNames body)
-      have hDisj : ∀ x c, (env.deleteMany (boundNames body)).lookup x = some c → x ∉ boundNames body := by
+      have hBodyEnv : ConstEnvAgrees ((env.deleteMany (boundNames body)).delete iv) s :=
+        (h.of_deleteMany (boundNames body)).of_delete iv
+      have hDisj : ∀ x c, ((env.deleteMany (boundNames body)).delete iv).lookup x = some c → x ∉ boundNames body := by
         intro x c hl hm
-        rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
-        simp at hl
-      have hRun := runLoopPS_foldBindings_aux props uc cp p body iv (env.deleteMany (boundNames body)) hDisj
+        rw [ConstEnv.lookup_delete] at hl
+        split at hl
+        · cases hl
+        · rw [ConstEnv.lookup_deleteMany, List.contains_iff_mem.mpr hm] at hl
+          simp at hl
+      have hRun := runLoopPS_foldBindings_aux props uc cp p body iv ((env.deleteMany (boundNames body)).delete iv) hDisj
         (fun s0 h0 => (evalBindingsPS_foldBindings_eq p body _ s0 h0).1) cnt s st sp hBodyEnv
-      have hEq : evalValuePS props uc cp (foldConstants p).methods s (.loop cnt (foldBindings (env.deleteMany (boundNames body)) body).1 iv st sp) =
+      have hEq : evalValuePS props uc cp (foldConstants p).methods s (.loop cnt (foldBindings ((env.deleteMany (boundNames body)).delete iv) body).1 iv st sp) =
                  evalValuePS props uc cp p.methods s (.loop cnt body iv st sp) := by
         unfold evalValuePS
         simp only [Bind.bind, Except.bind]
@@ -2239,7 +2293,19 @@ theorem evalValuePS_foldValue_eq (p : ANFProgram) :
       unfold evalValuePS at hEv
       obtain ⟨sl, hL, hEv⟩ := except_bind_ok hEv
       have hs : sl = s' := by injection hEv with h; exact (Prod.mk.inj h).2
-      exact hs ▸ hRun.2 sl hL
+      subst hs
+      intro x c hl
+      rw [ConstEnv.lookup_deleteMany] at hl
+      cases hCb : (boundNames body).contains x with
+      | true => simp only [hCb, ↓reduceIte] at hl; cases hl
+      | false =>
+          simp only [hCb, Bool.false_eq_true, ↓reduceIte] at hl
+          have hNotB : x ∉ boundNames body := by
+            intro hm; rw [List.contains_iff_mem.mpr hm] at hCb; cases hCb
+          obtain ⟨v, hv, hb⟩ := h x c hl
+          have hKeep := runLoopPS_preserves_not_boundNames_aux props uc cp p.methods body iv
+            (evalBindingsPS_preserves_not_boundNames props uc cp p.methods body) cnt s sl st sp hL x hNotB
+          exact ⟨v, hv, hKeep.trans hb⟩
   | .loadParam _, env, s, h | .loadProp _, env, s, h
   | .loadConst (.int _), env, s, h | .loadConst (.bool _), env, s, h
   | .loadConst (.bytes _), env, s, h | .loadConst (.refAlias _), env, s, h

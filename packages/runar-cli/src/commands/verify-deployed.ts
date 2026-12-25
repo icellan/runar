@@ -6,11 +6,13 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { InputLimits } from 'runar-ir-schema';
 import { RunarContract, buildLeanDeployedVerifySpec } from 'runar-sdk';
 import type { RunarArtifact } from 'runar-sdk';
 import { readBoundedFile } from '../input-bounds.js';
+import { locateRunarVerifyBin } from './compile.js';
 import { parseConstructorArgs } from './deploy.js';
 
 export interface VerifyDeployedCommandOptions {
@@ -45,21 +47,10 @@ export interface LeanDeployedVerifyOutput {
   error: string | null;
 }
 
-function findRunarVerifyBin(startDir: string): string | null {
-  const fromEnv = process.env['RUNAR_VERIFY_BIN'];
-  if (fromEnv && fromEnv.length > 0) {
-    return fs.existsSync(fromEnv) ? fromEnv : null;
-  }
-  let dir = path.resolve(startDir);
-  while (true) {
-    const candidate = path.join(dir, 'runar-verification', '.lake', 'build', 'bin', 'runarVerify');
-    if (fs.existsSync(candidate)) return candidate;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return null;
-}
+// X-0047: Lean verifier binary is located from trusted roots only (explicit
+// RUNAR_VERIFY_BIN or walk-up from this CLI module's own directory via
+// locateRunarVerifyBin), never from the artifact's directory or process.cwd().
+const CLI_COMMANDS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Translation-validate a concrete deployed locking script (after constructor
@@ -109,7 +100,14 @@ export async function verifyDeployedCommand(
     return null;
   }
 
-  const verifyBin = findRunarVerifyBin(path.dirname(artifactPath)) ?? findRunarVerifyBin(process.cwd());
+  let verifyBin: string | null;
+  try {
+    verifyBin = locateRunarVerifyBin(CLI_COMMANDS_DIR);
+  } catch (err) {
+    console.error(`Lean verification error: ${(err as Error).message}`);
+    process.exitCode = 1;
+    return null;
+  }
   if (!verifyBin) {
     console.error(
       'Lean verifier binary `runarVerify` not found. Build it with `cd runar-verification && lake build runarVerify` or set RUNAR_VERIFY_BIN.',

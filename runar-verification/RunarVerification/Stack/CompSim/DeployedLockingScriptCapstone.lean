@@ -1206,11 +1206,13 @@ def sdkPatchCodePartLenSlots
           let atN := atI.toNat
           some (out.extract 0 atN ++ le ++ out.extract (atN + 4) out.size)) spliced
 
-/-- Exact mirror of `RunarContract.buildCodeScript()` (`packages/runar-sdk/src/contract.ts:2667-2740`). -/
+/-- Exact mirror of `RunarContract.buildCodeScript()` (`packages/runar-sdk/src/contract.ts:2715-2790`,
+including F-0141: a `codePartLenSlots`-only artifact still enters the slot-patching path). -/
 def sdkBuildCodeScript
     (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
     (inscription? : Option SdkInscription) : Option ByteArray :=
-  if artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty then
+  if artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty &&
+     artifact.codePartLenSlots.isEmpty then
     some artifact.templateBytes
   else
     let ctorSubs : List (Nat × ByteArray) :=
@@ -3267,12 +3269,13 @@ theorem sdkBuildCodeScript_of_tree_eq_directEmit
     exact byteArray_toList_toArray directBytes
   have hBuildEq : sdkBuildCodeScript artifact encArgs inscription? = some directBytes := by
     unfold sdkBuildCodeScript
-    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty) = true
+    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty &&
+        artifact.codePartLenSlots.isEmpty) = true
     · rw [if_pos hEmpty]
       have hCtorNil : artifact.constructorSlots = [] := by
-        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1.1
       have hCsNil : artifact.codeSepIndexSlots = [] := by
-        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.2
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1.2
       have hResNil : sdkResolveCodeSepSlotValues artifact encArgs = [] := by
         unfold sdkResolveCodeSepSlotValues; rw [hCsNil]; rfl
       rw [hCtorNil, hResNil] at hSubsPerm
@@ -3438,15 +3441,13 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
 
 /-! ## Part 8 (Wave 76A): Active-Pin SDK Template Bridge & Full Static `badSel` Discharge -/
 
-/-- **Wave 76A Theorem 1 (`sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit`):**
-Extends `sdkBuildCodeScript_of_tree_eq_directEmit` to **arbitrary** (including non-empty!) active
-R-095 `artifact.codePartLenSlots`!
-For ANY nested `.ifOp` tree `ops : List StackOp` and ANY `SdkArtifact` whose template and
-splicing substitutions match `ops`:
-- When `constructorSlots` or `codeSepIndexSlots` is non-empty, `sdkBuildCodeScript` equals
+/-- **Wave 76A + Wave 80 (F-0141) Theorem 1 (`sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit`):**
+Unconditional active-pin compiler-template → SDK bridge for ANY arbitrary nested `.ifOp` tree
+`ops : List StackOp` and ANY `SdkArtifact` (including `codePartLenSlots`-only artifacts with empty
+`constructorSlots` & `codeSepIndexSlots`, F-0141):
+- `sdkBuildCodeScript artifact encArgs inscription?` unconditionally equals
   `sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)`
-  directly on the compiler-emitted `directBytes := Emit.emitOps (substituteDeployOpsIndexed ...).1`;
-- When both slot lists are empty, `sdkBuildCodeScript = some directBytes`; AND
+  directly on the compiler-emitted `directBytes := Emit.emitOps (substituteDeployOpsIndexed ...).1`; AND
 - Whenever `sdkBuildCodeScript ... = some out`, `out.size = directBytes.size` (exact size
   preservation across arbitrary active 4-byte R-095 pin patches)! -/
 theorem sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
@@ -3468,10 +3469,7 @@ theorem sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
       | none => 0
       | some ins => (sdkBuildInscriptionEnvelope ins).size
     sdkBuildCodeScript artifact encArgs inscription? =
-      (if artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty then
-        some directBytes
-       else
-        sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)) ∧
+      sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen) ∧
     (∀ out, sdkBuildCodeScript artifact encArgs inscription? = some out → out.size = directBytes.size) := by
   dsimp only
   let encArgs := fun i => Emit.encodePushVal (ctorArgs i)
@@ -3490,23 +3488,26 @@ theorem sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
     rw [hTemplate, sdkApplySubstitutions_perm_eq_spliceDeployTemplate parts ctorArgs codeSepVals subs hSubsPerm,
       hSpliceDirect]
   have hEq : sdkBuildCodeScript artifact encArgs inscription? =
-      (if artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty then
-        some directBytes
-       else
-        sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)) := by
+      sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen) := by
     unfold sdkBuildCodeScript
-    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty) = true
-    · rw [if_pos hEmpty, if_pos hEmpty]
+    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty &&
+        artifact.codePartLenSlots.isEmpty) = true
+    · rw [if_pos hEmpty]
       have hCtorNil : artifact.constructorSlots = [] := by
-        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1.1
       have hCsNil : artifact.codeSepIndexSlots = [] := by
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1.2
+      have hPinNil : artifact.codePartLenSlots = [] := by
         simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.2
       have hResNil : sdkResolveCodeSepSlotValues artifact encArgs = [] := by
         unfold sdkResolveCodeSepSlotValues; rw [hCsNil]; rfl
       have hSubsNil : subs = [] := by simp [subs, hCtorNil, hResNil]
       have hNoOp : sdkApplySubstitutions artifact.templateBytes [] = artifact.templateBytes := rfl
-      rw [← hNoOp, ← hSubsNil, hSplicedEq]
-    · rw [if_neg hEmpty, if_neg hEmpty]
+      have hPatchNil : sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen) =
+          some directBytes := by
+        unfold sdkPatchCodePartLenSlots; rw [hPinNil]; rfl
+      rw [hPatchNil, ← hNoOp, ← hSubsNil, hSplicedEq]
+    · rw [if_neg hEmpty]
       change sdkPatchCodePartLenSlots artifact (sdkApplySubstitutions artifact.templateBytes subs) subs
           ((sdkApplySubstitutions artifact.templateBytes subs).size + envelopeLen) =
         sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)
@@ -3514,11 +3515,7 @@ theorem sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
   refine ⟨hEq, ?_⟩
   intro out hOut
   rw [hEq] at hOut
-  by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty) = true
-  · rw [if_pos hEmpty] at hOut
-    exact congrArg ByteArray.size (Option.some.inj hOut).symm
-  · rw [if_neg hEmpty] at hOut
-    exact sdkPatchCodePartLenSlots_preserves_size artifact directBytes out subs (directBytes.size + envelopeLen) hOut
+  exact sdkPatchCodePartLenSlots_preserves_size artifact directBytes out subs (directBytes.size + envelopeLen) hOut
 
 /-- **Wave 76A Theorem 2 (`sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone`):**
 Strengthens `sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone` by discharging
@@ -3642,6 +3639,16 @@ private def sampleActivePinTree : List StackOp :=
   let directBytes := Emit.emitOps (substituteDeployOpsIndexed (fun _ => .bytes (ByteArray.mk #[0xaa, 0xbb, 0xcc])) (fun _ => 4) 0 sampleActivePinTree).1
   let subs := [(0, sampleEncodedArg 0), (2, Emit.encodePushBigInt 4)]
   sdkPatchCodePartLenSlots sampleSdkArtifact directBytes subs (directBytes.size + (sdkBuildInscriptionEnvelope sampleIns).size)
+
+-- Wave 80 (F-0141): codePartLenSlots-only artifact (empty ctorSlots & codeSepIndexSlots)
+private def sampleLenOnlyArtifact : SdkArtifact :=
+  { templateBytes := ByteArray.mk #[0x04, 0x00, 0x00, 0x00, 0x00, 0x81, 0x9c, 0x69, 0x51]
+  , constructorSlots := []
+  , codeSepIndexSlots := []
+  , codePartLenSlots := [⟨1⟩] }
+
+#guard sdkBuildCodeScript sampleLenOnlyArtifact (fun _ => ByteArray.empty) none ==
+  some (ByteArray.mk #[0x04, 0x09, 0x00, 0x00, 0x00, 0x81, 0x9c, 0x69, 0x51])
 
 #audit_axioms sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
 #audit_axioms sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
