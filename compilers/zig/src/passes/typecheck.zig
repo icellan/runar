@@ -1976,7 +1976,7 @@ const TypeChecker = struct {
             .literal_bool => .boolean,
             .literal_bytes => .byte_string,
             .identifier => |name| {
-                if (std.mem.eql(u8, name, "this") or std.mem.eql(u8, name, "self")) return .unknown; // sentinel
+                if (std.mem.eql(u8, name, "this")) return .unknown; // sentinel
                 if (std.mem.eql(u8, name, "super")) return .unknown;
                 if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false")) return .boolean;
                 // The blank identifier. `_ = x` is the Go / Rust / Zig discard idiom and
@@ -2668,7 +2668,7 @@ const TypeChecker = struct {
     }
 
     fn checkMethodCallExpr(self: *TypeChecker, mc: *const types.MethodCall, env: *TypeEnv) RunarType {
-        const is_this = std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self");
+        const is_this = std.mem.eql(u8, mc.object, "this");
         const is_stateful_ctx = self.stateful_ctx_params.get(mc.object) != null;
 
         if (is_this or is_stateful_ctx) {

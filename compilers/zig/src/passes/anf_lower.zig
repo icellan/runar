@@ -2747,8 +2747,8 @@ fn lowerExprToRef(ctx: *LowerCtx, expr: Expression) LowerError![]const u8 {
 }
 
 fn lowerIdentifier(ctx: *LowerCtx, name: []const u8) LowerError![]const u8 {
-    // 'this' and 'self' are not first-class runtime values in ANF.
-    if (std.mem.eql(u8, name, "this") or std.mem.eql(u8, name, "self")) {
+    // 'this' is not a first-class runtime value in ANF.
+    if (std.mem.eql(u8, name, "this")) {
         return try ctx.emit(makeLoadConstString(ctx.allocator, "@this"));
     }
 
@@ -3173,7 +3173,7 @@ fn lowerCallExpr(ctx: *LowerCtx, c: *const types.CallExpr) LowerError![]const u8
 
 fn lowerMethodCallExpr(ctx: *LowerCtx, mc: *const types.MethodCall) LowerError![]const u8 {
     try refuseReadBeforeIncrementInArgs(ctx, mc.args);
-    const is_self = std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self");
+    const is_self = std.mem.eql(u8, mc.object, "this");
     const is_stateful_ctx = isStatefulContextParam(ctx, mc.object);
 
     // this.addOutput(satoshis, val1, val2, ...)
@@ -4134,13 +4134,13 @@ fn exprHasIntrinsicCallRec(
 ) bool {
     switch (expr) {
         .method_call => |mc| {
-            if (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self") or paramIsStatefulContext(params, mc.object)) {
+            if (std.mem.eql(u8, mc.object, "this") or paramIsStatefulContext(params, mc.object)) {
                 // Direct intrinsic match.
                 for (names) |n| {
                     if (std.mem.eql(u8, mc.method, n)) return true;
                 }
                 // Recurse into private helper if this is a method call
-                // on `this` / `self` / stateful-context.
+                // on `this` / stateful-context.
                 if (lookupPrivateMethod(contract, mc.method)) |target| {
                     q.enqueue(target);
                 }
@@ -4267,7 +4267,7 @@ fn exprCallsRequireOutputP2PKHRec(expr: Expression, contract: ContractNode, zero
             }
         },
         .method_call => |mc| {
-            if (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self")) {
+            if (std.mem.eql(u8, mc.object, "this")) {
                 if (lookupPrivateMethod(contract, mc.method)) |target| {
                     q.enqueue(target);
                 }
@@ -4375,7 +4375,7 @@ fn exprCallsExtractPrevOutputScriptRec(expr: Expression, contract: ContractNode,
             }
         },
         .method_call => |mc| {
-            if (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self")) {
+            if (std.mem.eql(u8, mc.object, "this")) {
                 if (lookupPrivateMethod(contract, mc.method)) |target| {
                     q.enqueue(target);
                 }

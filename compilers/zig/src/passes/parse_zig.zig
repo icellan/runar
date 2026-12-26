@@ -1799,8 +1799,11 @@ const Parser = struct {
                     // Method call: obj.method(args)
                     _ = self.bump();
                     const args = self.parseArgList();
+                    // F-0466: `self.m(...)` is a call on the contract, named
+                    // `this` in the AST as for a property access below. Later
+                    // passes read any other `self` as an ordinary name.
                     const object_name = switch (expr) {
-                        .identifier => |id| id,
+                        .identifier => |id| if (std.mem.eql(u8, id, "self")) "this" else id,
                         .property_access => |pa| pa.property,
                         else => "unknown",
                     };

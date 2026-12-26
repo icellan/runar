@@ -2520,7 +2520,9 @@ const Parser = struct {
                     types.refusePyNoneValue(self.allocator, &self.errors, self.file_name, self.tokenSourceLoc(tok));
                     break :blk Expression{ .literal_int = 0 };
                 }
-                if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "this" };
+                // F-0466: `self.` becomes the receiver `this` in parsePostfix; a
+                // bare `self` is not a value and stays an undefined name.
+                if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "self" };
                 if (std.mem.eql(u8, name, "this")) self.bare_this_loc = self.tokenSourceLoc(tok);
                 if (std.mem.eql(u8, name, "super")) break :blk Expression{ .identifier = "super" };
 

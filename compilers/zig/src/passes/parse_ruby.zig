@@ -2153,49 +2153,9 @@ const Parser = struct {
         const tok = self.peek();
         const loc = self.tokenSourceLoc(tok);
 
-        // Check for `self.` prefix -> property access/assignment
-        if (tok.kind == .kw_self and self.peekAhead(1).kind == .dot) {
-            _ = self.bump(); // 'self'
-            _ = self.bump(); // '.'
-            if (!self.check(.ident)) {
-                self.addError("expected identifier after 'self.'");
-                return null;
-            }
-            const member_tok = self.bump();
-            const prop_name = rbConvertName(self.allocator, member_tok.text);
-
-            // Method call: self.method(args)
-            if (self.check(.lparen)) {
-                _ = self.bump();
-                const args = self.parseArgList();
-                const arg_locs = self.last_arg_locs;
-                const mc = self.allocator.create(MethodCall) catch return null;
-                mc.* = .{ .object = "this", .method = prop_name, .args = args, .arg_locs = arg_locs };
-                return .{ .expr_stmt = .{ .expr = .{ .method_call = mc }, .source_loc = loc } };
-            }
-
-            // Assignment: self.field = expr
-            if (self.match(.assign)) {
-                const value = self.parseAssignedValue() orelse return null;
-                return .{ .assign = .{ .target = prop_name, .value = value, .source_loc = loc, .target_is_property = true } };
-            }
-
-            // Compound assignment: self.field += expr
-            if (isCompoundAssignOp(self.peek().kind)) {
-                const op_kind = self.peek().kind;
-                _ = self.bump();
-                const rhs = self.parseAssignedValue() orelse return null;
-                const bin_op = binOpFromCompoundAssign(op_kind);
-                const target_expr: Expression = .{ .property_access = .{ .object = "this", .property = prop_name } };
-                const compound_rhs = self.makeBinaryExpr(bin_op, target_expr, rhs) orelse return null;
-                return .{ .assign = .{ .target = prop_name, .value = compound_rhs, .source_loc = loc, .target_is_property = true } };
-            }
-
-            // Expression statement (property access)
-            const expr: Expression = .{ .property_access = .{ .object = "this", .property = prop_name } };
-            return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
-        }
-
+        // F-0466: a statement that starts with `self` takes the expression path
+        // below. `self` is not the receiver on this surface (`@x` is), so
+        // `self.x = v` and `self.m()` are refused, as in the six peer tiers.
         // Check for simple name = expr pattern (variable declaration or assignment)
         if (tok.kind == .ident and self.peekAhead(1).kind == .assign) {
             _ = self.bump(); // consume ident

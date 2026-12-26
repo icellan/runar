@@ -1483,11 +1483,7 @@ impl<'a> MoveParser<'a> {
                 operand: Box::new(self.convert_self_to_this(*operand)),
                 prefix,
             },
-            // Rename `self` identifier to `this`
-            Expression::Identifier { ref name, .. } if name == "self" => Expression::Identifier {
-                name: "this".to_string(),
-                source_location: None,
-            },
+            // F-0466: a bare `self` is not a value; it stays an undefined name.
             other => other,
         }
     }
@@ -2595,6 +2591,27 @@ module test {
                 }
             }
         }
+    }
+
+    /// F-0466: a bare `self` is not a value. This tier renamed it to `this`,
+    /// so `let y = self;` type-checked; the other tiers refuse it.
+    #[test]
+    fn f0466_bare_self_is_not_the_contract() {
+        let source = r#"
+module P {
+    use runar::types::{Int};
+    resource struct P { count: &mut bigint, }
+    public fun go(contract: &mut P, x: bigint) { let y = self; contract.count = x; }
+}
+"#;
+        let result = parse_move(source, Some("P.runar.move"));
+        assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+        let checked = crate::frontend::typecheck::typecheck(&result.contract.unwrap());
+        assert!(
+            checked.errors.iter().any(|e| e.message.contains("'self'")),
+            "errors: {:?}",
+            checked.errors
+        );
     }
 
     #[test]

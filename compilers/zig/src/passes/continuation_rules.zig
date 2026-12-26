@@ -356,7 +356,7 @@ const Paths = struct {
                 var s = states;
                 for (mc.args) |arg| s = p.expr(arg, params, s);
                 if (std.mem.eql(u8, mc.method, "addOutput") and
-                    (std.mem.eql(u8, mc.object, "this") or std.mem.eql(u8, mc.object, "self") or isStatefulContext(params, mc.object)))
+                    (std.mem.eql(u8, mc.object, "this") or isStatefulContext(params, mc.object)))
                 {
                     return addOutput(s);
                 }
