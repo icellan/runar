@@ -5,18 +5,22 @@
  * Accepts input as:
  *   - Hex string: runar decompile 76a90088ac
  *   - .hex file:  runar decompile expected-script.hex
- *   - Artifact:   runar decompile artifacts/P2PKH.json (reads "script" field)
+ *   - Artifact:   runar decompile artifacts/P2PKH.json (reads the "script"
+ *                 field, and the constructor slots, state fields and ANF that
+ *                 say what the bytes alone cannot)
  *   - Stdin:      echo 76a90088ac | runar decompile -
  *
  * Recovered source goes to stdout. The exit code reflects the round-trip:
  *   0 — recovered source re-compiles to byte-identical input (full round-trip)
  *   1 — recovered source does not re-compile to identical bytes (partial)
- *   2 — input could not be processed (read error, malformed hex)
+ *   2 — input could not be processed (read error, malformed hex, truncated
+ *       script) or the output could not be written
  */
 
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { extname } from 'node:path';
-import { decompile } from 'runar-decompiler';
+import { decompile, type DecompileOptions as RecoveryOptions, type DecompileResult } from 'runar-decompiler';
+import { loadANFFromJSON } from 'runar-compiler';
 import { hexToBytes } from 'runar-testing';
 
 export interface DecompileOptions {
@@ -31,58 +35,90 @@ export interface DecompileOptions {
   raw?: boolean;
 }
 
-function resolveInput(input: string): string {
+/** What an artifact JSON says beyond its script bytes. */
+type ArtifactInfo = Pick<
+  RecoveryOptions,
+  'constructorSlots' | 'stateFields' | 'codeSeparatorIndex' | 'codeSeparatorIndices' | 'parentClass' | 'anf'
+>;
+
+interface ArtifactJson extends Omit<ArtifactInfo, 'anf'> {
+  script?: unknown;
+  scriptHex?: unknown;
+  anf?: unknown;
+}
+
+function artifactInfo(artifact: ArtifactJson): ArtifactInfo {
+  let anf: RecoveryOptions['anf'];
+  if (artifact.anf !== undefined) {
+    try {
+      anf = loadANFFromJSON(JSON.stringify(artifact.anf));
+    } catch {
+      // The ANF only helps recovery. Without it the script is still decompiled
+      // from its bytes, and the round-trip status reports what was achieved.
+    }
+  }
+  return {
+    // An artifact omits the key when it has no slots: that is knowledge, not
+    // the "unknown" that leaving the option out means.
+    constructorSlots: artifact.constructorSlots ?? [],
+    stateFields: artifact.stateFields,
+    codeSeparatorIndex: artifact.codeSeparatorIndex,
+    codeSeparatorIndices: artifact.codeSeparatorIndices,
+    parentClass: artifact.parentClass,
+    anf,
+  };
+}
+
+function resolveInput(input: string): { hex: string; info: ArtifactInfo } {
   if (input === '-') {
-    return readFileSync(0, 'utf-8').trim();
+    return { hex: readFileSync(0, 'utf-8').trim(), info: {} };
   }
   if (existsSync(input)) {
     const ext = extname(input).toLowerCase();
     if (ext === '.json') {
       const content = readFileSync(input, 'utf-8');
-      const artifact = JSON.parse(content) as { script?: unknown; scriptHex?: unknown };
+      const artifact = JSON.parse(content) as ArtifactJson;
       const hex = artifact.script ?? artifact.scriptHex;
       if (typeof hex !== 'string') {
         throw new Error(`Artifact JSON at ${input} does not contain a "script" or "scriptHex" field`);
       }
-      return hex;
+      return { hex, info: artifactInfo(artifact) };
     }
-    return readFileSync(input, 'utf-8').trim();
+    return { hex: readFileSync(input, 'utf-8').trim(), info: {} };
   }
-  return input;
+  return { hex: input, info: {} };
 }
 
+// Exit through process.exitCode, never process.exit(): on some platforms a
+// write to a pipe is asynchronous, and process.exit() drops what is still
+// queued (F-0476).
 export function decompileCommand(input: string, opts: DecompileOptions): void {
-  let hex: string;
-  try {
-    hex = resolveInput(input).replace(/\s+/g, '');
-  } catch (e: unknown) {
-    process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`);
-    process.exit(2);
-  }
-
-  if (!/^[0-9a-fA-F]*$/.test(hex)) {
-    process.stderr.write('error: input is not valid hex\n');
-    process.exit(2);
-  }
-
   let bytes: Uint8Array;
+  let result: DecompileResult;
   try {
+    const { hex: rawHex, info } = resolveInput(input);
+    const hex = rawHex.replace(/\s+/g, '');
+    if (!/^[0-9a-fA-F]*$/.test(hex)) throw new Error('input is not valid hex');
     bytes = hexToBytes(hex);
+    result = decompile(bytes, { ...info, raw: opts.raw === true });
+    if (opts.outFile) {
+      writeFileSync(opts.outFile, result.source);
+    } else {
+      process.stdout.write(result.source.endsWith('\n') ? result.source : `${result.source}\n`);
+    }
   } catch (e: unknown) {
     process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`);
-    process.exit(2);
-  }
-
-  const result = decompile(bytes, { raw: opts.raw === true });
-
-  if (opts.outFile) {
-    writeFileSync(opts.outFile, result.source);
-  } else {
-    process.stdout.write(result.source);
-    if (!result.source.endsWith('\n')) process.stdout.write('\n');
+    process.exitCode = 2;
+    return;
   }
 
   if (!opts.quiet) {
+    if (result.ambiguousPlaceholderOffsets) {
+      process.stderr.write(
+        `\nwarning: the zero at byte ${result.ambiguousPlaceholderOffsets.join(', ')} may be a constructor placeholder; `
+          + 'the script bytes cannot tell. Decompile the artifact JSON to resolve it.\n',
+      );
+    }
     if (result.ok) {
       process.stderr.write(`\n[round-trip OK] ${bytes.length} bytes recovered byte-identical\n`);
     } else if (result.diff) {
@@ -94,5 +130,5 @@ export function decompileCommand(input: string, opts: DecompileOptions): void {
     }
   }
 
-  process.exit(result.ok ? 0 : 1);
+  process.exitCode = result.ok ? 0 : 1;
 }
