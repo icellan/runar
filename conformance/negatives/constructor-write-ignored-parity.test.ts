@@ -396,6 +396,40 @@ const ASSERT_ROWS: Row[] = [
   zig('ZigAssertNoPub', 'runar.assert(k > 0); return .{ .k = k };', 'c', 'fn'),
 ].map((row) => want(row, ASSERT_SENTENCE));
 
+const callSentence = (name: string) =>
+  `The constructor's call to '${name}' would be ignored: the constructor body is not compiled into the locking script, ` +
+  'so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method.';
+
+// A built-in called for its effect only: `safediv(1n, k)` looks like a zero check.
+const CALL_ROWS: Row[] = [
+  want(ts('Safediv', 'safediv(1n, c); this.c = c;', 'c', FED), callSentence('safediv')),
+  want(ts('Safemod', 'if (1n > 0n) { safemod(1n, this.c); }', 'c'), callSentence('safemod')),
+  want(ts('NegatedCheck', '!within(this.c, 0n, 5n);', 'c'), callSentence('within')),
+  want(ts('SafedivCompared', 'safediv(1n, this.c) > 0n;', 'c'), callSentence('safediv')),
+  want(
+    ts('SafedivInHelper', 'this.check();', 'c', { members: '  private check(): void { safediv(1n, this.c); }' }),
+    callSentence('safediv'),
+  ),
+  want(sol('SolSafediv', 'safediv(1, _k);'), callSentence('safediv')),
+  want(py('PySafediv', 'safediv(1, k)'), callSentence('safediv')),
+  want(rb('RbSafediv', 'safediv(1, k)'), callSentence('safediv')),
+  want(java('JavaSafediv', 'safediv(Bigint.ONE, k);'), callSentence('safediv')),
+  want(zig('ZigSafediv', '_ = runar.safediv(1, k); return .{ .k = k };'), callSentence('safediv')),
+  want(zig('ZigSafedivBare', 'runar.safediv(1, k); return .{ .k = k };'), callSentence('safediv')),
+  {
+    id: 'Asm',
+    ext: 'ts',
+    want: callSentence('asm'),
+    source: `import { UnsafeSmartContract, asm, assert } from 'runar-lang';
+class Asm extends UnsafeSmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; asm({ body: '69', in_arity: 0, out_arity: 0 }); }
+  public m(x: bigint) { assert(x === this.k); }
+}
+`,
+  },
+];
+
 const REVIEW_ROWS: Row[] = [
   // The Zig AST keeps a loop's start and bound as integers, so that tier names
   // the header instead of the write.
@@ -437,7 +471,7 @@ const REVIEW_ROWS: Row[] = [
   want(java('JavaAddOutput', 'this.addDataOutput(Bigint.ZERO, ByteString.fromHex("6a"));'), outputSentence('addDataOutput')),
 ];
 
-const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS, ...REVIEW_ROWS, ...ASSERT_ROWS];
+const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS, ...REVIEW_ROWS, ...ASSERT_ROWS, ...CALL_ROWS];
 
 // ---------------------------------------------------------------------------
 // Controls: the honoured forms, with the value in the script
@@ -467,7 +501,7 @@ const CONTROLS: Array<{ id: string; ext: string; source: string; hex: string }> 
   {
     ...tsControl(
       'Locals',
-      'k: bigint) { super(k); let t = 1n; t = 2n; if (k > 1n) { let k = 3n; k = 4n + t; } this.check(k); this.k = k;',
+      'k: bigint) { super(k); let t = 1n; t = safediv(k, 2n); if (k > 1n) { let k = 3n; k = 4n + t; } this.check(k); this.k = k;',
       '  private check(v: bigint): void { let w = v; w = w + 1n; }\n',
     ),
     hex: BAKED,

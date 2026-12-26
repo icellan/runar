@@ -21,6 +21,9 @@
 //! An `assert` reached from the constructor is reported too: it does not check the
 //! deployment arguments.
 //!
+//! A built-in called for its effect only (`safediv(1n, k);`) is reported too: it
+//! looks like a check and checks nothing.
+//!
 //! The rule and the sentences are identical in all seven tiers.
 
 use std::collections::{HashMap, HashSet};
@@ -51,6 +54,14 @@ fn ignored_constructor_output_message(name: &str) -> String {
     )
 }
 
+fn ignored_constructor_call_message(name: &str) -> String {
+    format!(
+        "The constructor's call to '{}' would be ignored: the constructor body is not compiled into the locking script, \
+         so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method.",
+        name
+    )
+}
+
 type Names<'a> = HashSet<&'a str>;
 
 struct Finder<'a> {
@@ -65,6 +76,8 @@ struct Finder<'a> {
     calls: Vec<(&'a str, SourceLocation)>,
     /// Set while a called method is walked: its writes are reported at the call.
     call_loc: Option<SourceLocation>,
+    /// Set in an expression statement, outside the arguments of a call.
+    discarded: bool,
 }
 
 /// `(message, location)` of every constructor statement that would be ignored.
@@ -83,6 +96,7 @@ pub fn find_ignored_constructor_writes(contract: &ContractNode) -> Vec<(String, 
         out: Vec::new(),
         calls: Vec::new(),
         call_loc: None,
+        discarded: false,
     };
     for s in &ctor.body {
         if let Statement::Assignment { target: Expression::PropertyAccess { property, .. }, value, .. } = s {
@@ -160,13 +174,21 @@ impl<'a> Finder<'a> {
                         self.out.push((ignored_constructor_output_message(property), self.at(loc)));
                     }
                 }
+                if let Expression::Identifier { name, .. } = callee.as_ref() {
+                    let own = self.methods.contains_key(name.as_str());
+                    if self.discarded && !own && name != "super" && name != "assert" {
+                        self.out.push((ignored_constructor_call_message(name), self.at(loc)));
+                    }
+                }
                 if matches!(callee.as_ref(), Expression::Identifier { name, .. } if name == "assert") {
                     self.out.push((IGNORED_CONSTRUCTOR_ASSERT_MESSAGE.to_string(), self.at(loc)));
                 }
                 self.expr(callee, names, loc);
+                let outer = std::mem::replace(&mut self.discarded, false);
                 for a in args {
                     self.expr(a, names, loc);
                 }
+                self.discarded = outer;
             }
             Expression::MemberExpr { object, .. } => self.expr(object, names, loc),
             Expression::TernaryExpr { condition, consequent, alternate } => {
@@ -228,7 +250,9 @@ impl<'a> Finder<'a> {
                 }
             }
             Statement::ExpressionStatement { expression, source_location } => {
-                self.expr(expression, names, source_location)
+                self.discarded = true;
+                self.expr(expression, names, source_location);
+                self.discarded = false;
             }
         }
     }

@@ -15,7 +15,7 @@ import (
 // What this proves, for this tier: a literal, a conditional write, a parameter write and
 // a write in a called method are each refused once, on their own line; a parameter
 // assigned over an initializer and a write to a shadowing local are accepted.
-// An output intrinsic or an assert reached from the constructor, and a second constructor are refused; a
+// An output intrinsic, an assert or a discarded built-in call reached from the constructor, and a second constructor are refused; a
 // .runar.sol local that hides a property is accepted.
 // What it does not prove: the other tiers, the other surfaces and the compiled bytes
 // (conformance/negatives/constructor-write-ignored-parity.test.ts).
@@ -149,6 +149,15 @@ func TestConstructorAssertIsRefused(t *testing.T) {
 	source = strings.Replace(source, "this.c = 5n; }", "assert(this.c > 0n); }", 1)
 	const message = "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it does not check the deployment arguments. Check them before deploying, or assert the condition in a public method."
 	expectCtorWriteDiagnostics(t, ctorWriteDiagnostics(t, source, "P.runar.ts"), "9: "+message, "10: "+message)
+}
+
+func TestConstructorDiscardedCallIsRefused(t *testing.T) {
+	source := strings.Replace(ctorWriteSrc, "BODY", "safediv(1n, k);\n    this.reset();", 1)
+	source = strings.Replace(source, "this.c = 5n; }", "safediv(1n, this.c); }", 1)
+	const message = "The constructor's call to 'safediv' would be ignored: the constructor body is not compiled into the locking script, so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method."
+	expectCtorWriteDiagnostics(t, ctorWriteDiagnostics(t, source, "P.runar.ts"), "9: "+message, "10: "+message)
+	used := strings.Replace(ctorWriteSrc, "BODY", "let half = safediv(k, 2n);", 1)
+	expectCtorWriteDiagnostics(t, ctorWriteDiagnostics(t, used, "P.runar.ts"))
 }
 
 func TestSecondConstructorIsRefused(t *testing.T) {

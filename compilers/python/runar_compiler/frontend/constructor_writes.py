@@ -20,6 +20,9 @@ reported too: the constructor adds no output.
 An ``assert`` reached from the constructor is reported too: it does not check the
 deployment arguments.
 
+A built-in called for its effect only (``safediv(1n, k);``) is reported too: it
+looks like a check and checks nothing.
+
 The rule and the sentences are identical in all seven tiers.
 """
 
@@ -70,6 +73,14 @@ def ignored_constructor_output_message(name: str) -> str:
     )
 
 
+def ignored_constructor_call_message(name: str) -> str:
+    return (
+        f"The constructor's call to '{name}' would be ignored: the constructor body is not compiled "
+        "into the locking script, so the call checks nothing. Check the deployment arguments before "
+        "deploying, or make the call in a public method."
+    )
+
+
 _ASSERT_MESSAGE = (
     "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it d"
     "oes not check the deployment arguments. Check them before deploying, or assert the condition in a public method."
@@ -97,6 +108,8 @@ class _Finder:
         self.calls: list[tuple[str, SourceLocation]] = []
         # Set while a called method is walked: its writes are reported at the call.
         self.call_loc: SourceLocation | None = None
+        # Set in an expression statement, outside the arguments of a call.
+        self.discarded = False
 
         self._block(ctor.body, self.params | {p.name for p in contract.properties}, True)
         visited: set[str] = set()
@@ -137,13 +150,17 @@ class _Finder:
             )
             if name in self.methods:
                 self.calls.append((name, self.call_loc or loc))
+            if self.discarded and isinstance(c, Identifier) and name not in ("super", "assert") and name not in self.methods:
+                self.out.append((ignored_constructor_call_message(name), self.call_loc or loc))
             if name == "assert" and isinstance(c, Identifier):
                 self.out.append((_ASSERT_MESSAGE, self.call_loc or loc))
             if name in _OUTPUT_INTRINSICS and not isinstance(c, Identifier):
                 self.out.append((ignored_constructor_output_message(name), self.call_loc or loc))
             self._expr(c, names, loc)
+            outer, self.discarded = self.discarded, False
             for a in e.args:
                 self._expr(a, names, loc)
+            self.discarded = outer
         elif isinstance(e, MemberExpr):
             self._expr(e.object, names, loc)
         elif isinstance(e, TernaryExpr):
@@ -186,7 +203,9 @@ class _Finder:
         elif isinstance(stmt, ReturnStmt):
             self._expr(stmt.value, names, loc)
         elif isinstance(stmt, ExpressionStmt):
+            self.discarded = True
             self._expr(stmt.expr, names, loc)
+            self.discarded = False
 
     def _block(self, stmts, names: frozenset[str], top: bool) -> None:
         for stmt in stmts or []:

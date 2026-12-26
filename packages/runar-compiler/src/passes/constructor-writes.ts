@@ -22,6 +22,9 @@
  * An `assert` reached from the constructor is reported too: it does not check the
  * deployment arguments.
  *
+ * A built-in called for its effect only (`safediv(1n, k);`) is reported too: it
+ * looks like a check and checks nothing.
+ *
  * The rule and the sentences are identical in all seven tiers.
  */
 
@@ -34,10 +37,10 @@ export const INIT_STATEMENT_MESSAGE =
 const OUTPUT_INTRINSICS: ReadonlySet<string> = new Set(['addOutput', 'addRawOutput', 'addDataOutput']);
 
 export interface IgnoredConstructorStatement {
-  kind: 'write' | 'output' | 'assert';
+  kind: 'write' | 'output' | 'assert' | 'call';
   /**
    * The property or the constructor parameter that the source writes, or the
-   * output intrinsic it calls, or 'assert'.
+   * output intrinsic or the built-in it calls, or 'assert'.
    */
   name: string;
   loc: SourceLocation;
@@ -59,6 +62,9 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
   const calls: Array<{ name: string; loc: SourceLocation }> = [];
   /** Set while a called method is walked: its writes are reported at the call. */
   let callLoc: SourceLocation | null = null;
+
+  /** Set in an expression statement, outside the arguments of a call. */
+  let discarded = false;
 
   const write = (target: Expression, names: ReadonlySet<string>, loc: SourceLocation): void => {
     let t = target;
@@ -89,9 +95,15 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
         if (name !== null && c.kind !== 'identifier' && OUTPUT_INTRINSICS.has(name)) {
           out.push({ kind: 'output', name, loc: callLoc ?? loc });
         }
+        if (discarded && c.kind === 'identifier' && c.name !== 'super' && c.name !== 'assert' && !methods.has(c.name)) {
+          out.push({ kind: 'call', name: c.name, loc: callLoc ?? loc });
+        }
         if (c.kind === 'identifier' && c.name === 'assert') out.push({ kind: 'assert', name: c.name, loc: callLoc ?? loc });
         expr(c, names, loc);
+        const outer = discarded;
+        discarded = false;
         for (const a of e.args) expr(a, names, loc);
+        discarded = outer;
         break;
       }
       case 'member_expr':
@@ -146,7 +158,9 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
         if (s.value) expr(s.value, names, loc);
         break;
       case 'expression_statement':
+        discarded = true;
         expr(s.expression, names, loc);
+        discarded = false;
         break;
     }
   };

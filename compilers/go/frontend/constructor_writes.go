@@ -24,6 +24,9 @@ import "fmt"
 // An `assert` reached from the constructor is reported too: it does not check the
 // deployment arguments.
 //
+// A built-in called for its effect only (`safediv(1n, k);`) is reported too: it
+// looks like a check and checks nothing.
+//
 // The rule and the sentences are identical in all seven tiers.
 
 // InitStatementMessage refuses a statement in init() other than `property = value`.
@@ -49,6 +52,14 @@ func ignoredConstructorOutputMessage(name string) string {
 	)
 }
 
+func ignoredConstructorCallMessage(name string) string {
+	return fmt.Sprintf(
+		"The constructor's call to '%s' would be ignored: the constructor body is not compiled into the locking script, "+
+			"so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method.",
+		name,
+	)
+}
+
 type ignoredConstructorStatement struct {
 	message string
 	loc     SourceLocation
@@ -67,6 +78,7 @@ type ctorWriteFinder struct {
 	out         []ignoredConstructorStatement
 	calls       []ctorMethodCall //  called own methods, with the constructor statement that reaches them
 	callLoc     *SourceLocation  // set while a called method is walked
+	discarded   bool             // set in an expression statement, outside the arguments of a call
 }
 
 func findIgnoredConstructorWrites(contract *ContractNode) []ignoredConstructorStatement {
@@ -168,6 +180,10 @@ func (f *ctorWriteFinder) expr(expr Expression, names map[string]bool, loc Sourc
 			f.calls = append(f.calls, ctorMethodCall{name, f.at(loc)})
 		}
 		_, bare := e.Callee.(Identifier)
+		_, own := f.methods[name]
+		if f.discarded && bare && !own && name != "super" && name != "assert" {
+			f.out = append(f.out, ignoredConstructorStatement{ignoredConstructorCallMessage(name), f.at(loc)})
+		}
 		if bare && name == "assert" {
 			f.out = append(f.out, ignoredConstructorStatement{ignoredConstructorAssertMessage, f.at(loc)})
 		}
@@ -175,9 +191,12 @@ func (f *ctorWriteFinder) expr(expr Expression, names map[string]bool, loc Sourc
 			f.out = append(f.out, ignoredConstructorStatement{ignoredConstructorOutputMessage(name), f.at(loc)})
 		}
 		f.expr(e.Callee, names, loc)
+		outer := f.discarded
+		f.discarded = false
 		for _, a := range e.Args {
 			f.expr(a, names, loc)
 		}
+		f.discarded = outer
 	case MemberExpr:
 		f.expr(e.Object, names, loc)
 	case TernaryExpr:
@@ -225,7 +244,9 @@ func (f *ctorWriteFinder) statement(stmt Statement, names map[string]bool, top b
 			f.expr(s.Value, names, s.SourceLocation)
 		}
 	case ExpressionStmt:
+		f.discarded = true
 		f.expr(s.Expr, names, s.SourceLocation)
+		f.discarded = false
 	}
 }
 

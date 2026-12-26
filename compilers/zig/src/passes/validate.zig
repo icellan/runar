@@ -969,6 +969,7 @@ fn checkIgnoredConstructorWrites(
         try errors.append(allocator, .{
             .message = switch (w.kind) {
                 .write => try std.fmt.allocPrint(allocator, constructor_writes.MESSAGE_FMT, .{w.name}),
+                .call => try std.fmt.allocPrint(allocator, constructor_writes.CALL_FMT, .{w.name}),
                 .assertion => try allocator.dupe(u8, constructor_writes.ASSERT_MESSAGE),
                 .output => try std.fmt.allocPrint(allocator, constructor_writes.OUTPUT_FMT, .{w.name}),
             },

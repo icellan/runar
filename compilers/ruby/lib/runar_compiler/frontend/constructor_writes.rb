@@ -21,6 +21,9 @@
 # An `assert` reached from the constructor is reported too: it does not check the
 # deployment arguments.
 #
+# A built-in called for its effect only (`safediv(1n, k);`) is reported too: it
+# looks like a check and checks nothing.
+#
 # The rule and the sentences are identical in all seven tiers.
 
 require "set"
@@ -52,6 +55,12 @@ module RunarCompiler
           "into the locking script, so it cannot add an output. Add the output in a public method."
       end
 
+      def self.call_message(name)
+        "The constructor's call to '#{name}' would be ignored: the constructor body is not compiled " \
+          "into the locking script, so the call checks nothing. Check the deployment arguments before " \
+          "deploying, or make the call in a public method."
+      end
+
       # [message, location] of every constructor statement that would be ignored.
       def self.find(contract)
         new(contract).find
@@ -71,6 +80,8 @@ module RunarCompiler
         @calls = []
         # Set while a called method is walked: its writes are reported at the call.
         @call_loc = nil
+        # Set in an expression statement, outside the arguments of a call.
+        @discarded = false
       end
 
       def find
@@ -111,6 +122,19 @@ module RunarCompiler
         @out << [ASSERT_MESSAGE, @call_loc || loc]
       end
 
+      def discarded_call(name, loc)
+        return if !@discarded || %w[super assert].include?(name) || @methods.key?(name)
+
+        @out << [self.class.call_message(name), @call_loc || loc]
+      end
+
+      def arguments(args, names, loc)
+        outer = @discarded
+        @discarded = false
+        (args || []).each { |a| expr(a, names, loc) }
+        @discarded = outer
+      end
+
       def output(name, loc)
         @out << [self.class.output_message(name), @call_loc || loc] if OUTPUT_INTRINSICS.include?(name)
       end
@@ -129,18 +153,19 @@ module RunarCompiler
           case e.callee
           when Identifier
             call(e.callee.name, loc)
+            discarded_call(e.callee.name, loc)
             assertion(loc) if e.callee.name == "assert"
           when PropertyAccessExpr, MemberExpr
             call(e.callee.property, loc)
             output(e.callee.property, loc)
           end
           expr(e.callee, names, loc)
-          (e.args || []).each { |a| expr(a, names, loc) }
+          arguments(e.args, names, loc)
         when MethodCallExpr
           call(e.method, loc)
           output(e.method, loc)
           expr(e.object, names, loc)
-          (e.args || []).each { |a| expr(a, names, loc) }
+          arguments(e.args, names, loc)
         when MemberExpr
           expr(e.object, names, loc)
         when TernaryExpr
@@ -186,7 +211,9 @@ module RunarCompiler
         when ReturnStmt
           expr(stmt.value, names, stmt.source_location)
         when ExpressionStmt
+          @discarded = true
           expr(stmt.expr, names, stmt.source_location)
+          @discarded = false
         when AssertStmt
           assertion(stmt.source_location)
           expr(stmt.condition, names, stmt.source_location)

@@ -18,7 +18,7 @@ import runar.compiler.frontend.ParserDispatch;
  * a write in a called method are each refused once, on their own line; a parameter
  * assigned over an initializer and a write to a shadowing local are accepted.
  *
- * <p>An output intrinsic or an assert reached from the constructor, and a second constructor are refused; a
+ * <p>An output intrinsic, an assert or a discarded built-in call reached from the constructor, and a second constructor are refused; a
  * <p>.runar.sol local that hides a property is accepted.
  * <p>What it does not prove: the other tiers, the other surfaces and the compiled bytes
  * (conformance/negatives/constructor-write-ignored-parity.test.ts).
@@ -158,6 +158,19 @@ class ConstructorWriteIgnoredTest {
             String at = "P.runar.ts:" + line + ":";
             assertTrue(errors.stream().anyMatch(e -> e.contains(at) && e.contains(message)), at + " in " + errors);
         }
+    }
+
+    @Test
+    void discardedConstructorCallsAreRefused() throws Exception {
+        String source = SRC.replace("BODY", "safediv(1n, k);\n    this.reset();").replace("this.c = 5n; }", "safediv(1n, this.c); }");
+        List<String> errors = Validate.runCollecting(ParserDispatch.parse(source, "P.runar.ts")).errors();
+        assertEquals(2, errors.size(), errors.toString());
+        String message = "The constructor's call to 'safediv' would be ignored: the constructor body is not compiled into the locking script, so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method.";
+        for (int line = 9; line <= 10; line++) {
+            String at = "P.runar.ts:" + line + ":";
+            assertTrue(errors.stream().anyMatch(e -> e.contains(at) && e.contains(message)), at + " in " + errors);
+        }
+        assertEquals(List.of(), validate("let half = safediv(k, 2n);"));
     }
 
     @Test
