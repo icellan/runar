@@ -1111,7 +1111,9 @@ class _RustParser:
             raw_name = self.peek().value
             self.advance()
         else:
-            self.advance()
+            # Any other token, `self` included, used to be skipped and the
+            # method named `unknown`.
+            self.expect(TOK_IDENT)
 
         name = self.declare(raw_name)
 

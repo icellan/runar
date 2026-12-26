@@ -1301,7 +1301,9 @@ public final class RustParser {
             rawName = s.peek().value;
             s.advance();
         } else {
-            s.advance();
+            // Any other token, `self` included, used to be skipped and the
+            // method named `unknown`.
+            s.expect(TOK_IDENT);
         }
         String name = s.idents.declare(rawName, snakeToCamel(rawName));
 

@@ -1,6 +1,6 @@
 """F-0466: on .runar.py and .runar.rs ``self`` is the receiver, never a local or a
-loop variable. This tier took them, and on .runar.rs read ``let`` followed
-by any other token as a local named ``unknown``.
+loop variable. This tier took them, and on .runar.rs read ``let`` or ``fn``
+followed by any other token as a local or method named ``unknown``.
 
 What this proves, for this tier: each binding of ``self`` is refused by the
 parser or the type checker, and the same method with another name is accepted.
@@ -56,6 +56,8 @@ def accepted(src: str, body: str, ext: str) -> bool:
         (RS, "rs", "let self = x; self.count = x;", "let q = x; self.count = q;"),
         (RS, "rs", "let mut self = x; self.count = unknown;", "let mut q = x; q += 1; self.count = q;"),
         (RS, "rs", "for self in 0..3 { self.count = x; }", "for q in 0..3 { self.count = x; }"),
+        (RS, "rs", "self.count = x; } fn self(&self, a: Bigint) { assert!(a > 0);", "self.count = x; } fn h(&self, a: Bigint) { assert!(a > 0);"),
+        (RS, "rs", "self.count = x; } fn let(&self, a: Bigint) { assert!(a > 0);", "self.count = x; } fn h(&self, a: Bigint) { assert!(a > 0);"),
     ],
 )
 def test_self_is_not_a_binding(src: str, ext: str, refused: str, twin: str) -> None:

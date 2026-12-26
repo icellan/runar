@@ -1165,6 +1165,8 @@ func (p *rustMacroParser) parseFunction(visibility string) MethodNode {
 	if p.current().kind == rustTokIdent {
 		rawName = p.current().value
 		p.advance()
+	} else {
+		p.expect(rustTokIdent)
 	}
 	name := p.idents.declare(rawName, rustSnakeToCamel(rawName))
 

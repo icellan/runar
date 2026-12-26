@@ -9,8 +9,8 @@ import runar.compiler.passes.Typecheck;
 
 /**
  * F-0466: on .runar.py and .runar.rs {@code self} is the receiver, never a local or a
- * loop variable. This tier took them, and on .runar.rs read {@code let} followed
- * by any other token as a local named {@code unknown}.
+ * loop variable. This tier took them, and on .runar.rs read {@code let} or
+ * {@code fn} followed by any other token as a local or method named {@code unknown}.
  *
  * <p>What this proves, for this tier: each binding of {@code self} is refused by the
  * parser or the type checker, and the same method with another name is accepted.
@@ -77,6 +77,8 @@ class F0466SelfBindingTest {
             {"let self = x; self.count = x;", "let q = x; self.count = q;"},
             {"let mut self = x; self.count = unknown;", "let mut q = x; q += 1; self.count = q;"},
             {"for self in 0..3 { self.count = x; }", "for q in 0..3 { self.count = x; }"},
+            {"self.count = x; } fn self(&self, a: Bigint) { assert!(a > 0);", "self.count = x; } fn h(&self, a: Bigint) { assert!(a > 0);"},
+            {"self.count = x; } fn let(&self, a: Bigint) { assert!(a > 0);", "self.count = x; } fn h(&self, a: Bigint) { assert!(a > 0);"},
         });
     }
 }

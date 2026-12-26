@@ -694,6 +694,15 @@ const Parser = struct {
         return self.current.kind == .ident and std.mem.eql(u8, self.current.text, text);
     }
 
+    /// The current token is one of the words the other six tiers' lexers read as
+    /// a keyword, `self` included. This lexer has no keywords, so a declared name
+    /// has to be checked.
+    fn atKeyword(self: *const Parser) bool {
+        const words = [_][]const u8{ "use", "pub", "struct", "impl", "fn", "let", "mut", "if", "else", "for", "in", "return", "true", "false", "self" };
+        for (words) |w| if (self.checkIdent(w)) return true;
+        return false;
+    }
+
     fn matchIdent(self: *Parser, text: []const u8) bool {
         if (self.checkIdent(text)) {
             _ = self.bump();
@@ -785,7 +794,7 @@ const Parser = struct {
                         // Skip optional `pub` visibility on fields
                         _ = self.matchIdent("pub");
 
-                        if (self.checkIdent("self")) self.addError("expected field name, got 'self'");
+                        if (self.atKeyword()) self.addError("expected field name, got a keyword");
                         if (self.current.kind == .ident) {
                             const field_name_tok = self.bump();
                             if (self.expect(.colon) == null) continue;
@@ -1314,6 +1323,7 @@ const Parser = struct {
 
         var raw_name: []const u8 = "unknown";
         var method_loc = self.currentSourceLoc();
+        if (self.atKeyword()) self.addError("expected function name, got a keyword");
         if (self.current.kind == .ident) {
             const name_tok = self.bump();
             raw_name = name_tok.text;
@@ -1349,6 +1359,7 @@ const Parser = struct {
                 continue;
             }
 
+            if (self.atKeyword()) self.addError("expected parameter name, got a keyword");
             if (self.current.kind == .ident) {
                 const param_name_tok = self.bump();
                 if (self.expect(.colon) == null) break;
@@ -1499,8 +1510,8 @@ const Parser = struct {
         _ = self.bump(); // consume 'let'
         const mutable = self.matchIdent("mut");
 
-        // F-0466: `self` is a keyword, never a declared name.
-        if (self.current.kind != .ident or self.checkIdent("self")) {
+        // F-0466: a keyword, `self` included, is never a declared name.
+        if (self.current.kind != .ident or self.atKeyword()) {
             self.addError("expected variable name");
             return null;
         }
@@ -1572,7 +1583,7 @@ const Parser = struct {
         _ = self.bump(); // consume 'for'
 
         var var_name: []const u8 = "_i";
-        if (self.checkIdent("self")) self.addError("expected variable name, got 'self'");
+        if (self.atKeyword()) self.addError("expected variable name, got a keyword");
         if (self.current.kind == .ident and !self.checkIdent("in")) {
             var_name = self.declare(self.bump().text);
         }

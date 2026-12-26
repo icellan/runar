@@ -9,7 +9,7 @@
 //!
 //! `self` as a declared name: .runar.rb reads an ordinary name, as the six other
 //! tiers do (it was refused); .runar.py and .runar.rs refuse it (.rs took a
-//! local, a loop variable and a property).
+//! local, a loop variable, a property and a method, and any other keyword).
 //!
 //! What this proves: `self` calls and bare `self` values are refused on .ts,
 //! .rb, .py and .zig; a local named `self` compiles to the script of the same
@@ -115,6 +115,9 @@ test "F-0466: self is not the contract unless the surface says so" {
         .{ "P.runar.rs", RS_HEAD ++ "let self = x; self.count = x;" ++ RS_TAIL },
         .{ "P.runar.rs", RS_HEAD ++ "let mut self = x; self.count = x;" ++ RS_TAIL },
         .{ "P.runar.rs", RS_HEAD ++ "for self in 0..3 { self.count = x; }" ++ RS_TAIL },
+        .{ "P.runar.rs", RS_HEAD ++ "self.count = x; } fn self(&self, a: Bigint) { assert!(a > 0);" ++ RS_TAIL },
+        .{ "P.runar.rs", RS_HEAD ++ "self.count = x; } fn let(&self, a: Bigint) { assert!(a > 0);" ++ RS_TAIL },
+        .{ "P.runar.rs", RS_HEAD ++ "let if = x; self.count = x;" ++ RS_TAIL },
         .{ "P.runar.rs", "#[runar::stateful_contract]\npub struct P { pub self: Bigint, }\nimpl P { pub fn go(&mut self, x: Bigint) { self.self = x; } }\n" },
     }) |c| {
         if (try accepted(work, c[0], c[1])) {
@@ -127,6 +130,7 @@ test "F-0466: self is not the contract unless the surface says so" {
         .{ "P.runar.py", PY_HEAD ++ "        self.count = x\n" },
         .{ "P.runar.zig", ZIG_HEAD ++ "self.bump(x);" ++ ZIG_TAIL },
         .{ "P.runar.rs", RS_HEAD ++ "let q = x; self.count = q;" ++ RS_TAIL },
+        .{ "P.runar.rs", RS_HEAD ++ "self.count = x; } fn h(&self, a: Bigint) { assert!(a > 0);" ++ RS_TAIL },
     }) |c| try std.testing.expect(try accepted(work, c[0], c[1]));
 }
 

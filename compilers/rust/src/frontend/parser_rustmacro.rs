@@ -387,8 +387,8 @@ impl RustDslParser {
         self.advance_clone();
     }
 
-    /// F-0466: `let` and `for` bind an identifier. Any other token, `self`
-    /// included, used to be skipped and the binding given a made-up name.
+    /// F-0466: `let`, `for` and `fn` name an identifier. Any other token, `self`
+    /// included, used to be skipped and the declaration given a made-up name.
     fn refuse_binding_name(&mut self) {
         self.errors.push(Diagnostic::error(format!("Expected an identifier, got {:?} at {}:{}", self.current().typ, self.current().line, self.current().col.saturating_sub(1)), None));
         self.advance_clone();
@@ -968,7 +968,7 @@ impl RustDslParser {
             self.advance_clone();
             name
         } else {
-            self.advance_clone();
+            self.refuse_binding_name();
             "unknown".to_string()
         };
         let name = self.idents.declare(&raw_name, snake_to_camel(&raw_name));
@@ -2284,8 +2284,8 @@ pub struct Early {
         assert_eq!(contract.methods[0].name, "check");
     }
 
-    /// F-0466: `let` and `for` bind an identifier; `self` is not one. This
-    /// tier skipped it and named the binding `unknown` or `i`.
+    /// F-0466: `let`, `for` and `fn` name an identifier; `self` is not one. This
+    /// tier skipped it and used the name `unknown` or `i`.
     #[test]
     fn f0466_self_is_not_a_binding() {
         let errors = |body: &str| {
@@ -2305,6 +2305,8 @@ impl P {
             ("let self = x; self.count = x;", "let q = x; self.count = q;"),
             ("let mut self = x; self.count = unknown;", "let mut q = x; q += 1; self.count = q;"),
             ("for self in 0..3 { self.count = x; }", "for q in 0..3 { self.count = x; }"),
+            ("self.count = x; } fn self(&self, a: Bigint) { assert!(a > 0);", "self.count = x; } fn h(&self, a: Bigint) { assert!(a > 0);"),
+            ("self.count = x; } fn let(&self, a: Bigint) { assert!(a > 0);", "self.count = x; } fn h(&self, a: Bigint) { assert!(a > 0);"),
         ] {
             assert!(!errors(refused).is_empty(), "accepted: {}", refused);
             assert!(errors(twin).is_empty(), "refused: {}: {:?}", twin, errors(twin));
