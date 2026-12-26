@@ -22,7 +22,7 @@ import { isCiEnv } from '../env.js';
  * compile to the pinned script. The controls use readonly properties, so the
  * value is in the script and a dropped or misread one changes the bytes.
  *
- * What it does NOT prove: anything about an `assert`, a local or the `super(...)`
+ * What it does NOT prove: anything about a local or the `super(...)`
  * arguments in a constructor, which are still accepted and have no effect.
  *
  * Locally the TypeScript rows need `packages/runar-compiler/dist` built from this
@@ -379,6 +379,23 @@ const outputSentence = (name: string) =>
   'so it cannot add an output. Add the output in a public method.';
 const want = (row: Row, sentence: string, tierWant?: Record<string, string>): Row => ({ ...row, want: sentence, tierWant });
 
+const ASSERT_SENTENCE =
+  "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, " +
+  'so it does not check the deployment arguments. Check them before deploying, or assert the condition in a public method.';
+
+const ASSERT_ROWS: Row[] = [
+  ts('Assert', 'assert(c > 0n); this.c = c;', 'c', FED),
+  ts('AssertInIf', 'if (1n > 0n) { assert(true); }', 'c'),
+  ts('AssertInHelper', 'this.check();', 'c', { members: '  private check(): void { assert(this.c > 0n); }' }),
+  sol('SolRequire', 'require(_k > 0);'),
+  py('PyAssert', 'assert_(k > 0)'),
+  py('PyAssertStatement', 'assert k > 0'),
+  rb('RbAssert', 'assert k > 0'),
+  java('JavaAssert', 'assertThat(k.gt(Bigint.ZERO));'),
+  zig('ZigAssert', 'runar.assert(k > 0); return .{ .k = k };'),
+  zig('ZigAssertNoPub', 'runar.assert(k > 0); return .{ .k = k };', 'c', 'fn'),
+].map((row) => want(row, ASSERT_SENTENCE));
+
 const REVIEW_ROWS: Row[] = [
   // The Zig AST keeps a loop's start and bound as integers, so that tier names
   // the header instead of the write.
@@ -420,7 +437,7 @@ const REVIEW_ROWS: Row[] = [
   want(java('JavaAddOutput', 'this.addDataOutput(Bigint.ZERO, ByteString.fromHex("6a"));'), outputSentence('addDataOutput')),
 ];
 
-const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS, ...REVIEW_ROWS];
+const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS, ...REVIEW_ROWS, ...ASSERT_ROWS];
 
 // ---------------------------------------------------------------------------
 // Controls: the honoured forms, with the value in the script
@@ -449,16 +466,16 @@ const CONTROLS: Array<{ id: string; ext: string; source: string; hex: string }> 
   { ...tsControl('Override', 'c: bigint, k: bigint) { super(c, k); this.c = c; this.k = k;'), hex: OVERRIDDEN },
   {
     ...tsControl(
-      'LocalsAndAsserts',
-      'k: bigint) { super(k); let t = 1n; t = 2n; if (k > 1n) { let k = 3n; k = 4n; assert(k > t); } this.check(k); this.k = k;',
-      '  private check(v: bigint): void { let w = v; w = w + 1n; assert(w > 0n); }\n',
+      'Locals',
+      'k: bigint) { super(k); let t = 1n; t = 2n; if (k > 1n) { let k = 3n; k = 4n + t; } this.check(k); this.k = k;',
+      '  private check(v: bigint): void { let w = v; w = w + 1n; }\n',
     ),
     hex: BAKED,
   },
   // The parameter `_k` is named like the property once its underscore is gone,
   // and Solidity writes the property bare.
   // The last one writes a local that hides the property `c`.
-  ...['k = _k;', 'require(_k > 0); k = _k;', 'k = _k; int c = 1; c = 2; c++;'].map((ctor, i) => ({
+  ...['k = _k;', 'k = _k; int c = 1; c = 2; c++;'].map((ctor, i) => ({
     id: `SolPlain${i}`,
     ext: 'sol',
     source: `pragma runar ^0.1.0;

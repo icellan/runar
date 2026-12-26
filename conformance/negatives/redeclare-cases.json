@@ -66,8 +66,8 @@
     {
       "name": "ts-constructor-param",
       "file": "RdCtorParam.runar.ts",
-      "src": "import { SmartContract, assert } from 'runar-lang';\n\nclass RdCtorParam extends SmartContract {\n  readonly k: bigint;\n\n  constructor(k: bigint) {\n    super(k);\n    this.k = k;\n    const k = 2n;\n    assert(k > 0n);\n  }\n\n  public unlock(p: bigint, c: boolean) {\n    assert(p == this.k && c);\n  }\n}\n",
-      "twin": "import { SmartContract, assert } from 'runar-lang';\n\nclass RdCtorParam extends SmartContract {\n  readonly k: bigint;\n\n  constructor(k: bigint) {\n    super(k);\n    this.k = k;\n    const k2 = 2n;\n    assert(k2 > 0n);\n  }\n\n  public unlock(p: bigint, c: boolean) {\n    assert(p == this.k && c);\n  }\n}\n",
+      "src": "import { SmartContract, assert } from 'runar-lang';\n\nclass RdCtorParam extends SmartContract {\n  readonly k: bigint;\n\n  constructor(k: bigint) {\n    super(k);\n    this.k = k;\n    const k = 2n;\n    const m = k + 1n;\n  }\n\n  public unlock(p: bigint, c: boolean) {\n    assert(p == this.k && c);\n  }\n}\n",
+      "twin": "import { SmartContract, assert } from 'runar-lang';\n\nclass RdCtorParam extends SmartContract {\n  readonly k: bigint;\n\n  constructor(k: bigint) {\n    super(k);\n    this.k = k;\n    const k2 = 2n;\n    const m = k2 + 1n;\n  }\n\n  public unlock(p: bigint, c: boolean) {\n    assert(p == this.k && c);\n  }\n}\n",
       "error": "'k' is already declared in this scope and cannot be re-declared"
     },
     {

@@ -140,7 +140,8 @@ PropertyAssignment
 - `init()` on `.runar.go` and `.runar.rs` holds initializers, not a constructor body. Any statement in it other than `property = value` for a declared property is a compile error.
 - A constructor adds no output: `addOutput`, `addRawOutput` or `addDataOutput` in it, or in a contract method it calls, is a compile error.
 - A contract has at most one constructor: a second one (`constructor`, `__init__`, `initialize`, `init` on `.runar.zig`, or the class name on `.runar.java`) is a compile error.
-- A local variable or an `assert` in a constructor is accepted and has no effect on the locking script: an `assert` there does not check the deployment arguments.
+- An `assert` in a constructor, or in a contract method it calls, is a compile error: it would not check the deployment arguments. Check them before deploying, or assert the condition in a public method.
+- A local variable in a constructor is accepted and has no effect on the locking script.
 - The constructor defines the contract's deployment parameters -- the values passed become the locking script.
 
 ---

@@ -18,6 +18,9 @@
 //! An output intrinsic (`this.addOutput(...)`) reached from the constructor is
 //! reported too: the constructor adds no output.
 //!
+//! An `assert` reached from the constructor is reported too: it does not check the
+//! deployment arguments.
+//!
 //! The rule and the sentences are identical in all seven tiers.
 
 use std::collections::{HashMap, HashSet};
@@ -36,6 +39,9 @@ fn ignored_constructor_write_message(name: &str) -> String {
         name
     )
 }
+
+const IGNORED_CONSTRUCTOR_ASSERT_MESSAGE: &str = "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it d\
+    oes not check the deployment arguments. Check them before deploying, or assert the condition in a public method.";
 
 fn ignored_constructor_output_message(name: &str) -> String {
     format!(
@@ -153,6 +159,9 @@ impl<'a> Finder<'a> {
                     if matches!(property.as_str(), "addOutput" | "addRawOutput" | "addDataOutput") {
                         self.out.push((ignored_constructor_output_message(property), self.at(loc)));
                     }
+                }
+                if matches!(callee.as_ref(), Expression::Identifier { name, .. } if name == "assert") {
+                    self.out.push((IGNORED_CONSTRUCTOR_ASSERT_MESSAGE.to_string(), self.at(loc)));
                 }
                 self.expr(callee, names, loc);
                 for a in args {

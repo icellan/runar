@@ -18,6 +18,9 @@
 //! An output intrinsic (`this.addOutput(...)`) reached from the constructor is
 //! reported too: the constructor adds no output.
 //!
+//! An `assert` reached from the constructor is reported too: it does not check the
+//! deployment arguments.
+//!
 //! The rule and the sentences are identical in all seven tiers.
 
 const std = @import("std");
@@ -45,7 +48,11 @@ pub const OUTPUT_FMT =
     "The constructor's call to '{s}' would be ignored: the constructor body is not compiled into the locking script, " ++
     "so it cannot add an output. Add the output in a public method.";
 
-pub const Kind = enum { write, output };
+pub const ASSERT_MESSAGE =
+    "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it d" ++
+    "oes not check the deployment arguments. Check them before deploying, or assert the condition in a public method.";
+
+pub const Kind = enum { write, output, assertion };
 
 pub const Write = struct { kind: Kind = .write, name: []const u8, loc: ?SourceLocation };
 pub const Writes = std.ArrayListUnmanaged(Write);
@@ -120,6 +127,10 @@ const Finder = struct {
         }
     }
 
+    fn asserted(self: *Finder, loc: ?SourceLocation) Allocator.Error!void {
+        try self.out.append(self.allocator, .{ .kind = .assertion, .name = "assert", .loc = if (self.call) |c| c.loc else loc });
+    }
+
     fn called(self: *Finder, name: []const u8, loc: ?SourceLocation) Allocator.Error!void {
         for ([_][]const u8{ "addOutput", "addRawOutput", "addDataOutput" }) |intrinsic| {
             if (!std.mem.eql(u8, intrinsic, name)) continue;
@@ -149,6 +160,7 @@ const Finder = struct {
             .unary_op => |u| try self.expr(u.operand, loc),
             .call => |c| {
                 try self.called(c.callee, loc);
+                if (std.mem.eql(u8, c.callee, "assert")) try self.asserted(loc);
                 for (c.args) |a| try self.expr(a, loc);
             },
             .method_call => |mc| {
@@ -207,7 +219,10 @@ const Finder = struct {
                 self.locals.shrinkRetainingCapacity(mark);
             },
             .expr_stmt => |e| try self.expr(e.expr, e.source_loc),
-            .assert_stmt => |a| try self.expr(a.condition, a.source_loc),
+            .assert_stmt => |a| {
+                try self.asserted(a.source_loc);
+                try self.expr(a.condition, a.source_loc);
+            },
             .return_stmt => |r| if (r.value) |v| try self.expr(v, r.source_loc),
         }
     }

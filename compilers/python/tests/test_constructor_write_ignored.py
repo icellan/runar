@@ -6,7 +6,7 @@ constructor body is not compiled into the locking script, so `c: bigint = 0n` wi
 What this proves, for this tier: a literal, a conditional write, a parameter write and
 a write in a called method are each refused once, on their own line; a parameter
 assigned over an initializer and a write to a shadowing local are accepted.
-An output intrinsic reached from the constructor and a second constructor are refused; a
+An output intrinsic or an assert reached from the constructor, and a second constructor are refused; a
 .runar.sol local that hides a property is accepted.
 What it does not prove: the other tiers, the other surfaces and the compiled bytes
 (conformance/negatives/constructor-write-ignored-parity.test.ts).
@@ -140,6 +140,14 @@ def test_constructor_outputs_are_refused() -> None:
         (9, "The constructor's call to 'addOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method."),
         (10, "The constructor's call to 'addDataOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method."),
     ]
+
+
+def test_constructor_asserts_are_refused() -> None:
+    source = SRC.replace("BODY", "assert(k > 0n);\n    this.reset();").replace(
+        "this.c = 5n; }", "assert(this.c > 0n); }"
+    )
+    message = "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it does not check the deployment arguments. Check them before deploying, or assert the condition in a public method."
+    assert diagnostics(source, "P.runar.ts") == [(9, message), (10, message)]
 
 
 def test_a_second_constructor_is_refused() -> None:

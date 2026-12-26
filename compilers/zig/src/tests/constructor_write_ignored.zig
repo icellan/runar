@@ -6,7 +6,7 @@
 //! What this proves, for this tier: a literal, a conditional write, a parameter write and
 //! a write in a called method are each refused once, on their own line; a parameter
 //! assigned over an initializer and a write to a shadowing local are accepted.
-//! An output intrinsic reached from the constructor and a second constructor are refused; a
+//! An output intrinsic or an assert reached from the constructor, and a second constructor are refused; a
 //! .runar.sol local that hides a property is accepted.
 //! What it does not prove: the other tiers, the other surfaces and the compiled bytes
 //! (conformance/negatives/constructor-write-ignored-parity.test.ts).
@@ -230,6 +230,27 @@ test "an output intrinsic in a constructor is refused, also in a called method" 
     try std.testing.expectEqual(@as(u32, 9), result.errors[0].location.?.line);
     try std.testing.expectEqualStrings("The constructor's call to 'addDataOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.", result.errors[1].message);
     try std.testing.expectEqual(@as(u32, 10), result.errors[1].location.?.line);
+}
+
+test "an assert in a constructor is refused, also in a called method" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const work = arena.allocator();
+    const source = try std.mem.replaceOwned(
+        u8,
+        work,
+        PRE ++ "    assert(k > 0n);\n    this.reset();" ++ POST,
+        "this.c = 5n; }",
+        "assert(this.c > 0n); }",
+    );
+    const parsed = parse_ts.parseTs(work, source, "P.runar.ts");
+    try std.testing.expectEqual(@as(usize, 0), parsed.errors.len);
+    const result = try validate.validate(work, parsed.contract.?);
+    try std.testing.expectEqual(@as(usize, 2), result.errors.len);
+    for (result.errors, 9..) |e, line| {
+        try std.testing.expectEqualStrings("The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it does not check the deployment arguments. Check them before deploying, or assert the condition in a public method.", e.message);
+        try std.testing.expectEqual(line, e.location.?.line);
+    }
 }
 
 test "a second constructor is refused" {

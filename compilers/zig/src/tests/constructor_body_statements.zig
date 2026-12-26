@@ -24,10 +24,16 @@
 //! The script hex is unaffected in every tier — the constructor body is not
 //! stack-lowered — which is precisely why the divergence went unnoticed: it
 //! lives only in the ANF IR, and no fixture exercised it.
+//!
+//! An `assert` in a constructor is now a compile error in all seven tiers: it
+//! never checked the deployment arguments. The six probes below therefore expect
+//! that refusal, which a parser that drops the statement cannot give. A local
+//! declaration, still accepted, carries the ANF and the script-hex checks.
 
 const std = @import("std");
 const compiler_api = @import("../compiler_api.zig");
 const types = @import("../ir/types.zig");
+const constructor_writes = @import("../passes/constructor_writes.zig");
 
 // --- probes: `super(...)`, an assert on a constructor argument, the assignment
 
@@ -196,10 +202,28 @@ fn constructorKinds(
     return error.ANFLowerFailed;
 }
 
-/// The six-tier constructor ANF for the assert probe.
-const EXPECTED_ASSERT = "load_prop call load_prop load_const bin_op assert load_prop update_prop";
 /// The six-tier constructor ANF for the plain control.
 const EXPECTED_PLAIN = "load_prop call load_prop update_prop";
+/// The same with `let doubled = target + target;` between the two statements.
+const EXPECTED_LOCAL = "load_prop call load_prop load_prop bin_op load_const load_prop update_prop";
+
+const TS_LOCAL =
+    \\import { SmartContract, assert } from 'runar-lang';
+    \\
+    \\class ProbeCtl extends SmartContract {
+    \\  readonly target: bigint;
+    \\
+    \\  constructor(target: bigint) {
+    \\    super(target);
+    \\    let doubled = target + target;
+    \\    this.target = target;
+    \\  }
+    \\
+    \\  public verify(a: bigint): void {
+    \\    assert(a === this.target);
+    \\  }
+    \\}
+;
 
 fn expectConstructorKinds(
     source: []const u8,
@@ -212,42 +236,54 @@ fn expectConstructorKinds(
     try std.testing.expectEqualStrings(expected, kinds);
 }
 
-test "R-040 .runar.ts constructor keeps an assert on a constructor argument" {
-    try expectConstructorKinds(TS_ASSERT, "ProbeAssert.runar.ts", EXPECTED_ASSERT);
+fn expectConstructorAssertRefused(source: []const u8, file_name: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var diag: compiler_api.Diagnostics = .{};
+    if (compiler_api.runPipeline(arena.allocator(), source, file_name, .{
+        .disable_constant_folding = true,
+    }, &diag)) |_| return error.ConstructorAssertAccepted else |_| {}
+    for (diag.errors.items) |line| {
+        if (std.mem.indexOf(u8, line, constructor_writes.ASSERT_MESSAGE) != null) return;
+    }
+    for (diag.errors.items) |line| std.debug.print("{s}\n", .{line});
+    return error.OtherDiagnostic;
 }
 
-test "R-040 .runar.sol constructor keeps a require on a constructor argument" {
-    try expectConstructorKinds(SOL_ASSERT, "ProbeAssert.runar.sol", EXPECTED_ASSERT);
+test "R-040 .runar.ts constructor refuses an assert on a constructor argument" {
+    try expectConstructorAssertRefused(TS_ASSERT, "ProbeAssert.runar.ts");
 }
 
-test "R-040 .runar.py constructor keeps an assert_ on a constructor argument" {
-    try expectConstructorKinds(PY_ASSERT, "ProbeAssert.runar.py", EXPECTED_ASSERT);
+test "R-040 .runar.sol constructor refuses a require on a constructor argument" {
+    try expectConstructorAssertRefused(SOL_ASSERT, "ProbeAssert.runar.sol");
 }
 
-test "R-040 .runar.rb constructor keeps an assert on a constructor argument" {
-    try expectConstructorKinds(RB_ASSERT, "ProbeAssert.runar.rb", EXPECTED_ASSERT);
+test "R-040 .runar.py constructor refuses an assert_ on a constructor argument" {
+    try expectConstructorAssertRefused(PY_ASSERT, "ProbeAssert.runar.py");
 }
 
-test "R-040 .runar.java constructor keeps an assertThat on a constructor argument" {
-    try expectConstructorKinds(JAVA_ASSERT, "ProbeAssert.runar.java", EXPECTED_ASSERT);
+test "R-040 .runar.rb constructor refuses an assert on a constructor argument" {
+    try expectConstructorAssertRefused(RB_ASSERT, "ProbeAssert.runar.rb");
 }
 
-test "R-040 .runar.zig init keeps an assert on a constructor argument" {
-    try expectConstructorKinds(ZIG_ASSERT, "ProbeAssert.runar.zig", EXPECTED_ASSERT);
+test "R-040 .runar.java constructor refuses an assertThat on a constructor argument" {
+    try expectConstructorAssertRefused(JAVA_ASSERT, "ProbeAssert.runar.java");
+}
+
+test "R-040 .runar.zig init refuses an assert on a constructor argument" {
+    try expectConstructorAssertRefused(ZIG_ASSERT, "ProbeAssert.runar.zig");
 }
 
 test "R-040 control: a plain constructor still lowers to super + update_prop" {
     try expectConstructorKinds(TS_PLAIN, "ProbeCtl.runar.ts", EXPECTED_PLAIN);
 }
 
-test "R-040 control: the assert probe's script hex is unchanged by the fix" {
-    // The constructor body is never stack-lowered, so honouring the statement
-    // must move the ANF and NOTHING else. This is the seven-tier agreed hex
-    // for both the plain control and the assert probe.
+test "R-040 control: a constructor local moves the ANF and not the script hex" {
+    try expectConstructorKinds(TS_LOCAL, "ProbeCtl.runar.ts", EXPECTED_LOCAL);
     const allocator = std.testing.allocator;
     const plain = try compiler_api.compileSourceWithOptions(allocator, TS_PLAIN, "ProbeCtl.runar.ts", true);
     defer plain.deinit(allocator);
-    const probe = try compiler_api.compileSourceWithOptions(allocator, TS_ASSERT, "ProbeAssert.runar.ts", true);
-    defer probe.deinit(allocator);
-    try std.testing.expectEqualStrings(plain.script_hex, probe.script_hex);
+    const local = try compiler_api.compileSourceWithOptions(allocator, TS_LOCAL, "ProbeCtl.runar.ts", true);
+    defer local.deinit(allocator);
+    try std.testing.expectEqualStrings(plain.script_hex, local.script_hex);
 }

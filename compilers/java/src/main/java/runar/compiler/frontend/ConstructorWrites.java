@@ -54,6 +54,9 @@ import runar.compiler.ir.ast.VariableDeclStatement;
  * <p>An output intrinsic ({@code this.addOutput(...)}) reached from the
  * constructor is reported too: the constructor adds no output.
  *
+ * <p>An {@code assert} reached from the constructor is reported too: it does not
+ * check the deployment arguments.
+ *
  * <p>The rule and the sentences are identical in all seven tiers.
  */
 public final class ConstructorWrites {
@@ -85,6 +88,10 @@ public final class ConstructorWrites {
             + "property sets a value. Give the property a literal initializer, or pass the value as a "
             + "constructor argument.";
     }
+
+    private static final String ASSERT_MESSAGE =
+        "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it d"
+            + "oes not check the deployment arguments. Check them before deploying, or assert the condition in a public method.";
 
     private static String outputMessage(String name) {
         return "The constructor's call to '" + name + "' would be ignored: the constructor body is not compiled "
@@ -153,6 +160,10 @@ public final class ConstructorWrites {
                 : c.callee() instanceof MemberExpr m ? m.property()
                 : null;
             if (methods.containsKey(name)) calls.add(new Call(name, callLoc != null ? callLoc : loc));
+            // This tier keeps the Java surface's assertThat(...) as its own callee.
+            if (c.callee() instanceof Identifier && ("assert".equals(name) || "assertThat".equals(name))) {
+                out.add(new Ignored(ASSERT_MESSAGE, callLoc != null ? callLoc : loc));
+            }
             if (name != null && !(c.callee() instanceof Identifier) && OUTPUT_INTRINSICS.contains(name)) {
                 out.add(new Ignored(outputMessage(name), callLoc != null ? callLoc : loc));
             }

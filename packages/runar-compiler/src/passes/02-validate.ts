@@ -623,6 +623,14 @@ function validateConstructor(ctx: ValidationContext): void {
   validateConstructorSlotBijection(ctx);
 
   for (const w of findIgnoredConstructorWrites(ctx.contract)) {
+    if (w.kind === 'assert') {
+      ctx.errors.push(makeDiagnostic(
+        "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it does not check the deployment arguments. Check them before deploying, or assert the condition in a public method.",
+        'error',
+        w.loc,
+      ));
+      continue;
+    }
     if (w.kind === 'output') {
       ctx.errors.push(makeDiagnostic(
         `The constructor's call to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.`,

@@ -21,6 +21,9 @@ import "fmt"
 // An output intrinsic (`this.addOutput(...)`) reached from the constructor is
 // reported too: the constructor adds no output.
 //
+// An `assert` reached from the constructor is reported too: it does not check the
+// deployment arguments.
+//
 // The rule and the sentences are identical in all seven tiers.
 
 // InitStatementMessage refuses a statement in init() other than `property = value`.
@@ -34,6 +37,9 @@ func ignoredConstructorWriteMessage(name string) string {
 		name,
 	)
 }
+
+const ignoredConstructorAssertMessage = "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it d" +
+	"oes not check the deployment arguments. Check them before deploying, or assert the condition in a public method."
 
 func ignoredConstructorOutputMessage(name string) string {
 	return fmt.Sprintf(
@@ -60,7 +66,7 @@ type ctorWriteFinder struct {
 	methods     map[string][]Statement
 	out         []ignoredConstructorStatement
 	calls       []ctorMethodCall //  called own methods, with the constructor statement that reaches them
-	callLoc     *SourceLocation // set while a called method is walked
+	callLoc     *SourceLocation  // set while a called method is walked
 }
 
 func findIgnoredConstructorWrites(contract *ContractNode) []ignoredConstructorStatement {
@@ -162,6 +168,9 @@ func (f *ctorWriteFinder) expr(expr Expression, names map[string]bool, loc Sourc
 			f.calls = append(f.calls, ctorMethodCall{name, f.at(loc)})
 		}
 		_, bare := e.Callee.(Identifier)
+		if bare && name == "assert" {
+			f.out = append(f.out, ignoredConstructorStatement{ignoredConstructorAssertMessage, f.at(loc)})
+		}
 		if !bare && (name == "addOutput" || name == "addRawOutput" || name == "addDataOutput") {
 			f.out = append(f.out, ignoredConstructorStatement{ignoredConstructorOutputMessage(name), f.at(loc)})
 		}

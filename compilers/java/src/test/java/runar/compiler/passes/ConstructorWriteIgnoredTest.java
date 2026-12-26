@@ -18,7 +18,7 @@ import runar.compiler.frontend.ParserDispatch;
  * a write in a called method are each refused once, on their own line; a parameter
  * assigned over an initializer and a write to a shadowing local are accepted.
  *
- * <p>An output intrinsic reached from the constructor and a second constructor are refused; a
+ * <p>An output intrinsic or an assert reached from the constructor, and a second constructor are refused; a
  * <p>.runar.sol local that hides a property is accepted.
  * <p>What it does not prove: the other tiers, the other surfaces and the compiled bytes
  * (conformance/negatives/constructor-write-ignored-parity.test.ts).
@@ -145,6 +145,19 @@ class ConstructorWriteIgnoredTest {
             "The constructor's call to 'addOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.")), errors.toString());
         assertTrue(errors.stream().anyMatch(e -> e.contains("P.runar.ts:10:") && e.contains(
             "The constructor's call to 'addDataOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.")), errors.toString());
+    }
+
+    @Test
+    void constructorAssertsAreRefused() throws Exception {
+        String source = SRC.replace("BODY", "assert(k > 0n);\n    this.reset();")
+            .replace("this.c = 5n; }", "assert(this.c > 0n); }");
+        List<String> errors = Validate.runCollecting(ParserDispatch.parse(source, "P.runar.ts")).errors();
+        assertEquals(2, errors.size(), errors.toString());
+        String message = "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it does not check the deployment arguments. Check them before deploying, or assert the condition in a public method.";
+        for (int line = 9; line <= 10; line++) {
+            String at = "P.runar.ts:" + line + ":";
+            assertTrue(errors.stream().anyMatch(e -> e.contains(at) && e.contains(message)), at + " in " + errors);
+        }
     }
 
     @Test

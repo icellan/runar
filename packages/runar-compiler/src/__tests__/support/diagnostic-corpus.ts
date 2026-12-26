@@ -114,6 +114,27 @@ export class Neg extends StatefulSmartContract {
 `,
   },
   {
+    target: 'so it does not check the deployment arguments',
+    name: 'constructor-assert',
+    source: `import { StatefulSmartContract, assert } from 'runar-lang';
+
+export class Neg extends StatefulSmartContract {
+  count: bigint;
+
+  constructor(count: bigint) {
+    super(count);
+    this.count = count;
+    assert(count > 0n);
+  }
+
+  public go(x: bigint) {
+    this.count = this.count + x;
+    assert(x > 0n);
+  }
+}
+`,
+  },
+  {
     target: 'so it cannot add an output',
     name: 'constructor-add-output',
     source: `import { StatefulSmartContract, assert } from 'runar-lang';

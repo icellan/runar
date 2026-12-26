@@ -18,6 +18,9 @@
 # An output intrinsic (`this.addOutput(...)`) reached from the constructor is
 # reported too: the constructor adds no output.
 #
+# An `assert` reached from the constructor is reported too: it does not check the
+# deployment arguments.
+#
 # The rule and the sentences are identical in all seven tiers.
 
 require "set"
@@ -37,6 +40,10 @@ module RunarCompiler
           "property sets a value. Give the property a literal initializer, or pass the value as a " \
           "constructor argument."
       end
+
+      ASSERT_MESSAGE =
+        "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it d" \
+        "oes not check the deployment arguments. Check them before deploying, or assert the condition in a public method."
 
       OUTPUT_INTRINSICS = %w[addOutput addRawOutput addDataOutput].freeze
 
@@ -100,6 +107,10 @@ module RunarCompiler
         @calls << [name, @call_loc || loc] if @methods.key?(name)
       end
 
+      def assertion(loc)
+        @out << [ASSERT_MESSAGE, @call_loc || loc]
+      end
+
       def output(name, loc)
         @out << [self.class.output_message(name), @call_loc || loc] if OUTPUT_INTRINSICS.include?(name)
       end
@@ -116,7 +127,9 @@ module RunarCompiler
           expr(e.operand, names, loc)
         when CallExpr
           case e.callee
-          when Identifier then call(e.callee.name, loc)
+          when Identifier
+            call(e.callee.name, loc)
+            assertion(loc) if e.callee.name == "assert"
           when PropertyAccessExpr, MemberExpr
             call(e.callee.property, loc)
             output(e.callee.property, loc)
@@ -175,6 +188,7 @@ module RunarCompiler
         when ExpressionStmt
           expr(stmt.expr, names, stmt.source_location)
         when AssertStmt
+          assertion(stmt.source_location)
           expr(stmt.condition, names, stmt.source_location)
         end
       end

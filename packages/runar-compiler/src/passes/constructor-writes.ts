@@ -19,6 +19,9 @@
  * An output intrinsic (`this.addOutput(...)`) reached from the constructor is
  * reported too: the constructor adds no output.
  *
+ * An `assert` reached from the constructor is reported too: it does not check the
+ * deployment arguments.
+ *
  * The rule and the sentences are identical in all seven tiers.
  */
 
@@ -31,10 +34,10 @@ export const INIT_STATEMENT_MESSAGE =
 const OUTPUT_INTRINSICS: ReadonlySet<string> = new Set(['addOutput', 'addRawOutput', 'addDataOutput']);
 
 export interface IgnoredConstructorStatement {
-  kind: 'write' | 'output';
+  kind: 'write' | 'output' | 'assert';
   /**
    * The property or the constructor parameter that the source writes, or the
-   * output intrinsic it calls.
+   * output intrinsic it calls, or 'assert'.
    */
   name: string;
   loc: SourceLocation;
@@ -86,6 +89,7 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
         if (name !== null && c.kind !== 'identifier' && OUTPUT_INTRINSICS.has(name)) {
           out.push({ kind: 'output', name, loc: callLoc ?? loc });
         }
+        if (c.kind === 'identifier' && c.name === 'assert') out.push({ kind: 'assert', name: c.name, loc: callLoc ?? loc });
         expr(c, names, loc);
         for (const a of e.args) expr(a, names, loc);
         break;

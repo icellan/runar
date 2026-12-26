@@ -17,6 +17,9 @@ check already refuses it.
 An output intrinsic (``this.addOutput(...)``) reached from the constructor is
 reported too: the constructor adds no output.
 
+An ``assert`` reached from the constructor is reported too: it does not check the
+deployment arguments.
+
 The rule and the sentences are identical in all seven tiers.
 """
 
@@ -66,6 +69,11 @@ def ignored_constructor_output_message(name: str) -> str:
         "into the locking script, so it cannot add an output. Add the output in a public method."
     )
 
+
+_ASSERT_MESSAGE = (
+    "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it d"
+    "oes not check the deployment arguments. Check them before deploying, or assert the condition in a public method."
+)
 
 _OUTPUT_INTRINSICS = frozenset(("addOutput", "addRawOutput", "addDataOutput"))
 
@@ -129,6 +137,8 @@ class _Finder:
             )
             if name in self.methods:
                 self.calls.append((name, self.call_loc or loc))
+            if name == "assert" and isinstance(c, Identifier):
+                self.out.append((_ASSERT_MESSAGE, self.call_loc or loc))
             if name in _OUTPUT_INTRINSICS and not isinstance(c, Identifier):
                 self.out.append((ignored_constructor_output_message(name), self.call_loc or loc))
             self._expr(c, names, loc)

@@ -8,7 +8,7 @@
 # What this proves, for this tier: a literal, a conditional write, a parameter write and
 # a write in a called method are each refused once, on their own line; a parameter
 # assigned over an initializer and a write to a shadowing local are accepted.
-# An output intrinsic reached from the constructor and a second constructor are refused; a
+# An output intrinsic or an assert reached from the constructor, and a second constructor are refused; a
 # .runar.sol local that hides a property is accepted.
 # What it does not prove: the other tiers, the other surfaces and the compiled bytes
 # (conformance/negatives/constructor-write-ignored-parity.test.ts).
@@ -134,6 +134,12 @@ class TestConstructorWriteIgnored < Minitest::Test
       [9, "The constructor's call to 'addOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method."],
       [10, "The constructor's call to 'addDataOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method."]
     ], diagnostics(source, 'P.runar.ts')
+  end
+
+  def test_constructor_asserts_are_refused
+    source = SRC.sub('BODY', "assert(k > 0n);\n    this.reset();").sub('this.c = 5n; }', 'assert(this.c > 0n); }')
+    message = "The constructor's assert would be ignored: the constructor body is not compiled into the locking script, so it does not check the deployment arguments. Check them before deploying, or assert the condition in a public method."
+    assert_equal [[9, message], [10, message]], diagnostics(source, 'P.runar.ts')
   end
 
   def test_a_second_constructor_is_refused

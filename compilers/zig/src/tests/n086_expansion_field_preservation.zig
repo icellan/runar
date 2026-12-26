@@ -401,14 +401,14 @@ test "N-086 expansion keeps constructor body statements" {
     defer arena.deinit();
     const work = arena.allocator();
 
-    const with_assert = try constructorKinds(work, ctorSrc("assert(owner > 5n);"), "Ctory.runar.ts");
+    const with_local = try constructorKinds(work, ctorSrc("let twice = owner + owner;"), "Ctory.runar.ts");
     const plain = try constructorKinds(work, ctorSrc(""), "Ctory.runar.ts");
 
-    // Under the drop these two are EQUAL: the author's constructor assert is
+    // Under the drop these two are EQUAL: the author's constructor local is
     // silently discarded because the contract also declares a FixedArray.
-    try std.testing.expect(!std.mem.eql(u8, with_assert, plain));
-    try std.testing.expect(std.mem.indexOf(u8, with_assert, "assert") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "assert") == null);
+    try std.testing.expect(!std.mem.eql(u8, with_local, plain));
+    try std.testing.expect(std.mem.indexOf(u8, with_local, "bin_op") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "bin_op") == null);
 }
 
 // ---------------------------------------------------------------------------
