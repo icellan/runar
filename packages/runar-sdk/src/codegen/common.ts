@@ -430,7 +430,8 @@ export function buildCodegenContext(artifact: RunarArtifact, lang: TargetLang): 
       .map((p) => rustSdkValueExpr(p.abiType, `args.${p.name}`))
       .join(', ');
   } else {
-    constructorArgsExpr = constructorParams.map((p) => p.name).join(', ');
+    // The TypeScript constructor takes the params in one `args` object.
+    constructorArgsExpr = constructorParams.map((p) => (lang === 'ts' ? `args.${p.name}` : p.name)).join(', ');
   }
 
   // Methods

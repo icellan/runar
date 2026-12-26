@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import ts from 'typescript';
 import { PrivateKey } from '@bsv/sdk';
 import type { RunarArtifact } from 'runar-ir-schema';
 import { LocalSigner } from '../signers/local.js';
@@ -108,5 +109,30 @@ describe('F-0451: generated source', () => {
   it('generatePython still takes ordinary names', () => {
     expect(generatePython(artifact({ methods: [['connect', []], ['spend', ['sig', 'fromKey', 'options', '_x1']]] })))
       .toContain('def call_connect(');
+  });
+
+  const wrappable = [''].flatMap((d) => ['count', undefined].map((state) => ({
+    d,
+    names: { contract: `${d}Vault`, ctor: [`${d}owner`], methods: [[`${d}spend`, [`${d}sig`, `${d}x`, `a${d}`]]], state } as Names,
+  })));
+
+  it.each(Object.entries({ generateTypescript, generateTypescriptFromTemplate }))('%s writes a working wrapper', async (_name, generate) => {
+    for (const { d, names } of wrappable) {
+      const { outputText, diagnostics } = ts.transpileModule(generate(artifact(names)), {
+        reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      });
+      expect(diagnostics).toEqual([]);
+      class RunarContract {
+        constructor(_artifact: unknown, readonly args: unknown[]) {}
+        call(...args: unknown[]) { return ['call', ...args]; }
+        finalizeCall(...args: unknown[]) { return ['finalizeCall', ...args]; }
+      }
+      const exports: Record<string, any> = {};
+      new Function('exports', 'require', outputText)(exports, () => ({ RunarContract, buildP2PKHScript: () => '' }));
+      const w = new exports[`${d}VaultContract`]({}, { [`${d}owner`]: 7n });
+      expect(w.contract.args).toEqual([7n]);
+      expect((await w[`${d}spend`](1n, 2n, [])).slice(0, 3)).toEqual(['call', `${d}spend`, [null, 1n, 2n]]);
+      expect(await w.finalizeSpend('p', 'aa')).toEqual(['finalizeCall', 'p', { 0: 'aa' }]);
+    }
   });
 });
