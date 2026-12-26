@@ -234,3 +234,10 @@ func TestBSV21_RoundTripViaFromTxId(t *testing.T) {
 		t.Fatalf("locking script mismatch after reconnection")
 	}
 }
+
+func TestBSV21_NonOwnerUnlock_Rejected(t *testing.T) {
+	assertOnlyOwnerUnlocks(t, getBSV21Artifact(t), runar.BSV21Transfer(
+		"0000000000000000000000000000000000000000000000000000000000000001_0",
+		"50",
+	))
+}
