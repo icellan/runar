@@ -416,7 +416,11 @@ export async function debugCommand(artifactPath: string, options: DebugOptions):
     // F-221: a session whose script reached a failing verdict (false result
     // or an interpreter error) exits non-zero; quitting before a verdict
     // was reached is not a failure.
-    process.exit(vm.isComplete && !vm.isSuccess ? 1 : 0);
+    // Exit from the write callback: process.exit() alone drops piped output
+    // that is still queued (F-0476), and process.exitCode alone would wait for
+    // an open stdin pipe.
+    const code = vm.isComplete && !vm.isSuccess ? 1 : 0;
+    process.stdout.write('', () => process.exit(code));
   });
 }
 
