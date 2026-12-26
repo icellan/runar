@@ -1696,6 +1696,15 @@ const TypeChecker = struct {
         for (stmts) |stmt| self.checkStatement(stmt, env);
     }
 
+    /// The six peer tiers' validators refuse a local declared as a FixedArray.
+    /// An undeclared one (`const k = [a, b]`) is legal and infers as
+    /// `.fixed_array`, which the checkMultiSig arm accepts.
+    fn refuseArrayLocal(self: *TypeChecker, name: []const u8, declared: ?RunarType) void {
+        if (declared == .fixed_array) {
+            self.addError("Local variable '{s}' cannot be a FixedArray. Arrays are only allowed as contract properties.", .{name});
+        }
+    }
+
     fn checkStatement(self: *TypeChecker, stmt: Statement, env: *TypeEnv) void {
         // N-472: TS's `currentStmtLoc = stmt.sourceLocation ?? currentStmtLoc`.
         const stmt_loc: ?types.SourceLocation = switch (stmt) {
@@ -1711,6 +1720,7 @@ const TypeChecker = struct {
         if (stmt_loc != null) self.current_stmt_loc = stmt_loc;
         switch (stmt) {
             .const_decl => |decl| {
+                self.refuseArrayLocal(decl.name, decl.type_info);
                 const init_type = self.inferExprType(decl.value, env);
                 const decl_type = if (decl.type_info) |declared| blk: {
                     if (declared == .unknown) {
@@ -1730,6 +1740,7 @@ const TypeChecker = struct {
                 self.recordAffineAlias(decl.name, decl.value, decl_type, env);
             },
             .let_decl => |decl| {
+                self.refuseArrayLocal(decl.name, decl.type_info);
                 if (decl.value) |val| {
                     const init_type = self.inferExprType(val, env);
                     const decl_type = if (decl.type_info) |declared| blk: {
@@ -1948,8 +1959,8 @@ const TypeChecker = struct {
                     // D12 FE-F4: the declared return type is enforced, strictly
                     // -- an unresolved value is not assignable to anything here.
                     if (self.current_method) |m| if (m.return_type) |declared| {
-                        // This tier types no array literal (`unknown`), where
-                        // TS types `T[]`; a literal returned as a declared
+                        // This tier types an empty array literal `unknown`,
+                        // where TS types `T[]`; one returned as a declared
                         // FixedArray is not an unresolved value.
                         const array_ok = declared == .fixed_array and expr == .array_literal;
                         if (!array_ok and (value_type == .unknown or !isSubtype(value_type, declared))) {
@@ -2169,7 +2180,10 @@ const TypeChecker = struct {
                         });
                     }
                 }
-                return .unknown;
+                // Not `.unknown`, which is assignable to everything: this tier
+                // alone compiled `this.c = f ? [x, x] : [1n, 1n]` for a bigint
+                // `c` and stored the last element.
+                return .fixed_array;
             },
         };
     }
@@ -2781,15 +2795,16 @@ const TypeChecker = struct {
                         }
                     },
                     else => {
-                        // Non-literal array (e.g. an identifier bound to
-                        // an array literal, which infers as `.unknown`
-                        // without first-class array types). F-0129: any
+                        // Non-literal array: an identifier bound to an
+                        // array literal, which infers as `.fixed_array`
+                        // with no element type to check. F-0129: any
                         // argument that infers to a known scalar type is
                         // not an array at all and is refused here, as the
                         // peer tiers refuse it, rather than reaching stack
                         // lowering.
                         const arg_type = self.inferExprType(arg, env);
-                        if (arg_type != .unknown) {
+                        const array_local = arg == .identifier and arg_type == .fixed_array;
+                        if (arg_type != .unknown and !array_local) {
                             self.addError(
                                 "argument {d} of checkMultiSig(): expected '{s}[]', got '{s}'",
                                 .{ i + 1, labels[i], types.runarTypeToString(arg_type) },
