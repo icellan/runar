@@ -1432,7 +1432,9 @@ public final class RustParser {
                 varName = s.idents.declare(s.peek().value, snakeToCamel(s.peek().value));
                 s.advance();
             } else {
-                s.advance();
+                // F-0466: any other token, `self` included, used to be skipped
+                // and the local named `unknown`.
+                s.expect(TOK_IDENT);
             }
 
             TypeNode varType = null;

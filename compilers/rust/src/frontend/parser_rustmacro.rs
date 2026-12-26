@@ -387,6 +387,13 @@ impl RustDslParser {
         self.advance_clone();
     }
 
+    /// F-0466: `let` and `for` bind an identifier. Any other token, `self`
+    /// included, used to be skipped and the binding given a made-up name.
+    fn refuse_binding_name(&mut self) {
+        self.errors.push(Diagnostic::error(format!("Expected an identifier, got {:?} at {}:{}", self.current().typ, self.current().line, self.current().col.saturating_sub(1)), None));
+        self.advance_clone();
+    }
+
     fn match_tok(&mut self, expected: &TokenType) -> bool {
         if std::mem::discriminant(&self.current().typ) == std::mem::discriminant(expected) {
             self.advance_clone();
@@ -1096,7 +1103,7 @@ impl RustDslParser {
                 self.advance_clone();
                 self.idents.declare(&name, snake_to_camel(&name))
             } else {
-                self.advance_clone();
+                self.refuse_binding_name();
                 "unknown".to_string()
             };
             let var_type = if matches!(self.current().typ, TokenType::Colon) {
@@ -1157,7 +1164,7 @@ impl RustDslParser {
                 self.advance_clone();
                 self.idents.declare(&name, snake_to_camel(&name))
             } else {
-                self.advance_clone();
+                self.refuse_binding_name();
                 "i".to_string()
             };
             self.expect(&TokenType::In);
@@ -2275,6 +2282,33 @@ pub struct Early {
         assert_eq!(contract.name, "Early");
         assert_eq!(contract.methods.len(), 1);
         assert_eq!(contract.methods[0].name, "check");
+    }
+
+    /// F-0466: `let` and `for` bind an identifier; `self` is not one. This
+    /// tier skipped it and named the binding `unknown` or `i`.
+    #[test]
+    fn f0466_self_is_not_a_binding() {
+        let errors = |body: &str| {
+            let source = r#"
+#[runar::stateful_contract]
+pub struct P {
+    pub count: Bigint,
+}
+
+impl P {
+    pub fn go(&mut self, x: Bigint) { BODY }
+}
+"#;
+            parse_rust_dsl(&source.replace("BODY", body), Some("P.runar.rs")).errors
+        };
+        for (refused, twin) in [
+            ("let self = x; self.count = x;", "let q = x; self.count = q;"),
+            ("let mut self = x; self.count = unknown;", "let mut q = x; q += 1; self.count = q;"),
+            ("for self in 0..3 { self.count = x; }", "for q in 0..3 { self.count = x; }"),
+        ] {
+            assert!(!errors(refused).is_empty(), "accepted: {}", refused);
+            assert!(errors(twin).is_empty(), "refused: {}: {:?}", twin, errors(twin));
+        }
     }
 
     #[test]

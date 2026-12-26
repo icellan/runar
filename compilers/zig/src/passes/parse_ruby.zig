@@ -857,7 +857,13 @@ const Parser = struct {
             .errors = .empty,
             .declared_locals = .empty,
         };
-        for (p.tokens) |*t| t.* = p.normalizeNumber(t.*);
+        for (p.tokens) |*t| {
+            t.* = p.normalizeNumber(t.*);
+            // F-0466: the six peer tiers read `self` on this surface as an
+            // ordinary name (`@x` is the property): a local, a parameter or a
+            // property may have it, and undeclared it is an undefined name.
+            if (t.kind == .kw_self) t.kind = .ident;
+        }
         return p;
     }
 
@@ -1776,7 +1782,7 @@ const Parser = struct {
         if (self.check(.ivar)) return self.parseIvarStatement();
 
         // Variable declaration or expression statement starting with ident
-        if (self.check(.ident) or self.check(.kw_self)) return self.parseIdentStatement();
+        if (self.check(.ident)) return self.parseIdentStatement();
 
         // N-053: a token that can begin an expression begins an expression
         // statement (a private helper's last one is its implicit return
@@ -2837,15 +2843,6 @@ const Parser = struct {
         if (tok.kind == .kw_assert) {
             _ = self.bump();
             return Expression{ .identifier = "assert" };
-        }
-
-        // self keyword. F-0252: kept as `self`, not rewritten to the receiver
-        // `this`: the six peer tiers treat `self` in a .runar.rb expression as
-        // an undefined name, and the type checker accepts only `this` as the
-        // contract, so `hash160(self.pk)` is refused instead of reading @pk.
-        if (tok.kind == .kw_self) {
-            _ = self.bump();
-            return Expression{ .identifier = "self" };
         }
 
         // Identifier or function call

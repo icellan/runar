@@ -1450,6 +1450,11 @@ module RunarCompiler
         expect_ident("for")
 
         iter_tok = advance
+        if iter_tok.value == "self" # F-0466
+          @errors << Diagnostic.new(message: "'self' is the contract and cannot be a loop variable",
+                                    severity: Severity::ERROR,
+                                    loc: SourceLocation.new(file: @file_name, line: iter_tok.line, column: iter_tok.col))
+        end
         var_name = declare(iter_tok.value)
         # F-0428: Python keeps the loop variable bound after the loop; Rúnar
         # scopes it to the body. A loop variable that names an existing local

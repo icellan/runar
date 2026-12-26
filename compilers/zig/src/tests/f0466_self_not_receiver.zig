@@ -7,6 +7,10 @@
 //! `self.count = x` into `@count = x`, and the .runar.py parser turned a bare
 //! `self` into `this`.
 //!
+//! `self` as a declared name: .runar.rb reads an ordinary name, as the six other
+//! tiers do (it was refused); .runar.py and .runar.rs refuse it (.rs took a
+//! local, a loop variable and a property).
+//!
 //! What this proves: `self` calls and bare `self` values are refused on .ts,
 //! .rb, .py and .zig; a local named `self` compiles to the script of the same
 //! program with another name; `self.m()` on .zig still calls the method.
@@ -43,6 +47,18 @@ const RB_HEAD =
     \\
 ;
 const RB_TAIL = "\n  end\nend\n";
+
+const RS_HEAD =
+    \\#[runar::stateful_contract]
+    \\pub struct P {
+    \\    pub count: Bigint,
+    \\}
+    \\
+    \\impl P {
+    \\    pub fn go(&mut self, x: Bigint) {
+    \\
+;
+const RS_TAIL = "\n    }\n}\n";
 
 const PY_HEAD =
     \\from runar import StatefulSmartContract, Bigint, public
@@ -93,6 +109,13 @@ test "F-0466: self is not the contract unless the surface says so" {
         .{ "P.runar.rb", RB_HEAD ++ "    self.add_output(1000, x)" ++ RB_TAIL },
         .{ "P.runar.py", PY_HEAD ++ "        y = self\n        self.count = x\n" },
         .{ "P.runar.zig", ZIG_HEAD ++ "const y = self; self.count = x;" ++ ZIG_TAIL },
+        .{ "P.runar.py", PY_HEAD ++ "        self = x\n        self.count = x\n" },
+        .{ "P.runar.py", PY_HEAD ++ "        self: Bigint = x\n        self.count = x\n" },
+        .{ "P.runar.py", PY_HEAD ++ "        for self in range(3):\n            self.count = x\n" },
+        .{ "P.runar.rs", RS_HEAD ++ "let self = x; self.count = x;" ++ RS_TAIL },
+        .{ "P.runar.rs", RS_HEAD ++ "let mut self = x; self.count = x;" ++ RS_TAIL },
+        .{ "P.runar.rs", RS_HEAD ++ "for self in 0..3 { self.count = x; }" ++ RS_TAIL },
+        .{ "P.runar.rs", "#[runar::stateful_contract]\npub struct P { pub self: Bigint, }\nimpl P { pub fn go(&mut self, x: Bigint) { self.self = x; } }\n" },
     }) |c| {
         if (try accepted(work, c[0], c[1])) {
             std.debug.print("accepted:\n{s}\n", .{c[1]});
@@ -103,6 +126,7 @@ test "F-0466: self is not the contract unless the surface says so" {
         .{ "P.runar.rb", RB_HEAD ++ "    @count = x" ++ RB_TAIL },
         .{ "P.runar.py", PY_HEAD ++ "        self.count = x\n" },
         .{ "P.runar.zig", ZIG_HEAD ++ "self.bump(x);" ++ ZIG_TAIL },
+        .{ "P.runar.rs", RS_HEAD ++ "let q = x; self.count = q;" ++ RS_TAIL },
     }) |c| try std.testing.expect(try accepted(work, c[0], c[1]));
 }
 
@@ -112,9 +136,20 @@ test "F-0466: a local named self is that local" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const work = arena.allocator();
-    const self_src = TS_HEAD ++ "let self: bigint = x; self++; this.bump(self);" ++ TS_TAIL;
-    const twin_src = TS_HEAD ++ "let q: bigint = x; q++; this.bump(q);" ++ TS_TAIL;
-    const got = try compiler_api.compileSourceToHex(work, self_src, "P.runar.ts");
-    const want = try compiler_api.compileSourceToHex(work, twin_src, "P.runar.ts");
-    try std.testing.expectEqualStrings(want, got);
+    for ([_][3][]const u8{
+        .{
+            "P.runar.ts",
+            TS_HEAD ++ "let self: bigint = x; self++; this.bump(self);" ++ TS_TAIL,
+            TS_HEAD ++ "let q: bigint = x; q++; this.bump(q);" ++ TS_TAIL,
+        },
+        .{
+            "P.runar.rb",
+            RB_HEAD ++ "    self = x\n    self += 1\n    @count = self" ++ RB_TAIL,
+            RB_HEAD ++ "    q = x\n    q += 1\n    @count = q" ++ RB_TAIL,
+        },
+    }) |c| {
+        const got = try compiler_api.compileSourceToHex(work, c[1], c[0]);
+        const want = try compiler_api.compileSourceToHex(work, c[2], c[0]);
+        try std.testing.expectEqualStrings(want, got);
+    }
 }

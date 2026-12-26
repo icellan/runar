@@ -1430,6 +1430,13 @@ class PyParser {
     this.advance(); // 'for'
 
     const iterVar = this.advance(); // loop variable
+    if (iterVar.type === 'self') { // F-0466
+      this.errors.push(makeDiagnostic(
+        "'self' is the contract and cannot be a loop variable",
+        'error',
+        { file: this.file, line: iterVar.line, column: iterVar.column },
+      ));
+    }
     const varName = this.declareBinding(iterVar.value);
     // F-0428: Python keeps the loop variable bound after the loop; Rúnar
     // scopes it to the body. A loop variable that names an existing local or

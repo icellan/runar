@@ -785,6 +785,7 @@ const Parser = struct {
                         // Skip optional `pub` visibility on fields
                         _ = self.matchIdent("pub");
 
+                        if (self.checkIdent("self")) self.addError("expected field name, got 'self'");
                         if (self.current.kind == .ident) {
                             const field_name_tok = self.bump();
                             if (self.expect(.colon) == null) continue;
@@ -1498,7 +1499,8 @@ const Parser = struct {
         _ = self.bump(); // consume 'let'
         const mutable = self.matchIdent("mut");
 
-        if (self.current.kind != .ident) {
+        // F-0466: `self` is a keyword, never a declared name.
+        if (self.current.kind != .ident or self.checkIdent("self")) {
             self.addError("expected variable name");
             return null;
         }
@@ -1570,6 +1572,7 @@ const Parser = struct {
         _ = self.bump(); // consume 'for'
 
         var var_name: []const u8 = "_i";
+        if (self.checkIdent("self")) self.addError("expected variable name, got 'self'");
         if (self.current.kind == .ident and !self.checkIdent("in")) {
             var_name = self.declare(self.bump().text);
         }

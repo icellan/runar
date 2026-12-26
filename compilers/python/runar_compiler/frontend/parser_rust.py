@@ -1248,7 +1248,9 @@ class _RustParser:
                 var_name = self.declare(self.peek().value)
                 self.advance()
             else:
-                self.advance()
+                # F-0466: any other token, `self` included, used to be skipped
+                # and the local named `unknown`.
+                self.expect(TOK_IDENT)
 
             var_type: TypeNode | None = None
             if self.check(TOK_COLON):

@@ -879,7 +879,11 @@ const Parser = struct {
     /// N-046: `name = value` is an assignment when the method already bound
     /// `name`, otherwise a declaration.
     fn bindLocal(self: *Parser, name: []const u8, raw_name: []const u8, type_info: ?RunarType, type_name: []const u8, value: Expression, loc: types.SourceLocation) Statement {
-        if (self.declared_locals.contains(name)) {
+        // F-0466: `self` is the receiver, never a local. The peers' type checkers
+        // refuse the write to an undeclared name; this one checks reads only.
+        const is_receiver = std.mem.eql(u8, raw_name, "self");
+        if (is_receiver) self.addErrorAtLoc(loc, "Undefined variable 'self'");
+        if (is_receiver or self.declared_locals.contains(name)) {
             return .{ .assign = .{ .target = name, .value = value, .source_loc = loc, .target_is_property = false } };
         }
         // F-0035: a block-local declaration that shadows a parameter is refused.
@@ -1839,6 +1843,9 @@ const Parser = struct {
             return null;
         }
         const var_tok = self.bump();
+        if (std.mem.eql(u8, var_tok.text, "self")) { // F-0466
+            self.addErrorAtLoc(self.tokenSourceLoc(var_tok), "'self' is the contract and cannot be a loop variable");
+        }
         const var_name = self.declare(var_tok.text);
         // F-0428: Python keeps the loop variable bound after the loop; Rúnar
         // scopes it to the body. A loop variable that names an existing local

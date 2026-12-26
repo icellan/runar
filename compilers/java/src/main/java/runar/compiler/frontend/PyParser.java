@@ -848,7 +848,9 @@ public final class PyParser {
          * bound {@code name}, otherwise a declaration.
          */
         Statement bindLocal(String name, String rawName, TypeNode type, Expression init, SourceLocation location) {
-            if (declaredLocals.contains(name)) {
+            // F-0466: `self` is the receiver, never a local. Left as an assignment
+            // to a name nothing declares, it is refused by the type checker.
+            if (rawName.equals("self") || declaredLocals.contains(name)) {
                 return new AssignmentStatement(new Identifier(name), init, location);
             }
             // F-0035: a block-local declaration that shadows a parameter is refused.
@@ -1574,6 +1576,10 @@ public final class PyParser {
         Statement parseFor(SourceLocation location) {
             expectIdent("for");
             Token varTok = expect(TokKind.IDENT);
+            if (varTok.value.equals("self")) { // F-0466
+                errors.add(LexDiag.at(fileName, varTok.line, varTok.col,
+                    "'self' is the contract and cannot be a loop variable"));
+            }
             String varName = idents.declare(varTok.value, pyConvertName(varTok.value));
             // F-0428: Python keeps the loop variable bound after the loop;
             // Rúnar scopes it to the body. A loop variable that names an

@@ -688,7 +688,9 @@ class _PyParser:
     def _bind_local(self, name: str, raw_name: str, typ, init: Expression, loc: SourceLocation) -> Statement:
         """N-046: ``name = init`` is an assignment when the method already
         bound ``name``, otherwise a declaration."""
-        if name in self.declared_locals:
+        # F-0466: `self` is the receiver, never a local. Left as an assignment to
+        # a name nothing declares, it is refused by the type checker.
+        if raw_name == "self" or name in self.declared_locals:
             return AssignmentStmt(target=Identifier(name=name), value=init, source_location=loc)
         # F-0035: a block-local declaration that shadows a parameter is refused.
         if self.block_depth > 1 and name in self.method_params:
@@ -1369,6 +1371,12 @@ class _PyParser:
     def _parse_for(self, loc: SourceLocation) -> Statement:
         self.expect_ident("for")
         var_tok = self.expect(TOK_IDENT)
+        if var_tok.value == "self":  # F-0466
+            self.errors.append(Diagnostic(
+                message="'self' is the contract and cannot be a loop variable",
+                severity=Severity.ERROR,
+                loc=SourceLocation(file=self.file_name, line=var_tok.line, column=var_tok.col),
+            ))
         var_name = self.declare(var_tok.value)
         # F-0428: Python keeps the loop variable bound after the loop; Rúnar
         # scopes it to the body. A loop variable that names an existing local

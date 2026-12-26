@@ -203,10 +203,15 @@ func (p *pyParser) restoreLocals(saved map[string]bool) {
 	}
 }
 
+// pySelfLoopVariable is the F-0466 refusal of `for self in ...`.
+const pySelfLoopVariable = "'self' is the contract and cannot be a loop variable"
+
 // bindLocal (N-046) returns the statement for `name = init`: an assignment
 // when the method already bound name, otherwise a declaration.
 func (p *pyParser) bindLocal(name string, rawName string, typ TypeNode, init Expression, loc SourceLocation) Statement {
-	if p.declaredLocals[name] {
+	// F-0466: `self` is the receiver, never a local. Left as an assignment to a
+	// name nothing declares, it is refused by the type checker.
+	if rawName == "self" || p.declaredLocals[name] {
 		return AssignmentStmt{Target: Identifier{Name: name}, Value: init, SourceLocation: loc}
 	}
 	// F-0035: a block-local declaration that shadows a parameter is refused.
@@ -1757,6 +1762,10 @@ func (p *pyParser) parsePyFor(loc SourceLocation) Statement {
 	p.expectIdent("for")
 
 	varTok := p.expect(pyTokIdent)
+	if varTok.value == "self" {
+		varLoc := SourceLocation{File: p.fileName, Line: varTok.line, Column: varTok.col}
+		p.errors = append(p.errors, Diagnostic{Message: pySelfLoopVariable, Severity: SeverityError, Loc: &varLoc})
+	}
 	varName := p.idents.declare(varTok.value, pyConvertName(varTok.value))
 	// F-0428: Python keeps the loop variable bound after the loop; Rúnar
 	// scopes it to the body. A loop variable that names an existing local or

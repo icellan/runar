@@ -16,6 +16,16 @@ import { buildSourceTiers, judge, compileHex } from './tier-harness.js';
 // `self` used as a value (`y = self`) compiled on every surface; the Rust tier
 // also took it on .runar.move. The other tiers refuse all of these.
 //
+// Second round (review): `self` as a declared name.
+//   .runar.rs   `let self = x`, a loop variable or a property `self`: Zig took
+//               them. Rust, Python and Java took `let` followed by any
+//               non-identifier, under the name `unknown`. Refused everywhere.
+//   .runar.py   a local `self`: Go, Python, Java and Zig took it, TS, Rust and
+//               Ruby refused it, and only Rust refused `for self in`. Refused
+//               everywhere.
+//   .runar.rb   a local, parameter or property `self`: six tiers read an
+//               ordinary name; Zig refused it. It now compiles like its twin.
+//
 // What this proves, per tier: the refused rows are refused for the use of `self`
 // (see REFUSAL); a parameter or local called `self` compiles to the bytes the
 // other tiers emit; the receiver spellings and a renamed twin compile to
@@ -181,7 +191,60 @@ const REFUSED: Row[] = [
   ['move', 'let y = self; contract.count = x;'],
   ['zig', 'const y = self; self.count = x;'],
   ['rs', 'let y = self; self.count = x;'],
+  ['rb', 'self += 1\n@count = x'],
+  ['rb', 'self = self\n@count = x'],
+  ['rb', 'self = x\nself.count = self'],
+  ['rb', 'self = x\nself.bump(self)'],
 ];
+
+/** `self` as a declared name; each parser refuses it in its own words. */
+const REFUSED_DECLARATIONS: [string, string, string][] = [
+  ...[
+    'let self = x; self.count = self;',
+    'let self = x; self.count = x;',
+    'let mut self = x; self.count = x;',
+    'let self: Bigint = x; self.count = x;',
+    'let self = x; self.count = unknown;',
+    'for self in 0..3 { self.count = x; }',
+  ].map((b): [string, string, string] => [`.rs: ${b}`, 'rs', SURFACES.rs!(b)]),
+  [
+    '.rs property self',
+    'rs',
+    SURFACES.rs!('self.self = self.self + x;').replace('pub count: Bigint,', 'pub count: Bigint,\n    pub self: Bigint,'),
+  ],
+  ...[
+    'self = x\nself.count = x',
+    'self = x\nself.count = self + 1',
+    'self = x\nself._bump(self)',
+    'self: Bigint = x\nself.count = self',
+    'self += 1\nself.count = x',
+    'if x > 1:\n    self = x\nself.count = x',
+    'for self in range(3):\n    self.count = x',
+  ].map((b): [string, string, string] => [`.py: ${b.replace(/\n/g, ' / ')}`, 'py', SURFACES.py!(b)]),
+  [
+    '.py helper local self',
+    'py',
+    SURFACES.py!('self.count = self._bump(x)').replace(
+      'def _bump(self, a: Bigint):\n        self.count = a',
+      'def _bump(self, a: Bigint) -> Bigint:\n        self = a\n        return self',
+    ),
+  ],
+  [
+    '.py constructor local self',
+    'py',
+    SURFACES.py!('self.count = x').replace('self.count = count', 'self = count\n        self.count = count'),
+  ],
+];
+
+/** The .rb surface with a property and a parameter called `name`. */
+const rbNamed = (name: string) =>
+  SURFACES.rb!(`@${name} = ${name} + 1`)
+    .replace('prop :count, Bigint', `prop :count, Bigint\n  prop :${name}, Bigint`)
+    .replace('initialize(count)', `initialize(count, ${name})`)
+    .replace('super(count)', `super(count, ${name})`)
+    .replace('@count = count', `@count = count\n    @${name} = ${name}`)
+    .replace('runar_public x:', `runar_public ${name}:`)
+    .replace('go(x)', `go(${name})`);
 
 /** A binding named `self` and the same program with another name. */
 const ORDINARY: [Row, Row][] = [
@@ -192,6 +255,10 @@ const ORDINARY: [Row, Row][] = [
   [['sol', 'this.count = self + 1;', 'self'], ['sol', 'this.count = q + 1;', 'q']],
   [['java', 'this.count = self.plus(BigInteger.ONE);', 'self'], ['java', 'this.count = q.plus(BigInteger.ONE);', 'q']],
   [['go', 'c.Count = self + 1', 'self'], ['go', 'c.Count = q + 1', 'q']],
+  [['rb', 'self = x\n@count = self'], ['rb', 'q = x\n@count = q']],
+  [['rb', 'self = x\nself += 1\nbump(self)'], ['rb', 'q = x\nq += 1\nbump(q)']],
+  [['rb', 'self = x\nif self > 2\n  @count = -self\nend'], ['rb', 'q = x\nif q > 2\n  @count = -q\nend']],
+  [['rb', 'for self in 0...3 do\n  @count = @count + self\nend'], ['rb', 'for q in 0...3 do\n  @count = @count + q\nend']],
 ];
 
 /** A receiver spelled `self` and the surface's other spelling (or a plain write). */
@@ -211,8 +278,10 @@ const label = ([ext, body, param, recv]: Row) =>
   `.${ext}${param === 'self' ? ' (parameter self)' : ''}${recv ? ` (receiver ${recv})` : ''}: ${body.replace(/\n/g, ' / ')}`;
 const all = (v: string) => Object.fromEntries(TIERS.map((t) => [t.id, v]));
 
-function hexes(row: Row): Record<string, string> {
-  const path = write(row[0], src(...row));
+const hexes = (row: Row) => hexesOf(row[0], src(...row));
+
+function hexesOf(ext: string, text: string): Record<string, string> {
+  const path = write(ext, text);
   const got: Record<string, string> = {};
   for (const tier of TIERS) {
     const r = judge(tier, path);
@@ -242,6 +311,19 @@ describe('F-0466: self is the contract only where the surface says so', () => {
       expect(got).toEqual(all('refused'));
     }, 900_000);
   }
+
+  for (const [name, ext, text] of REFUSED_DECLARATIONS) {
+    it(`refused declaration ${name}`, () => {
+      const path = write(ext, text);
+      expect(Object.fromEntries(TIERS.map((t) => [t.id, judge(t, path).verdict]))).toEqual(all('rejected'));
+    }, 900_000);
+  }
+
+  it('compiles like its twin .rb: property and parameter self', () => {
+    const want = compileHex(TIERS.find((t) => t.id === 'go')!, write('rb', rbNamed('zelf')));
+    expect(hexesOf('rb', rbNamed('zelf'))).toEqual(all(want));
+    expect(hexesOf('rb', rbNamed('self'))).toEqual(all(want));
+  }, 900_000);
 
   for (const [row, twin] of [...ORDINARY, ...RECEIVER]) {
     it(`compiles like its twin ${label(row)}`, () => {
