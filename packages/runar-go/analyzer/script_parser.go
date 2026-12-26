@@ -138,6 +138,7 @@ func parseScript(normalizedHex string) ([]Opcode, error) {
 				end = len(raw)
 			}
 			op.Data = raw[start:end]
+			op.DataLength = dataLen
 			op.Size = 1 + dataLen
 			op.PushEncoding = "direct"
 			op.Name = fmt.Sprintf("PUSH_%d", dataLen)
@@ -161,6 +162,7 @@ func parseScript(normalizedHex string) ([]Opcode, error) {
 				end = len(raw)
 			}
 			op.Data = raw[start:end]
+			op.DataLength = dataLen
 			op.Size = 2 + dataLen
 			op.PushEncoding = "pushdata1"
 			out = append(out, op)
@@ -183,6 +185,7 @@ func parseScript(normalizedHex string) ([]Opcode, error) {
 				end = len(raw)
 			}
 			op.Data = raw[start:end]
+			op.DataLength = dataLen
 			op.Size = 3 + dataLen
 			op.PushEncoding = "pushdata2"
 			out = append(out, op)
@@ -205,6 +208,7 @@ func parseScript(normalizedHex string) ([]Opcode, error) {
 				end = len(raw)
 			}
 			op.Data = raw[start:end]
+			op.DataLength = dataLen
 			op.Size = 5 + dataLen
 			op.PushEncoding = "pushdata4"
 			out = append(out, op)

@@ -35,7 +35,7 @@ func analyzeOpcodeConcerns(ops []Opcode, scriptSizeBytes int) []Finding {
 		}
 		switch op.PushEncoding {
 		case "pushdata1":
-			n := len(op.Data)
+			n := op.DataLength
 			if n <= 75 {
 				out = append(out, Finding{
 					Severity:  SeverityInfo,
@@ -48,7 +48,7 @@ func analyzeOpcodeConcerns(ops []Opcode, scriptSizeBytes int) []Finding {
 				})
 			}
 		case "pushdata2":
-			n := len(op.Data)
+			n := op.DataLength
 			if n <= 255 {
 				out = append(out, Finding{
 					Severity:  SeverityInfo,
@@ -61,7 +61,7 @@ func analyzeOpcodeConcerns(ops []Opcode, scriptSizeBytes int) []Finding {
 				})
 			}
 		case "pushdata4":
-			n := len(op.Data)
+			n := op.DataLength
 			if n <= 65535 {
 				out = append(out, Finding{
 					Severity:  SeverityInfo,
