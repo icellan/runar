@@ -150,7 +150,7 @@ class Directives extends SmartContract {
 
 - `@EmbedAlways` is a field annotation, next to `@Readonly`.
 - `@Sighash("FLAGS")` is a method annotation, next to `@Public`. Its argument
-  must be one string literal.
+  must be one string literal without escapes or tabs.
 
 The flag list is the same as the `.runar.ts` `@sighash` directive: `|`-separated
 names from `ALL`, `NONE`, `SINGLE`, `FORKID`, `ANYONECANPAY`, exactly one base

@@ -886,7 +886,8 @@ module RunarCompiler
           when "EmbedAlways" then embed_always_loc = ann_loc
           when "Sighash"
             sighash_loc ||= ann_loc
-            sighash_specs << (args.length == 3 && args[1].kind == TOK_STRING ? args[1].value : nil)
+            # An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+            sighash_specs << (args.length == 3 && args[1].kind == TOK_STRING && !args[1].value.match?(/[\\\t\n\r]/) ? args[1].value : nil)
           when "Override", "SuppressWarnings"
             # accepted but ignored
           else

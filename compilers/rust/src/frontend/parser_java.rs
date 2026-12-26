@@ -1110,7 +1110,8 @@ impl<'a> JavaParser<'a> {
             } else if name == "Sighash" {
                 sighash_loc.get_or_insert_with(|| at_loc.clone());
                 sighash_specs.push(match args.as_slice() {
-                    [TokenType::LParen, TokenType::StringLit(v), TokenType::RParen] => Some(v.clone()),
+                    // An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+                    [TokenType::LParen, TokenType::StringLit(v), TokenType::RParen] if !v.contains(['\\', '\t', '\n', '\r']) => Some(v.clone()),
                     _ => None,
                 });
             }

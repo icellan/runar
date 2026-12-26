@@ -1165,7 +1165,8 @@ const Parser = struct {
                 if (std.mem.eql(u8, simple_name, "EmbedAlways")) embed_always = ann_loc;
                 if (std.mem.eql(u8, simple_name, "Sighash")) {
                     if (sighash_loc == null) sighash_loc = ann_loc;
-                    const ok = arg_count == 1 and first_arg.?.kind == .string_literal;
+                    // An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+                    const ok = arg_count == 1 and first_arg.?.kind == .string_literal and std.mem.indexOfAny(u8, first_arg.?.text, "\\\t\n\r") == null;
                     sighash_specs.append(self.allocator, if (ok) first_arg.?.text else null) catch {};
                 }
                 // F-205: anything other than the names Rúnar recognizes at

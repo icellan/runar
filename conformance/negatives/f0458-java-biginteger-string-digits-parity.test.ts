@@ -104,6 +104,8 @@ const REFUSED = [
 const REFUSED_FORMS = [
   '"\\x41", 36',
   '"1" + "6"',
+  '"16" + ""',
+  '"16" /* c */ + ""',
   '"""\n        16"""',
   '("16")',
   // Refused by the source guard (java-unicode-escape-parity.test.ts).
@@ -114,7 +116,7 @@ const REFUSED_FORMS = [
   '"\\u0031", 31',
 ];
 
-const REFUSED_HEX = ['"\\b1"', '"\\fa"', '"\\u0061b"', '"\\101a"', '"a" + "b"', '"""\n        ab"""'];
+const REFUSED_HEX = ['"\\b1"', '"\\fa"', '"\\u0061b"', '"\\101a"', '"a" + "b"', '"ab" + ""', '"""\n        ab"""'];
 
 const ACCEPTED: [string, string][] = [
   ['"16"', '609c'],
@@ -195,7 +197,7 @@ class Probe extends UnsafeSmartContract {
     expect(Object.fromEntries(TIERS.map((t) => [t.id, compileHex(t, path)]))).toEqual(all('51'));
   }, 900_000);
 
-  for (const body of ['"" + "51"', '"\\u0035\\u0031"', '"\\51"']) {
+  for (const body of ['"" + "51"', '"51" + ""', '"\\u0035\\u0031"', '"\\51"']) {
     it(`refused: asm(${body})`, () => {
       expect(verdicts(write(javaAsm(body)))).toEqual(all('rejected'));
     }, 900_000);

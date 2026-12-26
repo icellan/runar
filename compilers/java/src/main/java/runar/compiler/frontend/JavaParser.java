@@ -629,7 +629,7 @@ public final class JavaParser {
         String name = isConstructor ? "constructor" : m.getName().toString();
         SighashDirective.Result sighash = isConstructor
             ? null
-            : SighashDirective.resolveNativeSighash(name, vis == Visibility.PUBLIC, sighashSpecs(m.getModifiers()));
+            : SighashDirective.resolveNativeSighash(name, vis == Visibility.PUBLIC, sighashSpecs(m.getModifiers(), cu));
         if (sighash != null && sighash.isError()) {
             throw new ParseException(sighash.error());
         }
@@ -1080,13 +1080,15 @@ public final class JavaParser {
 
     /**
      * F-0458: whether the source text of {@code lt} is {@code value} in double
-     * quotes. javac hands over a decoded value: it has already read escapes and
-     * text blocks and folded {@code "a" + "b"}. The six other tiers do none of
-     * that, so such a literal is refused where its value becomes script bytes.
+     * quotes and nothing else. javac hands over a decoded value: it has already
+     * read escapes and text blocks and folded {@code "a" + "b"}. The six other
+     * tiers do none of that, so such a literal is refused where its value becomes
+     * script bytes or sighash flags. The end is compared too: a folded
+     * {@code "ab" + ""} starts with the text of {@code "ab"}.
      */
     private static boolean isPlainString(LiteralTree lt, String value, Unit cu) {
         long start = cu.positions().getStartPosition(cu.cu(), lt);
-        if (start < 0) return false;
+        if (start < 0 || cu.positions().getEndPosition(cu.cu(), lt) != start + value.length() + 2) return false;
         try {
             String text = cu.cu().getSourceFile().getCharContent(true).toString();
             return text.startsWith('"' + value + '"', (int) start);
@@ -1473,10 +1475,11 @@ public final class JavaParser {
     /**
      * N-093: the flag text of each {@code @Sighash} annotation in {@code mods},
      * or {@code null} for one whose argument is not exactly one string literal
+     * without escapes or tabs
      * ({@code @Sighash}, {@code @Sighash(1)}, {@code @Sighash(value = "...")},
      * ...), which is refused as a malformed spelling.
      */
-    private static List<String> sighashSpecs(ModifiersTree mods) {
+    private static List<String> sighashSpecs(ModifiersTree mods, Unit cu) {
         List<String> specs = new ArrayList<>();
         if (mods == null) return specs;
         for (AnnotationTree a : mods.getAnnotations()) {
@@ -1484,8 +1487,10 @@ public final class JavaParser {
             List<? extends ExpressionTree> args = a.getArguments();
             if (args.size() == 1
                 && args.get(0) instanceof LiteralTree lit
-                && lit.getKind() == Tree.Kind.STRING_LITERAL) {
-                specs.add((String) lit.getValue());
+                && lit.getValue() instanceof String flags
+                && isPlainString(lit, flags, cu)
+                && flags.indexOf('\t') < 0) {
+                specs.add(flags);
             } else {
                 specs.add(null);
             }

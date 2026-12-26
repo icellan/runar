@@ -665,7 +665,8 @@ class JavaParser {
       else if (name === 'EmbedAlways') embedAlways = annLoc;
       else if (name === 'Sighash') {
         sighashLoc ??= annLoc;
-        sighashSpecs.push(args.length === 3 && args[1]!.type === 'string' ? args[1]!.value : null);
+        // An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+        sighashSpecs.push(args.length === 3 && args[1]!.type === 'string' && !/[\\\t\n\r]/.test(args[1]!.value) ? args[1]!.value : null);
       }
       else if (name === 'Stateful' || name === 'Override' || name === 'SuppressWarnings') {
         // accepted but ignored

@@ -1085,7 +1085,8 @@ func (p *javaParser) parseClassMember(className string) interface{} {
 				sighashLoc = &l
 			}
 			args := p.javaAnnotationArgs(start, p.pos)
-			if len(args) == 3 && args[1].kind == javaTokString {
+			// An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+			if len(args) == 3 && args[1].kind == javaTokString && !strings.ContainsAny(args[1].value, "\\\t\n\r") {
 				sighashSpecs = append(sighashSpecs, nativeSighashSpec(args[1].value))
 			} else {
 				sighashSpecs = append(sighashSpecs, nil)

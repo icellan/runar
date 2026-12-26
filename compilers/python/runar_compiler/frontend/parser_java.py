@@ -893,7 +893,8 @@ class _JavaParser:
         embed_loc: SourceLocation | None = next((r[2] for r in records if r[0] == "EmbedAlways"), None)
         sighash_recs = [r for r in records if r[0] == "Sighash"]
         sighash_specs: list[str | None] = [
-            args[1].value if len(args) == 3 and args[1].kind == TOK_STRING else None
+            # An escape, decoded or not, and a tab are refused: the tiers decode different ones.
+            args[1].value if len(args) == 3 and args[1].kind == TOK_STRING and not re.search(r"[\\\t\n\r]", args[1].value) else None
             for _, args, _ in sighash_recs
         ]
         sighash_loc: SourceLocation | None = sighash_recs[0][2] if sighash_recs else None
