@@ -1000,6 +1000,8 @@ def _eval_value(
         return env.get(pname)
 
     if kind == 'load_prop':
+        # F-0488: the property slot keeps the exact bytes update_prop left there.
+        _alias_script_bytes(script_bytes, value['name'], binding_name)
         return env.get(value['name'])
 
     if kind == 'load_const':
@@ -1240,6 +1242,9 @@ def _eval_value(
         new_val = env.get(value['value'])
         env[value['name']] = new_val
         state_delta[value['name']] = new_val
+        # F-0488: the script renames the value's slot to the property; no
+        # re-encoding happens until the state is serialized at the end.
+        _alias_script_bytes(script_bytes, value['value'], value['name'])
         return None
 
     # add_output -- process stateValues to update mutable properties and
@@ -1877,13 +1882,19 @@ def _eval_method_call(
                 # own binding-name scope, so it gets its own side map, never
                 # the caller's; the raw stack bytes of each argument cross the
                 # boundary under the parameter's name.
+                # F-0488: so do the bytes of each property, in both directions.
                 method_script_bytes: Dict[str, bytes] = {}
+                for prop in anf.get('properties', []):
+                    if prop['name'] in caller_script_bytes:
+                        method_script_bytes[prop['name']] = caller_script_bytes[prop['name']]
                 params = m.get('params', [])
                 for i, param in enumerate(params):
                     if i < len(args):
                         new_env[param['name']] = args[i]
                     if i < len(arg_names) and arg_names[i] in caller_script_bytes:
                         method_script_bytes[param['name']] = caller_script_bytes[arg_names[i]]
+                    else:
+                        method_script_bytes.pop(param['name'], None)
                 # Evaluate method body (strict mode propagates into the callee)
                 body = m.get('body', [])
                 child_delta: Dict[str, Any] = {}
@@ -1906,6 +1917,11 @@ def _eval_method_call(
                 if caller_env is not None:
                     for k, v in child_delta.items():
                         caller_env[k] = v
+                for k in child_delta:
+                    if k in method_script_bytes:
+                        caller_script_bytes[k] = method_script_bytes[k]
+                    else:
+                        caller_script_bytes.pop(k, None)
                 # Return last binding's value
                 if body:
                     return new_env.get(body[-1]['name'])
@@ -2220,9 +2236,9 @@ def _alias_script_bytes(script_bytes: Dict[str, bytes], frm: str, to: str) -> No
     and disagrees with the deployed script (NEW-006: ``2 << 8`` is a 1-byte
     ``0x00`` on the stack but ``b''`` when re-minimised from ``0``).
 
-    Mirrors ``compilers/python/runar_compiler/codegen/stack.py`` (and the TS
-    ``05-stack-lower.ts``), which carries its raw-slot marker across the same
-    constructs.
+    The same holds for ``update_prop`` and ``load_prop`` (F-0488):
+    ``compilers/python/runar_compiler/codegen/stack.py`` renames or copies the
+    stack slot in every one of these cases and never emits an ``OP_BIN2NUM``.
 
     CLEARS when the source has no entry: the alias target is then a freshly
     pushed, minimal value, so a stale entry left by an earlier binding of the

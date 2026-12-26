@@ -1148,6 +1148,9 @@ fn eval_value(
 
         "load_prop" => {
             let name = str_field(value, "name");
+            // F-0488: the property slot keeps the exact bytes `update_prop`
+            // left there.
+            alias_script_bytes(script_bytes, &name, binding_name);
             env.get(&name).cloned().unwrap_or(Val::Undefined)
         }
 
@@ -1522,19 +1525,26 @@ fn eval_value(
                 // binding-name scope, so it gets its own side map, never the
                 // caller's; the raw stack bytes of each argument cross the
                 // boundary under the parameter's name.
+                // F-0488: so do the bytes of each property, in both directions.
                 let mut child_script_bytes: HashMap<String, Vec<u8>> = HashMap::new();
+                copy_property_script_bytes(anf, script_bytes, &mut child_script_bytes);
                 for (i, param) in method.params.iter().enumerate() {
                     if let Some(arg_val) = call_args.get(i) {
                         child_env.insert(param.name.clone(), arg_val.clone());
                     }
-                    if let Some(raw) = arg_names.get(i).and_then(|n| script_bytes.get(n)) {
-                        child_script_bytes.insert(param.name.clone(), raw.clone());
+                    match arg_names.get(i).and_then(|n| script_bytes.get(n)) {
+                        Some(raw) => {
+                            child_script_bytes.insert(param.name.clone(), raw.clone());
+                        }
+                        None => {
+                            child_script_bytes.remove(&param.name);
+                        }
                     }
                 }
                 eval_bindings(&method.body, &mut child_env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf, strict, &mut child_script_bytes, script_code)?;
                 // The call's value IS the helper's last binding: carry its raw
                 // bytes out, or clear a stale entry under this binding's name.
-                match method.body.last().and_then(|b| child_script_bytes.remove(&b.name)) {
+                match method.body.last().and_then(|b| child_script_bytes.get(&b.name).cloned()) {
                     Some(raw) => {
                         script_bytes.insert(binding_name.to_string(), raw);
                     }
@@ -1543,6 +1553,7 @@ fn eval_value(
                     }
                 }
                 // Copy property updates back to caller env
+                copy_property_script_bytes(anf, &child_script_bytes, script_bytes);
                 for prop in &anf.properties {
                     if let Some(v) = child_env.get(&prop.name) {
                         env.insert(prop.name.clone(), v.clone());
@@ -1686,6 +1697,9 @@ fn eval_value(
             let val_name = str_field(value, "value");
             let new_val = env.get(&val_name).cloned().unwrap_or(Val::Undefined);
             env.insert(name.clone(), new_val.clone());
+            // F-0488: the script renames the value's slot to the property; no
+            // re-encoding happens until the state is serialized at the end.
+            alias_script_bytes(script_bytes, &val_name, &name);
             state_delta.insert(name, new_val);
             Val::Undefined
         }
@@ -2049,8 +2063,9 @@ fn decode_script_num(bytes: &[u8]) -> i64 {
 /// value and disagrees with the deployed script (NEW-006: `2 << 8` is a 1-byte
 /// `0x00` on the stack but `[]` when re-minimized from `0`).
 ///
-/// Mirrors `05-stack-lower.ts`, which carries its `rawSlots` marker across the
-/// same constructs, and the TS SDK interpreter's `aliasScriptBytes`.
+/// The same holds for `update_prop` and `load_prop` (F-0488): `05-stack-lower.ts`
+/// renames or copies the stack slot in every one of these cases and never emits
+/// an `OP_BIN2NUM`. Mirrors the TS SDK interpreter's `aliasScriptBytes`.
 ///
 /// CLEARS when the source has no entry: the alias target is a freshly pushed,
 /// minimal value, so a stale entry left by an earlier binding of the SAME name
@@ -2062,6 +2077,25 @@ fn alias_script_bytes(script_bytes: &mut HashMap<String, Vec<u8>>, from: &str, t
         }
         None => {
             script_bytes.remove(to);
+        }
+    }
+}
+
+/// Copy (or clear) the raw stack bytes of every property across a helper-call
+/// boundary.
+fn copy_property_script_bytes(
+    anf: &ANFProgram,
+    from: &HashMap<String, Vec<u8>>,
+    to: &mut HashMap<String, Vec<u8>>,
+) {
+    for prop in &anf.properties {
+        match from.get(&prop.name) {
+            Some(bytes) => {
+                to.insert(prop.name.clone(), bytes.clone());
+            }
+            None => {
+                to.remove(&prop.name);
+            }
         }
     }
 }

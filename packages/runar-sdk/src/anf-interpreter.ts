@@ -553,6 +553,8 @@ function evalValue(
       return env[value.name];
 
     case 'load_prop':
+      // F-0488: the property slot keeps the exact bytes `update_prop` left there.
+      aliasScriptBytes(scriptBytes, value.name, bindingName);
       return env[value.name];
 
     case 'load_const': {
@@ -762,6 +764,9 @@ function evalValue(
       const newVal = env[value.value];
       env[value.name] = newVal;
       stateDelta[value.name] = newVal;
+      // F-0488: the script renames the value's slot to the property; no
+      // re-encoding happens until the state is serialized at the end.
+      aliasScriptBytes(scriptBytes, value.value, value.name);
       return undefined;
     }
 
@@ -1026,8 +1031,9 @@ function minimalScriptNumberBytes(n: bigint): number[] {
  * value and disagrees with the deployed script (NEW-006: `(4n ^ 4n)` is a
  * 1-byte `0x00` on the stack but `[]` when re-minimised from `0n`).
  *
- * Mirrors `05-stack-lower.ts`, which carries its `rawSlots` marker across the
- * same two constructs.
+ * The same holds for `update_prop` and `load_prop` (F-0488): `05-stack-lower.ts`
+ * renames or copies the stack slot in every one of these cases and never emits
+ * an `OP_BIN2NUM`.
  *
  * CLEARS when the source has no entry: the alias target is a freshly pushed,
  * minimal value, so a stale entry left by an earlier binding of the SAME name
@@ -1043,6 +1049,19 @@ function aliasScriptBytes(
     scriptBytes[to] = bytes;
   } else {
     delete scriptBytes[to];
+  }
+}
+
+/** Copy (or clear) the raw stack bytes of every property across a helper-call boundary. */
+function copyPropertyScriptBytes(
+  anf: ANFProgram,
+  from: Record<string, number[]>,
+  to: Record<string, number[]>,
+): void {
+  for (const { name } of anf.properties) {
+    const bytes = from[name];
+    if (bytes !== undefined) to[name] = bytes;
+    else delete to[name];
   }
 }
 
@@ -1637,10 +1656,13 @@ function evalMethodCall(
       // F-0004: the helper has its own binding-name scope (`t0`, `t1`, ...),
       // so it gets its own stack-bytes map, never the caller's. The raw bytes
       // of each argument cross the boundary under the parameter's name.
+      // F-0488: so do the bytes of each property, in both directions.
       const methodScriptBytes: Record<string, number[]> = {};
+      copyPropertyScriptBytes(anf, callerScriptBytes, methodScriptBytes);
       for (let i = 0; i < method.params.length && i < argNames.length; i++) {
         const bytes = callerScriptBytes[argNames[i]!];
         if (bytes !== undefined) methodScriptBytes[method.params[i]!.name] = bytes;
+        else delete methodScriptBytes[method.params[i]!.name];
       }
 
       // Execute the method body — pass real stateDelta so update_prop
@@ -1664,6 +1686,7 @@ function evalMethodCall(
       }
 
       // Propagate property changes back to the caller's env
+      copyPropertyScriptBytes(anf, methodScriptBytes, callerScriptBytes);
       for (const prop of anf.properties) {
         if (prop.name in methodEnv) {
           callerEnv[prop.name] = methodEnv[prop.name];

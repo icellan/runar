@@ -938,6 +938,9 @@ fn evalNode(
             return env.get(lp.name) orelse anf_none;
         },
         .load_prop => |lp| {
+            // F-0488: the property slot keeps the exact bytes update_prop left
+            // there.
+            try aliasScriptBytes(eval_ctx.script_bytes, lp.name, binding_name);
             return env.get(lp.name) orelse anf_none;
         },
         .load_const => |lc| {
@@ -1233,6 +1236,9 @@ fn evalNode(
             const new_val = env.get(up.value) orelse anf_none;
             try env.put(up.name, new_val);
             try state_delta.put(up.name, new_val);
+            // F-0488: the script renames the value's slot to the property; no
+            // re-encoding happens until the state is serialized at the end.
+            try aliasScriptBytes(eval_ctx.script_bytes, up.value, up.name);
             return anf_none;
         },
         .add_output => |ao| {
@@ -1484,8 +1490,9 @@ fn isNumericByteOp(op: []const u8, result_type: []const u8, left: ANFValue, righ
 /// value and disagrees with the deployed script (NEW-006: `2 << 8` is a 1-byte
 /// `0x00` on the stack but `[]` when re-minimised from `0`).
 ///
-/// Mirrors `05-stack-lower.ts`, which carries its `rawSlots` marker across the
-/// same constructs, and `aliasScriptBytes` in
+/// The same holds for `update_prop` and `load_prop` (F-0488): `05-stack-lower.ts`
+/// renames or copies the stack slot in every one of these cases and never emits
+/// an `OP_BIN2NUM`. Mirrors `aliasScriptBytes` in
 /// packages/runar-sdk/src/anf-interpreter.ts.
 ///
 /// CLEARS when `from` has no entry: the alias target is a freshly pushed,
@@ -1503,6 +1510,22 @@ fn aliasScriptBytes(
         try script_bytes.put(to, bytes);
     } else {
         _ = script_bytes.remove(to);
+    }
+}
+
+/// Copy (or clear) the raw stack bytes of every property across a helper-call
+/// boundary. The keys are slices into the ANF program, as in `aliasScriptBytes`.
+fn copyPropertyScriptBytes(
+    anf: *const ANFProgram,
+    from: *const std.StringHashMap([]const u8),
+    to: *std.StringHashMap([]const u8),
+) error{OutOfMemory}!void {
+    for (anf.properties) |prop| {
+        if (from.get(prop.name)) |bytes| {
+            try to.put(prop.name, bytes);
+        } else {
+            _ = to.remove(prop.name);
+        }
     }
 }
 
@@ -2308,12 +2331,16 @@ fn evalMethodCall(
             // cross the boundary under the parameter's name.
             var method_script_bytes = std.StringHashMap([]const u8).init(allocator);
             defer method_script_bytes.deinit();
+            // F-0488: so do the bytes of each property, in both directions.
+            try copyPropertyScriptBytes(anf, eval_ctx.script_bytes, &method_script_bytes);
             for (m.params, 0..) |param, i| {
                 if (i < arg_names.len) {
                     const val = env.get(arg_names[i]) orelse anf_none;
                     try method_env.put(param.name, val);
                     if (eval_ctx.script_bytes.get(arg_names[i])) |raw| {
                         try method_script_bytes.put(param.name, raw);
+                    } else {
+                        _ = method_script_bytes.remove(param.name);
                     }
                 }
             }
@@ -2345,6 +2372,7 @@ fn evalMethodCall(
             }
 
             // Propagate property changes back
+            try copyPropertyScriptBytes(anf, &method_script_bytes, eval_ctx.script_bytes);
             for (anf.properties) |prop| {
                 if (method_env.get(prop.name)) |val| {
                     try env.put(prop.name, val);

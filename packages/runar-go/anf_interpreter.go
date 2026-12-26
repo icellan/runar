@@ -806,6 +806,8 @@ func anfEvalValue(
 
 	case "load_prop":
 		name, _ := value["name"].(string)
+		// F-0488: the property slot keeps the exact bytes update_prop left there.
+		anfAliasScriptBytes(scriptBytes, name, bindingName)
 		return env[name]
 
 	case "load_const":
@@ -968,12 +970,16 @@ func anfEvalValue(
 					// binding-name scope, so it gets its own side map, never the
 					// caller's; the raw stack bytes of each argument cross the
 					// boundary under the parameter's name.
+					// F-0488: so do the bytes of each property, in both directions.
 					callScriptBytes := make(map[string][]byte)
+					anfCopyPropertyScriptBytes(anf, scriptBytes, callScriptBytes)
 					for j, param := range m.Params {
 						if j < len(argVals) {
 							callEnv[param.Name] = argVals[j]
 							if b, ok := scriptBytes[argNames[j]]; ok {
 								callScriptBytes[param.Name] = b
+							} else {
+								delete(callScriptBytes, param.Name)
 							}
 						}
 					}
@@ -988,6 +994,7 @@ func anfEvalValue(
 						}
 					}
 					// Copy updated property values back to caller env
+					anfCopyPropertyScriptBytes(anf, callScriptBytes, scriptBytes)
 					for _, prop := range anf.Properties {
 						if v, ok := callEnv[prop.Name]; ok {
 							env[prop.Name] = v
@@ -1105,6 +1112,9 @@ func anfEvalValue(
 		newVal := env[valName]
 		env[propName] = newVal
 		stateDelta[propName] = newVal
+		// F-0488: the script renames the value's slot to the property; no
+		// re-encoding happens until the state is serialized at the end.
+		anfAliasScriptBytes(scriptBytes, valName, propName)
 		return nil
 
 	case "add_output":
@@ -2670,8 +2680,8 @@ func anfIsNumericByteOp(op, resultType string, left, right interface{}) bool {
 // every local rebind lowers to, an `if` adopting its taken arm's last value, a
 // `loop` adopting its body's. Without it a chained length-sensitive op
 // re-minimizes the aliased value and disagrees with the deployed script
-// (NEW-006). Mirrors the `rawSlots` marker 05-stack-lower.ts carries across the
-// same constructs.
+// (NEW-006). The same holds for update_prop and load_prop (F-0488): stack lowering
+// renames or copies the slot in every one of these cases, never an OP_BIN2NUM.
 //
 // CLEARS when the source has no entry: the alias target is a freshly pushed,
 // minimal value, so a stale entry left by an earlier binding of the SAME name
@@ -2681,6 +2691,18 @@ func anfAliasScriptBytes(scriptBytes map[string][]byte, from, to string) {
 		scriptBytes[to] = b
 	} else {
 		delete(scriptBytes, to)
+	}
+}
+
+// anfCopyPropertyScriptBytes copies (or clears) the raw stack bytes of every
+// property across a helper-call boundary.
+func anfCopyPropertyScriptBytes(anf *ANFProgram, from, to map[string][]byte) {
+	for _, prop := range anf.Properties {
+		if b, ok := from[prop.Name]; ok {
+			to[prop.Name] = b
+		} else {
+			delete(to, prop.Name)
+		}
 	}
 }
 

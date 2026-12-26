@@ -869,6 +869,9 @@ public final class AnfInterpreter {
                 return env.get(pname);
             }
             case "load_prop": {
+                // F-0488: the property slot keeps the exact bytes update_prop
+                // left there.
+                aliasScriptBytes(scriptBytes, (String) value.get("name"), bindingName);
                 return env.get((String) value.get("name"));
             }
             case "load_const": {
@@ -1111,6 +1114,9 @@ public final class AnfInterpreter {
                 Object newVal = env.get((String) value.get("value"));
                 env.put(pname, newVal);
                 stateDelta.put(pname, newVal);
+                // F-0488: the script renames the value's slot to the property;
+                // no re-encoding happens until the state is serialized at the end.
+                aliasScriptBytes(scriptBytes, (String) value.get("value"), pname);
                 return null;
             }
             case "add_output": {
@@ -1219,13 +1225,19 @@ public final class AnfInterpreter {
                 // binding-name scope, so it gets its own side map, never the
                 // caller's; the raw stack bytes of each argument cross the
                 // boundary under the parameter's name.
+                // F-0488: so do the bytes of each property, in both directions.
                 Map<String, byte[]> callScriptBytes = new HashMap<>();
+                for (Map<String, Object> p : listOfObjects(anf.get("properties"))) {
+                    byte[] raw = callerScriptBytes.get((String) p.get("name"));
+                    if (raw != null) callScriptBytes.put((String) p.get("name"), raw);
+                }
                 List<Map<String, Object>> params = listOfObjects(m.get("params"));
                 for (int i = 0; i < params.size() && i < argVals.size(); i++) {
                     String pname = (String) params.get(i).get("name");
                     callEnv.put(pname, argVals.get(i));
                     byte[] raw = callerScriptBytes.get(argNames.get(i));
                     if (raw != null) callScriptBytes.put(pname, raw);
+                    else callScriptBytes.remove(pname);
                 }
                 List<Map<String, Object>> body = listOfObjects(m.get("body"));
                 Map<String, Object> childDelta = new LinkedHashMap<>();
@@ -1246,6 +1258,9 @@ public final class AnfInterpreter {
                 // Mirror property mutations back into caller env
                 for (Map.Entry<String, Object> e : childDelta.entrySet()) {
                     callerEnv.put(e.getKey(), e.getValue());
+                    byte[] raw = callScriptBytes.get(e.getKey());
+                    if (raw != null) callerScriptBytes.put(e.getKey(), raw);
+                    else callerScriptBytes.remove(e.getKey());
                 }
                 if (!body.isEmpty()) {
                     return callEnv.get((String) body.get(body.size() - 1).get("name"));
@@ -1382,9 +1397,10 @@ public final class AnfInterpreter {
      * deployed script (NEW-006: {@code (4n ^ 4n)} is a 1-byte {@code 0x00} on
      * the stack but empty when re-minimised from {@code 0n}).
      *
-     * <p>Mirrors {@code aliasScriptBytes} in the TS SDK's anf-interpreter, and
-     * the {@code rawSlots} marker StackLower already carries across the same
-     * constructs.
+     * <p>The same holds for {@code update_prop} and {@code load_prop} (F-0488):
+     * StackLower renames or copies the stack slot in every one of these cases
+     * and never emits an OP_BIN2NUM. Mirrors {@code aliasScriptBytes} in the TS
+     * SDK's anf-interpreter.
      *
      * <p>CLEARS when the source has no entry: the alias target is then a
      * freshly pushed, minimal value, so a stale entry left by an earlier

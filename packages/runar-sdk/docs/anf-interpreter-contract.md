@@ -176,26 +176,32 @@ it from the numeric value. `2 << 8` leaves a 1-byte `0x00` on the stack; the
 minimal encoding of `0` is zero bytes, and `OP_AND`/`OP_OR`/`OP_XOR` abort on a
 width mismatch.
 
-Three ANF kinds produce a binding whose value IS another binding's stack slot.
-The side-map entry MUST follow the value across each of them, and MUST be
-CLEARED when the source has no entry (the slot then holds a freshly pushed,
-minimal value, and a stale entry from an earlier binding of the same name would
-be read as this slot's width — a silently wrong value rather than an abort):
+Five ANF kinds produce a name whose value IS another binding's stack slot. The
+side-map entry MUST follow the value across each of them, and MUST be CLEARED
+when the source has no entry (the slot then holds a freshly pushed, minimal
+value, and a stale entry from an earlier binding of the same name would be read
+as this slot's width — a silently wrong value rather than an abort):
 
 | alias | source of the bytes |
 |---|---|
 | `load_const` with value `"@ref:<name>"` — what every local rebind lowers to | `<name>` |
 | `if` | the LAST binding of the TAKEN branch |
 | `loop` | the LAST binding of the body |
+| `update_prop` | the binding it writes, stored under the property name (F-0488) |
+| `load_prop` | the property name (F-0488) |
 
-This mirrors `packages/runar-compiler/src/passes/05-stack-lower.ts`, which
-carries its own `rawSlots` marker across the same constructs.
+The bytes of every property also cross a `method_call` boundary, into the helper
+and back out.
 
-The rule stops at a PROPERTY: `lowerUpdateProp` brings the value to the top with
-`allowRaw` false, so the compiler emits `OP_BIN2NUM` and the property slot holds
-the MINIMAL encoding. An interpreter must therefore NOT carry a width through
-`update_prop` → `load_prop`; falling back to the value's minimal bytes there is
-the correct model.
+`packages/runar-compiler/src/passes/05-stack-lower.ts` renames or copies the
+stack slot in all five cases and emits no `OP_BIN2NUM`. So
+`this.v = x >> n; this.v = this.v + 1n;` with `x = 1`, `n = 1` aborts on chain:
+`OP_1ADD` refuses the one-byte `0x00`. An earlier version of this document said
+the property slot holds the minimal encoding. That was wrong; the spends in
+`src/__tests__/f0488-property-raw-bytes.test.ts` show it on the real engine.
+
+A width ends with the call. The continuation serializes each number at a fixed
+width and the next call reads it back through `OP_BIN2NUM`.
 
 ### Per-kind behaviour for the four ANF-only SDKs
 

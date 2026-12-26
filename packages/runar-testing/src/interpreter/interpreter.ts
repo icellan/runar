@@ -168,32 +168,16 @@ class Environment {
 }
 
 /**
- * A property slot holds the MINIMAL script-number encoding — always (NEW-007).
- *
- * `scriptBytes` carries a byte-array op's REAL, possibly NON-minimal stack
- * bytes so that a chained `& | ^ << >> ~` sees the operand's true WIDTH (PR
- * #141). That carry has one hard boundary: a PROPERTY. `lowerUpdateProp` in
- * `packages/runar-compiler/src/passes/05-stack-lower.ts` brings the value to
- * the top with `allowRaw` false, so the compiler emits `OP_BIN2NUM` and the
- * deployed property slot holds the minimal encoding.
- *
- * Dropping `scriptBytes` here is exactly that `OP_BIN2NUM`: `value` was
- * already decoded from the raw bytes, so the NUMBER is unchanged and only the
- * WIDTH a later byte-array op sees moves — from the raw buffer's width to the
- * minimal one. `(-25n << 3n) & -17n` leaves the 1-byte `0x80`; on-chain the
- * property that receives it is the EMPTY buffer, not `0x80`.
- *
- * The opposite fix — threading width THROUGH a property — is the one to avoid:
- * it would reintroduce NEW-006. See
- * `packages/runar-sdk/docs/anf-interpreter-contract.md`, "Raw stack bytes must
- * follow the value across an ALIAS", whose closing paragraph states this same
- * boundary for the seven ANF interpreters.
+ * The value a property holds once a call is over (F-0488). Within a call the
+ * property keeps the exact, possibly non-minimal bytes the method wrote,
+ * because the script only renames the stack slot. Between calls the state is
+ * serialized at a fixed width and read back through `OP_BIN2NUM`, so a width
+ * never outlives the call.
  */
-function bin2num(value: RunarValue): RunarValue {
-  if (value.kind === 'bigint' && value.scriptBytes !== undefined) {
-    return { kind: 'bigint', value: value.value };
-  }
-  return value;
+function committed(value: RunarValue): RunarValue {
+  return value.kind === 'bigint' && value.scriptBytes !== undefined
+    ? { kind: 'bigint', value: value.value }
+    : value;
 }
 
 /**
@@ -452,6 +436,7 @@ export class RunarInterpreter {
 
     try {
       const returnValue = this.executeStatements(method.body, env, contract.methods);
+      for (const [name, value] of this.props) this.props.set(name, committed(value));
       return { success: true, returnValue: returnValue ?? { kind: 'void' } };
     } catch (e) {
       this.props = propsBefore;
@@ -505,7 +490,7 @@ export class RunarInterpreter {
         if (stmt.target.kind === 'identifier') {
           env.set(stmt.target.name, value);
         } else if (stmt.target.kind === 'property_access') {
-          this.props.set(stmt.target.property, bin2num(value));
+          this.props.set(stmt.target.property, value);
         } else {
           throw new Error(`Cannot assign to expression of kind: ${stmt.target.kind}`);
         }
@@ -1973,7 +1958,7 @@ export class RunarInterpreter {
     if (expr.kind === 'identifier') {
       env.set(expr.name, value);
     } else if (expr.kind === 'property_access') {
-      this.props.set(expr.property, bin2num(value));
+      this.props.set(expr.property, value);
     } else {
       throw new Error(`Cannot assign to expression of kind: ${expr.kind}`);
     }

@@ -492,6 +492,8 @@ module Runar
           end
 
         when 'load_prop'
+          # F-0488: the property slot keeps the exact bytes update_prop left there.
+          alias_script_bytes(value['name'], binding_name) if binding_name
           env[value['name']]
 
         when 'load_const'
@@ -739,6 +741,9 @@ module Runar
           new_val = env[value['value']]
           env[value['name']]         = new_val
           state_delta[value['name']] = new_val
+          # F-0488: the script renames the value's slot to the property; no
+          # re-encoding happens until the state is serialized at the end.
+          alias_script_bytes(value['value'], value['name'])
           nil
 
         when 'add_output'
@@ -1403,10 +1408,19 @@ module Runar
         # caller's). F-0202: the raw stack bytes of each argument cross the
         # boundary under the parameter's name. Mirrors the TS +evalMethodCall+.
         saved_script_bytes = (Thread.current[:runar_script_bytes] ||= {})
+        # F-0488: so do the bytes of each property, in both directions.
         method_script_bytes = {}
+        Array(anf['properties']).each do |prop|
+          raw = saved_script_bytes[prop['name']]
+          method_script_bytes[prop['name']] = raw if raw
+        end
         params.each_with_index do |param, i|
           raw = saved_script_bytes[arg_names[i]]
-          method_script_bytes[param['name']] = raw if raw
+          if raw
+            method_script_bytes[param['name']] = raw
+          else
+            method_script_bytes.delete(param['name'])
+          end
         end
         Thread.current[:runar_script_bytes] = method_script_bytes
         begin
@@ -1430,6 +1444,13 @@ module Runar
         state_delta&.merge!(child_delta)
         if caller_env
           child_delta.each { |k, v| caller_env[k] = v }
+        end
+        child_delta.each_key do |k|
+          if method_script_bytes.key?(k)
+            saved_script_bytes[k] = method_script_bytes[k]
+          else
+            saved_script_bytes.delete(k)
+          end
         end
 
         body.empty? ? nil : new_env[body.last['name']]
@@ -2019,8 +2040,9 @@ module Runar
       # adopting its body's. Without this a chained length-sensitive op
       # re-minimises the aliased value and disagrees with the deployed script
       # (NEW-006: +2 << 8+ leaves a 1-byte +0x00+ on the stack but +[]+ when
-      # re-minimised from the integer 0). Mirrors the stack-lowering pass, which
-      # carries its +raw_slots+ marker across the same constructs.
+      # re-minimised from the integer 0). The same holds for +update_prop+ and
+      # +load_prop+ (F-0488): stack lowering renames or copies the stack slot in
+      # every one of these cases and never emits an OP_BIN2NUM.
       #
       # CLEARS when the source has no entry: the alias target is then a freshly
       # pushed, minimal value, so a stale entry left by an EARLIER binding of the
