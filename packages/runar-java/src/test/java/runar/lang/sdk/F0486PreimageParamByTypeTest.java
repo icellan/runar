@@ -28,9 +28,9 @@ import runar.compiler.Cli;
  *
  * <p>A param name is not part of the script, so {@code txPreimage} and
  * {@code pre} compile to one locking script and must give one transaction. The
- * {@code txPreimage} spelling is pinned to the TypeScript SDK's bytes, which the
- * real interpreter accepted, in {@code F0147ZeroMutableStatefulPreimagePushTest}.
- * Java has no script interpreter, so nothing here executes a script.
+ * single-input shapes are pinned to the TypeScript SDK's bytes, which the real
+ * interpreter accepted. The merge is only compared between the two names. Java
+ * has no script interpreter, so nothing here executes a script.
  */
 class F0486PreimageParamByTypeTest {
 
@@ -128,6 +128,18 @@ class F0486PreimageParamByTypeTest {
     void theParamNameDoesNotChangeTheTransaction(String shape) throws Exception {
         String named = run(shape, "txPreimage");
         assertEquals(named, run(shape, "pre"));
+
+        // The same call through the TypeScript SDK, whose MockProvider ran the
+        // scripts with @bsv/sdk Spend before it accepted the transaction.
+        String ts = switch (shape) {
+            case "call", "prepare" -> "29606a56407857d76d18d2239e79dc55da1a84f75f26d24c0a8db14c8d4f4d54";
+            case "terminal", "prepareTerminal" -> "88ba8a13b7253ee7039bc40641ce8288994ec6378f026cceb8dda9e25605269b";
+            default -> null; // merge: not built in TypeScript here
+        };
+        if (ts != null) {
+            assertEquals(ts, ScriptUtils.bytesToHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(ScriptUtils.hexToBytes(named))));
+        }
 
         // <preimage> <5> <method selector 0>: the preimage is in its declared
         // slot, once, and it is the preimage of input 0, not a stand-in.
