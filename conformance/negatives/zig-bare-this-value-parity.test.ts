@@ -319,15 +319,27 @@ class P extends StatefulSmartContract {
   },
 ];
 
-/** `this` is an ordinary name on these surfaces; a local called `this` is still `<this>`. */
-const NAMED_THIS: Record<string, string> = {
-  move: 'let this: Bigint = 5; contract.count = this;',
-  go: 'this := runar.Bigint(5)\n\tc.Count = this',
-  rs: 'let this: Bigint = 5; self.count = this;',
-  py: 'this: Bigint = 5\n        self.count = this',
-  zig: 'const this: i64 = 5; self.count = this;',
-  rb: 'this = 5\n    @count = this',
-};
+/**
+ * `this` is an ordinary name on these surfaces, and a parameter or local of
+ * that name is still `<this>`. Zig compiled each of these to a script that
+ * differs from the one for the same source with the name changed.
+ */
+interface Named {
+  ext: string;
+  /** Give the public method the parameter `name` of the integer type. */
+  param: (source: string, name: string) => string;
+  /** `name` bound to `x + 1`, then `use`. */
+  local: (name: string, use: string) => string;
+}
+
+const NAMED: Named[] = [
+  { ext: 'go', param: (s, n) => s.replace('Go()', `Go(${n} runar.Bigint)`), local: (n, u) => `${n} := x + 1\n\t${u}` },
+  { ext: 'rs', param: (s, n) => s.replace('go(&mut self)', `go(&mut self, ${n}: Bigint)`), local: (n, u) => `let ${n}: Bigint = x + 1; ${u}` },
+  { ext: 'py', param: (s, n) => s.replace('def go(self):', `def go(self, ${n}: Bigint):`), local: (n, u) => `${n}: Bigint = x + 1\n        ${u}` },
+  { ext: 'zig', param: (s, n) => s.replace('go(self: *P)', `go(self: *P, ${n}: i64)`), local: (n, u) => `const ${n}: i64 = x + 1; ${u}` },
+  { ext: 'move', param: (s, n) => s.replace('go(contract: &mut P)', `go(contract: &mut P, ${n}: Bigint)`), local: (n, u) => `let ${n}: Bigint = x + 1; ${u}` },
+  { ext: 'rb', param: (s, n) => s.replace('runar_public\n  def go', `runar_public ${n}: Bigint\n  def go(${n})`), local: (n, u) => `${n} = x + 1\n    ${u}` },
+];
 
 describe('a bare `this` used as a value (seven tiers)', () => {
   it('has all seven tiers', () => {
@@ -355,9 +367,33 @@ describe('a bare `this` used as a value (seven tiers)', () => {
     }, 900_000);
   }
 
-  for (const [ext, body] of Object.entries(NAMED_THIS)) {
-    it(`.runar.${ext} refuses a local named this`, () => {
-      expectRefused(put(ext, SURFACES.find((s) => s.ext === ext)!.wrap(body)));
-    }, 900_000);
+  for (const named of NAMED) {
+    const s = SURFACES.find((c) => c.ext === named.ext)!;
+    const uses: [string, (name: string) => string][] = [
+      ['written to a property', (v) => `${s.count} = ${v}${s.end}`],
+      ['passed to a helper', (v) => `${s.bump}(${v})${s.end}\n        ${s.count} = 0${s.end}`],
+    ];
+    for (const [use, stmt] of uses) {
+      // Python and Ruby statements are newline-separated at their own indent.
+      const body = (v: string) => stmt(v).replace('\n        ', named.ext === 'rb' ? '\n    ' : '\n        ');
+
+      it(`.runar.${s.ext} refuses a parameter named this, ${use}`, () => {
+        expectOneScript(put(s.ext, named.param(s.wrap(body('that')), 'that')));
+        expectRefused(put(s.ext, named.param(s.wrap(body('this')), 'this')));
+      }, 900_000);
+
+      it(`.runar.${s.ext} refuses a local named this, ${use}`, () => {
+        const source = (v: string) => named.param(s.wrap(named.local(v, body(v))), 'x');
+        expectOneScript(put(s.ext, source('that')));
+        expectRefused(put(s.ext, source('this')));
+      }, 900_000);
+    }
   }
+
+  it('.runar.sol refuses a parameter named this', () => {
+    const s = SURFACES.find((c) => c.ext === 'sol')!;
+    const source = (v: string) => s.wrap(`count = ${v};`).replace('go()', `go(int ${v})`);
+    expectOneScript(put('sol', source('that')));
+    expectRefused(put('sol', source('this')));
+  }, 900_000);
 });
