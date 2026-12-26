@@ -18,6 +18,8 @@ import runar.compiler.frontend.ParserDispatch;
  * a write in a called method are each refused once, on their own line; a parameter
  * assigned over an initializer and a write to a shadowing local are accepted.
  *
+ * <p>An output intrinsic reached from the constructor and a second constructor are refused; a
+ * <p>.runar.sol local that hides a property is accepted.
  * <p>What it does not prove: the other tiers, the other surfaces and the compiled bytes
  * (conformance/negatives/constructor-write-ignored-parity.test.ts).
  */
@@ -131,6 +133,36 @@ class ConstructorWriteIgnoredTest {
     @Test
     void honouredConstructorWritesAreAccepted() throws Exception {
         assertEquals(List.of(), validate(ACCEPTED));
+    }
+
+    @Test
+    void constructorOutputsAreRefused() throws Exception {
+        String source = SRC.replace("BODY", "this.addOutput(1000n, k, c);\n    this.reset();")
+            .replace("private reset(): void { this.c = 5n; }", "private reset(): void { this.addDataOutput(0n, '6a'); }");
+        List<String> errors = Validate.runCollecting(ParserDispatch.parse(source, "P.runar.ts")).errors();
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.stream().anyMatch(e -> e.contains("P.runar.ts:9:") && e.contains(
+            "The constructor's call to 'addOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.")), errors.toString());
+        assertTrue(errors.stream().anyMatch(e -> e.contains("P.runar.ts:10:") && e.contains(
+            "The constructor's call to 'addDataOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.")), errors.toString());
+    }
+
+    @Test
+    void aSecondConstructorIsRefused() throws Exception {
+        String[][] cases = {
+            {"sol", "pragma runar ^0.1.0;\ncontract P is SmartContract {\n    int immutable k;\n    int immutable c = 7;\n    constructor(int _k) { k = _k; int c = 1; c = 2; }\n    function m(int x) public { require(x == k + c); }\n}\n", "    constructor(int _k) { k = _k; int c = 1; c = 2; }\n"},
+            {"py", "from runar import SmartContract, Bigint, public, assert_\n\nclass P(SmartContract):\n    k: Bigint\n\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n\n    @public\n    def m(self, x: Bigint):\n        assert_(x == self.k)\n", "    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n"},
+            {"rb", "require 'runar'\n\nclass P < Runar::SmartContract\n  prop :k, Bigint\n\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n  runar_public x: Bigint\n  def m(x)\n    assert x == @k\n  end\nend\n", "  def initialize(k)\n    super(k)\n    @k = k\n  end\n"},
+            {"zig", "const runar = @import(\"runar\");\n\npub const P = struct {\n    pub const Contract = runar.SmartContract;\n\n    k: i64,\n\n    pub fn init(k: i64) P { return .{ .k = k }; }\n    pub fn m(self: *const P, x: i64) void { runar.assert(x == self.k); }\n};\n", "    pub fn init(k: i64) P { return .{ .k = k }; }\n"},
+        };
+        for (String[] c : cases) {
+            String file = "P.runar." + c[0];
+            // The .runar.sol source also writes a local that hides a property.
+            assertEquals(List.of(), Validate.runCollecting(ParserDispatch.parse(c[1], file)).errors());
+            String twice = c[1].replace(c[2], c[2] + c[2]);
+            String msg = assertThrows(Exception.class, () -> ParserDispatch.parse(twice, file)).getMessage();
+            assertEquals(2, msg.split("duplicate constructor", -1).length, msg);
+        }
     }
 
     @Test

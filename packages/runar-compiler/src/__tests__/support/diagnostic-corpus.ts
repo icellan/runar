@@ -114,7 +114,28 @@ export class Neg extends StatefulSmartContract {
 `,
   },
   {
-    target: 'would be ignored: the constructor body is not compiled',
+    target: 'so it cannot add an output',
+    name: 'constructor-add-output',
+    source: `import { StatefulSmartContract, assert } from 'runar-lang';
+
+export class Neg extends StatefulSmartContract {
+  count: bigint;
+
+  constructor(count: bigint) {
+    super(count);
+    this.count = count;
+    this.addOutput(1000n, count);
+  }
+
+  public go(x: bigint) {
+    this.count = this.count + x;
+    assert(x > 0n);
+  }
+}
+`,
+  },
+  {
+    target: 'only a top-level assignment of a constructor parameter to a property sets a value',
     name: 'constructor-literal-over-initializer',
     source: `import { StatefulSmartContract, assert } from 'runar-lang';
 

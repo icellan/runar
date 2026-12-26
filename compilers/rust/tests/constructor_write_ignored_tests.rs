@@ -6,6 +6,8 @@
 //! What this proves, for this tier: a literal, a conditional write, a parameter write and
 //! a write in a called method are each refused once, on their own line; a parameter
 //! assigned over an initializer and a write to a shadowing local are accepted.
+//! An output intrinsic reached from the constructor and a second constructor are refused; a
+//! .runar.sol local that hides a property is accepted.
 //! What it does not prove: the other tiers, the other surfaces and the compiled bytes
 //! (conformance/negatives/constructor-write-ignored-parity.test.ts).
 
@@ -119,4 +121,33 @@ fn honoured_constructor_writes_are_accepted() {
 fn other_statements_in_init_are_refused() {
     assert_eq!(diagnostics(GO, "P.runar.go"), [(13, INIT.to_string()), (14, INIT.to_string())]);
     assert_eq!(diagnostics(RS, "P.runar.rs"), [(12, INIT.to_string()), (13, INIT.to_string())]);
+}
+
+#[test]
+fn constructor_outputs_are_refused() {
+    let source = SRC.replace("BODY", "this.addOutput(1000n, k, c);\n    this.reset();").replace("private reset(): void { this.c = 5n; }", "private reset(): void { this.addDataOutput(0n, '6a'); }");
+    assert_eq!(
+        diagnostics(&source, "P.runar.ts"),
+        [
+            (9, "The constructor's call to 'addOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.".to_string()),
+            (10, "The constructor's call to 'addDataOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_second_constructor_is_refused() {
+    for (ext, source, ctor) in [
+        ("sol", "pragma runar ^0.1.0;\ncontract P is SmartContract {\n    int immutable k;\n    int immutable c = 7;\n    constructor(int _k) { k = _k; int c = 1; c = 2; }\n    function m(int x) public { require(x == k + c); }\n}\n", "    constructor(int _k) { k = _k; int c = 1; c = 2; }\n"),
+        ("py", "from runar import SmartContract, Bigint, public, assert_\n\nclass P(SmartContract):\n    k: Bigint\n\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n\n    @public\n    def m(self, x: Bigint):\n        assert_(x == self.k)\n", "    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n"),
+        ("rb", "require 'runar'\n\nclass P < Runar::SmartContract\n  prop :k, Bigint\n\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n  runar_public x: Bigint\n  def m(x)\n    assert x == @k\n  end\nend\n", "  def initialize(k)\n    super(k)\n    @k = k\n  end\n"),
+        ("zig", "const runar = @import(\"runar\");\n\npub const P = struct {\n    pub const Contract = runar.SmartContract;\n\n    k: i64,\n\n    pub fn init(k: i64) P { return .{ .k = k }; }\n    pub fn m(self: *const P, x: i64) void { runar.assert(x == self.k); }\n};\n", "    pub fn init(k: i64) P { return .{ .k = k }; }\n"),
+    ] {
+        let file = format!("P.runar.{ext}");
+        // The .runar.sol source also writes a local that hides a property.
+        assert!(diagnostics(source, &file).is_empty());
+        let res = parse_source(&source.replace(ctor, &ctor.repeat(2)), Some(&file));
+        let messages: Vec<_> = res.errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["duplicate constructor"], "{file}");
+    }
 }

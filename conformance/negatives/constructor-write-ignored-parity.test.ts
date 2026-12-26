@@ -46,6 +46,8 @@ interface Row {
   ext: string;
   source: string;
   want: string;
+  /** What a tier says where it differs from `want`, by tier id. */
+  tierWant?: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -364,7 +366,61 @@ const INIT_ROWS: Row[] = [
   rs('RsPubInit', 'if true { self.c = 5; }', '', 'pub fn'),
 ];
 
-const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS];
+// ---------------------------------------------------------------------------
+// Shapes that one tier alone used to accept, a second constructor, and output
+// intrinsics
+// ---------------------------------------------------------------------------
+
+const LOOP_BOUND = 'For loop bound must be a compile-time constant (literal or const variable)';
+const LOOP_START = 'Cannot determine loop start at compile time.';
+const DUPLICATE = 'duplicate constructor';
+const outputSentence = (name: string) =>
+  `The constructor's call to '${name}' would be ignored: the constructor body is not compiled into the locking script, ` +
+  'so it cannot add an output. Add the output in a public method.';
+const want = (row: Row, sentence: string, tierWant?: Record<string, string>): Row => ({ ...row, want: sentence, tierWant });
+
+const REVIEW_ROWS: Row[] = [
+  // The Zig AST keeps a loop's start and bound as integers, so that tier names
+  // the header instead of the write.
+  want(ts('LoopBoundWritesArgument', 'for (let i = 0n; i < c--; i++) { let t = i; } this.c = c;', 'c', FED), LOOP_BOUND),
+  want(ts('LoopBoundWritesProperty', 'for (let i = 0n; i < this.c++; i++) { let t = i; }', 'c'), LOOP_BOUND),
+  want(ts('LoopStartWritesProperty', 'for (let i = this.c++; i < 2n; i++) { let t = i; }', 'c'), ctorSentence('c'), { zig: LOOP_START }),
+  // A method named without calling it.
+  want(rb('RbBareHelper', 'setup\n  end\n\n  def setup\n    @c = 5'), "Undefined variable 'setup'"),
+  want(ts('BareHelper', 'setup;', 'c', { members: '  private setup(): void { this.c = 5n; }' }), "Undefined variable 'setup'"),
+  // The local `c` hides the property only after its declaration.
+  sol('SolWriteBeforeLocal', 'c = 5; int c = 1; c = 2;'),
+  sol('SolThisAfterLocal', 'int c = 1; this.c = 2;'),
+  // Two constructors: one of them, with everything it assigns, was dropped.
+  want(ts('TwoConstructors', 'this.c = c; } constructor(c: bigint) { super(c); this.c = c;', 'c', FED), DUPLICATE, {
+    rust: 'DuplicateConstructor', // from its TypeScript parser library
+  }),
+  want(sol('SolTwoConstructors', '} constructor(int _k) { k = _k;'), DUPLICATE),
+  want(py('PyTwoConstructors', 'pass\n\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k'), DUPLICATE),
+  want(rb('RbTwoConstructors', 'end\n\n  def initialize(k)\n    super(k)\n    @k = k'), DUPLICATE),
+  want(java('JavaTwoConstructors', '} JavaTwoConstructors(Bigint k) { super(k); this.k = k;'), 'JavaTwoConstructors has more than one constructor'),
+  ...['pub fn', 'fn'].map((kw, i) =>
+    want(
+      zig(`ZigTwoConstructors${i}`, `return .{ .k = k }; } pub fn init(k: i64) ZigTwoConstructors${i} { return .{ .k = k };`, 'c', kw),
+      DUPLICATE,
+    ),
+  ),
+  // Outputs added in a constructor, directly or in a method it calls.
+  want(ts('AddOutput', 'this.addOutput(1000n, 1n);', 'c'), outputSentence('addOutput')),
+  want(ts('AddOutputInIf', 'if (1n > 0n) { this.addOutput(1000n, 1n); }', 'c'), outputSentence('addOutput')),
+  want(ts('AddRawOutput', "this.addRawOutput(1000n, '6a');", 'c'), outputSentence('addRawOutput')),
+  want(ts('AddDataOutput', "this.addDataOutput(0n, '6a');", 'c'), outputSentence('addDataOutput')),
+  want(
+    ts('AddOutputInHelper', 'this.out();', 'c', { members: "  private out(): void { this.addDataOutput(0n, '6a'); }" }),
+    outputSentence('addDataOutput'),
+  ),
+  want(sol('SolAddOutput', 'this.addDataOutput(0, 0x6a);'), outputSentence('addDataOutput')),
+  want(py('PyAddOutput', "self.add_data_output(0, '6a')"), outputSentence('addDataOutput')),
+  want(rb('RbAddOutput', "self.add_data_output(0, '6a')"), outputSentence('addDataOutput')),
+  want(java('JavaAddOutput', 'this.addDataOutput(Bigint.ZERO, ByteString.fromHex("6a"));'), outputSentence('addDataOutput')),
+];
+
+const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS, ...REVIEW_ROWS];
 
 // ---------------------------------------------------------------------------
 // Controls: the honoured forms, with the value in the script
@@ -401,7 +457,8 @@ const CONTROLS: Array<{ id: string; ext: string; source: string; hex: string }> 
   },
   // The parameter `_k` is named like the property once its underscore is gone,
   // and Solidity writes the property bare.
-  ...['k = _k;', 'require(_k > 0); k = _k;'].map((ctor, i) => ({
+  // The last one writes a local that hides the property `c`.
+  ...['k = _k;', 'require(_k > 0); k = _k;', 'k = _k; int c = 1; c = 2; c++;'].map((ctor, i) => ({
     id: `SolPlain${i}`,
     ext: 'sol',
     source: `pragma runar ^0.1.0;
@@ -448,30 +505,58 @@ pub const ${id} = struct {
       hex,
     })),
   ),
-  {
-    id: 'GoInit',
+  // `Init` and `init` are one name to Rúnar.
+  ...['init', 'Init'].map((name, i) => ({
+    id: `GoInit${i}`,
     ext: 'go',
     source: `package contract
 
 import "github.com/icellan/runar/packages/runar-go"
 
-type GoInit struct {
+type GoInit${i} struct {
 	runar.SmartContract
 	C runar.Int \`runar:"readonly"\`
 	K runar.Int \`runar:"readonly"\`
 }
 
-func (c *GoInit) init() {
+func (c *GoInit${i}) ${name}() {
 	c.C = 5
 	c.C = 7
 }
 
-func (c *GoInit) M(x runar.Int, y runar.Int) {
+func (c *GoInit${i}) M(x runar.Int, y runar.Int) {
 	runar.Assert(x == c.C)
 	runar.Assert(y == c.K)
 }
 `,
     hex: BAKED,
+  })),
+  // `init` is an ordinary function on .runar.move.
+  {
+    id: 'MovePublicInit',
+    ext: 'move',
+    source: `module MovePublicInit {
+    struct MovePublicInit { k: bigint }
+
+    public fun m(contract: &MovePublicInit, x: bigint) { assert!(x == contract.k, 0); }
+
+    public fun init(contract: &MovePublicInit, x: bigint) { assert!(x == 5, 0); }
+}
+`,
+    hex: '76009c6375009c67519d559c68',
+  },
+  {
+    id: 'MovePrivateInit',
+    ext: 'move',
+    source: `module MovePrivateInit {
+    struct MovePrivateInit { k: bigint }
+
+    fun init(contract: &MovePrivateInit, x: bigint) { assert!(x == contract.k, 0); }
+
+    public fun m(contract: &MovePrivateInit, x: bigint) { init(contract, x); assert!(x > 5, 0); }
+}
+`,
+    hex: '76009d55a0',
   },
   ...['fn', 'pub fn'].map((kw, i) => ({
     id: `RsInit${i}`,
@@ -527,7 +612,7 @@ describe('a constructor or init() write that would be ignored is refused in ever
         it(`refuses ${row.id}.runar.${row.ext}`, () => {
           const { verdict, diag } = judge(tier, write(row));
           expect(verdict).toBe('rejected');
-          expect(flat(diag)).toContain(row.want);
+          expect(flat(diag)).toContain(row.tierWant?.[tier.id] ?? row.want);
         }, tier.timeoutMs);
       }
       for (const c of CONTROLS) {

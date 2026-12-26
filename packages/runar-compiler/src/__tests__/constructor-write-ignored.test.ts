@@ -7,6 +7,8 @@
  * What this proves, for this tier: a literal, a conditional write, a parameter write and
  * a write in a called method are each refused once, on their own line; a parameter
  * assigned over an initializer and a write to a shadowing local are accepted.
+ * An output intrinsic reached from the constructor and a second constructor are refused; a
+ * .runar.sol local that hides a property is accepted.
  * What it does not prove: the other tiers, the other surfaces and the compiled bytes
  * (conformance/negatives/constructor-write-ignored-parity.test.ts).
  */
@@ -110,6 +112,28 @@ describe('ignored constructor writes', () => {
 
   it('do not include a parameter over an initializer or a shadowing local', () => {
     expect(diagnostics(SRC.replace('BODY', ACCEPTED), 'P.runar.ts')).toEqual([]);
+  });
+
+  it('include an output intrinsic, also in a called method', () => {
+    const source = SRC.replace('BODY', "this.addOutput(1000n, k, c);\n    this.reset();").replace(
+      "private reset(): void { this.c = 5n; }",
+      "private reset(): void { this.addDataOutput(0n, '6a'); }",
+    );
+    expect(diagnostics(source, 'P.runar.ts')).toEqual([
+      [9, "The constructor's call to 'addOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method."],
+      [10, "The constructor's call to 'addDataOutput' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method."],
+    ]);
+  });
+
+  it('do not include a .runar.sol local that hides a property; a second constructor is refused', () => {
+    expect(diagnostics("pragma runar ^0.1.0;\ncontract P is SmartContract {\n    int immutable k;\n    int immutable c = 7;\n    constructor(int _k) { k = _k; int c = 1; c = 2; }\n    function m(int x) public { require(x == k + c); }\n}\n", 'P.runar.sol')).toEqual([]);
+    expect(diagnostics("pragma runar ^0.1.0;\ncontract P is SmartContract {\n    int immutable k;\n    int immutable c = 7;\n    constructor(int _k) { k = _k; int c = 1; c = 2; }\n    constructor(int _k) { k = _k; int c = 1; c = 2; }\n    function m(int x) public { require(x == k + c); }\n}\n", 'P.runar.sol').map((d) => d[1])).toEqual(['duplicate constructor']);
+    expect(diagnostics("from runar import SmartContract, Bigint, public, assert_\n\nclass P(SmartContract):\n    k: Bigint\n\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n\n    @public\n    def m(self, x: Bigint):\n        assert_(x == self.k)\n", 'P.runar.py')).toEqual([]);
+    expect(diagnostics("from runar import SmartContract, Bigint, public, assert_\n\nclass P(SmartContract):\n    k: Bigint\n\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n    def __init__(self, k: Bigint):\n        super().__init__(k)\n        self.k = k\n\n    @public\n    def m(self, x: Bigint):\n        assert_(x == self.k)\n", 'P.runar.py').map((d) => d[1])).toEqual(['duplicate constructor']);
+    expect(diagnostics("require 'runar'\n\nclass P < Runar::SmartContract\n  prop :k, Bigint\n\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n  runar_public x: Bigint\n  def m(x)\n    assert x == @k\n  end\nend\n", 'P.runar.rb')).toEqual([]);
+    expect(diagnostics("require 'runar'\n\nclass P < Runar::SmartContract\n  prop :k, Bigint\n\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n  def initialize(k)\n    super(k)\n    @k = k\n  end\n\n  runar_public x: Bigint\n  def m(x)\n    assert x == @k\n  end\nend\n", 'P.runar.rb').map((d) => d[1])).toEqual(['duplicate constructor']);
+    expect(diagnostics("const runar = @import(\"runar\");\n\npub const P = struct {\n    pub const Contract = runar.SmartContract;\n\n    k: i64,\n\n    pub fn init(k: i64) P { return .{ .k = k }; }\n    pub fn m(self: *const P, x: i64) void { runar.assert(x == self.k); }\n};\n", 'P.runar.zig')).toEqual([]);
+    expect(diagnostics("const runar = @import(\"runar\");\n\npub const P = struct {\n    pub const Contract = runar.SmartContract;\n\n    k: i64,\n\n    pub fn init(k: i64) P { return .{ .k = k }; }\n    pub fn init(k: i64) P { return .{ .k = k }; }\n    pub fn m(self: *const P, x: i64) void { runar.assert(x == self.k); }\n};\n", 'P.runar.zig').map((d) => d[1])).toEqual(['duplicate constructor']);
   });
 
   it('cover init() on .runar.go and .runar.rs', () => {
