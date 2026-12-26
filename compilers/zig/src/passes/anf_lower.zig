@@ -2003,8 +2003,9 @@ const ArrayPlanner = array_locals.Planner(struct {
     }
 });
 
-/// The plan for one body's array locals.
+/// The plan for one body's array locals. A body without any allocates nothing.
 fn planArrays(allocator: Allocator, body: []const Statement, bound_params: []const []const u8) Allocator.Error!*const array_locals.Plan {
+    if (!array_locals.bindsArrayLiteral(body)) return &EMPTY_ARRAY_PLAN;
     const plan = try allocator.create(array_locals.Plan);
     plan.* = try ArrayPlanner.plan(allocator, body, bound_params);
     return plan;

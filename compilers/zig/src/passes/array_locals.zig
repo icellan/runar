@@ -83,6 +83,31 @@ fn anyRead(reads: []const Event, name: []const u8, ctx: anytype, comptime pred: 
     return false;
 }
 
+/// Whether any local is bound to an array literal. Without one no local holds an
+/// array, and the plan is empty.
+pub fn bindsArrayLiteral(body: []const Statement) bool {
+    for (body) |stmt| {
+        const found = switch (stmt) {
+            .const_decl => |d| holdsArrayLiteral(d.value),
+            .let_decl => |d| if (d.value) |v| holdsArrayLiteral(v) else false,
+            .assign => |a| holdsArrayLiteral(a.value),
+            .if_stmt => |s| bindsArrayLiteral(s.then_body) or bindsArrayLiteral(s.else_body orelse &.{}),
+            .for_stmt => |s| bindsArrayLiteral(s.body),
+            .assert_stmt, .expr_stmt, .return_stmt => false,
+        };
+        if (found) return true;
+    }
+    return false;
+}
+
+fn holdsArrayLiteral(expr: Expression) bool {
+    return switch (expr) {
+        .array_literal => true,
+        .ternary => |t| holdsArrayLiteral(t.then_expr) or holdsArrayLiteral(t.else_expr),
+        else => false,
+    };
+}
+
 /// `lower` supplies pass 4's own `collectReads` and `endsWithReturn`, so the
 /// plan and the lowering agree on what is a read and which `if` absorbs the
 /// statements after it.
