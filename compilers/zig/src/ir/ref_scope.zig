@@ -283,34 +283,76 @@ fn collectWrites(
     }
 }
 
-fn collectNames(
-    a: Allocator,
-    bindings: []const types.ANFBinding,
-    values: *Scope,
-    this_refs: *Scope,
-    calls: *std.ArrayListUnmanaged(types.ANFBinding),
-) Error!void {
-    for (bindings) |b| {
-        switch (b.value) {
-            .load_const => |v| if (v.value == .string and std.mem.eql(u8, v.value.string, "@this")) {
-                try this_refs.put(a, b.name, {});
-                continue;
-            },
-            .method_call => try calls.append(a, b),
-            .@"if" => |iv| {
-                for (iv.results) |r| try values.put(a, r, {});
-                try collectNames(a, iv.then, values, this_refs, calls);
-                try collectNames(a, iv.@"else", values, this_refs, calls);
-            },
-            .loop => |lp| {
-                try values.put(a, lp.iter_var, {});
-                try collectNames(a, lp.body, values, this_refs, calls);
-            },
-            else => {},
-        }
-        try values.put(a, b.name, {});
+const MethodNames = struct {
+    /// Where each value is bound: n / -n for the then / else arm of the n-th `if`.
+    values: std.StringHashMapUnmanaged(std.ArrayListUnmanaged([]const i64)) = .empty,
+    this_refs: Scope = .empty,
+    calls: std.ArrayListUnmanaged(ObjectUse) = .empty,
+    ifs: i64 = 0,
+
+    /// `own_load`: the first call after an `@this` load of its object in its block.
+    const ObjectUse = struct { binding: []const u8, object: []const u8, arms: []const i64, own_load: bool };
+
+    fn addValue(self: *MethodNames, a: Allocator, name: []const u8, arms: []const i64) Error!void {
+        const gop = try self.values.getOrPut(a, name);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        try gop.value_ptr.append(a, arms);
     }
-}
+
+    fn collect(self: *MethodNames, a: Allocator, bindings: []const types.ANFBinding, arms: []const i64) Error!void {
+        var loads: Scope = .empty; // `@this` loads of this block that no call used yet
+        for (bindings) |b| {
+            switch (b.value) {
+                .load_const => |v| if (v.value == .string and std.mem.eql(u8, v.value.string, "@this")) {
+                    try self.this_refs.put(a, b.name, {});
+                    try loads.put(a, b.name, {});
+                    continue;
+                },
+                .method_call => |mc| {
+                    const own_load = loads.remove(mc.object);
+                    try self.calls.append(a, .{ .binding = b.name, .object = mc.object, .arms = arms, .own_load = own_load });
+                },
+                .@"if" => |iv| {
+                    self.ifs += 1;
+                    const arm = self.ifs;
+                    for (iv.results) |r| try self.addValue(a, r, arms);
+                    try self.collect(a, iv.then, try inArm(a, arms, arm));
+                    try self.collect(a, iv.@"else", try inArm(a, arms, -arm));
+                },
+                .loop => |lp| {
+                    try self.addValue(a, lp.iter_var, arms);
+                    try self.collect(a, lp.body, arms);
+                },
+                else => {},
+            }
+            try self.addValue(a, b.name, arms);
+            _ = loads.remove(b.name);
+        }
+    }
+
+    fn inArm(a: Allocator, arms: []const i64, arm: i64) Error![]const i64 {
+        const out = try a.alloc(i64, arms.len + 1);
+        @memcpy(out[0..arms.len], arms);
+        out[arms.len] = arm;
+        return out;
+    }
+
+    fn accepts(self: *const MethodNames, call: ObjectUse) bool {
+        if (!self.this_refs.contains(call.object)) return false;
+        const values = self.values.get(call.object) orelse return true;
+        for (values.items) |at| {
+            if (!call.own_load or !inOtherArm(at, call.arms)) return false;
+        }
+        return true;
+    }
+
+    fn inOtherArm(at: []const i64, arms: []const i64) bool {
+        for (at) |x| {
+            if (std.mem.indexOfScalar(i64, arms, -x) != null) return true;
+        }
+        return false;
+    }
+};
 
 /// S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
 /// else, in its method. The object has no runtime value, so lowering drops the slot
@@ -319,6 +361,9 @@ fn collectNames(
 /// dropped its caller's value. An object that names nothing in the whole program
 /// matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
 /// with `_`, as unnamed and implicit slots do. The constructor is exempt.
+/// One value of the name is allowed: a binding in the other arm of an `if` around the
+/// call, when the call is the first one after an `@this` load in its own block. The
+/// frontends number both arms from the same temporary, and the drop then takes that load.
 /// Run again on the optimized program, which has bindings the EC optimizer named.
 pub fn checkObjects(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -350,19 +395,16 @@ const Offender = struct { method: []const u8, binding: []const u8, object: []con
 
 /// Adds the method's names to `taken`, and its calls whose object is not `@this` only to `out`.
 fn methodCallOffenders(a: Allocator, m: types.ANFMethod, taken: *Scope, out: *std.ArrayListUnmanaged(Offender)) Error!void {
-    var values: Scope = .empty;
-    var this_refs: Scope = .empty;
-    var calls: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
-    for (m.params) |p| try values.put(a, p.name, {});
-    try collectNames(a, methodBindings(m), &values, &this_refs, &calls);
-    for ([_]*const Scope{ &values, &this_refs }) |names| {
-        var it = names.keyIterator();
-        while (it.next()) |n| try taken.put(a, n.*, {});
-    }
-    for (calls.items) |b| {
-        const object = b.value.method_call.object;
-        if (this_refs.contains(object) and !values.contains(object)) continue;
-        try out.append(a, .{ .method = m.name, .binding = b.name, .object = object });
+    var names: MethodNames = .{};
+    for (m.params) |p| try names.addValue(a, p.name, &.{});
+    try names.collect(a, methodBindings(m), &.{});
+    var value_names = names.values.keyIterator();
+    while (value_names.next()) |n| try taken.put(a, n.*, {});
+    var this_names = names.this_refs.keyIterator();
+    while (this_names.next()) |n| try taken.put(a, n.*, {});
+    for (names.calls.items) |c| {
+        if (names.accepts(c)) continue;
+        try out.append(a, .{ .method = m.name, .binding = c.binding, .object = c.object });
     }
 }
 

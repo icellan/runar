@@ -246,6 +246,9 @@ module RunarCompiler
       # dropped its caller's value. An object that names nothing in the whole program
       # matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
       # with `_`, as unnamed and implicit slots do. The constructor is exempt.
+      # One value of the name is allowed: a binding in the other arm of an `if` around the
+      # call, when the call is the first one after an `@this` load in its own block. The
+      # frontends number both arms from the same temporary, and the drop then takes that load.
       # Run again on the optimized program, which has bindings the EC optimizer named.
       def self.assert_method_call_objects!(program)
         props = Set.new(program.properties.map(&:name))
@@ -259,23 +262,43 @@ module RunarCompiler
 
       # Adds the method's names to +taken+; returns its calls whose object is not `@this` only.
       def self.method_call_offenders(method, taken)
-        values = Set.new((method.params || []).map(&:name))
+        # Where each value is bound: n / -n for the then / else arm of the n-th `if`.
+        values = Hash.new { |h, k| h[k] = [] }
+        (method.params || []).each { |p| values[p.name] << [] }
+        ifs = 0
         this_refs = Set.new
         calls = []
-        walk = lambda do |bindings|
+        walk = lambda do |bindings, arms|
+          loads = Set.new # `@this` loads of this block that no call used yet
           (bindings || []).each do |b|
             v = b.value
-            (v.kind == "load_const" && v.const_string == "@this" ? this_refs : values) << b.name
-            calls << [b.name, v.object] if v.kind == "method_call"
-            values.merge(v.results || []) if v.kind == "if"
-            values << v.iter_var if v.kind == "loop"
-            [v.then, v.else_, v.body].each { |n| walk.call(n) }
+            case v.kind
+            when "method_call"
+              calls << [b.name, v.object, arms, !loads.delete?(v.object).nil?]
+            when "if"
+              arm = (ifs += 1)
+              (v.results || []).each { |r| values[r] << arms }
+              walk.call(v.then, arms + [arm])
+              walk.call(v.else_, arms + [-arm])
+            when "loop"
+              values[v.iter_var] << arms
+              walk.call(v.body, arms)
+            end
+            if v.kind == "load_const" && v.const_string == "@this"
+              this_refs << b.name
+              loads << b.name
+            else
+              values[b.name] << arms
+              loads.delete(b.name)
+            end
           end
         end
-        walk.call(method.body)
-        taken.merge(values).merge(this_refs)
-        calls.reject { |_, object| this_refs.include?(object) && !values.include?(object) }
-             .map { |name, object| [method.name, name, object.to_s] }
+        walk.call(method.body, [])
+        taken.merge(values.keys).merge(this_refs)
+        calls.reject do |_, object, arms, own_load|
+          this_refs.include?(object) &&
+            values.fetch(object, []).all? { |at| own_load && at.any? { |a| arms.include?(-a) } }
+        end.map { |name, object, _, _| [method.name, name, object.to_s] }
       end
 
       # S3, S2, then S4, methods in program order; the first refusal wins. Run after

@@ -297,36 +297,58 @@ export function methodCallObjectMessage(method: string, binding: string, object:
  * dropped its caller's value. An object that names nothing in the whole program
  * matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
  * with `_`, as unnamed and implicit slots do. The constructor is exempt.
+ * One value of the name is allowed: a binding in the other arm of an `if` around the
+ * call, when the call is the first one after an `@this` load in its own block. The
+ * frontends number both arms from the same temporary, and the drop then takes that load.
  * Run again on the optimized program, which has bindings the EC optimizer named.
  */
 export function assertIrMethodCallObjects(program: ANFProgram): void {
-  const calls: Array<{ method: string; name: string; object: string; self: Set<string>; values: Set<string> }> = [];
+  const calls: Array<{ method: string; name: string; object: string; ok: () => boolean }> = [];
   const taken = new Set(program.properties.map((p) => p.name));
   for (const m of program.methods) {
     if (m.name === 'constructor') continue;
-    const values = new Set(m.params.map((p) => p.name));
+    // Where each value is bound: `n` / `-n` for the then / else arm of the n-th `if`.
+    const values = new Map<string, number[][]>();
+    const addValue = (name: string, arms: number[]): void => {
+      const at = values.get(name);
+      if (at) at.push(arms);
+      else values.set(name, [arms]);
+    };
+    for (const p of m.params) addValue(p.name, []);
+    let ifs = 0;
     const self = new Set<string>();
-    const walk = (bindings: ANFBinding[] | undefined): void => {
+    const walk = (bindings: ANFBinding[] | undefined, arms: number[]): void => {
+      const loads = new Set<string>(); // `@this` loads of this block that no call used yet
       for (const b of bindings ?? []) {
         const v = b.value;
-        (v.kind === 'load_const' && v.value === '@this' ? self : values).add(b.name);
-        if (v.kind === 'method_call') calls.push({ method: m.name, name: b.name, object: v.object, self, values });
-        else if (v.kind === 'if') {
-          for (const r of v.results ?? []) values.add(r);
-          walk(v.then);
-          walk(v.else);
+        if (v.kind === 'method_call') {
+          const object = v.object;
+          const ownLoad = loads.delete(object);
+          const elsewhere = (at: number[]): boolean => ownLoad && at.some((a) => arms.includes(-a));
+          calls.push({ method: m.name, name: b.name, object, ok: () => self.has(object) && (values.get(object) ?? []).every(elsewhere) });
+        } else if (v.kind === 'if') {
+          const id = ++ifs;
+          for (const r of v.results ?? []) addValue(r, arms);
+          walk(v.then, [...arms, id]);
+          walk(v.else, [...arms, -id]);
         } else if (v.kind === 'loop') {
-          values.add(v.iterVar);
-          walk(v.body);
+          addValue(v.iterVar, arms);
+          walk(v.body, arms);
+        }
+        if (v.kind === 'load_const' && v.value === '@this') {
+          self.add(b.name);
+          loads.add(b.name);
+        } else {
+          addValue(b.name, arms);
+          loads.delete(b.name);
         }
       }
     };
-    walk(m.body);
-    for (const n of [...values, ...self]) taken.add(n);
+    walk(m.body, []);
+    for (const n of [...values.keys(), ...self]) taken.add(n);
   }
   for (const c of calls) {
-    const thisOnly = c.self.has(c.object) && !c.values.has(c.object);
-    if (!thisOnly && (taken.has(c.object) || /^(_|$)/.test(c.object))) {
+    if (!c.ok() && (taken.has(c.object) || /^(_|$)/.test(c.object))) {
       throw new Error(methodCallObjectMessage(c.method, c.name, c.object));
     }
   }
