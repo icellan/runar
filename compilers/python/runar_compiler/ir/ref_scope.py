@@ -200,33 +200,56 @@ def assert_ir_method_call_objects(program: ANFProgram) -> None:
     dropped its caller's value. An object that names nothing in the whole program
     matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
     with `_`, as unnamed and implicit slots do. The constructor is exempt.
+    One value of the name is allowed: a binding in the other arm of an `if` around the
+    call, when the call is the first one after an `@this` load in its own block. The
+    frontends number both arms from the same temporary, and the drop then takes that load.
     Run again on the optimized program, which has bindings the EC optimizer named."""
     taken = {p.name for p in program.properties}
     offenders: list[tuple[str, str, str]] = []
     for m in program.methods:
         if m.name == "constructor":
             continue
-        values = {p.name for p in (m.params or [])}
+        # Where each value is bound: n / -n for the then / else arm of the n-th `if`.
+        values: dict[str, list[tuple[int, ...]]] = {p.name: [()] for p in (m.params or [])}
+        ifs = 0
         this_refs: set[str] = set()
-        calls: list[tuple[str, str]] = []
+        calls: list[tuple[str, str, tuple[int, ...], bool]] = []
 
-        def walk(bindings) -> None:
+        def walk(bindings, arms: tuple[int, ...]) -> None:
+            nonlocal ifs
+            loads: set[str] = set()  # `@this` loads of this block that no call used yet
             for b in bindings or []:
                 v = b.value
-                is_this = v.kind == "load_const" and v.const_string == "@this"
-                (this_refs if is_this else values).add(b.name)
                 if v.kind == "method_call":
-                    calls.append((b.name, v.object or ""))
+                    obj = v.object or ""
+                    calls.append((b.name, obj, arms, obj in loads))
+                    loads.discard(obj)
                 elif v.kind == "if":
-                    values.update(v.results or [])
-                elif v.kind == "loop" and v.iter_var:
-                    values.add(v.iter_var)
-                for nested in (v.then, v.else_, v.body):
-                    walk(nested)
+                    ifs += 1
+                    arm = ifs
+                    for r in v.results or []:
+                        values.setdefault(r, []).append(arms)
+                    walk(v.then, arms + (arm,))
+                    walk(v.else_, arms + (-arm,))
+                elif v.kind == "loop":
+                    if v.iter_var:
+                        values.setdefault(v.iter_var, []).append(arms)
+                    walk(v.body, arms)
+                if v.kind == "load_const" and v.const_string == "@this":
+                    this_refs.add(b.name)
+                    loads.add(b.name)
+                else:
+                    values.setdefault(b.name, []).append(arms)
+                    loads.discard(b.name)
 
-        walk(m.body)
-        taken |= values | this_refs
-        offenders += [(m.name, n, o) for n, o in calls if o not in this_refs or o in values]
+        walk(m.body, ())
+        taken |= values.keys() | this_refs
+        offenders += [
+            (m.name, name, obj)
+            for name, obj, arms, own_load in calls
+            if obj not in this_refs
+            or not all(own_load and any(-a in arms for a in at) for at in values.get(obj, []))
+        ]
     for method, name, obj in offenders:
         if obj in taken or obj == "" or obj.startswith("_"):
             raise ValueError(method_call_object_message(method, name, obj))

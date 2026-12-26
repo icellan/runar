@@ -1,8 +1,10 @@
 package runar.compiler.passes;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import runar.compiler.ir.anf.AddDataOutput;
 import runar.compiler.ir.anf.AddOutput;
@@ -263,6 +265,9 @@ public final class IrRefScope {
      * dropped its caller's value. An object that names nothing in the whole program
      * matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
      * with `_`, as unnamed and implicit slots do. The constructor is exempt.
+     * One value of the name is allowed: a binding in the other arm of an `if` around the
+     * call, when the call is the first one after an {@literal @}this load in its own block. The
+     * frontends number both arms from the same temporary, and the drop then takes that load.
      * Run again on the optimized program, which has bindings the EC optimizer named.
      */
     public static void checkMethodCallObjects(List<AnfProperty> props, List<AnfMethod> methods) {
@@ -281,38 +286,63 @@ public final class IrRefScope {
 
     /** Adds the method's names to {@code taken}, and its calls whose object is not {@literal @}this only to {@code out}. */
     private static void methodCallOffenders(AnfMethod m, Set<String> taken, List<String[]> out) {
-        Set<String> values = new HashSet<>();
-        if (m.params() != null) for (AnfParam p : m.params()) values.add(p.name());
-        Set<String> thisRefs = new HashSet<>();
-        List<AnfBinding> calls = new ArrayList<>();
-        collectNames(m.body(), values, thisRefs, calls);
-        taken.addAll(values);
-        taken.addAll(thisRefs);
-        for (AnfBinding b : calls) {
-            String object = ((MethodCall) b.value()).object();
-            if (!thisRefs.contains(object) || values.contains(object)) {
-                out.add(new String[] {m.name(), b.name(), object});
+        MethodNames names = new MethodNames();
+        if (m.params() != null) for (AnfParam p : m.params()) names.addValue(p.name(), List.of());
+        names.collect(m.body(), List.of());
+        taken.addAll(names.values.keySet());
+        taken.addAll(names.thisRefs);
+        for (ObjectUse c : names.calls) {
+            boolean ok = names.thisRefs.contains(c.object());
+            for (List<Integer> at : names.values.getOrDefault(c.object(), List.of())) {
+                ok = ok && c.ownLoad() && at.stream().anyMatch(a -> c.arms().contains(-a));
             }
+            if (!ok) out.add(new String[] {m.name(), c.binding(), c.object()});
         }
     }
 
-    private static void collectNames(
-        List<AnfBinding> bindings, Set<String> values, Set<String> thisRefs, List<AnfBinding> calls
-    ) {
-        if (bindings == null) return;
-        for (AnfBinding b : bindings) {
-            boolean isThis = b.value() instanceof LoadConst lc && lc.value() instanceof BytesConst bc && "@this".equals(bc.hex());
-            (isThis ? thisRefs : values).add(b.name());
-            if (b.value() instanceof MethodCall) {
-                calls.add(b);
-            } else if (b.value() instanceof If iv) {
-                if (iv.results() != null) values.addAll(iv.results());
-                collectNames(iv.thenBranch(), values, thisRefs, calls);
-                collectNames(iv.elseBranch(), values, thisRefs, calls);
-            } else if (b.value() instanceof Loop l) {
-                values.add(l.iterVar());
-                collectNames(l.body(), values, thisRefs, calls);
+    /** A method_call; {@code ownLoad}: it is the first call after an {@literal @}this load of its object in its block. */
+    private record ObjectUse(String binding, String object, List<Integer> arms, boolean ownLoad) {}
+
+    private static final class MethodNames {
+        /** Where each value is bound: n / -n for the then / else arm of the n-th {@code if}. */
+        final Map<String, List<List<Integer>>> values = new HashMap<>();
+        final Set<String> thisRefs = new HashSet<>();
+        final List<ObjectUse> calls = new ArrayList<>();
+        private int ifs = 0;
+
+        void addValue(String name, List<Integer> arms) {
+            values.computeIfAbsent(name, k -> new ArrayList<>()).add(arms);
+        }
+
+        void collect(List<AnfBinding> bindings, List<Integer> arms) {
+            if (bindings == null) return;
+            Set<String> loads = new HashSet<>(); // loads of this block that no call used yet
+            for (AnfBinding b : bindings) {
+                if (b.value() instanceof MethodCall mc) {
+                    calls.add(new ObjectUse(b.name(), mc.object(), arms, loads.remove(mc.object())));
+                } else if (b.value() instanceof If iv) {
+                    int arm = ++ifs;
+                    if (iv.results() != null) for (String r : iv.results()) addValue(r, arms);
+                    collect(iv.thenBranch(), inArm(arms, arm));
+                    collect(iv.elseBranch(), inArm(arms, -arm));
+                } else if (b.value() instanceof Loop l) {
+                    addValue(l.iterVar(), arms);
+                    collect(l.body(), arms);
+                }
+                if (b.value() instanceof LoadConst lc && lc.value() instanceof BytesConst bc && "@this".equals(bc.hex())) {
+                    thisRefs.add(b.name());
+                    loads.add(b.name());
+                } else {
+                    addValue(b.name(), arms);
+                    loads.remove(b.name());
+                }
             }
+        }
+
+        private static List<Integer> inArm(List<Integer> arms, int arm) {
+            List<Integer> r = new ArrayList<>(arms);
+            r.add(arm);
+            return r;
         }
     }
 

@@ -24,7 +24,7 @@
 //! left on the stack, or `load_param` reading a same-named binding (F-0164
 //! R1/R3/R4 stay open).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::{ANFBinding, ANFMethod, ANFProgram, ANFValue};
 
@@ -253,6 +253,9 @@ pub fn method_call_object_message(method: &str, binding: &str, object: &str) -> 
 /// dropped its caller's value. An object that names nothing in the whole program
 /// matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
 /// with `_`, as unnamed and implicit slots do. The constructor is exempt.
+/// One value of the name is allowed: a binding in the other arm of an `if` around the
+/// call, when the call is the first one after an `@this` load in its own block. The
+/// frontends number both arms from the same temporary, and the drop then takes that load.
 /// Run again on the optimized program, which has bindings the EC optimizer named.
 pub fn assert_ir_method_call_objects(program: &ANFProgram) -> Result<(), String> {
     let mut taken: HashSet<&str> = program.properties.iter().map(|p| p.name.as_str()).collect();
@@ -270,43 +273,63 @@ pub fn assert_ir_method_call_objects(program: &ANFProgram) -> Result<(), String>
 
 /// Adds the method's names to `taken`; returns its calls whose object is not `@this` only.
 fn method_call_offenders<'a>(m: &'a ANFMethod, taken: &mut HashSet<&'a str>) -> Vec<(&'a str, &'a str, &'a str)> {
-    fn walk<'a>(
-        bindings: &'a [ANFBinding],
-        values: &mut HashSet<&'a str>,
-        this_refs: &mut HashSet<&'a str>,
-        calls: &mut Vec<(&'a str, &'a str)>,
-    ) {
+    struct Call<'a> {
+        name: &'a str,
+        object: &'a str,
+        arms: Vec<i64>,
+        own_load: bool,
+    }
+    #[derive(Default)]
+    struct Names<'a> {
+        /// Where each value is bound: n / -n for the then / else arm of the n-th `if`.
+        values: HashMap<&'a str, Vec<Vec<i64>>>,
+        this_refs: HashSet<&'a str>,
+        calls: Vec<Call<'a>>,
+        ifs: i64,
+    }
+    fn walk<'a>(bindings: &'a [ANFBinding], arms: &[i64], out: &mut Names<'a>) {
+        let mut loads: HashSet<&str> = HashSet::new(); // `@this` loads of this block that no call used yet
         for b in bindings {
             match &b.value {
                 ANFValue::LoadConst { value } if value.as_str() == Some("@this") => {
-                    this_refs.insert(&b.name);
+                    out.this_refs.insert(&b.name);
+                    loads.insert(&b.name);
                     continue;
                 }
-                ANFValue::MethodCall { object, .. } => calls.push((&b.name, object)),
+                ANFValue::MethodCall { object, .. } => {
+                    let own_load = loads.remove(object.as_str());
+                    out.calls.push(Call { name: &b.name, object, arms: arms.to_vec(), own_load });
+                }
                 ANFValue::If { then, else_branch, results, .. } => {
-                    values.extend(results.iter().map(String::as_str));
-                    walk(then, values, this_refs, calls);
-                    walk(else_branch, values, this_refs, calls);
+                    out.ifs += 1;
+                    let arm = out.ifs;
+                    for r in results {
+                        out.values.entry(r).or_default().push(arms.to_vec());
+                    }
+                    walk(then, &[arms, &[arm]].concat(), out);
+                    walk(else_branch, &[arms, &[-arm]].concat(), out);
                 }
                 ANFValue::Loop { body, iter_var, .. } => {
-                    values.insert(iter_var);
-                    walk(body, values, this_refs, calls);
+                    out.values.entry(iter_var).or_default().push(arms.to_vec());
+                    walk(body, arms, out);
                 }
                 _ => {}
             }
-            values.insert(&b.name);
+            out.values.entry(&b.name).or_default().push(arms.to_vec());
+            loads.remove(b.name.as_str());
         }
     }
-    let mut values: HashSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
-    let mut this_refs = HashSet::new();
-    let mut calls = Vec::new();
-    walk(&m.body, &mut values, &mut this_refs, &mut calls);
-    taken.extend(values.iter().chain(this_refs.iter()));
-    calls
-        .into_iter()
-        .filter(|(_, o)| !this_refs.contains(o) || values.contains(o))
-        .map(|(name, object)| (m.name.as_str(), name, object))
-        .collect()
+    let mut names = Names::default();
+    for p in &m.params {
+        names.values.entry(&p.name).or_default().push(Vec::new());
+    }
+    walk(&m.body, &[], &mut names);
+    taken.extend(names.values.keys().chain(names.this_refs.iter()));
+    let ok = |c: &Call| {
+        let elsewhere = |at: &Vec<i64>| c.own_load && at.iter().any(|a| c.arms.contains(&-a));
+        names.this_refs.contains(c.object) && names.values.get(c.object).map_or(true, |v| v.iter().all(elsewhere))
+    };
+    names.calls.iter().filter(|c| !ok(c)).map(|c| (m.name.as_str(), c.name, c.object)).collect()
 }
 
 /// S3, S2 (per-path def-before-use), then S4, methods in program order; the first

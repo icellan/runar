@@ -254,6 +254,9 @@ func MethodCallObjectMessage(method, binding, object string) string {
 // dropped its caller's value. An object that names nothing in the whole program
 // matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
 // with `_`, as unnamed and implicit slots do. The constructor is exempt.
+// One value of the name is allowed: a binding in the other arm of an `if` around the
+// call, when the call is the first one after an `@this` load in its own block. The
+// frontends number both arms from the same temporary, and the drop then takes that load.
 // Run again on the optimized program, which has bindings the EC optimizer named.
 func AssertIRMethodCallObjects(program *ANFProgram) error {
 	seen := make(map[string]bool, len(program.Properties))
@@ -280,46 +283,63 @@ func AssertIRMethodCallObjects(program *ANFProgram) error {
 // refScopeMethodCallObjects adds the method's names to taken and returns its
 // calls whose object is not `@this` only.
 func refScopeMethodCallObjects(m *ANFMethod, taken map[string]bool) (offenders []*ANFBinding) {
-	values, thisRefs := map[string]bool{}, map[string]bool{}
+	// Where each value is bound: n / -n for the then / else arm of the n-th `if`.
+	values, thisRefs := map[string][][]int{}, map[string]bool{}
+	ifs := 0
 	for _, p := range m.Params {
-		values[p.Name] = true
+		values[p.Name] = append(values[p.Name], nil)
 	}
-	var calls []*ANFBinding
-	var walk func([]ANFBinding)
-	walk = func(bindings []ANFBinding) {
+	type call struct {
+		b       *ANFBinding
+		arms    []int
+		ownLoad bool
+	}
+	var calls []call
+	var walk func([]ANFBinding, []int)
+	walk = func(bindings []ANFBinding, arms []int) {
+		loads := map[string]bool{} // `@this` loads of this block that no call used yet
 		for i := range bindings {
 			b := &bindings[i]
 			v := &b.Value
-			if v.Kind == "load_const" && v.ConstString != nil && *v.ConstString == "@this" {
-				thisRefs[b.Name] = true
-			} else {
-				values[b.Name] = true
-			}
 			switch v.Kind {
 			case "method_call":
-				calls = append(calls, b)
+				calls = append(calls, call{b, arms, loads[v.Object]})
+				delete(loads, v.Object)
 			case "if":
+				ifs++
+				arm := ifs
 				for _, r := range v.Results {
-					values[r] = true
+					values[r] = append(values[r], arms)
 				}
+				walk(v.Then, append(slices.Clone(arms), arm))
+				walk(v.Else, append(slices.Clone(arms), -arm))
 			case "loop":
-				values[v.IterVar] = true
+				values[v.IterVar] = append(values[v.IterVar], arms)
+				walk(v.Body, arms)
 			}
-			walk(v.Then)
-			walk(v.Else)
-			walk(v.Body)
+			if v.Kind == "load_const" && v.ConstString != nil && *v.ConstString == "@this" {
+				thisRefs[b.Name] = true
+				loads[b.Name] = true
+			} else {
+				values[b.Name] = append(values[b.Name], arms)
+				delete(loads, b.Name)
+			}
 		}
 	}
-	walk(m.Body)
+	walk(m.Body, nil)
 	for n := range values {
 		taken[n] = true
 	}
 	for n := range thisRefs {
 		taken[n] = true
 	}
-	for _, b := range calls {
-		if o := b.Value.Object; !thisRefs[o] || values[o] {
-			offenders = append(offenders, b)
+	for _, c := range calls {
+		o := c.b.Value.Object
+		onPath := func(at []int) bool {
+			return !c.ownLoad || !slices.ContainsFunc(at, func(a int) bool { return slices.Contains(c.arms, -a) })
+		}
+		if !thisRefs[o] || slices.ContainsFunc(values[o], onPath) {
+			offenders = append(offenders, c.b)
 		}
 	}
 	return offenders
