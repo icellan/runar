@@ -58,9 +58,9 @@ import runar.compiler.Cli;
  * N412StatelessIntentWitnessTest is NOT a control for the stateless
  * preimage shape (its contract has no SigHashPreimage param); the only Java pin
  * for that shape is {@link #statelessTxPreimageCallMatchesTsReference}, and
- * only for a method whose sole param is {@code txPreimage}. A stateless method
- * whose preimage param has another name still routes by name around this
- * builder (F-0486); a zero-mutable contract calling addOutput is not covered.
+ * only for a method whose sole param is {@code txPreimage} (other names:
+ * {@code F0486PreimageParamByTypeTest}). A zero-mutable contract calling
+ * addOutput is not covered.
  */
 class F0147ZeroMutableStatefulPreimagePushTest {
 

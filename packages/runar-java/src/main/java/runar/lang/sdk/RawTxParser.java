@@ -5,6 +5,9 @@ final class RawTxParser {
     private RawTxParser() {}
 
     static RawTx parse(String txHex) {
+        // F-0486: scripts are kept as substrings, so text that is not hex
+        // (a spliced "null") used to pass through unread.
+        ScriptUtils.hexToBytes(txHex);
         RawTx tx = new RawTx();
         int pos = 0;
         need(txHex, pos, 8);

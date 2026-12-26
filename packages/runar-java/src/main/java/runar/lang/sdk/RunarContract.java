@@ -914,7 +914,7 @@ public final class RunarContract {
             return callTerminal(
                 plan.m(), methodName, plan.resolved(), plan.sigIndices(),
                 plan.methodNeedsChange(), plan.methodNeedsNewAmount(),
-                plan.isStateful(), plan.parentStateful(), terminalOutputs, fundingUtxos, provider, signer,
+                plan.needsOpPushTx(), plan.isStateful(), plan.parentStateful(), terminalOutputs, fundingUtxos, provider, signer,
                 terminalLocktime, options
             );
         }
@@ -1283,7 +1283,7 @@ public final class RunarContract {
         // parentStateful pulls a zero-mutable-field StatefulSmartContract into
         // the OP_PUSH_TX / codesep-aware path so its user checkSig signs the
         // trimmed subscript (issue #44). stateful+ txPreimage covers the rest.
-        boolean needsOpPushTx = parentStateful || isStateful || hasParam(m, "txPreimage");
+        boolean needsOpPushTx = parentStateful || isStateful || takesAutoPreimage(m, args);
 
         // Only the OP_PUSH_TX path below can bind an extra contract input to its
         // own preimage. The terminal and legacy-stateless builders lay out a
@@ -1297,7 +1297,7 @@ public final class RunarContract {
                     + (terminalOutputs != null
                         ? "Terminal calls spend the contract into a caller-supplied output set "
                           + "and take a single contract input."
-                        : "This method has no txPreimage parameter, so each extra input has no "
+                        : "This method has no auto-computed SigHashPreimage parameter, so each extra input has no "
                           + "covenant to bind it."));
         }
 
@@ -1813,6 +1813,8 @@ public final class RunarContract {
                     r.set(j, "00".repeat(72));
                 } else if ("PubKey".equals(p.type()) && r.get(j) == null) {
                     r.set(j, ScriptUtils.bytesToHex(signer.pubKey()));
+                } else if (!isStateful && "SigHashPreimage".equals(p.type()) && r.get(j) == null) {
+                    r.set(j, "00".repeat(181)); // buildPushTxUnlock overwrites it
                 } else if (isAutoPrevoutsParam(p, r.get(j))) {
                     r.set(j, "00".repeat(36 * (1 + extraContractUtxos.size() + 1)));
                 } else {
@@ -2112,6 +2114,7 @@ public final class RunarContract {
         List<Integer> sigIndices,
         boolean methodNeedsChange,
         boolean methodNeedsNewAmount,
+        boolean needsOpPushTx,
         boolean isStateful,
         boolean parentStateful,
         List<CallOptions.TerminalOutput> terminalOutputs,
@@ -2151,7 +2154,7 @@ public final class RunarContract {
         // parentStateful pulls a zero-mutable-field StatefulSmartContract into
         // the OP_PUSH_TX / codesep-aware path so the terminal user checkSig
         // signs the trimmed subscript (issue #44).
-        boolean needsOpPushTx = parentStateful || isStateful || hasParam(m, "txPreimage");
+        // (needsOpPushTx comes from planCall, which saw the caller's null args.)
         long contractSats = currentUtxo.satoshis();
 
         // Resolve user-facing outputs into hex-encoded scripts. Throws if
@@ -2825,6 +2828,45 @@ public final class RunarContract {
         );
     }
 
+    /**
+     * Whether the SDK computes a stateless method's preimage. A null
+     * {@code SigHashPreimage} arg asks for it, whatever the param's name
+     * (F-0486), as in the other six SDKs. A param named {@code txPreimage} is
+     * always computed, also over an explicit value.
+     */
+    private static boolean takesAutoPreimage(RunarArtifact.ABIMethod m, List<Object> args) {
+        if (hasParam(m, "txPreimage")) return true;
+        if (args == null) return false;
+        for (int i = 0; i < m.params().size() && i < args.size(); i++) {
+            if ("SigHashPreimage".equals(m.params().get(i).type()) && args.get(i) == null) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The arg checks {@link #planCall} makes, for the prepare paths that do not
+     * go through it. Run after the null slots are resolved.
+     */
+    private static void checkPreparedArgs(String methodName, RunarArtifact.ABIMethod m, List<Object> resolved) {
+        // F-0162: numeric / boolean args take native values, and no null is
+        // left (it would be encoded as the text "null").
+        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
+            String problem = typedArgProblem(m.params().get(i).type(), resolved.get(i), true);
+            if (problem != null) {
+                throw new IllegalArgumentException("RunarContract.prepareCall: method '" + methodName
+                    + "' arg '" + m.params().get(i).name() + "' (" + m.params().get(i).type() + ") " + problem);
+            }
+        }
+
+        // N-045 (defence in depth): a fixed-width method arg must have its
+        // declared width — a covenant may copy it straight into its state.
+        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
+            StateSerializer.checkFixedWidthValue(resolved.get(i), m.params().get(i).type(),
+                "RunarContract.prepareCall: method '" + methodName + "' arg '" + m.params().get(i).name()
+                    + "' (index " + i + ")");
+        }
+    }
+
     private static boolean hasParam(RunarArtifact.ABIMethod m, String name) {
         for (RunarArtifact.ABIParam p : m.params()) {
             if (name.equals(p.name())) return true;
@@ -2904,7 +2946,7 @@ public final class RunarContract {
      * </ul>
      *
      * @param signer signer used to fill in auto-compute PubKey slots. For an
-     *               OP_PUSH_TX method (stateful, or taking {@code txPreimage})
+     *               OP_PUSH_TX method (stateful, or taking an auto-computed preimage)
      *               it is REQUIRED: it funds the tx, receives the change and
      *               signs the funding inputs exactly as {@link #call} does, so
      *               the prepared tx is the one {@code call()} would build
@@ -2927,7 +2969,7 @@ public final class RunarContract {
 
     /**
      * Non-terminal prepare. An OP_PUSH_TX method (stateful, or a stateless
-     * method taking {@code txPreimage}) goes through the same
+     * method with an auto-computed preimage) goes through the same
      * {@link #planCall} + {@link #layoutPushTx} {@code call()} uses (N-145),
      * so the ANF interpreter runs and {@code options.satoshis} / explicit
      * {@code addOutput} amounts are honoured; every other method keeps the
@@ -2941,7 +2983,7 @@ public final class RunarContract {
         Signer signer
     ) {
         RunarArtifact.ABIMethod pm = findMethod(methodName);
-        if (pm != null && (artifact.parentStateful() || artifact.isStateful() || hasParam(pm, "txPreimage"))) {
+        if (pm != null && (artifact.parentStateful() || artifact.isStateful() || takesAutoPreimage(pm, args))) {
             return preparePushTxCall(methodName, args, options, provider, signer);
         }
         Map<String, Object> stateUpdates = options == null ? null : options.newState;
@@ -2992,22 +3034,7 @@ public final class RunarContract {
                 "RunarContract.prepareCall", m.params().get(i), i, resolved.get(i));
         }
 
-        // F-0162: numeric / boolean args take native values.
-        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
-            String problem = typedArgProblem(m.params().get(i).type(), resolved.get(i), false);
-            if (problem != null) {
-                throw new IllegalArgumentException("RunarContract.prepareCall: method '" + methodName
-                    + "' arg '" + m.params().get(i).name() + "' (" + m.params().get(i).type() + ") " + problem);
-            }
-        }
-
-        // N-045 (defence in depth): a fixed-width method arg must have its
-        // declared width — a covenant may copy it straight into its state.
-        for (int i = 0; i < m.params().size() && i < resolved.size(); i++) {
-            StateSerializer.checkFixedWidthValue(resolved.get(i), m.params().get(i).type(),
-                "RunarContract.prepareCall: method '" + methodName + "' arg '" + m.params().get(i).name()
-                    + "' (index " + i + ")");
-        }
+        checkPreparedArgs(methodName, m, resolved);
 
         String unlockHex = buildUnlockingScript(m, resolved, intentWitnessHex);
         Map<String, Object> continuation = artifact.isStateful() ? new java.util.LinkedHashMap<>(state) : null;
@@ -3194,7 +3221,7 @@ public final class RunarContract {
         // parentStateful pulls a zero-mutable-field StatefulSmartContract into
         // the OP_PUSH_TX / codesep-aware path so the prepared terminal sighash
         // is computed over the trimmed subscript (issue #44).
-        boolean needsOpPushTx = artifact.parentStateful() || isStateful || hasParam(m, "txPreimage");
+        boolean needsOpPushTx = artifact.parentStateful() || isStateful || takesAutoPreimage(m, args);
 
         // Pre-resolve intent-intrinsic witness hex (throws
         // WitnessValueMissingError if any auto-injected param wasn't set).
@@ -3219,6 +3246,7 @@ public final class RunarContract {
             rejectUnresolvableNullArg(
                 "RunarContract.prepareTerminalCall", m.params().get(i), i, resolved.get(i));
         }
+        checkPreparedArgs(methodName, m, resolved);
 
         // Build the same tx layout as callTerminal: contract input +
         // funding inputs + caller-supplied outputs. No continuation, no
