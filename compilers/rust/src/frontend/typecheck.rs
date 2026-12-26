@@ -472,6 +472,13 @@ impl TypeEnv {
         None
     }
 
+    /// Retype `name` in the scope that binds it.
+    fn update(&mut self, name: &str, t: TType) {
+        if let Some(scope) = self.scopes.iter_mut().rev().find(|s| s.contains_key(name)) {
+            scope.insert(name.to_string(), t);
+        }
+    }
+
     /// Index of the innermost scope binding `name`, or -1 if none does.
     fn scope_index_of(&self, name: &str) -> i64 {
         for (i, scope) in self.scopes.iter().enumerate().rev() {
@@ -1205,6 +1212,12 @@ terminal (no state mutation)",
                         "Type '{}' is not assignable to type '{}'",
                         value_type, target_type
                     ));
+                }
+                // `let p = []` has no element type until an array is assigned to it.
+                if let Expression::Identifier { name, .. } = target {
+                    if target_type == "<unknown>[]" && value_type.ends_with("[]") {
+                        env.update(name, value_type);
+                    }
                 }
             }
 

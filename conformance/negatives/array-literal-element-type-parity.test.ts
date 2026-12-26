@@ -328,3 +328,45 @@ describe('element type of a declared FixedArray return (seven tiers)', () => {
     }
   }
 });
+
+// `let p = []` types `p` as an array of unknown elements, which `checkMultiSig`
+// accepts. The array assigned to it later decides the element type, so
+// `p = [this]` compiled to an `OP_0` key in all seven tiers. An empty array is
+// still a legal initial value. `.runar.go` (the Zig parser reads only sized
+// literals), `.sol` and `.java` have no empty array local.
+const EMPTY: Record<string, (assign: (el: string) => string) => string> = {
+  ts: (a) => SURF['ts']!(`let p = [];\n        ${a('p = [EL];')}\n        ${check}`),
+  py: (a) => SURF['py']!(`p = []\n        ${a('p = [EL]')}\n        assert_(check_multi_sig([s1], p))`),
+  rb: (a) => SURF['rb']!(`p = []\n    ${a('p = [EL]')}\n    assert check_multi_sig([s1], p)`),
+  rs: (a) => SURF['rs']!(`let mut p = [];\n        ${a('p = [EL];')}\n        assert!(check_multi_sig([s1], p));`),
+  move: (a) => SURF['move']!(`let mut p = [];\n        ${a('p = [EL];')}\n        assert!(check_multi_sig([s1], p), 0);`),
+  zig: (a) => SURF['zig']!(`var p = .{};\n        ${a('p = .{EL};')}\n        runar.assert(runar.checkMultiSig(.{s1}, p));`),
+};
+const KEY: Record<string, string> = { ts: 'this.pk', py: 'self.pk', rb: '@pk', rs: 'self.pk', move: 'contract.pk', zig: 'self.pk' };
+
+describe('element type of an array assigned to an empty local (seven tiers)', () => {
+  for (const [ext, build] of Object.entries(EMPTY)) {
+    const assigned = (el: string) => build((line) => line.replace('EL', el));
+    it(`.runar.${ext}: accepts a key`, () => {
+      expectOneScript(put(ext, assigned(KEY[ext]!)));
+    }, 900_000);
+    for (const [el, got] of BAD) {
+      it(`.runar.${ext}: refuses ${el} as a public key`, () => {
+        expectRefused(put(ext, assigned(el)), sentence(2, got));
+      }, 900_000);
+    }
+  }
+
+  const REFUSED: [string, string, string, string?][] = [
+    ['from a helper returning this', `let p = []; p = this.k(); ${check}`, "got '<this>[]'", `  private k() { return [this, this]; }`],
+    ['assigned in an if arm', `let p = []; if (x > 0n) { p = [x]; } ${check}`, "got 'bigint[]'"],
+    ['assigned in a loop', `let p = []; for (let i = 0n; i < 2n; i++) { p = [x]; } ${check}`, "got 'bigint[]'"],
+    ['copied to a second empty local', `let q = []; let p = []; p = [x]; q = p; assert(checkMultiSig([s1], q));`, "got 'bigint[]'"],
+    ['reassigned to another type', `let p = []; p = [x]; p = [this.pk]; ${check}`, "'PubKey[]' is not assignable to type 'bigint[]'"],
+  ];
+  for (const [name, body, text, helpers] of REFUSED) {
+    it(`refuses: ${name}`, () => {
+      expectRefused(put('ts', ts(body, helpers)), text);
+    }, 900_000);
+  }
+});

@@ -58,6 +58,12 @@ test "array literal: the correct forms are accepted" {
     try expectFirstError("const p = [[[[[[[[[x]]]]]]]]];", null);
 }
 
+test "array literal: an empty local takes the type of the array assigned to it" {
+    try expectFirstError("let p = []; p = [this]; assert(checkMultiSig([s1], p));", "argument 2 of checkMultiSig(): expected 'PubKey[]', got '<this>[]'");
+    try expectFirstError("let p = []; if (x > 0n) { p = [x]; } assert(checkMultiSig([s1], p));", "argument 2 of checkMultiSig(): expected 'PubKey[]', got 'bigint[]'");
+    try expectFirstError("let p = []; p = [this.pk]; assert(checkMultiSig([s1], p));", null);
+}
+
 test "this cannot be indexed" {
     try expectFirstError("const y = this[0];", "Cannot index a value of type '<this>'");
 }

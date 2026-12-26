@@ -539,6 +539,13 @@ func (e *typeEnv) lookup(name string) (string, bool) {
 	return "", false
 }
 
+// update retypes name in the scope that binds it.
+func (e *typeEnv) update(name, typ string) {
+	if i := e.scopeIndexOf(name); i >= 0 {
+		e.scopes[i][name] = typ
+	}
+}
+
 // scopeIndexOf returns the index of the innermost scope binding name, or -1.
 func (e *typeEnv) scopeIndexOf(name string) int {
 	for i := len(e.scopes) - 1; i >= 0; i-- {
@@ -1262,6 +1269,10 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 		valueType := tc.inferExprType(s.Value, env)
 		if !isSubtype(valueType, targetType) {
 			tc.addError(fmt.Sprintf("type '%s' is not assignable to type '%s'", valueType, targetType))
+		}
+		// `let p = []` has no element type until an array is assigned to it.
+		if id, ok := s.Target.(Identifier); ok && targetType == "<unknown>[]" && strings.HasSuffix(valueType, "[]") {
+			env.update(id.Name, valueType)
 		}
 
 	case IfStmt:

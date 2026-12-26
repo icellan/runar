@@ -268,6 +268,16 @@ public final class Typecheck {
             return null;
         }
 
+        /** Retype {@code name} in the scope that binds it. */
+        void update(String name, String type) {
+            for (Map<String, String> scope : scopes) {
+                if (scope.containsKey(name)) {
+                    scope.put(name, type);
+                    return;
+                }
+            }
+        }
+
         /** Index (outermost = 0) of the innermost scope binding {@code name}, or -1. */
         int scopeIndexOf(String name) {
             int i = scopes.size() - 1;
@@ -928,6 +938,11 @@ public final class Typecheck {
                 String valueType = inferExpr(a.value(), env);
                 if (!isSubtype(valueType, targetType)) {
                     error("type '" + valueType + "' is not assignable to type '" + targetType + "'");
+                }
+                // `let p = []` has no element type until an array is assigned to it.
+                if (a.target() instanceof Identifier id && "<unknown>[]".equals(targetType)
+                    && valueType.endsWith("[]")) {
+                    env.update(id.name(), valueType);
                 }
             } else if (s instanceof IfStatement i) {
                 String cond = inferExpr(i.condition(), env);

@@ -883,6 +883,12 @@ const TypeEnv = struct {
         return null;
     }
 
+    /// Retype `name` in the scope that binds it.
+    fn update(self: *TypeEnv, name: []const u8, typ: RunarType) void {
+        const i = self.scopeIndexOf(name) orelse return;
+        self.scopes.items[i].put(self.allocator, name, typ) catch {};
+    }
+
     /// Index of the innermost scope binding `name`, or null if none does.
     fn scopeIndexOf(self: *const TypeEnv, name: []const u8) ?usize {
         var i = self.scopes.items.len;
@@ -1861,6 +1867,12 @@ const TypeChecker = struct {
                         types.runarTypeToString(value_type),
                         types.runarTypeToString(target_type),
                     });
+                }
+                // `let p = []` has no element type until an array is assigned to it.
+                if (!assign.target_is_property and target_type == RunarType.arrayOf(.unknown) and
+                    value_type.elementOf() != null)
+                {
+                    env.update(assign.target, value_type);
                 }
             },
             .if_stmt => |if_s| {

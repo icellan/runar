@@ -810,6 +810,12 @@ module RunarCompiler
         ["", false]
       end
 
+      # Retype +name+ in the scope that binds it.
+      def update(name, type_name)
+        i = scope_index_of(name)
+        @scopes[i][name] = type_name if i >= 0
+      end
+
       # Index of the innermost scope binding +name+, or -1 if none does.
       def scope_index_of(name)
         (@scopes.length - 1).downto(0) do |i|
@@ -1614,6 +1620,10 @@ module RunarCompiler
           value_type = infer_expr_type(stmt.value, env)
           unless Frontend.subtype?(value_type, target_type)
             add_error("type '#{value_type}' is not assignable to type '#{target_type}'")
+          end
+          # `let p = []` has no element type until an array is assigned to it.
+          if stmt.target.is_a?(Identifier) && target_type == "<unknown>[]" && value_type.end_with?("[]")
+            env.update(stmt.target.name, value_type)
           end
 
         when IfStmt

@@ -837,6 +837,11 @@ class TypeEnv {
     return undefined;
   }
 
+  /** Retype `name` in the scope that binds it. */
+  update(name: string, type: TType): void {
+    this.scopes[this.scopeIndexOf(name)]?.set(name, type);
+  }
+
   /** Index of the innermost scope that binds `name`, or -1 if none does. */
   scopeIndexOf(name: string): number {
     for (let i = this.scopes.length - 1; i >= 0; i--) {
@@ -1428,6 +1433,10 @@ class TypeChecker {
             'error',
             stmt.sourceLocation,
           ));
+        }
+        // `let p = []` has no element type until an array is assigned to it.
+        if (stmt.target.kind === 'identifier' && targetType === '<unknown>[]' && valueType.endsWith('[]')) {
+          env.update(stmt.target.name, valueType);
         }
         break;
       }

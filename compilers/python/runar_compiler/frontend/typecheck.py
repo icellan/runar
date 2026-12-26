@@ -802,6 +802,12 @@ class _TypeEnv:
                 return scope[name], True
         return "", False
 
+    def update(self, name: str, typ: str) -> None:
+        """Retype ``name`` in the scope that binds it."""
+        i = self.scope_index_of(name)
+        if i >= 0:
+            self._scopes[i][name] = typ
+
     def scope_index_of(self, name: str) -> int:
         """Index of the innermost scope binding ``name``, or -1 if none does."""
         for i in range(len(self._scopes) - 1, -1, -1):
@@ -1366,6 +1372,10 @@ class _TypeChecker:
                 self._add_error(
                     f"type '{value_type}' is not assignable to type '{target_type}'"
                 )
+            # `let p = []` has no element type until an array is assigned to it.
+            if (isinstance(stmt.target, Identifier) and target_type == "<unknown>[]"
+                    and value_type.endswith("[]")):
+                env.update(stmt.target.name, value_type)
 
         elif isinstance(stmt, IfStmt):
             cond_type = self._infer_expr_type(stmt.condition, env)
