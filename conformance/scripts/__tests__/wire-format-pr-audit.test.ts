@@ -1131,6 +1131,79 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     expect(withArray([...PIN_PATH_SCOPE[ARRAY_OUTPUTS]!], null, real).ok).toBe(true);
   });
 
+  // --- F-0204 / F-0250: the script-code-params vector -----------------------
+  // Same rules as the vectors above. The cases an SDK refuses record no bytes.
+  const SCRIPT_CODE = 'conformance/sdk-call/script-code-params.json';
+  const SCRIPT_CODE_CASES = [
+    'sigFirst', 'sigFirstFunded', 'preimageFirst', 'preimageFirstFunded', 'noSeparatorMethod',
+    'separatorAfterPlainMethod', 'separatorAfterPlainMethodFunded', 'secondSeparator', 'secondSeparatorFunded',
+    'signatureOnlyMethod', 'multiSigBefore', 'multiSigAfter',
+  ];
+  const scriptCodeCase = { preparedTxHex: 'aa', broadcastTxHex: 'cc' };
+  const scriptCodeVector = (moved: Record<string, unknown> = {}, over: object = {}) =>
+    JSON.stringify({
+      notes: 'n', contracts: { SigThenPre: { artifact: { asm: 'x' } } },
+      cases: {
+        ...Object.fromEntries(SCRIPT_CODE_CASES.map((k) => [k, scriptCodeCase])),
+        bothSides: { refused: 'text' }, ...moved,
+      },
+      ...over,
+    });
+  const withScriptCode = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, SCRIPT_CODE], {
+      content: { sha256: () => null, pinContent: (p) => (p === SCRIPT_CODE ? { before, after } : null) },
+    });
+
+  it('script-code-params vector: any moved transaction covers the seven SDK contract files and nothing else', () => {
+    const files = [...PIN_PATH_SCOPE[SCRIPT_CODE]!];
+    expect(files).toEqual([...PIN_PATH_SCOPE[TERMINAL]!]);
+    for (const name of SCRIPT_CODE_CASES) {
+      for (const key of ['preparedTxHex', 'broadcastTxHex']) {
+        const moved = scriptCodeVector({ [name]: { ...scriptCodeCase, [key]: 'dd' } });
+        expect(withScriptCode(files, scriptCodeVector(), moved).ok, `${name} ${key}`).toBe(true);
+      }
+    }
+    for (const f of files) expect(withScriptCode([f], null, scriptCodeVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !files.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/multi-contract.ts');
+    for (const p of others) {
+      expect(withScriptCode([p], null, scriptCodeVector()).ok, p).toBe(false);
+      expect(withScriptCode([files[0]!, p], null, scriptCodeVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(SCRIPT_CODE)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('script-code-params vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = ['packages/runar-sdk/src/contract.ts'];
+    const cases: Array<[string, string | null]> = [
+      ['notes', scriptCodeVector({}, { notes: 'rewritten' })],
+      ['artifact', scriptCodeVector({}, { contracts: { SigThenPre: { artifact: { asm: 'y' } } } })],
+      ['a refusal text', scriptCodeVector({ bothSides: { refused: 'other text' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['an empty transaction', scriptCodeVector({ sigFirst: { ...scriptCodeCase, broadcastTxHex: '' } })],
+      ['a case removed', scriptCodeVector({ multiSigAfter: undefined })],
+      ['an extra case only', scriptCodeVector({ other: { ...scriptCodeCase, broadcastTxHex: 'dd' } })],
+      ['the shape of the preimage-param-call vector', preimageVector()],
+    ];
+    for (const [name, after] of cases) expect(withScriptCode(file, scriptCodeVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, SCRIPT_CODE]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('script-code-params vector: its generator and tests are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-script-code-params.ts', 'script-code-params.test.ts', 'script-code-params-compilers.test.ts', 'script-code/shapes.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, SCRIPT_CODE), 'utf8');
+    expect(withScriptCode([...PIN_PATH_SCOPE[SCRIPT_CODE]!], null, real).ok).toBe(true);
+    const recorded = Object.entries(JSON.parse(real).cases as Record<string, { refused?: string }>);
+    expect(recorded.filter(([, c]) => !c.refused).map(([n]) => n)).toEqual(SCRIPT_CODE_CASES);
+  });
+
   // --- F-0392: the change-pkh vector ----------------------------------------
   // The first pin of sdk-transaction-assembly. It counts for sdk_call.zig only.
   const CHANGE_PKH = 'conformance/sdk-call/change-pkh.json';
@@ -2323,10 +2396,14 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // match and the entries suppressed nothing.
     // 2026-12-26 — the local_signer.py entry is re-pinned (F-0451: the private
     // key format check also runs before the bsv-sdk backend; refuse-only).
+    // 2026-12-26 — SPENT and deleted (user decision): the two F-0613 entries,
+    // `packages/runar-rs/src/sdk/contract.rs` and `script_utils.rs`. F-0204 /
+    // F-0250 edit both files and the script-code-params vector covers the
+    // first, so the content pins no longer match and the entries suppressed
+    // nothing.
     const entries = loadExceptions(REPO_ROOT);
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
-    const fund28Reviewer = 'fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)';
     const fund29Reviewer = 'fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
       'packages/runar-py/runar/sdk/local_signer.py': {
@@ -2335,8 +2412,6 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
       },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
-      'packages/runar-rs/src/sdk/contract.rs': { expires: '2027-06-22', reviewer: fund28Reviewer },
-      'packages/runar-rs/src/sdk/script_utils.rs': { expires: '2027-06-22', reviewer: fund28Reviewer },
       'compilers/python/runar_compiler/codegen/emit.py': { expires: '2027-06-22', reviewer: fund29Reviewer },
       'compilers/ruby/lib/runar_compiler/codegen/emit.rb': { expires: '2027-06-22', reviewer: fund29Reviewer },
     };

@@ -430,6 +430,9 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   'conformance/sdk-call/outputs-then-call.json',
   // The same for a FixedArray state field (F-0448). Same rules.
   'conformance/sdk-call/array-outputs-then-call.json',
+  // Cross-SDK vector for the part of the locking script a Sig or SigHashPreimage
+  // is checked against (F-0204 / F-0250). Same rules.
+  'conformance/sdk-call/script-code-params.json',
   // Cross-SDK vector for a changeAddress given as a pubkey hash (F-0392). CONTENT
   // SENSITIVE and limited to the Zig call builder, see PIN_PATH_SCOPE.
   'conformance/sdk-call/change-pkh.json',
@@ -464,6 +467,7 @@ export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/sdk-call/merge-null-args.json',
   'conformance/sdk-call/outputs-then-call.json',
   'conformance/sdk-call/array-outputs-then-call.json',
+  'conformance/sdk-call/script-code-params.json',
   'conformance/sdk-call/change-pkh.json',
   'conformance/negatives/f0408-asm-pubkey-width-gate.json',
   'conformance/negatives/f0987-raw-script-multi-output.json',
@@ -584,6 +588,7 @@ const PREIMAGE_PARAM_CALL_VECTOR = 'conformance/sdk-call/preimage-param-call.jso
 const MERGE_NULL_ARGS_VECTOR = 'conformance/sdk-call/merge-null-args.json';
 const OUTPUTS_THEN_CALL_VECTOR = 'conformance/sdk-call/outputs-then-call.json';
 const ARRAY_OUTPUTS_VECTOR = 'conformance/sdk-call/array-outputs-then-call.json';
+const SCRIPT_CODE_PARAMS_VECTOR = 'conformance/sdk-call/script-code-params.json';
 const CHANGE_PKH_VECTOR = 'conformance/sdk-call/change-pkh.json';
 const ASM_KEY_GATE_VECTOR = 'conformance/negatives/f0408-asm-pubkey-width-gate.json';
 const RAW_MULTI_OUTPUT_VECTOR = 'conformance/negatives/f0987-raw-script-multi-output.json';
@@ -616,7 +621,7 @@ const STACK_LOWER_FILES = [
  * Strong pins that evidence only SOME files of a family. Such a pin covers a
  * family only when every changed wire path of that family is listed here.
  *
- * Five of the sdk-call vectors are replayed by the RunarContract of all seven SDKs,
+ * Six of the sdk-call vectors are replayed by the RunarContract of all seven SDKs,
  * so they evidence those seven files. They do not evidence the rest of
  * `constructor-slot-splicing`: contract.ts never calls slot-layout.ts, and
  * ContractScript.java (the splicing itself) is pinned by the deploy-time hexes.
@@ -639,6 +644,7 @@ export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
   [MERGE_NULL_ARGS_VECTOR]: SDK_CONTRACT_FILES,
   [OUTPUTS_THEN_CALL_VECTOR]: SDK_CONTRACT_FILES,
   [ARRAY_OUTPUTS_VECTOR]: SDK_CONTRACT_FILES,
+  [SCRIPT_CODE_PARAMS_VECTOR]: SDK_CONTRACT_FILES,
   [CHANGE_PKH_VECTOR]: ['packages/runar-zig/src/sdk_call.zig'],
   [ASM_KEY_GATE_VECTOR]: STACK_LOWER_FILES,
   [RAW_MULTI_OUTPUT_VECTOR]: STACK_LOWER_FILES,
@@ -671,7 +677,7 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   ],
   // Splicing happens at deploy time in the SDK: sdk-vertical is the C3 pin for
   // it, sdk-output is the spliced locking script, a stateful witness deploys
-  // through RunarContract. Five sdk-call vectors count for the seven SDK
+  // through RunarContract. Six sdk-call vectors count for the seven SDK
   // contract files of this family only (PIN_PATH_SCOPE).
   'constructor-slot-splicing': [
     ...SDK_OUTPUT_PINS,
@@ -682,6 +688,7 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
     MERGE_NULL_ARGS_VECTOR,
     OUTPUTS_THEN_CALL_VECTOR,
     ARRAY_OUTPUTS_VECTOR,
+    SCRIPT_CODE_PARAMS_VECTOR,
   ],
   // Emit moves the compiler goldens; sdk-vertical is the C4 pin (codesep
   // indices vs the real opcode walk, plus the compiled artifacts); sdk-output
@@ -951,6 +958,13 @@ export function pinDiffIsMaterial(before: string | null, after: string | null): 
 
 const callTxs = (c: any): unknown[] => [c.preparedTxHex, c.sighash, c.broadcastTxHex];
 
+/** The cases of the script-code-params vector that record a transaction; the SDKs refuse the others. */
+const SCRIPT_CODE_PARAMS_CASES = [
+  'sigFirst', 'sigFirstFunded', 'preimageFirst', 'preimageFirstFunded', 'noSeparatorMethod',
+  'separatorAfterPlainMethod', 'separatorAfterPlainMethodFunded', 'secondSeparator', 'secondSeparatorFunded',
+  'signatureOnlyMethod', 'multiSigBefore', 'multiSigAfter',
+];
+
 /** The recorded bytes of each vector that also carries sources or artifacts. */
 const VECTOR_BYTES: Readonly<Record<string, (v: any) => unknown[]>> = {
   [TERMINAL_CALL_VECTOR]: (v) => [v.funded, v.unfunded].flatMap(callTxs),
@@ -958,6 +972,10 @@ const VECTOR_BYTES: Readonly<Record<string, (v: any) => unknown[]>> = {
   [MERGE_NULL_ARGS_VECTOR]: (v) => callTxs(v),
   [OUTPUTS_THEN_CALL_VECTOR]: (v) => [v.split, v.inc].flatMap(callTxs),
   [ARRAY_OUTPUTS_VECTOR]: (v) => [v.first, v.withOutputs, v.after].flatMap(callTxs),
+  // Not the sighash: a method without a Sig records none, and the signature in
+  // the broadcast transaction covers it.
+  [SCRIPT_CODE_PARAMS_VECTOR]: (v) =>
+    SCRIPT_CODE_PARAMS_CASES.flatMap((n) => [v.cases[n].preparedTxHex, v.cases[n].broadcastTxHex]),
   [CHANGE_PKH_VECTOR]: (v) => [v.stateful, v.stateless].flatMap(callTxs),
   [ASM_KEY_GATE_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
   [RAW_MULTI_OUTPUT_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
@@ -1456,6 +1474,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/sdk-call/merge-null-args.json        (null per-input merge args; SDK contract files only)');
     lines.push('        conformance/sdk-call/outputs-then-call.json      (a call after CallOptions.outputs; SDK contract files only)');
     lines.push('        conformance/sdk-call/array-outputs-then-call.json (the same with array state; SDK contract files only)');
+    lines.push('        conformance/sdk-call/script-code-params.json     (the script part a Sig covers; SDK contract files only)');
     lines.push('        conformance/sdk-call/change-pkh.json              (changeAddress as a pubkey hash; sdk_call.zig only)');
     lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
     lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
@@ -1515,6 +1534,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-call/merge-null-args.json            (null per-input merge args; SDK contract files only)');
   lines.push('        conformance/sdk-call/outputs-then-call.json          (a call after CallOptions.outputs; SDK contract files only)');
   lines.push('        conformance/sdk-call/array-outputs-then-call.json    (the same with array state; SDK contract files only)');
+  lines.push('        conformance/sdk-call/script-code-params.json         (the script part a Sig covers; SDK contract files only)');
   lines.push('        conformance/sdk-call/change-pkh.json                 (changeAddress as a pubkey hash; sdk_call.zig only)');
   lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
   lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
