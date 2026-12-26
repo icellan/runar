@@ -419,6 +419,18 @@ const TEST_SPECS: TestSpec[] = [
     source: 'conformance/sdk-output/contracts/BranchThreeOutputs.runar.ts',
     constructorArgs: [{ type: 'bigint', value: '7' }],
   },
+  // A key array reassigned in an `if`: the compilers used to drop the
+  // assignment and check the old keys.
+  {
+    name: 'branch-array-keys',
+    source: 'conformance/sdk-output/contracts/BranchArrayKeys.runar.ts',
+    constructorArgs: [
+      { type: 'PubKey', value: '02' + '11'.repeat(32) },
+      { type: 'PubKey', value: '03' + '22'.repeat(32) },
+      { type: 'PubKey', value: '02' + '33'.repeat(32) },
+      { type: 'PubKey', value: '03' + '44'.repeat(32) },
+    ],
+  },
   // F-0450: a NESTED FixedArray state field (2 rows of 3), written row by row.
   {
     name: 'state-nested-fixed-array',
