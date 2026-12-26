@@ -926,6 +926,14 @@ const Parser = struct {
                     assignments.append(self.allocator, .{ .target = assign.target, .value = renamed_value }) catch {};
                     var renamed = assign;
                     renamed.value = renamed_value;
+                    // As in the six other tiers: a top-level assignment to a
+                    // property name is a property write (`target = _target;`),
+                    // even though the parameter carries the same name.
+                    if (assign.index_target == null) {
+                        for (properties) |p| {
+                            if (std.mem.eql(u8, p.name, assign.target)) renamed.target_is_property = true;
+                        }
+                    }
                     ctor_body.append(self.allocator, .{ .assign = renamed }) catch {};
                 },
                 else => ctor_body.append(self.allocator, self.solRenameStmt(stmt, params)) catch {},

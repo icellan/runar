@@ -29,6 +29,7 @@ const int_literal = @import("int_literal.zig");
 const types = @import("../ir/types.zig");
 const operand_loc = @import("operand_loc.zig");
 const loop_condition = @import("loop_condition.zig");
+const constructor_writes = @import("constructor_writes.zig");
 const identifier_collision = @import("identifier_collision.zig");
 const builtin_arity = @import("../ir/builtin_arity.zig");
 
@@ -1162,6 +1163,11 @@ const Parser = struct {
         self.errors.append(self.allocator, f) catch {};
     }
 
+    fn addErrorAtLoc(self: *Parser, loc: types.SourceLocation, msg: []const u8) void {
+        const f = std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: {s}", .{ self.file_name, loc.line, lex_diag.diagCol(loc.column), msg }) catch return;
+        self.errors.append(self.allocator, f) catch {};
+    }
+
     /// Source location of the current token, in the AST's **1-based line /
     /// 1-based column** convention (the same convention `file:line:col`
     /// diagnostics use). `codegen/emit.zig#recordSourceMapping` performs the
@@ -1353,17 +1359,17 @@ const Parser = struct {
             if (std.mem.eql(u8, m.name, "init") and m.params.len == 0 and !m.is_public) {
                 // Extract property assignments as initializers
                 for (m.body) |stmt| {
-                    switch (stmt) {
-                        .assign => |assign| {
-                            for (properties.items, 0..) |prop, i| {
+                    const applied = switch (stmt) {
+                        .assign => |assign| assign.target_is_property and assign.index_target == null and
+                            for (properties.items) |*prop| {
                                 if (std.mem.eql(u8, prop.name, assign.target)) {
-                                    properties.items[i].initializer = assign.value;
-                                    break;
+                                    prop.initializer = assign.value;
+                                    break true;
                                 }
-                            }
-                        },
-                        else => {},
-                    }
+                            } else false,
+                        else => false,
+                    };
+                    if (!applied) self.addErrorAtLoc(input_limits.stmtLoc(stmt) orelse self.currentSourceLoc(), constructor_writes.INIT_STATEMENT_MESSAGE);
                 }
             } else {
                 final_methods.append(self.allocator, m) catch {};

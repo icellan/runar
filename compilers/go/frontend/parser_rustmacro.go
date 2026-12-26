@@ -750,15 +750,20 @@ func (p *rustMacroParser) parse() *ContractNode {
 				p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: &errLoc})
 			}
 			for _, stmt := range m.Body {
+				applied := false
 				if assign, ok := stmt.(AssignmentStmt); ok {
 					if pa, ok := assign.Target.(PropertyAccessExpr); ok {
 						for i := range properties {
 							if properties[i].Name == pa.Property {
 								properties[i].Initializer = assign.Value
+								applied = true
 								break
 							}
 						}
 					}
+				}
+				if !applied {
+					p.errors = append(p.errors, Diagnostic{Message: InitStatementMessage, Severity: SeverityError, Loc: nestingStmtLoc(stmt)})
 				}
 			}
 		} else {

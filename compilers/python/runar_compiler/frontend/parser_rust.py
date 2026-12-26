@@ -20,6 +20,7 @@ from runar_compiler.frontend.ast_nodes import (
     ReturnStmt, Expression, Statement, is_primitive_type,
 )
 from runar_compiler.frontend.parser_dispatch import ParseResult
+from runar_compiler.frontend.constructor_writes import INIT_STATEMENT_MESSAGE
 from runar_compiler.frontend.input_limits import NestingCounter, SourceNestingError, with_nesting_limit  # F-213
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
@@ -950,11 +951,15 @@ class _RustParser:
                         message=lost_directive_message("@sighash"),
                         severity=Severity.ERROR, loc=m.source_location))
                 for stmt in m.body:
+                    prop = None
                     if isinstance(stmt, AssignmentStmt) and isinstance(stmt.target, PropertyAccessExpr):
-                        for prop in properties:
-                            if prop.name == stmt.target.property:
-                                prop.initializer = stmt.value
-                                break
+                        prop = next((p for p in properties if p.name == stmt.target.property), None)
+                    if prop is None:
+                        self.errors.append(Diagnostic(
+                            message=INIT_STATEMENT_MESSAGE,
+                            severity=Severity.ERROR, loc=stmt.source_location))
+                    else:
+                        prop.initializer = stmt.value
             else:
                 final_methods.append(m)
         methods = final_methods

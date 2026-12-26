@@ -27,6 +27,7 @@ const int_literal = @import("int_literal.zig");
 const const_reassign = @import("const_reassign.zig");
 const types = @import("../ir/types.zig");
 const loop_condition = @import("loop_condition.zig");
+const constructor_writes = @import("constructor_writes.zig");
 const operand_loc = @import("operand_loc.zig");
 const identifier_collision = @import("identifier_collision.zig");
 
@@ -926,17 +927,17 @@ const Parser = struct {
                 }
                 // Extract assignments as property initializers
                 for (m.body) |stmt| {
-                    switch (stmt) {
-                        .assign => |assign| {
-                            for (properties.items, 0..) |_, pi| {
-                                if (std.mem.eql(u8, properties.items[pi].name, assign.target)) {
-                                    properties.items[pi].initializer = assign.value;
-                                    break;
+                    const applied = switch (stmt) {
+                        .assign => |assign| assign.target_is_property and assign.index_target == null and
+                            for (properties.items) |*prop| {
+                                if (std.mem.eql(u8, prop.name, assign.target)) {
+                                    prop.initializer = assign.value;
+                                    break true;
                                 }
-                            }
-                        },
-                        else => {},
-                    }
+                            } else false,
+                        else => false,
+                    };
+                    if (!applied) self.addErrorAtLoc(input_limits.stmtLoc(stmt) orelse self.currentSourceLoc(), constructor_writes.INIT_STATEMENT_MESSAGE);
                 }
             } else {
                 final_methods.append(self.allocator, m) catch {};

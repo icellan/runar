@@ -1313,14 +1313,16 @@ impl<'a> GoParser<'a> {
                 for stmt in &m.body {
                     if let Statement::Assignment { target, value, .. } = stmt {
                         if let Expression::PropertyAccess { property, .. } = target {
-                            for prop in properties.iter_mut() {
-                                if &prop.name == property {
-                                    prop.initializer = Some(value.clone());
-                                    break;
-                                }
+                            if let Some(prop) = properties.iter_mut().find(|p| &p.name == property) {
+                                prop.initializer = Some(value.clone());
+                                continue;
                             }
                         }
                     }
+                    self.errors.push(Diagnostic::error(
+                        super::constructor_writes::INIT_STATEMENT_MESSAGE,
+                        Some(stmt.source_location().clone()),
+                    ));
                 }
             } else {
                 final_methods.push(m);

@@ -722,6 +722,10 @@ func (ctx *validationContext) validateConstructor() {
 	}
 
 	ctx.validateConstructorSlotBijection()
+
+	for _, w := range findIgnoredConstructorWrites(ctx.contract) {
+		ctx.addErrorWithLoc(ignoredConstructorWriteMessage(w.name), &w.loc)
+	}
 }
 
 // validateConstructorSlotBijection enforces the NEW-002 invariant: every

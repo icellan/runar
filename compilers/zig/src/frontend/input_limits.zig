@@ -343,7 +343,7 @@ pub fn exprTooDeep(e: types.Expression, level: u32) bool {
     }
 }
 
-fn stmtLoc(st: types.Statement) ?types.SourceLocation {
+pub fn stmtLoc(st: types.Statement) ?types.SourceLocation {
     return switch (st) {
         .const_decl => |d| d.source_loc,
         .let_decl => |d| d.source_loc,

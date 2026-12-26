@@ -1092,8 +1092,12 @@ public final class RustParser {
                 }
                 for (Statement stmt : m.body()) {
                     if (stmt instanceof AssignmentStatement as
-                        && as.target() instanceof PropertyAccessExpr pa) {
+                        && as.target() instanceof PropertyAccessExpr pa
+                        && properties.stream().anyMatch(p -> p.name().equals(pa.property()))) {
                         initOverrides.put(pa.property(), as.value());
+                    } else {
+                        s.addError(LexDiag.at(stmt.sourceLocation().file(), stmt.sourceLocation().line(), stmt.sourceLocation().column(),
+                            ConstructorWrites.INIT_STATEMENT_MESSAGE));
                     }
                 }
             } else {

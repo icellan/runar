@@ -1167,6 +1167,7 @@ public final class GoParser {
             for (MethodNode m : methods) {
                 if (m.name().equals("init") && m.params().isEmpty()) {
                     for (Statement stmt : m.body()) {
+                        boolean applied = false;
                         if (stmt instanceof AssignmentStatement as
                             && as.target() instanceof PropertyAccessExpr pae) {
                             for (int i = 0; i < properties.size(); i++) {
@@ -1181,9 +1182,14 @@ public final class GoParser {
                                         prop.syntheticArrayChain(),
                                         prop.embedAlways()
                                     ));
+                                    applied = true;
                                     break;
                                 }
                             }
+                        }
+                        if (!applied) {
+                            addError(LexDiag.at(stmt.sourceLocation().file(), stmt.sourceLocation().line(), stmt.sourceLocation().column(),
+                                ConstructorWrites.INIT_STATEMENT_MESSAGE));
                         }
                     }
                 } else {

@@ -39,6 +39,7 @@ import type { Token } from './parser-core.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, staticMethodMessage, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, withNestingLimit } from './source-limits.js';
+import { INIT_STATEMENT_MESSAGE } from './constructor-writes.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
 
@@ -554,13 +555,13 @@ class RustParser extends ParserCore<RustToken> {
         for (const stmt of m.body) {
           if (stmt.kind === 'assignment' && stmt.target.kind === 'property_access') {
             const propName = stmt.target.property;
-            for (let i = 0; i < properties.length; i++) {
-              if (properties[i]!.name === propName) {
-                properties[i] = { ...properties[i]!, initializer: stmt.value };
-                break;
-              }
+            const i = properties.findIndex((p) => p.name === propName);
+            if (i >= 0) {
+              properties[i] = { ...properties[i]!, initializer: stmt.value };
+              continue;
             }
           }
+          this.errors.push(makeDiagnostic(INIT_STATEMENT_MESSAGE, 'error', stmt.sourceLocation));
         }
       } else {
         finalMethods.push(m);

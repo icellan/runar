@@ -850,6 +850,10 @@ public final class Validate {
             }
 
             validateConstructorSlotBijection(ctor);
+
+            for (var w : runar.compiler.frontend.ConstructorWrites.find(contract)) {
+                error(runar.compiler.frontend.ConstructorWrites.message(w.name()), w.loc());
+            }
         }
 
         /**

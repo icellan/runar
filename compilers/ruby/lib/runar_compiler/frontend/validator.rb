@@ -14,6 +14,7 @@ require_relative "input_limits"
 require_relative "continuation_rules"
 require_relative "continuation_binding"
 require_relative "loop_var_write"
+require_relative "constructor_writes"
 require_relative "typecheck"
 
 module RunarCompiler
@@ -319,6 +320,10 @@ module RunarCompiler
         ctor.body.each { |stmt| validate_statement(stmt) }
 
         validate_constructor_slot_bijection
+
+        ConstructorWrites.find(@contract).each do |name, loc|
+          add_error(ConstructorWrites.message(name), loc: loc)
+        end
       end
 
       # Enforce the NEW-002 invariant: every constructor parameter initialises

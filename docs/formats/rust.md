@@ -43,7 +43,7 @@ pub struct P2PKH {
 
 ### Property Initializers
 
-Properties can have default values using a private `init()` method in the `impl` block. The `init()` method must take only `&mut self`, must not be `pub`, and contain only `self.property = value` assignments with literal values:
+Properties can have default values using a private `init()` method in the `impl` block. The `init()` method must take only `&mut self`, must not be `pub`, and contain only `self.property = value` assignments with literal values. Any other statement in it is a compile error:
 
 ```rust
 #[runar::contract]

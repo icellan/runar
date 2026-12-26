@@ -22,6 +22,7 @@ const const_reassign = @import("const_reassign.zig");
 const types = @import("../ir/types.zig");
 const operand_loc = @import("operand_loc.zig");
 const loop_condition = @import("loop_condition.zig");
+const constructor_writes = @import("constructor_writes.zig");
 const readonly_inference = @import("../frontend/readonly_inference.zig");
 
 const Allocator = std.mem.Allocator;
@@ -1501,15 +1502,23 @@ const Parser = struct {
                     // is refused with ZIG_STRUCT_INIT_DOT as in the six other
                     // tiers. In this tier a non-`pub` `fn init` is a method
                     // and the literal is then discarded, so a value that
-                    // evaluates anything (a call, an operator) is refused too:
-                    // only a name, a property read or a literal is kept from
-                    // being dropped unseen.
+                    // evaluates anything (a call, an operator) is refused too.
+                    // So is a literal or a property read: the six other tiers
+                    // read this method as the constructor, where such a write
+                    // would be ignored (see constructor_writes.zig). A name
+                    // and the same property are accepted.
                     const dot_loc = self.currentSourceLoc();
                     _ = self.bump();
                     var fields: std.ArrayListUnmanaged(AssignmentNode) = .empty;
                     self.parseStructReturnAssignments(&fields);
                     for (fields.items) |f| switch (f.value) {
-                        .identifier, .property_access, .literal_int, .literal_bigint, .literal_bool, .literal_bytes => {},
+                        .identifier => {},
+                        .property_access, .literal_int, .literal_bigint, .literal_bool, .literal_bytes => {
+                            // `.pk = self.pk` changes nothing.
+                            if (f.value == .property_access and std.mem.eql(u8, f.value.property_access.property, f.target)) continue;
+                            const msg = std.fmt.allocPrint(self.allocator, constructor_writes.MESSAGE_FMT, .{f.target}) catch continue;
+                            self.addErrorAtLoc(loc, msg);
+                        },
                         else => {
                             const msg = std.fmt.allocPrint(self.allocator, "field '{s}' of the struct return of a non-pub 'init' must be a name or a literal", .{f.target}) catch continue;
                             self.addErrorAtLoc(dot_loc, msg);

@@ -12,6 +12,7 @@ require_relative "parse_result"
 require_relative "identifier_collision"
 require_relative "input_limits"
 require_relative "sighash_directive"
+require_relative "constructor_writes"
 
 module RunarCompiler
   module Frontend
@@ -950,6 +951,7 @@ module RunarCompiler
           if m.name == "init" && m.params.empty?
             # Extract property assignments as initializers
             m.body.each do |stmt|
+              applied = false
               if stmt.is_a?(AssignmentStmt) && stmt.target.is_a?(PropertyAccessExpr)
                 prop_name = stmt.target.property
                 properties.each_with_index do |prop, idx|
@@ -963,10 +965,15 @@ module RunarCompiler
                       synthetic_array_chain: prop.synthetic_array_chain,
                       embed_always: prop.embed_always
                     )
+                    applied = true
                     break
                   end
                 end
               end
+              next if applied
+
+              @errors << Diagnostic.new(message: ConstructorWrites::INIT_STATEMENT_MESSAGE,
+                                        severity: Severity::ERROR, loc: stmt.source_location)
             end
           else
             final_methods << m

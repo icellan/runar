@@ -22,6 +22,7 @@ import { InputLimits } from 'runar-ir-schema';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { releaseTrapWarning } from './continuation-rules.js';
 import { findLoopVariableWrites } from './loop-var-write.js';
+import { findIgnoredConstructorWrites } from './constructor-writes.js';
 import { isSurfaceBuiltinLookalikeName, surfaceBuiltinLookalikeKey } from '../ir/builtin-arity.js';
 
 // ---------------------------------------------------------------------------
@@ -620,6 +621,14 @@ function validateConstructor(ctx: ValidationContext): void {
   }
 
   validateConstructorSlotBijection(ctx);
+
+  for (const w of findIgnoredConstructorWrites(ctx.contract)) {
+    ctx.errors.push(makeDiagnostic(
+      `The constructor's write to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, and only a top-level assignment of a constructor parameter to a property sets a value. Give the property a literal initializer, or pass the value as a constructor argument.`,
+      'error',
+      w.loc,
+    ));
+  }
 }
 
 // ---------------------------------------------------------------------------

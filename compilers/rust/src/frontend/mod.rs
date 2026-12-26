@@ -22,6 +22,7 @@ pub mod continuation_binding;
 pub mod continuation_rules;
 pub mod locktime_domain;
 pub mod loop_condition;
+pub mod constructor_writes;
 pub mod loop_var_write;
 pub mod parser;
 pub mod preimage_checked;

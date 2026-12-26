@@ -21,6 +21,7 @@ const reserved_names = @import("reserved_names.zig");
 const input_limits = @import("../frontend/input_limits.zig");
 const continuation_rules = @import("continuation_rules.zig");
 const loop_var_write = @import("loop_var_write.zig");
+const constructor_writes = @import("constructor_writes.zig");
 const builtin_arity = @import("../ir/builtin_arity.zig");
 
 const Allocator = std.mem.Allocator;
@@ -947,6 +948,26 @@ fn validateConstructor(
     }
 
     try validateConstructorSlotBijection(allocator, contract, errors);
+    try checkIgnoredConstructorWrites(allocator, contract, errors);
+}
+
+/// See constructor_writes.zig.
+fn checkIgnoredConstructorWrites(
+    allocator: Allocator,
+    contract: ContractNode,
+    errors: *std.ArrayListUnmanaged(CompilerDiagnostic),
+) !void {
+    var writes: constructor_writes.Writes = .empty;
+    defer writes.deinit(allocator);
+    try constructor_writes.find(allocator, contract, &writes);
+    for (writes.items) |w| {
+        try errors.append(allocator, .{
+            .message = try std.fmt.allocPrint(allocator, constructor_writes.MESSAGE_FMT, .{w.name}),
+            .owned_message = true,
+            .severity = .@"error",
+            .location = w.loc,
+        });
+    }
 }
 
 /// N-325: a parameter whose annotation names a type no tier recognises. Every
