@@ -2317,24 +2317,28 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // the public-constructor vector covers it.
     // 2026-12-24 — the `sdk_call.zig` entry of F-0639 is SPENT and deleted: F-0392
     // edits the file and adds the change-pkh vector, the first pin of its family.
+    // 2026-12-26 — SPENT and deleted (user decision): the five F-0529 ANF lowerer
+    // entries (go, java, python, ruby, rust). F-0251 and the helper-write fix
+    // edit those files and move their own pins, so the content pins no longer
+    // match and the entries suppressed nothing.
+    // 2026-12-26 — the local_signer.py entry is re-pinned (F-0451: the private
+    // key format check also runs before the bsv-sdk backend; refuse-only).
     const entries = loadExceptions(REPO_ROOT);
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
     const fund28Reviewer = 'fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)';
     const fund29Reviewer = 'fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
-      'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
+      'packages/runar-py/runar/sdk/local_signer.py': {
+        expires: '2027-06-24',
+        reviewer: 'fix-session: sdkmed (independent review: remediation/reviews/group-sdkmed.md, Fable)',
+      },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/contract.rs': { expires: '2027-06-22', reviewer: fund28Reviewer },
       'packages/runar-rs/src/sdk/script_utils.rs': { expires: '2027-06-22', reviewer: fund28Reviewer },
-      'compilers/go/frontend/anf_lower.go': { expires: '2027-06-22', reviewer: fund29Reviewer },
-      'compilers/java/src/main/java/runar/compiler/passes/AnfLower.java': { expires: '2027-06-22', reviewer: fund29Reviewer },
       'compilers/python/runar_compiler/codegen/emit.py': { expires: '2027-06-22', reviewer: fund29Reviewer },
-      'compilers/python/runar_compiler/frontend/anf_lower.py': { expires: '2027-06-22', reviewer: fund29Reviewer },
       'compilers/ruby/lib/runar_compiler/codegen/emit.rb': { expires: '2027-06-22', reviewer: fund29Reviewer },
-      'compilers/ruby/lib/runar_compiler/frontend/anf_lower.rb': { expires: '2027-06-22', reviewer: fund29Reviewer },
-      'compilers/rust/src/frontend/anf_lower.rs': { expires: '2027-06-22', reviewer: fund29Reviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an
