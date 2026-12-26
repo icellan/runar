@@ -959,6 +959,7 @@ class RbParser {
           for (const p of pendingSighash) {
             this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', p.loc));
           }
+          if (constructor) this.errors.push(makeDiagnostic('duplicate constructor', 'error', method.sourceLocation));
           constructor = method;
         } else {
           const sighash = resolveNativeSighash(

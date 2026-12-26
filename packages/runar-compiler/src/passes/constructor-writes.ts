@@ -1,5 +1,5 @@
 /**
- * Writes in a constructor body, or in a `.runar.go` / `.runar.rs` `init()`, that
+ * Statements in a constructor body, or in a `.runar.go` / `.runar.rs` `init()`, that
  * no compiled contract would carry.
  *
  * The constructor body is not compiled into the locking script. One statement in
@@ -16,6 +16,9 @@
  * parameter is left out for its top-level writes: the "has no deploy-time value"
  * check already refuses it.
  *
+ * An output intrinsic (`this.addOutput(...)`) reached from the constructor is
+ * reported too: the constructor adds no output.
+ *
  * The rule and the sentences are identical in all seven tiers.
  */
 
@@ -25,13 +28,19 @@ import type { ContractNode, Expression, SourceLocation, Statement } from '../ir/
 export const INIT_STATEMENT_MESSAGE =
   "init() may contain only 'property = value' assignments to declared properties; any other statement in it would be ignored";
 
-export interface IgnoredWrite {
-  /** The property, or the constructor parameter, that the source writes. */
+const OUTPUT_INTRINSICS: ReadonlySet<string> = new Set(['addOutput', 'addRawOutput', 'addDataOutput']);
+
+export interface IgnoredConstructorStatement {
+  kind: 'write' | 'output';
+  /**
+   * The property or the constructor parameter that the source writes, or the
+   * output intrinsic it calls.
+   */
   name: string;
   loc: SourceLocation;
 }
 
-export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredWrite[] {
+export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredConstructorStatement[] {
   const ctor = contract.constructor;
   const methods = new Map(contract.methods.map((m) => [m.name, m]));
   const paramNames = new Set(ctor.params.map((p) => p.name));
@@ -43,7 +52,7 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredWri
     }
   }
 
-  const out: IgnoredWrite[] = [];
+  const out: IgnoredConstructorStatement[] = [];
   const calls: Array<{ name: string; loc: SourceLocation }> = [];
   /** Set while a called method is walked: its writes are reported at the call. */
   let callLoc: SourceLocation | null = null;
@@ -51,8 +60,8 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredWri
   const write = (target: Expression, names: ReadonlySet<string>, loc: SourceLocation): void => {
     let t = target;
     while (t.kind === 'index_access') t = t.object;
-    if (t.kind === 'property_access') out.push({ name: t.property, loc: callLoc ?? loc });
-    else if (t.kind === 'identifier' && names.has(t.name)) out.push({ name: t.name, loc: callLoc ?? loc });
+    if (t.kind === 'property_access') out.push({ kind: 'write', name: t.property, loc: callLoc ?? loc });
+    else if (t.kind === 'identifier' && names.has(t.name)) out.push({ kind: 'write', name: t.name, loc: callLoc ?? loc });
   };
 
   const expr = (e: Expression, names: ReadonlySet<string>, loc: SourceLocation): void => {
@@ -74,6 +83,9 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredWri
         const name = c.kind === 'identifier' ? c.name
           : c.kind === 'property_access' || c.kind === 'member_expr' ? c.property : null;
         if (name !== null && methods.has(name)) calls.push({ name, loc: callLoc ?? loc });
+        if (name !== null && c.kind !== 'identifier' && OUTPUT_INTRINSICS.has(name)) {
+          out.push({ kind: 'output', name, loc: callLoc ?? loc });
+        }
         expr(c, names, loc);
         for (const a of e.args) expr(a, names, loc);
         break;

@@ -1160,6 +1160,10 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 				if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].value == "__init__" {
 					// N-303: the TS reference decides "constructor" from the
 					// name alone; decorators on __init__ are ignored.
+					if constructor != nil {
+						loc := p.loc()
+						p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+					}
 					ctor := p.parsePyConstructor(properties)
 					constructor = &ctor
 					continue
@@ -1187,6 +1191,10 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 		if p.checkIdent("def") {
 			// Check if it's __init__
 			if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].value == "__init__" {
+				if constructor != nil {
+					loc := p.loc()
+					p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+				}
 				ctor := p.parsePyConstructor(properties)
 				constructor = &ctor
 			} else {

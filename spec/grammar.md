@@ -138,6 +138,8 @@ PropertyAssignment
 - Every property that has no declaration initializer MUST be assigned exactly once in the constructor body (via `this.x = ...`). A property with an initializer (§4) need not be passed to `super(...)` or assigned: the initializer is its value. It may still be given one: `this.x = p;`, with `p` a constructor parameter, makes the argument the value and the initializer unused.
 - The constructor body is not compiled into the locking script. The only statement in it that sets a value is a top-level `this.x = p;` where `p` is a constructor parameter. Every other write to a property or to a constructor parameter is a compile error in all seven compilers: a literal or computed value over an initializer (`x: bigint = 0n` with `this.x = 5n;`), a compound assignment, `++` or `--`, an array element, a write under `if` or `for`, a value other than a parameter for a property that also receives its argument, and a write in a contract method the constructor calls. Give the property a literal initializer, or pass the value as a constructor argument.
 - `init()` on `.runar.go` and `.runar.rs` holds initializers, not a constructor body. Any statement in it other than `property = value` for a declared property is a compile error.
+- A constructor adds no output: `addOutput`, `addRawOutput` or `addDataOutput` in it, or in a contract method it calls, is a compile error.
+- A contract has at most one constructor: a second one (`constructor`, `__init__`, `initialize`, `init` on `.runar.zig`, or the class name on `.runar.java`) is a compile error.
 - A local variable or an `assert` in a constructor is accepted and has no effect on the locking script: an `assert` there does not check the deployment arguments.
 - The constructor defines the contract's deployment parameters -- the values passed become the locking script.
 
@@ -300,9 +302,11 @@ The validator rejects all four uses with a source-located error. If a
 caller needs to pass N elements to a method, the caller must pass them
 as N individual scalar parameters.
 
-**Initializer:** optional. If present, the initializer must be an
-array literal with exactly `N` elements, each of which is a literal
-value of the element type (or, for nested `FixedArray<FixedArray<T,
+**Initializer:** required. A `FixedArray` cannot be a constructor
+parameter, so without an initializer the property has no deploy-time
+value, which is a compile error. The initializer must be an array
+literal with exactly `N` elements, each of which is a literal value of
+the element type (or, for nested `FixedArray<FixedArray<T,
 M>, N>`, a nested array literal of the correct shape). Function-call
 initializers are rejected. A mismatched length is a compile error.
 
@@ -310,7 +314,7 @@ initializers are rejected. A mismatched length is a compile error.
 // ok: literal initializer
 board: FixedArray<bigint, 3> = [0n, 0n, 0n];
 
-// ok: no initializer — must then be assigned in the constructor
+// error: no initializer, so no deploy-time value
 data: FixedArray<ByteString, 2>;
 
 // error: length mismatch

@@ -776,6 +776,9 @@ impl<'a> ZigParser<'a> {
             if *self.peek() == Token::Pub && *self.peek_at(1) == Token::Fn {
                 if let Some(method) = self.parse_method(true) {
                     if method.name == "constructor" {
+                        if constructor.is_some() {
+                            self.errors.push("duplicate constructor".to_string());
+                        }
                         constructor = Some(method);
                     } else {
                         methods.push(method);
@@ -788,6 +791,9 @@ impl<'a> ZigParser<'a> {
             if *self.peek() == Token::Fn {
                 if let Some(method) = self.parse_method(false) {
                     if method.name == "constructor" {
+                        if constructor.is_some() {
+                            self.errors.push("duplicate constructor".to_string());
+                        }
                         constructor = Some(method);
                     } else {
                         methods.push(method);

@@ -843,6 +843,9 @@ public final class ZigParser {
                         errors.add(file + ":" + l.line() + ":" + l.column() + ": "
                             + SighashDirective.lostDirectiveMessage("@sighash"));
                     }
+                    if (constructor != null) {
+                        errors.add(file + ":" + l.line() + ":" + l.column() + ": duplicate constructor");
+                    }
                     constructor = parseConstructor(l, plr.params);
                     return null;
                 }

@@ -919,15 +919,24 @@ const Parser = struct {
         // `super_args` and then lowers this list. Without it a
         // `require(_target > 0)` in a constructor was parsed and thrown away.
         var ctor_body: std.ArrayListUnmanaged(Statement) = .empty;
+        // A local hides the property of the same name from its declaration on.
+        var locals: std.StringHashMapUnmanaged(void) = .empty;
+        defer locals.deinit(self.allocator);
         for (body) |stmt| {
+            switch (stmt) {
+                .const_decl => |d| locals.put(self.allocator, d.name, {}) catch {},
+                .let_decl => |d| locals.put(self.allocator, d.name, {}) catch {},
+                else => {},
+            }
             switch (stmt) {
                 .assign => |assign| {
                     var renamed = self.solRenameAssign(assign, params);
-                    assignments.append(self.allocator, .{ .target = renamed.target, .value = renamed.value }) catch {};
+                    const is_local = !renamed.target_is_property and locals.contains(renamed.target);
+                    if (!is_local) assignments.append(self.allocator, .{ .target = renamed.target, .value = renamed.value }) catch {};
                     // As in the six other tiers: a top-level assignment to a
                     // property name is a property write (`target = _target;`),
                     // even though the parameter carries the same name.
-                    if (assign.index_target == null) {
+                    if (assign.index_target == null and !is_local) {
                         for (properties) |p| {
                             if (std.mem.eql(u8, p.name, renamed.target)) renamed.target_is_property = true;
                         }

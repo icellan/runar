@@ -623,6 +623,7 @@ const Parser = struct {
                     _ = self.bump();
                     const fn_name = self.expect(.ident) orelse continue;
                     if (std.mem.eql(u8, fn_name.text, "init")) {
+                        if (constructor != null) self.addError("duplicate constructor");
                         if (self.parseConstructor(properties.items, true)) |ctor| constructor = ctor;
                     } else {
                         if (self.parseMethod(fn_name.text, true)) |m| methods.append(self.allocator, m) catch {};
@@ -640,6 +641,7 @@ const Parser = struct {
                 // six other tiers. Without `pub` it used to be a method here,
                 // and everything it assigned was dropped.
                 if (std.mem.eql(u8, fn_name.text, "init")) {
+                    if (constructor != null) self.addError("duplicate constructor");
                     if (self.parseConstructor(properties.items, false)) |ctor| constructor = ctor;
                 } else if (self.parseMethod(fn_name.text, false)) |m| methods.append(self.allocator, m) catch {};
                 continue;

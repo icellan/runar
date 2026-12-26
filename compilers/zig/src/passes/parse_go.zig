@@ -1356,7 +1356,7 @@ const Parser = struct {
         // Process init() method: extract property initializers
         var final_methods: std.ArrayListUnmanaged(MethodNode) = .empty;
         for (methods.items) |m| {
-            if (std.mem.eql(u8, m.name, "init") and m.params.len == 0 and !m.is_public) {
+            if (std.mem.eql(u8, m.name, "init") and m.params.len == 0) {
                 // Extract property assignments as initializers
                 for (m.body) |stmt| {
                     const applied = switch (stmt) {

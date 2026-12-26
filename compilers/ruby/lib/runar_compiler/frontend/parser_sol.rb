@@ -503,6 +503,7 @@ module RunarCompiler
           if check_ident("function")
             methods << parse_function
           elsif check_ident("constructor")
+            add_error("duplicate constructor") if constructor
             constructor = parse_sol_constructor(properties)
           else
             # Try to parse as property: Type [immutable] name;
@@ -670,6 +671,8 @@ module RunarCompiler
         # 2. Convert bare property name assignments to this.property form
         prop_names = properties.map(&:name).to_set
         body.each do |stmt|
+          # A local hides the property of the same name from its declaration on.
+          prop_names.delete(stmt.name) if stmt.is_a?(VariableDeclStmt)
           stmt = Frontend.sol_rename_identifiers_in_stmt(stmt, rename_map) unless rename_map.empty?
           if stmt.is_a?(AssignmentStmt) && stmt.target.is_a?(Identifier)
             if prop_names.include?(stmt.target.name)

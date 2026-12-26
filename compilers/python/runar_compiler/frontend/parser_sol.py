@@ -450,6 +450,8 @@ class _SolParser:
                 method = self.parse_function()
                 methods.append(method)
             elif self.check_ident("constructor"):
+                if constructor is not None:
+                    self.add_error("duplicate constructor")
                 constructor = self.parse_sol_constructor(properties)
             else:
                 # Try to parse as a property: Type [immutable] name;
@@ -616,6 +618,9 @@ class _SolParser:
         # 2. Convert bare property name assignments to this.property form
         prop_names = {p.name for p in properties}
         for stmt in body:
+            # A local hides the property of the same name from its declaration on.
+            if isinstance(stmt, VariableDeclStmt):
+                prop_names.discard(stmt.name)
             if rename_map:
                 stmt = _sol_rename_identifiers_in_stmt(stmt, rename_map)
             if isinstance(stmt, AssignmentStmt) and isinstance(stmt.target, Identifier):

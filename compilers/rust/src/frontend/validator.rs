@@ -679,11 +679,8 @@ fn validate_constructor(contract: &ContractNode, errors: &mut Vec<Diagnostic>) {
 
     validate_constructor_slot_bijection(contract, errors);
 
-    for (name, loc) in super::constructor_writes::find_ignored_constructor_writes(contract) {
-        errors.push(Diagnostic::error(
-            super::constructor_writes::ignored_constructor_write_message(&name),
-            Some(loc),
-        ));
+    for (message, loc) in super::constructor_writes::find_ignored_constructor_writes(contract) {
+        errors.push(Diagnostic::error(message, Some(loc)));
     }
 }
 

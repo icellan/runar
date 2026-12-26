@@ -913,6 +913,8 @@ class _PyParser:
                     if self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].value == "__init__":
                         # N-303: the TS reference decides "constructor" from the
                         # name alone; decorators on __init__ are ignored.
+                        if constructor is not None:
+                            self.add_error("duplicate constructor")
                         constructor = self.parse_constructor(properties)
                         continue
                     self.errors.extend(unknown)
@@ -927,6 +929,8 @@ class _PyParser:
             # def __init__ or def method
             if self.check_ident("def"):
                 if self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].value == "__init__":
+                    if constructor is not None:
+                        self.add_error("duplicate constructor")
                     constructor = self.parse_constructor(properties)
                 else:
                     method = self.parse_method("private")

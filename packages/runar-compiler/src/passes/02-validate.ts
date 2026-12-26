@@ -623,6 +623,14 @@ function validateConstructor(ctx: ValidationContext): void {
   validateConstructorSlotBijection(ctx);
 
   for (const w of findIgnoredConstructorWrites(ctx.contract)) {
+    if (w.kind === 'output') {
+      ctx.errors.push(makeDiagnostic(
+        `The constructor's call to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, so it cannot add an output. Add the output in a public method.`,
+        'error',
+        w.loc,
+      ));
+      continue;
+    }
     ctx.errors.push(makeDiagnostic(
       `The constructor's write to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, and only a top-level assignment of a constructor parameter to a property sets a value. Give the property a literal initializer, or pass the value as a constructor argument.`,
       'error',

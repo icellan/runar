@@ -1165,6 +1165,7 @@ const Parser = struct {
                     if (is_init) {
                         // N-303: the TS reference decides "constructor" from the
                         // name alone; decorators on __init__ are ignored.
+                        if (constructor != null) self.addError("duplicate constructor");
                         const ctor_method = self.parsePyConstructorMethod(properties.items);
                         constructor = self.methodToConstructor(ctor_method);
                         // N-093: the constructor is not a spending entry point.
@@ -1192,6 +1193,7 @@ const Parser = struct {
                 // Peek ahead to see if it is __init__
                 const next_tok = self.tokenizer.peek();
                 if (std.mem.eql(u8, next_tok.text, "__init__")) {
+                    if (constructor != null) self.addError("duplicate constructor");
                     const ctor_method = self.parsePyConstructorMethod(properties.items);
                     constructor = self.methodToConstructor(ctor_method);
                 } else {

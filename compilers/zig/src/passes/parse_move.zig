@@ -8,7 +8,7 @@
 //!   - `resource struct Name { field: Type, ... }` for stateful, `struct Name { ... }` for stateless
 //!   - Properties: `field_name: Type` (snake_case, converted to camelCase in AST)
 //!   - Type mappings: `u64`/`u128`/`u256`/`Int` → bigint, `bool`/`Bool` → boolean, `vector<u8>` → ByteString
-//!   - Constructor: auto-generated from struct fields (init function mapped to constructor)
+//!   - Constructor: auto-generated from struct fields
 //!   - Methods: `public fun name(contract: &Name, ...) { ... }` or `fun name(...)` for private
 //!   - First param `contract: &ContractName` or `contract: &mut ContractName` is `self` — stripped
 //!   - Property access: `contract.field` maps to `this.field`
@@ -930,7 +930,6 @@ const Parser = struct {
         var properties: std.ArrayListUnmanaged(PropertyNode) = .empty;
         var methods: std.ArrayListUnmanaged(MethodNode) = .empty;
         var parent_class: ParentClass = if (is_unsafe) .unsafe_smart_contract else .smart_contract;
-        var has_init_fn = false;
         var unknown = false; // F-0424: one error for a run of unknown tokens
 
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
@@ -975,14 +974,7 @@ const Parser = struct {
             // public fun or fun
             if (self.checkIdent("public") or self.checkIdent("fun")) {
                 const method = self.parseMoveFunction(attrs);
-                if (method) |m| {
-                    if (std.mem.eql(u8, m.name, "init")) {
-                        has_init_fn = true;
-                        // init function is handled as constructor; skip adding as method
-                    } else {
-                        methods.append(self.allocator, m) catch {};
-                    }
-                }
+                if (method) |m| methods.append(self.allocator, m) catch {};
                 continue;
             }
 

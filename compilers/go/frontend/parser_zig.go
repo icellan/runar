@@ -750,6 +750,10 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 			method := p.parseMethod(true, &properties)
 			if method != nil {
 				if method.Name == "constructor" {
+					if constructor != nil {
+						loc := method.SourceLocation
+						p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+					}
 					constructor = method
 				} else {
 					methods = append(methods, *method)
@@ -763,6 +767,10 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 			method := p.parseMethod(false, &properties)
 			if method != nil {
 				if method.Name == "constructor" {
+					if constructor != nil {
+						loc := method.SourceLocation
+						p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+					}
 					constructor = method
 				} else {
 					methods = append(methods, *method)

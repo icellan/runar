@@ -901,6 +901,7 @@ module RunarCompiler
           if check_ident("def")
             method = parse_method_def(decorators, sighash_specs)
             if method.name == "constructor"
+              add_error("duplicate constructor") if constructor
               constructor = method # N-303: decorators on __init__ are ignored.
             else
               @errors.concat(unknown)

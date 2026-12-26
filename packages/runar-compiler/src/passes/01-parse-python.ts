@@ -896,6 +896,7 @@ class PyParser {
       if (this.peek().type === 'def') {
         const method = this.parseMethodDef(decorators, sighashSpecs);
         if (method.name === 'constructor') {
+          if (constructor) this.errors.push(makeDiagnostic('duplicate constructor', 'error', method.sourceLocation));
           constructor = method; // N-303: decorators on __init__ are ignored.
         } else {
           this.errors.push(...unknown);

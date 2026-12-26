@@ -1311,6 +1311,9 @@ impl<'a> PyParser<'a> {
             if *self.peek() == Token::Def {
                 let method = self.parse_method_def(&decorators, &sighash_specs);
                 if method.name == "constructor" {
+                    if constructor.is_some() {
+                        self.errors.push(Diagnostic::error("duplicate constructor", Some(method.source_location.clone())));
+                    }
                     constructor = Some(method); // N-303: decorators on __init__ are ignored.
                 } else {
                     self.errors.append(&mut unknown);

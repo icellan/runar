@@ -1,4 +1,4 @@
-//! Writes in a constructor body, or in a `.runar.go` / `.runar.rs` `init()`, that
+//! Statements in a constructor body, or in a `.runar.go` / `.runar.rs` `init()`, that
 //! no compiled contract would carry.
 //!
 //! The constructor body is not compiled into the locking script. One statement in
@@ -14,6 +14,9 @@
 //! scope. A property that has no initializer and is never assigned a parameter is
 //! left out for its top-level writes: the "has no deploy-time value" check
 //! already refuses it.
+//!
+//! An output intrinsic (`this.addOutput(...)`) reached from the constructor is
+//! reported too: the constructor adds no output.
 //!
 //! The rule and the sentences are identical in all seven tiers.
 
@@ -37,7 +40,14 @@ pub const MESSAGE_FMT =
     "and only a top-level assignment of a constructor parameter to a property sets a value. " ++
     "Give the property a literal initializer, or pass the value as a constructor argument.";
 
-pub const Write = struct { name: []const u8, loc: ?SourceLocation };
+/// The argument is the output intrinsic that is called.
+pub const OUTPUT_FMT =
+    "The constructor's call to '{s}' would be ignored: the constructor body is not compiled into the locking script, " ++
+    "so it cannot add an output. Add the output in a public method.";
+
+pub const Kind = enum { write, output };
+
+pub const Write = struct { kind: Kind = .write, name: []const u8, loc: ?SourceLocation };
 pub const Writes = std.ArrayListUnmanaged(Write);
 
 /// Local names declared so far, innermost last; a block restores the length.
@@ -111,6 +121,10 @@ const Finder = struct {
     }
 
     fn called(self: *Finder, name: []const u8, loc: ?SourceLocation) Allocator.Error!void {
+        for ([_][]const u8{ "addOutput", "addRawOutput", "addDataOutput" }) |intrinsic| {
+            if (!std.mem.eql(u8, intrinsic, name)) continue;
+            try self.out.append(self.allocator, .{ .kind = .output, .name = intrinsic, .loc = if (self.call) |c| c.loc else loc });
+        }
         for (self.contract.methods) |m| {
             if (!std.mem.eql(u8, m.name, name)) continue;
             try self.calls.append(self.allocator, .{ .name = m.name, .loc = if (self.call) |c| c.loc else loc });
@@ -205,7 +219,7 @@ const Finder = struct {
     }
 };
 
-/// Append to `out` every constructor write that would be ignored. A synthesized
+/// Append to `out` every constructor statement that would be ignored. A synthesized
 /// constructor (`body` empty) holds only parameter assignments and has none.
 pub fn find(allocator: Allocator, contract: ContractNode, out: *Writes) Allocator.Error!void {
     var f = Finder{ .allocator = allocator, .contract = contract, .out = out };

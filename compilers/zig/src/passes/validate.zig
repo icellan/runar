@@ -947,6 +947,11 @@ fn validateConstructor(
         try rejectUnknownParamType(allocator, errors, param, "constructor", null, null);
     }
 
+    // As in the six other tiers. A loop header (`i < k--`) is judged only here:
+    // `ForStmt` keeps its start and bound as integers, so the check below
+    // cannot see a write in them.
+    for (ctor.body) |stmt| try validateStatement(allocator, contract, stmt, errors);
+
     try validateConstructorSlotBijection(allocator, contract, errors);
     try checkIgnoredConstructorWrites(allocator, contract, errors);
 }
@@ -962,7 +967,10 @@ fn checkIgnoredConstructorWrites(
     try constructor_writes.find(allocator, contract, &writes);
     for (writes.items) |w| {
         try errors.append(allocator, .{
-            .message = try std.fmt.allocPrint(allocator, constructor_writes.MESSAGE_FMT, .{w.name}),
+            .message = switch (w.kind) {
+                .write => try std.fmt.allocPrint(allocator, constructor_writes.MESSAGE_FMT, .{w.name}),
+                .output => try std.fmt.allocPrint(allocator, constructor_writes.OUTPUT_FMT, .{w.name}),
+            },
             .owned_message = true,
             .severity = .@"error",
             .location = w.loc,

@@ -616,6 +616,10 @@ impl<'a> SolParser<'a> {
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             match self.peek().clone() {
                 Token::Constructor => {
+                    let loc = self.loc();
+                    if constructor.is_some() {
+                        self.errors.push(Diagnostic::error("duplicate constructor", Some(loc)));
+                    }
                     constructor = Some(self.parse_constructor(&properties));
                 }
                 Token::Function => {
@@ -897,7 +901,7 @@ impl<'a> SolParser<'a> {
         }
 
         // Build set of property names
-        let prop_names: std::collections::HashSet<String> =
+        let mut prop_names: std::collections::HashSet<String> =
             properties.iter().map(|p| p.name.clone()).collect();
 
         // Inject super(...) as first statement
@@ -920,6 +924,10 @@ impl<'a> SolParser<'a> {
         // property assignments to this.property assignments
         let mut fixed_body = Vec::new();
         for stmt in raw_body {
+            // A local hides the property of the same name from its declaration on.
+            if let Statement::VariableDecl { name, .. } = &stmt {
+                prop_names.remove(name);
+            }
             let renamed = sol_rename_identifiers_in_stmt(stmt, &rename_map);
             let fixed = sol_fix_property_assignment(renamed, &prop_names);
             fixed_body.push(fixed);

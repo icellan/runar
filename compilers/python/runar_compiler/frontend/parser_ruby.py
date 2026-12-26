@@ -986,6 +986,8 @@ class _RbParser:
                     # N-093: the constructor is not a spending entry point.
                     for _ in pending_sighash:
                         self._errors.append(lost_directive_message("@sighash"))
+                    if constructor is not None:
+                        self._errors.append("duplicate constructor")
                     constructor = method
                 else:
                     sighash = resolve_native_sighash(

@@ -993,6 +993,7 @@ module RunarCompiler
               pending_sighash.each do |p|
                 @errors << located_message(p[:loc], SighashDirective.lost_directive_message("@sighash"))
               end
+              @errors << located_message(method.source_location, "duplicate constructor") if constructor
               constructor = method
             else
               sighash = SighashDirective.resolve_native_sighash(

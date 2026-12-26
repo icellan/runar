@@ -1,4 +1,4 @@
-"""Writes in a constructor body, or in a ``.runar.go`` / ``.runar.rs`` ``init()``,
+"""Statements in a constructor body, or in a ``.runar.go`` / ``.runar.rs`` ``init()``,
 that no compiled contract would carry.
 
 The constructor body is not compiled into the locking script. One statement in it
@@ -13,6 +13,9 @@ or a property (``.runar.sol`` writes ``c++`` for ``this.c++``) and no local of t
 name is in scope. A property that has no initializer and is never assigned a
 parameter is left out for its top-level writes: the "has no deploy-time value"
 check already refuses it.
+
+An output intrinsic (``this.addOutput(...)``) reached from the constructor is
+reported too: the constructor adds no output.
 
 The rule and the sentences are identical in all seven tiers.
 """
@@ -57,6 +60,16 @@ def ignored_constructor_write_message(name: str) -> str:
     )
 
 
+def ignored_constructor_output_message(name: str) -> str:
+    return (
+        f"The constructor's call to '{name}' would be ignored: the constructor body is not compiled "
+        "into the locking script, so it cannot add an output. Add the output in a public method."
+    )
+
+
+_OUTPUT_INTRINSICS = frozenset(("addOutput", "addRawOutput", "addDataOutput"))
+
+
 class _Finder:
     def __init__(self, contract: ContractNode) -> None:
         ctor = contract.constructor
@@ -70,7 +83,7 @@ class _Finder:
             and isinstance(s.target, PropertyAccessExpr)
             and self._is_param(s.value, self.params)
         }
-        # (written property or parameter, location)
+        # (message, location)
         self.out: list[tuple[str, SourceLocation]] = []
         # (called own method, location of the constructor statement that reaches it)
         self.calls: list[tuple[str, SourceLocation]] = []
@@ -94,9 +107,9 @@ class _Finder:
         while isinstance(target, IndexAccessExpr):
             target = target.object
         if isinstance(target, PropertyAccessExpr):
-            self.out.append((target.property, self.call_loc or loc))
+            self.out.append((ignored_constructor_write_message(target.property), self.call_loc or loc))
         elif isinstance(target, Identifier) and target.name in names:
-            self.out.append((target.name, self.call_loc or loc))
+            self.out.append((ignored_constructor_write_message(target.name), self.call_loc or loc))
 
     def _expr(self, e, names: frozenset[str], loc: SourceLocation) -> None:
         if isinstance(e, (IncrementExpr, DecrementExpr)):
@@ -116,6 +129,8 @@ class _Finder:
             )
             if name in self.methods:
                 self.calls.append((name, self.call_loc or loc))
+            if name in _OUTPUT_INTRINSICS and not isinstance(c, Identifier):
+                self.out.append((ignored_constructor_output_message(name), self.call_loc or loc))
             self._expr(c, names, loc)
             for a in e.args:
                 self._expr(a, names, loc)
@@ -171,5 +186,5 @@ class _Finder:
 
 
 def find_ignored_constructor_writes(contract: ContractNode) -> list[tuple[str, SourceLocation]]:
-    """``(name, location)`` of every constructor write that would be ignored."""
+    """``(message, location)`` of every constructor statement that would be ignored."""
     return _Finder(contract).out

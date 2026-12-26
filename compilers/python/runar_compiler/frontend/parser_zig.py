@@ -890,6 +890,8 @@ class _ZigParser:
             # N-093: the constructor is not a spending entry point.
             if sighash_specs:
                 self._errors.append(lost_directive_message("@sighash"))
+            if self._constructor is not None:
+                self._errors.append("duplicate constructor")
             self._constructor = self._parse_constructor(loc, params)
             self._self_names = prev_self_names
             self._stateful_context_names = prev_stateful_ctx_names

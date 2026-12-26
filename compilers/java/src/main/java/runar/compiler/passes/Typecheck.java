@@ -1117,7 +1117,6 @@ public final class Typecheck {
                 String t = env.lookup(id.name());
                 if (t != null) return t;
                 if (BuiltinRegistry.isBuiltin(id.name())) return "<builtin>";
-                if (methodSigs.containsKey(id.name())) return "<method>";
                 if (propTypes.containsKey(id.name())) return propTypes.get(id.name());
                 String global = KNOWN_GLOBALS.get(id.name());
                 if (global != null) return global;

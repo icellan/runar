@@ -1261,6 +1261,9 @@ impl<'a> RbParser<'a> {
                     for _ in &pending_sighash {
                         self.errors.push(lost_directive_message("@sighash"));
                     }
+                    if constructor.is_some() {
+                        self.errors.push("duplicate constructor".to_string());
+                    }
                     constructor = Some(method);
                 } else {
                     match resolve_native_sighash(&method.name, method.visibility == Visibility::Public, &pending_sighash) {

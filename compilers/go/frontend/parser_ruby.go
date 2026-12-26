@@ -990,6 +990,10 @@ func (p *rbParser) parseContract() (*ContractNode, error) {
 					errLoc := ps.loc
 					p.errors = append(p.errors, Diagnostic{Message: LostDirectiveMsg("@sighash"), Severity: SeverityError, Loc: &errLoc})
 				}
+				if constructor != nil {
+					loc := method.SourceLocation
+					p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+				}
 				constructor = &method
 			} else {
 				specs := make([]*string, len(pendingSighash))

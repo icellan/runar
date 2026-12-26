@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Writes in a constructor body, or in a `.runar.go` / `.runar.rs` `init()`, that
+# Statements in a constructor body, or in a `.runar.go` / `.runar.rs` `init()`, that
 # no compiled contract would carry.
 #
 # The constructor body is not compiled into the locking script. One statement in
@@ -15,6 +15,9 @@
 # that has no initializer and is never assigned a parameter is left out for its
 # top-level writes: the "has no deploy-time value" check already refuses it.
 #
+# An output intrinsic (`this.addOutput(...)`) reached from the constructor is
+# reported too: the constructor adds no output.
+#
 # The rule and the sentences are identical in all seven tiers.
 
 require "set"
@@ -28,14 +31,21 @@ module RunarCompiler
         "init() may contain only 'property = value' assignments to declared properties; " \
         "any other statement in it would be ignored"
 
-      def self.message(name)
+      def self.write_message(name)
         "The constructor's write to '#{name}' would be ignored: the constructor body is not compiled " \
           "into the locking script, and only a top-level assignment of a constructor parameter to a " \
           "property sets a value. Give the property a literal initializer, or pass the value as a " \
           "constructor argument."
       end
 
-      # [name, location] of every constructor write that would be ignored.
+      OUTPUT_INTRINSICS = %w[addOutput addRawOutput addDataOutput].freeze
+
+      def self.output_message(name)
+        "The constructor's call to '#{name}' would be ignored: the constructor body is not compiled " \
+          "into the locking script, so it cannot add an output. Add the output in a public method."
+      end
+
+      # [message, location] of every constructor statement that would be ignored.
       def self.find(contract)
         new(contract).find
       end
@@ -80,14 +90,18 @@ module RunarCompiler
         target = target.object while target.is_a?(IndexAccessExpr)
         case target
         when PropertyAccessExpr
-          @out << [target.property, @call_loc || loc]
+          @out << [self.class.write_message(target.property), @call_loc || loc]
         when Identifier
-          @out << [target.name, @call_loc || loc] if names.include?(target.name)
+          @out << [self.class.write_message(target.name), @call_loc || loc] if names.include?(target.name)
         end
       end
 
       def call(name, loc)
         @calls << [name, @call_loc || loc] if @methods.key?(name)
+      end
+
+      def output(name, loc)
+        @out << [self.class.output_message(name), @call_loc || loc] if OUTPUT_INTRINSICS.include?(name)
       end
 
       def expr(e, names, loc)
@@ -103,12 +117,15 @@ module RunarCompiler
         when CallExpr
           case e.callee
           when Identifier then call(e.callee.name, loc)
-          when PropertyAccessExpr, MemberExpr then call(e.callee.property, loc)
+          when PropertyAccessExpr, MemberExpr
+            call(e.callee.property, loc)
+            output(e.callee.property, loc)
           end
           expr(e.callee, names, loc)
           (e.args || []).each { |a| expr(a, names, loc) }
         when MethodCallExpr
           call(e.method, loc)
+          output(e.method, loc)
           expr(e.object, names, loc)
           (e.args || []).each { |a| expr(a, names, loc) }
         when MemberExpr

@@ -724,7 +724,7 @@ func (ctx *validationContext) validateConstructor() {
 	ctx.validateConstructorSlotBijection()
 
 	for _, w := range findIgnoredConstructorWrites(ctx.contract) {
-		ctx.addErrorWithLoc(ignoredConstructorWriteMessage(w.name), &w.loc)
+		ctx.addErrorWithLoc(w.message, &w.loc)
 	}
 }
 

@@ -597,6 +597,7 @@ public final class SolParser {
                 if (checkIdent("function")) {
                     methods.add(parseFunction());
                 } else if (checkIdent("constructor")) {
+                    if (constructor != null) addError("duplicate constructor");
                     constructor = parseSolConstructor(properties);
                 } else {
                     PropertyNode prop = parseSolProperty();
@@ -781,6 +782,8 @@ public final class SolParser {
 
             for (Statement stmt : body) {
                 Statement s = stmt;
+                // A local hides the property of the same name from its declaration on.
+                if (stmt instanceof VariableDeclStatement decl) propNames.remove(decl.name());
                 if (!renameMap.isEmpty()) {
                     s = renameInStmt(s, renameMap);
                 }

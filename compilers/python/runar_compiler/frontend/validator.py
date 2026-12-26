@@ -43,10 +43,7 @@ from runar_compiler.frontend.ast_nodes import (
 )
 from runar_compiler.frontend.diagnostic import Diagnostic, Severity
 from runar_compiler.frontend.input_limits import MAX_CALL_DEPTH, call_depth_message
-from runar_compiler.frontend.constructor_writes import (
-    find_ignored_constructor_writes,
-    ignored_constructor_write_message,
-)
+from runar_compiler.frontend.constructor_writes import find_ignored_constructor_writes
 from runar_compiler.frontend.loop_var_write import (
     find_loop_variable_writes,
     loop_variable_read_only_message,
@@ -690,8 +687,8 @@ class _ValidationContext:
 
         self._validate_constructor_slot_bijection()
 
-        for name, loc in find_ignored_constructor_writes(self.contract):
-            self._add_error(ignored_constructor_write_message(name), loc=loc)
+        for message, loc in find_ignored_constructor_writes(self.contract):
+            self._add_error(message, loc=loc)
 
     def _validate_constructor_slot_bijection(self) -> None:
         """Enforce the NEW-002 invariant.

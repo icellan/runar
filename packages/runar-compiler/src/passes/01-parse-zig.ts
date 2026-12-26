@@ -624,6 +624,7 @@ class ZigParser extends ParserCore<ZigToken> {
       if (sighashSpecs.length > 0) {
         this.errors.push(makeDiagnostic(lostDirectiveMessage('@sighash'), 'error', sourceLocation));
       }
+      if (this.constructorNode) this.errors.push(makeDiagnostic('duplicate constructor', 'error', sourceLocation));
       this.constructorNode = this.parseConstructor(sourceLocation, params);
       this.selfNames = previousSelfNames;
       this.statefulContextNames = previousStatefulContextNames;

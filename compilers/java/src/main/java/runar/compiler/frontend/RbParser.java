@@ -1005,6 +1005,10 @@ public final class RbParser {
                             errors.add(file + ":" + sl.line() + ":" + sl.column() + ": "
                                 + SighashDirective.lostDirectiveMessage("@sighash"));
                         }
+                        if (constructor != null) {
+                            errors.add(file + ":" + m.sourceLocation().line() + ":" + m.sourceLocation().column()
+                                + ": duplicate constructor");
+                        }
                         constructor = m;
                     } else {
                         SighashDirective.Result sighash = SighashDirective.resolveNativeSighash(

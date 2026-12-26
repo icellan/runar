@@ -522,6 +522,10 @@ func (p *solParser) parseContract() (*ContractNode, error) {
 			method := p.parseFunction()
 			methods = append(methods, method)
 		} else if p.checkIdent("constructor") {
+			if constructor != nil {
+				loc := p.loc()
+				p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+			}
 			ctor := p.parseSolConstructor(properties)
 			constructor = &ctor
 		} else {
@@ -754,11 +758,16 @@ func (p *solParser) parseSolConstructor(properties []PropertyNode) MethodNode {
 	// Process body statements: rename _-prefixed identifiers and convert bare
 	// identifier assignments to property access (e.g., pubKeyHash = _pk →
 	// this.pubKeyHash = pk) to match validator expectations
+	// A local hides the property of the same name from its declaration on.
+	locals := make(map[string]bool)
 	for _, stmt := range body {
+		if decl, ok := stmt.(VariableDeclStmt); ok {
+			locals[decl.Name] = true
+		}
 		fixed := solRenameIdentifiersInStmt(stmt, renameMap)
 		// Convert bare identifier assignments targeting a property name to PropertyAccessExpr
 		if assign, ok := fixed.(AssignmentStmt); ok {
-			if ident, ok := assign.Target.(Identifier); ok && propNames[ident.Name] {
+			if ident, ok := assign.Target.(Identifier); ok && propNames[ident.Name] && !locals[ident.Name] {
 				assign.Target = PropertyAccessExpr{Property: ident.Name}
 				fixed = assign
 			}

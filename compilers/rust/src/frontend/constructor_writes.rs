@@ -1,4 +1,4 @@
-//! Writes in a constructor body, or in a `.runar.go` / `.runar.rs` `init()`, that
+//! Statements in a constructor body, or in a `.runar.go` / `.runar.rs` `init()`, that
 //! no compiled contract would carry.
 //!
 //! The constructor body is not compiled into the locking script. One statement in
@@ -15,6 +15,9 @@
 //! assigned a parameter is left out for its top-level writes: the "has no
 //! deploy-time value" check already refuses it.
 //!
+//! An output intrinsic (`this.addOutput(...)`) reached from the constructor is
+//! reported too: the constructor adds no output.
+//!
 //! The rule and the sentences are identical in all seven tiers.
 
 use std::collections::{HashMap, HashSet};
@@ -25,11 +28,19 @@ use super::ast::{ContractNode, Expression, SourceLocation, Statement};
 pub const INIT_STATEMENT_MESSAGE: &str = "init() may contain only 'property = value' assignments to declared properties; \
      any other statement in it would be ignored";
 
-pub fn ignored_constructor_write_message(name: &str) -> String {
+fn ignored_constructor_write_message(name: &str) -> String {
     format!(
         "The constructor's write to '{}' would be ignored: the constructor body is not compiled into the locking script, \
          and only a top-level assignment of a constructor parameter to a property sets a value. \
          Give the property a literal initializer, or pass the value as a constructor argument.",
+        name
+    )
+}
+
+fn ignored_constructor_output_message(name: &str) -> String {
+    format!(
+        "The constructor's call to '{}' would be ignored: the constructor body is not compiled into the locking script, \
+         so it cannot add an output. Add the output in a public method.",
         name
     )
 }
@@ -42,7 +53,7 @@ struct Finder<'a> {
     /// Properties a top-level statement assigns a parameter to.
     param_fed: Names<'a>,
     methods: HashMap<&'a str, &'a [Statement]>,
-    /// (written property or parameter, location)
+    /// (message, location)
     out: Vec<(String, SourceLocation)>,
     /// (called own method, location of the constructor statement that reaches it)
     calls: Vec<(&'a str, SourceLocation)>,
@@ -50,7 +61,7 @@ struct Finder<'a> {
     call_loc: Option<SourceLocation>,
 }
 
-/// `(name, location)` of every constructor write that would be ignored.
+/// `(message, location)` of every constructor statement that would be ignored.
 pub fn find_ignored_constructor_writes(contract: &ContractNode) -> Vec<(String, SourceLocation)> {
     let ctor = &contract.constructor;
     let mut f = Finder {
@@ -115,7 +126,7 @@ impl<'a> Finder<'a> {
             Expression::Identifier { name, .. } if names.contains(name.as_str()) => name,
             _ => return,
         };
-        self.out.push((name.clone(), self.at(loc)));
+        self.out.push((ignored_constructor_write_message(name), self.at(loc)));
     }
 
     fn expr(&mut self, e: &Expression, names: &Names<'a>, loc: &SourceLocation) {
@@ -136,6 +147,11 @@ impl<'a> Finder<'a> {
                 {
                     if let Some((&method, _)) = self.methods.get_key_value(name.as_str()) {
                         self.calls.push((method, self.at(loc)));
+                    }
+                }
+                if let Expression::PropertyAccess { property, .. } | Expression::MemberExpr { property, .. } = callee.as_ref() {
+                    if matches!(property.as_str(), "addOutput" | "addRawOutput" | "addDataOutput") {
+                        self.out.push((ignored_constructor_output_message(property), self.at(loc)));
                     }
                 }
                 self.expr(callee, names, loc);

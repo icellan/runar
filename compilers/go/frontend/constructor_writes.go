@@ -2,7 +2,7 @@ package frontend
 
 import "fmt"
 
-// Writes in a constructor body, or in a .runar.go / .runar.rs init(), that no
+// Statements in a constructor body, or in a .runar.go / .runar.rs init(), that no
 // compiled contract would carry.
 //
 // The constructor body is not compiled into the locking script. One statement in
@@ -18,6 +18,9 @@ import "fmt"
 // parameter is left out for its top-level writes: the "has no deploy-time value"
 // check already refuses it.
 //
+// An output intrinsic (`this.addOutput(...)`) reached from the constructor is
+// reported too: the constructor adds no output.
+//
 // The rule and the sentences are identical in all seven tiers.
 
 // InitStatementMessage refuses a statement in init() other than `property = value`.
@@ -32,8 +35,21 @@ func ignoredConstructorWriteMessage(name string) string {
 	)
 }
 
-type ignoredWrite struct {
-	name string // the property, or the constructor parameter, that the source writes
+func ignoredConstructorOutputMessage(name string) string {
+	return fmt.Sprintf(
+		"The constructor's call to '%s' would be ignored: the constructor body is not compiled into the locking script, "+
+			"so it cannot add an output. Add the output in a public method.",
+		name,
+	)
+}
+
+type ignoredConstructorStatement struct {
+	message string
+	loc     SourceLocation
+}
+
+type ctorMethodCall struct {
+	name string
 	loc  SourceLocation
 }
 
@@ -42,12 +58,12 @@ type ctorWriteFinder struct {
 	initialized map[string]bool
 	paramFed    map[string]bool // properties a top-level statement assigns a parameter to
 	methods     map[string][]Statement
-	out         []ignoredWrite
-	calls       []ignoredWrite  // called own methods, with the constructor statement that reaches them
+	out         []ignoredConstructorStatement
+	calls       []ctorMethodCall //  called own methods, with the constructor statement that reaches them
 	callLoc     *SourceLocation // set while a called method is walked
 }
 
-func findIgnoredConstructorWrites(contract *ContractNode) []ignoredWrite {
+func findIgnoredConstructorWrites(contract *ContractNode) []ignoredConstructorStatement {
 	f := &ctorWriteFinder{
 		params:      map[string]bool{},
 		initialized: map[string]bool{},
@@ -111,10 +127,10 @@ func (f *ctorWriteFinder) write(target Expression, names map[string]bool, loc So
 	}
 	switch t := target.(type) {
 	case PropertyAccessExpr:
-		f.out = append(f.out, ignoredWrite{t.Property, f.at(loc)})
+		f.out = append(f.out, ignoredConstructorStatement{ignoredConstructorWriteMessage(t.Property), f.at(loc)})
 	case Identifier:
 		if names[t.Name] {
-			f.out = append(f.out, ignoredWrite{t.Name, f.at(loc)})
+			f.out = append(f.out, ignoredConstructorStatement{ignoredConstructorWriteMessage(t.Name), f.at(loc)})
 		}
 	}
 }
@@ -143,7 +159,11 @@ func (f *ctorWriteFinder) expr(expr Expression, names map[string]bool, loc Sourc
 			name = c.Property
 		}
 		if _, ok := f.methods[name]; ok {
-			f.calls = append(f.calls, ignoredWrite{name, f.at(loc)})
+			f.calls = append(f.calls, ctorMethodCall{name, f.at(loc)})
+		}
+		_, bare := e.Callee.(Identifier)
+		if !bare && (name == "addOutput" || name == "addRawOutput" || name == "addDataOutput") {
+			f.out = append(f.out, ignoredConstructorStatement{ignoredConstructorOutputMessage(name), f.at(loc)})
 		}
 		f.expr(e.Callee, names, loc)
 		for _, a := range e.Args {

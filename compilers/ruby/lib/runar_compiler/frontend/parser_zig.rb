@@ -855,6 +855,7 @@ module RunarCompiler
             @errors << Diagnostic.new(message: SighashDirective.lost_directive_message("@sighash"),
                                       severity: Severity::ERROR, loc: source_location)
           end
+          add_error("duplicate constructor") if @constructor_node
           @constructor_node = parse_constructor(source_location, param_result[:params])
           @self_names = prev_self_names
           @stateful_context_names = prev_stateful_context_names

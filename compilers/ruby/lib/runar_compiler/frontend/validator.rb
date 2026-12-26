@@ -321,8 +321,8 @@ module RunarCompiler
 
         validate_constructor_slot_bijection
 
-        ConstructorWrites.find(@contract).each do |name, loc|
-          add_error(ConstructorWrites.message(name), loc: loc)
+        ConstructorWrites.find(@contract).each do |message, loc|
+          add_error(message, loc: loc)
         end
       end
 

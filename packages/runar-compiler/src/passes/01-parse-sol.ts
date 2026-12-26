@@ -301,6 +301,7 @@ class SolParser {
 
     while (this.current().type !== '}' && this.current().type !== 'eof') {
       if (this.current().type === 'constructor') {
+        if (constructorNode) this.errors.push(makeDiagnostic('duplicate constructor', 'error', this.loc()));
         constructorNode = this.parseConstructor(properties);
       } else if (this.current().type === 'function') {
         methods.push(this.parseFunction());
@@ -486,9 +487,12 @@ class SolParser {
     // property access (this.pubKeyHash = pk) to match validator expectations,
     // and rename _-prefixed identifiers to their stripped versions
     const propNames = new Set(_properties.map(p => p.name));
+    // A local hides the property of the same name from its declaration on.
+    const locals = new Set<string>();
     const fixedBody = body.map(stmt => {
+      if (stmt.kind === 'variable_decl') locals.add(stmt.name);
       const renamed = renameMap.size > 0 ? renameIdentifiers(stmt, renameMap) : stmt;
-      if (renamed.kind === 'assignment' && renamed.target.kind === 'identifier' && propNames.has(renamed.target.name)) {
+      if (renamed.kind === 'assignment' && renamed.target.kind === 'identifier' && propNames.has(renamed.target.name) && !locals.has(renamed.target.name)) {
         return { ...renamed, target: { kind: 'property_access' as const, property: renamed.target.name } };
       }
       return renamed;

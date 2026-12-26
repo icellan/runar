@@ -34,7 +34,7 @@ import runar.compiler.ir.ast.UnaryExpr;
 import runar.compiler.ir.ast.VariableDeclStatement;
 
 /**
- * Writes in a constructor body, or in a {@code .runar.go} / {@code .runar.rs}
+ * Statements in a constructor body, or in a {@code .runar.go} / {@code .runar.rs}
  * {@code init()}, that no compiled contract would carry.
  *
  * <p>The constructor body is not compiled into the locking script. One statement
@@ -51,6 +51,9 @@ import runar.compiler.ir.ast.VariableDeclStatement;
  * a parameter is left out for its top-level writes: the "has no deploy-time
  * value" check already refuses it.
  *
+ * <p>An output intrinsic ({@code this.addOutput(...)}) reached from the
+ * constructor is reported too: the constructor adds no output.
+ *
  * <p>The rule and the sentences are identical in all seven tiers.
  */
 public final class ConstructorWrites {
@@ -59,8 +62,9 @@ public final class ConstructorWrites {
         "init() may contain only 'property = value' assignments to declared properties; "
             + "any other statement in it would be ignored";
 
-    /** The property, or the constructor parameter, that the source writes. */
-    public record Write(String name, SourceLocation loc) {}
+    private static final Set<String> OUTPUT_INTRINSICS = Set.of("addOutput", "addRawOutput", "addDataOutput");
+
+    public record Ignored(String message, SourceLocation loc) {}
 
     private record Call(String method, SourceLocation loc) {}
 
@@ -68,22 +72,27 @@ public final class ConstructorWrites {
     private final Set<String> initialized = new HashSet<>();
     private final Set<String> paramFed = new HashSet<>();
     private final Map<String, MethodNode> methods = new HashMap<>();
-    private final List<Write> out = new ArrayList<>();
+    private final List<Ignored> out = new ArrayList<>();
     private final Deque<Call> calls = new ArrayDeque<>();
     /** Set while a called method is walked: its writes are reported at the call. */
     private SourceLocation callLoc;
 
     private ConstructorWrites() {}
 
-    public static String message(String name) {
+    private static String writeMessage(String name) {
         return "The constructor's write to '" + name + "' would be ignored: the constructor body is not compiled "
             + "into the locking script, and only a top-level assignment of a constructor parameter to a "
             + "property sets a value. Give the property a literal initializer, or pass the value as a "
             + "constructor argument.";
     }
 
-    /** Every constructor write that would be ignored. */
-    public static List<Write> find(ContractNode contract) {
+    private static String outputMessage(String name) {
+        return "The constructor's call to '" + name + "' would be ignored: the constructor body is not compiled "
+            + "into the locking script, so it cannot add an output. Add the output in a public method.";
+    }
+
+    /** Every constructor statement that would be ignored. */
+    public static List<Ignored> find(ContractNode contract) {
         ConstructorWrites f = new ConstructorWrites();
         List<Statement> body = contract.constructor().body();
         for (ParamNode p : contract.constructor().params()) f.params.add(p.name());
@@ -120,9 +129,9 @@ public final class ConstructorWrites {
         while (target instanceof IndexAccessExpr ia) target = ia.object();
         SourceLocation at = callLoc != null ? callLoc : loc;
         if (target instanceof PropertyAccessExpr pa) {
-            out.add(new Write(pa.property(), at));
+            out.add(new Ignored(writeMessage(pa.property()), at));
         } else if (target instanceof Identifier id && names.contains(id.name())) {
-            out.add(new Write(id.name(), at));
+            out.add(new Ignored(writeMessage(id.name()), at));
         }
     }
 
@@ -144,6 +153,9 @@ public final class ConstructorWrites {
                 : c.callee() instanceof MemberExpr m ? m.property()
                 : null;
             if (methods.containsKey(name)) calls.add(new Call(name, callLoc != null ? callLoc : loc));
+            if (name != null && !(c.callee() instanceof Identifier) && OUTPUT_INTRINSICS.contains(name)) {
+                out.add(new Ignored(outputMessage(name), callLoc != null ? callLoc : loc));
+            }
             expr(c.callee(), names, loc);
             for (Expression a : c.args()) expr(a, names, loc);
         } else if (e instanceof MemberExpr m) {

@@ -1085,6 +1085,7 @@ public final class PyParser {
                         if (pos + 1 < tokens.size() && tokens.get(pos + 1).value.equals("__init__")) {
                             // N-303: the TS reference decides "constructor" from
                             // the name alone; decorators on __init__ are ignored.
+                            if (constructor != null) addError("duplicate constructor");
                             constructor = parseConstructor(properties);
                             continue;
                         }
@@ -1110,6 +1111,7 @@ public final class PyParser {
                 // def __init__ / def method
                 if (checkIdent("def")) {
                     if (pos + 1 < tokens.size() && tokens.get(pos + 1).value.equals("__init__")) {
+                        if (constructor != null) addError("duplicate constructor");
                         constructor = parseConstructor(properties);
                     } else {
                         methods.add(parseMethod("private"));
