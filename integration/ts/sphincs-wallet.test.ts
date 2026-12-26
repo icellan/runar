@@ -35,10 +35,9 @@
  *   verifications and Merkle tree path checks within the Bitcoin Script VM.
  *
  * ## Test Approach
- *   Deployment tests use hash commitments of test keys. Full spending tests
- *   require raw transaction construction (two-pass signing: ECDSA first, then
- *   SLH-DSA over the ECDSA sig). The Go integration suite (TestSLHDSA_ValidSpend)
- *   implements the complete two-pass spending flow.
+ *   Deployment tests use hash commitments of test keys. The spend test builds
+ *   the transaction by hand (two-pass signing: ECDSA first, then SLH-DSA over
+ *   the ECDSA sig).
  */
 
 import { describe, it, expect } from 'vitest';
@@ -47,6 +46,8 @@ import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
 import { createHash } from 'node:crypto';
 import { createProvider } from './helpers/node.js';
+import { expectOnlyChangeRejectedHybrid } from './helpers/hybrid.js';
+import { slhKeygen, slhSign, SLH_SHA2_128s } from 'runar-testing';
 
 function hash160hex(data: Buffer | Uint8Array): string {
   const sha = createHash('sha256').update(data).digest();
@@ -120,17 +121,15 @@ describe('SPHINCSWallet (Hybrid ECDSA + SLH-DSA-SHA2-128s)', () => {
     //   3. SLH-DSA-sign the ECDSA signature bytes
     //   4. Construct unlocking script: <slhdsaSig> <slhdsaPK> <ecdsaSig> <ecdsaPubKey>
     //
-    // This two-pass signing pattern is fully tested in the Go integration suite
-    // (TestSLHDSA_ValidSpend) which uses raw transaction construction.
+    // The last test in this file does that and spends on the node.
     expect(contract.getUtxo()).toBeTruthy();
   });
 
   // F-0012: this test was titled "should deploy with tampered key hash (for
   // rejection testing)". It deploys the UN-tampered hash and attempts no
   // spend, so it tested no rejection. The title now says what the body does.
-  // On-chain rejection of a forged SLH-DSA spend is covered in the Go suite
-  // (integration/go/slhdsa_test.go: TestSLHDSA_TamperedSig_Rejected,
-  // TestSLHDSA_WrongECDSASig_Rejected); this tier has no such test.
+  // On-chain rejection of an unauthorised spend is covered by the next test
+  // and in the Go suite (integration/go/slhdsa_test.go).
   it('should deploy a second instance and track its UTXO (deploy-only)', async () => {
     const artifact = compileContract('examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts');
 
@@ -143,5 +142,14 @@ describe('SPHINCSWallet (Hybrid ECDSA + SLH-DSA-SHA2-128s)', () => {
 
     // Contract deployed with correct hash commitments. Nothing here spends it.
     expect(contract.getUtxo()).toBeTruthy();
+  });
+
+  it('should spend with both signatures and reject an ECDSA signature the SLH-DSA key never authorised', async () => {
+    const kp = slhKeygen(SLH_SHA2_128s);
+    await expectOnlyChangeRejectedHybrid(
+      'examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts',
+      Buffer.from(kp.pk),
+      (message) => Buffer.from(slhSign(SLH_SHA2_128s, message, kp.sk)),
+    );
   });
 });

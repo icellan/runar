@@ -33,6 +33,7 @@ import { compileSource } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
 import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
+import { expectOnlyChangeRejectedHybrid } from './helpers/hybrid.js';
 import { createHash, createECDH, createSign, generateKeyPairSync } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
@@ -308,5 +309,14 @@ class P384MulGenTest extends SmartContract {
     const { txid: spendTxid } = await contract.call('check', [k], provider, signer);
     expect(spendTxid).toBeTruthy();
     expect(spendTxid.length).toBe(64);
+  });
+
+  it('P384Wallet: should spend with both signatures and reject an ECDSA signature the P-384 key never authorised', async () => {
+    const kp = generateP384KeyPair();
+    await expectOnlyChangeRejectedHybrid(
+      'examples/ts/p384-wallet/P384Wallet.runar.ts',
+      Buffer.from(kp.pubKeyCompressedHex, 'hex'),
+      (message) => Buffer.from(kp.sign(message), 'hex'),
+    );
   });
 });

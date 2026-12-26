@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { compileContract } from './helpers/compile.js';
 import { RunarContract, BSV20, parseInscriptionEnvelope } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
-import { createProvider } from './helpers/node.js';
+import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
 
 describe('BSV-20 Token (1sat inscription)', () => {
   it('should deploy a BSV-20 token', async () => {
@@ -118,5 +118,20 @@ describe('BSV-20 Token (1sat inscription)', () => {
     expect(reconnected.inscription).not.toBeNull();
     expect(reconnected.inscription!.contentType).toBe('application/bsv-20');
     expect(reconnected.getLockingScript()).toBe(contract.getLockingScript());
+  });
+
+  it('should reject an unlock signed by a non-owner', async () => {
+    const artifact = compileContract('examples/ts/bsv20-token/BSV20Token.runar.ts');
+
+    const provider = createProvider();
+    const owner = await createFundedWallet(provider);
+    const stranger = await createFundedWallet(provider);
+
+    const contract = new RunarContract(artifact, [owner.pubKeyHash]);
+    contract.withInscription(BSV20.transfer({ tick: 'RUNAR', amt: '50' }));
+    await contract.deploy(provider, owner.signer, { satoshis: 1 });
+
+    await expectOnlyChangeRejected(provider, { bad: stranger.signer, good: owner.signer }, (signer) =>
+      contract.call('unlock', [null, null], provider, signer));
   });
 });

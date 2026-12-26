@@ -32,6 +32,7 @@ import { compileSource } from './helpers/compile.js';
 import { RunarContract } from 'runar-sdk';
 import { createFundedWallet } from './helpers/wallet.js';
 import { createProvider, expectOnlyChangeRejected } from './helpers/node.js';
+import { expectOnlyChangeRejectedHybrid } from './helpers/hybrid.js';
 import { createHash, createECDH, createSign, generateKeyPairSync } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
@@ -304,5 +305,14 @@ class P256MulGenTest extends SmartContract {
     const { txid: spendTxid } = await contract.call('check', [k], provider, signer);
     expect(spendTxid).toBeTruthy();
     expect(spendTxid.length).toBe(64);
+  });
+
+  it('P256Wallet: should spend with both signatures and reject an ECDSA signature the P-256 key never authorised', async () => {
+    const kp = generateP256KeyPair();
+    await expectOnlyChangeRejectedHybrid(
+      'examples/ts/p256-wallet/P256Wallet.runar.ts',
+      Buffer.from(kp.pubKeyCompressedHex, 'hex'),
+      (message) => Buffer.from(kp.sign(message), 'hex'),
+    );
   });
 });
