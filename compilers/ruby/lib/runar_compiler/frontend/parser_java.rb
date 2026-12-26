@@ -292,7 +292,9 @@ module RunarCompiler
               when '"' then val << '"'
               when "'" then val << "'"
               when "0" then val << "\x00"
-              else val << nx
+              # F-0458: an escape this lexer does not decode keeps its backslash,
+              # so no reader takes its letters for digits.
+              else val << "\\" << nx
               end
               i += 2
               col += 2

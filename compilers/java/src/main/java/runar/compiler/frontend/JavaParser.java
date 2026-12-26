@@ -1001,6 +1001,9 @@ public final class JavaParser {
                     if (!decStr.chars().allMatch(ch -> ch < 128)) {
                         throw new NumberFormatException("only ASCII digits are supported");
                     }
+                    if (!isPlainString(litTree, decStr, cu)) {
+                        throw new NumberFormatException("the string must be one literal without escapes");
+                    }
                     return new BigIntLiteral(new BigInteger(decStr, radix));
                 } catch (NumberFormatException nfe) {
                     throw new ParseException(
@@ -1044,6 +1047,23 @@ public final class JavaParser {
         try {
             CharSequence text = cu.cu().getSourceFile().getCharContent(true);
             return start < text.length() && text.charAt((int) start) == '-';
+        } catch (IOException e) {
+            throw new ParseException("cannot read source text: " + e.getMessage());
+        }
+    }
+
+    /**
+     * F-0458: whether the source text of {@code lt} is {@code value} in double
+     * quotes. javac hands over a decoded value: it has already read escapes and
+     * text blocks and folded {@code "a" + "b"}. The six other tiers do none of
+     * that, so such a literal is refused where its value becomes script bytes.
+     */
+    private static boolean isPlainString(LiteralTree lt, String value, Unit cu) {
+        long start = cu.positions().getStartPosition(cu.cu(), lt);
+        if (start < 0) return false;
+        try {
+            String text = cu.cu().getSourceFile().getCharContent(true).toString();
+            return text.startsWith('"' + value + '"', (int) start);
         } catch (IOException e) {
             throw new ParseException("cannot read source text: " + e.getMessage());
         }
@@ -1115,6 +1135,9 @@ public final class JavaParser {
             if (!isByteStringFactoryReceiver(ms.getExpression())) {
                 throw new ParseException(LexDiag.JAVA_FROM_HEX_RECEIVER);
             }
+            if (!isPlainString(hex, hs, cu)) {
+                throw new ParseException("ByteString.fromHex takes one string literal without escapes in " + filename);
+            }
             return new ByteStringLiteral(hs, locationOf(hex, cu, filename));
         }
         // Recognise asm("<hex>", in_arity, out_arity) — the asm() intrinsic
@@ -1125,6 +1148,9 @@ public final class JavaParser {
             && !mi.getArguments().isEmpty()
             && mi.getArguments().get(0) instanceof LiteralTree body
             && body.getValue() instanceof String bodyStr) {
+            if (!isPlainString(body, bodyStr, cu)) {
+                throw new ParseException("asm takes one string literal without escapes in " + filename);
+            }
             List<Expression> asmArgs = new ArrayList<>(mi.getArguments().size());
             asmArgs.add(new ByteStringLiteral(bodyStr));
             for (int i = 1; i < mi.getArguments().size(); i++) {

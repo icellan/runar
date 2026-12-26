@@ -446,6 +446,10 @@ func javaTokenize(source, fileName string) ([]javaToken, []Diagnostic) {
 					case '0':
 						val.WriteRune(0)
 					default:
+						// F-0458: an escape this lexer does not decode keeps
+						// its backslash, so no reader takes its letters for
+						// digits.
+						val.WriteRune('\\')
 						val.WriteRune(esc)
 					}
 					pos += 2

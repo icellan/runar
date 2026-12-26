@@ -175,7 +175,9 @@ function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): T
           else if (esc === '"') { val += '"'; advance(); }
           else if (esc === '\\') { val += '\\'; advance(); }
           else if (esc === '\'') { val += '\''; advance(); }
-          else { val += advance(); }
+          // F-0458: an escape this lexer does not decode keeps its backslash,
+          // so no reader takes its letters for digits.
+          else { val += '\\' + advance(); }
         } else {
           val += advance();
         }

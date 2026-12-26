@@ -52,6 +52,9 @@ class F0458BigIntegerDigitsTest {
         "\"f_f\", 16",
         "\"\u0661\u0662\"",
         "\"\uff11\uff12\", 16",
+        "\"\\u0031\", 36",
+        "\"\\b1\", 16",
+        "\"1\" + \"6\"",
     };
 
     private static final String[][] ACCEPTED = {

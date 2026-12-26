@@ -50,6 +50,8 @@ def parse(args: str):
         '"f_f", 16',
         '"\u0661\u0662"',
         '"\uff11\uff12", 16',
+        '"\\u0031", 36',
+        '"\\b1", 16',
     ],
 )
 def test_refused(args: str) -> None:

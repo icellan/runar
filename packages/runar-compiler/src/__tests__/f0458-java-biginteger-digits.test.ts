@@ -38,6 +38,8 @@ const REFUSED = [
   '"f_f", 16',
   '"\u0661\u0662"',
   '"\uff11\uff12", 16',
+  '"\\u0031", 36',
+  '"\\b1", 16',
 ];
 
 const ACCEPTED: [string, bigint][] = [

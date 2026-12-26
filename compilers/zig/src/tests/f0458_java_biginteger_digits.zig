@@ -49,6 +49,8 @@ test "F-0458: a BigInteger string that is not a sign and digits is refused" {
         "\"f_f\", 16",
         "\"١٢\"",
         "\"１２\", 16",
+        "\"\\u0031\", 36",
+        "\"\\b1\", 16",
     }) |args| {
         const r = try parse(arena.allocator(), args);
         var found = false;
