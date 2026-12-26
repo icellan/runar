@@ -2404,25 +2404,37 @@ fn branchOutputRejectionReason(
 
 /// Append every property name an ANF binding list assigns, including the ones
 /// nested inside an `if` arm or a `loop` body — a nested write is just as much a
-/// named slot the enclosing arm leaves behind.
+/// named slot the enclosing arm leaves behind — and the ones a private method
+/// called from it makes, itself or through the methods it calls. Stack lowering
+/// inlines that method into the arm, so its writes are slots of the arm too: left
+/// out of the declared results, the trim to them dropped the new value and the
+/// continuation committed to the old one.
 fn collectUpdatedProps(ctx: *LowerCtx, bindings: []const types.ANFBinding, out: *std.ArrayListUnmanaged([]const u8)) LowerError!void {
     for (bindings) |binding| {
         switch (binding.value) {
-            .update_prop => |up| {
-                for (out.items) |seen| {
-                    if (std.mem.eql(u8, seen, up.name)) break;
-                } else {
-                    try out.append(ctx.allocator, up.name);
-                }
-            },
+            .update_prop => |up| try appendUnique(ctx, out, up.name),
             .@"if" => |if_val| {
                 try collectUpdatedProps(ctx, if_val.then, out);
                 try collectUpdatedProps(ctx, if_val.@"else", out);
             },
             .loop => |loop_val| try collectUpdatedProps(ctx, loop_val.body, out),
+            .method_call => |mc| {
+                const target = lookupPrivateMethod(ctx.contract, mc.method) orelse continue;
+                for (ctx.contract.properties, 0..) |prop, i| {
+                    // Does it write this one property? Ask with the others left out.
+                    var only = ctx.contract;
+                    only.properties = ctx.contract.properties[i .. i + 1];
+                    if (methodMutatesState(target, only)) try appendUnique(ctx, out, prop.name);
+                }
+            },
             else => {},
         }
     }
+}
+
+fn appendUnique(ctx: *LowerCtx, out: *std.ArrayListUnmanaged([]const u8), name: []const u8) LowerError!void {
+    for (out.items) |seen| if (std.mem.eql(u8, seen, name)) return;
+    try out.append(ctx.allocator, name);
 }
 
 fn lowerForStatement(ctx: *LowerCtx, for_s: types.ForStmt, reads_after: *const NameSet) LowerError!void {

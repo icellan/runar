@@ -200,34 +200,80 @@ export function ifResultsMessage(method: string, binding: string, prop: string):
 }
 
 /**
+ * For S5: the properties a call to each method writes, itself or through the methods
+ * it calls. The value says whether every such write sits in an `if` with results or
+ * without an else arm: lowering then replaces the property's slot at the end of that
+ * `if`, so the write is not a slot the calling arm leaves behind.
+ */
+function calledWrites(program: ANFProgram): Map<string, Map<string, boolean>> {
+  const writes = new Map(program.methods.map((m) => [m.name, new Map<string, boolean>()]));
+  /** Adds what `bindings` write to `into`; true if that changed it. */
+  const scan = (bindings: ANFBinding[] | undefined, inPlace: boolean, into: Map<string, boolean>): boolean => {
+    let changed = false;
+    const add = (prop: string, kept: boolean): void => {
+      if (into.has(prop) && (kept || into.get(prop) === false)) return;
+      into.set(prop, kept);
+      changed = true;
+    };
+    for (const { value: v } of bindings ?? []) {
+      if (v.kind === 'update_prop') add(v.name, inPlace);
+      else if (v.kind === 'method_call') {
+        for (const [prop, kept] of writes.get(v.method) ?? []) add(prop, inPlace || kept);
+      } else if (v.kind === 'loop') changed = scan(v.body, inPlace, into) || changed;
+      else if (v.kind === 'if') {
+        const kept = inPlace || v.else.length === 0 || (v.results ?? []).length > 0;
+        changed = scan(v.then, kept, into) || changed;
+        changed = scan(v.else, kept, into) || changed;
+      }
+    }
+    return changed;
+  };
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const m of program.methods) changed = scan(m.body, false, writes.get(m.name)!) || changed;
+  }
+  return writes;
+}
+
+/**
  * S5: the `results` of an `if` must list every property its arms write, nested `if`
- * arms and loop bodies included. Stack lowering trims each arm to the listed results,
- * so an unlisted write was dropped and the state continuation committed to the old
- * value. Without a list, both arms of an `if` with an else arm must write the property
- * themselves, not in a nested block; without an else arm lowering keeps the old values
- * by name. The frontends build the list from the same walk. A write made by a private
- * method the arm calls is not seen, here or there, and is still lost. The constructor
- * is exempt.
+ * arms, loop bodies and the private methods the arms call included. Stack lowering
+ * trims each arm to the listed results, so an unlisted write was dropped and the state
+ * continuation committed to the old value. Without a list, both arms of an `if` with an
+ * else arm must write the property themselves, not in a nested block or a called method;
+ * a called method may also write it where lowering replaces the slot (see
+ * calledWrites), which is how the frontends emit a ternary that calls one. Without an
+ * else arm lowering keeps the old values by name. The frontends build the list from the
+ * same walk. The constructor is exempt.
  * Runs after stack lowering, so a refusal lowering raises keeps its own message.
  */
 export function assertIrIfResults(program: ANFProgram): void {
+  const called = calledWrites(program);
+  /** A write of `prop`; `kept` only for one a called method makes, from calledWrites. */
+  type Write = { prop: string; kept?: boolean };
   /** Whether one of `bindings` itself, not one nested in it, writes `prop`. */
   const writes = (bindings: ANFBinding[], prop: string): boolean =>
     bindings.some((b) => b.value.kind === 'update_prop' && b.value.name === prop);
-  /** Every property `bindings` write, in program order. Also checks each `if` in them. */
-  const walk = (bindings: ANFBinding[] | undefined, method: string): string[] => {
-    const written: string[] = [];
+  /** Every write `bindings` make, in program order. Also checks each `if` in them. */
+  const walk = (bindings: ANFBinding[] | undefined, method: string): Write[] => {
+    const written: Write[] = [];
     for (const b of bindings ?? []) {
       const v = b.value;
-      if (v.kind === 'update_prop') written.push(v.name);
-      else if (v.kind === 'loop') written.push(...walk(v.body, method));
+      if (v.kind === 'update_prop') written.push({ prop: v.name });
+      else if (v.kind === 'method_call') {
+        const callee = called.get(v.method);
+        for (const { name } of program.properties) if (callee?.has(name)) written.push({ prop: name, kept: callee.get(name) });
+      } else if (v.kind === 'loop') written.push(...walk(v.body, method));
       else if (v.kind === 'if') {
         const inArms = [...walk(v.then, method), ...walk(v.else, method)];
         const results = v.results ?? [];
-        const kept = (p: string): boolean =>
-          results.length > 0 ? results.includes(p) : v.else.length === 0 || (writes(v.then, p) && writes(v.else, p));
-        const lost = inArms.find((p) => !kept(p));
-        if (lost !== undefined) throw new Error(ifResultsMessage(method, b.name, lost));
+        const kept = (w: Write): boolean => {
+          if (results.length > 0) return results.includes(w.prop);
+          if (v.else.length === 0 || w.kept === true) return true;
+          return w.kept === undefined && writes(v.then, w.prop) && writes(v.else, w.prop);
+        };
+        const lost = inArms.find((w) => !kept(w));
+        if (lost !== undefined) throw new Error(ifResultsMessage(method, b.name, lost.prop));
         written.push(...inArms);
       }
     }

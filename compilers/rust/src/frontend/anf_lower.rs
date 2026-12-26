@@ -464,7 +464,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
             // directly.
             let eff = side_effects
                 .get(&method.name)
-                .copied()
+                .cloned()
                 .unwrap_or_default();
             // N-038: under a SINGLE base the change output is not committed,
             // so the method takes no `_changePKH` / `_changeAmount` and the
@@ -2002,8 +2002,8 @@ fn lower_if_statement(
     // contract declaration order — so all seven tiers derive the same list from
     // the same source. `results[0]` is the deepest slot of the block.
     let mut arm_props: Vec<String> = Vec::new();
-    collect_updated_props(&then_ctx.bindings, &mut arm_props);
-    collect_updated_props(&else_ctx.bindings, &mut arm_props);
+    collect_updated_props(&then_ctx.bindings, ctx, &mut arm_props);
+    collect_updated_props(&else_ctx.bindings, ctx, &mut arm_props);
     let mut result_names = merged_locals.clone();
     for p in ctx.contract.properties.iter() {
         if arm_props.contains(&p.name) {
@@ -2333,7 +2333,7 @@ fn branch_output_rejection_reason(
     //    wherever in the arm it sits.
     let mut written_props: Vec<String> = Vec::new();
     for (_, branch_ctx, _) in arms.iter() {
-        collect_updated_props(&branch_ctx.bindings, &mut written_props);
+        collect_updated_props(&branch_ctx.bindings, branch_ctx, &mut written_props);
     }
     if !written_props.is_empty() {
         return Some(format!(
@@ -2361,8 +2361,12 @@ fn branch_output_rejection_reason(
 
 /// Append every property name an ANF binding list assigns, including the ones
 /// nested inside an `if` arm or a `loop` body — a nested write is just as much a
-/// named slot the enclosing arm leaves behind.
-fn collect_updated_props(bindings: &[ANFBinding], out: &mut Vec<String>) {
+/// named slot the enclosing arm leaves behind — and the ones a private method
+/// called from it makes, itself or through the methods it calls. Stack lowering
+/// inlines that method into the arm, so its writes are slots of the arm too: left
+/// out of the declared results, the trim to them dropped the new value and the
+/// continuation committed to the old one.
+fn collect_updated_props(bindings: &[ANFBinding], ctx: &LoweringContext, out: &mut Vec<String>) {
     for binding in bindings {
         match &binding.value {
             ANFValue::UpdateProp { name, .. } => {
@@ -2373,10 +2377,18 @@ fn collect_updated_props(bindings: &[ANFBinding], out: &mut Vec<String>) {
             ANFValue::If {
                 then, else_branch, ..
             } => {
-                collect_updated_props(then, out);
-                collect_updated_props(else_branch, out);
+                collect_updated_props(then, ctx, out);
+                collect_updated_props(else_branch, ctx, out);
             }
-            ANFValue::Loop { body, .. } => collect_updated_props(body, out),
+            ANFValue::Loop { body, .. } => collect_updated_props(body, ctx, out),
+            ANFValue::MethodCall { method, .. } => {
+                let effects = ctx.side_effects.as_ref().and_then(|s| s.get(method));
+                for p in &ctx.contract.properties {
+                    if effects.is_some_and(|e| e.written_props.contains(&p.name)) && !out.contains(&p.name) {
+                        out.push(p.name.clone());
+                    }
+                }
+            }
             _ => {}
         }
     }

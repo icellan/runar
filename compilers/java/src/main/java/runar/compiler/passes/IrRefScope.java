@@ -1,8 +1,10 @@
 package runar.compiler.passes;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import runar.compiler.ir.anf.AddDataOutput;
 import runar.compiler.ir.anf.AddOutput;
@@ -202,19 +204,81 @@ public final class IrRefScope {
     }
 
     /**
+     * For S5: the properties a call to each method writes, itself or through the methods
+     * it calls. The value says whether every such write sits in an `if` with results or
+     * without an else arm: lowering then replaces the property's slot at the end of that
+     * `if`, so the write is not a slot the calling arm leaves behind.
+     */
+    private static Map<String, Map<String, Boolean>> calledWrites(List<AnfMethod> methods) {
+        Map<String, Map<String, Boolean>> writes = new HashMap<>();
+        for (AnfMethod m : methods) writes.put(m.name(), new HashMap<>());
+        for (boolean changed = true; changed; ) {
+            changed = false;
+            for (AnfMethod m : methods) {
+                Map<String, Boolean> into = writes.get(m.name());
+                List<Write> found = new ArrayList<>();
+                scanWrites(m.body(), false, writes, found);
+                for (Write w : found) {
+                    Boolean was = into.get(w.prop());
+                    if (was != null && (w.inPlace() || !was)) continue;
+                    into.put(w.prop(), w.inPlace());
+                    changed = true;
+                }
+            }
+        }
+        return writes;
+    }
+
+    /**
+     * A write of {@code prop}; {@code inPlace} is its calledWrites value, or null for one
+     * the bindings under check make themselves.
+     */
+    private record Write(String prop, Boolean inPlace) {}
+
+    /** Appends every write the bindings make, with its calledWrites value. */
+    private static void scanWrites(
+        List<AnfBinding> bindings, boolean inPlace, Map<String, Map<String, Boolean>> called, List<Write> out) {
+        if (bindings == null) return;
+        for (AnfBinding b : bindings) {
+            if (b.value() instanceof UpdateProp up) {
+                out.add(new Write(up.name(), inPlace));
+            } else if (b.value() instanceof MethodCall mc) {
+                called.getOrDefault(mc.method(), Map.of())
+                    .forEach((prop, kept) -> out.add(new Write(prop, inPlace || kept)));
+            } else if (b.value() instanceof Loop l) {
+                scanWrites(l.body(), inPlace, called, out);
+            } else if (b.value() instanceof If iv) {
+                boolean kept = inPlace || noElse(iv) || listed(iv);
+                scanWrites(iv.thenBranch(), kept, called, out);
+                scanWrites(iv.elseBranch(), kept, called, out);
+            }
+        }
+    }
+
+    private static boolean listed(If iv) {
+        return iv.results() != null && !iv.results().isEmpty();
+    }
+
+    private static boolean noElse(If iv) {
+        return iv.elseBranch() == null || iv.elseBranch().isEmpty();
+    }
+
+    /**
      * S5: the `results` of an `if` must list every property its arms write, nested `if`
-     * arms and loop bodies included. Stack lowering trims each arm to the listed results,
-     * so an unlisted write was dropped and the state continuation committed to the old
-     * value. Without a list, both arms of an `if` with an else arm must write the property
-     * themselves, not in a nested block; without an else arm lowering keeps the old values
-     * by name. The frontends build the list from the same walk. A write made by a private
-     * method the arm calls is not seen, here or there, and is still lost. The constructor
-     * is exempt.
+     * arms, loop bodies and the private methods the arms call included. Stack lowering
+     * trims each arm to the listed results, so an unlisted write was dropped and the state
+     * continuation committed to the old value. Without a list, both arms of an `if` with an
+     * else arm must write the property themselves, not in a nested block or a called method;
+     * a called method may also write it where lowering replaces the slot (see calledWrites),
+     * which is how the frontends emit a ternary that calls one. Without an else arm lowering
+     * keeps the old values by name. The frontends build the list from the same walk. The
+     * constructor is exempt.
      * Runs after stack lowering, so a refusal lowering raises keeps its own message.
      */
-    public static void checkIfResults(List<AnfMethod> methods) {
+    public static void checkIfResults(List<AnfProperty> properties, List<AnfMethod> methods) {
+        Map<String, Map<String, Boolean>> called = calledWrites(methods);
         for (AnfMethod m : methods) {
-            if (!"constructor".equals(m.name())) writtenProps(m.body(), m.name());
+            if (!"constructor".equals(m.name())) writesIn(m.body(), m.name(), properties, called);
         }
     }
 
@@ -224,25 +288,31 @@ public final class IrRefScope {
             && bindings.stream().anyMatch(b -> b.value() instanceof UpdateProp up && up.name().equals(prop));
     }
 
-    /** Every property the bindings write, in program order. Also checks each {@code if} in them. */
-    private static List<String> writtenProps(List<AnfBinding> bindings, String method) {
-        List<String> written = new ArrayList<>();
+    /** Every write the bindings make, in program order. Also checks each {@code if} in them. */
+    private static List<Write> writesIn(
+        List<AnfBinding> bindings, String method, List<AnfProperty> properties, Map<String, Map<String, Boolean>> called) {
+        List<Write> written = new ArrayList<>();
         if (bindings == null) return written;
         for (AnfBinding b : bindings) {
             if (b.value() instanceof UpdateProp up) {
-                written.add(up.name());
+                written.add(new Write(up.name(), null));
+            } else if (b.value() instanceof MethodCall mc) {
+                Map<String, Boolean> callee = called.getOrDefault(mc.method(), Map.of());
+                for (AnfProperty p : properties) {
+                    if (callee.containsKey(p.name())) written.add(new Write(p.name(), callee.get(p.name())));
+                }
             } else if (b.value() instanceof Loop l) {
-                written.addAll(writtenProps(l.body(), method));
+                written.addAll(writesIn(l.body(), method, properties, called));
             } else if (b.value() instanceof If iv) {
-                List<String> inArms = writtenProps(iv.thenBranch(), method);
-                inArms.addAll(writtenProps(iv.elseBranch(), method));
-                boolean listed = iv.results() != null && !iv.results().isEmpty();
-                boolean noElse = iv.elseBranch() == null || iv.elseBranch().isEmpty();
-                for (String p : inArms) {
-                    boolean kept = listed
-                        ? iv.results().contains(p)
-                        : noElse || (writes(iv.thenBranch(), p) && writes(iv.elseBranch(), p));
-                    if (!kept) throw new RuntimeException(ifResultsMessage(method, b.name(), p));
+                List<Write> inArms = writesIn(iv.thenBranch(), method, properties, called);
+                inArms.addAll(writesIn(iv.elseBranch(), method, properties, called));
+                for (Write w : inArms) {
+                    boolean kept;
+                    if (listed(iv)) kept = iv.results().contains(w.prop());
+                    else if (noElse(iv)) kept = true;
+                    else if (w.inPlace() != null) kept = w.inPlace();
+                    else kept = writes(iv.thenBranch(), w.prop()) && writes(iv.elseBranch(), w.prop());
+                    if (!kept) throw new RuntimeException(ifResultsMessage(method, b.name(), w.prop()));
                 }
                 written.addAll(inArms);
             }

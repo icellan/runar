@@ -27,7 +27,7 @@ validator, so the call-graph walk terminates.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .ast_nodes import (
     ArrayLiteralExpr,
@@ -65,6 +65,8 @@ class MethodEffects:
     body, including transitively via private-method calls."""
 
     mutates_state: bool = False
+    # The mutable properties it writes, mutates_state by name.
+    written_props: set[str] = field(default_factory=set)
     has_state_output: bool = False
     has_data_output: bool = False
     uses_preimage: bool = False
@@ -77,6 +79,7 @@ class MethodEffects:
 
     def union(self, other: "MethodEffects") -> None:
         self.mutates_state = self.mutates_state or other.mutates_state
+        self.written_props |= other.written_props
         self.has_state_output = self.has_state_output or other.has_state_output
         self.has_data_output = self.has_data_output or other.has_data_output
         self.uses_preimage = self.uses_preimage or other.uses_preimage
@@ -199,15 +202,17 @@ def compute_side_effect_summary(contract: ContractNode) -> dict[str, MethodEffec
     return summary
 
 
-def _writes_mutable_property(target, mutable_props: set[str]) -> bool:
-    """A write target that is a mutable property, or an element of one
+def _record_write(target, into: MethodEffects, mutable_props: set[str]) -> None:
+    """Record a write whose target is a mutable property, or an element of one
     (``this.arr[i]``, ``this.grid[i][j]``). The element form matters before
     FixedArray expansion (validate / typecheck see the unexpanded contract,
     D18); after it, element writes are already plain property writes."""
     t = target
     while isinstance(t, IndexAccessExpr):
         t = t.object
-    return isinstance(t, PropertyAccessExpr) and t.property in mutable_props
+    if isinstance(t, PropertyAccessExpr) and t.property in mutable_props:
+        into.mutates_state = True
+        into.written_props.add(t.property)
 
 
 def _collect_stmt(
@@ -218,8 +223,7 @@ def _collect_stmt(
     classify,
 ) -> None:
     if isinstance(stmt, AssignmentStmt):
-        if _writes_mutable_property(stmt.target, mutable_props):
-            into.mutates_state = True
+        _record_write(stmt.target, into, mutable_props)
         # Issue #123 F3: both sides may still contain calls (output intrinsics
         # could hide in the target's index/object as well as the value).
         if stmt.target is not None:
@@ -271,8 +275,7 @@ def _collect_expr(
     if expr is None:
         return
     if isinstance(expr, (IncrementExpr, DecrementExpr)):
-        if _writes_mutable_property(expr.operand, mutable_props):
-            into.mutates_state = True
+        _record_write(expr.operand, into, mutable_props)
         # F-0177: the operand may still hold a call (`this.arr[this.h()]++`),
         # whose helper's effects must surface like any other call's.
         _collect_expr(expr.operand, into, mutable_props, private_by_name, classify)

@@ -1999,7 +1999,12 @@ public final class AnfLower {
         /**
          * Append every property name an ANF binding list assigns, including the
          * ones nested inside an {@code if} arm or a {@code loop} body — a nested
-         * write is just as much a named slot the enclosing arm leaves behind.
+         * write is just as much a named slot the enclosing arm leaves behind —
+         * and the ones a private method called from it makes, itself or through
+         * the methods it calls. Stack lowering inlines that method into the arm,
+         * so its writes are slots of the arm too: left out of the declared
+         * results, the trim to them dropped the new value and the continuation
+         * committed to the old one.
          */
         private void collectUpdatedProps(List<AnfBinding> bindings, List<String> out) {
             for (AnfBinding binding : bindings) {
@@ -2013,6 +2018,10 @@ public final class AnfLower {
                     collectUpdatedProps(ifValue.elseBranch(), out);
                 } else if (value instanceof Loop loopValue) {
                     collectUpdatedProps(loopValue.body(), out);
+                } else if (value instanceof MethodCall call) {
+                    for (String name : propsWrittenBy(call.method(), contract)) {
+                        if (!out.contains(name)) out.add(name);
+                    }
                 }
             }
         }
@@ -2988,6 +2997,22 @@ public final class AnfLower {
         }
         if (mutable.isEmpty()) return false;
         return bodyMutatesState(method.body(), mutable, contract, new HashSet<>());
+    }
+
+    /**
+     * The properties a call to {@code name} writes, itself or through the
+     * private methods it calls, in contract declaration order.
+     */
+    private static List<String> propsWrittenBy(String name, ContractNode contract) {
+        List<String> written = new ArrayList<>();
+        MethodNode target = lookupPrivateMethod(contract, name);
+        if (target == null) return written;
+        for (PropertyNode p : contract.properties()) {
+            if (!p.readonly() && bodyMutatesState(target.body(), Set.of(p.name()), contract, new HashSet<>())) {
+                written.add(p.name());
+            }
+        }
+        return written;
     }
 
     private static boolean bodyMutatesState(

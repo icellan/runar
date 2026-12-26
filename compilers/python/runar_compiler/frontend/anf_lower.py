@@ -912,6 +912,11 @@ class _LowerCtx:
             or eff.calls_extract_prev_output_script
         )
 
+    def props_written_by(self, name: str) -> list[str]:
+        """The properties a call to ``name`` writes, in contract declaration order."""
+        eff = (self._side_effects or {}).get(name)
+        return [p.name for p in self._contract.properties if eff and p.name in eff.written_props]
+
     def get_private_method(self, name: str) -> MethodNode | None:
         for m in self._contract.methods:
             if m.name == name and m.visibility != "public":
@@ -1384,8 +1389,8 @@ class _LowerCtx:
         # writes, in contract declaration order -- so all seven tiers derive the
         # same list from the same source. ``results[0]`` is the deepest slot.
         arm_props: list[str] = []
-        _collect_updated_props(then_ctx.bindings, arm_props)
-        _collect_updated_props(else_ctx.bindings, arm_props)
+        _collect_updated_props(then_ctx.bindings, self, arm_props)
+        _collect_updated_props(else_ctx.bindings, self, arm_props)
         result_names = list(merged_locals) + [
             p.name for p in self._contract.properties if p.name in arm_props
         ]
@@ -2746,7 +2751,7 @@ def _branch_output_rejection_reason(
     #    wherever in the arm it sits.
     written_props: list[str] = []
     for _, branch_ctx, _ in arms:
-        _collect_updated_props(branch_ctx.bindings, written_props)
+        _collect_updated_props(branch_ctx.bindings, branch_ctx, written_props)
     if written_props:
         return (
             f"assigns contract properties ({', '.join(written_props)}) "
@@ -2762,10 +2767,14 @@ def _branch_output_rejection_reason(
     return None
 
 
-def _collect_updated_props(bindings: list[ANFBinding], out: list[str]) -> None:
+def _collect_updated_props(bindings: list[ANFBinding], ctx: "_LowerCtx", out: list[str]) -> None:
     """Append every property name an ANF binding list assigns, including the
     ones nested inside an ``if`` arm or a ``loop`` body -- a nested write is just
-    as much a named slot the enclosing arm leaves behind.
+    as much a named slot the enclosing arm leaves behind -- and the ones a private
+    method called from it makes, itself or through the methods it calls. Stack
+    lowering inlines that method into the arm, so its writes are slots of the arm
+    too: left out of the declared results, the trim to them dropped the new value
+    and the continuation committed to the old one.
     """
     for binding in bindings:
         value = binding.value
@@ -2773,10 +2782,12 @@ def _collect_updated_props(bindings: list[ANFBinding], out: list[str]) -> None:
             if value.name not in out:
                 out.append(value.name)
         elif value.kind == "if":
-            _collect_updated_props(value.then or [], out)
-            _collect_updated_props(value.else_ or [], out)
+            _collect_updated_props(value.then or [], ctx, out)
+            _collect_updated_props(value.else_ or [], ctx, out)
         elif value.kind == "loop":
-            _collect_updated_props(value.body or [], out)
+            _collect_updated_props(value.body or [], ctx, out)
+        elif value.kind == "method_call":
+            out.extend(p for p in ctx.props_written_by(value.method) if p not in out)
 
 
 # F-024 (R14): the one diagnostic every tier emits for a misplaced continuationAmount().

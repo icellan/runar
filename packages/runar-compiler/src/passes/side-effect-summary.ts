@@ -33,6 +33,8 @@ import { BASE_SINGLE, BASE_TYPE_MASK, SIGHASH_DEFAULT } from './sighash-directiv
 export interface MethodEffects {
   /** Mutates a non-readonly property (assignment or `++`/`--`). */
   mutatesState: boolean;
+  /** The mutable properties it writes, `mutatesState` by name. */
+  writtenProps: Set<string>;
   /** Calls `this.addOutput(...)` or `this.addRawOutput(...)`. */
   hasStateOutput: boolean;
   /** Calls `this.addDataOutput(...)`. */
@@ -56,6 +58,7 @@ const DATA_OUTPUT_INTRINSICS = new Set(['addDataOutput']);
 function emptyEffects(): MethodEffects {
   return {
     mutatesState: false,
+    writtenProps: new Set(),
     hasStateOutput: false,
     hasDataOutput: false,
     usesPreimage: false,
@@ -67,6 +70,7 @@ function emptyEffects(): MethodEffects {
 
 function unionInto(target: MethodEffects, source: MethodEffects): void {
   target.mutatesState ||= source.mutatesState;
+  for (const name of source.writtenProps) target.writtenProps.add(name);
   target.hasStateOutput ||= source.hasStateOutput;
   target.hasDataOutput ||= source.hasDataOutput;
   target.usesPreimage ||= source.usesPreimage;
@@ -153,15 +157,17 @@ export function computeSideEffectSummary(contract: ContractNode): SideEffectSumm
   }
 
   /**
-   * A write target that is a mutable property, or an element of one
+   * Record a write whose target is a mutable property, or an element of one
    * (`this.arr[i]`, `this.grid[i][j]`). The element form matters before pass 3b
    * (validate / typecheck / sighash-validate see the unexpanded contract, D18);
    * after it, element writes are already plain property writes.
    */
-  function writesMutableProperty(target: Expression): boolean {
+  function recordWrite(target: Expression, into: MethodEffects): void {
     let t = target;
     while (t.kind === 'index_access') t = t.object;
-    return t.kind === 'property_access' && mutablePropNames.has(t.property);
+    if (t.kind !== 'property_access' || !mutablePropNames.has(t.property)) return;
+    into.mutatesState = true;
+    into.writtenProps.add(t.property);
   }
 
   function computeBodyEffects(stmts: Statement[]): MethodEffects {
@@ -175,9 +181,7 @@ export function computeSideEffectSummary(contract: ContractNode): SideEffectSumm
   function collectStmt(stmt: Statement, into: MethodEffects): void {
     switch (stmt.kind) {
       case 'assignment':
-        if (writesMutableProperty(stmt.target)) {
-          into.mutatesState = true;
-        }
+        recordWrite(stmt.target, into);
         // Both sides may still contain calls (output intrinsics could hide in
         // the target's index/object as well as the value).
         collectExpr(stmt.target, into);
@@ -214,9 +218,7 @@ export function computeSideEffectSummary(contract: ContractNode): SideEffectSumm
     switch (expr.kind) {
       case 'increment_expr':
       case 'decrement_expr':
-        if (writesMutableProperty(expr.operand)) {
-          into.mutatesState = true;
-        }
+        recordWrite(expr.operand, into);
         // F-0177: the operand may still hold a call (`this.arr[this.h()]++`),
         // whose helper's effects must surface like any other call's.
         collectExpr(expr.operand, into);
@@ -320,7 +322,7 @@ export interface ContinuationShape {
 }
 
 export function continuationShape(
-  effects: MethodEffects,
+  effects: Omit<MethodEffects, 'writtenProps'>,
   sighashType: number = SIGHASH_DEFAULT,
 ): ContinuationShape {
   const needsChange =

@@ -1742,8 +1742,8 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	// the same source. Results[0] is the deepest slot of the block.
 	armPropSeen := map[string]bool{}
 	armProps := []string{}
-	collectUpdatedProps(thenCtx.bindings, armPropSeen, &armProps)
-	collectUpdatedProps(elseCtx.bindings, armPropSeen, &armProps)
+	ctx.collectUpdatedProps(thenCtx.bindings, armPropSeen, &armProps)
+	ctx.collectUpdatedProps(elseCtx.bindings, armPropSeen, &armProps)
 	resultNames := append([]string{}, mergedLocals...)
 	for _, p := range ctx.contract.Properties {
 		if armPropSeen[p.Name] {
@@ -2048,7 +2048,7 @@ func branchOutputRejectionReason(
 	var writtenProps []string
 	seenProps := map[string]bool{}
 	for _, branchCtx := range branches {
-		collectUpdatedProps(branchCtx.bindings, seenProps, &writtenProps)
+		branchCtx.collectUpdatedProps(branchCtx.bindings, seenProps, &writtenProps)
 	}
 	if len(writtenProps) > 0 {
 		return fmt.Sprintf("assigns contract properties (%s) inside the branch",
@@ -2073,8 +2073,12 @@ func branchOutputRejectionReason(
 
 // collectUpdatedProps appends every property name an ANF binding list assigns,
 // including the ones nested inside an `if` arm or a `loop` body — a nested
-// write is just as much a named slot the enclosing arm leaves behind.
-func collectUpdatedProps(bindings []ir.ANFBinding, seen map[string]bool, out *[]string) {
+// write is just as much a named slot the enclosing arm leaves behind — and the
+// ones a private method called from it makes, itself or through the methods it
+// calls. Stack lowering inlines that method into the arm, so its writes are
+// slots of the arm too: left out of the declared results, the trim to them
+// dropped the new value and the continuation committed to the old one.
+func (ctx *lowerCtx) collectUpdatedProps(bindings []ir.ANFBinding, seen map[string]bool, out *[]string) {
 	for _, binding := range bindings {
 		switch binding.Value.Kind {
 		case "update_prop":
@@ -2083,10 +2087,18 @@ func collectUpdatedProps(bindings []ir.ANFBinding, seen map[string]bool, out *[]
 				*out = append(*out, binding.Value.Name)
 			}
 		case "if":
-			collectUpdatedProps(binding.Value.Then, seen, out)
-			collectUpdatedProps(binding.Value.Else, seen, out)
+			ctx.collectUpdatedProps(binding.Value.Then, seen, out)
+			ctx.collectUpdatedProps(binding.Value.Else, seen, out)
 		case "loop":
-			collectUpdatedProps(binding.Value.Body, seen, out)
+			ctx.collectUpdatedProps(binding.Value.Body, seen, out)
+		case "method_call":
+			written := ctx.sideEffects[binding.Value.Method].WrittenProps
+			for _, p := range ctx.contract.Properties {
+				if written[p.Name] && !seen[p.Name] {
+					seen[p.Name] = true
+					*out = append(*out, p.Name)
+				}
+			}
 		}
 	}
 }

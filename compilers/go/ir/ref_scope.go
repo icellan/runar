@@ -172,26 +172,90 @@ func IfResultsMessage(method, binding, prop string) string {
 		"stack lowering keeps only the listed values, so the write would be lost"
 }
 
+// refScopeCalledWrites gives, for S5, the properties a call to each method
+// writes, itself or through the methods it calls. The value says whether every
+// such write sits in an `if` with results or without an else arm: lowering then
+// replaces the property's slot at the end of that `if`, so the write is not a
+// slot the calling arm leaves behind.
+func refScopeCalledWrites(program *ANFProgram) map[string]map[string]bool {
+	writes := make(map[string]map[string]bool, len(program.Methods))
+	for i := range program.Methods {
+		writes[program.Methods[i].Name] = map[string]bool{}
+	}
+	// scan adds what bindings write to into and reports whether that changed it.
+	var scan func(bindings []ANFBinding, inPlace bool, into map[string]bool) bool
+	scan = func(bindings []ANFBinding, inPlace bool, into map[string]bool) bool {
+		changed := false
+		add := func(prop string, kept bool) {
+			if was, ok := into[prop]; ok && (kept || !was) {
+				return
+			}
+			into[prop] = kept
+			changed = true
+		}
+		for i := range bindings {
+			v := &bindings[i].Value
+			switch v.Kind {
+			case "update_prop":
+				add(v.Name, inPlace)
+			case "method_call":
+				for prop, kept := range writes[v.Method] {
+					add(prop, inPlace || kept)
+				}
+			case "loop":
+				changed = scan(v.Body, inPlace, into) || changed
+			case "if":
+				kept := inPlace || len(v.Else) == 0 || len(v.Results) > 0
+				changed = scan(v.Then, kept, into) || changed
+				changed = scan(v.Else, kept, into) || changed
+			}
+		}
+		return changed
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range program.Methods {
+			m := &program.Methods[i]
+			changed = scan(m.Body, false, writes[m.Name]) || changed
+		}
+	}
+	return writes
+}
+
 // AssertIRIfResults is S5: the `results` of an `if` must list every property its arms write, nested `if`
-// arms and loop bodies included. Stack lowering trims each arm to the listed results,
-// so an unlisted write was dropped and the state continuation committed to the old
-// value. Without a list, both arms of an `if` with an else arm must write the property
-// themselves, not in a nested block; without an else arm lowering keeps the old values
-// by name. The frontends build the list from the same walk. A write made by a private
-// method the arm calls is not seen, here or there, and is still lost. The constructor
-// is exempt.
+// arms, loop bodies and the private methods the arms call included. Stack lowering
+// trims each arm to the listed results, so an unlisted write was dropped and the state
+// continuation committed to the old value. Without a list, both arms of an `if` with an
+// else arm must write the property themselves, not in a nested block or a called method;
+// a called method may also write it where lowering replaces the slot (see
+// refScopeCalledWrites), which is how the frontends emit a ternary that calls one. Without
+// an else arm lowering keeps the old values by name. The frontends build the list from the
+// same walk. The constructor is exempt.
 // Runs after stack lowering, so a refusal lowering raises keeps its own message.
 func AssertIRIfResults(program *ANFProgram) error {
+	c := ifResultsCheck{props: program.Properties, called: refScopeCalledWrites(program)}
 	for i := range program.Methods {
 		m := &program.Methods[i]
 		if m.Name == "constructor" {
 			continue
 		}
-		if _, err := refScopeIfResults(m.Body, m.Name); err != nil {
+		if _, err := c.walk(m.Body, m.Name); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+type ifResultsCheck struct {
+	props  []ANFProperty
+	called map[string]map[string]bool
+}
+
+// refScopeWrite is a write of prop. byCall: a called method makes it; inPlace is
+// then its refScopeCalledWrites value.
+type refScopeWrite struct {
+	prop            string
+	byCall, inPlace bool
 }
 
 // refScopeWrites reports whether one of the bindings itself, not one nested in
@@ -202,37 +266,45 @@ func refScopeWrites(bindings []ANFBinding, prop string) bool {
 	})
 }
 
-// refScopeIfResults returns every property the bindings write, in program order,
-// and checks each if in them.
-func refScopeIfResults(bindings []ANFBinding, method string) (written []string, err error) {
+// walk returns every write the bindings make, in program order, and checks each
+// if in them.
+func (c ifResultsCheck) walk(bindings []ANFBinding, method string) (written []refScopeWrite, err error) {
 	for i := range bindings {
 		b := &bindings[i]
 		switch b.Value.Kind {
 		case "update_prop":
-			written = append(written, b.Value.Name)
+			written = append(written, refScopeWrite{prop: b.Value.Name})
+		case "method_call":
+			callee := c.called[b.Value.Method]
+			for _, p := range c.props {
+				if inPlace, ok := callee[p.Name]; ok {
+					written = append(written, refScopeWrite{prop: p.Name, byCall: true, inPlace: inPlace})
+				}
+			}
 		case "loop":
-			inBody, err := refScopeIfResults(b.Value.Body, method)
+			inBody, err := c.walk(b.Value.Body, method)
 			if err != nil {
 				return nil, err
 			}
 			written = append(written, inBody...)
 		case "if":
-			inThen, err := refScopeIfResults(b.Value.Then, method)
+			inThen, err := c.walk(b.Value.Then, method)
 			if err != nil {
 				return nil, err
 			}
-			inElse, err := refScopeIfResults(b.Value.Else, method)
+			inElse, err := c.walk(b.Value.Else, method)
 			if err != nil {
 				return nil, err
 			}
 			inArms := slices.Concat(inThen, inElse)
-			for _, p := range inArms {
-				kept := len(b.Value.Else) == 0 || (refScopeWrites(b.Value.Then, p) && refScopeWrites(b.Value.Else, p))
+			for _, w := range inArms {
+				kept := len(b.Value.Else) == 0 || w.inPlace ||
+					(!w.byCall && refScopeWrites(b.Value.Then, w.prop) && refScopeWrites(b.Value.Else, w.prop))
 				if len(b.Value.Results) > 0 {
-					kept = slices.Contains(b.Value.Results, p)
+					kept = slices.Contains(b.Value.Results, w.prop)
 				}
 				if !kept {
-					return nil, fmt.Errorf("%s", IfResultsMessage(method, b.Name, p))
+					return nil, fmt.Errorf("%s", IfResultsMessage(method, b.Name, w.prop))
 				}
 			}
 			written = append(written, inArms...)

@@ -31,10 +31,12 @@ use super::ast::{ContractNode, Expression, MethodNode, Statement, Visibility};
 /// Effects a method has on the contract's continuation. Each flag is
 /// `true` if the effect occurs anywhere reachable from the method
 /// body, including transitively via private-method calls.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct MethodEffects {
     /// Mutates a non-readonly property (assignment or `++`/`--`).
     pub mutates_state: bool,
+    /// The mutable properties it writes, `mutates_state` by name.
+    pub written_props: HashSet<String>,
     /// Calls `this.addOutput(...)` or `this.addRawOutput(...)`.
     pub has_state_output: bool,
     /// Calls `this.addDataOutput(...)`.
@@ -52,6 +54,7 @@ pub struct MethodEffects {
 impl MethodEffects {
     fn union(&mut self, other: &MethodEffects) {
         self.mutates_state |= other.mutates_state;
+        self.written_props.extend(other.written_props.iter().cloned());
         self.has_state_output |= other.has_state_output;
         self.has_data_output |= other.has_data_output;
         self.uses_preimage |= other.uses_preimage;
@@ -179,7 +182,7 @@ fn classify<'a>(
     in_progress: &mut HashSet<String>,
 ) -> MethodEffects {
     if let Some(cached) = summary.get(method_name) {
-        return *cached;
+        return cached.clone();
     }
     if in_progress.contains(method_name) {
         // Defensive: validation should reject recursion before we
@@ -206,7 +209,7 @@ fn classify<'a>(
             }
         }
     }
-    summary[method_name]
+    summary[method_name].clone()
 }
 
 /// A callee's effects for the walk in progress, or `Err(callee)` when it has
@@ -217,7 +220,7 @@ fn callee_effects<'a>(
     in_progress: &HashSet<String>,
 ) -> Result<MethodEffects, &'a MethodNode> {
     if let Some(cached) = summary.get(&target.name) {
-        return Ok(*cached);
+        return Ok(cached.clone());
     }
     if in_progress.contains(&target.name) {
         // Defensive: validation should reject recursion before we
@@ -227,16 +230,21 @@ fn callee_effects<'a>(
     Err(target)
 }
 
-/// A write target that is a mutable property, or an element of one
+/// Record a write whose target is a mutable property, or an element of one
 /// (`this.arr[i]`, `this.grid[i][j]`). The element form matters before
 /// FixedArray expansion (validate / typecheck see the unexpanded contract,
 /// D18); after it, element writes are already plain property writes.
-fn writes_mutable_property(target: &Expression, mutable_props: &HashSet<String>) -> bool {
+fn record_write(target: &Expression, into: &mut MethodEffects, mutable_props: &HashSet<String>) {
     let mut t = target;
     while let Expression::IndexAccess { object, .. } = t {
         t = object.as_ref();
     }
-    matches!(t, Expression::PropertyAccess { property, .. } if mutable_props.contains(property))
+    if let Expression::PropertyAccess { property, .. } = t {
+        if mutable_props.contains(property) {
+            into.mutates_state = true;
+            into.written_props.insert(property.clone());
+        }
+    }
 }
 
 fn collect_stmt<'a>(
@@ -249,9 +257,7 @@ fn collect_stmt<'a>(
 ) -> Result<(), &'a MethodNode> {
     match stmt {
         Statement::Assignment { target, value, .. } => {
-            if writes_mutable_property(target, mutable_props) {
-                into.mutates_state = true;
-            }
+            record_write(target, into, mutable_props);
             // Both sides may still contain calls (output intrinsics could hide
             // in the target's index/object as well as the value).
             collect_expr(target, into, mutable_props, private_by_name, summary, in_progress)?;
@@ -308,9 +314,7 @@ fn collect_expr<'a>(
 ) -> Result<(), &'a MethodNode> {
     match expr {
         Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => {
-            if writes_mutable_property(operand, mutable_props) {
-                into.mutates_state = true;
-            }
+            record_write(operand, into, mutable_props);
             // F-0177: the operand may still hold a call
             // (`this.arr[this.h()]++`), whose helper's effects must surface.
             collect_expr(operand, into, mutable_props, private_by_name, summary, in_progress)?;

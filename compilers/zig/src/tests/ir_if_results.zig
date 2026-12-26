@@ -19,7 +19,7 @@ fn check(a: std.mem.Allocator, case: std.json.Value) !void {
     try ref_scope.check(a, program.properties, program.methods);
     // As main.zig does: the rule runs after stack lowering, which accepts every case.
     _ = try stack_lower.lower(a, program);
-    try ref_scope.checkIfResults(a, program.methods);
+    try ref_scope.checkIfResults(a, program.properties, program.methods);
 }
 
 test "an if whose results do not list a property its arms write is refused on --ir" {

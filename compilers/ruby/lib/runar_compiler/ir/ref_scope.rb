@@ -145,17 +145,58 @@ module RunarCompiler
           "results do not list '#{prop}'; stack lowering keeps only the listed values, so the write would be lost"
       end
 
+      # For S5: the properties a call to each method writes, itself or through the methods
+      # it calls. The value says whether every such write sits in an `if` with results or
+      # without an else arm: lowering then replaces the property's slot at the end of that
+      # `if`, so the write is not a slot the calling arm leaves behind.
+      def self.called_writes(program)
+        writes = program.methods.to_h { |m| [m.name, {}] }
+        changed = true
+        while changed
+          changed = false
+          program.methods.each do |m|
+            into = writes[m.name]
+            scan_writes(m.body, false, writes).each do |prop, in_place|
+              next if into.key?(prop) && (in_place || !into[prop])
+
+              into[prop] = in_place
+              changed = true
+            end
+          end
+        end
+        writes
+      end
+
+      # Every write the bindings make, with its +called_writes+ value.
+      def self.scan_writes(bindings, in_place, called)
+        (bindings || []).flat_map do |b|
+          v = b.value
+          case v.kind
+          when "update_prop" then [[v.name, in_place]]
+          when "method_call" then (called[v.method] || {}).map { |prop, kept| [prop, in_place || kept] }
+          when "loop" then scan_writes(v.body, in_place, called)
+          when "if"
+            kept = in_place || (v.else_ || []).empty? || !(v.results || []).empty?
+            scan_writes(v.then, kept, called) + scan_writes(v.else_, kept, called)
+          else []
+          end
+        end
+      end
+
       # S5: the `results` of an `if` must list every property its arms write, nested `if`
-      # arms and loop bodies included. Stack lowering trims each arm to the listed results,
-      # so an unlisted write was dropped and the state continuation committed to the old
-      # value. Without a list, both arms of an `if` with an else arm must write the property
-      # themselves, not in a nested block; without an else arm lowering keeps the old values
-      # by name. The frontends build the list from the same walk. A write made by a private
-      # method the arm calls is not seen, here or there, and is still lost. The constructor
-      # is exempt.
+      # arms, loop bodies and the private methods the arms call included. Stack lowering
+      # trims each arm to the listed results, so an unlisted write was dropped and the state
+      # continuation committed to the old value. Without a list, both arms of an `if` with an
+      # else arm must write the property themselves, not in a nested block or a called method;
+      # a called method may also write it where lowering replaces the slot (see
+      # called_writes), which is how the frontends emit a ternary that calls one. Without an
+      # else arm lowering keeps the old values by name. The frontends build the list from the
+      # same walk. The constructor is exempt.
       # Runs after stack lowering, so a refusal lowering raises keeps its own message.
       def self.assert_if_results!(program)
-        program.methods.each { |m| check_if_results(m.body, m.name) unless m.name == "constructor" }
+        called = called_writes(program)
+        props = program.properties.map(&:name)
+        program.methods.each { |m| check_if_results(m.body, m.name, props, called) unless m.name == "constructor" }
       end
 
       # The properties the bindings write themselves, not in a nested block.
@@ -163,18 +204,28 @@ module RunarCompiler
         (bindings || []).select { |b| b.value.kind == "update_prop" }.map { |b| b.value.name }
       end
 
-      # Returns every property the bindings write, in program order, and checks each if in them.
-      def self.check_if_results(bindings, method)
+      # Returns every write the bindings make, in program order (the property, and its
+      # called_writes value when a called method makes it), and checks each if in them.
+      def self.check_if_results(bindings, method, props, called)
         (bindings || []).flat_map do |b|
           v = b.value
           case v.kind
-          when "update_prop" then [v.name]
-          when "loop" then check_if_results(v.body, method)
+          when "update_prop" then [[v.name, nil]]
+          when "method_call"
+            callee = called[v.method] || {}
+            props.select { |p| callee.key?(p) }.map { |p| [p, callee[p]] }
+          when "loop" then check_if_results(v.body, method, props, called)
           when "if"
-            in_arms = check_if_results(v.then, method) + check_if_results(v.else_, method)
-            kept = v.results || []
-            kept = (v.else_ || []).empty? ? in_arms : own_writes(v.then) & own_writes(v.else_) if kept.empty?
-            lost = in_arms.find { |p| !kept.include?(p) }
+            in_arms = check_if_results(v.then, method, props, called) + check_if_results(v.else_, method, props, called)
+            results = v.results || []
+            both = own_writes(v.then) & own_writes(v.else_)
+            lost, = in_arms.find do |prop, in_place|
+              if results.empty?
+                !(v.else_ || []).empty? && !(in_place.nil? ? both.include?(prop) : in_place)
+              else
+                !results.include?(prop)
+              end
+            end
             raise ArgumentError, if_results_message(method, b.name, lost) if lost
 
             in_arms

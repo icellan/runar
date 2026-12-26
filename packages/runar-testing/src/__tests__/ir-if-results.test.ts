@@ -8,7 +8,7 @@
  * @bsv/sdk's `Spend` the state worked out by hand from the source (`after`), through
  * both arms.
  * Does not prove: the other six tiers (conformance/negatives/ir-if-results.test.ts
- * and one unit test per tier do), or a write made by a private method an arm calls.
+ * and one unit test per tier do).
  */
 
 import { readFileSync } from 'node:fs';

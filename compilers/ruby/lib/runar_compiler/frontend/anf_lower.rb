@@ -765,6 +765,8 @@ module RunarCompiler
         # local). Copied by value into sub-contexts, so the rename ends with the
         # declaring block.
         @scope_renames = {}
+        # Method name => properties it writes; see +props_written_by+.
+        @props_written_by = {}
         # N-046: source names of the loop variables in scope.
         @loop_vars = Set.new
         @current_source_loc = nil
@@ -856,6 +858,12 @@ module RunarCompiler
         @contract.methods.find do |m|
           m.name == name && m.name != "constructor" && m.visibility != "public"
         end
+      end
+
+      # The properties a call to +name+ writes, in contract declaration order.
+      # @return [Array<String>]
+      def props_written_by(name)
+        @props_written_by[name] ||= Frontend._props_written_by(get_private_method(name), @contract)
       end
 
       # Refuse a call to a private method whose argument count does not match
@@ -1285,6 +1293,7 @@ module RunarCompiler
         # registrations propagate up from if/else branches. Mirrors Go
         # subContext.methodScope sharing.
         sub.instance_variable_set(:@method_scope, @method_scope)
+        sub.instance_variable_set(:@props_written_by, @props_written_by)
         # R-072: the hashOutputs commitment flag is inherited by VALUE -- a
         # parent commitment dominates this block, but one emitted inside it must
         # not flow back out to a sibling arm.
@@ -1632,8 +1641,8 @@ module RunarCompiler
         # writes, in contract declaration order -- so all seven tiers derive
         # the same list from the same source. results[0] is the deepest slot.
         arm_props = []
-        Frontend._collect_updated_props(then_ctx.bindings, arm_props)
-        Frontend._collect_updated_props(else_ctx.bindings, arm_props)
+        Frontend._collect_updated_props(then_ctx.bindings, self, arm_props)
+        Frontend._collect_updated_props(else_ctx.bindings, self, arm_props)
         result_names = merged_locals.dup
         @contract.properties.each do |p|
           result_names << p.name if arm_props.include?(p.name)
@@ -2844,7 +2853,7 @@ module RunarCompiler
       # 3. INV-B: a property write leaves a slot the parent can still name,
       #    wherever in the arm it sits.
       written_props = []
-      arms.each { |_, branch_ctx, _| _collect_updated_props(branch_ctx.bindings, written_props) }
+      arms.each { |_, branch_ctx, _| _collect_updated_props(branch_ctx.bindings, branch_ctx, written_props) }
       unless written_props.empty?
         return "assigns contract properties (#{written_props.join(', ')}) inside the branch"
       end
@@ -2863,18 +2872,24 @@ module RunarCompiler
 
     # Append every property name an ANF binding list assigns, including the ones
     # nested inside an +if+ arm or a +loop+ body -- a nested write is just as
-    # much a named slot the enclosing arm leaves behind.
-    def self._collect_updated_props(bindings, out)
+    # much a named slot the enclosing arm leaves behind -- and the ones a private
+    # method called from it makes, itself or through the methods it calls. Stack
+    # lowering inlines that method into the arm, so its writes are slots of the
+    # arm too: left out of the declared results, the trim to them dropped the new
+    # value and the continuation committed to the old one.
+    def self._collect_updated_props(bindings, ctx, out)
       bindings.each do |binding|
         value = binding.value
         case value.kind
         when "update_prop"
           out << value.name unless out.include?(value.name)
         when "if"
-          _collect_updated_props(value.then || [], out)
-          _collect_updated_props(value.else_ || [], out)
+          _collect_updated_props(value.then || [], ctx, out)
+          _collect_updated_props(value.else_ || [], ctx, out)
         when "loop"
-          _collect_updated_props(value.body || [], out)
+          _collect_updated_props(value.body || [], ctx, out)
+        when "method_call"
+          out.concat(ctx.props_written_by(value.method) - out)
         end
       end
     end
@@ -3028,6 +3043,16 @@ module RunarCompiler
       _body_mutates_state(method.body, mutable_props, contract, [].to_set)
     end
     private_class_method :_method_mutates_state
+
+    # The properties +method+ writes, itself or through the private methods it
+    # calls, in contract declaration order.
+    def self._props_written_by(method, contract)
+      return [] if method.nil?
+
+      contract.properties.reject(&:readonly).map(&:name).select do |name|
+        _body_mutates_state(method.body, [name].to_set, contract, [].to_set)
+      end
+    end
 
     # @param stmts [Array<Statement>]
     # @param mutable_props [Set<String>]

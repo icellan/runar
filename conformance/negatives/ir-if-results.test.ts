@@ -7,7 +7,7 @@ import { buildIrTiers, compileHex, judge } from './tier-harness.js';
 
 /**
  * Rule S5 of ir-ref-scope.ts -- an `if` on `--ir` whose `results` do not list a
- * property one of its arms writes.
+ * property one of its arms writes, itself or through a private method it calls.
  *
  * Stack lowering trims each arm to the listed results. With "a" taken out of
  * ["a","b"] every compiler dropped the write to `a` and emitted one identical
@@ -20,9 +20,9 @@ import { buildIrTiers, compileHex, judge } from './tier-harness.js';
  * the TypeScript script. packages/runar-testing/src/__tests__/ir-if-results.test.ts
  * spends those scripts.
  *
- * WHAT IT DOES NOT PROVE: anything about a write made by a private method the arm
- * calls: the frontends do not list it either. The Zig rows need a `runar-zig`
- * built from this source (CI).
+ * WHAT IT DOES NOT PROVE: that the frontends list what they must
+ * (helper-write-in-if.test.ts). The Zig rows need a `runar-zig` built from this
+ * source (CI).
  */
 
 interface Ir { name: string; ir: unknown }

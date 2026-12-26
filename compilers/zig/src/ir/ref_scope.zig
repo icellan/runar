@@ -142,22 +142,87 @@ fn checkLocalNames(bindings: []const types.ANFBinding, props: *const Scope, meth
     }
 }
 
+/// For S5: the properties a call to each method writes, itself or through the methods
+/// it calls. The value says whether every such write sits in an `if` with results or
+/// without an else arm: lowering then replaces the property's slot at the end of that
+/// `if`, so the write is not a slot the calling arm leaves behind.
+const PropWrites = std.StringHashMapUnmanaged(bool);
+const CalledWrites = std.StringHashMapUnmanaged(PropWrites);
+
+fn calledWrites(a: Allocator, methods: []const types.ANFMethod) Error!CalledWrites {
+    var writes: CalledWrites = .empty;
+    for (methods) |m| try writes.put(a, m.name, .empty);
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (methods) |m| {
+            var found: std.ArrayListUnmanaged(Write) = .empty;
+            try scanWrites(a, methodBindings(m), false, &writes, &found);
+            const into = writes.getPtr(m.name).?;
+            for (found.items) |w| {
+                const in_place = w.in_place.?;
+                if (into.get(w.prop)) |was| if (in_place or !was) continue;
+                try into.put(a, w.prop, in_place);
+                changed = true;
+            }
+        }
+    }
+    return writes;
+}
+
+/// A write of `prop`; `in_place` is its calledWrites value, or null for one the
+/// bindings under check make themselves.
+const Write = struct { prop: []const u8, in_place: ?bool };
+
+/// Appends every write the bindings make, with its calledWrites value.
+fn scanWrites(
+    a: Allocator,
+    bindings: []const types.ANFBinding,
+    in_place: bool,
+    called: *const CalledWrites,
+    out: *std.ArrayListUnmanaged(Write),
+) Error!void {
+    for (bindings) |b| {
+        switch (b.value) {
+            .update_prop => |up| try out.append(a, .{ .prop = up.name, .in_place = in_place }),
+            .method_call => |mc| if (called.get(mc.method)) |callee| {
+                var it = callee.iterator();
+                while (it.next()) |w| try out.append(a, .{ .prop = w.key_ptr.*, .in_place = in_place or w.value_ptr.* });
+            },
+            .loop => |lp| try scanWrites(a, lp.body, in_place, called, out),
+            .@"if" => |iv| {
+                const kept = in_place or iv.@"else".len == 0 or iv.results.len > 0;
+                try scanWrites(a, iv.then, kept, called, out);
+                try scanWrites(a, iv.@"else", kept, called, out);
+            },
+            else => {},
+        }
+    }
+}
+
 /// S5: the `results` of an `if` must list every property its arms write, nested `if`
-/// arms and loop bodies included. Stack lowering trims each arm to the listed results,
-/// so an unlisted write was dropped and the state continuation committed to the old
-/// value. Without a list, both arms of an `if` with an else arm must write the property
-/// themselves, not in a nested block; without an else arm lowering keeps the old values
-/// by name. The frontends build the list from the same walk. A write made by a private
-/// method the arm calls is not seen, here or there, and is still lost. The constructor
-/// is exempt.
+/// arms, loop bodies and the private methods the arms call included. Stack lowering
+/// trims each arm to the listed results, so an unlisted write was dropped and the state
+/// continuation committed to the old value. Without a list, both arms of an `if` with an
+/// else arm must write the property themselves, not in a nested block or a called method;
+/// a called method may also write it where lowering replaces the slot (see calledWrites),
+/// which is how the frontends emit a ternary that calls one. Without an else arm lowering
+/// keeps the old values by name. The frontends build the list from the same walk. The
+/// constructor is exempt.
 /// Runs after stack lowering, so a refusal lowering raises keeps its own message.
-pub fn checkIfResults(allocator: Allocator, methods: []const types.ANFMethod) Error!void {
+pub fn checkIfResults(
+    allocator: Allocator,
+    properties: []const types.ANFProperty,
+    methods: []const types.ANFMethod,
+) Error!void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const called = try calledWrites(a, methods);
     for (methods) |m| {
         if (std.mem.eql(u8, m.name, "constructor")) continue;
-        var written: std.ArrayListUnmanaged([]const u8) = .empty;
-        try collectWrites(arena_state.allocator(), methodBindings(m), m.name, &written);
+        var written: std.ArrayListUnmanaged(Write) = .empty;
+        try collectWrites(a, methodBindings(m), m.name, properties, &called, &written);
     }
 }
 
@@ -174,32 +239,40 @@ fn writesProp(bindings: []const types.ANFBinding, prop: []const u8) bool {
     return false;
 }
 
-/// Appends every property the bindings write, in program order, to `written`, and
+/// Appends every write the bindings make, in program order, to `written`, and
 /// checks each `if` in them.
 fn collectWrites(
     a: Allocator,
     bindings: []const types.ANFBinding,
     method: []const u8,
-    written: *std.ArrayListUnmanaged([]const u8),
+    properties: []const types.ANFProperty,
+    called: *const CalledWrites,
+    written: *std.ArrayListUnmanaged(Write),
 ) Error!void {
     for (bindings) |b| {
         switch (b.value) {
-            .update_prop => |up| try written.append(a, up.name),
-            .loop => |lp| try collectWrites(a, lp.body, method, written),
+            .update_prop => |up| try written.append(a, .{ .prop = up.name, .in_place = null }),
+            .method_call => |mc| if (called.get(mc.method)) |callee| {
+                for (properties) |p| {
+                    if (callee.get(p.name)) |in_place| try written.append(a, .{ .prop = p.name, .in_place = in_place });
+                }
+            },
+            .loop => |lp| try collectWrites(a, lp.body, method, properties, called, written),
             .@"if" => |iv| {
                 const start = written.items.len;
-                try collectWrites(a, iv.then, method, written);
-                try collectWrites(a, iv.@"else", method, written);
-                for (written.items[start..]) |prop| {
+                try collectWrites(a, iv.then, method, properties, called, written);
+                try collectWrites(a, iv.@"else", method, properties, called, written);
+                for (written.items[start..]) |w| {
                     const kept = if (iv.results.len > 0)
-                        containsName(iv.results, prop)
+                        containsName(iv.results, w.prop)
                     else
-                        iv.@"else".len == 0 or (writesProp(iv.then, prop) and writesProp(iv.@"else", prop));
+                        iv.@"else".len == 0 or
+                            (w.in_place orelse (writesProp(iv.then, w.prop) and writesProp(iv.@"else", w.prop)));
                     if (!kept) {
                         required_fields.setDiag(
                             "IR validation: method '{s}': if '{s}' has an arm that writes this.{s}, but its results do not list '{s}'; " ++
                                 "stack lowering keeps only the listed values, so the write would be lost",
-                            .{ method, b.name, prop, prop },
+                            .{ method, b.name, w.prop, w.prop },
                         );
                         return error.RefScopeViolation;
                     }

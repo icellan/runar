@@ -1003,6 +1003,12 @@ class LoweringContext {
     );
   }
 
+  /** The properties a call to `name` writes, in contract declaration order. */
+  propsWrittenBy(name: string): string[] {
+    const written = this.sideEffects?.get(name)?.writtenProps;
+    return written ? this.propertyNames().filter((p) => written.has(p)) : [];
+  }
+
   /**
    * Push a param alias frame. Subsequent identifier lookups for `name`
    * will resolve to `aliasRef` until the matching pop. Stacked so
@@ -1586,8 +1592,8 @@ function lowerIfStatement(
   // contract declaration order — so all seven tiers derive the same list from
   // the same source. `results[0]` is the deepest slot of the block.
   const armProps = new Set<string>();
-  collectUpdatedProps(thenCtx.bindings, armProps);
-  collectUpdatedProps(elseCtx.bindings, armProps);
+  collectUpdatedProps(thenCtx.bindings, ctx, armProps);
+  collectUpdatedProps(elseCtx.bindings, ctx, armProps);
   const resultNames = [
     ...mergedLocals,
     ...ctx.propertyNames().filter((name) => armProps.has(name)),
@@ -1902,7 +1908,7 @@ function branchOutputRejectionReason(
   //    wherever in the arm it sits.
   const writtenProps = new Set<string>();
   for (const [, branchCtx] of arms) {
-    collectUpdatedProps(branchCtx.bindings, writtenProps);
+    collectUpdatedProps(branchCtx.bindings, branchCtx, writtenProps);
   }
   if (writtenProps.size > 0) {
     return `assigns contract properties (${[...writtenProps].join(', ')}) inside the branch`;
@@ -1921,9 +1927,13 @@ function branchOutputRejectionReason(
 /**
  * Every property name an ANF binding list assigns, including the ones nested
  * inside an `if` arm or a `loop` body — a nested write is just as much a named
- * slot the enclosing arm leaves behind.
+ * slot the enclosing arm leaves behind — and the ones a private method called
+ * from it makes, itself or through the methods it calls. Stack lowering inlines
+ * that method into the arm, so its writes are slots of the arm too: left out of
+ * the declared results, the trim to them dropped the new value and the
+ * continuation committed to the old one.
  */
-function collectUpdatedProps(bindings: ANFBinding[], out: Set<string>): void {
+function collectUpdatedProps(bindings: ANFBinding[], ctx: LoweringContext, out: Set<string>): void {
   for (const binding of bindings) {
     const value = binding.value;
     switch (value.kind) {
@@ -1931,11 +1941,14 @@ function collectUpdatedProps(bindings: ANFBinding[], out: Set<string>): void {
         out.add(value.name);
         break;
       case 'if':
-        collectUpdatedProps(value.then, out);
-        collectUpdatedProps(value.else, out);
+        collectUpdatedProps(value.then, ctx, out);
+        collectUpdatedProps(value.else, ctx, out);
         break;
       case 'loop':
-        collectUpdatedProps(value.body, out);
+        collectUpdatedProps(value.body, ctx, out);
+        break;
+      case 'method_call':
+        for (const name of ctx.propsWrittenBy(value.method)) out.add(name);
         break;
       default:
         break;

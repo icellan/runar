@@ -24,9 +24,9 @@
 //! left on the stack, or `load_param` reading a same-named binding (F-0164
 //! R1/R3/R4 stay open).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use super::{ANFBinding, ANFMethod, ANFProgram, ANFValue};
+use super::{ANFBinding, ANFMethod, ANFProgram, ANFProperty, ANFValue};
 
 pub fn duplicate_property_message(prop: &str) -> String {
     format!(
@@ -192,18 +192,73 @@ pub fn if_results_message(method: &str, binding: &str, prop: &str) -> String {
     )
 }
 
+/// For S5: the properties a call to each method writes, itself or through the methods
+/// it calls. The value says whether every such write sits in an `if` with results or
+/// without an else arm: lowering then replaces the property's slot at the end of that
+/// `if`, so the write is not a slot the calling arm leaves behind.
+type CalledWrites<'a> = HashMap<&'a str, HashMap<&'a str, bool>>;
+
+fn called_writes(program: &ANFProgram) -> CalledWrites<'_> {
+    let mut writes: CalledWrites = program.methods.iter().map(|m| (m.name.as_str(), HashMap::new())).collect();
+    loop {
+        let mut changed = false;
+        for m in &program.methods {
+            let mut found = Vec::new();
+            scan_writes(&m.body, false, &writes, &mut found);
+            let into = writes.get_mut(m.name.as_str()).unwrap();
+            for (prop, in_place) in found {
+                if into.get(prop).map_or(true, |&was| was && !in_place) {
+                    into.insert(prop, in_place);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return writes;
+        }
+    }
+}
+
+/// Appends every write the bindings make, with its `CalledWrites` value.
+fn scan_writes<'a>(
+    bindings: &'a [ANFBinding],
+    in_place: bool,
+    called: &CalledWrites<'a>,
+    out: &mut Vec<(&'a str, bool)>,
+) {
+    for b in bindings {
+        match &b.value {
+            ANFValue::UpdateProp { name, .. } => out.push((name, in_place)),
+            ANFValue::MethodCall { method, .. } => {
+                for (prop, kept) in called.get(method.as_str()).into_iter().flatten() {
+                    out.push((prop, in_place || *kept));
+                }
+            }
+            ANFValue::Loop { body, .. } => scan_writes(body, in_place, called, out),
+            ANFValue::If { then, else_branch, results, .. } => {
+                let kept = in_place || else_branch.is_empty() || !results.is_empty();
+                scan_writes(then, kept, called, out);
+                scan_writes(else_branch, kept, called, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// S5: the `results` of an `if` must list every property its arms write, nested `if`
-/// arms and loop bodies included. Stack lowering trims each arm to the listed results,
-/// so an unlisted write was dropped and the state continuation committed to the old
-/// value. Without a list, both arms of an `if` with an else arm must write the property
-/// themselves, not in a nested block; without an else arm lowering keeps the old values
-/// by name. The frontends build the list from the same walk. A write made by a private
-/// method the arm calls is not seen, here or there, and is still lost. The constructor
-/// is exempt.
+/// arms, loop bodies and the private methods the arms call included. Stack lowering
+/// trims each arm to the listed results, so an unlisted write was dropped and the state
+/// continuation committed to the old value. Without a list, both arms of an `if` with an
+/// else arm must write the property themselves, not in a nested block or a called method;
+/// a called method may also write it where lowering replaces the slot (see
+/// `CalledWrites`), which is how the frontends emit a ternary that calls one. Without an
+/// else arm lowering keeps the old values by name. The frontends build the list from the
+/// same walk. The constructor is exempt.
 /// Runs after stack lowering, so a refusal lowering raises keeps its own message.
 pub fn assert_ir_if_results(program: &ANFProgram) -> Result<(), String> {
+    let called = called_writes(program);
     for m in program.methods.iter().filter(|m| m.name != "constructor") {
-        check_if_results(&m.body, &m.name)?;
+        check_if_results(&m.body, &m.name, &program.properties, &called)?;
     }
     Ok(())
 }
@@ -213,21 +268,32 @@ fn writes(bindings: &[ANFBinding], prop: &str) -> bool {
     bindings.iter().any(|b| matches!(&b.value, ANFValue::UpdateProp { name, .. } if name == prop))
 }
 
-/// Returns every property the bindings write, in program order, and checks each `if` in them.
-fn check_if_results<'a>(bindings: &'a [ANFBinding], method: &str) -> Result<Vec<&'a String>, String> {
-    let mut written = Vec::new();
+/// Returns every write the bindings make, in program order (the property, and its
+/// `CalledWrites` value when a called method makes it), and checks each `if` in them.
+fn check_if_results<'a>(
+    bindings: &'a [ANFBinding],
+    method: &str,
+    props: &'a [ANFProperty],
+    called: &CalledWrites<'a>,
+) -> Result<Vec<(&'a str, Option<bool>)>, String> {
+    let mut written: Vec<(&str, Option<bool>)> = Vec::new();
     for b in bindings {
         match &b.value {
-            ANFValue::UpdateProp { name, .. } => written.push(name),
-            ANFValue::Loop { body, .. } => written.extend(check_if_results(body, method)?),
+            ANFValue::UpdateProp { name, .. } => written.push((name, None)),
+            ANFValue::MethodCall { method: callee, .. } => {
+                if let Some(callee) = called.get(callee.as_str()) {
+                    written.extend(props.iter().filter_map(|p| callee.get(p.name.as_str()).map(|k| (p.name.as_str(), Some(*k)))));
+                }
+            }
+            ANFValue::Loop { body, .. } => written.extend(check_if_results(body, method, props, called)?),
             ANFValue::If { then, else_branch, results, .. } => {
-                let mut in_arms = check_if_results(then, method)?;
-                in_arms.extend(check_if_results(else_branch, method)?);
-                let kept = |p: &&String| match results.is_empty() {
-                    false => results.contains(p),
-                    true => else_branch.is_empty() || (writes(then, p) && writes(else_branch, p)),
+                let mut in_arms = check_if_results(then, method, props, called)?;
+                in_arms.extend(check_if_results(else_branch, method, props, called)?);
+                let kept = |(p, in_place): &&(&str, Option<bool>)| match results.is_empty() {
+                    false => results.iter().any(|r| r == p),
+                    true => else_branch.is_empty() || in_place.unwrap_or_else(|| writes(then, p) && writes(else_branch, p)),
                 };
-                if let Some(lost) = in_arms.iter().find(|p| !kept(p)) {
+                if let Some((lost, _)) = in_arms.iter().find(|w| !kept(w)) {
                     return Err(if_results_message(method, &b.name, lost));
                 }
                 written.extend(in_arms);

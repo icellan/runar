@@ -960,7 +960,7 @@ impl<'a> TypeChecker<'a> {
         let summary = self
             .side_effects
             .get_or_insert_with(|| compute_side_effect_summary(contract));
-        summary.get(name).copied().unwrap_or_default()
+        summary.get(name).cloned().unwrap_or_default()
     }
 
     fn check_method(&mut self, method: &MethodNode) {
