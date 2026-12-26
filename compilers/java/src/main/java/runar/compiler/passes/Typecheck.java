@@ -749,6 +749,7 @@ public final class Typecheck {
             currentMethodLoc = m.sourceLocation();
             Map<Integer, String> learned = new HashMap<>();
             int errorCount = errors.size();
+            int sinkCount = returnTypeSink == null ? 0 : returnTypeSink.size();
             MethodNode prevMethod = currentMethod;
             currentMethod = m;
             try {
@@ -768,6 +769,7 @@ public final class Typecheck {
                         break;
                     }
                     errors.subList(errorCount, errors.size()).clear();
+                    if (returnTypeSink != null) returnTypeSink.subList(sinkCount, returnTypeSink.size()).clear();
                 }
             } finally {
                 currentMethod = prevMethod;

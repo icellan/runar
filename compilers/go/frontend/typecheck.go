@@ -1109,6 +1109,10 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 	// in their nesting depth.
 	learned := make(map[int]string)
 	errorCount := len(tc.errors)
+	sinkCount := 0
+	if tc.returnTypeSink != nil {
+		sinkCount = len(*tc.returnTypeSink)
+	}
 	for pass := 1; ; pass++ {
 		known := len(learned)
 		env := newTypeEnv()
@@ -1132,6 +1136,9 @@ func (tc *typeChecker) checkMethod(method MethodNode) {
 			break
 		}
 		tc.errors = tc.errors[:errorCount]
+		if tc.returnTypeSink != nil {
+			*tc.returnTypeSink = (*tc.returnTypeSink)[:sinkCount]
+		}
 	}
 
 	// D12 FE-F4: an undeclared private return type is inferred by unifying the

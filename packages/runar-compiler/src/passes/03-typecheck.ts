@@ -1115,6 +1115,7 @@ class TypeChecker {
   private checkMethodBody(method: MethodNode): void {
     const learned = new Map<number, TType>();
     const errorCount = this.errors.length;
+    const sinkCount = this.returnTypeSink?.length ?? 0;
     for (let pass = 1; ; pass++) {
       const known = learned.size;
       const env = new TypeEnv(learned);
@@ -1140,6 +1141,7 @@ class TypeChecker {
         return;
       }
       this.errors.length = errorCount;
+      if (this.returnTypeSink) this.returnTypeSink.length = sinkCount;
     }
   }
 

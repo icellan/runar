@@ -485,3 +485,22 @@ describe('a backward chain of empty locals (seven tiers)', () => {
     }
   }, 900_000);
 });
+
+// A helper with no declared return type is typed from what it returns. A pass
+// that is thrown away must take the types it collected with it: a leftover
+// `<unknown>[]` beside the final type unifies to `<unknown>`, which every
+// parameter accepts.
+describe('inferred return type of a helper that needs a second pass (seven tiers)', () => {
+  const H = `  private h() { let p = []; let q = p; p = [1n]; return q; }`;
+
+  it('refuses its result as a bigint argument', () => {
+    expectRefused(
+      put('ts', ts('assert(this.w(this.h()) === x);', `${H}\n  private w(a: bigint) { return 1n; }`)),
+      "expected 'bigint', got 'bigint[]'",
+    );
+  }, 900_000);
+
+  it('refuses its result as a public key array', () => {
+    expectRefused(put('ts', ts('assert(checkMultiSig([s1], this.h()));', H)), "got 'bigint[]'");
+  }, 900_000);
+});
