@@ -626,9 +626,12 @@ function retypeIfResultsForAssert(bindings: ANFBinding[]): void {
  * walk; after walking, each property's "final" type is the type of the temp
  * its `load_prop` binding produces. Multiple `load_prop` references to the
  * same property unify by `unify()` — keeping the lattice merge consistent
- * with the per-temp refinement.
+ * with the per-temp refinement. A property no opcode typed, but that an
+ * `assert` consumes, is a boolean (F-0480).
  */
 function refinePropTypesFromBindings(state: LiftState): void {
+  const boolDemanded = new Set<string>();
+  collectBoolDemand(state.bindings, boolDemanded);
   function walk(bindings: ANFBinding[]): void {
     for (const b of bindings) {
       const v = b.value;
@@ -636,7 +639,8 @@ function refinePropTypesFromBindings(state: LiftState): void {
         const match = v.name.match(/^prop(\d+)$/);
         if (!match) continue;
         const idx = Number(match[1]);
-        const tempType = state.types.get(b.name) ?? 'unknown';
+        let tempType = state.types.get(b.name) ?? 'unknown';
+        if (tempType === 'unknown' && boolDemanded.has(b.name)) tempType = 'boolean';
         const cur = state.propTypes.get(idx) ?? 'unknown';
         const merged = unify(cur, tempType);
         state.propTypes.set(idx, merged ?? cur);
