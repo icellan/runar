@@ -1,0 +1,281 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildSourceTiers, judge, compileHex } from './tier-harness.js';
+
+// The element type of an array literal reaches `checkMultiSig`, and every
+// other use, through a local bound to it.
+//
+// Six tiers type an array literal `T[]`. The Zig type checker typed it unknown,
+// which every check accepts: `const p = [this]; checkMultiSig([s1], p)`
+// compiled with `OP_0` as the public key, and `const p = [x]` used the number
+// `x` as a key or a signature.
+//
+// What this proves: all seven tiers refuse a `<this>` or bigint element in
+// either argument, through a local and written directly, on each surface that
+// can express it, and the correct form beside it compiles to one script.
+// Go-DSL uses the sized literal, the only one the Zig Go parser reads. The
+// Solidity and Java surfaces have no array-typed local, so only the direct
+// form is covered there.
+//
+// The Zig rows need compilers/zig/zig-out/bin/runar-zig built from this source
+// (CI pins Zig 0.16.0).
+
+const TIERS = buildSourceTiers();
+
+let dir = '';
+let n = 0;
+beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'array-elem-')); });
+afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
+function put(ext: string, text: string): string {
+  const p = join(mkdtempSync(join(dir, `c${n++}-`)), `P.runar.${ext}`);
+  writeFileSync(p, text);
+  return p;
+}
+const all = <T>(v: T) => Object.fromEntries(TIERS.map((t) => [t.id, v]));
+
+/** All seven refuse, each naming `sentence`. */
+function expectRefused(file: string, sentence: string): void {
+  const verdicts = Object.fromEntries(TIERS.map((t) => {
+    const r = judge(t, file);
+    if (r.verdict !== 'rejected') return [t.id, 'ACCEPTED'];
+    return [t.id, r.diag.includes(sentence) ? 'refused' : `refused without "${sentence}": ${r.diag.slice(-300)}`];
+  }));
+  expect(verdicts).toEqual(all('refused'));
+}
+
+function expectOneScript(file: string): void {
+  const hexes = Object.fromEntries(TIERS.map((t) => [t.id, compileHex(t, file)]));
+  expect(hexes).toEqual(all(hexes['ts']!));
+}
+
+const SURF: Record<string, (body: string) => string> = {
+  ts: (b) => `import { SmartContract, assert, checkMultiSig, PubKey, Sig } from 'runar-lang';
+class P extends SmartContract {
+  readonly pk: PubKey;
+  constructor(pk: PubKey) { super(pk); this.pk = pk; }
+  public go(s1: Sig, x: bigint) {
+    ${b}
+  }
+}
+`,
+  sol: (b) => `pragma runar ^0.1.0;
+contract P is SmartContract {
+    PubKey immutable pk;
+    constructor(PubKey _pk) { pk = _pk; }
+    function go(Sig s1, int x) public {
+        ${b}
+    }
+}
+`,
+  move: (b) => `module P {
+    use runar::types::{Bigint, PubKey, Sig};
+    resource struct P { pk: PubKey, }
+    public fun go(contract: &P, s1: Sig, x: Bigint) {
+        ${b}
+    }
+}
+`,
+  go: (b) => `package contract
+
+import runar "github.com/icellan/runar/packages/runar-go"
+
+type P struct {
+	runar.SmartContract
+	Pk runar.PubKey \`runar:"readonly"\`
+}
+
+func (c *P) Go(s1 runar.Sig, x runar.Bigint) {
+	${b}
+}
+`,
+  rs: (b) => `use runar::prelude::*;
+#[runar::contract]
+pub struct P {
+    #[readonly]
+    pub pk: PubKey,
+}
+
+impl P {
+
+    pub fn go(&self, s1: &Sig, x: Bigint) {
+        ${b}
+    }
+}
+`,
+  py: (b) => `from runar import SmartContract, PubKey, Sig, Bigint, public, assert_, check_multi_sig
+
+
+class P(SmartContract):
+    pk: PubKey
+
+    def __init__(self, pk: PubKey):
+        super().__init__(pk)
+        self.pk = pk
+
+    @public
+    def go(self, s1: Sig, x: Bigint):
+        ${b}
+`,
+  rb: (b) => `require 'runar'
+
+class P < Runar::SmartContract
+  prop :pk, PubKey
+
+  def initialize(pk)
+    super(pk)
+    @pk = pk
+  end
+
+  runar_public s1: Sig, x: Bigint
+  def go(s1, x)
+    ${b}
+  end
+end
+`,
+  zig: (b) => `const runar = @import("runar");
+
+pub const P = struct {
+    pub const Contract = runar.SmartContract;
+
+    pk: runar.PubKey,
+
+    pub fn init(pk: runar.PubKey) P {
+        return .{ .pk = pk };
+    }
+
+    pub fn go(self: *const P, s1: runar.Sig, x: i64) void {
+        ${b}
+    }
+};
+`,
+  java: (b) => `package runar.examples;
+
+import runar.lang.SmartContract;
+import runar.lang.annotations.Public;
+import runar.lang.annotations.Readonly;
+import runar.lang.types.PubKey;
+import runar.lang.types.Sig;
+import runar.lang.types.Bigint;
+import static runar.lang.Builtins.checkMultiSig;
+import static runar.lang.Builtins.assertThat;
+
+class P extends SmartContract {
+    @Readonly PubKey pk;
+
+    P(PubKey pk) {
+        super(pk);
+        this.pk = pk;
+    }
+
+    @Public
+    void go(Sig s1, Bigint x) {
+        ${b}
+    }
+}
+`,
+};
+
+interface Surface {
+  ext: string;
+  pk: string;
+  /** `const name = [el]`, or null where the surface has no array local. */
+  local: ((name: string, el: string, type: 'Sig' | 'PubKey') => string) | null;
+  /** A one-element array written at the call. */
+  direct: (el: string, type: 'Sig' | 'PubKey') => string;
+  check: (sigs: string, pks: string) => string;
+}
+
+const brackets = (el: string) => `[${el}]`;
+const SURFACES: Surface[] = [
+  { ext: 'ts', pk: 'this.pk', local: (n, e) => `const ${n} = [${e}];`, direct: brackets, check: (s, p) => `assert(checkMultiSig(${s}, ${p}));` },
+  { ext: 'sol', pk: 'this.pk', local: null, direct: brackets, check: (s, p) => `require(checkMultiSig(${s}, ${p}));` },
+  { ext: 'move', pk: 'contract.pk', local: (n, e) => `let ${n} = [${e}];`, direct: brackets, check: (s, p) => `assert!(check_multi_sig(${s}, ${p}), 0);` },
+  { ext: 'go', pk: 'c.Pk', local: (n, e, t) => `${n} := [1]runar.${t}{${e}}`, direct: (e, t) => `[1]runar.${t}{${e}}`, check: (s, p) => `runar.Assert(runar.CheckMultiSig(${s}, ${p}))` },
+  { ext: 'rs', pk: 'self.pk', local: (n, e) => `let ${n} = [${e}];`, direct: brackets, check: (s, p) => `assert!(check_multi_sig(${s}, ${p}));` },
+  { ext: 'py', pk: 'self.pk', local: (n, e) => `${n} = [${e}]`, direct: brackets, check: (s, p) => `assert_(check_multi_sig(${s}, ${p}))` },
+  { ext: 'rb', pk: '@pk', local: (n, e) => `${n} = [${e}]`, direct: brackets, check: (s, p) => `assert check_multi_sig(${s}, ${p})` },
+  { ext: 'zig', pk: 'self.pk', local: (n, e) => `const ${n} = .{${e}};`, direct: (e) => `.{${e}}`, check: (s, p) => `runar.assert(runar.checkMultiSig(${s}, ${p}));` },
+  { ext: 'java', pk: 'this.pk', local: null, direct: (e, t) => `new ${t}[]{${e}}`, check: (s, p) => `assertThat(checkMultiSig(${s}, ${p}));` },
+];
+
+/** [element, the type the diagnostic gives the array] */
+const BAD: [string, string][] = [['this', '<this>[]'], ['x', 'bigint[]']];
+
+const sentence = (arg: 1 | 2, got: string) =>
+  `rgument ${arg} of checkMultiSig(): expected '${arg === 1 ? 'Sig' : 'PubKey'}[]', got '${got}'`;
+
+describe('element type of an array literal (seven tiers)', () => {
+  it('has all seven tiers', () => {
+    expect(TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
+  });
+
+  for (const s of SURFACES) {
+    const sep = s.ext === 'rb' ? '\n    ' : '\n        ';
+    const source = (...lines: string[]) => SURF[s.ext]!(lines.join(sep));
+    const forms: [string, (sig: string, pk: string) => string][] = [
+      ['direct', (sig, pk) => source(s.check(s.direct(sig, 'Sig'), s.direct(pk, 'PubKey')))],
+    ];
+    if (s.local) {
+      const local = s.local;
+      forms.push(['through a local', (sig, pk) =>
+        source(local('t', sig, 'Sig'), local('p', pk, 'PubKey'), s.check('t', 'p'))]);
+    }
+    for (const [form, build] of forms) {
+      it(`.runar.${s.ext} ${form}: accepts the signature and the key`, () => {
+        expectOneScript(put(s.ext, build('s1', s.pk)));
+      }, 900_000);
+      for (const [el, got] of BAD) {
+        it(`.runar.${s.ext} ${form}: refuses ${el} as a public key`, () => {
+          expectRefused(put(s.ext, build('s1', el)), sentence(2, got));
+        }, 900_000);
+        it(`.runar.${s.ext} ${form}: refuses ${el} as a signature`, () => {
+          expectRefused(put(s.ext, build(el, s.pk)), sentence(1, got));
+        }, 900_000);
+      }
+    }
+  }
+});
+
+const ts = (body: string, helpers = '') => `import { SmartContract, assert, checkMultiSig, PubKey, Sig } from 'runar-lang';
+class P extends SmartContract {
+  readonly pk: PubKey;
+  constructor(pk: PubKey) { super(pk); this.pk = pk; }
+${helpers}
+  public go(s1: Sig, x: bigint) {
+    ${body}
+  }
+}
+`;
+const check = 'assert(checkMultiSig([s1], p));';
+
+describe('an array literal local elsewhere (seven tiers)', () => {
+  const REFUSED: [string, string, string, string?][] = [
+    ['through an alias', `const p = [x]; const q = p; assert(checkMultiSig([s1], q));`, "got 'bigint[]'"],
+    ['reassigned to bigint', `let p = [this.pk]; p = [x]; ${check}`, "'bigint[]' is not assignable to type 'PubKey[]'"],
+    ['reassigned to this', `let p = [this.pk]; p = [this]; ${check}`, "'<this>[]' is not assignable to type 'PubKey[]'"],
+    ['assigned to a bigint', `const p = [x]; const y: bigint = p; assert(y === x);`, "'bigint[]' is not assignable to type 'bigint'"],
+    ['nested, mismatched', `const p = [[1n], this]; assert(x === 1n);`, "'<this>'"],
+    ['in an uncalled helper', `assert(x === 1n);`, "got '<this>[]'", `  private q(s: Sig) { const p = [this]; assert(checkMultiSig([s], p)); }`],
+  ];
+  for (const [name, body, text, helpers] of REFUSED) {
+    it(`refuses: ${name}`, () => {
+      expectRefused(put('ts', ts(body, helpers)), text);
+    }, 900_000);
+  }
+
+  const ACCEPTED: [string, string][] = [
+    ['alias of keys', `const p = [this.pk]; const q = p; assert(checkMultiSig([s1], q));`],
+    ['reassigned to keys', `let p = [this.pk]; p = [this.pk]; ${check}`],
+    ['empty array, then assigned', `let p = []; p = [x]; assert(x === 1n);`],
+    ['assigned, then emptied', `let p = [x]; p = []; assert(x === 1n);`],
+    ['deeply nested', `const p = [[[[[[[[[x]]]]]]]]]; assert(x === 1n);`],
+    ['reassigned in an if arm', `let p = [x]; if (x > 0n) { p = [1n]; } assert(x === 1n);`],
+  ];
+  for (const [name, body] of ACCEPTED) {
+    it(`accepts: ${name}`, () => {
+      expectOneScript(put('ts', ts(body)));
+    }, 900_000);
+  }
+});

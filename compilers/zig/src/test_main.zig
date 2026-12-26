@@ -266,6 +266,7 @@ test {
     _ = @import("passes/helpers/stateful_templates.zig");
     _ = @import("tests/f1770_state_width_tables_agree.zig");
     _ = @import("tests/bare_this_value.zig");
+    _ = @import("tests/array_literal_element_type.zig");
     // CLI flag plumbing tests for --parse-only (GAP-015).
     _ = @import("main.zig");
 }
