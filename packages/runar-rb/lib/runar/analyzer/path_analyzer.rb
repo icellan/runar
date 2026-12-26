@@ -89,150 +89,49 @@ module Runar
       # consumed by a serial cursor in the order IF/NOTIFs are dynamically
       # encountered; IF/NOTIFs inside a skipped body consume nothing. The
       # IF/NOTIF/ELSE/ENDIF themselves are NOT included.
-      def self.collect_path_opcodes(ops, choices)
+      def self.collect_path_opcodes(ops, choices, skip_to = skip_targets(ops))
         result = []
         choice_idx = 0
-        # Stack of skip-modes for nested IFs we entered. Each entry is
-        # {endif_idx: i, in_skipped_else: bool}.
-        # We use a position-based traversal.
         i = 0
-        n = ops.length
-        # We need to find matching ELSE/ENDIF by scanning. Pre-compute
-        # match arrays for efficiency.
-        match = compute_matches(ops)
-
-        while i < n
+        while i < ops.length
           op = ops[i]
-          b = op[:opcode]
-
-          if b == 0x63 || b == 0x64
-            # Determine choice for this IF.
+          case op[:opcode]
+          when 0x63, 0x64
             choice = choice_idx < choices.length ? choices[choice_idx] : true
             choice_idx += 1
-            else_idx = match[:else_of][i]
-            endif_idx = match[:endif_of][i]
-            if choice
-              # Execute THEN body: opcodes (i+1 .. else_idx-1) or (i+1 .. endif_idx-1)
-              then_end = else_idx >= 0 ? else_idx : endif_idx
-              j = i + 1
-              while j < then_end
-                inner = ops[j]
-                if inner[:opcode] == 0x63 || inner[:opcode] == 0x64
-                  # Nested IF: recurse handling by continuing the outer loop,
-                  # but we need to handle nesting properly. Use a sub-collect.
-                  sub, consumed_choices = collect_nested(ops, j, choices, choice_idx, match)
-                  result.concat(sub)
-                  choice_idx += consumed_choices
-                  j = match[:endif_of][j] + 1
-                else
-                  result << inner unless control_flow?(inner)
-                  j += 1
-                end
-              end
-              i = endif_idx + 1
-            else
-              # Skip THEN body, execute ELSE body if present.
-              if else_idx >= 0
-                j = else_idx + 1
-                while j < endif_idx
-                  inner = ops[j]
-                  if inner[:opcode] == 0x63 || inner[:opcode] == 0x64
-                    sub, consumed_choices = collect_nested(ops, j, choices, choice_idx, match)
-                    result.concat(sub)
-                    choice_idx += consumed_choices
-                    j = match[:endif_of][j] + 1
-                  else
-                    result << inner unless control_flow?(inner)
-                    j += 1
-                  end
-                end
-              end
-              # IF/NOTIFs inside the skipped THEN body are never
-              # encountered, so they do NOT advance choice_idx
-              # (spec §7.4 consumption model; F-0151).
-              i = endif_idx + 1
-            end
+            i = choice ? i + 1 : skip_to[i]
+          when 0x67
+            # Only a THEN body that ran leads here, so its ELSE body is skipped.
+            i = skip_to[i]
+          when 0x68
+            i += 1
           else
-            result << op unless control_flow?(op)
+            result << op
             i += 1
           end
         end
-
         result
+      end
+
+      # Where the walk goes when it does not simply step to the next opcode:
+      # from an IF/NOTIF not taken, past its ELSE or, with none, its ENDIF; from
+      # an ELSE reached at the end of a THEN body, past the ENDIF.
+      def self.skip_targets(ops)
+        skip_to = Array.new(ops.length) { |i| i + 1 }
+        match_branches(ops)[:branches].each do |b|
+          skip_to[b[:if_idx]] = b[:endif_idx] + 1
+          next if b[:else_idx].negative?
+
+          skip_to[b[:if_idx]] = b[:else_idx] + 1
+          skip_to[b[:else_idx]] = b[:endif_idx] + 1
+        end
+        skip_to
       end
 
       # Helper: is this op a control-flow marker?
       def self.control_flow?(op)
         b = op[:opcode]
         b == 0x63 || b == 0x64 || b == 0x67 || b == 0x68
-      end
-
-      # Sub-collection starting at a nested IF/NOTIF at index i. Returns
-      # [opcodes, consumed_choices].
-      def self.collect_nested(ops, i, choices, choice_idx, match)
-        result = []
-        op = ops[i]
-        choice = choice_idx < choices.length ? choices[choice_idx] : true
-        consumed = 1
-        else_idx = match[:else_of][i]
-        endif_idx = match[:endif_of][i]
-        if choice
-          then_end = else_idx >= 0 ? else_idx : endif_idx
-          j = i + 1
-          while j < then_end
-            inner = ops[j]
-            if inner[:opcode] == 0x63 || inner[:opcode] == 0x64
-              sub, sub_consumed = collect_nested(ops, j, choices, choice_idx + consumed, match)
-              result.concat(sub)
-              consumed += sub_consumed
-              j = match[:endif_of][j] + 1
-            else
-              result << inner unless control_flow?(inner)
-              j += 1
-            end
-          end
-        else
-          if else_idx >= 0
-            j = else_idx + 1
-            while j < endif_idx
-              inner = ops[j]
-              if inner[:opcode] == 0x63 || inner[:opcode] == 0x64
-                sub, sub_consumed = collect_nested(ops, j, choices, choice_idx + consumed, match)
-                result.concat(sub)
-                consumed += sub_consumed
-                j = match[:endif_of][j] + 1
-              else
-                result << inner unless control_flow?(inner)
-                j += 1
-              end
-            end
-          end
-          # Skipped THEN-body IF/NOTIFs consume no choice (spec §7.4; F-0151).
-        end
-        [result, consumed]
-      end
-
-      # Pre-compute else_of[i] and endif_of[i] for each IF/NOTIF.
-      def self.compute_matches(ops)
-        else_of = Array.new(ops.length, -1)
-        endif_of = Array.new(ops.length, -1)
-        stack = []
-        ops.each_with_index do |op, i|
-          case op[:opcode]
-          when 0x63, 0x64
-            stack << i
-          when 0x67
-            if !stack.empty?
-              else_of[stack.last] = i
-            end
-          when 0x68
-            if !stack.empty?
-              start = stack.pop
-              endif_of[start] = i
-            end
-          end
-        end
-        { else_of: else_of, endif_of: endif_of }
       end
 
       # Build the description string for a path per spec §7.3.
@@ -307,6 +206,7 @@ module Runar
 
         paths = []
         per_path_findings = []
+        skip_to = skip_targets(ops)
 
         loop_bound.times do |combo|
           # `combo` is bounded by MAX_PATHS = 256, so bits at positions
@@ -314,7 +214,7 @@ module Runar
           # the canonical TS reference, where JS `>>` would otherwise
           # mask the shift count to 5 bits and wrap.
           choices = Array.new(num_branches) { |b| b < 31 ? ((combo >> b) & 1) == 1 : false }
-          collected = collect_path_opcodes(ops, choices)
+          collected = collect_path_opcodes(ops, choices, skip_to)
           desc = describe_path(ops, if_indices, choices)
           findings, depth = analyze_single_path(collected, desc)
           per_path_findings.concat(findings)

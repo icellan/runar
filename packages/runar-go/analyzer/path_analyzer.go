@@ -183,6 +183,7 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		})
 	}
 
+	skipTo := skipTargets(ops, closed)
 	paths := make([]ExecutionPath, 0, cap)
 	for combo := 0; combo < cap; combo++ {
 		choices := make([]bool, numBranches)
@@ -198,7 +199,7 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 			}
 		}
 		desc := buildPathDescription(bps, choices)
-		collected := collectPathOps(ops, closed, choices)
+		collected := collectPathOps(ops, skipTo, choices)
 		linear := analyzeStackLinear(collected, 0)
 		path := ExecutionPath{
 			ID:              combo,
@@ -282,50 +283,30 @@ func collectLinearOps(ops []Opcode) []Opcode {
 // (The path *description* is built separately from the full choices
 // vector in source order — see buildPathDescription.) This matches
 // the canonical fixture goldens (stateful-counter id=2 etc.).
-func collectPathOps(ops []Opcode, closed []branchFrame, choices []bool) []Opcode {
-	byIf := make(map[int]branchFrame, len(closed))
-	for _, f := range closed {
-		byIf[f.ifIndex] = f
-	}
+func collectPathOps(ops []Opcode, skipTo []int, choices []bool) []Opcode {
+	var out []Opcode
 	choiceIdx := 0
-	return collectPathOpsRange(ops, byIf, choices, &choiceIdx, 0, len(ops))
-}
-
-// collectPathOpsRange collects opcodes from a half-open range, honouring
-// nested IF/NOTIF branches.
-func collectPathOpsRange(ops []Opcode, byIf map[int]branchFrame, choices []bool, choiceIdx *int, lo, hi int) []Opcode {
-	out := make([]Opcode, 0, hi-lo)
-	i := lo
-	for i < hi {
+	for i := 0; i < len(ops); {
 		op := ops[i]
 		if !op.IsRawSpan {
-			b := byte(op.Opcode)
-			if b == opIf || b == opNotIf {
-				frame, ok := byIf[i]
-				if !ok {
-					i++
-					continue
-				}
+			switch byte(op.Opcode) {
+			case opIf, opNotIf:
 				take := true
-				if *choiceIdx < len(choices) {
-					take = choices[*choiceIdx]
+				if choiceIdx < len(choices) {
+					take = choices[choiceIdx]
 				}
-				*choiceIdx++
+				choiceIdx++
 				if take {
-					var bodyEnd int
-					if frame.elseIndex < 0 {
-						bodyEnd = frame.endifIndex
-					} else {
-						bodyEnd = frame.elseIndex
-					}
-					out = append(out, collectPathOpsRange(ops, byIf, choices, choiceIdx, frame.ifIndex+1, bodyEnd)...)
-				} else if frame.elseIndex >= 0 {
-					out = append(out, collectPathOpsRange(ops, byIf, choices, choiceIdx, frame.elseIndex+1, frame.endifIndex)...)
+					i++
+				} else {
+					i = skipTo[i]
 				}
-				i = frame.endifIndex + 1
 				continue
-			}
-			if b == opElse || b == opEndIf {
+			case opElse:
+				// Only a THEN body that ran leads here, so its ELSE body is skipped.
+				i = skipTo[i]
+				continue
+			case opEndIf:
 				i++
 				continue
 			}
@@ -334,6 +315,24 @@ func collectPathOpsRange(ops []Opcode, byIf map[int]branchFrame, choices []bool,
 		i++
 	}
 	return out
+}
+
+// skipTargets says where the walk goes when it does not simply step to the next
+// opcode: from an IF/NOTIF not taken, past its ELSE or, with none, its ENDIF;
+// from an ELSE reached at the end of a THEN body, past the ENDIF.
+func skipTargets(ops []Opcode, closed []branchFrame) []int {
+	skipTo := make([]int, len(ops))
+	for i := range skipTo {
+		skipTo[i] = i + 1
+	}
+	for _, f := range closed {
+		skipTo[f.ifIndex] = f.endifIndex + 1
+		if f.elseIndex >= 0 {
+			skipTo[f.ifIndex] = f.elseIndex + 1
+			skipTo[f.elseIndex] = f.endifIndex + 1
+		}
+	}
+	return skipTo
 }
 
 // pathHasCheckSig — §7.5.

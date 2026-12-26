@@ -189,6 +189,8 @@ pub fn analyzePaths(allocator: std.mem.Allocator, ops: []const Opcode) !PathAnal
             });
         }
 
+        const skip_to = try skipTargets(allocator, ops, branches.items);
+        defer allocator.free(skip_to);
         var combo: u32 = 0;
         while (combo < num_paths) : (combo += 1) {
             const choices = try allocator.alloc(bool, num_branches);
@@ -209,7 +211,7 @@ pub fn analyzePaths(allocator: std.mem.Allocator, ops: []const Opcode) !PathAnal
             }
             const desc = try formatPathDescription(allocator, ops, if_indices.items, choices);
             errdefer allocator.free(desc);
-            const collected = try collectBranchedOpcodes(allocator, ops, if_indices.items, choices);
+            const collected = try collectBranchedOpcodes(allocator, ops, skip_to, choices);
             defer allocator.free(collected);
             const linres = try stack_mod.analyzeStackLinear(allocator, collected, 0);
             try appendPathFindings(allocator, &findings, linres, desc);
@@ -306,89 +308,48 @@ fn collectLinearOpcodes(allocator: std.mem.Allocator, ops: []const Opcode) ![]Op
 fn collectBranchedOpcodes(
     allocator: std.mem.Allocator,
     ops: []const Opcode,
-    if_indices: []const usize,
+    skip_to: []const usize,
     choices: []const bool,
 ) ![]Opcode {
-    _ = if_indices;
     var out = std.ArrayList(Opcode).empty;
     errdefer out.deinit(allocator);
 
-    const match = try matchFrames(allocator, ops);
-    defer allocator.free(match.endif_for_if);
-    defer allocator.free(match.else_for_if);
-
     var counter: usize = 0;
-    try collectRange(allocator, &out, ops, &match, choices, &counter, 0, ops.len);
+    var i: usize = 0;
+    while (i < ops.len) {
+        switch (ops[i].opcode) {
+            0x63, 0x64 => {
+                const choice = if (counter < choices.len) choices[counter] else true;
+                counter += 1;
+                i = if (choice) i + 1 else skip_to[i];
+            },
+            // Only a THEN body that ran leads here, so its ELSE body is skipped.
+            0x67 => i = skip_to[i],
+            0x68 => i += 1,
+            else => {
+                try out.append(allocator, ops[i]);
+                i += 1;
+            },
+        }
+    }
     return try out.toOwnedSlice(allocator);
 }
 
-/// Collect opcodes in `[start, end)`, consuming `choices` linearly via
-/// `counter` (running-counter semantics — see `collectBranchedOpcodes`).
-fn collectRange(
-    allocator: std.mem.Allocator,
-    out: *std.ArrayList(Opcode),
-    ops: []const Opcode,
-    match: *const FrameMatch,
-    choices: []const bool,
-    counter: *usize,
-    start: usize,
-    end: usize,
-) !void {
-    var i = start;
-    while (i < end) {
-        const op = ops[i];
-        if (op.opcode == 0x63 or op.opcode == 0x64) {
-            const choice = if (counter.* < choices.len) choices[counter.*] else true;
-            counter.* += 1;
-            const endif_i = match.endif_for_if[i];
-            const else_i = match.else_for_if[i];
-            if (choice) {
-                const then_end: usize = if (else_i >= 0) @intCast(else_i) else endif_i;
-                try collectRange(allocator, out, ops, match, choices, counter, i + 1, then_end);
-            } else if (else_i >= 0) {
-                try collectRange(allocator, out, ops, match, choices, counter, @as(usize, @intCast(else_i)) + 1, endif_i);
-            }
-            i = endif_i + 1;
-        } else if (op.opcode == 0x67 or op.opcode == 0x68) {
-            i += 1;
-        } else {
-            try out.append(allocator, op);
-            i += 1;
+/// Where the walk goes when it does not simply step to the next opcode: from an
+/// IF/NOTIF not taken, past its ELSE or, with none, its ENDIF; from an ELSE
+/// reached at the end of a THEN body, past the ENDIF. Caller owns the slice.
+fn skipTargets(allocator: std.mem.Allocator, ops: []const Opcode, branches: []const Branch) ![]usize {
+    const skip_to = try allocator.alloc(usize, ops.len);
+    for (skip_to, 0..) |*target, i| target.* = i + 1;
+    for (branches) |br| {
+        skip_to[br.if_index] = br.endif_index + 1;
+        if (br.else_index >= 0) {
+            const else_index: usize = @intCast(br.else_index);
+            skip_to[br.if_index] = else_index + 1;
+            skip_to[else_index] = br.endif_index + 1;
         }
     }
-}
-
-const FrameMatch = struct {
-    /// For each ops index that is IF/NOTIF, the matched ENDIF index (else 0).
-    endif_for_if: []usize,
-    /// For each ops index that is IF/NOTIF, the matched ELSE index (-1 if none).
-    else_for_if: []i64,
-};
-
-fn matchFrames(allocator: std.mem.Allocator, ops: []const Opcode) !FrameMatch {
-    var endif_for = try allocator.alloc(usize, ops.len);
-    @memset(endif_for, 0);
-    var else_for = try allocator.alloc(i64, ops.len);
-    @memset(else_for, -1);
-
-    var stack = std.ArrayList(usize).empty;
-    defer stack.deinit(allocator);
-    for (ops, 0..) |op, i| {
-        if (op.opcode == 0x63 or op.opcode == 0x64) {
-            try stack.append(allocator, i);
-        } else if (op.opcode == 0x67) {
-            if (stack.items.len > 0) {
-                const top = stack.items[stack.items.len - 1];
-                else_for[top] = @intCast(i);
-            }
-        } else if (op.opcode == 0x68) {
-            if (stack.items.len > 0) {
-                const top = stack.pop().?;
-                endif_for[top] = i;
-            }
-        }
-    }
-    return .{ .endif_for_if = endif_for, .else_for_if = else_for };
+    return skip_to;
 }
 
 fn formatPathDescription(
@@ -489,4 +450,23 @@ test "linear path produced for branchless script" {
     try std.testing.expectEqual(@as(usize, 1), result.paths.len);
     try std.testing.expectEqualStrings("linear (no branches)", result.paths[0].description);
     try std.testing.expectEqual(@as(usize, 0), result.findings.len);
+}
+
+// F-0417: collecting a path's opcodes recursed once per nested OP_IF.
+// Proves: OP_IF OP_ELSE nested 20000 deep is analyzed, and the two paths that
+// differ in their first choice end at the right depths.
+test "deeply nested branches do not overflow the stack" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parser = @import("analyzer_script_parser.zig");
+    var hex = std.ArrayList(u8).empty;
+    for (0..20_000) |_| try hex.appendSlice(a, "6367");
+    try hex.appendSlice(a, "51");
+    for (0..20_000) |_| try hex.appendSlice(a, "68");
+    const ops = try parser.parseScript(a, hex.items);
+    const result = try analyzePaths(a, ops);
+    try std.testing.expectEqual(@as(usize, 256), result.paths.len);
+    try std.testing.expectEqual(@as(i64, 1), @as(i64, result.paths[0].stack_depth_at_end));
+    try std.testing.expectEqual(@as(i64, 0), @as(i64, result.paths[1].stack_depth_at_end));
 }
