@@ -254,6 +254,8 @@ const SURFACE_ROWS: Row[] = [
   sol('SolCompound', 'c += 5;'),
   sol('SolIncrement', 'c++;'),
   sol('SolInIf', 'if (_k > 5) { c = 5; }'),
+  sol('SolParam', '_k = 5;', 'k'),
+  sol('SolParamInIf', 'if (_k > 5) { _k = 5; }', 'k'),
   sol('SolArgumentClamp', 'if (_k > 5) { this.k = 5; }', 'k'),
   py('PyLiteral', 'self.c = 5'),
   py('PyCompound', 'self.c += 5'),
@@ -268,7 +270,13 @@ const SURFACE_ROWS: Row[] = [
   zig('ZigComputed', 'return .{ .k = k, .c = k + 1 };'),
   zig('ZigSecondReturn', 'return .{ .k = k }; return .{ .k = k, .c = 5 };'),
   zig('ZigParam', 'k = 5; return .{ .k = k };', 'k'),
+  // `init` is the constructor with or without `pub`.
   zig('ZigPrivateInit', 'return .{ .k = k, .c = 5 };', 'c', 'fn'),
+  zig('ZigPrivateParam', 'k = 5; return .{ .k = k };', 'k', 'fn'),
+  zig('ZigLocal', 'const c = 5; return .{ .k = k, .c = c };'),
+  zig('ZigPrivateLocal', 'const c = 5; return .{ .k = k, .c = c };', 'c', 'fn'),
+  zig('ZigParamInIf', 'if (k > 5) { k = 5; } return .{ .k = k };', 'k'),
+  zig('ZigPrivateParamInIf', 'if (k > 5) { k = 5; } return .{ .k = k };', 'k', 'fn'),
 ];
 
 // ---------------------------------------------------------------------------
@@ -412,29 +420,34 @@ contract SolPlain${i} is SmartContract {
 `,
     hex: BAKED,
   })),
-  {
-    id: 'ZigDefault',
-    ext: 'zig',
-    source: `const runar = @import("runar");
+  ...['pub fn', 'fn'].flatMap((kw, i) =>
+    [
+      { id: `ZigDefault${i}`, params: 'k: i64', ret: '.k = k', hex: BAKED },
+      { id: `ZigOverride${i}`, params: 'c: i64, k: i64', ret: '.c = c, .k = k', hex: OVERRIDDEN },
+    ].map(({ id, params, ret, hex }) => ({
+      id,
+      ext: 'zig',
+      source: `const runar = @import("runar");
 
-pub const ZigDefault = struct {
+pub const ${id} = struct {
     pub const Contract = runar.SmartContract;
 
     c: i64 = 7,
     k: i64 = 0,
 
-    pub fn init(k: i64) ZigDefault {
-        return .{ .k = k };
+    ${kw} init(${params}) ${id} {
+        return .{ ${ret} };
     }
 
-    pub fn m(self: *const ZigDefault, x: i64, y: i64) void {
+    pub fn m(self: *const ${id}, x: i64, y: i64) void {
         runar.assert(x == self.c);
         runar.assert(y == self.k);
     }
 };
 `,
-    hex: BAKED,
-  },
+      hex,
+    })),
+  ),
   {
     id: 'GoInit',
     ext: 'go',

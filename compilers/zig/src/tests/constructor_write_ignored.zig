@@ -11,6 +11,8 @@
 
 const std = @import("std");
 const parse_ts = @import("../passes/parse_ts.zig");
+const parse_sol = @import("../passes/parse_sol.zig");
+const parse_zig = @import("../passes/parse_zig.zig");
 const parse_go = @import("../passes/parse_go.zig");
 const parse_rust = @import("../passes/parse_rust.zig");
 const validate = @import("../passes/validate.zig");
@@ -148,4 +150,58 @@ test "another statement in init() is refused" {
     defer arena.deinit();
     try expectInit(parse_go.parseGo(arena.allocator(), GO, "P.runar.go").errors, &.{ "P.runar.go:13:", "P.runar.go:14:" });
     try expectInit(parse_rust.parseRust(arena.allocator(), RS, "P.runar.rs").errors, &.{ "P.runar.rs:12:", "P.runar.rs:13:" });
+}
+
+/// `init` is the constructor with or without `pub`: without it, everything the
+/// body assigned used to be dropped.
+fn zigInit(comptime kw: []const u8, comptime body: []const u8) []const u8 {
+    return "const runar = @import(\"runar\");\npub const P = struct {\n    pub const Contract = runar.SmartContract;\n" ++
+        "    c: i64 = 7,\n    k: i64,\n    " ++ kw ++ " init(c: i64, k: i64) P { " ++ body ++ " }\n" ++
+        "    pub fn m(self: *const P, x: i64) void { runar.assert(x == self.c + self.k); }\n};\n";
+}
+
+fn countSentence(work: std.mem.Allocator, contract: anytype, name_sentence: []const u8) !usize {
+    const result = try validate.validateZig(work, contract);
+    var hits: usize = 0;
+    for (result.errors) |e| {
+        if (std.mem.eql(u8, e.message, name_sentence)) hits += 1;
+    }
+    return hits;
+}
+
+test "a non-pub init is the constructor on .runar.zig" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const work = arena.allocator();
+    inline for (.{ "pub fn", "fn" }) |kw| {
+        const ok = parse_zig.parseZig(work, zigInit(kw, "return .{ .c = c, .k = k };"), "P.runar.zig");
+        try std.testing.expectEqual(@as(usize, 0), ok.errors.len);
+        try std.testing.expectEqual(@as(usize, 2), ok.contract.?.constructor.params.len);
+        try std.testing.expectEqual(@as(usize, 1), ok.contract.?.methods.len);
+        try std.testing.expectEqual(@as(usize, 0), (try validate.validateZig(work, ok.contract.?)).errors.len);
+
+        inline for (.{
+            .{ "return .{ .c = 5, .k = k };", "c" },
+            .{ "k = 5; return .{ .c = c, .k = k };", "k" },
+            .{ "if (k > 5) { k = 5; } return .{ .c = c, .k = k };", "k" },
+        }) |case| {
+            const bad = parse_zig.parseZig(work, zigInit(kw, case[0]), "P.runar.zig");
+            try std.testing.expectEqual(@as(usize, 0), bad.errors.len);
+            try std.testing.expectEqual(@as(usize, 1), try countSentence(work, bad.contract.?, sentence(case[1])));
+        }
+    }
+}
+
+test "an underscore parameter write in a .runar.sol constructor is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const work = arena.allocator();
+    inline for (.{ .{ "", 0 }, .{ "_k = 5;", 1 }, .{ "if (_k > 5) { _k = 5; }", 1 } }) |case| {
+        const parsed = parse_sol.parseSol(work, "pragma runar ^0.1.0;\ncontract P is SmartContract {\n    int immutable k;\n" ++
+            "    constructor(int _k) { " ++ case[0] ++ " k = _k; }\n    function m(int x) public { require(x == k); }\n}\n", "P.runar.sol");
+        try std.testing.expectEqual(@as(usize, 0), parsed.errors.len);
+        const result = try validate.validate(work, parsed.contract.?);
+        try std.testing.expectEqual(@as(usize, case[1]), result.errors.len);
+        if (case[1] == 1) try std.testing.expectEqualStrings(sentence("k"), result.errors[0].message);
+    }
 }
