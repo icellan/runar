@@ -112,7 +112,10 @@ def _artifact(contract='Vault', ctor=('owner',), methods=(('spend', ('amount',))
         abi=Abi(
             constructor_params=[AbiParam(name=n, type='bigint') for n in ctor],
             methods=[
-                AbiMethod(name=m, params=[AbiParam(name=p, type='Sig' if p == 'sig' else 'bigint') for p in ps])
+                AbiMethod(name=m, params=[  # 'sig' and 'Sig:<name>' are Sig params
+                    AbiParam(name=p.removeprefix('Sig:'), type='Sig' if p == 'sig' or p.startswith('Sig:') else 'bigint')
+                    for p in ps
+                ])
                 for m, ps in methods
             ],
         ),
@@ -120,7 +123,7 @@ def _artifact(contract='Vault', ctor=('owner',), methods=(('spend', ('amount',))
     )
 
 
-HOSTILE = ["X:\n    pass\nimport os\nclass Y", "a'); evil('", 'a b', '', 'a\n', '1a']
+HOSTILE = ["X:\n    pass\nimport os\nclass Y", "a'); evil('", 'a b', '', 'a\n', '1a', '$x']
 
 
 @pytest.mark.parametrize('name', HOSTILE)
@@ -150,6 +153,12 @@ def test_codegen_refuses_a_name_that_is_not_an_identifier(where, name):
     _artifact(methods=(('spend', ('signer',)),)),
     _artifact(methods=(('spend', ('outputs',)),)),
     _artifact(methods=(('spend', ('callOpts',)),)),
+    # finalize_<method>(self, prepared, <Sig params>, provider)
+    _artifact(methods=(('spend', ('Sig:prepared',)),)),
+    _artifact(methods=(('spend', ('Sig:provider',)),)),
+    _artifact(methods=(('spend', ('Sig:self',)),)),
+    _artifact(methods=(('spend', ('Sig:from',)),)),
+    _artifact(methods=(('spend', ('Sig:mySig', 'Sig:my_sig')),)),
 ])
 def test_codegen_refuses_a_name_the_wrapper_cannot_carry(artifact):
     with pytest.raises(ValueError, match='Python keyword|collides'):
@@ -162,3 +171,33 @@ def test_codegen_still_takes_ordinary_names():
     source = generate_python(_artifact(
         methods=(('connect', ()), ('spend', ('sig', 'fromKey', 'options', '_x1')))))
     compile(source, 'wrapper.py', 'exec')
+
+
+class _Recorder:
+    """Stands in for RunarContract: returns the call it was given."""
+
+    def __getattr__(self, name):
+        return lambda *args: (name, *args)
+
+
+def _load_wrapper(artifact):
+    scope: dict = {}
+    exec(compile(generate_python(artifact), 'wrapper.py', 'exec'), scope)
+    wrapper = object.__new__(scope['VaultContract'])
+    wrapper._inner = _Recorder()
+    return wrapper
+
+
+def test_a_user_param_named_prepared_reaches_the_contract():
+    # `prepared` is an argument of finalize_spend, which takes Sig params only.
+    w = _load_wrapper(_artifact(methods=(('spend', ('sig', 'prepared')),)))
+    assert w.spend(prepared=5) == ('call', 'spend', [None, 5], None, None, None)
+    assert w.prepare_spend(prepared=5) == ('prepare_call', 'spend', [None, 5], None, None, None)
+    assert w.finalize_spend('p', sig='aa') == ('finalize_call', 'p', {0: 'aa'}, None)
+
+
+@pytest.mark.parametrize('name', ['signer', 'options', 'outputs', 'call_opts'])
+def test_a_sig_param_may_use_a_name_finalize_does_not(name):
+    w = _load_wrapper(_artifact(methods=(('spend', (f'Sig:{name}', 'x')),)))
+    assert w.spend(5) == ('call', 'spend', [None, 5], None, None, None)
+    assert w.finalize_spend('p', **{name: 'aa'}) == ('finalize_call', 'p', {0: 'aa'}, None)

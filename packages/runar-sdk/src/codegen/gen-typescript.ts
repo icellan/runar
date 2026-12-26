@@ -22,7 +22,7 @@ import {
  * terminal vs state-mutating methods.
  */
 export function generateTypescript(artifact: RunarArtifact): string {
-  assertCodegenNames(artifact);
+  assertCodegenNames(artifact, 'ts');
   const name = artifact.contractName;
   const isStateful = isStatefulArtifact(artifact);
   const publicMethods = getPublicMethods(artifact);

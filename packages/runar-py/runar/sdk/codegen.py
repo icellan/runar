@@ -274,9 +274,13 @@ def _check_python_names(
     for m in methods:
         taken = {'self', 'provider', 'signer', 'call_opts', '_resolve_outputs'}
         taken.add('outputs' if m['isTerminal'] else 'options')
-        if m['hasSigParams']:
-            taken.add('prepared')
         unique(f"method '{m['name']}' param", [p['name'] for p in m['userParams']], taken)
+        # Sig params are arguments of finalize_<method> only.
+        unique(
+            f"method '{m['name']}' Sig param",
+            [p['name'] for p in m['sigParams']],
+            {'self', 'prepared', 'provider'},
+        )
         method_names.append(m['name'])
         if m['hasSigParams']:
             method_names += [f"prepare_{m['name']}", f"finalize_{m['name']}"]

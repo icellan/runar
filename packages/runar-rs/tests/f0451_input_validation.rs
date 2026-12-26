@@ -30,7 +30,7 @@ fn artifact(names: [&str; 5]) -> RunarArtifact {
 fn generate_rust_refuses_a_name_that_is_not_an_identifier() {
     let good = ["Vault", "owner", "spend", "_x1", "count"];
     assert!(generate_rust(&artifact(good)).contains("Vault"));
-    for bad in ["X {}\nfn evil() {}\nstruct Y", "a\"); evil(\"", "a b", "", "a\n", "1a"] {
+    for bad in ["X {}\nfn evil() {}\nstruct Y", "a\"); evil(\"", "a b", "", "a\n", "1a", "$x"] {
         for i in 0..5 {
             let mut names = good;
             names[i] = bad;

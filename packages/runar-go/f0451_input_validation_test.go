@@ -77,7 +77,7 @@ func TestF0451_GenerateGoRefusesANameThatIsNotAnIdentifier(t *testing.T) {
 	if f0451Panics(func() { GenerateGo(build("Vault", "owner", "spend", "_x1", "count")) }) {
 		t.Fatal("ordinary names were refused")
 	}
-	for _, bad := range []string{"X struct{}\nfunc init() {}\ntype Y", "a\"); evil(\"", "a b", "", "a\n", "1a"} {
+	for _, bad := range []string{"X struct{}\nfunc init() {}\ntype Y", "a\"); evil(\"", "a b", "", "a\n", "1a", "$x"} {
 		for i := 0; i < 5; i++ {
 			names := []string{"Vault", "owner", "spend", "amount", "count"}
 			names[i] = bad

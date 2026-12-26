@@ -22,7 +22,7 @@ RSpec.describe 'F-0451 input validation' do
     expect(Runar::SDK::Codegen.generate_ruby(build)).to include('VaultContract')
   end
 
-  ["X\nend\nsystem('evil')\nclass Y", "a'); evil('", 'a b', '', "a\n", '1a'].each do |bad|
+  ["X\nend\nsystem('evil')\nclass Y", "a'); evil('", 'a b', '', "a\n", '1a', '$x'].each do |bad|
     %i[contract ctor method param state].each do |where|
       it "refuses #{bad.inspect} as a #{where} name" do
         expect { Runar::SDK::Codegen.generate_ruby(build(where => bad)) }

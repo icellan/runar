@@ -64,7 +64,10 @@ it('F-0451: encodeArg refuses null and undefined', () => {
 interface Names { contract?: string; ctor?: string[]; methods?: Array<[string, string[]]>; state?: string }
 
 function artifact({ contract = 'Vault', ctor = ['owner'], methods = [['spend', ['amount']]], state }: Names): RunarArtifact {
-  const params = (names: string[]) => names.map((name) => ({ name, type: name === 'sig' ? 'Sig' : 'bigint' }));
+  // 'sig' and 'Sig:<name>' are Sig params.
+  const params = (names: string[]) => names.map((name) => ({
+    name: name.replace(/^Sig:/, ''), type: name === 'sig' || name.startsWith('Sig:') ? 'Sig' : 'bigint',
+  }));
   return {
     contractName: contract,
     abi: {
@@ -103,6 +106,12 @@ describe('F-0451: generated source', () => {
     { methods: [['spend', ['signer']]] },
     { methods: [['spend', ['outputs']]] },
     { methods: [['spend', ['callOpts']]] },
+    // finalize_<method>(self, prepared, <Sig params>, provider)
+    { methods: [['spend', ['Sig:prepared']]] },
+    { methods: [['spend', ['Sig:provider']]] },
+    { methods: [['spend', ['Sig:self']]] },
+    { methods: [['spend', ['Sig:from']]] },
+    { methods: [['spend', ['Sig:mySig', 'Sig:my_sig']]] },
   ])('generatePython refuses %j', (names) => {
     expect(() => generatePython(artifact(names))).toThrow(/Python keyword|collides/);
   });
@@ -110,10 +119,17 @@ describe('F-0451: generated source', () => {
     expect(generatePython(artifact({ methods: [['connect', []], ['spend', ['sig', 'fromKey', 'options', '_x1']]] })))
       .toContain('def call_connect(');
   });
+  // Loaded and called in packages/runar-py/tests/test_f0451_input_validation.py.
+  it.each(['sig,prepared', 'Sig:signer,x', 'Sig:options,x', 'Sig:outputs,x', 'Sig:callOpts,x'])(
+    'generatePython takes the params %s', (names) => {
+      expect(generatePython(artifact({ methods: [['spend', names.split(',')]] }))).toContain('def finalize_spend(');
+    },
+  );
 
-  const wrappable = [''].flatMap((d) => ['count', undefined].map((state) => ({
+  // `$` is an identifier character in Rúnar (spec/grammar.md) and TypeScript.
+  const wrappable = ['', '$'].flatMap((d) => ['count', undefined].map((state) => ({
     d,
-    names: { contract: `${d}Vault`, ctor: [`${d}owner`], methods: [[`${d}spend`, [`${d}sig`, `${d}x`, `a${d}`]]], state } as Names,
+    names: { contract: `${d}Vault`, ctor: [`${d}owner`], methods: [[`${d}spend`, [`Sig:${d}sig`, `${d}x`, `a${d}`]]], state } as Names,
   })));
 
   it.each(Object.entries({ generateTypescript, generateTypescriptFromTemplate }))('%s writes a working wrapper', async (_name, generate) => {
@@ -132,7 +148,13 @@ describe('F-0451: generated source', () => {
       const w = new exports[`${d}VaultContract`]({}, { [`${d}owner`]: 7n });
       expect(w.contract.args).toEqual([7n]);
       expect((await w[`${d}spend`](1n, 2n, [])).slice(0, 3)).toEqual(['call', `${d}spend`, [null, 1n, 2n]]);
-      expect(await w.finalizeSpend('p', 'aa')).toEqual(['finalizeCall', 'p', { 0: 'aa' }]);
+      expect(await w[d ? 'finalize$spend' : 'finalizeSpend']('p', 'aa')).toEqual(['finalizeCall', 'p', { 0: 'aa' }]);
+    }
+  });
+
+  it.each(Object.entries({ generateGo, generatePython, generateRust, generateZig }))('%s refuses $, which its output cannot carry', (_name, generate) => {
+    for (const names of [{ contract: '$A' }, { ctor: ['$a'] }, { methods: [['$a', []]] }, { methods: [['spend', ['$a']]] }, { state: '$a' }] as Names[]) {
+      expect(() => generate(artifact(names)), JSON.stringify(names)).toThrow(/not an identifier/);
     }
   });
 });

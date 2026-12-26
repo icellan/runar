@@ -4,9 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.ToolProvider;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import runar.lang.sdk.codegen.TypedContractGenerator;
 import runar.lang.sdk.ordinals.TokenWallet;
 
@@ -45,6 +54,23 @@ class F0451InputValidationTest {
                 assertTrue(e.getMessage().contains("not an identifier"), e.getMessage());
             }
         }
+    }
+
+    /** {@code $} is an identifier character in Rúnar (spec/grammar.md) and in Java. */
+    @Test
+    void theGeneratorWritesAWrapperThatCompilesForNamesWithADollar(@TempDir Path out) {
+        String source = TypedContractGenerator.generate(artifact("$Vault", "$owner", "$spend", "a$", "$count"), "gen");
+        JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
+        JavaFileObject file = new SimpleJavaFileObject(
+            URI.create("string:///gen/$VaultContract.java"), JavaFileObject.Kind.SOURCE) {
+            @Override
+            public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+                return source;
+            }
+        };
+        assertTrue(javac.getTask(null, null, null, List.of("-proc:none", "-d", out.toString(),
+            "-cp", System.getProperty("java.class.path")), null, List.of(file)).call(), source);
+        assertTrue(Files.exists(out.resolve("gen/$VaultContract.class")));
     }
 
     private static int discover(String slots, String script, String code) {

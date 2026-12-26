@@ -129,7 +129,8 @@ public final class TypedContractGenerator {
     /**
      * F-0451: the generator writes artifact names into source text unescaped,
      * so a name that is not an identifier would become code in the generated
-     * file.
+     * file. {@code $} is an identifier character in Rúnar (spec/grammar.md)
+     * and in Java.
      */
     private static void checkCodegenNames(RunarArtifact artifact) {
         checkName("contract", artifact.contractName());
@@ -142,7 +143,7 @@ public final class TypedContractGenerator {
     }
 
     private static void checkName(String what, String name) {
-        if (name == null || !name.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+        if (name == null || !name.matches("[A-Za-z_$][A-Za-z0-9_$]*")) {
             throw new IllegalArgumentException("codegen: " + what + " name \"" + name
                 + "\" is not an identifier; refusing to write it into source code");
         }

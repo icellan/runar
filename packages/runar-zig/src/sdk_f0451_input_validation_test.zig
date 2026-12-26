@@ -27,7 +27,7 @@ fn generate(names: [5][]const u8) !void {
 test "F-0451: generateZig refuses a name that is not an identifier" {
     const good = [5][]const u8{ "Vault", "owner", "spend", "_x1", "count" };
     try generate(good);
-    for ([_][]const u8{ "X = 1;\npub fn evil() void {}\nconst Y", "a\"); evil(\"", "a b", "a\n", "1a" }) |bad| {
+    for ([_][]const u8{ "X = 1;\npub fn evil() void {}\nconst Y", "a\"); evil(\"", "a b", "a\n", "1a", "$x" }) |bad| {
         for (0..5) |i| {
             var names = good;
             names[i] = bad;

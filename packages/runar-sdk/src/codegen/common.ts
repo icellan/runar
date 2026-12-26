@@ -330,14 +330,17 @@ export interface CodegenContext {
 }
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Rúnar allows `$` in a name (spec/grammar.md). Of the targets, so does TypeScript. */
+const TS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /**
  * F-0451: the generators write artifact names into source text unescaped, so a
  * name that is not an identifier would become code in the generated file.
  */
-export function assertCodegenNames(artifact: RunarArtifact): void {
+export function assertCodegenNames(artifact: RunarArtifact, lang: TargetLang): void {
+  const identifier = lang === 'ts' ? TS_IDENTIFIER_RE : IDENTIFIER_RE;
   const check = (what: string, name: unknown): void => {
-    if (typeof name !== 'string' || !IDENTIFIER_RE.test(name)) {
+    if (typeof name !== 'string' || !identifier.test(name)) {
       throw new Error(`codegen: ${what} name ${JSON.stringify(name)} is not an identifier; refusing to write it into source code`);
     }
   };
@@ -375,8 +378,9 @@ function assertPythonNames(constructorParams: CodegenParam[], methods: CodegenMe
   unique('constructor param', constructorParams.map((p) => p.name), ['self', 'artifact']);
   for (const m of methods) {
     const taken = ['self', 'provider', 'signer', 'call_opts', '_resolve_outputs', m.isTerminal ? 'outputs' : 'options'];
-    if (m.hasSigParams) taken.push('prepared');
     unique(`method '${m.name}' param`, m.userParams.map((p) => p.name), taken);
+    // Sig params are arguments of finalize_<method> only.
+    unique(`method '${m.name}' Sig param`, m.sigParams.map((p) => p.name), ['self', 'prepared', 'provider']);
   }
   unique(
     'method',
@@ -390,7 +394,7 @@ function assertPythonNames(constructorParams: CodegenParam[], methods: CodegenMe
  * This context is consumed by Mustache templates.
  */
 export function buildCodegenContext(artifact: RunarArtifact, lang: TargetLang): CodegenContext {
-  assertCodegenNames(artifact);
+  assertCodegenNames(artifact, lang);
   const isStateful = isStatefulArtifact(artifact);
   const publicMethods = getPublicMethods(artifact);
   const mapType = lang === 'go' ? mapTypeToGo
