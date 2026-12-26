@@ -1628,24 +1628,27 @@ class JavaParser {
         // F-0757: the argument list must close here.
         this.expect(')');
         try {
-          // Strip a possible '+' sign and parse radix-N decimal/hex.
-          const raw = arg0Tok.value.replace(/_/g, '');
+          // F-0458: one optional sign, then ASCII digits of the radix, as
+          // java.math.BigInteger reads the string. BigInt() on its own also
+          // takes a 0x/0o/0b prefix, white space and "".
+          const m = /^([+-]?)([0-9a-z]+)$/i.exec(arg0Tok.value);
+          if (!m) throw new Error('expected an optional sign and digits');
+          const digits = m[2]!.toLowerCase();
+          for (const ch of digits) {
+            if (parseInt(ch, 36) >= radix) throw new Error(`invalid digit '${ch}'`);
+          }
           let value: bigint;
           if (radix === 10) {
-            value = BigInt(raw);
+            value = BigInt(digits);
           } else if (radix === 16) {
-            value = BigInt('0x' + raw);
+            value = BigInt('0x' + digits);
           } else {
             // Fallback: manual radix decode.
             value = 0n;
             const r = BigInt(radix);
-            for (const ch of raw.toLowerCase()) {
-              const d = '0123456789abcdefghijklmnopqrstuvwxyz'.indexOf(ch);
-              if (d < 0 || d >= radix) throw new Error(`invalid digit '${ch}'`);
-              value = value * r + BigInt(d);
-            }
+            for (const ch of digits) value = value * r + BigInt(parseInt(ch, 36));
           }
-          return { kind: 'bigint_literal', value };
+          return { kind: 'bigint_literal', value: m[1] === '-' ? -value : value };
         } catch (err) {
           this.errorAt(
             arg0Tok,

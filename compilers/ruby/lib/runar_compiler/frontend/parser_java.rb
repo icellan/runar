@@ -2025,9 +2025,15 @@ module RunarCompiler
               end
               # F-0757: the argument list must close here.
               expect(TOK_RPAREN, "')'")
-              cleaned = str_tok.value.tr("_", "")
               begin
-                value = Integer(cleaned, radix)
+                # F-0458: one optional sign, then ASCII digits of the radix, as
+                # java.math.BigInteger reads the string. Integer() on its own
+                # also takes white space, `_` and a prefix that matches the radix.
+                digits = str_tok.value.sub(/\A[+-]/, "")
+                unless digits.match?(/\A[0-9A-Za-z]+\z/) && digits.each_char.all? { |ch| ch.to_i(36) < radix }
+                  raise ArgumentError, "expected an optional sign and digits of radix #{radix}"
+                end
+                value = Integer(str_tok.value, radix)
               rescue ArgumentError => e
                 fatal("cannot parse 'new BigInteger(#{str_tok.value.inspect}, #{radix})': #{e.message} in #{@file_name}")
               end

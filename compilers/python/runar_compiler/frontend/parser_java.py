@@ -1934,9 +1934,8 @@ class _JavaParser:
                         radix = r
                     # F-0757: the argument list must close here.
                     self.expect(TOK_RPAREN, "')'")
-                    cleaned = str_tok.value.replace("_", "")
                     try:
-                        value = int(cleaned, radix)
+                        value = _biginteger_value(str_tok.value, radix)
                     except ValueError as exc:
                         raise _JavaParseError(
                             f"line {type_tok.line}:{type_tok.col}: cannot parse "
@@ -1979,6 +1978,19 @@ class _JavaParser:
             f"line {type_tok.line}:{type_tok.col}: only `new T[]{{ ... }}` is supported in "
             f"{self.file_name}"
         )
+
+
+def _biginteger_value(text: str, radix: int) -> int:
+    """The value of ``new BigInteger(text, radix)``, or ``ValueError``.
+
+    F-0458: one optional sign, then ASCII digits of the radix, as
+    java.math.BigInteger reads the string. ``int()`` on its own also takes white
+    space, ``_``, non-ASCII digits and a prefix that matches the radix.
+    """
+    digits = text[1:] if text[:1] in ("+", "-") else text
+    if not digits or not all(ch.isascii() and ch.isalnum() and int(ch, 36) < radix for ch in digits):
+        raise ValueError(f"expected an optional sign and digits of radix {radix}")
+    return int(text, radix)
 
 
 # ---------------------------------------------------------------------------

@@ -2396,7 +2396,6 @@ impl<'a> JavaParser<'a> {
                         }
                         // F-0757: the argument list must close here.
                         self.expect_tok(&TokenType::RParen);
-                        let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
                         // Parse the decimal/hex string into a full-precision
                         // BigInt. With the AST widened to `num_bigint::BigInt`,
                         // 256-bit constants (e.g. the secp256k1 group order
@@ -2404,7 +2403,7 @@ impl<'a> JavaParser<'a> {
                         // losslessly through ANF / Stack IR.
                         // An unparseable string is a diagnostic, never a
                         // silent 0 (F-0135), matching the Go tier's message.
-                        let value = match parse_radix_to_bigint(&cleaned, radix) {
+                        let value = match parse_radix_to_bigint(&raw, radix) {
                             Some(v) => v,
                             None => {
                                 self.error(format!(
@@ -2550,7 +2549,8 @@ impl<'a> JavaParser<'a> {
 ///
 /// Accepts what `java.math.BigInteger(String, int)` accepts: one optional
 /// leading `+` or `-`, then at least one digit of `radix` (2..=36). Anything
-/// else (empty, sign only, embedded sign, whitespace) is `None` (F-0135).
+/// else (empty, sign only, embedded sign, whitespace, `_`) is `None` (F-0135,
+/// F-0458).
 fn parse_radix_to_bigint(s: &str, radix: u32) -> Option<BigInt> {
     if !(2..=36).contains(&radix) {
         return None;
@@ -3820,6 +3820,51 @@ mod tests {
                 arg,
                 r.errors
             );
+        }
+    }
+
+    /// F-0458: the string is one optional sign and ASCII digits of the radix.
+    /// This tier dropped every `_` before it read the digits.
+    #[test]
+    fn f0458_big_integer_string_is_sign_and_digits() {
+        for arg in [
+            r#""0x10""#,
+            r#""0b11""#,
+            r#""0o17""#,
+            r#""12L""#,
+            r#""""#,
+            r#"" 16 ""#,
+            r#""1_6""#,
+            r#""_5""#,
+            r#""5_""#,
+            r#""0x1f", 16"#,
+            r#""0b101", 2"#,
+            r#""0o17", 8"#,
+            r#""f_f", 16"#,
+            r#""١٢""#,
+            r#""１２", 16"#,
+        ] {
+            let r = f0135_parse(arg);
+            assert!(
+                r.errors.iter().any(|d| d.message.contains("cannot parse 'new BigInteger(")),
+                "new BigInteger({}) must be refused, got errors {:?}",
+                arg,
+                r.errors
+            );
+        }
+        for (arg, want) in [
+            (r#""16""#, "16"),
+            (r#""012""#, "12"),
+            (r#""+5""#, "5"),
+            (r#""-5""#, "-5"),
+            (r#""FF", 16"#, "255"),
+            (r#""0b1", 16"#, "177"),
+            (r#""-ff", 16"#, "-255"),
+            (r#""-101", 2"#, "-5"),
+            (r#""-z", 36"#, "-35"),
+            (r#""-123456789012345678901234567890""#, "-123456789012345678901234567890"),
+        ] {
+            assert_eq!(f0135_literal(arg).to_string(), want, "new BigInteger({})", arg);
         }
     }
 

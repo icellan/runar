@@ -2592,10 +2592,6 @@ const Parser = struct {
                     }
                 }
                 _ = self.expect(.rparen);
-                if (radix != null and radix.? == 10) {
-                    if (self.parseNumberExpr(str_tok.text)) |expr| return expr;
-                    return Expression{ .literal_int = 0 };
-                }
                 if (radix) |r| {
                     if (self.radixStringLiteral(str_tok.text, r)) |expr| return expr;
                 }
@@ -2743,43 +2739,10 @@ const Parser = struct {
         };
     }
 
-    /// Strip Java `_` separators + `L`/`l` long suffix from a numeric token,
-    /// then route to either `literal_int` (fits `i64`) or `literal_bigint`
-    /// (overflows). Used by parsePrimary's `.number` arm so the 256-bit
-    /// secp256k1 group order survives the Java surface parser intact.
-    fn parseNumberExpr(self: *Parser, text: []const u8) ?Expression {
-        // F-0190: the digits used to be copied into a fixed 128-byte buffer
-        // and the rest dropped, so `new BigInteger("<200 digits>")` folded to
-        // its first 128 digits. Nothing is cut now.
-        var buf: std.ArrayListUnmanaged(u8) = .empty;
-        for (text) |ch| {
-            if (ch == 'L' or ch == 'l') break;
-            if (ch != '_') buf.append(self.allocator, ch) catch {
-                self.addErrorFmt("invalid integer: '{s}'", .{text});
-                return null;
-            };
-        }
-        const stripped = buf.items;
-        if (std.fmt.parseInt(i64, stripped, 0)) |val| {
-            return Expression{ .literal_int = val };
-        } else |_| {
-            // N-134: an oversize literal in ANY radix. `0xFFFF...41n` -- the
-            // ordinary way to write secp256k1's group order, and accepted by the
-            // other six tiers -- used to fall into the `invalid integer` arm
-            // below, because this fallback only recognised decimal digits.
-            if (int_literal.oversizeToDecimal(self.allocator, stripped)) |decimal| {
-                return Expression{ .literal_bigint = decimal };
-            }
-            self.addErrorFmt("invalid integer: '{s}'", .{text});
-            return null;
-        }
-    }
-
-    /// F-0190: the value of `new BigInteger(digits, radix)` for a radix other
-    /// than 10, as `java.math.BigInteger` reads it: an optional `+` or `-`,
-    /// then one or more digits of `radix` (2..36, either case), with `_`
-    /// separators dropped as the other tiers drop them. Null (the caller
-    /// refuses) for any other string or radix. A value that fits an i64 is a
+    /// F-0190, F-0458: the value of `new BigInteger(digits, radix)`, as
+    /// `java.math.BigInteger` reads it: an optional `+` or `-`, then one or
+    /// more ASCII digits of `radix` (2..36, either case). Null (the caller
+    /// refuses) for any other string or radix, `_` and a `0x` prefix included. A value that fits an i64 is a
     /// `literal_int`; a larger one the canonical decimal `literal_bigint`.
     fn radixStringLiteral(self: *Parser, text: []const u8, radix: u8) ?Expression {
         if (radix < 2 or radix > 36) return null;
@@ -2789,16 +2752,11 @@ const Parser = struct {
             negative = digits[0] == '-';
             digits = digits[1..];
         }
-        var clean: std.ArrayListUnmanaged(u8) = .empty;
-        for (digits) |ch| {
-            if (ch == '_') continue;
-            _ = std.fmt.charToDigit(ch, radix) catch return null;
-            clean.append(self.allocator, ch) catch return null;
-        }
-        if (clean.items.len == 0) return null;
+        if (digits.len == 0) return null;
+        for (digits) |ch| _ = std.fmt.charToDigit(ch, radix) catch return null;
         var v = std.math.big.int.Managed.init(self.allocator) catch return null;
         defer v.deinit();
-        v.setString(radix, clean.items) catch return null;
+        v.setString(radix, digits) catch return null;
         if (negative) v.negate();
         if (v.toConst().toInt(i64)) |small| {
             return Expression{ .literal_int = small };

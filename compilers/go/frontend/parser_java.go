@@ -2628,8 +2628,9 @@ func (p *javaParser) parseNewExpression() Expression {
 			// F-0757: the argument list must close here.
 			p.expect(javaTokRParen)
 			bi := new(big.Int)
-			cleaned := strings.ReplaceAll(raw, "_", "")
-			if _, ok := bi.SetString(cleaned, radix); !ok {
+			// F-0458: with an explicit base SetString takes one optional sign
+			// and digits only, as java.math.BigInteger does; `_` is refused.
+			if _, ok := bi.SetString(raw, radix); !ok {
 				p.addErrorAt(fmt.Sprintf("cannot parse 'new BigInteger(%q, %d)'", raw, radix), newTok)
 				return BigIntLiteral{Value: big.NewInt(0)}
 			}

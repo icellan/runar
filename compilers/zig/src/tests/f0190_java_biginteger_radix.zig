@@ -15,7 +15,7 @@
 //! and 36 (signed, upper and lower case, past i64), a 200-digit decimal string
 //! keeps every digit, and a digit outside the radix, an empty string and a
 //! radix outside 2..36 are refused with `cannot parse 'new BigInteger("<s>",
-//! <radix>)'`. The radix-10 path (`new BigInteger("10")`) is unchanged.
+//! <radix>)'`.
 //! What it does NOT prove: anything past the parser (see
 //! conformance/negatives/f0190-java-biginteger-radix-parity.test.ts), or a
 //! radix that is not an integer literal (still refused as before).
@@ -98,7 +98,7 @@ test "F-0190: new BigInteger(s, radix) honours the radix" {
         "\"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141\", 16",
         "115792089237316195423570985008687907852837564279074904382605163141518161494337",
     );
-    // Radix 10, explicit or not, keeps the decimal path.
+    // Radix 10, explicit or not.
     try expectInt(work, "\"10\", 10", 10);
     try expectInt(work, "\"10\"", 10);
 }

@@ -996,6 +996,11 @@ public final class JavaParser {
                     radix = (int) ((Number) radixLit.getValue()).longValue();
                 }
                 try {
+                    // F-0458: java.math.BigInteger also reads non-ASCII digits;
+                    // every tier refuses those.
+                    if (!decStr.chars().allMatch(ch -> ch < 128)) {
+                        throw new NumberFormatException("only ASCII digits are supported");
+                    }
                     return new BigIntLiteral(new BigInteger(decStr, radix));
                 } catch (NumberFormatException nfe) {
                     throw new ParseException(
