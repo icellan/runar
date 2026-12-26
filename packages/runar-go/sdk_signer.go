@@ -90,6 +90,12 @@ func NewLocalSigner(keyInput string) (*LocalSigner, error) {
 		return nil, fmt.Errorf("LocalSigner: expected a 64-char hex private key or a WIF-encoded key (starts with 5, K, or L)")
 	}
 
+	// F-0451: go-sdk takes any 32 bytes. 0 and n give no public key, and a
+	// larger value signs as itself mod n, a key other than the one supplied.
+	if privKey.D.Sign() <= 0 || privKey.D.Cmp(ec.S256().Params().N) >= 0 {
+		return nil, fmt.Errorf("LocalSigner: private key must be in [1, n-1] (n = the secp256k1 group order)")
+	}
+
 	return &LocalSigner{privKey: privKey}, nil
 }
 

@@ -802,11 +802,15 @@ module Runar
             case param.type
             when 'Sig'    then input_args[j] = '00' * 72 if input_args[j].nil?
             when 'PubKey' then input_args[j] = signer.get_public_key if input_args[j].nil?
+            # Placeholders of the real size, only in the slots that are rebuilt
+            # for each input. A nil anywhere else is refused below.
+            when 'SigHashPreimage' then input_args[j] = '00' * 181 if input_args[j].nil? && j == preimage_index
+            when 'ByteString'
+              input_args[j] = '00' * (36 * estimated_inputs) if input_args[j].nil? && prevouts_indices.include?(j)
             end
             # F-0162: numeric / boolean args take native values, and no nil
-            # survives except the slots filled later (the preimage, allPrevouts).
-            refuse_nil = param.type != 'SigHashPreimage' && !auto_prevouts_param?(param)
-            problem = RunarContract.typed_arg_problem(param.type, input_args[j], refuse_nil)
+            # survives auto-resolution.
+            problem = RunarContract.typed_arg_problem(param.type, input_args[j], true)
             unless problem.nil?
               raise ArgumentError,
                     "RunarContract.prepare_call (additional contract input): method '#{method_name}' " \
@@ -3149,6 +3153,8 @@ module Runar
         when false   then '00'  # OP_0
         when Integer then State.encode_script_int(value)
         when String  then State.encode_push_data(value)
+        # F-0451: nil.to_s is "", so a missing value became an empty push.
+        when nil     then raise ArgumentError, 'encode_arg: nil has no script encoding; pass an explicit value'
         else              State.encode_push_data(value.to_s)
         end
       end

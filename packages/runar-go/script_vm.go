@@ -234,6 +234,17 @@ func (vm *ScriptVM) run(unlocking, locking []byte) ([]StepResult, *VMResult, err
 	}
 
 	err := interpreter.NewEngine().Execute(execOpts...)
+	if err != nil && rec.havePending {
+		// F-0451: AfterStep does not run for the opcode that fails, so its
+		// error used to land on the opcode before it, or on none.
+		rec.trace = append(rec.trace, StepResult{
+			Offset:    rec.pendingOffset,
+			Opcode:    rec.pendingOpcode,
+			Context:   rec.pendingContext,
+			MainStack: rec.errorStack,
+			AltStack:  rec.errorAltStack,
+		})
+	}
 
 	result := &VMResult{
 		Stack:         rec.finalStack,
@@ -293,6 +304,10 @@ type recordingDebugger struct {
 	pendingOffset  int
 	pendingContext string
 	havePending    bool
+
+	// The stacks when a pending opcode failed.
+	errorStack    [][]byte
+	errorAltStack [][]byte
 }
 
 func cloneStack(s [][]byte) [][]byte {
@@ -352,8 +367,12 @@ func (d *recordingDebugger) AfterSuccess(*interpreter.State) {
 	d.success = true
 }
 
-func (d *recordingDebugger) AfterError(*interpreter.State, error) {
+func (d *recordingDebugger) AfterError(s *interpreter.State, _ error) {
 	d.success = false
+	if d.havePending && s != nil {
+		d.errorStack = cloneStack(s.DataStack)
+		d.errorAltStack = cloneStack(s.AltStack)
+	}
 }
 
 // Remaining Debugger callbacks are unused by the recorder.

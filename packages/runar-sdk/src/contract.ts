@@ -3972,6 +3972,10 @@ export function encodeArg(value: unknown): string {
     // Assume hex-encoded data
     return encodePushData(value);
   }
+  if (value === null || value === undefined) {
+    // F-0451: String(null) would be pushed as if "null" were hex.
+    throw new Error(`encodeArg: ${value} has no script encoding; pass an explicit value`);
+  }
   // Fallback: convert to string
   return encodePushData(String(value));
 }

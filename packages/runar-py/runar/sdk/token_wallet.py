@@ -222,11 +222,15 @@ class TokenWallet:
         # N-076: the artifact script is the TEMPLATE; every slot (constructor
         # arg, codeSepIndex, code-part length) is a placeholder that
         # deployment replaces, so a raw prefix of it never matches a slotted
-        # deployment. With constructor slots, use the slot-aware
+        # deployment. With a slot of any kind (F-0451), use the slot-aware
         # ``matches_artifact``; a template with none is deployed verbatim, so
         # its literal prefix is exact.
         template = self.artifact.script
-        slotted = bool(self.artifact.constructor_slots)
+        slotted = bool(
+            self.artifact.constructor_slots
+            or self.artifact.code_sep_index_slots
+            or self.artifact.code_part_len_slots
+        )
 
         result: list[Utxo] = []
         for utxo in all_utxos:

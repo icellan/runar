@@ -55,17 +55,25 @@ _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 
 
-def _parse_private_key(key_hex: str) -> int:
-    """Parse a 64-char hex private key and refuse it unless it is in [1, n-1]."""
+def _check_private_key_hex(key_hex: str) -> None:
+    """Refuse a private key that is not exactly 64 hex digits."""
     if len(key_hex) != 64:
         raise ValueError(
             f'LocalSigner: expected 64-char hex private key, got {len(key_hex)} chars'
         )
-    # int(x, 16) also takes "0x", "_" and surrounding whitespace; a key is hex digits only.
-    if all(c in '0123456789abcdefABCDEF' for c in key_hex):
-        priv_int = int(key_hex, 16)
-    else:
-        priv_int = -1
+    # int(x, 16) also takes "0x", "_" and surrounding whitespace, and
+    # bytes.fromhex takes whitespace; a key is hex digits only.
+    if not all(c in '0123456789abcdefABCDEF' for c in key_hex):
+        raise ValueError(
+            'LocalSigner: private key must be an integer in [1, n-1] '
+            '(n = the secp256k1 group order), given as 64 hex characters'
+        )
+
+
+def _parse_private_key(key_hex: str) -> int:
+    """Parse a 64-char hex private key and refuse it unless it is in [1, n-1]."""
+    _check_private_key_hex(key_hex)
+    priv_int = int(key_hex, 16)
     if not 1 <= priv_int < _SECP256K1_N:
         raise ValueError(
             'LocalSigner: private key must be an integer in [1, n-1] '
@@ -100,6 +108,7 @@ class LocalSigner(Signer):
                 f"LocalSigner: unsupported network {network!r} "
                 "(expected 'mainnet', 'testnet' or 'regtest')"
             )
+        _check_private_key_hex(key_hex)  # F-0451: for both backends
         if _BSV_SDK_AVAILABLE:
             self._backend = 'bsv'
             self._priv_key = PrivateKey(bytes.fromhex(key_hex))

@@ -994,12 +994,45 @@ impl {{contractName}}Contract {
 // Public API
 // ---------------------------------------------------------------------------
 
+fn check_codegen_names(artifact: &RunarArtifact) {
+    let check = |what: &str, name: &str| {
+        let is_identifier = !name.is_empty()
+            && !name.as_bytes()[0].is_ascii_digit()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        assert!(
+            is_identifier,
+            "codegen: {} name {:?} is not an identifier; refusing to write it into source code",
+            what, name
+        );
+    };
+    check("contract", &artifact.contract_name);
+    for p in &artifact.abi.constructor.params {
+        check("constructor param", &p.name);
+    }
+    for m in get_public_methods(artifact) {
+        check("method", &m.name);
+        for p in &m.params {
+            check("method param", &p.name);
+        }
+    }
+    for f in artifact.state_fields.iter().flatten() {
+        check("state field", &f.name);
+    }
+}
+
 /// Generate a typed Rust wrapper from a compiled Runar artifact.
 ///
 /// The output is a complete Rust source file containing a wrapper struct
 /// with typed methods for each public contract method, constructor args
 /// struct, and helper types for terminal/stateful calls.
+///
+/// # Panics
+///
+/// When an artifact name is not an identifier (F-0451): the template writes
+/// names into source text unescaped, so such a name would become code in the
+/// generated file.
 pub fn generate_rust(artifact: &RunarArtifact) -> String {
+    check_codegen_names(artifact);
     let ctx = build_codegen_context(artifact);
     let mustache_ctx = context_to_mustache(&ctx);
     mustache_render(RUST_TEMPLATE, &mustache_ctx)

@@ -208,6 +208,8 @@ class ScriptVM:
 
         trace: list[StepResult] = []
         error: Optional[str] = None
+        # The opcode that is running: (offset, name, context).
+        running: Optional[tuple[int, str, str]] = None
 
         def _ctx_label() -> str:
             return "unlocking" if spend.context == "UnlockingScript" else "locking"
@@ -238,7 +240,9 @@ class ScriptVM:
 
                 offset = spend.program_counter
                 ctx_label = _ctx_label()
+                running = (offset, _opcode_name(chunk.op, names), ctx_label)
                 spend.step()
+                running = None
                 trace.append(StepResult(
                     offset=offset,
                     opcode=_opcode_name(chunk.op, names),
@@ -248,7 +252,18 @@ class ScriptVM:
                 ))
         except Exception as exc:  # noqa: BLE001 - upstream raises bare Exception
             error = str(exc)
-            if trace:
+            if running is not None:
+                # F-0451: the opcode that failed gets its own step. The error
+                # used to land on the opcode before it, or on none.
+                trace.append(StepResult(
+                    offset=running[0],
+                    opcode=running[1],
+                    main_stack=list(spend.stack),
+                    alt_stack=list(spend.alt_stack),
+                    error=error,
+                    context=running[2],
+                ))
+            elif trace:
                 trace[-1].error = error
 
         # Determine success. bsv-sdk's Spend.validate() raises on any

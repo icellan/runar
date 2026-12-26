@@ -3179,6 +3179,9 @@ def _encode_arg(value) -> str:
         return encode_push_data(value)
     if isinstance(value, bytes):
         return encode_push_data(value.hex())
+    if value is None:
+        # F-0451: str(None) would be pushed as if "None" were hex.
+        raise ValueError('_encode_arg: None has no script encoding; pass an explicit value')
     return encode_push_data(str(value))
 
 

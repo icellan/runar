@@ -2,11 +2,12 @@
 
 Generates typed Python wrapper classes from RunarArtifact, mirroring the
 template-based approach used by the TypeScript SDK.  Zero external
-dependencies (only ``re`` and ``typing`` from stdlib).
+dependencies (only the stdlib).
 """
 
 from __future__ import annotations
 
+import keyword
 import re
 from typing import Any, Dict, List, Union
 
@@ -231,8 +232,60 @@ def _get_public_methods(artifact: RunarArtifact) -> List[AbiMethod]:
 # Context builder
 # ---------------------------------------------------------------------------
 
+def _check_identifiers(artifact: RunarArtifact) -> None:
+    """F-0451: the template writes artifact names into source text unescaped,
+    so a name that is not an identifier would become code in the generated file.
+    """
+    names = [('contract', artifact.contract_name)]
+    names += [('constructor param', p.name) for p in artifact.abi.constructor_params]
+    for m in _get_public_methods(artifact):
+        names.append(('method', m.name))
+        names += [('method param', p.name) for p in m.params]
+    names += [('state field', f.name) for f in artifact.state_fields or []]
+    for what, name in names:
+        if not isinstance(name, str) or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) is None:
+            raise ValueError(
+                f'codegen: {what} name {name!r} is not an identifier; '
+                'refusing to write it into source code'
+            )
+
+
+def _check_python_names(
+    constructor_params: List[Dict[str, Any]], methods: List[Dict[str, Any]]
+) -> None:
+    """F-0451: refuse names the wrapper cannot carry: a keyword, a name the
+    wrapper already uses, or two names equal in snake_case. The last def of a
+    duplicated method silently replaced the first (``fromTxid`` and the
+    ``from_txid`` factory). Same rules as ``assertPythonNames`` in runar-sdk.
+    """
+    def unique(what: str, names: List[str], taken: set) -> None:
+        seen = set(taken)
+        for name in names:
+            if keyword.iskeyword(name):
+                raise ValueError(f"codegen: {what} '{name}' is a Python keyword")
+            if name in seen:
+                raise ValueError(
+                    f"codegen: {what} '{name}' collides with another name in the Python wrapper"
+                )
+            seen.add(name)
+
+    unique('constructor param', [p['name'] for p in constructor_params], {'self', 'artifact'})
+    method_names: List[str] = []
+    for m in methods:
+        taken = {'self', 'provider', 'signer', 'call_opts', '_resolve_outputs'}
+        taken.add('outputs' if m['isTerminal'] else 'options')
+        if m['hasSigParams']:
+            taken.add('prepared')
+        unique(f"method '{m['name']}' param", [p['name'] for p in m['userParams']], taken)
+        method_names.append(m['name'])
+        if m['hasSigParams']:
+            method_names += [f"prepare_{m['name']}", f"finalize_{m['name']}"]
+    unique('method', method_names, {'__init__', '_inner', 'from_txid', 'from_utxo'} | _SNAKE_RESERVED)
+
+
 def _build_codegen_context(artifact: RunarArtifact) -> Context:
     """Build a Mustache template context dict from a RunarArtifact."""
+    _check_identifiers(artifact)
     is_stateful = _is_stateful_artifact(artifact)
     public_methods = _get_public_methods(artifact)
 
@@ -331,6 +384,8 @@ def _build_codegen_context(artifact: RunarArtifact) -> Context:
             'hasPrepareUserParams': len(prepare_user_params) > 0,
             'prepareUserParams': prepare_user_params,
         })
+
+    _check_python_names(constructor_params, methods)
 
     return {
         'contractName': artifact.contract_name,

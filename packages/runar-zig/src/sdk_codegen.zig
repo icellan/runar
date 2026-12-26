@@ -115,6 +115,26 @@ fn capitalize(allocator: std.mem.Allocator, s: []const u8) ![]u8 {
     return out;
 }
 
+fn checkName(name: []const u8) error{InvalidIdentifier}!void {
+    if (name.len == 0 or std.ascii.isDigit(name[0])) return error.InvalidIdentifier;
+    for (name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return error.InvalidIdentifier;
+    }
+}
+
+/// F-0451: the generator writes artifact names into source text unescaped, so
+/// a name that is not an identifier would become code in the generated file.
+fn checkCodegenNames(contract_name: []const u8, artifact: *const types.RunarArtifact) error{InvalidIdentifier}!void {
+    try checkName(contract_name);
+    for (artifact.abi.constructor.params) |p| try checkName(p.name);
+    for (artifact.abi.methods) |m| {
+        if (!m.is_public) continue;
+        try checkName(m.name);
+        for (m.params) |p| try checkName(p.name);
+    }
+    for (artifact.state_fields) |f| try checkName(f.name);
+}
+
 /// generateZig produces a Zig source file string that wraps the artifact's
 /// contract API with a typed wrapper struct + per-method helpers. Caller
 /// owns the returned slice.
@@ -123,6 +143,7 @@ pub fn generateZig(allocator: std.mem.Allocator, artifact: *const types.RunarArt
     errdefer out.deinit(allocator);
 
     const name = if (artifact.contract_name.len > 0) artifact.contract_name else "Contract";
+    try checkCodegenNames(name, artifact);
     const is_stateful = artifact.state_fields.len > 0;
 
     // --- Discover what to emit --------------------------------------------

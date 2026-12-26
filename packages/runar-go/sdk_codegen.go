@@ -15,9 +15,37 @@ import (
 // The generated code wraps RunarContract and exposes typed methods for each
 // public contract method, with appropriate options types for terminal vs
 // state-mutating methods.
+//
+// It panics when an artifact name is not an identifier (F-0451): the template
+// writes names into source text unescaped, so such a name would become code in
+// the generated file.
 func GenerateGo(artifact *RunarArtifact) string {
+	checkCodegenNames(artifact)
 	ctx := buildCodegenContext(artifact)
 	return renderMustache(goWrapperTemplate, ctx)
+}
+
+var codegenIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func checkCodegenNames(artifact *RunarArtifact) {
+	check := func(what, name string) {
+		if !codegenIdentifier.MatchString(name) {
+			panic(fmt.Sprintf("codegen: %s name %q is not an identifier; refusing to write it into source code", what, name))
+		}
+	}
+	check("contract", artifact.ContractName)
+	for _, p := range artifact.ABI.Constructor.Params {
+		check("constructor param", p.Name)
+	}
+	for _, m := range getPublicMethods(artifact) {
+		check("method", m.Name)
+		for _, p := range m.Params {
+			check("method param", p.Name)
+		}
+	}
+	for _, f := range artifact.StateFields {
+		check("state field", f.Name)
+	}
 }
 
 // ---------------------------------------------------------------------------

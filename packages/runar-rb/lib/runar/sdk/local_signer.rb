@@ -96,6 +96,12 @@ module Runar
                   "LocalSigner: unsupported network #{network.inspect} (expected 'mainnet', 'testnet' or 'regtest')"
           end
 
+        # F-0451: checked for both backends.
+        raise ArgumentError, "LocalSigner: expected 64-char hex private key, got #{key_hex.length} chars" \
+          unless key_hex.length == 64
+        raise ArgumentError, 'LocalSigner: private key contains non-hex characters' \
+          unless key_hex.match?(/\A[0-9a-fA-F]+\z/)
+
         if BSV_SDK_AVAILABLE
           @backend = :bsv
           @private_key = BSV::Primitives::PrivateKey.from_hex(key_hex)
@@ -210,11 +216,6 @@ module Runar
 
       # Derive the compressed public key + P2PKH address from a hex private key.
       def init_fallback(key_hex)
-        raise ArgumentError, "LocalSigner: expected 64-char hex private key, got #{key_hex.length} chars" \
-          unless key_hex.length == 64
-        raise ArgumentError, 'LocalSigner: private key contains non-hex characters' \
-          unless key_hex.match?(/\A[0-9a-fA-F]+\z/)
-
         priv_int = key_hex.to_i(16)
         n = Runar::ECPrimitives::SECP256K1_N
         raise ArgumentError, 'LocalSigner: private key out of range [1, n-1]' \

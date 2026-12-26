@@ -4037,6 +4037,10 @@ func encodeArg(value interface{}) string {
 		if n, ok := nativeInteger(v); ok {
 			return encodeBigIntScriptNumber(n)
 		}
+		if v == nil {
+			// F-0451: %v would push the text "<nil>" as if it were hex.
+			panic("encodeArg: nil has no script encoding; pass an explicit value")
+		}
 		return EncodePushData(fmt.Sprintf("%v", v))
 	}
 }

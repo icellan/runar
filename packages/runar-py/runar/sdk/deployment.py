@@ -1,6 +1,9 @@
 """Transaction construction for contract deployment."""
 
 from __future__ import annotations
+
+import re
+
 from runar._ripemd160 import ripemd160_digest
 from runar.sdk.types import Utxo
 
@@ -260,8 +263,5 @@ def _varint_byte_size(n: int) -> int:
 
 
 def _is_hex(s: str) -> bool:
-    try:
-        int(s, 16)
-        return True
-    except ValueError:
-        return False
+    # F-0451: int(s, 16) also takes "0x", "_", a sign and whitespace.
+    return re.fullmatch(r'[0-9a-fA-F]+', s) is not None

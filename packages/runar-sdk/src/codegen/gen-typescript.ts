@@ -11,6 +11,7 @@ import {
   getPublicMethods,
   safeMethodName,
   mapTypeToTS,
+  assertCodegenNames,
 } from './common.js';
 
 /**
@@ -21,6 +22,7 @@ import {
  * terminal vs state-mutating methods.
  */
 export function generateTypescript(artifact: RunarArtifact): string {
+  assertCodegenNames(artifact);
   const name = artifact.contractName;
   const isStateful = isStatefulArtifact(artifact);
   const publicMethods = getPublicMethods(artifact);

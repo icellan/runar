@@ -178,7 +178,9 @@ module Runar
         # template with none is deployed verbatim, so its literal prefix is
         # exact.
         template = @artifact.script
-        slotted = !@artifact.constructor_slots.nil? && !@artifact.constructor_slots.empty?
+        # F-0451: a slot of any kind, not only a constructor slot.
+        slotted = [@artifact.constructor_slots, @artifact.code_sep_index_slots, @artifact.code_part_len_slots]
+                  .any? { |slots| !Array(slots).empty? }
         declares_state = !@artifact.state_fields.nil? && !@artifact.state_fields.empty?
 
         all_utxos.select do |utxo|
