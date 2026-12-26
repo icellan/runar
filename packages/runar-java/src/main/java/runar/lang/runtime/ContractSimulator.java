@@ -147,9 +147,24 @@ public final class ContractSimulator {
      * declared parameter types. Throws {@link AssertionError} with the
      * usual JVM semantics when an {@code assertThat} inside the contract
      * fails; propagates the original exception otherwise.
+     *
+     * <p>F-0482: a call that throws is a spend that never happened, so every
+     * contract field and {@link #outputs()} go back to what they were.
      */
     public Object call(String methodName, Object... args) {
-        return invokeInto(outputs, methodName, args);
+        Map<Field, Object> snapshot = snapshotFields();
+        int mark = outputs.size();
+        try {
+            return invokeInto(outputs, methodName, args);
+        } catch (Throwable t) {
+            rollBack(snapshot, mark);
+            throw t;
+        }
+    }
+
+    private void rollBack(Map<Field, Object> snapshot, int outputCount) {
+        restoreFields(snapshot);
+        outputs.subList(outputCount, outputs.size()).clear();
     }
 
     private Object invokeInto(List<Output> sink, String methodName, Object[] args) {
@@ -195,6 +210,7 @@ public final class ContractSimulator {
         requireCovenantMode(spend, preimage);
         requireMatches(spend.honest(preimage, null), preimage);
         this.lastPreimage = preimage;
+        Map<Field, Object> snapshot = snapshotFields();
         int mark = outputs.size();
         SimulatorContext.setCurrentPreimage(preimage);
         Object result;
@@ -204,8 +220,15 @@ public final class ContractSimulator {
             SimulatorContext.clearCurrentPreimage();
         }
         List<Output> produced = new ArrayList<>(outputs.subList(mark, outputs.size()));
-        List<SimulatedSpend.Out> committed = spend.outputsOf(produced, preimage);
-        requireMatches(spend.honest(preimage, committed), preimage);
+        List<SimulatedSpend.Out> committed;
+        try {
+            committed = spend.outputsOf(produced, preimage);
+            requireMatches(spend.honest(preimage, committed), preimage);
+        } catch (Throwable t) {
+            // F-0482: the body ran, but the spend was refused all the same.
+            rollBack(snapshot, mark);
+            throw t;
+        }
         // D25: the continuation now holds sha256 of the outpoint this call spent.
         if (spentOutpointHash != null && committed != null) spentOutpointHash = outpointHash(preimage);
         return result;

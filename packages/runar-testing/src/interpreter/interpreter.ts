@@ -337,7 +337,7 @@ function sha256Finalize(state: Uint8Array, remaining: Uint8Array, msgBitLen: big
 
 
 export class RunarInterpreter {
-  private readonly props: Map<string, RunarValue>;
+  private props: Map<string, RunarValue>;
   private _outputs: { satoshis: RunarValue; stateValues: Record<string, RunarValue> }[] = [];
   private _contract: ContractNode | null = null;
   private _mockPreimage: Record<string, bigint> = {
@@ -444,10 +444,18 @@ export class RunarInterpreter {
 
     const env = new Environment(initMap);
 
+    // F-0482: a call that fails is a spend that never happened. Nothing it
+    // wrote may survive, in the state or in the outputs. The values are never
+    // mutated in place, so copying the containers is enough.
+    const propsBefore = new Map(this.props);
+    const outputsBefore = [...this._outputs];
+
     try {
       const returnValue = this.executeStatements(method.body, env, contract.methods);
       return { success: true, returnValue: returnValue ?? { kind: 'void' } };
     } catch (e) {
+      this.props = propsBefore;
+      this._outputs = outputsBefore;
       if (e instanceof AssertionError) {
         return { success: false, error: e.message };
       }
