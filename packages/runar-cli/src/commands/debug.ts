@@ -94,10 +94,9 @@ export async function debugCommand(artifactPath: string, options: DebugOptions):
   // Load source files for line display
   const sourceLines = new Map<string, string[]>();
   if (resolver && !resolver.isEmpty) {
-    const artifactDir = path.dirname(resolvedPath);
     for (const file of resolver.sourceFiles) {
-      const filePath = path.resolve(artifactDir, file);
-      if (fs.existsSync(filePath)) {
+      const filePath = findSourceFile(file, [path.dirname(resolvedPath), process.cwd()]);
+      if (filePath !== null) {
         sourceLines.set(file, fs.readFileSync(filePath, 'utf8').split('\n'));
       }
     }
@@ -510,27 +509,69 @@ function encodePushData(dataHex: string): string {
   return '4d' + lo + hi + dataHex;
 }
 
+/**
+ * The source map names a file relative to its repository, or by name alone, so
+ * look for it from each directory in `from` and from every one above it.
+ */
+function findSourceFile(file: string, from: string[]): string | null {
+  for (let dir of from) {
+    for (;;) {
+      const candidate = path.resolve(dir, file);
+      if (fs.existsSync(candidate)) return candidate;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return null;
+}
+
+/**
+ * The mapped files that `typed` names: the same path, or one of the two is the
+ * tail of the other, whole components only.
+ */
+function matchSourceFiles(typed: string, mapped: string[]): string[] {
+  if (mapped.includes(typed)) return [typed];
+  const posix = (p: string): string => p.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  const t = posix(typed);
+  return mapped.filter(m => {
+    const f = posix(m);
+    return f === t || f.endsWith(`/${t}`) || t.endsWith(`/${f}`);
+  });
+}
+
 function addBreakpoint(
   spec: string,
   breakpoints: Breakpoint[],
   id: number,
-  resolver: { reverseResolve(file: string, line: number): number[] } | null,
+  resolver: { sourceFiles: string[]; reverseResolve(file: string, line: number): number[] } | null,
 ): void {
   if (spec.includes(':')) {
-    const [file, lineStr] = spec.split(':');
-    const line = parseInt(lineStr!);
+    const colon = spec.lastIndexOf(':');
+    const typed = spec.slice(0, colon);
+    const lineStr = spec.slice(colon + 1);
+    const line = parseInt(lineStr);
     if (isNaN(line)) {
       console.log(`Invalid line number: ${lineStr}`);
       return;
     }
-    const bp: Breakpoint = { id, file: file!, line, description: `${file}:${line}` };
-    if (resolver) {
-      const offsets = resolver.reverseResolve(file!, line);
-      if (offsets.length > 0) {
-        bp.opcodeIndex = offsets[0];
-        bp.description += ` (opcode #${offsets[0]})`;
-      }
+    if (!resolver) {
+      console.log('Breakpoint not set: the artifact has no source map');
+      return;
     }
+    const matches = matchSourceFiles(typed, resolver.sourceFiles);
+    if (matches.length !== 1) {
+      const why = matches.length === 0 ? 'is not in the source map' : 'names more than one file in the source map';
+      console.log(`Breakpoint not set: ${typed} ${why} (${(matches.length ? matches : resolver.sourceFiles).join(', ')})`);
+      return;
+    }
+    const file = matches[0]!;
+    const opcodeIndex = resolver.reverseResolve(file, line)[0];
+    if (opcodeIndex === undefined) {
+      console.log(`Breakpoint not set at ${file}:${line}: no opcode comes from that line`);
+      return;
+    }
+    const bp: Breakpoint = { id, file, line, opcodeIndex, description: `${file}:${line} (opcode #${opcodeIndex})` };
     breakpoints.push(bp);
     console.log(`Breakpoint ${id} at ${bp.description}`);
   } else {

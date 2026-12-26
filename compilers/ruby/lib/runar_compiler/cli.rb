@@ -81,6 +81,26 @@ module RunarCompiler
       File.basename(src_path)
     end
 
+    # Give every source path in the artifact, in the source map and in the
+    # ANF's source locations, its repo-relative form. An absolute one names the
+    # machine the contract was compiled on (F-0445).
+    def rewrite_source_paths(artifact)
+      relative = Hash.new { |seen, path| seen[path] = repo_relative_file_name(path) }
+      artifact.source_map&.each { |m| m.source_file = relative[m.source_file] }
+      walk = lambda do |bindings|
+        bindings&.each do |b|
+          unless b.source_loc.nil?
+            b.source_loc = b.source_loc.dup
+            b.source_loc.file = relative[b.source_loc.file]
+          end
+          walk.call(b.value.then)
+          walk.call(b.value.else_)
+          walk.call(b.value.body)
+        end
+      end
+      artifact.anf&.methods&.each { |m| walk.call(m.body) }
+    end
+
     def run(argv = ARGV)
       options = {}
 
@@ -304,6 +324,7 @@ module RunarCompiler
 
       # N-445: --no-source-map drops the sourceMap key from the artifact.
       artifact.source_map = nil if options[:no_source_map]
+      rewrite_source_paths(artifact)
 
       if options[:verify_lean] || options[:verify_lean_direct]
         require "digest"
@@ -407,19 +428,12 @@ module RunarCompiler
         sm = artifact.source_map
         mappings = if sm && !sm.empty?
           sm.map do |m|
-            if m.is_a?(RunarCompiler::Codegen::SourceMapping)
-              {
-                "opcodeIndex" => m.opcode_index,
-                # GAP-011: normalize sourceFile to repo-relative POSIX.
-                "sourceFile" => repo_relative_file_name(m.source_file),
-                "line" => m.line,
-                "column" => m.column,
-              }
-            elsif m.is_a?(Hash) && m["sourceFile"]
-              m.merge("sourceFile" => repo_relative_file_name(m["sourceFile"]))
-            else
-              m
-            end
+            {
+              "opcodeIndex" => m.opcode_index,
+              "sourceFile" => m.source_file,
+              "line" => m.line,
+              "column" => m.column,
+            }
           end
         else
           []

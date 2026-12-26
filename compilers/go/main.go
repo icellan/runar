@@ -17,6 +17,7 @@ import (
 	"github.com/icellan/runar/compilers/go/codegen"
 	"github.com/icellan/runar/compilers/go/compiler"
 	"github.com/icellan/runar/compilers/go/frontend"
+	"github.com/icellan/runar/compilers/go/ir"
 )
 
 // GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
@@ -46,22 +47,43 @@ func repoRelativeFileName(srcPath string) string {
 	return filepath.Base(srcPath)
 }
 
-// rewriteSourceMapPaths replaces SourceFile on each mapping with its
-// repo-relative POSIX form. Pure serialization-time normalization; the
-// in-memory artifact is unchanged.
-func rewriteSourceMapPaths(sm *compiler.SourceMap) *compiler.SourceMap {
-	if sm == nil {
-		return nil
+// rewriteSourcePaths gives every source path in the artifact, in the source map
+// and in the ANF's source locations, its repo-relative POSIX form. An absolute
+// one names the machine the contract was compiled on (F-0445).
+func rewriteSourcePaths(artifact *compiler.Artifact) {
+	seen := map[string]string{}
+	relative := func(p string) string {
+		rel, ok := seen[p]
+		if !ok {
+			rel = repoRelativeFileName(p)
+			seen[p] = rel
+		}
+		return rel
 	}
-	out := &compiler.SourceMap{Mappings: make([]codegen.SourceMapping, len(sm.Mappings))}
-	for i, m := range sm.Mappings {
-		nm := m
-		nm.SourceFile = repoRelativeFileName(m.SourceFile)
-		out.Mappings[i] = nm
+	if artifact.SourceMapData != nil {
+		for i := range artifact.SourceMapData.Mappings {
+			m := &artifact.SourceMapData.Mappings[i]
+			m.SourceFile = relative(m.SourceFile)
+		}
 	}
-	return out
+	var walk func([]ir.ANFBinding)
+	walk = func(bindings []ir.ANFBinding) {
+		for i := range bindings {
+			b := &bindings[i]
+			if b.SourceLoc != nil {
+				b.SourceLoc.File = relative(b.SourceLoc.File)
+			}
+			walk(b.Value.Then)
+			walk(b.Value.Else)
+			walk(b.Value.Body)
+		}
+	}
+	if artifact.ANF != nil {
+		for _, m := range artifact.ANF.Methods {
+			walk(m.Body)
+		}
+	}
 }
-
 
 func main() {
 	// Subcommand dispatch: if the first arg looks like a subcommand
@@ -268,6 +290,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w.FormatMessage())
 	}
 
+	rewriteSourcePaths(artifact)
+
 	// --emit-source-map: write the artifact's SourceMap field as
 	// canonical JSON ({"mappings":[...]}) to the requested path. Always
 	// emits the wrapper object so downstream tooling sees a uniform shape
@@ -277,8 +301,6 @@ func main() {
 		if sm == nil {
 			sm = &compiler.SourceMap{Mappings: []codegen.SourceMapping{}}
 		}
-		// GAP-011: normalize sourceFile to repo-relative POSIX.
-		sm = rewriteSourceMapPaths(sm)
 		smBytes, smErr := json.MarshalIndent(sm, "", "  ")
 		if smErr != nil {
 			fmt.Fprintf(os.Stderr, "Source map serialization error: %v\n", smErr)

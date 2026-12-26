@@ -282,6 +282,24 @@ interface CompileResultLike {
   artifact?: Record<string, unknown>;
 }
 
+/**
+ * The artifact with every source path in it, in `sourceMap` and in the ANF's
+ * `sourceLoc`s, made repo-relative. An absolute one names the machine the
+ * contract was compiled on and changes with it (F-0445).
+ */
+function withRepoRelativePaths(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withRepoRelativePaths);
+  if (value === null || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value)) {
+    const file = key === 'sourceLoc' ? (v as { file?: unknown } | undefined)?.file : undefined;
+    if (key === 'sourceFile' && typeof v === 'string') out[key] = repoRelativeFileName(v);
+    else if (typeof file === 'string') out[key] = { ...(v as object), file: repoRelativeFileName(file) };
+    else out[key] = withRepoRelativePaths(v);
+  }
+  return out;
+}
+
 function jsonWithBigInt(value: unknown): string {
   return JSON.stringify(
     value,
@@ -303,6 +321,15 @@ function jsonWithBigInt(value: unknown): string {
 // returned unchanged.
 function repoRelativeFileName(absSourcePath: string): string {
   if (!path.isAbsolute(absSourcePath)) return absSourcePath;
+  // One compile asks for the same path once per opcode.
+  if (lastRelative?.from !== absSourcePath) {
+    lastRelative = { from: absSourcePath, to: computeRepoRelative(absSourcePath) };
+  }
+  return lastRelative.to;
+}
+let lastRelative: { from: string; to: string } | null = null;
+
+function computeRepoRelative(absSourcePath: string): string {
   let dir = path.dirname(absSourcePath);
   while (true) {
     if (fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) {
@@ -815,7 +842,7 @@ export async function compileCommand(
     const artifactPath = path.join(outputDir, `${baseName}.json`);
     fs.writeFileSync(
       artifactPath,
-      jsonWithBigInt(artifact) + '\n',
+      jsonWithBigInt(withRepoRelativePaths(artifact)) + '\n',
     );
     console.log(`  Artifact written: ${artifactPath}`);
 

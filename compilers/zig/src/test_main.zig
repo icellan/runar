@@ -199,6 +199,7 @@ test {
     _ = @import("tests/library_cli_parity.zig");
     _ = @import("tests/f255_emit_ir_source_map.zig");
     _ = @import("tests/n186_source_map_paths.zig");
+    _ = @import("tests/f0445_artifact_paths.zig");
     _ = @import("tests/f230_unknown_format_parity.zig");
     _ = @import("tests/java_unicode_escape.zig");
     _ = @import("tests/x0007_lone_cr.zig");

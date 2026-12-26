@@ -13,6 +13,8 @@ Direct port of ``compilers/go/main.go``.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import functools
 import json
 import os
 import sys
@@ -35,6 +37,7 @@ from runar_compiler.ir.types import SourceLocation, initial_value_to_json
 # from the source file looking for pnpm-workspace.yaml (the canonical repo
 # root marker); fall back to the basename if no marker is found. Strings
 # that aren't absolute paths are returned unchanged.
+@functools.lru_cache(maxsize=None)
 def _repo_relative_file_name(src_path: str) -> str:
     if not os.path.isabs(src_path):
         return src_path
@@ -47,6 +50,27 @@ def _repo_relative_file_name(src_path: str) -> str:
             break
         d = parent
     return os.path.basename(src_path)
+
+
+def _rewrite_source_paths(artifact) -> None:
+    """Give every source path in the artifact, in the source map and in the
+    ANF's source locations, its repo-relative form. An absolute one names the
+    machine the contract was compiled on (F-0445)."""
+    for m in artifact.source_map or []:
+        m.source_file = _repo_relative_file_name(m.source_file)
+
+    def walk(bindings) -> None:
+        for b in bindings or []:
+            if b.source_loc is not None:
+                b.source_loc = dataclasses.replace(
+                    b.source_loc, file=_repo_relative_file_name(b.source_loc.file)
+                )
+            walk(b.value.then)
+            walk(b.value.else_)
+            walk(b.value.body)
+
+    for method in artifact.anf.methods if artifact.anf is not None else []:
+        walk(method.body)
 
 
 def main() -> None:
@@ -327,6 +351,7 @@ def main() -> None:
     # N-445: --no-source-map drops the sourceMap key from the artifact.
     if args.no_source_map:
         artifact.source_map = None
+    _rewrite_source_paths(artifact)
 
     if args.verify_lean or args.verify_lean_direct:
         import hashlib
@@ -428,17 +453,13 @@ def main() -> None:
     if args.emit_source_map:
         sm = artifact.source_map  # list of SourceMapping or None
         if sm:
-            from runar_compiler.codegen.emit import SourceMapping
             mappings = [
                 {
                     "opcodeIndex": m.opcode_index,
-                    # GAP-011: normalize sourceFile to repo-relative POSIX.
-                    "sourceFile": _repo_relative_file_name(m.source_file),
+                    "sourceFile": m.source_file,
                     "line": m.line,
                     "column": m.column,
                 }
-                if isinstance(m, SourceMapping)
-                else {**m, "sourceFile": _repo_relative_file_name(m.get("sourceFile", ""))}
                 for m in sm
             ]
         else:

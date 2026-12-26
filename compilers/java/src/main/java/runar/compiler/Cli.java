@@ -8,13 +8,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import runar.compiler.canonical.Jcs;
 import runar.compiler.frontend.ParserDispatch;
+import runar.compiler.ir.anf.AnfBinding;
 import runar.compiler.ir.anf.AnfMethod;
 import runar.compiler.ir.anf.AnfProgram;
+import runar.compiler.ir.anf.AnfValue;
+import runar.compiler.ir.anf.If;
+import runar.compiler.ir.anf.Loop;
 import runar.compiler.ir.ast.ContractNode;
+import runar.compiler.ir.ast.SourceLocation;
 import runar.compiler.ir.stack.StackProgram;
 import runar.compiler.passes.AnfLoader;
 import runar.compiler.passes.AnfLower;
@@ -352,6 +358,38 @@ public final class Cli {
             dir = dir.getParent();
         }
         return p.getFileName() == null ? srcPath : p.getFileName().toString();
+    }
+
+    /**
+     * {@code anf} with the file of every source location made repo-relative. An
+     * absolute path names the machine the contract was compiled on (F-0445).
+     */
+    private static AnfProgram withRepoRelativePaths(AnfProgram anf) {
+        Map<String, String> seen = new HashMap<>();
+        List<AnfMethod> methods = new ArrayList<>();
+        for (AnfMethod m : anf.methods()) methods.add(m.withBody(withRepoRelativePaths(m.body(), seen)));
+        return anf.withMethods(methods);
+    }
+
+    private static List<AnfBinding> withRepoRelativePaths(List<AnfBinding> body, Map<String, String> seen) {
+        if (body == null) return null;
+        List<AnfBinding> out = new ArrayList<>(body.size());
+        for (AnfBinding b : body) {
+            AnfValue v = b.value();
+            if (v instanceof If i) {
+                v = new If(i.cond(), withRepoRelativePaths(i.thenBranch(), seen),
+                    withRepoRelativePaths(i.elseBranch(), seen), i.results());
+            } else if (v instanceof Loop l) {
+                v = new Loop(l.count(), withRepoRelativePaths(l.body(), seen), l.iterVar(), l.start(), l.step());
+            }
+            SourceLocation loc = b.sourceLoc();
+            if (loc != null) {
+                loc = new SourceLocation(
+                    seen.computeIfAbsent(loc.file(), Cli::repoRelativeFileName), loc.line(), loc.column());
+            }
+            out.add(new AnfBinding(b.name(), v, loc));
+        }
+        return out;
     }
 
     private int writeSourceMap(AnfProgram anf, String path) {
@@ -760,7 +798,7 @@ public final class Cli {
             // Stateful artifacts always carry the ANF so the SDK can auto-compute
             // state transitions without a hand-written newState (matches Go).
             if (isStateful) {
-                b.append(",\n  \"anf\": ").append(Jcs.stringify(anf));
+                b.append(",\n  \"anf\": ").append(Jcs.stringify(withRepoRelativePaths(anf)));
             }
             if (verifyLean) {
                 String certJson = LeanVerifier.verify(anf, emit.scriptHex(), disableConstantFolding, verifyLeanDirect);

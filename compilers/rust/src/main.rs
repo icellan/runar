@@ -430,30 +430,23 @@ fn main() {
         artifact.source_map = None;
     }
 
+    // GAP-011: sourceFile is repo-relative POSIX, in the artifact as in the
+    // --emit-source-map file. The parser only sees the file name, so the path
+    // comes from --source.
+    if let (Some(source), Some(sm)) = (&args.source, artifact.source_map.as_mut()) {
+        let name = repo_relative_file_name(source);
+        for m in sm.mappings.iter_mut() {
+            m.source_file = name.clone();
+        }
+    }
+
     // --emit-source-map: write the artifact's sourceMap field as canonical
     // JSON ({"mappings":[...]}) to the requested path. Always emit the
     // wrapper object so downstream tooling sees a uniform shape even when
     // the underlying mapping table is empty.
     if let Some(sm_path) = &args.emit_source_map {
-        // GAP-011: normalize sourceFile to repo-relative POSIX. Rust's
-        // parser only sees the basename, so we recompute the repo-relative
-        // form from the original --source path and rewrite every mapping's
-        // source_file at serialization time. The in-memory artifact is
-        // unchanged.
-        let rel_name = args
-            .source
-            .as_ref()
-            .map(|p| repo_relative_file_name(p.as_path()));
         let payload = match &artifact.source_map {
-            Some(sm) => {
-                let mut sm_norm = sm.clone();
-                if let Some(name) = &rel_name {
-                    for m in sm_norm.mappings.iter_mut() {
-                        m.source_file = name.clone();
-                    }
-                }
-                serde_json::to_string_pretty(&sm_norm)
-            }
+            Some(sm) => serde_json::to_string_pretty(sm),
             None => Ok("{\n  \"mappings\": []\n}".to_string()),
         };
         match payload {

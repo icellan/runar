@@ -374,7 +374,7 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
         // run (--emit-ir's contract is "stop after the IR") and an IR has no
         // source locations anyway, so the map is the empty wrapper.
         if (opts.emit_source_map_path) |sm_path| {
-            try writeSourceMapToPath(work_allocator, io, "", sm_path, path);
+            try writeSourceMapToPath(io, "", sm_path);
         }
         return;
     }
@@ -438,7 +438,7 @@ fn compileFromIR(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opt
     // writeSourceMapToPath writes the empty {"mappings":[]} wrapper — the
     // same file the Go/Rust/Python/Ruby/Java CLIs write for an IR input.
     if (opts.emit_source_map_path) |sm_path| {
-        try writeSourceMapToPath(work_allocator, io, artifact, sm_path, path);
+        try writeSourceMapToPath(io, artifact, sm_path);
     }
 
     if (opts.hex_only) {
@@ -573,7 +573,8 @@ fn compileFromSource(allocator: std.mem.Allocator, io: std.Io, path: []const u8,
     // compilers without parsing JSON.
     // Pass 6: Emit full artifact
     var ts_buf: [emit.BUILD_TIMESTAMP_LEN]u8 = undefined;
-    var artifact = try emit.emitArtifactStamped(work_allocator, optimized_stack_program, program, buildTimestamp(&ts_buf, io), !opts.no_source_map);
+    const emitted = try emit.emitArtifactStamped(work_allocator, optimized_stack_program, program, buildTimestamp(&ts_buf, io), !opts.no_source_map);
+    var artifact = try relativizeSourcePaths(work_allocator, io, emitted, path);
 
     if (opts.verify_lean) {
         // Wave 66: pass true pre-optimization Pass-4 ANF (before constant folding & EC opt)
@@ -590,7 +591,7 @@ fn compileFromSource(allocator: std.mem.Allocator, io: std.Io, path: []const u8,
     // This runs before the --hex return below (N-186): --hex used to return
     // first, silently dropping the requested map.
     if (opts.emit_source_map_path) |sm_path| {
-        try writeSourceMapToPath(work_allocator, io, artifact, sm_path, path);
+        try writeSourceMapToPath(io, artifact, sm_path);
     }
 
     // --emit-ir already printed the IR above; having fallen through only to
@@ -650,14 +651,33 @@ fn repoRelativeFileName(allocator: std.mem.Allocator, io: std.Io, src_path: []co
     return try allocator.dupe(u8, std.fs.path.basename(src_path));
 }
 
+/// Rewrite every source path in the emitted artifact, in the source map and in
+/// the ANF's source locations, to its repo-relative form. An absolute one names
+/// the machine the contract was compiled on (F-0445). All of them are
+/// `src_path`, and a JSON string cannot hold an unescaped quote, so a string
+/// replace is sound. Returns allocator-owned bytes.
+fn relativizeSourcePaths(allocator: std.mem.Allocator, io: std.Io, artifact_json: []const u8, src_path: []const u8) ![]u8 {
+    const rel_name = try repoRelativeFileName(allocator, io, src_path);
+    defer allocator.free(rel_name);
+    var out = try allocator.dupe(u8, artifact_json);
+    for ([_][]const u8{ "\"sourceFile\":", "\"sourceLoc\":{\"file\":" }) |key| {
+        const needle = try std.fmt.allocPrint(allocator, "{s}\"{s}\"", .{ key, src_path });
+        defer allocator.free(needle);
+        const replacement = try std.fmt.allocPrint(allocator, "{s}\"{s}\"", .{ key, rel_name });
+        defer allocator.free(replacement);
+        const next = try std.mem.replaceOwned(u8, allocator, out, needle, replacement);
+        allocator.free(out);
+        out = next;
+    }
+    return out;
+}
+
 /// Extract the `"sourceMap":{...}` substring from the emitted artifact JSON
 /// (or fall back to the empty `{"mappings":[]}` wrapper) and write it to
-/// `sm_path`. Replaces the absolute sourceFile string (path passed via
-/// `src_path`) with its repo-relative POSIX form to keep goldens stable
-/// across worktree paths.
-fn writeSourceMapToPath(allocator: std.mem.Allocator, io: std.Io, artifact_json: []const u8, sm_path: []const u8, src_path: []const u8) !void {
+/// `sm_path`.
+fn writeSourceMapToPath(io: std.Io, artifact_json: []const u8, sm_path: []const u8) !void {
     const marker = "\"sourceMap\":";
-    var payload_raw: []const u8 = "{\"mappings\":[]}";
+    var payload: []const u8 = "{\"mappings\":[]}";
     if (std.mem.indexOf(u8, artifact_json, marker)) |idx| {
         const after = idx + marker.len;
         if (after < artifact_json.len and artifact_json[after] == '{') {
@@ -684,25 +704,9 @@ fn writeSourceMapToPath(allocator: std.mem.Allocator, io: std.Io, artifact_json:
                     if (depth == 0) { p += 1; break; }
                 }
             }
-            payload_raw = artifact_json[after..p];
+            payload = artifact_json[after..p];
         }
     }
-
-    // GAP-011: rewrite each `"sourceFile":"<abs>"` to its repo-relative form.
-    // All mappings in a single compile share the same sourceFile, so a simple
-    // string replace is sound.
-    const rel_name = try repoRelativeFileName(allocator, io, src_path);
-    defer allocator.free(rel_name);
-
-    const needle = try std.fmt.allocPrint(allocator, "\"sourceFile\":\"{s}\"", .{src_path});
-    defer allocator.free(needle);
-    const replacement = try std.fmt.allocPrint(allocator, "\"sourceFile\":\"{s}\"", .{rel_name});
-    defer allocator.free(replacement);
-
-    const size = std.mem.replacementSize(u8, payload_raw, needle, replacement);
-    const payload = try allocator.alloc(u8, size);
-    defer allocator.free(payload);
-    _ = std.mem.replace(u8, payload_raw, needle, replacement, payload);
 
     var file = try std.Io.Dir.cwd().createFile(io, sm_path, .{});
     defer file.close(io);
