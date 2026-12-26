@@ -6,7 +6,7 @@
 //! What this proves, for this tier: a literal, a conditional write, a parameter write and
 //! a write in a called method are each refused once, on their own line; a parameter
 //! assigned over an initializer and a write to a shadowing local are accepted.
-//! An output intrinsic, an assert or a discarded built-in call reached from the constructor, and a second constructor are refused; a
+//! An output intrinsic, an assert or a built-in call reached from the constructor, and a second constructor are refused; a
 //! .runar.sol local that hides a property is accepted.
 //! What it does not prove: the other tiers, the other surfaces and the compiled bytes
 //! (conformance/negatives/constructor-write-ignored-parity.test.ts).
@@ -253,7 +253,7 @@ test "an assert in a constructor is refused, also in a called method" {
     }
 }
 
-test "a discarded built-in call in a constructor is refused, also in a called method" {
+test "a built-in call in a constructor is refused, also in a called method" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const work = arena.allocator();
@@ -263,10 +263,10 @@ test "a discarded built-in call in a constructor is refused, also in a called me
     const result = try validate.validate(work, parsed.contract.?);
     try std.testing.expectEqual(@as(usize, 2), result.errors.len);
     for (result.errors, 9..) |e, line| {
-        try std.testing.expectEqualStrings("The constructor's call to 'safediv' would be ignored: the constructor body is not compiled into the locking script, so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method.", e.message);
+        try std.testing.expectEqualStrings("The constructor's call to 'safediv' would be ignored: the constructor body is not compiled into the locking script, so the call has no effect. Compute or check the value before deploying, or make the call in a public method.", e.message);
         try std.testing.expectEqual(line, e.location.?.line);
     }
-    try expectValidation("    let half = safediv(k, 2n);\n", &.{});
+    try expectValidation("    let half = safediv(k, 2n);\n", &.{.{ 9, "The constructor's call to 'safediv' would be ignored: the constructor body is not compiled into the locking script, so the call has no effect. Compute or check the value before deploying, or make the call in a public method." }});
 }
 
 test "a second constructor is refused" {

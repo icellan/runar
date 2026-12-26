@@ -6,7 +6,7 @@ constructor body is not compiled into the locking script, so `c: bigint = 0n` wi
 What this proves, for this tier: a literal, a conditional write, a parameter write and
 a write in a called method are each refused once, on their own line; a parameter
 assigned over an initializer and a write to a shadowing local are accepted.
-An output intrinsic, an assert or a discarded built-in call reached from the constructor, and a second constructor are refused; a
+An output intrinsic, an assert or a built-in call reached from the constructor, and a second constructor are refused; a
 .runar.sol local that hides a property is accepted.
 What it does not prove: the other tiers, the other surfaces and the compiled bytes
 (conformance/negatives/constructor-write-ignored-parity.test.ts).
@@ -150,11 +150,11 @@ def test_constructor_asserts_are_refused() -> None:
     assert diagnostics(source, "P.runar.ts") == [(9, message), (10, message)]
 
 
-def test_discarded_constructor_calls_are_refused() -> None:
+def test_constructor_builtin_calls_are_refused() -> None:
     source = SRC.replace("BODY", "safediv(1n, k);\n    this.reset();").replace("this.c = 5n; }", "safediv(1n, this.c); }")
-    message = "The constructor's call to 'safediv' would be ignored: the constructor body is not compiled into the locking script, so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method."
+    message = "The constructor's call to 'safediv' would be ignored: the constructor body is not compiled into the locking script, so the call has no effect. Compute or check the value before deploying, or make the call in a public method."
     assert diagnostics(source, "P.runar.ts") == [(9, message), (10, message)]
-    assert diagnostics(SRC.replace("BODY", "let half = safediv(k, 2n);"), "P.runar.ts") == []
+    assert diagnostics(SRC.replace("BODY", "let half = safediv(k, 2n);"), "P.runar.ts") == [(9, message)]
 
 
 def test_a_second_constructor_is_refused() -> None:

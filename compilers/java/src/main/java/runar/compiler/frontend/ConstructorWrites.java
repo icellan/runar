@@ -57,8 +57,8 @@ import runar.compiler.ir.ast.VariableDeclStatement;
  * <p>An {@code assert} reached from the constructor is reported too: it does not
  * check the deployment arguments.
  *
- * <p>A built-in called for its effect only ({@code safediv(1n, k);}) is reported
- * too: it looks like a check and checks nothing.
+ * <p>A call to any other built-in is reported too, whether or not its value is
+ * used: {@code safediv(1n, k)} looks like a zero check and checks nothing.
  *
  * <p>The rule and the sentences are identical in all seven tiers.
  */
@@ -82,8 +82,6 @@ public final class ConstructorWrites {
     private final Deque<Call> calls = new ArrayDeque<>();
     /** Set while a called method is walked: its writes are reported at the call. */
     private SourceLocation callLoc;
-    /** Set in an expression statement, outside the arguments of a call. */
-    private boolean discarded;
 
     private ConstructorWrites() {}
 
@@ -100,7 +98,7 @@ public final class ConstructorWrites {
 
     private static String callMessage(String name) {
         return "The constructor's call to '" + name + "' would be ignored: the constructor body is not compiled "
-            + "into the locking script, so the call checks nothing. Check the deployment arguments before "
+            + "into the locking script, so the call has no effect. Compute or check the value before "
             + "deploying, or make the call in a public method.";
     }
 
@@ -171,8 +169,10 @@ public final class ConstructorWrites {
                 : c.callee() instanceof MemberExpr m ? m.property()
                 : null;
             if (methods.containsKey(name)) calls.add(new Call(name, callLoc != null ? callLoc : loc));
-            if (discarded && c.callee() instanceof Identifier && !methods.containsKey(name)
-                && !Set.of("super", "assert", "assertThat").contains(name)) {
+            boolean builtin = c.callee() instanceof Identifier
+                ? !Set.of("super", "assert", "assertThat").contains(name)
+                : "getStateScript".equals(name);
+            if (builtin && !methods.containsKey(name)) {
                 out.add(new Ignored(callMessage(name), callLoc != null ? callLoc : loc));
             }
             // This tier keeps the Java surface's assertThat(...) as its own callee.
@@ -183,10 +183,7 @@ public final class ConstructorWrites {
                 out.add(new Ignored(outputMessage(name), callLoc != null ? callLoc : loc));
             }
             expr(c.callee(), names, loc);
-            boolean outer = discarded;
-            discarded = false;
             for (Expression a : c.args()) expr(a, names, loc);
-            discarded = outer;
         } else if (e instanceof MemberExpr m) {
             expr(m.object(), names, loc);
         } else if (e instanceof TernaryExpr t) {
@@ -211,7 +208,8 @@ public final class ConstructorWrites {
                 && (isParam(a.value(), names)
                     || (!initialized.contains(pa.property()) && !paramFed.contains(pa.property())));
             if (!handled) write(a.target(), names, loc);
-            expr(a.target(), names, loc);
+            // A call as the target (`abs(a) = 5n`) is refused by the type checker.
+            if (!(a.target() instanceof CallExpr)) expr(a.target(), names, loc);
             expr(a.value(), names, loc);
         } else if (stmt instanceof IfStatement i) {
             expr(i.condition(), names, loc);
@@ -229,9 +227,7 @@ public final class ConstructorWrites {
         } else if (stmt instanceof ReturnStatement r) {
             expr(r.value(), names, loc);
         } else if (stmt instanceof ExpressionStatement es) {
-            discarded = true;
             expr(es.expression(), names, loc);
-            discarded = false;
         }
     }
 

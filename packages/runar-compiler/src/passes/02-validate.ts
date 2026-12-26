@@ -633,7 +633,7 @@ function validateConstructor(ctx: ValidationContext): void {
     }
     if (w.kind === 'call') {
       ctx.errors.push(makeDiagnostic(
-        `The constructor's call to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method.`,
+        `The constructor's call to '${w.name}' would be ignored: the constructor body is not compiled into the locking script, so the call has no effect. Compute or check the value before deploying, or make the call in a public method.`,
         'error',
         w.loc,
       ));

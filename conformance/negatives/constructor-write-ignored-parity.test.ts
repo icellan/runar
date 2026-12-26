@@ -398,10 +398,26 @@ const ASSERT_ROWS: Row[] = [
 
 const callSentence = (name: string) =>
   `The constructor's call to '${name}' would be ignored: the constructor body is not compiled into the locking script, ` +
-  'so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method.';
+  'so the call has no effect. Compute or check the value before deploying, or make the call in a public method.';
 
-// A built-in called for its effect only: `safediv(1n, k)` looks like a zero check.
+// A built-in called in a constructor, whether or not its value is used:
+// `safediv(1n, k)` looks like a zero check and checks nothing.
 const CALL_ROWS: Row[] = [
+  want(ts('UsedInLocal', 'const h = safediv(c, 2n); this.c = c;', 'c', FED), callSentence('safediv')),
+  want(ts('UsedAsArgument', 'this.check(safediv(1n, this.c));', 'c', { members: '  private check(v: bigint): void { let w = v; w = w + 1n; }' }), callSentence('safediv')),
+  want(ts('NestedCall', 'const h = abs(safemod(this.c, 2n));', 'c'), callSentence('safemod')),
+  want(ts('UsedInCondition', 'if (safediv(1n, this.c) > 0n) { let t = 1n; }', 'c'), callSentence('safediv')),
+  want(ts('UsedInLoopBody', 'for (let i = 0n; i < 2n; i++) { const t = safediv(i, this.c); }', 'c'), callSentence('safediv')),
+  want(ts('UsedInLoopStart', 'for (let i = abs(1n); i < 2n; i++) { let t = i; }', 'c'), callSentence('abs'), { zig: LOOP_START }),
+  want(ts('UsedInArray', 'const a = [safediv(1n, this.c)];', 'c'), callSentence('safediv')),
+  want(ts('UsedInSuper', 'this.c = c;', 'c', { ...FED, sup: 'abs(c)' }), callSentence('abs')),
+  want(ts('ReturnedByHelper', 'const h = this.half();', 'c', { members: '  private half(): bigint { return safediv(this.c, 2n); }' }), callSentence('safediv')),
+  want(ts('Conversion', "const b = toByteString('00');", 'c'), callSentence('toByteString')),
+  want(ts('StateScript', 'const s = this.getStateScript();', 'c'), callSentence('getStateScript')),
+  want(sol('SolUsed', 'int h = safediv(1, _k);'), callSentence('safediv')),
+  want(java('JavaUsed', 'Bigint h = safediv(Bigint.ONE, k);'), callSentence('safediv')),
+  want(java('JavaMethodSpelling', 'Bigint h = k.abs();'), callSentence('abs')),
+  want(zig('ZigUsed', 'const h = runar.safediv(1, k); _ = h; return .{ .k = k };'), callSentence('safediv')),
   want(ts('Safediv', 'safediv(1n, c); this.c = c;', 'c', FED), callSentence('safediv')),
   want(ts('Safemod', 'if (1n > 0n) { safemod(1n, this.c); }', 'c'), callSentence('safemod')),
   want(ts('NegatedCheck', '!within(this.c, 0n, 5n);', 'c'), callSentence('within')),
@@ -501,7 +517,7 @@ const CONTROLS: Array<{ id: string; ext: string; source: string; hex: string }> 
   {
     ...tsControl(
       'Locals',
-      'k: bigint) { super(k); let t = 1n; t = safediv(k, 2n); if (k > 1n) { let k = 3n; k = 4n + t; } this.check(k); this.k = k;',
+      'k: bigint) { super(k); let t = 1n; t = k / 2n; if (k > 1n) { let k = 3n; k = 4n + t; } this.check(k); this.k = k;',
       '  private check(v: bigint): void { let w = v; w = w + 1n; }\n',
     ),
     hex: BAKED,

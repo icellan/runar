@@ -22,8 +22,8 @@
  * An `assert` reached from the constructor is reported too: it does not check the
  * deployment arguments.
  *
- * A built-in called for its effect only (`safediv(1n, k);`) is reported too: it
- * looks like a check and checks nothing.
+ * A call to any other built-in is reported too, whether or not its value is used:
+ * `safediv(1n, k)` looks like a zero check and checks nothing.
  *
  * The rule and the sentences are identical in all seven tiers.
  */
@@ -63,9 +63,6 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
   /** Set while a called method is walked: its writes are reported at the call. */
   let callLoc: SourceLocation | null = null;
 
-  /** Set in an expression statement, outside the arguments of a call. */
-  let discarded = false;
-
   const write = (target: Expression, names: ReadonlySet<string>, loc: SourceLocation): void => {
     let t = target;
     while (t.kind === 'index_access') t = t.object;
@@ -95,15 +92,11 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
         if (name !== null && c.kind !== 'identifier' && OUTPUT_INTRINSICS.has(name)) {
           out.push({ kind: 'output', name, loc: callLoc ?? loc });
         }
-        if (discarded && c.kind === 'identifier' && c.name !== 'super' && c.name !== 'assert' && !methods.has(c.name)) {
-          out.push({ kind: 'call', name: c.name, loc: callLoc ?? loc });
-        }
+        const builtin = c.kind === 'identifier' ? c.name !== 'super' && c.name !== 'assert' : name === 'getStateScript';
+        if (builtin && name !== null && !methods.has(name)) out.push({ kind: 'call', name, loc: callLoc ?? loc });
         if (c.kind === 'identifier' && c.name === 'assert') out.push({ kind: 'assert', name: c.name, loc: callLoc ?? loc });
         expr(c, names, loc);
-        const outer = discarded;
-        discarded = false;
         for (const a of e.args) expr(a, names, loc);
-        discarded = outer;
         break;
       }
       case 'member_expr':
@@ -137,7 +130,8 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
         const handled = prop !== null
           && (isParam(s.value, paramNames, names) || (!initialized.has(prop) && !paramFed.has(prop)));
         if (!handled) write(s.target, names, loc);
-        expr(s.target, names, loc);
+        // A call as the target (`abs(a) = 5n`) is refused by the type checker.
+        if (s.target.kind !== 'call_expr') expr(s.target, names, loc);
         expr(s.value, names, loc);
         break;
       }
@@ -158,9 +152,7 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
         if (s.value) expr(s.value, names, loc);
         break;
       case 'expression_statement':
-        discarded = true;
         expr(s.expression, names, loc);
-        discarded = false;
         break;
     }
   };

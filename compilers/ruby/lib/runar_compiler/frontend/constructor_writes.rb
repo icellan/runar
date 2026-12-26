@@ -21,8 +21,8 @@
 # An `assert` reached from the constructor is reported too: it does not check the
 # deployment arguments.
 #
-# A built-in called for its effect only (`safediv(1n, k);`) is reported too: it
-# looks like a check and checks nothing.
+# A call to any other built-in is reported too, whether or not its value is used:
+# `safediv(1n, k)` looks like a zero check and checks nothing.
 #
 # The rule and the sentences are identical in all seven tiers.
 
@@ -57,7 +57,7 @@ module RunarCompiler
 
       def self.call_message(name)
         "The constructor's call to '#{name}' would be ignored: the constructor body is not compiled " \
-          "into the locking script, so the call checks nothing. Check the deployment arguments before " \
+          "into the locking script, so the call has no effect. Compute or check the value before " \
           "deploying, or make the call in a public method."
       end
 
@@ -80,8 +80,6 @@ module RunarCompiler
         @calls = []
         # Set while a called method is walked: its writes are reported at the call.
         @call_loc = nil
-        # Set in an expression statement, outside the arguments of a call.
-        @discarded = false
       end
 
       def find
@@ -122,17 +120,10 @@ module RunarCompiler
         @out << [ASSERT_MESSAGE, @call_loc || loc]
       end
 
-      def discarded_call(name, loc)
-        return if !@discarded || %w[super assert].include?(name) || @methods.key?(name)
+      def builtin_call(name, loc)
+        return if %w[super assert].include?(name) || @methods.key?(name)
 
         @out << [self.class.call_message(name), @call_loc || loc]
-      end
-
-      def arguments(args, names, loc)
-        outer = @discarded
-        @discarded = false
-        (args || []).each { |a| expr(a, names, loc) }
-        @discarded = outer
       end
 
       def output(name, loc)
@@ -153,19 +144,21 @@ module RunarCompiler
           case e.callee
           when Identifier
             call(e.callee.name, loc)
-            discarded_call(e.callee.name, loc)
+            builtin_call(e.callee.name, loc)
             assertion(loc) if e.callee.name == "assert"
           when PropertyAccessExpr, MemberExpr
             call(e.callee.property, loc)
             output(e.callee.property, loc)
+            builtin_call(e.callee.property, loc) if e.callee.property == "getStateScript"
           end
           expr(e.callee, names, loc)
-          arguments(e.args, names, loc)
+          (e.args || []).each { |a| expr(a, names, loc) }
         when MethodCallExpr
           call(e.method, loc)
           output(e.method, loc)
+          builtin_call(e.method, loc) if e.method == "getStateScript"
           expr(e.object, names, loc)
-          arguments(e.args, names, loc)
+          (e.args || []).each { |a| expr(a, names, loc) }
         when MemberExpr
           expr(e.object, names, loc)
         when TernaryExpr
@@ -186,7 +179,8 @@ module RunarCompiler
                   (param?(stmt.value, names) ||
                    (!@initialized.include?(stmt.target.property) && !@param_fed.include?(stmt.target.property)))
         write(stmt.target, names, loc) unless handled
-        expr(stmt.target, names, loc)
+        # A call as the target (`abs(a) = 5n`) is refused by the type checker.
+        expr(stmt.target, names, loc) unless stmt.target.is_a?(CallExpr) || stmt.target.is_a?(MethodCallExpr)
         expr(stmt.value, names, loc)
       end
 
@@ -211,9 +205,7 @@ module RunarCompiler
         when ReturnStmt
           expr(stmt.value, names, stmt.source_location)
         when ExpressionStmt
-          @discarded = true
           expr(stmt.expr, names, stmt.source_location)
-          @discarded = false
         when AssertStmt
           assertion(stmt.source_location)
           expr(stmt.condition, names, stmt.source_location)

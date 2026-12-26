@@ -21,8 +21,8 @@
 //! An `assert` reached from the constructor is reported too: it does not check the
 //! deployment arguments.
 //!
-//! A built-in called for its effect only (`safediv(1n, k);`) is reported too: it
-//! looks like a check and checks nothing.
+//! A call to any other built-in is reported too, whether or not its value is used:
+//! `safediv(1n, k)` looks like a zero check and checks nothing.
 //!
 //! The rule and the sentences are identical in all seven tiers.
 
@@ -58,7 +58,7 @@ pub const ASSERT_MESSAGE =
 /// The argument is the built-in that is called.
 pub const CALL_FMT =
     "The constructor's call to '{s}' would be ignored: the constructor body is not compiled into the locking script, " ++
-    "so the call checks nothing. Check the deployment arguments before deploying, or make the call in a public method.";
+    "so the call has no effect. Compute or check the value before deploying, or make the call in a public method.";
 
 pub const Kind = enum { write, output, assertion, call };
 
@@ -78,8 +78,6 @@ const Finder = struct {
     /// Set while a called method is walked: its writes are reported at the call
     /// and a bare name in it is never the constructor's.
     call: ?Write = null,
-    /// Set in an expression statement, outside the arguments of a call.
-    discarded: bool = false,
 
     fn isParam(self: *const Finder, name: []const u8) bool {
         for (self.contract.constructor.params) |p| {
@@ -141,20 +139,12 @@ const Finder = struct {
         try self.out.append(self.allocator, .{ .kind = .assertion, .name = "assert", .loc = if (self.call) |c| c.loc else loc });
     }
 
-    /// A built-in whose value the statement throws away.
-    fn discardedCall(self: *Finder, name: []const u8, loc: ?SourceLocation) Allocator.Error!void {
-        if (!self.discarded or std.mem.eql(u8, name, "super") or std.mem.eql(u8, name, "assert")) return;
+    fn builtinCall(self: *Finder, name: []const u8, loc: ?SourceLocation) Allocator.Error!void {
+        if (std.mem.eql(u8, name, "super") or std.mem.eql(u8, name, "assert")) return;
         for (self.contract.methods) |m| {
             if (std.mem.eql(u8, m.name, name)) return;
         }
         try self.out.append(self.allocator, .{ .kind = .call, .name = name, .loc = if (self.call) |c| c.loc else loc });
-    }
-
-    fn arguments(self: *Finder, args: []const Expression, loc: ?SourceLocation) Allocator.Error!void {
-        const outer = self.discarded;
-        self.discarded = false;
-        for (args) |a| try self.expr(a, loc);
-        self.discarded = outer;
     }
 
     fn called(self: *Finder, name: []const u8, loc: ?SourceLocation) Allocator.Error!void {
@@ -186,13 +176,14 @@ const Finder = struct {
             .unary_op => |u| try self.expr(u.operand, loc),
             .call => |c| {
                 try self.called(c.callee, loc);
-                try self.discardedCall(c.callee, loc);
+                try self.builtinCall(c.callee, loc);
                 if (std.mem.eql(u8, c.callee, "assert")) try self.asserted(loc);
-                try self.arguments(c.args, loc);
+                for (c.args) |a| try self.expr(a, loc);
             },
             .method_call => |mc| {
                 try self.called(mc.method, loc);
-                try self.arguments(mc.args, loc);
+                if (std.mem.eql(u8, mc.method, "getStateScript")) try self.builtinCall(mc.method, loc);
+                for (mc.args) |a| try self.expr(a, loc);
             },
             .ternary => |t| {
                 try self.expr(t.condition, loc);
@@ -245,11 +236,7 @@ const Finder = struct {
                 try self.block(f.body, false);
                 self.locals.shrinkRetainingCapacity(mark);
             },
-            .expr_stmt => |e| {
-                self.discarded = true;
-                try self.expr(e.expr, e.source_loc);
-                self.discarded = false;
-            },
+            .expr_stmt => |e| try self.expr(e.expr, e.source_loc),
             .assert_stmt => |a| {
                 try self.asserted(a.source_loc);
                 try self.expr(a.condition, a.source_loc);

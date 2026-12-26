@@ -114,8 +114,8 @@ export class Neg extends StatefulSmartContract {
 `,
   },
   {
-    target: 'so the call checks nothing',
-    name: 'constructor-discarded-call',
+    target: 'so the call has no effect',
+    name: 'constructor-builtin-call',
     source: `import { StatefulSmartContract, assert, safediv } from 'runar-lang';
 
 export class Neg extends StatefulSmartContract {
