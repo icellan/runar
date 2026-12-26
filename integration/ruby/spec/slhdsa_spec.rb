@@ -4,11 +4,8 @@
 # `verifySLHDSA_SHA2_128s` builtin standalone (without the ECDSA hybrid
 # wrapper covered by sphincs_wallet_spec.rb).
 #
-# Ported from integration/ts and integration/go SLH-DSA tests. The full
-# spend path requires raw-transaction construction with a 7,856-byte
-# signature; this spec covers the compile-and-deploy half so a
-# regression in the SLH-DSA codegen module is caught at the SDK level
-# without committing the test suite to maintaining a Ruby SLH-DSA signer.
+# The spend leg signs with Runar::SLHDSA (the SDK's own signer) and makes the
+# node execute the ~188 KB verifier.
 
 require 'spec_helper'
 
@@ -61,5 +58,22 @@ RSpec.describe 'verifySLHDSA_SHA2_128s' do # rubocop:disable RSpec/DescribeClass
     )
     expect(txid).to be_truthy
     expect(txid.length).to eq(64)
+  end
+
+  it 'spends with a valid signature and rejects a tampered one' do
+    params   = Runar::SLHDSA::PARAM_SETS[:sha2_128s]
+    kp       = Runar::SLHDSA.keygen(params)
+    msg_hex  = 'runar slh-dsa integration'.unpack1('H*')
+    sig_hex  = Runar::SLHDSA.sign(params, msg_hex, kp[:sk])
+    provider = create_provider
+    wallet   = create_funded_wallet(provider)
+
+    artifact = compile_source_slhdsa(SLHDSA_INLINE_SOURCE, 'SlhDsaVerify.runar.ts')
+    contract = Runar::SDK::RunarContract.new(artifact, [kp[:pk]])
+    contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: 50_000))
+
+    expect_only_change_rejected(provider, bad: flip_bit(sig_hex, 500), good: sig_hex) do |sig|
+      contract.call('verify', [msg_hex, sig], provider, wallet[:signer])
+    end
   end
 end

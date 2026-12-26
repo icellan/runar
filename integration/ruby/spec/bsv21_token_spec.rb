@@ -41,4 +41,19 @@ RSpec.describe 'BSV21Token' do # rubocop:disable RSpec/DescribeClass
     expect(call_txid).to be_truthy
     expect(call_txid.length).to eq(64)
   end
+
+  it 'rejects an unlock signed by a non-owner' do
+    provider = create_provider
+    owner    = create_funded_wallet(provider)
+    stranger = create_funded_wallet(provider)
+
+    artifact = compile_contract('examples/ts/bsv21-token/BSV21Token.runar.ts')
+    contract = Runar::SDK::RunarContract.new(artifact, [owner[:pub_key_hash]])
+    contract.deploy(provider, owner[:signer], Runar::SDK::DeployOptions.new(satoshis: 5000))
+
+    # hash160(pubKey) differs, so the node refuses; the owner then unlocks the same UTXO.
+    expect_only_change_rejected(provider, bad: stranger[:signer], good: owner[:signer]) do |signer|
+      contract.call('unlock', [nil, nil], provider, signer)
+    end
+  end
 end

@@ -288,6 +288,58 @@ module IntegrationHelpers
   end
 
   # ---------------------------------------------------------------------------
+  # Hybrid-wallet spend helper
+  # ---------------------------------------------------------------------------
+
+  # Deploy a hybrid wallet and build the ECDSA-signed transaction that spends it.
+  #
+  # The hybrid wallets (P256Wallet, P384Wallet, PostQuantumWallet,
+  # SPHINCSWallet) lock to (hash160(ecdsaPubKey), hash160(second_pk)) and need a
+  # second signature over the ECDSA signature bytes. contract.call cannot drive
+  # that: it only produces the ECDSA signature after the other arguments are
+  # fixed. So the spend is built by hand: one input (the contract UTXO), one
+  # P2PKH output. The unlocking script is not part of the BIP-143 preimage, so
+  # the ECDSA signature stays valid whatever +unlock+ attaches.
+  #
+  # @param source        [String] contract path relative to PROJECT_ROOT
+  # @param second_pk_hex [String] the second scheme's public key
+  # @return [Array(String, Proc)] the ECDSA signature hex, and unlock.call(sig_hex)
+  #   giving the transaction hex that carries
+  #   <secondSig> <second_pk> <ecdsaSig> <ecdsaPubKey>
+  def deploy_hybrid_and_sign(provider, wallet, source, second_pk_hex, satoshis: 50_000)
+    contract = Runar::SDK::RunarContract.new(
+      compile_contract(source), [wallet[:pub_key_hash], hash160([second_pk_hex].pack('H*'))]
+    )
+    contract.deploy(provider, wallet[:signer], Runar::SDK::DeployOptions.new(satoshis: satoshis))
+    utxo = contract.get_utxo
+
+    receiver = "76a914#{wallet[:pub_key_hash]}88ac"
+    unsigned = [
+      '01000000', '01',
+      [utxo.txid].pack('H*').reverse.unpack1('H*'), [utxo.output_index].pack('V').unpack1('H*'),
+      '00', 'ffffffff',
+      '01', [satoshis - 1_000].pack('Q<').unpack1('H*'), '19', receiver,
+      '00000000'
+    ].join
+    ecdsa_sig = wallet[:signer].sign(unsigned, 0, utxo.script, utxo.satoshis)
+
+    unlock = lambda do |second_sig_hex|
+      pushes = [second_sig_hex, second_pk_hex, ecdsa_sig, wallet[:pub_key_hex]]
+      Runar::SDK.insert_unlocking_script(
+        unsigned, 0, pushes.map { |h| Runar::SDK::State.encode_push_data(h) }.join
+      )
+    end
+    [ecdsa_sig, unlock]
+  end
+
+  # +hex+ with the lowest bit of byte +index+ flipped.
+  def flip_bit(hex, index = 0)
+    bytes = [hex].pack('H*').bytes
+    bytes[index] ^= 0x01
+    bytes.pack('C*').unpack1('H*')
+  end
+
+  # ---------------------------------------------------------------------------
   # Provider helper
   # ---------------------------------------------------------------------------
 
