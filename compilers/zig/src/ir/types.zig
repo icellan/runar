@@ -49,6 +49,8 @@ pub const RunarType = enum {
     sig_hash_type, sig_hash_preimage, rabin_sig, rabin_pub_key, point,
     p256_point, p384_point,
     op_code_type, fixed_array, void, unknown,
+    /// The type of a bare `this`, which nothing accepts.
+    this_ref,
 };
 
 pub const PrimitiveTypeName = enum {
@@ -1219,6 +1221,7 @@ pub fn runarTypeToString(t: RunarType) []const u8 {
         .p256_point => "P256Point", .p384_point => "P384Point",
         .op_code_type => "OpCodeType",
         .fixed_array => "FixedArray", .void => "void", .unknown => "unknown",
+        .this_ref => "<this>",
     };
 }
 

@@ -484,7 +484,7 @@ fn isValidPropertyType(t: RunarType) bool {
         .p256_point, .p384_point,
         .fixed_array,
         => true,
-        .void, .unknown, .op_code_type, .sig_hash_type => false,
+        .void, .unknown, .op_code_type, .sig_hash_type, .this_ref => false,
     };
 }
 

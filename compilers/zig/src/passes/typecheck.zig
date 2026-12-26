@@ -1987,7 +1987,10 @@ const TypeChecker = struct {
             .literal_bool => .boolean,
             .literal_bytes => .byte_string,
             .identifier => |name| {
-                if (std.mem.eql(u8, name, "this")) return .unknown; // sentinel
+                // A bare `this`, also a parameter or local of that name, is `<this>`
+                // in every tier: nothing accepts it. It used to be `.unknown`,
+                // which everything accepts, so `this.count = this;` compiled.
+                if (std.mem.eql(u8, name, "this")) return .this_ref;
                 if (std.mem.eql(u8, name, "super")) return .unknown;
                 if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false")) return .boolean;
                 // The blank identifier. `_ = x` is the Go / Rust / Zig discard idiom and
