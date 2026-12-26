@@ -225,6 +225,7 @@ test {
     _ = @import("tests/helper_write_in_if.zig");
     _ = @import("tests/f0415_ir_loop_step.zig");
     _ = @import("tests/f0387_for_const_body_write.zig");
+    _ = @import("tests/f0319_const_nested_increment.zig");
     _ = @import("tests/f0410_ir_state_call_names.zig");
     _ = @import("tests/f0252_non_receiver_member_read.zig");
     _ = @import("tests/f0254_bare_this_target.zig");

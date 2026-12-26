@@ -6,8 +6,9 @@
 //! parser recorded the declaration kind and nothing ever read it, so
 //! `const s = 1n; s = s + x;` compiled. Refused, with one sentence in all seven
 //! tiers: `x = e` (and the compound forms the parser desugars to it), `x++` /
-//! `++x` / `x--` / `--x`, and a `const` for-initializer, which the loop's own
-//! `i++` then advances (that last one is checked by `parse_ts.zig`'s
+//! `++x` / `x--` / `--x`, as a statement or anywhere inside an expression
+//! (F-0319), located at the enclosing statement, and a `const` for-initializer,
+//! which the loop's own `i++` then advances (that last one is checked by `parse_ts.zig`'s
 //! `parseForStmt`, which still sees the keyword). Element writes (`x[0] = e`)
 //! are not touched. Scoping follows blocks. Runs on the `.runar.ts`, `.runar.rs` and
 //! `.runar.zig` parse results.
@@ -48,15 +49,36 @@ const Walker = struct {
         self.errors.append(self.allocator, f) catch {};
     }
 
+    /// Report every `++` / `--` on a const local in `e`, nested ones included.
     fn checkExpr(self: *Walker, e: types.Expression, loc: ?types.SourceLocation) void {
-        const operand: types.Expression = switch (e) {
-            .increment => |x| x.operand,
-            .decrement => |x| x.operand,
-            else => return,
-        };
+        switch (e) {
+            .increment => |x| self.checkUpdated(x.operand, loc),
+            .decrement => |x| self.checkUpdated(x.operand, loc),
+            .binary_op => |x| {
+                self.checkExpr(x.left, loc);
+                self.checkExpr(x.right, loc);
+            },
+            .unary_op => |x| self.checkExpr(x.operand, loc),
+            .call => |x| for (x.args) |arg| self.checkExpr(arg, loc),
+            .method_call => |x| for (x.args) |arg| self.checkExpr(arg, loc),
+            .ternary => |x| {
+                self.checkExpr(x.condition, loc);
+                self.checkExpr(x.then_expr, loc);
+                self.checkExpr(x.else_expr, loc);
+            },
+            .index_access => |x| {
+                self.checkExpr(x.object, loc);
+                self.checkExpr(x.index, loc);
+            },
+            .array_literal => |elems| for (elems) |elem| self.checkExpr(elem, loc),
+            .literal_int, .literal_bigint, .literal_bool, .literal_bytes, .identifier, .property_access => {},
+        }
+    }
+
+    fn checkUpdated(self: *Walker, operand: types.Expression, loc: ?types.SourceLocation) void {
         switch (operand) {
             .identifier => |name| if (self.isConst(name)) self.report(name, loc),
-            else => {},
+            else => self.checkExpr(operand, loc),
         }
     }
 
@@ -66,8 +88,12 @@ const Walker = struct {
                 if (!a.target_is_property and a.index_target == null and self.isConst(a.target)) {
                     self.report(a.target, a.source_loc);
                 }
+                if (a.index_target) |t| self.checkExpr(.{ .index_access = t }, a.source_loc);
+                self.checkExpr(a.value, a.source_loc);
             },
             .expr_stmt => |s| self.checkExpr(s.expr, s.source_loc),
+            .assert_stmt => |s| self.checkExpr(s.condition, s.source_loc),
+            .return_stmt => |s| if (s.value) |v| self.checkExpr(v, s.source_loc),
             else => {},
         }
     }
@@ -76,9 +102,16 @@ const Walker = struct {
         const mark = self.scope.items.len;
         for (stmts) |stmt| {
             switch (stmt) {
-                .const_decl => |d| self.scope.append(self.allocator, .{ .name = d.name, .mutable = false }) catch {},
-                .let_decl => |d| self.scope.append(self.allocator, .{ .name = d.name, .mutable = true }) catch {},
+                .const_decl => |d| {
+                    self.checkExpr(d.value, d.source_loc);
+                    self.scope.append(self.allocator, .{ .name = d.name, .mutable = false }) catch {};
+                },
+                .let_decl => |d| {
+                    if (d.value) |v| self.checkExpr(v, d.source_loc);
+                    self.scope.append(self.allocator, .{ .name = d.name, .mutable = true }) catch {};
+                },
                 .if_stmt => |s| {
+                    self.checkExpr(s.condition, s.source_loc);
                     self.walk(s.then_body);
                     if (s.else_body) |eb| self.walk(eb);
                 },

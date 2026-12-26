@@ -6,8 +6,9 @@
 //! recorded `mutable: false` for `const` and nothing ever read it, so
 //! `const s = 1n; s = s + x;` compiled. Refused, with one sentence in all
 //! seven tiers: `x = e` (and the compound forms the parser desugars to it),
-//! `x++` / `++x` / `x--` / `--x`, and a `const` for-initializer, which the
-//! loop's own `i++` then advances. Element writes (`x[0] = e`) are not
+//! `x++` / `++x` / `x--` / `--x`, as a statement or anywhere inside an
+//! expression (F-0319), located at the enclosing statement, and a `const`
+//! for-initializer, which the loop's own `i++` then advances. Element writes (`x[0] = e`) are not
 //! touched. Scoping follows blocks. Runs on the `.runar.ts`, `.runar.rs` and
 //! `.runar.zig` parse results, whose parsers record the declaration kind
 //! faithfully: other surfaces spell immutability differently and several
@@ -37,22 +38,54 @@ fn check_target(target: &Expression, scopes: &[Scope], loc: &SourceLocation, out
     }
 }
 
+/// Report every `++` / `--` on a const local in `e`, nested ones included.
 fn check_expr(e: &Expression, scopes: &[Scope], loc: &SourceLocation, out: &mut Vec<Diagnostic>) {
+    let mut visit = |sub: &Expression| check_expr(sub, scopes, loc, out);
     match e {
         Expression::IncrementExpr { operand, .. } | Expression::DecrementExpr { operand, .. } => {
-            check_target(operand, scopes, loc, out)
+            check_target(operand, scopes, loc, out);
+            check_expr(operand, scopes, loc, out);
         }
-        _ => {}
+        Expression::BinaryExpr { left, right, .. } => {
+            visit(left);
+            visit(right);
+        }
+        Expression::UnaryExpr { operand, .. } => visit(operand),
+        Expression::CallExpr { callee, args, .. } => {
+            visit(callee);
+            args.iter().for_each(visit);
+        }
+        Expression::MemberExpr { object, .. } => visit(object),
+        Expression::TernaryExpr { condition, consequent, alternate } => {
+            visit(condition);
+            visit(consequent);
+            visit(alternate);
+        }
+        Expression::IndexAccess { object, index } => {
+            visit(object);
+            visit(index);
+        }
+        Expression::ArrayLiteral { elements } => elements.iter().for_each(visit),
+        Expression::Identifier { .. }
+        | Expression::PropertyAccess { .. }
+        | Expression::BigIntLiteral { .. }
+        | Expression::BoolLiteral { .. }
+        | Expression::ByteStringLiteral { .. } => {}
     }
 }
 
 fn check_simple(stmt: &Statement, scopes: &[Scope], out: &mut Vec<Diagnostic>) {
     match stmt {
-        Statement::Assignment { target, source_location, .. } => {
-            check_target(target, scopes, source_location, out)
+        Statement::Assignment { target, value, source_location } => {
+            check_target(target, scopes, source_location, out);
+            check_expr(target, scopes, source_location, out);
+            check_expr(value, scopes, source_location, out);
         }
         Statement::ExpressionStatement { expression, source_location } => {
             check_expr(expression, scopes, source_location, out)
+        }
+        Statement::ReturnStatement { value: Some(value), source_location } => {
+            check_expr(value, scopes, source_location, out)
         }
         _ => {}
     }
@@ -62,21 +95,25 @@ fn walk(stmts: &[Statement], scopes: &mut Vec<Scope>, out: &mut Vec<Diagnostic>)
     scopes.push(Scope::new());
     for stmt in stmts {
         match stmt {
-            Statement::VariableDecl { name, mutable, .. } => {
+            Statement::VariableDecl { name, mutable, init, source_location, .. } => {
+                check_expr(init, scopes, source_location, out);
                 scopes.last_mut().unwrap().insert(name.clone(), *mutable);
             }
-            Statement::IfStatement { then_branch, else_branch, .. } => {
+            Statement::IfStatement { condition, then_branch, else_branch, source_location } => {
+                check_expr(condition, scopes, source_location, out);
                 walk(then_branch, scopes, out);
                 if let Some(e) = else_branch {
                     walk(e, scopes, out);
                 }
             }
-            Statement::ForStatement { init, update, body, .. } => {
+            Statement::ForStatement { init, condition, update, body, source_location } => {
                 let mut loop_scope = Scope::new();
-                if let Statement::VariableDecl { name, mutable, .. } = init.as_ref() {
+                if let Statement::VariableDecl { name, mutable, init, .. } = init.as_ref() {
+                    check_expr(init, scopes, source_location, out);
                     loop_scope.insert(name.clone(), *mutable);
                 }
                 scopes.push(loop_scope);
+                check_expr(condition, scopes, source_location, out);
                 check_simple(update, scopes, out);
                 walk(body, scopes, out);
                 scopes.pop();

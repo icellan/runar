@@ -10,8 +10,8 @@
 //! diagnostics; a `let` in the body that shadows the loop variable stays
 //! assignable.
 //!
-//! WHAT THEY DO NOT PROVE: `++` / `--` on a `const` inside a larger expression,
-//! which no tier refuses.
+//! WHAT THEY DO NOT PROVE: `++` / `--` on a `const` inside a larger expression
+//! (F-0319, f0319_const_nested_increment.zig).
 
 const std = @import("std");
 const parse_ts = @import("../passes/parse_ts.zig");
