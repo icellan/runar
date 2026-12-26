@@ -157,8 +157,28 @@ module Runar
         collected.any? { |op| VERIFICATION_OPCODES.include?(op[:opcode]) }
       end
 
+      # Split the script at a top-level OP_RETURN, which ends execution: what follows
+      # is data the parser read as opcodes (spec §7.1). The depth rule is the one
+      # Bitcoin SV nodes chunk a script by. The data keeps no control-flow opcode, so
+      # it can follow any path's opcodes and be reported as unreachable.
+      def self.split_at_top_level_return(ops)
+        depth = 0
+        ops.each_with_index do |op, i|
+          case op[:opcode]
+          when 0x6a
+            return [ops[0..i], ops[(i + 1)..].reject { |o| control_flow?(o) }] if depth.zero?
+          when 0x63..0x66 # OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF
+            depth += 1
+          when 0x68
+            depth -= 1
+          end
+        end
+        [ops, []]
+      end
+
       # Top-level path analysis. Returns {paths:, findings:}.
       def self.analyze(ops)
+        ops, data = split_at_top_level_return(ops)
         all_findings = []
 
         match = match_branches(ops)
@@ -175,7 +195,7 @@ module Runar
           # Single linear path.
           collected = ops.reject { |op| control_flow?(op) }
           path_desc = 'linear (no branches)'
-          path_findings, depth = analyze_single_path(collected, path_desc)
+          path_findings, depth = analyze_single_path(collected, path_desc, data)
           all_findings.concat(path_findings)
 
           path = build_path(0, path_desc, [], collected, depth)
@@ -216,7 +236,7 @@ module Runar
           choices = Array.new(num_branches) { |b| b < 31 ? ((combo >> b) & 1) == 1 : false }
           collected = collect_path_opcodes(ops, choices, skip_to)
           desc = describe_path(ops, if_indices, choices)
-          findings, depth = analyze_single_path(collected, desc)
+          findings, depth = analyze_single_path(collected, desc, data)
           per_path_findings.concat(findings)
           paths << build_path(combo, desc, choices, collected, depth)
         end
@@ -259,8 +279,8 @@ module Runar
 
       # Run stack analysis + UNCONDITIONALLY_SUCCEEDS for one path.
       # Returns [findings, stack_depth_at_end].
-      def self.analyze_single_path(collected, path_desc)
-        result = StackAnalyzer.analyze(collected, initial_depth: 0)
+      def self.analyze_single_path(collected, path_desc, data)
+        result = StackAnalyzer.analyze(collected + data, initial_depth: 0)
         findings = result[:findings].map do |f|
           f.merge(path: path_desc)
         end

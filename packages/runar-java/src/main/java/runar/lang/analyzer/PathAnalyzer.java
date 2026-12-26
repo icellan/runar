@@ -54,7 +54,50 @@ final class PathAnalyzer {
         }
     }
 
-    static PathResult analyze(List<OpStep> ops) {
+    /**
+     * Split the script at a top-level OP_RETURN, which ends execution: what follows
+     * is data the parser read as opcodes (spec §7.1). The depth rule is the one
+     * Bitcoin SV nodes chunk a script by. The data keeps no control-flow opcode, so
+     * it can follow any path's opcodes and be reported as unreachable.
+     *
+     * @return the opcodes up to and including the OP_RETURN, then the data
+     */
+    private static List<List<OpStep>> splitAtTopLevelReturn(List<OpStep> ops) {
+        int depth = 0;
+        for (int i = 0; i < ops.size(); i++) {
+            int b = ops.get(i).opcode;
+            if (b == Opcodes.OP_RETURN && depth == 0) {
+                return List.of(ops.subList(0, i + 1), withoutControlFlow(ops.subList(i + 1, ops.size())));
+            }
+            // OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF.
+            if (b >= 0x63 && b <= 0x66) depth++;
+            else if (b == Opcodes.OP_ENDIF) depth--;
+        }
+        return List.of(ops, List.of());
+    }
+
+    private static List<OpStep> withoutControlFlow(List<OpStep> ops) {
+        List<OpStep> out = new ArrayList<>();
+        for (OpStep op : ops) {
+            int b = op.opcode;
+            if (b == Opcodes.OP_IF || b == Opcodes.OP_NOTIF
+                || b == Opcodes.OP_ELSE || b == Opcodes.OP_ENDIF) continue;
+            out.add(op);
+        }
+        return out;
+    }
+
+    /** Stack analysis of a path's opcodes followed by the unreachable data. */
+    private static StackAnalyzer.LinearResult analyzeStack(List<OpStep> collected, List<OpStep> data) {
+        List<OpStep> all = new ArrayList<>(collected);
+        all.addAll(data);
+        return StackAnalyzer.analyze(all, 0);
+    }
+
+    static PathResult analyze(List<OpStep> allOps) {
+        List<List<OpStep>> split = splitAtTopLevelReturn(allOps);
+        List<OpStep> ops = split.get(0);
+        List<OpStep> data = split.get(1);
         List<Finding> findings = new ArrayList<>();
         List<Branch> branches = new ArrayList<>();
         List<Frame> stack = new ArrayList<>();
@@ -121,14 +164,8 @@ final class PathAnalyzer {
 
         int numBranches = ifIndices.size();
         if (numBranches == 0) {
-            List<OpStep> collected = new ArrayList<>();
-            for (OpStep op : ops) {
-                int b = op.opcode;
-                if (b == Opcodes.OP_IF || b == Opcodes.OP_NOTIF
-                    || b == Opcodes.OP_ELSE || b == Opcodes.OP_ENDIF) continue;
-                collected.add(op);
-            }
-            StackAnalyzer.LinearResult lr = StackAnalyzer.analyze(collected, 0);
+            List<OpStep> collected = withoutControlFlow(ops);
+            StackAnalyzer.LinearResult lr = analyzeStack(collected, data);
             String desc = "linear (no branches)";
             for (Finding f : lr.findings) {
                 findings.add(f.withPath(desc));
@@ -172,7 +209,7 @@ final class PathAnalyzer {
             }
             String desc = describePath(ops, ifIndices, choices);
             List<OpStep> collected = collectPathOpcodes(ops, choices, skipTo);
-            StackAnalyzer.LinearResult lr = StackAnalyzer.analyze(collected, 0);
+            StackAnalyzer.LinearResult lr = analyzeStack(collected, data);
             for (Finding f : lr.findings) {
                 perPathFindings.add(f.withPath(desc));
             }

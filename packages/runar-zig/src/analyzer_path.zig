@@ -31,7 +31,10 @@ pub const PathAnalysisResult = struct {
 };
 
 /// Spec §7. Caller owns returned slices + their owned strings.
-pub fn analyzePaths(allocator: std.mem.Allocator, ops: []const Opcode) !PathAnalysisResult {
+pub fn analyzePaths(allocator: std.mem.Allocator, all: []const Opcode) !PathAnalysisResult {
+    const ops = all[0..topLevelReturnEnd(all)];
+    const data = try collectLinearOpcodes(allocator, all[ops.len..]);
+    defer allocator.free(data);
     var findings = std.ArrayList(Finding).empty;
     errdefer {
         for (findings.items) |f| f.deinit(allocator);
@@ -132,7 +135,7 @@ pub fn analyzePaths(allocator: std.mem.Allocator, ops: []const Opcode) !PathAnal
         const choices = try allocator.alloc(bool, 0);
         const collected = try collectLinearOpcodes(allocator, ops);
         defer allocator.free(collected);
-        const linres = try stack_mod.analyzeStackLinear(allocator, collected, 0);
+        const linres = try analyzePathStack(allocator, collected, data);
         // Attach linres.findings with path field set.
         try appendPathFindings(allocator, &findings, linres, desc);
         defer allocator.free(linres.findings); // findings transferred individually
@@ -213,7 +216,7 @@ pub fn analyzePaths(allocator: std.mem.Allocator, ops: []const Opcode) !PathAnal
             errdefer allocator.free(desc);
             const collected = try collectBranchedOpcodes(allocator, ops, skip_to, choices);
             defer allocator.free(collected);
-            const linres = try stack_mod.analyzeStackLinear(allocator, collected, 0);
+            const linres = try analyzePathStack(allocator, collected, data);
             try appendPathFindings(allocator, &findings, linres, desc);
             allocator.free(linres.findings);
             try maybeAppendUnconditionallySucceeds(allocator, &findings, collected, desc);
@@ -279,6 +282,30 @@ pub fn analyzePaths(allocator: std.mem.Allocator, ops: []const Opcode) !PathAnal
         .paths = try paths.toOwnedSlice(allocator),
         .findings = try findings.toOwnedSlice(allocator),
     };
+}
+
+/// Index just past a top-level OP_RETURN, or `ops.len`. That OP_RETURN ends
+/// execution: what follows is data the parser read as opcodes (spec §7.1). The
+/// depth rule is the one Bitcoin SV nodes chunk a script by.
+fn topLevelReturnEnd(ops: []const Opcode) usize {
+    var depth: i64 = 0;
+    for (ops, 0..) |op, i| {
+        switch (op.opcode) {
+            0x6a => if (depth == 0) return i + 1,
+            0x63...0x66 => depth += 1, // OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF
+            0x68 => depth -= 1,
+            else => {},
+        }
+    }
+    return ops.len;
+}
+
+/// Stack analysis of a path's opcodes followed by the data after a top-level
+/// OP_RETURN, which is reported as unreachable.
+fn analyzePathStack(allocator: std.mem.Allocator, collected: []const Opcode, data: []const Opcode) !stack_mod.LinearResult {
+    const both = try std.mem.concat(allocator, Opcode, &.{ collected, data });
+    defer allocator.free(both);
+    return stack_mod.analyzeStackLinear(allocator, both, 0);
 }
 
 /// Collect linear opcodes — strip IF/NOTIF/ELSE/ENDIF.
@@ -469,4 +496,32 @@ test "deeply nested branches do not overflow the stack" {
     try std.testing.expectEqual(@as(usize, 256), result.paths.len);
     try std.testing.expectEqual(@as(i64, 1), @as(i64, result.paths[0].stack_depth_at_end));
     try std.testing.expectEqual(@as(i64, 0), @as(i64, result.paths[1].stack_depth_at_end));
+}
+
+// F-0481 (CL-BUG-459): everything after a top-level OP_RETURN is data, never
+// executed, but OP_IF/OP_ENDIF and OP_CHECKSIG were looked for in it.
+// Proves: control flow and signature opcodes there do not count, and an
+// OP_RETURN inside an OP_IF does not end the script.
+test "bytes after a top-level OP_RETURN are data" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parser = @import("analyzer_script_parser.zig");
+    const Case = struct { hex: []const u8, paths: usize, sig: bool };
+    for ([_]Case{
+        .{ .hex = "51ac6a63", .paths = 1, .sig = true },
+        .{ .hex = "6a68", .paths = 1, .sig = false },
+        .{ .hex = "6a67", .paths = 1, .sig = false },
+        .{ .hex = "51635168ac6a6363", .paths = 2, .sig = true },
+        .{ .hex = "516a635168", .paths = 1, .sig = false },
+        .{ .hex = "516aac", .paths = 1, .sig = false },
+        .{ .hex = "636a63", .paths = 0, .sig = false }, // unbalanced
+        .{ .hex = "636a68ac", .paths = 2, .sig = true },
+    }) |c| {
+        const result = try analyzePaths(a, try parser.parseScript(a, c.hex));
+        try std.testing.expectEqual(c.paths, result.paths.len);
+        if (c.paths > 0) try std.testing.expectEqual(c.sig, result.paths[0].has_check_sig);
+    }
+    const unreachable_op = try analyzePaths(a, try parser.parseScript(a, "516aac"));
+    try std.testing.expectEqual(types.Code.UNREACHABLE_AFTER_RETURN, unreachable_op.findings[0].code);
 }

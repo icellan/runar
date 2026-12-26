@@ -28,7 +28,8 @@ type pathAnalysisResult struct {
 }
 
 // analyzePaths implements §7.
-func analyzePaths(ops []Opcode) pathAnalysisResult {
+func analyzePaths(all []Opcode) pathAnalysisResult {
+	ops, data := splitAtTopLevelReturn(all)
 	var (
 		closed      []branchFrame
 		open        []openFrame
@@ -120,7 +121,7 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 	if numBranches == 0 {
 		// Linear path: collect everything except IF/ELSE/ENDIF.
 		collected := collectLinearOps(ops)
-		linear := analyzeStackLinear(collected, 0)
+		linear := analyzeStackLinear(append(collected[:len(collected):len(collected)], data...), 0)
 		path := ExecutionPath{
 			ID:              0,
 			Description:     "linear (no branches)",
@@ -212,7 +213,7 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		}
 		desc := buildPathDescription(bps, choices)
 		collected := collectPathOps(ops, skipTo, choices)
-		linear := analyzeStackLinear(collected, 0)
+		linear := analyzeStackLinear(append(collected[:len(collected):len(collected)], data...), 0)
 		path := ExecutionPath{
 			ID:              combo,
 			Description:     desc,
@@ -243,6 +244,28 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 	findings = append(findings, bd...)
 
 	return pathAnalysisResult{paths: paths, findings: findings}
+}
+
+// splitAtTopLevelReturn splits the script at a top-level OP_RETURN, which ends execution: what follows
+// is data the parser read as opcodes (spec §7.1). The depth rule is the one
+// Bitcoin SV nodes chunk a script by. The data keeps no control-flow opcode, so
+// it can follow any path's opcodes and be reported as unreachable.
+func splitAtTopLevelReturn(ops []Opcode) (live, data []Opcode) {
+	depth := 0
+	for i, op := range ops {
+		if op.IsRawSpan {
+			continue
+		}
+		switch b := byte(op.Opcode); {
+		case b == opReturn && depth == 0:
+			return ops[:i+1], collectLinearOps(ops[i+1:])
+		case b >= 0x63 && b <= 0x66: // OP_IF, OP_NOTIF, OP_VERIF, OP_VERNOTIF
+			depth++
+		case b == opEndIf:
+			depth--
+		}
+	}
+	return ops, nil
 }
 
 // buildPathDescription renders the §7.3 description string.
