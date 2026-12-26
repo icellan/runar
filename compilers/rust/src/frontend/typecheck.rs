@@ -472,6 +472,11 @@ impl TypeEnv {
         None
     }
 
+    /// How many bindings are empty arrays with no element type yet.
+    fn untyped_arrays(&self) -> usize {
+        self.scopes.iter().flat_map(|s| s.values()).filter(|t| *t == "<unknown>[]").count()
+    }
+
     /// Retype `name` in the scope that binds it.
     fn update(&mut self, name: &str, t: TType) {
         if let Some(scope) = self.scopes.iter_mut().rev().find(|s| s.contains_key(name)) {
@@ -1286,6 +1291,26 @@ terminal (no state mutation)",
                 // what catches an unknown name on the `--ir`-adjacent paths
                 // that skip validation.
                 self.check_statement(update, env);
+                // A use may come before, in the text, the assignment that types an empty
+                // local: a loop body is checked silently until it types no further local,
+                // so the real pass sees what a later iteration sees.
+                let mut untyped = env.untyped_arrays();
+                while untyped > 0 {
+                    let error_count = self.errors.len();
+                    let consumed = self.consumed_values.clone();
+                    let aliases = self.affine_aliases.clone();
+                    env.push_scope();
+                    self.check_statements(body, env);
+                    env.pop_scope();
+                    self.errors.truncate(error_count);
+                    self.consumed_values = consumed;
+                    self.affine_aliases = aliases;
+                    let left = env.untyped_arrays();
+                    if left == untyped {
+                        break;
+                    }
+                    untyped = left;
+                }
                 // F-110: the body runs once per iteration; see
                 // `repeating_loop_scopes`.
                 if repeats {

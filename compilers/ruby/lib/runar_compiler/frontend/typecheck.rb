@@ -810,6 +810,11 @@ module RunarCompiler
         ["", false]
       end
 
+      # How many bindings are empty arrays with no element type yet.
+      def untyped_arrays
+        @scopes.sum { |s| s.values.count("<unknown>[]") }
+      end
+
       # Retype +name+ in the scope that binds it.
       def update(name, type_name)
         i = scope_index_of(name)
@@ -1670,6 +1675,25 @@ module RunarCompiler
           # separately restricts the clause to a unit-step advance; this is the
           # type-level half of the same guard.
           check_statement(stmt.update, env) unless stmt.update.nil?
+          # A use may come before, in the text, the assignment that types an empty
+          # local: a loop body is checked silently until it types no further local,
+          # so the real pass sees what a later iteration sees.
+          untyped = env.untyped_arrays
+          while untyped.positive?
+            error_count = @errors.length
+            consumed = @consumed_values.dup
+            aliases = @affine_aliases.dup
+            env.push_scope
+            check_statements(stmt.body, env)
+            env.pop_scope
+            @errors.slice!(error_count..)
+            @consumed_values = consumed
+            @affine_aliases = aliases
+            left = env.untyped_arrays
+            break if left == untyped
+
+            untyped = left
+          end
           # F-110: the body runs once per iteration; see @repeating_loop_scopes.
           @repeating_loop_scopes.push(loop_scope) if repeats
           check_statements(stmt.body, env)

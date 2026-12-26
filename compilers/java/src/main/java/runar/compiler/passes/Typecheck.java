@@ -268,6 +268,11 @@ public final class Typecheck {
             return null;
         }
 
+        /** How many bindings are empty arrays with no element type yet. */
+        long untypedArrays() {
+            return scopes.stream().flatMap(s -> s.values().stream()).filter("<unknown>[]"::equals).count();
+        }
+
         /** Retype {@code name} in the scope that binds it. */
         void update(String name, String type) {
             for (Map<String, String> scope : scopes) {
@@ -1006,6 +1011,23 @@ public final class Typecheck {
                 // a unit-step advance; this is the type-level half of the same guard.
                 if (f.update() != null) {
                     checkStatement(f.update(), env);
+                }
+                // A use may come before, in the text, the assignment that types an empty
+                // local: a loop body is checked silently until it types no further local,
+                // so the real pass sees what a later iteration sees.
+                for (long untyped = env.untypedArrays(); untyped > 0; ) {
+                    int errorCount = errors.size();
+                    Map<String, Boolean> consumedBeforePass = new HashMap<>(consumed);
+                    Map<String, List<String>> aliasesBeforePass = new HashMap<>(affineAliases);
+                    env.push();
+                    checkStatements(f.body(), env);
+                    env.pop();
+                    errors.subList(errorCount, errors.size()).clear();
+                    consumed = consumedBeforePass;
+                    affineAliases = aliasesBeforePass;
+                    long left = env.untypedArrays();
+                    if (left == untyped) break;
+                    untyped = left;
                 }
                 // F-110: the body runs once per iteration; see repeatingLoopScopes.
                 if (repeats) repeatingLoopScopes.push(loopScope);

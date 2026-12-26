@@ -370,3 +370,27 @@ describe('element type of an array assigned to an empty local (seven tiers)', ()
     }, 900_000);
   }
 });
+
+// Typing the local where it is assigned is not enough in a loop: a use earlier
+// in the body, in the text, sees what the previous iteration assigned.
+const loop = (body: string) => `for (let i = 0n; i < 2n; i++) { ${body} }`;
+const checkQ = 'assert(checkMultiSig([s1], q));';
+
+describe('a loop that reads an empty local before assigning it (seven tiers)', () => {
+  const REFUSED: [string, string, string][] = [
+    ['copied, then this', `let p = []; let q = []; ${loop('q = p; p = [this];')} ${checkQ}`, "got '<this>[]'"],
+    ['copied, then bigint', `let p = []; let q = []; ${loop('q = p; p = [x];')} ${checkQ}`, "got 'bigint[]'"],
+    ['copied through two locals', `let p = []; let r = []; let q = []; ${loop('q = r; r = p; p = [x];')} ${checkQ}`, "got 'bigint[]'"],
+    ['copied in the other if arm', `let p = []; let q = []; ${loop('if (i === 1n) { q = p; } else { p = [this]; }')} ${checkQ}`, "got '<this>[]'"],
+    ['copied in an inner loop', `let p = []; let q = []; ${loop('for (let j = 0n; j < 2n; j++) { q = p; } p = [x];')} ${checkQ}`, "got 'bigint[]'"],
+  ];
+  for (const [name, body, text] of REFUSED) {
+    it(`refuses: ${name}`, () => {
+      expectRefused(put('ts', ts(body)), text);
+    }, 900_000);
+  }
+
+  it('accepts: the same copy of a key', () => {
+    expectOneScript(put('ts', ts(`let p = []; let q = []; ${loop('q = p; p = [this.pk];')} ${checkQ}`)));
+  }, 900_000);
+});

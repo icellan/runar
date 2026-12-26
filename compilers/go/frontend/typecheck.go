@@ -539,6 +539,19 @@ func (e *typeEnv) lookup(name string) (string, bool) {
 	return "", false
 }
 
+// untypedArrays counts the bindings that are empty arrays with no element type yet.
+func (e *typeEnv) untypedArrays() int {
+	n := 0
+	for _, scope := range e.scopes {
+		for _, t := range scope {
+			if t == "<unknown>[]" {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // update retypes name in the scope that binds it.
 func (e *typeEnv) update(name, typ string) {
 	if i := e.scopeIndexOf(name); i >= 0 {
@@ -1322,6 +1335,28 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 		// restricts the clause to a unit-step advance; this is the type-level
 		// half of the same guard.
 		tc.checkStatement(s.Update, env)
+		// A use may come before, in the text, the assignment that types an empty
+		// local: a loop body is checked silently until it types no further local,
+		// so the real pass sees what a later iteration sees.
+		for untyped := env.untypedArrays(); untyped > 0; {
+			errorCount := len(tc.errors)
+			consumed := make(map[string]bool, len(tc.consumedValues))
+			for k, v := range tc.consumedValues {
+				consumed[k] = v
+			}
+			aliases := tc.snapshotAffineAliases()
+			env.pushScope()
+			tc.checkStatements(s.Body, env)
+			env.popScope()
+			tc.errors = tc.errors[:errorCount]
+			tc.consumedValues = consumed
+			tc.affineAliases = aliases
+			left := env.untypedArrays()
+			if left == untyped {
+				break
+			}
+			untyped = left
+		}
 		// F-110: the body runs once per iteration; see repeatingLoopScopes.
 		if repeats {
 			tc.repeatingLoopScopes = append(tc.repeatingLoopScopes, loopScope)

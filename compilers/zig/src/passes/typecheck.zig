@@ -883,6 +883,18 @@ const TypeEnv = struct {
         return null;
     }
 
+    /// How many bindings are empty arrays with no element type yet.
+    fn untypedArrays(self: *const TypeEnv) usize {
+        var n: usize = 0;
+        for (self.scopes.items) |scope| {
+            var it = scope.valueIterator();
+            while (it.next()) |t| {
+                if (t.* == RunarType.arrayOf(.unknown)) n += 1;
+            }
+        }
+        return n;
+    }
+
     /// Retype `name` in the scope that binds it.
     fn update(self: *TypeEnv, name: []const u8, typ: RunarType) void {
         const i = self.scopeIndexOf(name) orelse return;
@@ -1942,6 +1954,16 @@ const TypeChecker = struct {
                 // clause to a unit-step advance; this is the type-level half of
                 // the same guard.
                 if (for_s.update) |u| self.checkStatement(u.*, env);
+                // A use may come before, in the text, the assignment that types an empty
+                // local: a loop body is checked silently until it types no further local,
+                // so the real pass sees what a later iteration sees.
+                var untyped = env.untypedArrays();
+                while (untyped > 0) {
+                    self.checkSilently(for_s.body, env);
+                    const left = env.untypedArrays();
+                    if (left == untyped) break;
+                    untyped = left;
+                }
                 // F-110: the body runs once per iteration; see
                 // `repeating_loop_scopes`. An allocation failure here would
                 // silently drop the guard, so it is reported, not swallowed.
@@ -1989,6 +2011,34 @@ const TypeChecker = struct {
                 }
             },
         }
+    }
+
+    /// Check `body` for the types it gives outer locals only: its errors and
+    /// affine consumption are undone.
+    fn checkSilently(self: *TypeChecker, body: []const Statement, env: *TypeEnv) void {
+        const error_count = self.errors.items.len;
+        const loc_count = self.error_locs.items.len;
+        var consumed = self.consumed_values.clone(self.allocator) catch {
+            self.addError("out of memory tracking affine consumption", .{});
+            return;
+        };
+        var aliases = self.snapshotAffineAliases() orelse {
+            consumed.deinit(self.allocator);
+            return;
+        };
+        env.pushScope() catch {
+            consumed.deinit(self.allocator);
+            freeAliasMap(self.allocator, &aliases);
+            return;
+        };
+        self.checkStatements(body, env);
+        env.popScope();
+        for (self.errors.items[error_count..]) |msg| self.allocator.free(msg);
+        self.errors.shrinkRetainingCapacity(error_count);
+        self.error_locs.shrinkRetainingCapacity(loc_count);
+        self.consumed_values.deinit(self.allocator);
+        self.consumed_values = consumed;
+        self.restoreAffineAliases(aliases);
     }
 
     // ------------------------------------------------------------------

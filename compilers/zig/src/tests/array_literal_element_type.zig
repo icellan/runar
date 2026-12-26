@@ -64,6 +64,11 @@ test "array literal: an empty local takes the type of the array assigned to it" 
     try expectFirstError("let p = []; p = [this.pk]; assert(checkMultiSig([s1], p));", null);
 }
 
+test "array literal: a loop use before the assignment sees the assigned type" {
+    try expectFirstError("let p = []; let q = []; for (let i = 0n; i < 2n; i++) { q = p; p = [x]; } assert(checkMultiSig([s1], q));", "argument 2 of checkMultiSig(): expected 'PubKey[]', got 'bigint[]'");
+    try expectFirstError("let p = []; let q = []; for (let i = 0n; i < 2n; i++) { q = p; p = [this.pk]; } assert(checkMultiSig([s1], q));", null);
+}
+
 test "this cannot be indexed" {
     try expectFirstError("const y = this[0];", "Cannot index a value of type '<this>'");
 }

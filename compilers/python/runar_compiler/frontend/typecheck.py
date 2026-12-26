@@ -802,6 +802,10 @@ class _TypeEnv:
                 return scope[name], True
         return "", False
 
+    def untyped_arrays(self) -> int:
+        """How many bindings are empty arrays with no element type yet."""
+        return sum(t == "<unknown>[]" for s in self._scopes for t in s.values())
+
     def update(self, name: str, typ: str) -> None:
         """Retype ``name`` in the scope that binds it."""
         i = self.scope_index_of(name)
@@ -1420,6 +1424,24 @@ class _TypeChecker:
             # validator.py separately restricts the clause to a unit-step
             # advance; this is the type-level half of the same guard.
             self._check_statement(stmt.update, env)
+            # A use may come before, in the text, the assignment that types an empty
+            # local: a loop body is checked silently until it types no further local,
+            # so the real pass sees what a later iteration sees.
+            untyped = env.untyped_arrays()
+            while untyped > 0:
+                error_count = len(self.errors)
+                consumed = dict(self.consumed_values)
+                aliases = dict(self.affine_aliases)
+                env.push_scope()
+                self._check_statements(stmt.body, env)
+                env.pop_scope()
+                del self.errors[error_count:]
+                self.consumed_values = consumed
+                self.affine_aliases = aliases
+                left = env.untyped_arrays()
+                if left == untyped:
+                    break
+                untyped = left
             # F-110: the body runs once per iteration; see
             # ``_repeating_loop_scopes``.
             if repeats:
