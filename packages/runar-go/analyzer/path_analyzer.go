@@ -47,9 +47,13 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		case opElse:
 			if len(open) == 0 {
 				structErrs = append(structErrs, Finding{
-					Severity: SeverityError,
-					Code:     "UNBALANCED_IF_ENDIF",
-					Message:  "OP_ELSE without matching OP_IF",
+					Severity:  SeverityError,
+					Code:      "UNBALANCED_IF_ENDIF",
+					Message:   "OP_ELSE without matching OP_IF",
+					Offset:    op.Offset,
+					HasOffset: true,
+					Opcode:    op.Name,
+					HasOpcode: true,
 				})
 				continue
 			}
@@ -57,9 +61,13 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		case opEndIf:
 			if len(open) == 0 {
 				structErrs = append(structErrs, Finding{
-					Severity: SeverityError,
-					Code:     "UNBALANCED_IF_ENDIF",
-					Message:  "OP_ENDIF without matching OP_IF",
+					Severity:  SeverityError,
+					Code:      "UNBALANCED_IF_ENDIF",
+					Message:   "OP_ENDIF without matching OP_IF",
+					Offset:    op.Offset,
+					HasOffset: true,
+					Opcode:    op.Name,
+					HasOpcode: true,
 				})
 				continue
 			}
@@ -82,9 +90,13 @@ func analyzePaths(ops []Opcode) pathAnalysisResult {
 		}
 		offset := ops[frame.ifIndex].Offset
 		structErrs = append(structErrs, Finding{
-			Severity: SeverityError,
-			Code:     "UNBALANCED_IF_ENDIF",
-			Message:  fmt.Sprintf("%s at offset %d has no matching OP_ENDIF", opName, offset),
+			Severity:  SeverityError,
+			Code:      "UNBALANCED_IF_ENDIF",
+			Message:   fmt.Sprintf("%s at offset %d has no matching OP_ENDIF", opName, offset),
+			Offset:    offset,
+			HasOffset: true,
+			Opcode:    opName,
+			HasOpcode: true,
 		})
 	}
 

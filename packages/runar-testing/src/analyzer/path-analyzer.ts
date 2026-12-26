@@ -254,7 +254,9 @@ export function analyzePaths(
     );
 
     const stackResult = analyzeStackLinear(pathOpcodes);
-    findings.push(...stackResult.findings);
+    for (const f of stackResult.findings) {
+      findings.push({ ...f, path: 'linear (no branches)' });
+    }
 
     const hasCheckSig = pathOpcodes.some((op) => isCheckSigOpcode(op));
 
