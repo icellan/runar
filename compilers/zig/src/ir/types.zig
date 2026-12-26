@@ -44,13 +44,31 @@ pub const CompilerDiagnostic = struct {
 // Layer 1: AST Types (output of Pass 1: Parse) — maps to runar-ast.ts
 // ============================================================================
 
-pub const RunarType = enum {
+pub const RunarType = enum(u8) {
     bigint, boolean, byte_string, pub_key, sig, addr, sha256, ripemd160,
     sig_hash_type, sig_hash_preimage, rabin_sig, rabin_pub_key, point,
     p256_point, p384_point,
     op_code_type, fixed_array, void, unknown,
     /// The type of a bare `this`, which nothing accepts.
     this_ref,
+    /// `T[]`, the type of an array literal: the element's value plus
+    /// `array_step` per level. It has no tag name; use `arrayOf` / `elementOf`.
+    _,
+
+    const array_step = 32;
+    const max_array_depth = 7;
+
+    /// `elem[]`. Past `max_array_depth` levels the type is left as it is.
+    pub fn arrayOf(elem: RunarType) RunarType {
+        const v = @intFromEnum(elem);
+        if (v >= array_step * max_array_depth) return elem;
+        return @enumFromInt(v + array_step);
+    }
+
+    pub fn elementOf(self: RunarType) ?RunarType {
+        const v = @intFromEnum(self);
+        return if (v >= array_step) @enumFromInt(v - array_step) else null;
+    }
 };
 
 pub const PrimitiveTypeName = enum {
@@ -1222,8 +1240,29 @@ pub fn runarTypeToString(t: RunarType) []const u8 {
         .op_code_type => "OpCodeType",
         .fixed_array => "FixedArray", .void => "void", .unknown => "unknown",
         .this_ref => "<this>",
+        _ => array_type_names[@intFromEnum(t)],
     };
 }
+
+/// The spelling of every array type, as the TypeScript tier writes it.
+const array_type_names = blk: {
+    @setEvalBranchQuota(20000);
+    var names: [256][]const u8 = @splat("");
+    var v: usize = RunarType.array_step;
+    while (v < names.len) : (v += 1) {
+        const elem = v - RunarType.array_step;
+        const base = v % RunarType.array_step;
+        if (base > @intFromEnum(RunarType.this_ref)) continue;
+        const inner = if (elem >= RunarType.array_step)
+            names[elem]
+        else if (elem == @intFromEnum(RunarType.unknown))
+            "<unknown>"
+        else
+            runarTypeToString(@enumFromInt(elem));
+        names[v] = inner ++ "[]";
+    }
+    break :blk names;
+};
 
 // ============================================================================
 // Tests

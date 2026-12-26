@@ -825,6 +825,13 @@ fn isSubtype(actual: RunarType, expected: RunarType) bool {
     if (actual == .bigint and isBigintFamily(expected)) return true;
     // Both in bigint family -> compatible
     if (isBigintFamily(actual) and isBigintFamily(expected)) return true;
+    // Arrays compare element by element, as the TS reference does.
+    if (actual.elementOf()) |a| {
+        if (expected.elementOf()) |e| return isSubtype(a, e);
+        // This tier types a FixedArray without its element.
+        return expected == .fixed_array;
+    }
+    if (actual == .fixed_array and expected.elementOf() != null) return true;
     return false;
 }
 
@@ -2115,11 +2122,13 @@ const TypeChecker = struct {
             },
             .index_access => |ia| {
                 const obj_type = self.inferExprType(ia.object, env);
+                // `this[0]` split the empty `this` placeholder: the script
+                // could never succeed.
+                if (obj_type == .this_ref) self.addError("Cannot index a value of type '<this>'", .{});
                 const idx_type = self.inferExprType(ia.index, env);
                 if (!isBigintFamily(idx_type)) {
                     self.addError("array index must be bigint, got '{s}'", .{types.runarTypeToString(idx_type)});
                 }
-                _ = obj_type;
                 // D12 FE-F1: a FixedArray element read is typed as the
                 // array's element type, as the TS reference types `T[]`
                 // indexing, so a local bound to one (`const v = this.ks[i]`)
@@ -2162,17 +2171,11 @@ const TypeChecker = struct {
                 return .bigint;
             },
             .array_literal => |elems| {
-                // F-216: compare every element to the first, the same way
-                // the six peer tiers' generic array-literal arm does
-                // (F-063). checkMultiSig's special case (below) only
-                // validates a Sig[]/PubKey[] array when the LITERAL
-                // appears directly at the call site; binding a
-                // heterogeneous literal to a local `const` first and
-                // passing the identifier bypassed that check entirely,
-                // because this arm used to infer elements for side
-                // effects only and return `.unknown` unconditionally with
-                // no cross-element comparison.
-                if (elems.len == 0) return .unknown;
+                // F-216: compare every element to the first, as the six peer
+                // tiers' generic array-literal arm does (F-063). The result is
+                // `T[]`, so a local bound to the literal keeps its element
+                // type. It used to be `.unknown`, which every check accepts.
+                if (elems.len == 0) return RunarType.arrayOf(.unknown);
                 const elem_type = self.inferExprType(elems[0], env);
                 for (elems[1..]) |elem| {
                     const et = self.inferExprType(elem, env);
@@ -2183,10 +2186,7 @@ const TypeChecker = struct {
                         });
                     }
                 }
-                // Not `.unknown`, which is assignable to everything: this tier
-                // alone compiled `this.c = f ? [x, x] : [1n, 1n]` for a bigint
-                // `c` and stored the last element.
-                return .fixed_array;
+                return RunarType.arrayOf(elem_type);
             },
         };
     }
@@ -2770,11 +2770,9 @@ const TypeChecker = struct {
         }
 
         // checkMultiSig special case: arity 2, with arrays of Sig and
-        // PubKey. Zig's RunarType enum does not represent array types,
-        // so we walk literal array elements directly. 2026-04-30 audit
-        // finding F5: previously this branch only inferred types and
-        // skipped subtype validation, so `checkMultiSig([1n], [2n])`
-        // compiled cleanly.
+        // PubKey. An argument's type is its array type, whether it is written
+        // here or bound to a local first. A FixedArray property is refused
+        // here: this tier does not type its element.
         if (std.mem.eql(u8, func_name, "checkMultiSig")) {
             if (args.len != 2) {
                 self.addError("checkMultiSig() expects 2 arguments, got {d}", .{args.len});
@@ -2783,37 +2781,14 @@ const TypeChecker = struct {
                 return func_sig.return_type;
             }
             const expected: [2]RunarType = .{ .sig, .pub_key };
-            const labels: [2][]const u8 = .{ "Sig", "PubKey" };
             for (args, 0..) |arg, i| {
-                switch (arg) {
-                    .array_literal => |elems| {
-                        for (elems) |elem| {
-                            const elem_type = self.inferExprType(elem, env);
-                            if (!isSubtype(elem_type, expected[i]) and elem_type != .unknown) {
-                                self.addError(
-                                    "argument {d} of checkMultiSig(): expected '{s}[]', got element of type '{s}'",
-                                    .{ i + 1, labels[i], types.runarTypeToString(elem_type) },
-                                );
-                            }
-                        }
-                    },
-                    else => {
-                        // Non-literal array: an identifier bound to an
-                        // array literal, which infers as `.fixed_array`
-                        // with no element type to check. F-0129: any
-                        // argument that infers to a known scalar type is
-                        // not an array at all and is refused here, as the
-                        // peer tiers refuse it, rather than reaching stack
-                        // lowering.
-                        const arg_type = self.inferExprType(arg, env);
-                        const array_local = arg == .identifier and arg_type == .fixed_array;
-                        if (arg_type != .unknown and !array_local) {
-                            self.addError(
-                                "argument {d} of checkMultiSig(): expected '{s}[]', got '{s}'",
-                                .{ i + 1, labels[i], types.runarTypeToString(arg_type) },
-                            );
-                        }
-                    },
+                const arg_type = self.inferExprType(arg, env);
+                const want = RunarType.arrayOf(expected[i]);
+                if (arg_type == .fixed_array or !isSubtype(arg_type, want)) {
+                    self.addError(
+                        "argument {d} of checkMultiSig(): expected '{s}', got '{s}'",
+                        .{ i + 1, types.runarTypeToString(want), types.runarTypeToString(arg_type) },
+                    );
                 }
             }
             self.checkAffineConsumption(func_name, args, arg_locs, env);
