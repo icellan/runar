@@ -1,0 +1,527 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
+import { isCiEnv } from '../env.js';
+
+/**
+ * A constructor write that no compiled contract would carry is refused.
+ *
+ * The constructor body is not compiled into the locking script. Only a top-level
+ * `this.p = x`, with `x` a constructor parameter, sets a value. Every tier used
+ * to drop every other write without a diagnostic: `c: bigint = 0n` with
+ * `this.c = 5n` in the constructor deployed 0, and `if (c > 5n) { c = 5n; }`
+ * before `this.c = c` deployed the argument unclamped. `init()` on `.runar.go`
+ * and `.runar.rs` is read as a list of initializers and had the same silence for
+ * any statement other than `property = value`.
+ *
+ * What this proves: per tier, each row is refused with the shared sentence, on
+ * every surface that can spell it; and the honoured forms (an argument over an
+ * initializer, a plain constructor, an omitted write, a plain `init()`) still
+ * compile to the pinned script. The controls use readonly properties, so the
+ * value is in the script and a dropped or misread one changes the bytes.
+ *
+ * What it does NOT prove: anything about an `assert`, a local or the `super(...)`
+ * arguments in a constructor, which are still accepted and have no effect.
+ *
+ * Locally the TypeScript rows need `packages/runar-compiler/dist` built from this
+ * source, and the Zig rows a `runar-zig` built from it (CI pins Zig 0.16.0).
+ */
+
+const TIERS = buildSourceTiers().filter((t) => t.cmd !== null);
+
+const ctorSentence = (name: string) =>
+  `The constructor's write to '${name}' would be ignored: the constructor body is not compiled into the locking script, ` +
+  'and only a top-level assignment of a constructor parameter to a property sets a value. ' +
+  'Give the property a literal initializer, or pass the value as a constructor argument.';
+const INIT_SENTENCE =
+  "init() may contain only 'property = value' assignments to declared properties; any other statement in it would be ignored";
+
+/** Without the wrapping some tiers apply to long diagnostics. */
+const flat = (s: string) => s.replace(/\s+/g, ' ');
+
+interface Row {
+  id: string;
+  ext: string;
+  source: string;
+  want: string;
+}
+
+// ---------------------------------------------------------------------------
+// .runar.ts: every statement shape
+// ---------------------------------------------------------------------------
+
+/** `c` and `a` have initializers; `k` is an ordinary constructor argument. */
+const ts = (id: string, body: string, name: string, opts: { members?: string; c?: string; params?: string; sup?: string } = {}): Row => ({
+  id,
+  ext: 'ts',
+  want: ctorSentence(name),
+  source: `import { StatefulSmartContract, assert } from 'runar-lang';
+import type { FixedArray } from 'runar-lang';
+class ${id} extends StatefulSmartContract {
+  ${opts.c ?? 'c: bigint = 0n;'}
+  a: FixedArray<bigint, 2> = [0n, 0n];
+  g: FixedArray<FixedArray<bigint, 2>, 2> = [[0n, 0n], [0n, 0n]];
+  constructor(${opts.params ?? ''}) { super(${opts.sup ?? opts.params?.split(':')[0] ?? ''}); ${body} }
+${opts.members ?? ''}
+  public m(x: bigint) {
+    assert(this.c < 100n);
+    this.c = this.c + x;
+    this.a[0n] = x;
+    this.g[0n][0n] = x;
+  }
+}
+`,
+});
+const FED = { c: 'c: bigint;', params: 'c: bigint' };
+
+const TS_ROWS: Row[] = [
+  ts('Literal', 'this.c = 5n;', 'c'),
+  ts('SameValue', 'this.c = 0n;', 'c'),
+  ts('Compound', 'this.c += 5n;', 'c'),
+  ts('Increment', 'this.c++;', 'c'),
+  ts('NestedIncrement', 'const t = this.c++;', 'c'),
+  ts('FromLocal', 'const t = 5n; this.c = t;', 'c'),
+  ts('InIf', 'if (1n > 0n) { this.c = 5n; }', 'c'),
+  ts('InElse', 'if (1n > 0n) { assert(true); } else { this.c = 5n; }', 'c'),
+  ts('InLoop', 'for (let i = 0n; i < 2n; i++) { this.c = 5n; }', 'c'),
+  ts('InHelper', 'this.setup();', 'c', { members: '  private setup(): void { this.c = 5n; }' }),
+  ts('InHelperOfHelper', 'this.outer();', 'c', {
+    members: '  private outer(): void { this.inner(); }\n  private inner(): void { if (1n > 0n) { this.c = 5n; } }',
+  }),
+  ts('InHelperValue', 'const t = this.bump(); assert(t > 0n);', 'c', {
+    members: '  private bump() { this.c = 5n; return 1n; }',
+  }),
+  ts('WholeArray', 'this.a = [1n, 2n];', 'a'),
+  ts('WholeArrayTernary', 'this.a = (1n > 0n) ? [1n, 2n] : [3n, 4n];', 'a'),
+  ts('ArrayElement', 'this.a[0n] = 5n;', 'a'),
+  ts('ArrayElementFromParam', 'this.c = c; this.a[0n] = c;', 'a', FED),
+  ts('ArrayElementIncrement', 'this.a[0n]++;', 'a'),
+  ts('GridElement', 'this.g[0n][1n] = 5n;', 'g'),
+  // A property that does get its argument, written once more.
+  ts('ConditionalAfterArgument', 'this.c = c; if (c > 5n) { this.c = 5n; }', 'c', FED),
+  ts('LiteralAfterArgument', 'this.c = c; this.c = 5n;', 'c', FED),
+  ts('LiteralBeforeArgument', 'this.c = 5n; this.c = c;', 'c', FED),
+  ts('LiteralAfterOverride', 'this.c = c; this.c = 5n;', 'c', { params: 'c: bigint' }),
+  // The argument itself.
+  ts('Param', 'c = 5n; this.c = c;', 'c', FED),
+  ts('ParamClamp', 'if (c > 5n) { c = 5n; } this.c = c;', 'c', FED),
+  ts('ParamIncrement', 'c++; this.c = c;', 'c', FED),
+  ts('ParamInSuper', 'this.c = c;', 'c', { ...FED, sup: 'c++' }),
+  {
+    id: 'ReadonlyStateless',
+    ext: 'ts',
+    want: ctorSentence('c'),
+    source: `import { SmartContract, assert } from 'runar-lang';
+class ReadonlyStateless extends SmartContract {
+  readonly c: bigint = 7n;
+  constructor() { super(); this.c = 5n; }
+  public m(x: bigint) { assert(x === this.c); }
+}
+`,
+  },
+];
+
+// ---------------------------------------------------------------------------
+// The other surfaces with a constructor body
+// ---------------------------------------------------------------------------
+
+const sol = (id: string, stmt: string, name = 'c'): Row => ({
+  id,
+  ext: 'sol',
+  want: ctorSentence(name),
+  source: `pragma runar ^0.1.0;
+
+contract ${id} is StatefulSmartContract {
+    int c = 0;
+    int k;
+
+    constructor(int _k) {
+        k = _k;
+        ${stmt}
+    }
+
+    function m(int x) public {
+        c = c + x;
+        k = x;
+    }
+}
+`,
+});
+
+const py = (id: string, stmt: string, name = 'c'): Row => ({
+  id,
+  ext: 'py',
+  want: ctorSentence(name),
+  source: `from runar import StatefulSmartContract, Bigint, public
+
+class ${id}(StatefulSmartContract):
+    c: Bigint = 0
+    k: Bigint
+
+    def __init__(self, k: Bigint):
+        super().__init__(k)
+        self.k = k
+        ${stmt}
+
+    @public
+    def m(self, x: Bigint):
+        self.c = self.c + x
+        self.k = x
+`,
+});
+
+const rb = (id: string, stmt: string, name = 'c'): Row => ({
+  id,
+  ext: 'rb',
+  want: ctorSentence(name),
+  source: `require 'runar'
+
+class ${id} < Runar::StatefulSmartContract
+  prop :c, Bigint, default: 0
+  prop :k, Bigint
+
+  def initialize(k)
+    super(k)
+    @k = k
+    ${stmt}
+  end
+
+  runar_public x: Bigint
+  def m(x)
+    @c = @c + x
+    @k = x
+  end
+end
+`,
+});
+
+const java = (id: string, stmt: string, name = 'c'): Row => ({
+  id,
+  ext: 'java',
+  want: ctorSentence(name),
+  source: `import runar.lang.StatefulSmartContract;
+import runar.lang.annotations.Public;
+import runar.lang.types.Bigint;
+
+class ${id} extends StatefulSmartContract {
+    Bigint c = Bigint.ZERO;
+    Bigint k;
+
+    ${id}(Bigint k) {
+        super(k);
+        this.k = k;
+        ${stmt}
+    }
+
+    @Public
+    void m(Bigint x) {
+        this.c = this.c.plus(x);
+        this.k = x;
+    }
+}
+`,
+});
+
+const zig = (id: string, body: string, name = 'c', kw = 'pub fn'): Row => ({
+  id,
+  ext: 'zig',
+  want: ctorSentence(name),
+  source: `const runar = @import("runar");
+
+pub const ${id} = struct {
+    pub const Contract = runar.StatefulSmartContract;
+
+    c: i64 = 0,
+    k: i64 = 0,
+
+    ${kw} init(k: i64) ${id} {
+        ${body}
+    }
+
+    pub fn m(self: *${id}, x: i64) void {
+        self.c = self.c + x;
+        self.k = x;
+    }
+};
+`,
+});
+
+const SURFACE_ROWS: Row[] = [
+  sol('SolLiteral', 'c = 5;'),
+  sol('SolThis', 'this.c = 5;'),
+  sol('SolCompound', 'c += 5;'),
+  sol('SolIncrement', 'c++;'),
+  sol('SolInIf', 'if (_k > 5) { c = 5; }'),
+  sol('SolArgumentClamp', 'if (_k > 5) { this.k = 5; }', 'k'),
+  py('PyLiteral', 'self.c = 5'),
+  py('PyCompound', 'self.c += 5'),
+  py('PyInIf', 'if k > 5:\n            self.k = 5', 'k'),
+  rb('RbLiteral', '@c = 5'),
+  rb('RbCompound', '@c += 5'),
+  rb('RbInIf', 'if k > 5\n      @k = 5\n    end', 'k'),
+  java('JavaLiteral', 'this.c = Bigint.of(5);'),
+  java('JavaInIf', 'if (k.gt(Bigint.of(5))) { this.k = Bigint.of(5); }', 'k'),
+  zig('ZigLiteral', 'return .{ .k = k, .c = 5 };'),
+  zig('ZigSameValue', 'return .{ .k = k, .c = 0 };'),
+  zig('ZigComputed', 'return .{ .k = k, .c = k + 1 };'),
+  zig('ZigSecondReturn', 'return .{ .k = k }; return .{ .k = k, .c = 5 };'),
+  zig('ZigParam', 'k = 5; return .{ .k = k };', 'k'),
+  zig('ZigPrivateInit', 'return .{ .k = k, .c = 5 };', 'c', 'fn'),
+];
+
+// ---------------------------------------------------------------------------
+// init() on .runar.go and .runar.rs
+// ---------------------------------------------------------------------------
+
+const go = (id: string, stmt: string, extra = ''): Row => ({
+  id,
+  ext: 'go',
+  want: INIT_SENTENCE,
+  source: `package contract
+
+import "github.com/icellan/runar/packages/runar-go"
+
+type ${id} struct {
+	runar.StatefulSmartContract
+	C runar.Int
+	A [2]runar.Int
+	K runar.Int
+}
+
+func (c *${id}) init() {
+	c.C = 0
+	c.A = [2]runar.Int{0, 0}
+	${stmt}
+}
+
+func (c *${id}) M(x runar.Int) {
+	c.C = c.C + x
+	c.A[0] = x
+	c.K = x
+}
+${extra}`,
+});
+
+const rs = (id: string, stmt: string, extra = '', kw = 'fn'): Row => ({
+  id,
+  ext: 'rs',
+  want: INIT_SENTENCE,
+  source: `use runar::prelude::*;
+
+#[runar::stateful_contract]
+pub struct ${id} {
+    pub c: Bigint,
+    pub a: [Bigint; 2],
+    pub k: Bigint,
+}
+
+impl ${id} {
+    ${kw} init(&mut self) {
+        self.c = 0;
+        self.a = [0, 0];
+        ${stmt}
+    }
+${extra}
+    pub fn m(&mut self, x: Bigint) {
+        self.c = self.c + x;
+        self.a[0] = x;
+        self.k = x;
+    }
+}
+`,
+});
+
+const INIT_ROWS: Row[] = [
+  go('GoInIf', 'if true { c.C = 5 }'),
+  go('GoWholeArrayInIf', 'if true { c.A = [2]runar.Int{1, 2} }'),
+  go('GoUninitialisedInIf', 'if true { c.K = 5 }'),
+  go('GoInLoop', 'for i := runar.Int(0); i < 2; i++ { c.C = 5 }'),
+  go('GoElement', 'c.A[0] = 5'),
+  go('GoIncrement', 'c.C++'),
+  go('GoUndeclared', 'c.Cc = 5'),
+  go('GoHelper', 'c.setup()', '\nfunc (c *GoHelper) setup() {\n\tc.C = 5\n}\n'),
+  go('GoAssert', 'runar.Assert(1 > 2)'),
+  go('GoLocal', 't := runar.Int(5)\n\trunar.Assert(t > 1)'),
+  rs('RsInIf', 'if true { self.c = 5; }'),
+  rs('RsWholeArrayInIf', 'if true { self.a = [1, 2]; }'),
+  rs('RsUninitialisedInIf', 'if true { self.k = 5; }'),
+  rs('RsInLoop', 'for i in 0..2 { self.c = 5; }'),
+  rs('RsElement', 'self.a[0] = 5;'),
+  rs('RsUndeclared', 'self.cc = 5;'),
+  rs('RsBareName', 'c = 5;'),
+  rs('RsHelper', 'self.setup();', '\n    fn setup(&mut self) { self.c = 5; }\n'),
+  rs('RsAssert', 'assert!(1 > 2);'),
+  rs('RsPubInit', 'if true { self.c = 5; }', '', 'pub fn'),
+];
+
+const REFUSED = [...TS_ROWS, ...SURFACE_ROWS, ...INIT_ROWS];
+
+// ---------------------------------------------------------------------------
+// Controls: the honoured forms, with the value in the script
+// ---------------------------------------------------------------------------
+
+const tsControl = (id: string, ctor: string, extra = ''): { id: string; ext: string; source: string } => ({
+  id,
+  ext: 'ts',
+  source: `import { SmartContract, assert } from 'runar-lang';
+class ${id} extends SmartContract {
+  readonly c: bigint = 7n;
+  readonly k: bigint;
+  constructor(${ctor} }
+${extra}  public m(x: bigint, y: bigint) { assert(x === this.c); assert(y === this.k); }
+}
+`,
+});
+
+/** `c` baked as 7, `k` a placeholder. */
+const BAKED = '7c579d009c';
+/** Both placeholders: the constructor argument wins over the initializer. */
+const OVERRIDDEN = '7c009d009c';
+
+const CONTROLS: Array<{ id: string; ext: string; source: string; hex: string }> = [
+  { ...tsControl('Plain', 'k: bigint) { super(k); this.k = k;'), hex: BAKED },
+  { ...tsControl('Override', 'c: bigint, k: bigint) { super(c, k); this.c = c; this.k = k;'), hex: OVERRIDDEN },
+  {
+    ...tsControl(
+      'LocalsAndAsserts',
+      'k: bigint) { super(k); let t = 1n; t = 2n; if (k > 1n) { let k = 3n; k = 4n; assert(k > t); } this.check(k); this.k = k;',
+      '  private check(v: bigint): void { let w = v; w = w + 1n; assert(w > 0n); }\n',
+    ),
+    hex: BAKED,
+  },
+  // The parameter `_k` is named like the property once its underscore is gone,
+  // and Solidity writes the property bare.
+  ...['k = _k;', 'require(_k > 0); k = _k;'].map((ctor, i) => ({
+    id: `SolPlain${i}`,
+    ext: 'sol',
+    source: `pragma runar ^0.1.0;
+
+contract SolPlain${i} is SmartContract {
+    int immutable c = 7;
+    int immutable k;
+
+    constructor(int _k) { ${ctor} }
+
+    function m(int x, int y) public {
+        require(x == c);
+        require(y == k);
+    }
+}
+`,
+    hex: BAKED,
+  })),
+  {
+    id: 'ZigDefault',
+    ext: 'zig',
+    source: `const runar = @import("runar");
+
+pub const ZigDefault = struct {
+    pub const Contract = runar.SmartContract;
+
+    c: i64 = 7,
+    k: i64 = 0,
+
+    pub fn init(k: i64) ZigDefault {
+        return .{ .k = k };
+    }
+
+    pub fn m(self: *const ZigDefault, x: i64, y: i64) void {
+        runar.assert(x == self.c);
+        runar.assert(y == self.k);
+    }
+};
+`,
+    hex: BAKED,
+  },
+  {
+    id: 'GoInit',
+    ext: 'go',
+    source: `package contract
+
+import "github.com/icellan/runar/packages/runar-go"
+
+type GoInit struct {
+	runar.SmartContract
+	C runar.Int \`runar:"readonly"\`
+	K runar.Int \`runar:"readonly"\`
+}
+
+func (c *GoInit) init() {
+	c.C = 5
+	c.C = 7
+}
+
+func (c *GoInit) M(x runar.Int, y runar.Int) {
+	runar.Assert(x == c.C)
+	runar.Assert(y == c.K)
+}
+`,
+    hex: BAKED,
+  },
+  ...['fn', 'pub fn'].map((kw, i) => ({
+    id: `RsInit${i}`,
+    ext: 'rs',
+    source: `use runar::prelude::*;
+
+#[runar::contract]
+pub struct RsInit${i} {
+    #[readonly]
+    pub c: Bigint,
+    #[readonly]
+    pub k: Bigint,
+}
+
+impl RsInit${i} {
+    ${kw} init(&mut self) {
+        self.c = 7;
+    }
+
+    pub fn m(&self, x: Bigint, y: Bigint) {
+        assert!(x == self.c);
+        assert!(y == self.k);
+    }
+}
+`,
+    hex: BAKED,
+  })),
+];
+
+let dir = '';
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'ctor-write-'));
+});
+afterAll(() => {
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+function write(row: { id: string; ext: string; source: string }): string {
+  const path = join(dir, `${row.id}.runar.${row.ext}`);
+  writeFileSync(path, row.source);
+  return path;
+}
+
+describe('a constructor or init() write that would be ignored is refused in every tier', () => {
+  it('CI has all seven tiers', () => {
+    if (isCiEnv(process.env)) expect(TIERS.map((t) => t.id).sort()).toEqual(['go', 'java', 'python', 'ruby', 'rust', 'ts', 'zig']);
+    expect(TIERS.length).toBeGreaterThan(0);
+  });
+
+  for (const tier of TIERS) {
+    describe(tier.id, () => {
+      for (const row of REFUSED) {
+        it(`refuses ${row.id}.runar.${row.ext}`, () => {
+          const { verdict, diag } = judge(tier, write(row));
+          expect(verdict).toBe('rejected');
+          expect(flat(diag)).toContain(row.want);
+        }, tier.timeoutMs);
+      }
+      for (const c of CONTROLS) {
+        it(`compiles ${c.id}.runar.${c.ext}`, () => {
+          expect(compileHex(tier, write(c))).toBe(c.hex);
+        }, tier.timeoutMs);
+      }
+    });
+  }
+});

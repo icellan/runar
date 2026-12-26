@@ -1,0 +1,119 @@
+/**
+ * A constructor write that no compiled contract would carry is refused, and so is
+ * any statement in a .runar.go / .runar.rs init() other than `property = value`. The
+ * constructor body is not compiled into the locking script, so `c: bigint = 0n` with
+ * `this.c = 5n` in the constructor used to deploy 0 without a diagnostic.
+ *
+ * What this proves, for this tier: a literal, a conditional write, a parameter write and
+ * a write in a called method are each refused once, on their own line; a parameter
+ * assigned over an initializer and a write to a shadowing local are accepted.
+ * What it does not prove: the other tiers, the other surfaces and the compiled bytes
+ * (conformance/negatives/constructor-write-ignored-parity.test.ts).
+ */
+import { describe, it, expect } from 'vitest';
+import { parse } from '../passes/01-parse.js';
+import { validate } from '../passes/02-validate.js';
+
+const SRC = `import { StatefulSmartContract, assert } from 'runar-lang';
+class P extends StatefulSmartContract {
+  k: bigint;
+  c: bigint = 0n;
+  constructor(k: bigint, c: bigint) {
+    super(k, c);
+    this.k = k;
+    this.c = c;
+    BODY
+  }
+  private reset(): void { this.c = 5n; }
+  public u(x: bigint) {
+    assert(x > 0n);
+    this.c = x;
+    this.k = x;
+  }
+}
+`;
+const REFUSED = `this.c = 5n;
+    if (k > 3n) { this.c = c; }
+    k++;
+    this.reset();`;
+const ACCEPTED = `if (k > 3n) {
+      let c: bigint = 1n;
+      c = 2n;
+    }`;
+
+const GO = `package contract
+
+import "github.com/icellan/runar/packages/runar-go"
+
+type P struct {
+	runar.StatefulSmartContract
+	C runar.Int
+	K runar.Int
+}
+
+func (c *P) init() {
+	c.C = 0
+	if true { c.K = 5 }
+	c.Cc = 5
+}
+
+func (c *P) U(x runar.Int) {
+	c.C = x
+	c.K = x
+}
+`;
+
+const RS = `use runar::prelude::*;
+
+#[runar::stateful_contract]
+pub struct P {
+    pub c: Bigint,
+    pub k: Bigint,
+}
+
+impl P {
+    fn init(&mut self) {
+        self.c = 0;
+        if true { self.k = 5; }
+        self.cc = 5;
+    }
+
+    pub fn u(&mut self, x: Bigint) {
+        self.c = x;
+        self.k = x;
+    }
+}
+`;
+
+const sentence = (name: string) =>
+  `The constructor's write to '${name}' would be ignored: the constructor body is not compiled into the locking script, ` +
+  'and only a top-level assignment of a constructor parameter to a property sets a value. ' +
+  'Give the property a literal initializer, or pass the value as a constructor argument.';
+const INIT =
+  "init() may contain only 'property = value' assignments to declared properties; any other statement in it would be ignored";
+
+function diagnostics(source: string, fileName: string): [number | undefined, string][] {
+  const parsed = parse(source, fileName);
+  const all = [...parsed.errors, ...(parsed.contract && parsed.errors.length === 0 ? validate(parsed.contract).errors : [])];
+  return all.map((e): [number | undefined, string] => [e.loc?.line, e.message]).sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0));
+}
+
+describe('ignored constructor writes', () => {
+  it('are refused on their own line', () => {
+    expect(diagnostics(SRC.replace('BODY', REFUSED), 'P.runar.ts')).toEqual([
+      [9, sentence('c')],
+      [10, sentence('c')],
+      [11, sentence('k')],
+      [12, sentence('c')],
+    ]);
+  });
+
+  it('do not include a parameter over an initializer or a shadowing local', () => {
+    expect(diagnostics(SRC.replace('BODY', ACCEPTED), 'P.runar.ts')).toEqual([]);
+  });
+
+  it('cover init() on .runar.go and .runar.rs', () => {
+    expect(diagnostics(GO, 'P.runar.go')).toEqual([[13, INIT], [14, INIT]]);
+    expect(diagnostics(RS, 'P.runar.rs')).toEqual([[12, INIT], [13, INIT]]);
+  });
+});

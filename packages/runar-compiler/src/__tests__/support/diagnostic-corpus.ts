@@ -114,6 +114,26 @@ export class Neg extends StatefulSmartContract {
 `,
   },
   {
+    target: 'would be ignored: the constructor body is not compiled',
+    name: 'constructor-literal-over-initializer',
+    source: `import { StatefulSmartContract, assert } from 'runar-lang';
+
+export class Neg extends StatefulSmartContract {
+  count: bigint = 0n;
+
+  constructor() {
+    super();
+    this.count = 5n;
+  }
+
+  public go(x: bigint) {
+    this.count = this.count + x;
+    assert(x > 0n);
+  }
+}
+`,
+  },
+  {
     target: 'initializer must be an array literal of literal values',
     name: 'fixed-array-initializer-not-array',
     source: `import { SmartContract, assert, FixedArray } from 'runar-lang';
