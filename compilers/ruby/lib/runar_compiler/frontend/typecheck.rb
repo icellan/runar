@@ -1838,6 +1838,9 @@ module RunarCompiler
         when IndexAccessExpr
           obj_type = infer_expr_type(expr.object, env)
           index_type = infer_expr_type(expr.index, env)
+          # `this[0]` split the empty `this` placeholder: the script could
+          # never succeed.
+          add_error("Cannot index a value of type '<this>'") if obj_type == "<this>"
           unless Frontend.bigint_family?(index_type)
             add_error("array index must be bigint, got '#{index_type}'")
           end

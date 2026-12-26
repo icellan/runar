@@ -1681,6 +1681,16 @@ class TypeChecker {
         const objType = this.inferExprType(expr.object, env);
         const indexType = this.inferExprType(expr.index, env);
 
+        // `this[0]` split the empty `this` placeholder: the script could never
+        // succeed.
+        if (objType === '<this>') {
+          this.errors.push(makeDiagnostic(
+            "Cannot index a value of type '<this>'",
+            'error',
+            expr.sourceLocation ?? this.currentStmtLoc,
+          ));
+        }
+
         if (!isBigintFamily(indexType)) {
           this.errors.push(makeDiagnostic(
             `Array index must be bigint, got '${indexType}'`,

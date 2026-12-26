@@ -1127,6 +1127,11 @@ public final class Typecheck {
             if (e instanceof IndexAccessExpr ia) {
                 String objType = inferExpr(ia.object(), env);
                 String indexType = inferExpr(ia.index(), env);
+                // `this[0]` split the empty `this` placeholder: the script
+                // could never succeed.
+                if ("<this>".equals(objType)) {
+                    error("Cannot index a value of type '<this>'");
+                }
                 if (!isBigintFamily(indexType)) {
                     error("array index must be bigint, got '" + indexType + "'");
                 }

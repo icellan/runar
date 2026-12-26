@@ -1491,6 +1491,12 @@ terminal (no state mutation)",
                 let obj_type = self.infer_expr_type(object, env);
                 let index_type = self.infer_expr_type(index, env);
 
+                // `this[0]` split the empty `this` placeholder: the script
+                // could never succeed.
+                if obj_type == "<this>" {
+                    self.add_error("Cannot index a value of type '<this>'");
+                }
+
                 if !is_bigint_family(&index_type) {
                     self.add_error(format!(
                         "Array index must be bigint, got '{}'",

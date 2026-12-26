@@ -1583,6 +1583,10 @@ class _TypeChecker:
         if isinstance(expr, IndexAccessExpr):
             obj_type = self._infer_expr_type(expr.object, env)
             index_type = self._infer_expr_type(expr.index, env)
+            # `this[0]` split the empty `this` placeholder: the script could
+            # never succeed.
+            if obj_type == "<this>":
+                self._add_error("Cannot index a value of type '<this>'")
             if not is_bigint_family(index_type):
                 self._add_error(f"array index must be bigint, got '{index_type}'")
             if obj_type.endswith("[]"):

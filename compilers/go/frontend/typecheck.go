@@ -1531,6 +1531,11 @@ func (tc *typeChecker) inferExprType(expr Expression, env *typeEnv) string {
 	case IndexAccessExpr:
 		objType := tc.inferExprType(e.Object, env)
 		indexType := tc.inferExprType(e.Index, env)
+		// `this[0]` split the empty `this` placeholder: the script could never
+		// succeed.
+		if objType == "<this>" {
+			tc.addError("Cannot index a value of type '<this>'")
+		}
 		if !isBigintFamily(indexType) {
 			tc.addError(fmt.Sprintf("array index must be bigint, got '%s'", indexType))
 		}
