@@ -4274,6 +4274,42 @@
       "reviewer": "fix-session: F-0290 initial values; independent review: remediation/reviews/group-initval.md (Fable); Zig not verified locally",
       "date": "2026-12-24",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/helper-write-in-branch-then.json",
+      "sha256": "cea270b0b407e26419a1740e949c075e77bd39cdcc582cdcf352bccbad3f7346",
+      "verified-against": "differential-oracle",
+      "reason": "NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/HelperWriteInBranch.runar.ts writes a property through two private methods in the then arm of an if and another property in the else arm. The golden was worked out by hand from the source: a = 5 * 2 + 1 = 11, b unchanged at 200, sum = 211. The input carries a scriptOracle block: cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and the decoded continuation state equals the golden. Before the compiler fix the script refused this state and accepted the one with the old a. The TS SDK and the Go, Python, Ruby, Rust and Java drivers reproduce it. The Zig driver binary of 2026-12-07 does too, but was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: helper-write property writes in called methods",
+      "date": "2026-12-26",
+      "review-status": "pending"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/helper-write-in-branch-then.json",
+      "sha256": "cea270b0b407e26419a1740e949c075e77bd39cdcc582cdcf352bccbad3f7346",
+      "verified-against": "differential-oracle",
+      "reason": "NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/HelperWriteInBranch.runar.ts writes a property through two private methods in the then arm of an if and another property in the else arm. The golden was worked out by hand from the source: a = 5 * 2 + 1 = 11, b unchanged at 200, sum = 211. The input carries a scriptOracle block: cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and the decoded continuation state equals the lenient golden, whose state is identical to this strict one. Before the compiler fix the script refused this state and accepted the one with the old a. The TS SDK and the Go, Python, Ruby, Rust and Java drivers reproduce it. The Zig driver binary of 2026-12-07 does too, but was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: helper-write property writes in called methods",
+      "date": "2026-12-26",
+      "review-status": "pending"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/helper-write-in-branch-else.json",
+      "sha256": "f0a6d3fa205f827d948e1ca6bf922eb6da24cc55dae857492c221dcdf9a3ffad",
+      "verified-against": "differential-oracle",
+      "reason": "NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/HelperWriteInBranch.runar.ts writes a property through two private methods in the then arm of an if and another property in the else arm. The golden was worked out by hand from the source: a unchanged at 100, b = 5 + 3 = 8, sum = 108. The input carries a scriptOracle block: cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and the decoded continuation state equals the golden. The TS SDK and the Go, Python, Ruby, Rust and Java drivers reproduce it. The Zig driver binary of 2026-12-07 does too, but was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: helper-write property writes in called methods",
+      "date": "2026-12-26",
+      "review-status": "pending"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/helper-write-in-branch-else.json",
+      "sha256": "f0a6d3fa205f827d948e1ca6bf922eb6da24cc55dae857492c221dcdf9a3ffad",
+      "verified-against": "differential-oracle",
+      "reason": "NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/HelperWriteInBranch.runar.ts writes a property through two private methods in the then arm of an if and another property in the else arm. The golden was worked out by hand from the source: a unchanged at 100, b = 5 + 3 = 8, sum = 108. The input carries a scriptOracle block: cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and the decoded continuation state equals the lenient golden, whose state is identical to this strict one. The TS SDK and the Go, Python, Ruby, Rust and Java drivers reproduce it. The Zig driver binary of 2026-12-07 does too, but was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: helper-write property writes in called methods",
+      "date": "2026-12-26",
+      "review-status": "pending"
     }
   ]
 }
