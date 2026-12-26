@@ -26,7 +26,10 @@ import pytest
 import sys
 
 from runar_compiler.compiler import compile_from_source, artifact_to_json
-from runar.sdk import RunarArtifact, RPCProvider, ExternalSigner
+from runar.sdk import (
+    DeployOptions, ExternalSigner, RPCProvider, RunarArtifact, RunarContract, insert_unlocking_script,
+)
+from runar.sdk.state import encode_push_data
 from runar.sdk.rpc_provider import RPCNodeError
 from runar.sdk.local_signer import LocalSigner
 from runar._ripemd160 import ripemd160_digest
@@ -341,6 +344,45 @@ def assert_only_change_rejected(provider: RPCProvider, spend, bad, good, deploy=
     added = provider.broadcast_log[before:]
     if not added or added[-1][0] != ACCEPTED:
         pytest.fail(f"the control never had a spend accepted by the node: {added!r}")
+
+
+def deploy_hybrid_and_sign(provider: RPCProvider, wallet: dict, source: str, second_pk: bytes, satoshis: int = 50_000):
+    """Deploy a hybrid wallet and build the ECDSA-signed transaction that spends it.
+
+    The hybrid wallets (P256Wallet, P384Wallet, SPHINCSWallet) lock to
+    ``(hash160(ecdsaPubKey), hash160(second_pk))`` and need a second signature
+    over the ECDSA signature bytes. ``contract.call()`` cannot drive that: it
+    only produces the ECDSA signature after the other arguments are fixed. So
+    the spend is built by hand: one input (the contract UTXO), one P2PKH output.
+
+    Returns ``(ecdsa_sig_bytes, unlock)``; ``unlock(second_sig)`` gives the raw
+    transaction hex carrying <secondSig> <second_pk> <ecdsaSig> <ecdsaPubKey>.
+    The unlocking script is not part of the BIP-143 preimage, so the ECDSA
+    signature stays valid whatever ``unlock`` attaches.
+    """
+    contract = RunarContract(compile_contract(source), [wallet["pubKeyHash"], _hash160(second_pk)])
+    contract.deploy(provider, wallet["signer"], DeployOptions(satoshis=satoshis))
+    utxo = contract.get_utxo()
+    assert utxo is not None
+
+    receiver = "76a914" + wallet["pubKeyHash"] + "88ac"
+    unsigned = (
+        "01000000" + "01"
+        + bytes.fromhex(utxo.txid)[::-1].hex() + utxo.output_index.to_bytes(4, "little").hex()
+        + "00" + "ffffffff"
+        + "01" + (satoshis - 1_000).to_bytes(8, "little").hex() + f"{len(receiver) // 2:02x}" + receiver
+        + "00000000"
+    )
+    ecdsa_sig_hex = wallet["signer"].sign(unsigned, 0, utxo.script, utxo.satoshis)
+
+    def unlock(second_sig: bytes) -> str:
+        return insert_unlocking_script(
+            unsigned, 0,
+            encode_push_data(second_sig.hex()) + encode_push_data(second_pk.hex())
+            + encode_push_data(ecdsa_sig_hex) + encode_push_data(wallet["pubKeyHex"]),
+        )
+
+    return bytes.fromhex(ecdsa_sig_hex), unlock
 
 
 def _instrument_broadcast(provider: RPCProvider) -> RPCProvider:

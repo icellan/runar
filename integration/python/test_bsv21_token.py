@@ -9,7 +9,7 @@ per-case Python gap.
 
 import pytest
 
-from conftest import compile_contract, create_provider, create_funded_wallet
+from conftest import assert_only_change_rejected, compile_contract, create_provider, create_funded_wallet
 from runar.sdk import RunarContract, DeployOptions
 
 
@@ -39,3 +39,18 @@ class TestBSV21Token:
             "unlock", [None, None], provider, wallet["signer"],
         )
         assert call_txid
+
+    def test_unlock_by_non_owner_rejected(self):
+        """A stranger signs with their own key: hash160(pubKey) does not match,
+        so the node refuses. The owner's unlock of the same UTXO is accepted."""
+        provider = create_provider()
+        owner = create_funded_wallet(provider)
+        stranger = create_funded_wallet(provider)
+
+        contract = RunarContract(compile_contract(CONTRACT_PATH), [owner["pubKeyHash"]])
+        contract.deploy(provider, owner["signer"], DeployOptions(satoshis=5000))
+
+        def spend(signer):
+            contract.call("unlock", [None, None], provider, signer)
+
+        assert_only_change_rejected(provider, spend, bad=stranger["signer"], good=owner["signer"])
