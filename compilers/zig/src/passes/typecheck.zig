@@ -1778,8 +1778,8 @@ const TypeChecker = struct {
     }
 
     /// The six peer tiers' validators refuse a local declared as a FixedArray.
-    /// An undeclared one (`const k = [a, b]`) is legal and infers as
-    /// `.fixed_array`, which the checkMultiSig arm accepts.
+    /// An undeclared one (`const k = [a, b]`) is legal and infers as `T[]`,
+    /// which the checkMultiSig arm accepts.
     fn refuseArrayLocal(self: *TypeChecker, name: []const u8, declared: ?RunarType) void {
         if (declared == .fixed_array) {
             self.addError("Local variable '{s}' cannot be a FixedArray. Arrays are only allowed as contract properties.", .{name});
