@@ -43,6 +43,9 @@ import { isCiEnv } from '../env.js';
  * What it does NOT prove: anything about arrays held in a local and passed to
  * checkMultiSig, or about whole-array writes in a constructor, whose body is not
  * compiled (spec/grammar.md).
+ *
+ * Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is
+ * rebuilt from this source (CI pins Zig 0.16.0).
  */
 
 const TIERS = buildSourceTiers().filter((t) => t.cmd !== null);
