@@ -417,6 +417,16 @@ func compileFromProgram(program *ir.ANFProgram, irInput bool, opts ...CompileOpt
 	if err := checkProgramRules(program); err != nil {
 		return nil, err
 	}
+	// F-0164: unique property names, and every operand names an earlier
+	// binding on its path (ir/ref_scope.go). Last, so every earlier IR rule
+	// keeps its own diagnostic. IR input only, as in the other six tiers: this
+	// frontend reuses a temporary's name in both arms of an if, which S4
+	// refuses when one of them is a method_call's object.
+	if irInput {
+		if err := ir.AssertIRRefScope(program); err != nil {
+			return nil, err
+		}
+	}
 
 	// Bake constructor args into ANF properties.
 	if errs := applyConstructorArgs(program, o.ConstructorArgs); len(errs) > 0 {
