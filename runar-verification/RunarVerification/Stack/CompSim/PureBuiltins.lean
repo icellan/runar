@@ -189,6 +189,23 @@ theorem lowerValueP_call_split (progMethods : List ANFMethod) (props : List ANFP
     show "split".startsWith "extract" = false by decide +kernel,
     String.reduceEq, Bool.false_eq_true, ↓reduceIte]
 
+theorem lowerValueP_call_arrayAccess (progMethods : List ANFMethod) (props : List ANFProperty)
+    (budget idx : Nat) (lastUses : List (String × Nat))
+    (outerProtected localBindings : List String) (constInts : List (String × Int))
+    (sm : StackMap) (bn data idxRef : String)
+    (rawSlots : List String) (insideBranch : Bool)
+    (arrayElems : List (String × List String)) :
+    Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
+      constInts sm bn (.call "__array_access" [data, idxRef]) rawSlots insideBranch arrayElems =
+    (let (argOps, sm1) := Lower.lowerArgsLive idx lastUses outerProtected [data, idxRef] sm [data, idxRef]
+     (argOps ++ [.opcode "OP_SPLIT", .nip, .push (.bigint 1), .opcode "OP_SPLIT", .drop,
+                 .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"],
+      (sm1.popN 2).push bn, localBindings)) := by
+  unfold Lower.lowerValueP Lower.isExtractor
+  simp only [
+    show "__array_access".startsWith "extract" = false by decide +kernel,
+    String.reduceEq, decide_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+
 theorem lowerValueP_call_substr (progMethods : List ANFMethod) (props : List ANFProperty)
     (budget idx : Nat) (lastUses : List (String × Nat))
     (outerProtected localBindings : List String) (constInts : List (String × Int))
@@ -658,6 +675,129 @@ theorem runOps_split_body (bs : ByteArray) (idx : Int) (stk : StackState) (rest 
     · simp only [hNeg, ↓reduceIte]; exact ⟨_, e2, rfl, hE2⟩
     · have hGt : idx.toNat > bs.size := by omega
       simp only [hNeg, hGt, ↓reduceIte]; exact ⟨_, e2, rfl, hE2⟩
+
+/-! ## Wave 81 (F-0166): Unsigned Single-Byte Indexing (`__array_access`) -/
+
+private theorem decodeMinimalLE_singleByte_zero (b : UInt8) :
+    RunarVerification.Stack.decodeMinimalLE (ByteArray.mk #[b] ++ ByteArray.mk #[0x00]) =
+      Int.ofNat b.toNat := by
+  have hCat : (ByteArray.mk #[b] ++ ByteArray.mk #[0x00]).toList = [b, 0x00] := by
+    rw [byteArray_toList_append]
+    simp [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]
+  unfold RunarVerification.Stack.decodeMinimalLE
+  rw [hCat]
+  simp [RunarVerification.Stack.decodeMagnitudeLE]
+
+private theorem byteArray_extract_single (bs : ByteArray) (i : Nat) (hLt : i < bs.size) :
+    bs.extract i (i + 1) = ByteArray.mk #[bs.data[i]'hLt] := by
+  apply byteArray_ext_toList
+  rw [byteArray_toList_extract]
+  have hLen : i < bs.toList.length := by rw [byteArray_toList_length]; exact hLt
+  have hDrop : (bs.toList.drop i).take 1 = [bs.toList[i]'hLen] := by
+    rw [List.drop_eq_getElem_cons hLen]; rfl
+  have hSub : i + 1 - i = 1 := by omega
+  rw [hSub, hDrop]
+  simp [RunarVerification.Crypto.WotsPlusSpec.toList_eq_data_toList]
+  rfl
+
+theorem callBuiltin_arrayAccess_eq (bs : ByteArray) (idx : Int) :
+    ANF.Eval.callBuiltin? "__array_access" [.vBytes bs, .vBigint idx] =
+      if idx < 0 then .error (.typeError "__array_access expects non-negative index")
+      else if hLt : idx.toNat < bs.size then
+        .ok (some (.vBigint (Int.ofNat (bs.data[idx.toNat]'hLt).toNat)))
+      else .error (.typeError "__array_access index out of bounds") := by
+  have hEq : ANF.Eval.callBuiltin? "__array_access" [.vBytes bs, .vBigint idx] =
+      ((if idx < 0 then .error (.typeError "__array_access expects non-negative index") else .ok idx.toNat) >>=
+        fun idx' =>
+          if hLt : idx' < bs.size then
+            .ok (some (.vBigint (Int.ofNat (bs.data[idx']'hLt).toNat)))
+          else .error (.typeError "__array_access index out of bounds")) := rfl
+  rw [hEq]
+  by_cases hNeg : idx < 0
+  · simp [hNeg, Bind.bind, Except.bind]
+  · by_cases hLt : idx.toNat < bs.size <;> simp [hNeg, hLt, Bind.bind, Except.bind]
+
+/-- Exact BSV Stack VM simulation for F-0166 unsigned byte indexing (`__array_access`):
+for every byte string `bs` and index `idx`, `OP_SPLIT OP_NIP <1> OP_SPLIT OP_DROP <00>
+OP_CAT OP_BIN2NUM` accepts iff `0 ≤ idx ∧ idx.toNat < bs.size` and pushes the unsigned
+integer `0..255` (e.g. `0x80 ↦ 128`, `0xff ↦ 255`). -/
+theorem runOps_arrayAccess_body (bs : ByteArray) (idx : Int) (stk : StackState) (rest : List Value)
+    (hStk : stk.stack = .vBigint idx :: .vBytes bs :: rest) :
+    (∃ v, ANF.Eval.callBuiltin? "__array_access" [.vBytes bs, .vBigint idx] = .ok (some v) ∧
+          runOps [.opcode "OP_SPLIT", .nip, .push (.bigint 1), .opcode "OP_SPLIT", .drop,
+                  .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"] stk =
+            .ok { stk with stack := v :: rest } ∧
+          valMatchesType v .tInt) ∨
+    (∃ e1 e2, ANF.Eval.callBuiltin? "__array_access" [.vBytes bs, .vBigint idx] = .error e1 ∧
+              runOps [.opcode "OP_SPLIT", .nip, .push (.bigint 1), .opcode "OP_SPLIT", .drop,
+                      .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"] stk =
+                .error e2) := by
+  have hSplitOps :
+      ([.opcode "OP_SPLIT", .nip, .push (.bigint 1), .opcode "OP_SPLIT", .drop,
+        .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"] : List StackOp) =
+      [.opcode "OP_SPLIT", .nip] ++
+      ([.push (.bigint 1)] ++ [.opcode "OP_SPLIT", .drop]) ++
+      [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"] := rfl
+  rw [callBuiltin_arrayAccess_eq, hSplitOps, Stack.Eval.runOps_append, Stack.Eval.runOps_append]
+  by_cases hOK : 0 ≤ idx ∧ idx.toNat < bs.size
+  · left
+    have hNeg : ¬(idx < 0) := by omega
+    have hLe : idx.toNat ≤ bs.size := by omega
+    have hLt : idx.toNat < bs.size := hOK.2
+    simp only [hNeg, hLt, ↓reduceIte]
+    have hStep1 := (runOps_split_nip_step bs idx stk rest hStk).1 ⟨hOK.1, hLe⟩
+    rw [hStep1]; dsimp only [Bind.bind, Except.bind]
+    rw [Stack.Eval.runOps_append]
+    have hPush1 : runOps [.push (.bigint 1)] { stk with stack := .vBytes (bs.extract idx.toNat bs.size) :: rest } =
+        .ok { stk with stack := .vBigint 1 :: .vBytes (bs.extract idx.toNat bs.size) :: rest } := by
+      simp [Stack.Eval.runOps, Stack.Eval.stepNonIf, StackState.push]
+    rw [hPush1]; dsimp only [Bind.bind, Except.bind]
+    have hRemSz : 1 ≤ (bs.extract idx.toNat bs.size).size := by
+      have hSz : (bs.extract idx.toNat bs.size).size = bs.size - idx.toNat := by
+        rw [← byteArray_toList_length, byteArray_toList_extract]
+        simp [byteArray_toList_length]
+      omega
+    have hStep2 := (runOps_split_drop_step (bs.extract idx.toNat bs.size) 1
+      { stk with stack := .vBigint 1 :: .vBytes (bs.extract idx.toNat bs.size) :: rest } rest rfl).1
+      ⟨by omega, by simpa using hRemSz⟩
+    rw [hStep2]; dsimp only [Bind.bind, Except.bind]
+    have hEx : (bs.extract idx.toNat bs.size).extract 0 1 = ByteArray.mk #[bs.data[idx.toNat]'hLt] := by
+      rw [byteArray_extract_extract_zero bs idx.toNat 1 (by omega)]
+      exact byteArray_extract_single bs idx.toNat hLt
+    have hBin : runOps [.push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"]
+        { stk with stack := .vBytes ((bs.extract idx.toNat bs.size).extract 0 (1 : Int).toNat) :: rest } =
+        .ok { stk with stack := .vBigint (Int.ofNat (bs.data[idx.toNat]'hLt).toNat) :: rest } := by
+      have h1 : (1 : Int).toNat = 1 := rfl
+      rw [h1, hEx]
+      simp [Stack.Eval.runOps, Stack.Eval.stepNonIf, Stack.Eval.runOpcode, Stack.Eval.popN,
+        Stack.Eval.liftBytesBin, StackState.push, StackState.pop?,
+        Stack.Eval.asBytesNum?, Stack.Eval.asBytes?, decodeMinimalLE_singleByte_zero]
+    exact ⟨.vBigint (Int.ofNat (bs.data[idx.toNat]'hLt).toNat), rfl, hBin, trivial⟩
+  · right
+    by_cases hNeg : idx < 0
+    · simp only [hNeg, ↓reduceIte]
+      obtain ⟨e2, hE2⟩ := (runOps_split_nip_step bs idx stk rest hStk).2 (by omega)
+      rw [hE2]; exact ⟨_, e2, rfl, rfl⟩
+    · have hGe : ¬(idx.toNat < bs.size) := by omega
+      simp only [hNeg, hGe, ↓reduceIte]
+      by_cases hGt : idx.toNat > bs.size
+      · obtain ⟨e2, hE2⟩ := (runOps_split_nip_step bs idx stk rest hStk).2 (by omega)
+        rw [hE2]; exact ⟨_, e2, rfl, rfl⟩
+      · have hEqSz : idx.toNat = bs.size := by omega
+        have hStep1 := (runOps_split_nip_step bs idx stk rest hStk).1 ⟨by omega, by omega⟩
+        rw [hStep1]; dsimp only [Bind.bind, Except.bind]
+        rw [Stack.Eval.runOps_append]
+        have hPush1 : runOps [.push (.bigint 1)] { stk with stack := .vBytes (bs.extract idx.toNat bs.size) :: rest } =
+            .ok { stk with stack := .vBigint 1 :: .vBytes (bs.extract idx.toNat bs.size) :: rest } := by
+          simp [Stack.Eval.runOps, Stack.Eval.stepNonIf, StackState.push]
+        rw [hPush1]; dsimp only [Bind.bind, Except.bind]
+        have hRemZero : (bs.extract idx.toNat bs.size).size = 0 := by
+          rw [← byteArray_toList_length, byteArray_toList_extract]
+          simp [hEqSz]
+        obtain ⟨e2, hE2⟩ := (runOps_split_drop_step (bs.extract idx.toNat bs.size) 1
+          { stk with stack := .vBigint 1 :: .vBytes (bs.extract idx.toNat bs.size) :: rest } rest rfl).2
+          (by omega)
+        rw [hE2]; exact ⟨_, e2, rfl, rfl⟩
 
 private theorem runOps_reverseBytesIter_step (rem acc : ByteArray) (stk : StackState) (rest : List Value)
     (hStk : stk.stack = .vBytes rem :: .vBytes acc :: rest) :

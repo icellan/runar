@@ -2285,6 +2285,31 @@ private theorem lowerValueP_sm_eq_of_checkStepExt (progMethods : List ANFMethod)
   | addOutput _ _ _ | addRawOutput _ _ | addDataOutput _ _ | rawScript _ _ _ =>
       unfold checkStepExt at hChk; simp [checkValueCF] at hChk
 
+private theorem valueHasGetStateScript_eq_false_of_checkStepExt
+    {progMethods : List ANFMethod} {props : List ANFProperty}
+    {paramNames : List String} {budget idx : Nat} {lastUses : List (String × Nat)}
+    {outerProtected localBindings : List String} {constInts : List (String × Int)}
+    {rawSlots : List String} {insideBranch : Bool} {arrayElems : List (String × List String)}
+    {sm : StackMap} {tags : List SlotTag} {Γ ΓP : List (String × ValType)}
+    {cEnv cEnv1 : List (String × Int)} {aEnv aEnv1 : List (String × List String)}
+    {bn : String} {v : ANFValue} {st1 : CFAbstract}
+    (h : checkStepExt progMethods props paramNames budget idx lastUses outerProtected
+           localBindings constInts rawSlots insideBranch arrayElems
+           sm tags Γ ΓP cEnv aEnv bn v = some (st1, cEnv1, aEnv1)) :
+    Lower.valueHasGetStateScript v = false := by
+  cases v with
+  | getStateScript => unfold checkStepExt at h; simp [checkValueCF] at h
+  | ifVal cond thn els results =>
+      unfold checkStepExt at h
+      cases hCF : checkValueCF progMethods props paramNames budget idx lastUses outerProtected
+          localBindings constInts rawSlots insideBranch arrayElems sm tags Γ ΓP bn (.ifVal cond thn els results) with
+      | none => rw [hCF] at h; cases h
+      | some stCF =>
+          exact valueHasGetStateScript_eq_false_of_checkCF progMethods props paramNames budget idx
+            lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
+            sm tags Γ ΓP bn (.ifVal cond thn els results) stCF hCF
+  | _ => rfl
+
 private theorem lowerBindingsP_sm_eq_of_checkExt (progMethods : List ANFMethod) (props : List ANFProperty)
     (paramNames : List String) (budget : Nat) (lastUses : List (String × Nat))
     (outerProtected : List String) (constInts : List (String × Int))
@@ -2313,7 +2338,9 @@ private theorem lowerBindingsP_sm_eq_of_checkExt (progMethods : List ANFMethod) 
           obtain ⟨hSm1, hLb1⟩ := lowerValueP_sm_eq_of_checkStepExt progMethods props paramNames budget idx
             lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm tags Γ ΓP cEnv aEnv bn v st1 cEnv1 aEnv1 h1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkStepExt h1
           rw [Lower.lowerBindingsP.eq_2]; dsimp only
+          simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
           rw [hSm1, hLb1]
           exact lowerBindingsP_sm_eq_of_checkExt progMethods props paramNames budget lastUses
             outerProtected constInts rawSlots insideBranch arrayElems
@@ -2364,8 +2391,10 @@ theorem sim_bindingsExt (progMethods : List ANFMethod) (props : List ANFProperty
             outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm tags Γ ΓP cEnv aEnv bn v st1 cEnv1 aEnv1 anf stk
             hInv hT hP hProps hParams hCEnv hAEnv h1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkStepExt h1
           rw [Lower.lowerBindingsP.eq_2, ANF.Eval.evalBindingsPFuel.eq_2]
           dsimp only
+          simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
           have hRestSm :
               (Lower.lowerBindingsP progMethods props budget (idx + 1) lastUses outerProtected
                 (Lower.lowerValueP progMethods props budget idx lastUses outerProtected localBindings
@@ -2441,7 +2470,12 @@ private theorem lowerBindingsP_append_singleton_ext (progMethods : List ANFMetho
       rcases lastB with ⟨bn, bv, bloc⟩
       simp only [List.nil_append, List.length_nil, Nat.add_zero]
       rw [Lower.lowerBindingsP.eq_1, Lower.lowerBindingsP.eq_2]; dsimp only
-      rw [Lower.lowerBindingsP.eq_1]; simp; exact ⟨rfl, rfl⟩
+      have hSpNil :
+          (if Lower.valueHasGetStateScript bv then
+            Lower.stateReadsInBindings progMethods props progMethods.length [] ++ []
+           else []) = [] := by
+        simp [Lower.stateReadsInBindings]
+      rw [hSpNil, Lower.lowerBindingsP.eq_1]; simp; exact ⟨rfl, rfl⟩
   | cons b rest ih =>
       intro idx localBindings sm tags Γ ΓP cEnv aEnv stMid hChk
       rcases b with ⟨bn, bv, bloc⟩
@@ -2456,9 +2490,11 @@ private theorem lowerBindingsP_append_singleton_ext (progMethods : List ANFMetho
           obtain ⟨hSm1, hLb1⟩ := lowerValueP_sm_eq_of_checkStepExt progMethods props paramNames budget idx
             lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm tags Γ ΓP cEnv aEnv bn bv st1 cEnv1 aEnv1 h1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkStepExt h1
           have hIH := ih (idx + 1) st1.lb st1.sm st1.tags st1.Γ st1.ΓP cEnv1 aEnv1 stMid hChk
           simp only [List.cons_append, List.length_cons]
           rw [Lower.lowerBindingsP.eq_2, Lower.lowerBindingsP.eq_2]; dsimp only
+          simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
           rw [hSm1, hLb1, hIH]
           simp [List.append_assoc, Nat.add_assoc, Nat.add_comm 1 rest.length]
 
@@ -2502,6 +2538,7 @@ private theorem lowerTerminalBindingsP_append_singleton_ext (progMethods : List 
           obtain ⟨hSm1, hLb1⟩ := lowerValueP_sm_eq_of_checkStepExt progMethods props paramNames budget idx
             lastUses outerProtected localBindings constInts rawSlots insideBranch arrayElems
             sm tags Γ ΓP cEnv aEnv bn bv st1 cEnv1 aEnv1 h1
+          have hNoGss := valueHasGetStateScript_eq_false_of_checkStepExt h1
           have hIH := ih (idx + 1) st1.lb st1.sm st1.tags st1.Γ st1.ΓP cEnv1 aEnv1 stMid hChk
           simp only [List.cons_append, List.length_cons]
           have hTermCons : ∀ (x : ANFBinding) (xs : List ANFBinding),
@@ -2515,11 +2552,12 @@ private theorem lowerTerminalBindingsP_append_singleton_ext (progMethods : List 
               (res.1 ++ res'.1, res'.2) := by
             intro x xs
             conv => lhs; unfold Lower.lowerTerminalBindingsP
-            simp only
+            simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
           cases hTail : rest ++ [lastB] with
           | nil => exact absurd hTail (by simp)
           | cons x xs =>
               rw [hTermCons x xs, Lower.lowerBindingsP.eq_2]; dsimp only
+              simp only [hNoGss, Bool.false_eq_true, ↓reduceIte]
               rw [← hTail, hSm1, hLb1, hIH]
               simp [List.append_assoc, Nat.add_assoc, Nat.add_comm 1 rest.length]
 

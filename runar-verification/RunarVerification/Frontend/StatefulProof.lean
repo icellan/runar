@@ -1896,7 +1896,7 @@ private theorem evalValuePSNoCall_txCtx_eq_s (props : List ANFProperty) (uc : Bo
       unfold evalValuePSNoCall at h
       cases h1 : args.mapM (lookupRef s) with | error _ => rw [h1] at h; cases h | ok vs =>
       rw [h1] at h; simp only [Bind.bind, Except.bind] at h
-      cases h2 : callBuiltinStateful? cp fn vs s.txCtx with | error _ => rw [h2] at h; cases h | ok opt =>
+      cases h2 : callBuiltinStateful? cp fn vs s.txCtx (props.any (fun p => !p.readonly)) with | error _ => rw [h2] at h; cases h | ok opt =>
       rw [h2] at h; dsimp only at h
       cases opt with | none => cases h | some res => injection h with hEq; have := congrArg Prod.snd hEq; subst this; rfl
   | assert ref =>
@@ -1949,7 +1949,7 @@ private theorem evalValuePSNoCall_txCtx_eq_s (props : List ANFProperty) (uc : Bo
       rw [h3] at h; dsimp only at h
       cases h4 : serializeAddOutputValsChecked svs (props.filter (!·.readonly)) ByteArray.empty with | error _ => rw [h4] at h; cases h | ok sb =>
       rw [h4] at h; dsimp only at h
-      cases h5 : computeStateOutputChecked cp sb satI with | error _ => rw [h5] at h; cases h | ok ob =>
+      cases h5 : computeStateOutputChecked cp sb satI (props.any (fun p => !p.readonly)) with | error _ => rw [h5] at h; cases h | ok ob =>
       rw [h5] at h; simp only [Except.ok.injEq, Prod.mk.injEq] at h; rcases h with ⟨_, rfl⟩; rfl
   | addRawOutput sats sb =>
       unfold evalValuePSNoCall at h
@@ -2701,7 +2701,7 @@ theorem evalSExpr_lowerSExpr_eq
           have hTx1 : anf1.txCtx = ast.txCtx :=
             (evalBindingsPS_txCtx_eq_s props uc cp aMethods anf anf1 _ hEvB1).trans hRef.txCtxEq
           simp only [Bind.bind, Except.bind]
-          cases hCall : callBuiltinStateful? cp func vs ast.txCtx with
+          cases hCall : callBuiltinStateful? cp func vs ast.txCtx (props.any (fun p => !p.readonly)) with
           | error err =>
               simp [Bind.bind, Except.bind, evalBindingsPS_append, hEvB1,
                 evalBindingsPS, evalValuePS, hMapA, hTx1, hCall]
@@ -3168,7 +3168,7 @@ theorem evalSExpr_lowerSExpr_eq
                 (∀ k, k < ctx.nextTemp → anf'.lookupBinding (tempName k) = anf.lookupBinding (tempName k)) := by
         intro preRef ctx1 anf1 preV hGe hEv1 hLkPre hP1 hPr1 hOut1 hSf1 hTmp1
         dsimp only [LowerCtx.emitFresh]
-        have hExtEq : callBuiltinStateful? cp "extractLocktime" [preV] anf1.txCtx =
+        have hExtEq : callBuiltinStateful? cp "extractLocktime" [preV] anf1.txCtx (props.any (fun p => !p.readonly)) =
             callBuiltinStateful? cp "extractLocktime" [preV] := rfl
         cases hExt : callBuiltinStateful? cp "extractLocktime" [preV] with
         | error err =>
@@ -4490,7 +4490,7 @@ theorem evalSStmts_lowerSStmts_eq
                           rw [evalBindingsPS_append, evalBindingsPS_append, hEvB1]
                           simp [Bind.bind, Except.bind, hEvB2, evalBindingsPS, evalValuePS, hLkSat2, hMapSvs, hNum, hSer]
                       | ok stateBytes =>
-                          cases hOut : computeStateOutputChecked cp stateBytes satI with
+                          cases hOut : computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                           | error err =>
                               rw [evalBindingsPS_append, evalBindingsPS_append, hEvB1]
                               simp [Bind.bind, Except.bind, hEvB2, evalBindingsPS, evalValuePS, hLkSat2, hMapSvs, hNum, hSer, hOut]

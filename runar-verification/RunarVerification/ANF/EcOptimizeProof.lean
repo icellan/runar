@@ -4388,8 +4388,8 @@ private theorem noOpaque64_evalExtractor (fn : String) (args : List Value) {v : 
   all_goals simp only [Except.ok.injEq, Option.some.injEq, reduceCtorEq] at h
 
 private theorem noOpaque64_callBuiltinStateful (cp : ByteArray) (fn : String) (args : List Value)
-    (txCtx : ByteArray := ByteArray.empty) {v : Value}
-    (h : callBuiltinStateful? cp fn args txCtx = .ok (some v)) : NoOpaque64Val v := by
+    (txCtx : ByteArray := ByteArray.empty) (hasState : Bool := true) {v : Value}
+    (h : callBuiltinStateful? cp fn args txCtx hasState = .ok (some v)) : NoOpaque64Val v := by
   unfold callBuiltinStateful? at h
   split at h
   · exact noOpaque64_evalExtractor fn args h
@@ -5000,11 +5000,11 @@ private def coreEcLaws : EcEvalLaws coreFam where
   leafFrame := coreLeafFrame
 
 private theorem callBuiltinStateful?_eq_core (cp : ByteArray) (fn : String) (vs : List Value)
-    (txCtx : ByteArray := ByteArray.empty)
+    (txCtx : ByteArray := ByteArray.empty) {hasState : Bool}
     (h1 : fn.startsWith "extract" = false) (h2 : fn ≠ "computeStateOutput")
     (h3 : fn ≠ "buildChangeOutput") (h4 : fn ≠ "len") (h5 : fn ≠ "pow")
     (h6 : fn ≠ "sqrt") (h7 : fn ≠ "gcd") (h8 : fn ≠ "log2") :
-    callBuiltinStateful? cp fn vs txCtx = callBuiltin? fn vs txCtx := by
+    callBuiltinStateful? cp fn vs txCtx hasState = callBuiltin? fn vs txCtx := by
   unfold callBuiltinStateful?
   simp only [h1, Bool.false_eq_true, ↓reduceIte]
 
@@ -5214,7 +5214,7 @@ private theorem ncLeafNoOpaque64 (props : List ANFProperty) (uc : Bool) (cp : By
         | some w =>
             injection h2 with hEq
             have hV : val = w := (congrArg Prod.fst hEq).symm; have hS : s' = s := (congrArg Prod.snd hEq).symm; subst val s'
-            exact ⟨noOpaque64_callBuiltinStateful cp fn vs s.txCtx hRes, hNo⟩
+            exact ⟨noOpaque64_callBuiltinStateful cp fn vs s.txCtx (props.any (fun p => !p.readonly)) hRes, hNo⟩
     | getStateScript =>
         unfold evalValuePSNoCall at hEv
         obtain ⟨bs, _, h1⟩ := bindOk hEv; injection h1 with hEq

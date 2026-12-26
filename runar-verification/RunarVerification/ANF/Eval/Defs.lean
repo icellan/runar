@@ -2011,6 +2011,21 @@ private def evalSubstr? : List Value → EvalResult (Option Value)
       | none => return none
   | _ => return none
 
+/-- F-0166: unsigned single-byte ByteString indexing (`data[i]` → `0..255`).
+Mirrors `05-stack-lower.ts#lowerArrayAccess` (`OP_SPLIT OP_NIP <1> OP_SPLIT
+OP_DROP <00> OP_CAT OP_BIN2NUM`) and the TS/Go/Rust/Python interpreters. -/
+private def evalArrayAccess? : List Value → EvalResult (Option Value)
+  | [v, .vBigint idx] => do
+      match v.asBytes? with
+      | some bs =>
+          let idx' ← nonNegativeNatArg "__array_access" "index" idx
+          if hLt : idx' < bs.size then
+            return some (.vBigint (Int.ofNat (bs.data[idx']'hLt).toNat))
+          else
+            .error (.typeError "__array_access index out of bounds")
+      | none => return none
+  | _ => return none
+
 private def evalLeft? : List Value → EvalResult (Option Value)
   | [v, .vBigint len] => do
       match v.asBytes? with
@@ -2183,6 +2198,7 @@ def callBuiltin? (func : String) (args : List Value) (txCtx : ByteArray := ByteA
   | "cat"  => return evalCat? args
   | "len"  => return evalLen? args
   | "substr" => evalSubstr? args
+  | "__array_access" => evalArrayAccess? args
   | "num2bin" => evalNum2bin? "num2bin" args
   | "bin2num" => evalBin2num? args
   | "int2str" => evalNum2bin? "int2str" args
@@ -3492,6 +3508,19 @@ private theorem evalSubstr?_not_vOpaque (args : List Value) {v : Value}
     · simp only [pure_eq_ok_iff, reduceCtorEq] at h
   · simp only [pure_eq_ok_iff, reduceCtorEq] at h
 
+private theorem evalArrayAccess?_not_vOpaque (args : List Value) {v : Value}
+    (h : evalArrayAccess? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
+  intro b hb; subst hb; unfold evalArrayAccess? at h
+  split at h
+  · split at h
+    · cases h1 : nonNegativeNatArg "__array_access" "index" _ with
+      | error _ => rw [h1] at h; cases h
+      | ok _ =>
+          rw [h1] at h; dsimp only [Bind.bind, Except.bind] at h
+          split at h <;> simp only [pure_eq_ok_iff, Option.some.injEq, reduceCtorEq] at h
+    · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+  · simp only [pure_eq_ok_iff, reduceCtorEq] at h
+
 private theorem evalLeft?_not_vOpaque (args : List Value) {v : Value}
     (h : evalLeft? args = .ok (some v)) : ∀ b, v ≠ .vOpaque b := by
   intro b hb; subst hb; unfold evalLeft? at h
@@ -3556,6 +3585,7 @@ theorem callBuiltin?_not_vOpaque (fn : String) (args : List Value)
   · rw [pure_eq_ok_iff] at h; exact evalCat?_not_vOpaque args h b rfl
   · rw [pure_eq_ok_iff] at h; exact evalLen?_not_vOpaque args h b rfl
   · exact evalSubstr?_not_vOpaque args h b rfl
+  · exact evalArrayAccess?_not_vOpaque args h b rfl
   · exact evalNum2bin?_not_vOpaque _ args h b rfl
   · exact evalBin2num?_not_vOpaque args h b rfl
   · exact evalNum2bin?_not_vOpaque _ args h b rfl

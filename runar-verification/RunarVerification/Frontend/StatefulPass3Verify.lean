@@ -593,9 +593,9 @@ private theorem evalExtractor_sound {fn : String} {argTys : List BaseType} {tout
 
 private theorem typecheckStatefulOverrideBuiltin_sound {cp : ByteArray}
     {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value} {txCtx : ByteArray}
+    {vs : List Value} {out : Value} {txCtx : ByteArray} {hasState : Bool}
     (hTy : typecheckStatefulOverrideBuiltin fn argTys = some tout)
-    (hEval : callBuiltinStateful? cp fn vs txCtx = .ok (some out)) :
+    (hEval : callBuiltinStateful? cp fn vs txCtx hasState = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckStatefulOverrideBuiltin at hTy
   split at hTy <;> try cases hTy
@@ -613,7 +613,7 @@ private theorem typecheckStatefulOverrideBuiltin_sound {cp : ByteArray}
           | nil =>
               cases h1 : valueAsBytesNum? b <;> cases h2 : valueAsNum? c <;>
                 simp only [h1, h2, Bind.bind, Except.bind, Except.ok.injEq, reduceCtorEq] at hEval
-              cases hC : computeStateOutputChecked cp _ _ with
+              cases hC : computeStateOutputChecked cp _ _ hasState with
               | error _ => rw [hC] at hEval; cases hEval
               | ok bs => rw [hC] at hEval; injection hEval with h1; injection h1 with h2; subst h2; trivial
   · have hNS : ("buildChangeOutput".startsWith "extract") = false := by decide +kernel
@@ -847,10 +847,10 @@ private theorem typecheckBytesBuiltin_sound_core
 /-- Soundness of `typecheckStatefulBuiltinCall` against `ANF.Eval.callBuiltinStateful?`. -/
 theorem typecheckStatefulBuiltinCall_sound {cp : ByteArray}
     {fn : String} {argTys : List BaseType} {tout : BaseType}
-    {vs : List Value} {out : Value} {txCtx : ByteArray}
+    {vs : List Value} {out : Value} {txCtx : ByteArray} {hasState : Bool}
     (hTy : typecheckStatefulBuiltinCall fn argTys = some tout)
     (hArgsTy : AllPairwise ValueHasType vs argTys)
-    (hEval : callBuiltinStateful? cp fn vs txCtx = .ok (some out)) :
+    (hEval : callBuiltinStateful? cp fn vs txCtx hasState = .ok (some out)) :
     ValueHasType out tout := by
   unfold typecheckStatefulBuiltinCall at hTy
   cases hExt : fn.startsWith "extract" with
@@ -1055,7 +1055,7 @@ theorem typecheckSExprNoCall_sound
                     have h1 := sizeOf_lt_of_mem_sexpr he'; simp_wf; omega
                   typecheckSExprNoCall_sound props uc cp hState e' τ' v' ht he)
                 hArgs hEvs
-              cases hCall : callBuiltinStateful? cp fn vs s.txCtx with
+              cases hCall : callBuiltinStateful? cp fn vs s.txCtx (props.any (fun p => !p.readonly)) with
               | error _ => rw [hCall] at hEval; cases hEval
               | ok optV =>
                   rw [hCall] at hEval; dsimp only at hEval
@@ -1222,7 +1222,7 @@ private theorem evalSStmtsNoCall_ifOutput_bytes
                           | error _ => rw [h4] at hEv; cases hEv
                           | ok stB =>
                               rw [h4] at hEv; dsimp only at hEv
-                              cases h5 : computeStateOutputChecked cp stB satI with
+                              cases h5 : computeStateOutputChecked cp stB satI (props.any (fun p => !p.readonly)) with
                               | error _ => rw [h5] at hEv; cases hEv
                               | ok outB =>
                                   rw [h5] at hEv; simp only [Except.ok.injEq, Prod.mk.injEq] at hEv
@@ -1793,7 +1793,7 @@ theorem typecheckSStmtNoCall_sound
                       | error _ => rw [h4] at hEval; cases hEval
                       | ok stB =>
                           rw [h4] at hEval; dsimp only at hEval
-                          cases h5 : computeStateOutputChecked cp stB satI with
+                          cases h5 : computeStateOutputChecked cp stB satI (props.any (fun p => !p.readonly)) with
                           | error _ => rw [h5] at hEval; cases hEval
                           | ok outB =>
                               rw [h5] at hEval; simp only [Except.ok.injEq, Prod.mk.injEq] at hEval
@@ -2284,7 +2284,7 @@ theorem typecheckSExpr_sound
                     have h1 := sizeOf_lt_of_mem_sexpr he'; simp_wf; omega
                   typecheckSExpr_sound props uc cp methods hCons hState e' τ' v' ht he)
                 hArgs hEvs
-              cases hCall : callBuiltinStateful? cp fn vs s.txCtx with
+              cases hCall : callBuiltinStateful? cp fn vs s.txCtx (props.any (fun p => !p.readonly)) with
               | error _ => rw [hCall] at hEval; cases hEval
               | ok optV =>
                   rw [hCall] at hEval; dsimp only at hEval
@@ -2510,7 +2510,7 @@ private theorem evalSStmts_ifOutput_bytes
                           | error _ => rw [h4] at hEv; cases hEv
                           | ok stB =>
                               rw [h4] at hEv; dsimp only at hEv
-                              cases h5 : computeStateOutputChecked cp stB satI with
+                              cases h5 : computeStateOutputChecked cp stB satI (props.any (fun p => !p.readonly)) with
                               | error _ => rw [h5] at hEv; cases hEv
                               | ok outB =>
                                   rw [h5] at hEv; simp only [Except.ok.injEq, Prod.mk.injEq] at hEv
@@ -3099,7 +3099,7 @@ theorem typecheckSStmtStrict_sound
                       | error _ => rw [h4] at hEval; cases hEval
                       | ok stB =>
                           rw [h4] at hEval; dsimp only at hEval
-                          cases h5 : computeStateOutputChecked cp stB satI with
+                          cases h5 : computeStateOutputChecked cp stB satI (props.any (fun p => !p.readonly)) with
                           | error _ => rw [h5] at hEval; cases hEval
                           | ok outB =>
                               rw [h5] at hEval; simp only [Except.ok.injEq, Prod.mk.injEq] at hEval

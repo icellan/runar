@@ -417,7 +417,7 @@ private theorem step2_sighash_ok (props : List ANFProperty) (codePart pre : Byte
     (hSt2 : evalSStmt props true codePart sMethods s0
       (.assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit flagVal))) = .ok p2) :
     unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = flagVal ∧ p2.2 = s0 := by
-  have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx =
+  have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx (props.any (fun p => !p.readonly)) =
       .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size)))) := by
     have hNotLt : ¬ (pre.size < 4) := by omega
     have hStarts : ("extractSigHashType" : String).startsWith "extract" = true := by decide +kernel
@@ -498,6 +498,7 @@ private theorem tokenNft_ast_accept_implies
       computeStateOutputChecked codePart stateBytes newAmount = .ok outBytes ∧
       Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
   let props := tokenNftContract.properties
+  have hHS : (props.any (fun p => !p.readonly)) = true := rfl
   let sMethods := tokenNftContract.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("newOwner", .vBytes newOwner),
@@ -570,7 +571,7 @@ private theorem tokenNft_ast_accept_implies
                   have hAuth : Crypto.checkSig sig oldOwner = true ∧ p4.2 = s3 := by
                     simp only [evalSStmt, evalSExpr, evalSExprs, s3, s0, SASTState.setProp,
                       SASTState.lookupLocal, SASTState.lookupParam, SASTState.lookupProp,
-                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hSt4
+                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hSt4
                     rw [hCallCS] at hSt4; dsimp only at hSt4
                     cases hC : Crypto.checkSig sig oldOwner with
                     | false => rw [hC] at hSt4; cases hSt4
@@ -600,7 +601,7 @@ private theorem tokenNft_ast_accept_implies
                         (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
                     simp only [evalSStmt, evalSExpr, evalSExprs, s5, s3, s0, SASTState.setProp,
                       SASTState.lookupLocal, SASTState.lookupParam,
-                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind]
+                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS]
                     rw [hCallAmt]
                   rw [hSt6] at hOk; dsimp only [Bind.bind, Except.bind] at hOk
                   let s6 := s5.setLocal "___ep_inAmt"
@@ -663,7 +664,7 @@ private theorem tokenNft_ast_accept_implies
                                   p9.2 = s8.setLocal "___ep_stOut" (.vBytes outBytes) := by
                                 simp only [evalSStmt, evalSExpr, evalSExprs, s8, s6, s5, s3, s0,
                                   SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
-                                  List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hSt9
+                                  List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hSt9
                                 rw [hCallCSO] at hSt9; dsimp only [Bind.bind, Except.bind] at hSt9
                                 cases hCSO : computeStateOutputChecked codePart stateBytes newAmount with
                                 | error e => rw [hCSO] at hSt9; cases hSt9
@@ -690,7 +691,7 @@ private theorem tokenNft_ast_accept_implies
                               have hHashMatch : Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
                                 simp only [evalSStmt, evalSExpr, evalSExprs, s8, s6, s5, s3, s0,
                                   SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
-                                  List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hOk
+                                  List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hOk
                                 rw [hCallH] at hOk; dsimp only at hOk
                                 rw [hCallOH] at hOk; dsimp only at hOk
                                 rw [hBinH] at hOk; dsimp only at hOk
@@ -838,6 +839,7 @@ private theorem auction_ast_accept_implies
       computeStateOutputChecked codePart stateBytes newAmount = .ok outBytes ∧
       Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
   let props := (auctionContract deadline).properties
+  have hHS : (props.any (fun p => !p.readonly)) = true := rfl
   let sMethods := (auctionContract deadline).methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("bidder", .vBytes bidder), ("bidAmount", .vBigint bidAmount),
@@ -913,7 +915,7 @@ private theorem auction_ast_accept_implies
                   have hAuth : Crypto.checkSig sig bidder = true ∧ p4.2 = s3 := by
                     simp only [evalSStmt, evalSExpr, evalSExprs, s3, s0, SASTState.setProp,
                       SASTState.lookupLocal, SASTState.lookupParam,
-                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hSt4
+                      List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hSt4
                     rw [hCallCS] at hSt4; dsimp only at hSt4
                     cases hC : Crypto.checkSig sig bidder with
                     | false => rw [hC] at hSt4; cases hSt4
@@ -958,7 +960,7 @@ private theorem auction_ast_accept_implies
                           have hDL : unsignedSliceInt (pre.extract (pre.size - 8) (pre.size - 4)) < deadline ∧ p6.2 = s3 := by
                             have hLkPre : s3.lookupLocal "txPreimage" = none ∧ s3.lookupParam "txPreimage" = some (.vBytes pre) := ⟨rfl, rfl⟩
                             simp only [evalSStmt, evalSExpr, evalSExprs, hLkPre.1, hLkPre.2, hS3Deadline,
-                              Bind.bind, Except.bind] at hSt6
+                              Bind.bind, Except.bind, hHS] at hSt6
                             rw [hCallLT] at hSt6
                             simp only [evalBinOp, Pure.pure, Except.pure] at hSt6
                             cases hLt : decide (unsignedSliceInt (pre.extract (pre.size - 8) (pre.size - 4)) < deadline) with
@@ -997,7 +999,7 @@ private theorem auction_ast_accept_implies
                                 (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
                             simp only [evalSStmt, evalSExpr, evalSExprs, s8, s7, s3, s0, SASTState.setProp,
                               SASTState.lookupLocal, SASTState.lookupParam,
-                              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind]
+                              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS]
                             rw [hCallAmt]
                           rw [hSt9] at hOk; dsimp only [Bind.bind, Except.bind] at hOk
                           let s9 := s8.setLocal "___ep_inAmt"
@@ -1077,7 +1079,7 @@ private theorem auction_ast_accept_implies
                                           p12.2 = s11.setLocal "___ep_stOut" (.vBytes outBytes) := by
                                         simp only [evalSStmt, evalSExpr, evalSExprs, s11, s9, s8, s7, s3, s0,
                                           SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
-                                          List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hSt12
+                                          List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hSt12
                                         rw [hCallCSO] at hSt12; dsimp only [Bind.bind, Except.bind] at hSt12
                                         cases hCSO : computeStateOutputChecked codePart stateBytes newAmount with
                                         | error e => rw [hCSO] at hSt12; cases hSt12
@@ -1104,7 +1106,7 @@ private theorem auction_ast_accept_implies
                                       have hHashMatch : Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
                                         simp only [evalSStmt, evalSExpr, evalSExprs, s11, s9, s8, s7, s3, s0,
                                           SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
-                                          List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hOk
+                                          List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hOk
                                         rw [hCallH] at hOk; dsimp only at hOk
                                         rw [hCallOH] at hOk; dsimp only at hOk
                                         rw [hBinH] at hOk; dsimp only at hOk
@@ -1285,6 +1287,7 @@ private theorem tokenFt_split_ast_accept_implies
           Crypto.hash256 ((outRecip ++ outChange) ++ chgOut) =
             pre.extract (pre.size - 40) (pre.size - 8))) := by
   let props := tokenFtSplitContract.properties
+  have hHS : (props.any (fun p => !p.readonly)) = true := rfl
   let sMethods := tokenFtSplitContract.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("to", .vBytes to), ("amount", .vBigint amount),
@@ -1369,7 +1372,7 @@ private theorem tokenFt_split_ast_accept_implies
                   have hAuth : Crypto.checkSig sig oldOwner = true ∧ p4.2 = s3 := by
                     have hLkSig : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
                     simp only [evalSStmt, evalSExpr, evalSExprs, hLkSig.1, hLkSig.2, hLkOwner,
-                      Bind.bind, Except.bind] at hSt4
+                      Bind.bind, Except.bind, hHS] at hSt4
                     rw [hCallCS] at hSt4; dsimp only at hSt4
                     cases hC : Crypto.checkSig sig oldOwner with
                     | false => rw [hC] at hSt4; cases hSt4
@@ -1444,7 +1447,7 @@ private theorem tokenFt_split_ast_accept_implies
                                       List.find?, Option.map, String.reduceBEq, valueAsNum?,
                                       Bind.bind, Except.bind] at hSt8
                                     have hFilt : List.filter (fun p => !p.readonly) props = props := rfl
-                                    rw [hFilt] at hSt8
+                                    rw [hFilt, hHS] at hSt8
                                     cases hSer0 : serializeAddOutputValsChecked [.vBytes to, .vBigint amount] props ByteArray.empty with
                                     | error e => rw [hSer0] at hSt8; cases hSt8
                                     | ok sr =>
@@ -1482,7 +1485,7 @@ private theorem tokenFt_split_ast_accept_implies
                                           valueAsNum?, evalBinOp, Pure.pure, Except.pure,
                                           Bind.bind, Except.bind] at hSt9
                                         have hFilt : List.filter (fun p => !p.readonly) props = props := rfl
-                                        rw [hFilt] at hSt9
+                                        rw [hFilt, hHS] at hSt9
                                         cases hSer1 : serializeAddOutputValsChecked [.vBytes oldOwner, .vBigint (oldBalance - amount)] props ByteArray.empty with
                                         | error e => rw [hSer1] at hSt9; cases hSt9
                                         | ok sc =>
@@ -1550,7 +1553,7 @@ private theorem tokenFt_split_ast_accept_implies
                                                     unfold callBuiltinStateful?
                                                     rw [hNS]; simp only [Bool.false_eq_true, ↓reduceIte, valueAsBytesNum?, valueAsNum?,
                                                       Bind.bind, Except.bind, hB]
-                                                  simp [hNeT, evalSExpr, evalSExprs, hLkCP11, hLkCA11, hCallBCO,
+                                                  simp [hNeT, evalSExpr, evalSExprs, hLkCP11, hLkCA11, hCallBCO, hHS,
                                                     Bind.bind, Except.bind] at hSt12
                                               | ok cb =>
                                                   have hCallBCO : callBuiltinStateful? codePart "buildChangeOutput"
@@ -1559,7 +1562,7 @@ private theorem tokenFt_split_ast_accept_implies
                                                     unfold callBuiltinStateful?
                                                     rw [hNS]; simp only [Bool.false_eq_true, ↓reduceIte, valueAsBytesNum?, valueAsNum?,
                                                       Bind.bind, Except.bind, hB]
-                                                  simp only [hNeT, evalSExpr, evalSExprs, hLkCP11, hLkCA11, hCallBCO,
+                                                  simp only [hNeT, evalSExpr, evalSExprs, hLkCP11, hLkCA11, hCallBCO, hHS,
                                                     Bind.bind, Except.bind, Except.ok.injEq] at hSt12
                                                   exact ⟨cb, Or.inr ⟨hZero, rfl⟩, by rw [← hSt12]⟩
                                           obtain ⟨chgBytes, hChgSpec, hS12Eq⟩ := hChgOut
@@ -1601,7 +1604,7 @@ private theorem tokenFt_split_ast_accept_implies
                                               constructor
                                               · simp [s12, s11, s10, s9, s8, s3, s0, SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, List.find?, String.reduceBEq]
                                               · rfl
-                                            simp only [evalSStmt, evalSExpr, evalSExprs, hLkO0, hLkO1, hLkCO, hLkPre.1, hLkPre.2,
+                                            simp only [evalSStmt, evalSExpr, evalSExprs, hLkO0, hLkO1, hLkCO, hLkPre.1, hLkPre.2, hHS,
                                               Bind.bind, Except.bind] at hOk
                                             rw [hCallCat1] at hOk; dsimp only at hOk
                                             rw [hCallCat2] at hOk; dsimp only at hOk
@@ -1659,6 +1662,7 @@ private theorem tokenFt_split_ast_accepts_witness
        ("_changeAmount", .vBigint 0), ("txPreimage", .vBytes pre)]
       initProps).isOk = true := by
   let props := tokenFtSplitContract.properties
+  have hHS : (props.any (fun p => !p.readonly)) = true := rfl
   let sMethods := tokenFtSplitContract.methods
   let s0 : SASTState :=
     { params := [("sig", .vBytes sig), ("to", .vBytes to), ("amount", .vBigint amount),
@@ -1703,7 +1707,7 @@ private theorem tokenFt_split_ast_accepts_witness
       have hStarts : ("extractSigHashType" : String).startsWith "extract" = true := by decide +kernel
       unfold callBuiltinStateful?; rw [hStarts]
       simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt4, hSH65]
-    simp only [evalSStmt, evalSExpr, evalSExprs, hLkPre.1, hLkPre.2,
+    simp only [evalSStmt, evalSExpr, evalSExprs, hLkPre.1, hLkPre.2, hHS,
       hCallSH, evalBinOp, Pure.pure, Except.pure, Bind.bind, Except.bind, decide_true]
   let s3 := (s0.setProp "owner" (.vBytes oldOwner)).setProp "balance" (.vBigint oldBalance)
   have hSt3 : evalSStmt props true codePart sMethods s0 (.deserializeState (.var "txPreimage")) = .ok (none, s3) := by
@@ -1719,7 +1723,7 @@ private theorem tokenFt_split_ast_accepts_witness
     have hLkO : s3.lookupProp "owner" = some (.vBytes oldOwner) := by
       simp [s3, SASTState.setProp, SASTState.lookupProp, List.find?, String.reduceBEq]
     have hLkS : s3.lookupLocal "sig" = none ∧ s3.lookupParam "sig" = some (.vBytes sig) := ⟨rfl, rfl⟩
-    simp only [evalSStmt, evalSExpr, evalSExprs, hLkO, hLkS.1, hLkS.2, hCallCS, Bind.bind, Except.bind]
+    simp only [evalSStmt, evalSExpr, evalSExprs, hLkO, hLkS.1, hLkS.2, hHS, hCallCS, Bind.bind, Except.bind]
   have hSt5 : evalSStmt props true codePart sMethods s3 (.assert (.binOp ">=" (.var "outSats") (.intLit 1))) = .ok (none, s3) := by
     have hG : decide (outSats ≥ 1) = true := decide_eq_true hSats
     have hLk : s3.lookupLocal "outSats" = none ∧ s3.lookupParam "outSats" = some (.vBigint outSats) := ⟨rfl, rfl⟩
@@ -1743,7 +1747,7 @@ private theorem tokenFt_split_ast_accepts_witness
     have hLkT : s3.lookupLocal "to" = none ∧ s3.lookupParam "to" = some (.vBytes to) := ⟨rfl, rfl⟩
     have hLkA : s3.lookupLocal "amount" = none ∧ s3.lookupParam "amount" = some (.vBigint amount) := ⟨rfl, rfl⟩
     simp only [evalSStmt, evalSExpr, evalSExprs, hLkS.1, hLkS.2, hLkT.1, hLkT.2, hLkA.1, hLkA.2,
-      valueAsNum?, hFilt, Bind.bind, Except.bind]
+      valueAsNum?, hFilt, hHS, Bind.bind, Except.bind]
     rw [hSer0]; dsimp only; rw [hCso0]
   let s9 := ({ s8 with outputs := s8.outputs ++ [Output.state outSats [.vBytes oldOwner, .vBigint (oldBalance - amount)]] }).setLocal
     "___ep_out_1" (.vBytes outChange)
@@ -1757,7 +1761,7 @@ private theorem tokenFt_split_ast_accepts_witness
     have hLkSats : s8.lookupLocal "outSats" = none ∧ s8.lookupParam "outSats" = some (.vBigint outSats) := ⟨rfl, rfl⟩
     have hLkAmt : s8.lookupLocal "amount" = none ∧ s8.lookupParam "amount" = some (.vBigint amount) := ⟨rfl, rfl⟩
     simp only [evalSStmt, evalSExpr, evalSExprs, hLkO, hLkB, hLkSats.1, hLkSats.2, hLkAmt.1, hLkAmt.2,
-      valueAsNum?, evalBinOp, Pure.pure, Except.pure, hFilt, Bind.bind, Except.bind]
+      valueAsNum?, evalBinOp, Pure.pure, Except.pure, hFilt, hHS, Bind.bind, Except.bind]
     rw [hSer1]; dsimp only; rw [hCso1]
   let s10 := s9.setLocal "___ep_chgPKH" (.vBytes changePkh)
   have hSt10 : evalSStmt props true codePart sMethods s9 (.varDecl "___ep_chgPKH" (.var "_changePKH")) = .ok (none, s10) := by
@@ -1808,7 +1812,7 @@ private theorem tokenFt_split_ast_accepts_witness
       have hStarts : ("extractOutputHash" : String).startsWith "extract" = true := by decide +kernel
       unfold callBuiltinStateful?; rw [hStarts]
       simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt40]
-    simp only [evalSStmt, evalSExpr, evalSExprs, hLkO0, hLkO1, hLkCO, hLkPre.1, hLkPre.2,
+    simp only [evalSStmt, evalSExpr, evalSExprs, hLkO0, hLkO1, hLkCO, hLkPre.1, hLkPre.2, hHS,
       hCallCat1, hCallCat2, hCallH, hCallOH, evalBinOp, Value.asBytes?, Pure.pure, Except.pure,
       hHash, decide_true, Bind.bind, Except.bind]
   simp only [evalSStmts.eq_3, evalSStmts.eq_2, hSt1, hSt2, hSt3, hSt4, hSt5, hSt6, hSt7,

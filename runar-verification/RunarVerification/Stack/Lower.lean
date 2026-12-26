@@ -1551,12 +1551,9 @@ def builtinOpcode (name : String) : List String :=
   | "pack"         => []
   -- substr(data, start, length) → SPLIT NIP SPLIT DROP (TS lowerSubstr)
   | "substr"       => ["OP_SPLIT", "OP_NIP", "OP_SPLIT", "OP_DROP"]
-  -- __array_access(data, index) → SPLIT NIP <1> SPLIT DROP BIN2NUM. Note
-  -- the literal `<1>` is *between* opcodes and emitted as `51` (OP_1), so
-  -- we treat it as an opcode (`OP_1`) rather than a `.push` to keep this
-  -- helper opcode-only. Mirrors TS `lowerArrayAccess` (`05-stack-lower.ts:4773`).
-  | "__array_access" =>
-      ["OP_SPLIT", "OP_NIP", "OP_1", "OP_SPLIT", "OP_DROP", "OP_BIN2NUM"]
+  -- Note (Wave 81 / F-0166): `__array_access` is lowered directly in
+  -- `lowerValueP` with unsigned zero-padding (`<00> OP_CAT OP_BIN2NUM`)
+  -- mirroring `05-stack-lower.ts#lowerArrayAccess`, not via opcode-only table.
   | _              => ["OP_RUNAR_UNKNOWN_BUILTIN"]
 
 /--
@@ -2323,7 +2320,7 @@ Mirrors `lowerComputeStateOutput` (`05-stack-lower.ts:2220-2303`). -/
 def lowerComputeStateOutputOps (sm : StackMap) (bindingName : String)
     (preimage stateBytes newAmount : String)
     (currentIndex : Nat) (lastUses : List (String × Nat))
-    (outerProtected : List String) : (List StackOp × StackMap) :=
+    (outerProtected : List String) (hasState : Bool := true) : (List StackOp × StackMap) :=
   let opc (s : String) : StackOp := .opcode s
   let push (n : Int) : StackOp := .push (.bigint n)
   -- Full operand list (TS `csoOperands = [preimageRef, stateBytesRef,
@@ -2350,9 +2347,9 @@ def lowerComputeStateOutputOps (sm : StackMap) (bindingName : String)
   -- Step D: bring _codePart to top (PICK, never consume).
   let (sD, smD) := bringToTop smC "_codePart" false
   -- Stack: [..., stateBytes, codePart]
-  -- Step E: push 0x6a; OP_CAT. codePart || OP_RETURN.
+  -- Step E (F-0052): push 0x6a; OP_CAT only when there is a state section.
   let sE : List StackOp :=
-    [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"]
+    if hasState then [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"] else []
   -- After push: pushes 1 (anon). After CAT: pops 2 / pushes 1.
   -- smD has codePart on top, then stateBytes; CAT consumes top + push.
   let smE := (smD.popN 1).push "_codeRet"
@@ -2388,7 +2385,8 @@ hashes the result with OP_HASH256.
 Mirrors `lowerComputeStateOutputHash` (`05-stack-lower.ts:2106-2213`). -/
 def lowerComputeStateOutputHashOps (sm : StackMap) (bindingName : String)
     (preimage stateBytes : String) (currentIndex : Nat)
-    (lastUses : List (String × Nat)) (outerProtected : List String) :
+    (lastUses : List (String × Nat)) (outerProtected : List String)
+    (hasState : Bool := true) :
     (List StackOp × StackMap) :=
   let opc (s : String) : StackOp := .opcode s
   let push (n : Int) : StackOp := .push (.bigint n)
@@ -2415,9 +2413,9 @@ def lowerComputeStateOutputHashOps (sm : StackMap) (bindingName : String)
   let smD := smC.popN 1
   -- Step E: bring _codePart to top (PICK, never consume).
   let (sE, smE) := bringToTop smD "_codePart" false
-  -- Step F: push 0x6a; OP_CAT. codePart || OP_RETURN.
+  -- Step F (F-0052): push 0x6a; OP_CAT only when there is a state section.
   let sF : List StackOp :=
-    [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"]
+    if hasState then [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"] else []
   let smF := (smE.popN 1).push "_codeRet"
   -- Step G: SWAP, OP_CAT.
   let sG : List StackOp := [.swap, opc "OP_CAT"]
@@ -2813,9 +2811,9 @@ def lowerAddOutputOps (sm : StackMap) (bindingName : String)
   let stateProps := props.filter (fun p => !p.readonly)
   -- Step 1: bring _codePart to top (PICK — never consume).
   let s1 := loadRef sm "_codePart"
-  -- Step 2: append OP_RETURN byte (0x6a).
+  -- Step 2 (F-0052): append OP_RETURN byte (0x6a) only when there is a state section.
   let s2 : List StackOp :=
-    [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"]
+    if hasStateSection props then [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"] else []
   -- Step 3: serialize each state value, paired with its property type.
   --   For each (valueRef, prop): bring valueRef to top, type-convert,
   --   then OP_CAT onto the accumulator.
@@ -2933,10 +2931,9 @@ def lowerAddOutputOpsLive (sm : StackMap) (bindingName : String)
   let outputOperands : List String := satoshis :: stateValues
   -- Step 1: bring _codePart to top (PICK — never consume, reused).
   let (s1, sm1) := bringToTop sm "_codePart" false
-  -- Step 2: append OP_RETURN byte (0x6a). Push pops 0 / pushes 1, then
-  -- CAT pops 2 / pushes 1 → net +0 on sm.
+  -- Step 2 (F-0052): append OP_RETURN byte (0x6a) only when there is a state section.
   let s2 : List StackOp :=
-    [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"]
+    if hasStateSection props then [.push (.bytes (ByteArray.mk #[0x6a])), opc "OP_CAT"] else []
   -- After step 1 sm1 has `_codePart` on top (named); after step 2 the
   -- top is the unnamed acc bytes. Pop+push anon to reflect that.
   let smAcc := (sm1.popN 1).push "_acc"
@@ -4375,6 +4372,7 @@ def bindingsReadVarLenState (progMethods : List ANFMethod)
       let here : Bool :=
         match v with
         | .loadProp n         => listContains varLenProps n
+        | .getStateScript     => !varLenProps.isEmpty
         | .ifVal _ thn els _  =>
             bindingsReadVarLenState progMethods varLenProps fuel thn
               || bindingsReadVarLenState progMethods varLenProps fuel els
@@ -4417,6 +4415,70 @@ def programNeedsScriptLevelCodeSeparator (progMethods : List ANFMethod)
     || (progMethods.filter (fun mm => mm.name == "constructor" || mm.isPublic)).any
          (fun mm => methodNeedsCodePart progMethods props mm)
 
+/-- Names of all mutable (non-readonly) properties in declaration order (F-0048). -/
+def mutablePropNames (props : List ANFProperty) : List String :=
+  (props.filter (fun p => !p.readonly)).map (·.name)
+
+mutual
+/-- Whether `v` directly contains a `get_state_script` in the current binding
+scope (or inside an `if` arm of it). Loops and inlined helpers manage their own
+all-mutable protection locally (TS `05-stack-lower.ts:7770-7799`). -/
+def valueHasGetStateScript : ANFValue → Bool
+  | .getStateScript    => true
+  | .ifVal _ thn els _ => bindingsHaveGetStateScript thn || bindingsHaveGetStateScript els
+  | _                  => false
+
+def bindingsHaveGetStateScript : List ANFBinding → Bool
+  | []                  => false
+  | (.mk _ v _) :: rest => valueHasGetStateScript v || bindingsHaveGetStateScript rest
+end
+
+/-- Mutable property names read anywhere in `bs` (at any `if`/`loop` depth and
+through private helper calls up to `fuel` hops). Mirrors TS `stateReadsIn`
+(`05-stack-lower.ts:7754-7767`, F-0048). -/
+def stateReadsInBindings (progMethods : List ANFMethod) (props : List ANFProperty)
+    (fuel : Nat) (bs : List ANFBinding) : List String :=
+  match bs with
+  | [] => []
+  | (.mk _ v _) :: rest =>
+      let mutNames := mutablePropNames props
+      let here : List String :=
+        match v with
+        | .getStateScript    => mutNames
+        | .loadProp n        => if listContains mutNames n then [n] else []
+        | .ifVal _ thn els _ =>
+            stateReadsInBindings progMethods props fuel thn
+              ++ stateReadsInBindings progMethods props fuel els
+        | .loop _ body _ _ _ =>
+            stateReadsInBindings progMethods props fuel body
+        | .methodCall _ mn _ =>
+            match fuel with
+            | 0         => []
+            | fuel' + 1 =>
+                match lookupMethod progMethods mn with
+                | some tgt =>
+                    if !tgt.isPublic then
+                      stateReadsInBindings progMethods props fuel' tgt.body
+                    else []
+                | none => []
+        | _ => []
+      here ++ stateReadsInBindings progMethods props fuel rest
+termination_by (fuel, sizeOf bs)
+
+theorem stateReadsInBindings_append (progMethods : List ANFMethod) (props : List ANFProperty)
+    (fuel : Nat) (xs ys : List ANFBinding) :
+    stateReadsInBindings progMethods props fuel (xs ++ ys) =
+      stateReadsInBindings progMethods props fuel xs ++
+      stateReadsInBindings progMethods props fuel ys := by
+  induction xs with
+  | nil => rw [List.nil_append, stateReadsInBindings]; rfl
+  | cons b rest ih =>
+      rcases b with ⟨bn, bv, bl⟩
+      rw [List.cons_append]
+      conv => lhs; unfold stateReadsInBindings
+      conv => rhs; arg 1; unfold stateReadsInBindings
+      simp only [ih, List.append_assoc]
+
 set_option maxHeartbeats 400000 in
 mutual
 
@@ -4442,7 +4504,8 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
     (constInts : List (String × Int))
     (sm : StackMap) (bindingName : String) (value : ANFValue)
     (rawSlots : List String := []) (insideBranch : Bool := false)
-    (arrayElems : List (String × List String) := []) :
+    (arrayElems : List (String × List String) := [])
+    (stateProtected : List String := []) :
     (List StackOp × StackMap × List String) :=
   match value with
   | .loadParam n =>
@@ -4572,21 +4635,21 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
         | _ =>
             ([.opcode "OP_RUNAR_BUILDCHANGEOUTPUT_ARITY"], sm.push bindingName, localBindings)
       else if func = "computeStateOutput" then
-        -- Phase 3z-E: dedicated lowering (mirrors TS
-        -- `lowerComputeStateOutput` at `05-stack-lower.ts:2220-2303`).
+        -- Phase 3z-E + Wave 81 (F-0052): dedicated lowering (mirrors TS
+        -- `lowerComputeStateOutput` at `05-stack-lower.ts:4465-4545`).
         match args with
         | [preimage, stateBytes, newAmount] =>
             withLB <| lowerComputeStateOutputOps sm bindingName preimage stateBytes newAmount
-              currentIndex lastUses outerProtected
+              currentIndex lastUses outerProtected (hasStateSection props)
         | _ =>
             ([.opcode "OP_RUNAR_COMPUTESTATEOUTPUT_ARITY"], sm.push bindingName, localBindings)
       else if func = "computeStateOutputHash" then
-        -- Phase 3z-E: dedicated lowering (mirrors TS
-        -- `lowerComputeStateOutputHash` at `05-stack-lower.ts:2106-2213`).
+        -- Phase 3z-E + Wave 81 (F-0052): dedicated lowering (mirrors TS
+        -- `lowerComputeStateOutputHash` at `05-stack-lower.ts:4365-4430`).
         match args with
         | [preimage, stateBytes] =>
             withLB <| lowerComputeStateOutputHashOps sm bindingName preimage stateBytes
-              currentIndex lastUses outerProtected
+              currentIndex lastUses outerProtected (hasStateSection props)
         | _ =>
             ([.opcode "OP_RUNAR_COMPUTESTATEOUTPUTHASH_ARITY"], sm.push bindingName, localBindings)
       else if func = "substr" then
@@ -5073,6 +5136,20 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
                  sm.push bindingName, localBindings)
         | _ =>
             ([.opcode "OP_RUNAR_CHECKMULTISIG_ARITY"], sm.push bindingName, localBindings)
+      else if func = "__array_access" then
+        -- Wave 81 (F-0166): unsigned single-byte ByteString indexing (`0..255`).
+        -- Mirrors TS `lowerArrayAccess` (`05-stack-lower.ts:7151-7226`):
+        --   OP_SPLIT OP_NIP <1> OP_SPLIT OP_DROP <00> OP_CAT OP_BIN2NUM
+        match args with
+        | [_, _] =>
+            let (argOps, sm1) := lowerArgsLive currentIndex lastUses outerProtected args sm args
+            let bodyOps : List StackOp :=
+              [.opcode "OP_SPLIT", .nip, .push (.bigint 1), .opcode "OP_SPLIT", .drop,
+               .push (.bytes (ByteArray.mk #[0x00])), .opcode "OP_CAT", .opcode "OP_BIN2NUM"]
+            let sm2 := (sm1.popN 2).push bindingName
+            (argOps ++ bodyOps, sm2, localBindings)
+        | _ =>
+            ([.opcode "OP_RUNAR_ARRAY_ACCESS_ARITY"], sm.push bindingName, localBindings)
       else
         let (argOps, sm1) := lowerArgsLive currentIndex lastUses outerProtected args sm args
         let opcodeOps := (builtinOpcode func).map (.opcode)
@@ -5086,12 +5163,15 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
       | budget' + 1 =>
           match lookupMethod progMethods method with
           | none =>
-              -- Unresolved method — fall back to a builtin-style call.
-              let (argOps, sm1) := lowerArgsLive currentIndex lastUses outerProtected args sm args
-              let opcodeOps := (builtinOpcode method).map (.opcode)
-              let sm2 := (sm1.popN args.length).push bindingName
-              (argOps ++ opcodeOps, sm2, localBindings)
+              -- Wave 81 (F-0173): a `method_call` that names no private method
+              -- must be refused rather than falling through to `builtinOpcode`
+              -- (mirrors `05-stack-lower.ts:2817-2826`). `compileSafe` rejects
+              -- the `OP_RUNAR_*` sentinel opcode.
+              ([.opcode "OP_RUNAR_UNKNOWN_METHOD_CALL"], sm.push bindingName, localBindings)
           | some m =>
+              if m.isPublic then
+                ([.opcode "OP_RUNAR_UNKNOWN_METHOD_CALL"], sm.push bindingName, localBindings)
+              else
               -- Mirror TS `lowerMethodCall` (`05-stack-lower.ts:1574-1585`):
               -- when the object reference (e.g. `@this` placeholder) is on
               -- the stack, bring it to top consuming, emit OP_DROP, and pop
@@ -5136,10 +5216,12 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
               -- `array_literal` bindings land in the very map its own
               -- `checkMultiSig` reads.
               let bodyArrayElems := arrayElems ++ arrayElemsOf m.body
+              let bodyStateProt :=
+                if bindingsHaveGetStateScript m.body then mutablePropNames props else []
               let (bodyOps, smAfterBody) :=
                 lowerBindingsP progMethods props budget' 0 bodyLastUses outerProtected
                   innerLocalBindings bodyConstInts smArgs m.body bodyRawSlots insideBranch
-                  bodyArrayElems
+                  bodyArrayElems bodyStateProt
               -- After inlining, the callee body has either left its return
               -- value on top (named after its last binding) or — if its
               -- last binding was an assert — left whatever was below
@@ -5210,8 +5292,8 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
       -- places it builds a sub-context. Loops and inlined private methods
       -- lower into the SAME context there, which is why every other call
       -- site below propagates the incoming value instead of resetting it.
-      let (thnOps, smThn) := lowerBindingsP progMethods props budget 0 thnLastUses innerProtected thnLocal constInts smBranch thn rawSlots true arrayElems
-      let (elsOps, smEls) := lowerBindingsP progMethods props budget 0 elsLastUses innerProtected elsLocal constInts smBranch els rawSlots true arrayElems
+      let (thnOps, smThn) := lowerBindingsP progMethods props budget 0 thnLastUses innerProtected thnLocal constInts smBranch thn rawSlots true arrayElems stateProtected
+      let (elsOps, smEls) := lowerBindingsP progMethods props budget 0 elsLastUses innerProtected elsLocal constInts smBranch els rawSlots true arrayElems stateProtected
       -- Phase 3z-F: empty-else shadow-rebind synthesis. When the THEN
       -- branch's top-of-stack name was already in `smBranch` (a property
       -- shadow-rebind like `count = @ref:t5`) and `els = []`, TS
@@ -5695,10 +5777,12 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
         | []     => naturalLU
         | _ :: _ => clampLastUsesForOuter naturalLU usedAfterLoop body.length
       let loopLocal := localBindings ++ body.map (fun b => b.name)
+      let loopStateProt :=
+        if bindingsHaveGetStateScript body then mutablePropNames props else []
       let (ops, smPostLoop) :=
         lowerLoopItersP progMethods props budget finalLU nonFinalLU
           loopLocal constInts body iterVar count sm count rawSlots insideBranch
-          arrayElems start step
+          arrayElems start step loopStateProt
       -- Loops are statements, not expressions — no stack value is produced
       -- (TS 2172-2175) and the enclosing localBindings set is restored
       -- (TS 2171). The post-loop sm is the THREADED map from the final
@@ -5742,7 +5826,10 @@ def lowerValueP (progMethods : List ANFMethod) (props : List ANFProperty) (budge
       (ops, sm', localBindings)
   -- Phase 3z-A: property-table-aware framework intrinsics.
   | .getStateScript          =>
-      let (ops, sm') := lowerGetStateScriptOpsLive sm bindingName props currentIndex lastUses outerProtected
+      let gssProtected :=
+        if stateProtected.isEmpty then outerProtected
+        else outerProtected ++ stateProtected
+      let (ops, sm') := lowerGetStateScriptOpsLive sm bindingName props currentIndex lastUses gssProtected
       (ops, sm', localBindings)
   | .deserializeState pre    =>
       let (ops, sm') := lowerDeserializeStateOpsLive sm pre props currentIndex lastUses outerProtected
@@ -5783,7 +5870,8 @@ def lowerLoopItersP (progMethods : List ANFMethod) (props : List ANFProperty)
     (sm : StackMap) (n : Nat) (rawSlots : List String := [])
     (insideBranch : Bool := false)
     (arrayElems : List (String × List String) := [])
-    (start : Int := 0) (step : Int := 1) :
+    (start : Int := 0) (step : Int := 1)
+    (stateProtected : List String := []) :
     (List StackOp × StackMap) :=
   match n with
   | 0 => ([], sm)
@@ -5797,12 +5885,12 @@ def lowerLoopItersP (progMethods : List ANFMethod) (props : List ANFProperty)
       let lu := if remaining == 0 then naturalLU else nonFinalLU
       let smInner := sm.push iterVar
       let (bodyOps, smBody) :=
-        lowerBindingsP progMethods props budget 0 lu [] loopLocal constInts smInner body rawSlots insideBranch arrayElems
+        lowerBindingsP progMethods props budget 0 lu [] loopLocal constInts smInner body rawSlots insideBranch arrayElems stateProtected
       let (dropOps, smIter) := iterVarCleanup smBody iterVar
       let (restOps, smFinal) :=
         lowerLoopItersP progMethods props budget naturalLU nonFinalLU
           loopLocal constInts body iterVar count smIter remaining rawSlots insideBranch
-          arrayElems start step
+          arrayElems start step stateProtected
       ([StackOp.push (.bigint iVal)] ++ bodyOps ++ dropOps ++ restOps,
        smFinal)
 termination_by (budget, sizeOf body, n)
@@ -5813,15 +5901,21 @@ def lowerBindingsP (progMethods : List ANFMethod) (props : List ANFProperty) (bu
     (constInts : List (String × Int)) (sm : StackMap)
     (bs : List ANFBinding) (rawSlots : List String := [])
     (insideBranch : Bool := false)
-    (arrayElems : List (String × List String) := []) :
+    (arrayElems : List (String × List String) := [])
+    (stateProtected : List String := []) :
     (List StackOp × StackMap) :=
   match bs with
   | [] => ([], sm)
   | (.mk name v _) :: rest =>
+      let stateProtHere :=
+        if valueHasGetStateScript v then
+          stateReadsInBindings progMethods props progMethods.length rest ++ stateProtected
+        else
+          []
       let (ops, sm', localBindings') :=
-        lowerValueP progMethods props budget currentIndex lastUses outerProtected localBindings constInts sm name v rawSlots insideBranch arrayElems
+        lowerValueP progMethods props budget currentIndex lastUses outerProtected localBindings constInts sm name v rawSlots insideBranch arrayElems stateProtHere
       let (ops', sm'') :=
-        lowerBindingsP progMethods props budget (currentIndex + 1) lastUses outerProtected localBindings' constInts sm' rest rawSlots insideBranch arrayElems
+        lowerBindingsP progMethods props budget (currentIndex + 1) lastUses outerProtected localBindings' constInts sm' rest rawSlots insideBranch arrayElems stateProtected
       (ops ++ ops', sm'')
 termination_by (budget, sizeOf bs, 0)
 
@@ -5863,8 +5957,10 @@ def lowerTerminalBindingsP (progMethods : List ANFMethod) (props : List ANFPrope
     (outerProtected : List String) (localBindings : List String)
     (constInts : List (String × Int)) (sm : StackMap)
     (rawSlots : List String) (insideBranch : Bool)
-    (arrayElems : List (String × List String)) :
-    List ANFBinding → (List StackOp × StackMap)
+    (arrayElems : List (String × List String))
+    (bs : List ANFBinding) (stateProtected : List String := []) :
+    (List StackOp × StackMap) :=
+  match bs with
   | [] => ([], sm)
   | [.mk name (.assert ref) _] =>
       -- TS `lowerAssert(.., terminal = true)`: `bringToTop`, no `OP_VERIFY`.
@@ -5879,10 +5975,10 @@ def lowerTerminalBindingsP (progMethods : List ANFMethod) (props : List ANFPrope
       let innerProtected := computeBranchProtected smBranch lastUses currentIndex outerProtected
       let (thnOps, smThn) :=
         lowerTerminalBindingsP progMethods props budget 0 (computeLastUses thn)
-          innerProtected (thn.map (fun b => b.name)) constInts smBranch rawSlots true arrayElems thn
+          innerProtected (thn.map (fun b => b.name)) constInts smBranch rawSlots true arrayElems thn stateProtected
       let (elsOps, smEls) :=
         lowerTerminalBindingsP progMethods props budget 0 (computeLastUses els)
-          innerProtected (els.map (fun b => b.name)) constInts smBranch rawSlots true arrayElems els
+          innerProtected (els.map (fun b => b.name)) constInts smBranch rawSlots true arrayElems els stateProtected
       -- TS: `for (i < depth - 1) { emitOp(nip); removeAtDepth(1) }` per arm.
       let thnFinal := thnOps ++ List.replicate (smThn.length - 1) StackOp.nip
       let elsFinal := elsOps ++ List.replicate (smEls.length - 1) StackOp.nip
@@ -5898,14 +5994,19 @@ def lowerTerminalBindingsP (progMethods : List ANFMethod) (props : List ANFPrope
       (condOps ++ [.ifOp thnFinal (if elsFinal.isEmpty then none else some elsFinal)],
        smPostIf)
   | (.mk name v _) :: rest =>
+      let stateProtHere :=
+        if valueHasGetStateScript v then
+          stateReadsInBindings progMethods props progMethods.length rest ++ stateProtected
+        else
+          []
       let (ops, sm', localBindings') :=
         lowerValueP progMethods props budget currentIndex lastUses outerProtected
-          localBindings constInts sm name v rawSlots insideBranch arrayElems
+          localBindings constInts sm name v rawSlots insideBranch arrayElems stateProtHere
       let (ops', sm'') :=
         lowerTerminalBindingsP progMethods props budget (currentIndex + 1) lastUses
-          outerProtected localBindings' constInts sm' rawSlots insideBranch arrayElems rest
+          outerProtected localBindings' constInts sm' rawSlots insideBranch arrayElems rest stateProtected
       (ops ++ ops', sm'')
-termination_by bs => sizeOf bs
+termination_by sizeOf bs
 
 /-- The body's last binding is `.assert _` (the pre-F-148 `bodyEndsInAssert`). -/
 def bodyEndsInDirectAssert : List ANFBinding → Bool

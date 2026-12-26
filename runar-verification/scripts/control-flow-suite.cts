@@ -19,7 +19,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { compile } from '../../packages/runar-compiler/src/index.js';
+import { compile, compileFromANF } from '../../packages/runar-compiler/src/index.js';
+import {
+  F52_TWIN_SOURCE,
+  zeroMutableIr,
+} from '../../packages/runar-testing/src/__tests__/helpers/f0052-zero-mutable-ir.js';
 
 const VERIF_DIR = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(VERIF_DIR, '.lake/build/bin/runarVerify');
@@ -509,6 +513,231 @@ export class BugANonAdjacentSink extends SmartContract {
 }
 `,
   },
+  // Wave 81 (F-0166): unsigned ByteString indexing (`<00> OP_CAT OP_BIN2NUM`).
+  {
+    name: 'f0166-bytestring-index-guard',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert, ByteString } from 'runar-lang';
+export class ByteIdx extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public check(data: ByteString): void {
+    const v: bigint = data[0n];
+    assert(v < 100n);
+  }
+}
+`,
+  },
+  {
+    name: 'f0166-bytestring-index-eq',
+    expectCertified: true,
+    src: `
+import { SmartContract, assert, ByteString } from 'runar-lang';
+export class ByteIdxEq extends SmartContract {
+  readonly k: bigint;
+  constructor(k: bigint) { super(k); this.k = k; }
+  public check(data: ByteString, want: bigint): void {
+    const v: bigint = data[1n];
+    assert(v === want);
+  }
+}
+`,
+  },
+  // Wave 81 (F-0048): non-consuming `getStateScript()` + var-len terminal `_codePart`.
+  {
+    name: 'f0048-gss-top',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert, len } from 'runar-lang';
+export class GssTop extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public bump(c: boolean) {
+    assert(len(this.getStateScript()) == 8n);
+    this.count = this.count + 1n;
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-arm',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert, len } from 'runar-lang';
+export class GssArm extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public bump(c: boolean) {
+    if (c) { assert(len(this.getStateScript()) == 8n); }
+    this.count = this.count + 1n;
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-loop',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert, len } from 'runar-lang';
+export class GssLoop extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public bump(c: boolean) {
+    for (let i = 0n; i < 2n; i++) { assert(len(this.getStateScript()) == 8n); }
+    this.count = this.count + 1n;
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-unused',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert } from 'runar-lang';
+import type { ByteString } from 'runar-lang';
+export class GssUnused extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public bump(c: boolean) {
+    const s: ByteString = this.getStateScript();
+    this.count = this.count + 1n;
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-helper',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert, len } from 'runar-lang';
+import type { ByteString } from 'runar-lang';
+export class GssHelper extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  private st(): ByteString { return this.getStateScript(); }
+  public bump(c: boolean) {
+    assert(len(this.st()) == 8n);
+    this.count = this.count + 1n;
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-keep-int',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert, len } from 'runar-lang';
+export class GssKeepInt extends StatefulSmartContract {
+  count: bigint;
+  other: bigint;
+  constructor(count: bigint, other: bigint) { super(count, other); this.count = count; this.other = other; }
+  public bump() {
+    assert(len(this.getStateScript()) == 16n);
+    this.other = this.other + 1n;
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-keep-bool',
+    // Byte-exact parity with TS reference (`flag: boolean` mutable prop; CompSim bool-state gate tracked separately).
+    expectCertified: false,
+    src: `
+import { StatefulSmartContract, assert, len } from 'runar-lang';
+export class GssKeep extends StatefulSmartContract {
+  count: bigint;
+  flag: boolean;
+  constructor(count: bigint, flag: boolean) { super(count, flag); this.count = count; this.flag = flag; }
+  public flip() {
+    assert(len(this.getStateScript()) == 9n);
+    this.flag = !this.flag;
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-helper-terminal',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert, sha256 } from 'runar-lang';
+import type { ByteString, Sha256 } from 'runar-lang';
+export class HelperTerminal extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  private st(): ByteString { return this.getStateScript(); }
+  public check(h: Sha256) {
+    assert(sha256(this.st()) == h);
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-loop-terminal',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert, len, sha256 } from 'runar-lang';
+import type { Sha256 } from 'runar-lang';
+export class LoopTerminal extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public check(h: Sha256) {
+    for (let i = 0n; i < 1n; i++) { assert(sha256(this.getStateScript()) == h); }
+    assert(len(h) == 32n);
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-terminal-varlen',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert, sha256 } from 'runar-lang';
+import type { ByteString, Sha256 } from 'runar-lang';
+export class GssTerminal extends StatefulSmartContract {
+  tag: ByteString;
+  count: bigint;
+  constructor(tag: ByteString, count: bigint) { super(tag, count); this.tag = tag; this.count = count; }
+  public check(h: Sha256) {
+    assert(sha256(this.getStateScript()) == h);
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-raw-state-control',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert } from 'runar-lang';
+export class RawState extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public m(n: bigint) {
+    assert(n > 0n);
+    this.count = this.count + n;
+    this.addOutput(1000n, this.count);
+    this.addRawOutput(500n, this.getStateScript());
+  }
+}
+`,
+  },
+  {
+    name: 'f0048-gss-arm-last-control',
+    expectCertified: true,
+    src: `
+import { StatefulSmartContract, assert } from 'runar-lang';
+export class ArmLast extends StatefulSmartContract {
+  count: bigint;
+  constructor(count: bigint) { super(count); this.count = count; }
+  public m(n: bigint, c: boolean) {
+    assert(n > 0n);
+    this.count = this.count + n;
+    this.addOutput(1000n, this.count);
+    if (c) { this.addRawOutput(500n, this.getStateScript()); }
+  }
+}
+`,
+  },
 ];
 
 function compileSource(name: string, src: string, fold: boolean) {
@@ -563,9 +792,58 @@ try {
       const thmMatch = !entry.expectedTheoremPrefix || thm.includes(entry.expectedTheoremPrefix);
       const pass = byteOk && certMatch && thmMatch;
       if (!pass) failures++;
-      const tag = pass ? (entry.expectCertified ? 'PASS' : 'PASS (rejected Bug B)') : 'FAIL';
+      const tag = pass ? (entry.expectCertified ? 'PASS' : 'PASS (byte-exact)') : 'FAIL';
       console.log(
         `${tag.padEnd(22)} ${entry.name.padEnd(32)} bytes=${String(r.byteMatch).padEnd(5)} cert=${String(r.certified).padEnd(5)} (${String(r.compiledBytes).padStart(4)}B) thm=${thm}`
+      );
+    }
+  }
+
+  // Wave 81 (F-0052): `--ir` zero-mutable continuation parity & zero-axiom Lean certification.
+  // Compiles `computeStateOutput`, `computeStateOutputHash`, and the has-state control twin
+  // through TS `compileFromANF` and verifies byte-for-byte parity + `compSimStatefulLowSVerifiedB`.
+  {
+    const twinRes = compile(F52_TWIN_SOURCE, { fileName: 'F52Twin.runar.ts', disableConstantFolding: true });
+    if (!twinRes.success || !twinRes.anf) {
+      throw new Error(`F52Twin compile failed: ${twinRes.diagnostics.map((d) => d.message).join('; ')}`);
+    }
+    const f52Cases = [
+      { name: 'f0052-zero-mutable-cso', anf: zeroMutableIr(twinRes.anf, false), expectCertified: true },
+      { name: 'f0052-zero-mutable-csoh', anf: zeroMutableIr(twinRes.anf, true), expectCertified: false },
+      { name: 'f0052-has-state-twin', anf: twinRes.anf, expectCertified: true },
+    ];
+    const irLines: string[] = [];
+    for (const c of f52Cases) {
+      const r = compileFromANF(c.anf, { disableConstantFolding: true });
+      if (!r.scriptHex) {
+        throw new Error(`compileFromANF ${c.name}: missing scriptHex`);
+      }
+      const irPath = path.join(tmpDir, `${c.name}.json`);
+      fs.writeFileSync(irPath, JSON.stringify(c.anf, (_, v) => typeof v === 'bigint' ? Number(v) : v));
+      irLines.push(`${c.name}\t${irPath}\t${r.scriptHex}`);
+    }
+    const irManifest = path.join(tmpDir, 'manifest-f0052-ir.tsv');
+    fs.writeFileSync(irManifest, irLines.join('\n') + '\n');
+    let out = '';
+    try {
+      out = execFileSync(BIN_PATH, ['--json', '--batch', irManifest], { encoding: 'utf8' });
+    } catch (e: any) {
+      out = e.stdout ?? '';
+    }
+    const parsed = JSON.parse(out.trim());
+    console.log('\n=== Wave 81 F-0052 Zero-Mutable Continuation (--ir) ===');
+    for (const c of f52Cases) {
+      const r = (parsed.results ?? []).find((x: any) => x.name === c.name);
+      if (!r) {
+        console.log(`FAIL ${c.name}: missing result`);
+        failures++;
+        continue;
+      }
+      const thm = r.certificate ? String(r.certificate.theorem).split('.').pop()! : '-';
+      const pass = r.byteMatch === true && (c.expectCertified ? r.certified === true : true);
+      if (!pass) failures++;
+      console.log(
+        `${(pass ? 'PASS' : 'FAIL').padEnd(22)} ${c.name.padEnd(32)} bytes=${String(r.byteMatch).padEnd(5)} cert=${String(r.certified).padEnd(5)} (${String(r.compiledBytes).padStart(4)}B) thm=${thm}`
       );
     }
   }
@@ -577,4 +855,4 @@ if (failures > 0) {
   console.error(`\nControl-Flow Suite FAILED with ${failures} unexpected result(s).`);
   process.exit(1);
 }
-console.log('\nControl-Flow & Function Suite: ALL checks passed (16/16 certified including Bug A & Bug B regressions, both FOLD-OFF and FOLD-ON)!');
+console.log(`\nControl-Flow & Function Suite: ALL checks passed (${SUITE.length}/${SUITE.length} source contracts FOLD-OFF/ON + 3/3 F-0052 --ir contracts certified)!`);

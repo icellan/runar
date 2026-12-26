@@ -325,7 +325,7 @@ theorem sim_statefulBinding_crypto
                 (Lower.lowerArgsLive idx lu outerProt args st.sm args).1 ++ CryptoDispatch.cryptoBuiltinBody func,
                 structureFlatIfs_of_noFlatIfTokens hNoAll, ?_⟩
               rw [evalValuePS_call_helper]
-              have hCBS : ANF.Eval.callBuiltinStateful? cp func argVals anf.txCtx =
+              have hCBS : ANF.Eval.callBuiltinStateful? cp func argVals anf.txCtx (props.any (fun p => !p.readonly)) =
                   ANF.Eval.callBuiltin? func argVals ByteArray.empty := by
                 rw [ANF.Eval.callBuiltinStateful?_of_not_override (CryptoDispatch.isStatefulBuiltinOverride_false_crypto hCD)]
                 have h1 : func ≠ "checkSig" := by intro h; subst h; cases hCD
@@ -687,7 +687,7 @@ theorem sim_statefulBinding_merkle
                                 refine ⟨by rw [hSmArgs], rfl, _, structureFlatIfs_of_noFlatIfTokens hNoFull, ?_⟩
                                 rw [evalValuePS_call_helper]
                                 have hCBS : ANF.Eval.callBuiltinStateful? cp func
-                                    [.vBytes bLeaf, .vBytes bProof, .vBigint iIdx, .vBigint di] anf.txCtx =
+                                    [.vBytes bLeaf, .vBytes bProof, .vBigint iIdx, .vBigint di] anf.txCtx (props.any (fun p => !p.readonly)) =
                                     ANF.Eval.callBuiltin? func
                                     [.vBytes bLeaf, .vBytes bProof, .vBigint iIdx, .vBigint di] ByteArray.empty := by
                                   rw [ANF.Eval.callBuiltinStateful?_of_not_override (by rcases hFDisj with rfl | rfl <;> decide +kernel)]

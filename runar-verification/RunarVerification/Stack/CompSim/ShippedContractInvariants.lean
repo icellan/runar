@@ -140,23 +140,23 @@ private theorem step1_checkPreimage_noCP_s (props : List ANFProperty)
     · simp [hCast] at hSt1; exact ⟨rfl, by rw [← hSt1]⟩
 
 private theorem callBuiltin_checkSig (codePart sig pk : ByteArray) :
-    ∀ txCtx, callBuiltinStateful? codePart "checkSig" [.vBytes sig, .vBytes pk] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "checkSig" [.vBytes sig, .vBytes pk] txCtx hs =
       .ok (some (.vBool (Crypto.checkSigTx txCtx sig pk))) := by
-  intro txCtx
+  intro txCtx hs
   have hNS : ("checkSig" : String).startsWith "extract" = false := by decide +kernel
   unfold callBuiltinStateful?; rw [hNS]; rfl
 
 private theorem callBuiltin_cat (codePart a b : ByteArray) :
-    ∀ txCtx, callBuiltinStateful? codePart "cat" [.vBytes a, .vBytes b] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "cat" [.vBytes a, .vBytes b] txCtx hs =
       .ok (some (.vBytes (a ++ b))) := by
-  intro txCtx
+  intro txCtx hs
   have hNS : ("cat" : String).startsWith "extract" = false := by decide +kernel
   unfold callBuiltinStateful?; rw [hNS]; rfl
 
 private theorem callBuiltin_hash256 (codePart a : ByteArray) :
-    ∀ txCtx, callBuiltinStateful? codePart "hash256" [.vBytes a] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "hash256" [.vBytes a] txCtx hs =
       .ok (some (.vBytes (Crypto.hash256 a))) := by
-  intro txCtx
+  intro txCtx hs
   have hNS : ("hash256" : String).startsWith "extract" = false := by decide +kernel
   unfold callBuiltinStateful?; rw [hNS]; rfl
 
@@ -187,7 +187,7 @@ private theorem step2_sighash_s (props : List ANFProperty) (usesCP : Bool)
     simp only [evalSStmt, evalSExpr, evalSExprs, hLoc, hPar, callBuiltinStateful?, hStarts,
       ↓reduceIte, evalExtractor?, valueAsBytesNum?, hLt, Bind.bind, Except.bind] at hSt2
     cases hSt2
-  · have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx =
+  · have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx (props.any (fun p => !p.readonly)) =
         .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size)))) := by
       have hStarts : ("extractSigHashType" : String).startsWith "extract" = true := by decide +kernel
       unfold callBuiltinStateful?
@@ -292,7 +292,7 @@ private theorem step_change_epilogue_ok
           cases hB : buildChangeOutputChecked changePkh changeAmount with
           | error e =>
               have hCallBCO : callBuiltinStateful? codePart "buildChangeOutput"
-                  [.vBytes changePkh, .vBigint changeAmount] s2.txCtx = .error e := by
+                  [.vBytes changePkh, .vBigint changeAmount] s2.txCtx (props.any (fun p => !p.readonly)) = .error e := by
                 have hNS : ("buildChangeOutput" : String).startsWith "extract" = false := by decide +kernel
                 unfold callBuiltinStateful?
                 rw [hNS]
@@ -302,7 +302,7 @@ private theorem step_change_epilogue_ok
               cases h3
           | ok chgB =>
               have hCallBCO : callBuiltinStateful? codePart "buildChangeOutput"
-                  [.vBytes changePkh, .vBigint changeAmount] s2.txCtx = .ok (some (.vBytes chgB)) := by
+                  [.vBytes changePkh, .vBigint changeAmount] s2.txCtx (props.any (fun p => !p.readonly)) = .ok (some (.vBytes chgB)) := by
                 have hNS : ("buildChangeOutput" : String).startsWith "extract" = false := by decide +kernel
                 unfold callBuiltinStateful?
                 rw [hNS]
@@ -331,9 +331,9 @@ private theorem step_change_epilogue_ok
           have hLkPre3P : s3.lookupParam "txPreimage" = some (.vBytes pre) := hLkPre.2
           have hAcc3 : evalSExpr props true codePart sMethods s3 accExpr = .ok (.vBytes accBytes) :=
             hAccEval chgBytes
-          have hCallCat := callBuiltin_cat codePart accBytes chgBytes s3.txCtx
-          have hCallH256 := callBuiltin_hash256 codePart (accBytes ++ chgBytes) s3.txCtx
-          have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] s3.txCtx =
+          have hCallCat := callBuiltin_cat codePart accBytes chgBytes s3.txCtx (props.any (fun p => !p.readonly))
+          have hCallH256 := callBuiltin_hash256 codePart (accBytes ++ chgBytes) s3.txCtx (props.any (fun p => !p.readonly))
+          have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] s3.txCtx (props.any (fun p => !p.readonly)) =
               .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8)))) := by
             have hNotLt : ¬ (pre.size < 40) := by omega
             have hStarts : ("extractOutputHash" : String).startsWith "extract" = true := by decide +kernel
@@ -602,9 +602,9 @@ theorem shippedAuction_bid_compiled_accept_implies_spec
                       rw [hGtOk.2] at hOk
                       -- Step 6: _newAmount >= extractAmount(txPreimage) + bidAmount (N-027!)
                       rw [evalSStmts.eq_3] at hOk
-                      have hCallEA : ∀ txCtx, callBuiltinStateful? codePart "extractAmount" [.vBytes pre] txCtx =
+                      have hCallEA : ∀ txCtx hs, callBuiltinStateful? codePart "extractAmount" [.vBytes pre] txCtx hs =
                           .ok (some (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
-                        intro txCtx
+                        intro txCtx hs
                         have hNotLt52 : ¬ (pre.size < 52) := by omega
                         have hStarts : ("extractAmount" : String).startsWith "extract" = true := by decide +kernel
                         unfold callBuiltinStateful?
@@ -713,8 +713,9 @@ theorem shippedAuction_bid_compiled_accept_implies_spec
                                         have hLkScr : s11.lookupLocal "___ep_stScr" = some (.vBytes stateBytes) := rfl
                                         have hLkNA : s11.lookupLocal "_newAmount" = none ∧ s11.lookupParam "_newAmount" = some (.vBigint newAmount) := ⟨rfl, rfl⟩
                                         have hNS : ("computeStateOutput" : String).startsWith "extract" = false := by decide +kernel
+                                        have hHS : (props.any (fun p => !p.readonly)) = true := rfl
                                         simp only [evalSStmt, evalSExpr, evalSExprs, hLkPre.1, hLkPre.2, hLkScr,
-                                          hLkNA.1, hLkNA.2, callBuiltinStateful?, hNS, Bool.false_eq_true, ↓reduceIte,
+                                          hLkNA.1, hLkNA.2, callBuiltinStateful?, hNS, hHS, Bool.false_eq_true, ↓reduceIte,
                                           valueAsBytesNum?, valueAsNum?, Bind.bind, Except.bind] at hSt12
                                         cases hC : computeStateOutputChecked codePart stateBytes newAmount with
                                         | error _ => rw [hC] at hSt12; cases hSt12
@@ -733,7 +734,7 @@ theorem shippedAuction_bid_compiled_accept_implies_spec
                                           have hLkOut : s12.lookupLocal "___ep_stOut" = some (.vBytes outBytes) := rfl
                                           have hLkPre : s12.lookupLocal "txPreimage" = none ∧ s12.lookupParam "txPreimage" = some (.vBytes pre) := ⟨rfl, rfl⟩
                                           have hCallH256 := callBuiltin_hash256 codePart outBytes
-                                          have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] s12.txCtx =
+                                          have hCallOH : callBuiltinStateful? codePart "extractOutputHash" [.vBytes pre] s12.txCtx (props.any (fun p => !p.readonly)) =
                                               .ok (some (.vBytes (pre.extract (pre.size - 40) (pre.size - 8)))) := by
                                             have hNotLt : ¬ (pre.size < 40) := by omega
                                             have hStarts : ("extractOutputHash" : String).startsWith "extract" = true := by decide +kernel
@@ -877,7 +878,7 @@ theorem shippedAuction_close_compiled_accept_implies_spec
                     · rw [hCs] at hSt4; cases hSt4
                     · rw [hCs] at hSt4; simp only [Except.ok.injEq] at hSt4; exact ⟨hCs, by rw [← hSt4]⟩
                   rw [hSigOk.2] at hOk
-                  have hCallLT : callBuiltinStateful? codePart "extractLocktime" [.vBytes pre] s3.txCtx =
+                  have hCallLT : callBuiltinStateful? codePart "extractLocktime" [.vBytes pre] s3.txCtx (props.any (fun p => !p.readonly)) =
                       .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 8) (pre.size - 4))))) := by
                     have hNotLt : ¬ (pre.size < 8) := by omega
                     have hStarts : ("extractLocktime" : String).startsWith "extract" = true := by decide +kernel
@@ -921,7 +922,7 @@ theorem shippedAuction_close_compiled_accept_implies_spec
                               (.assert (.binOp "!==" (.call "extractSequence" [.var "txPreimage"]) (.intLit 4294967295))) with
                           | error _ => rw [hSt7] at hOk; cases hOk
                           | ok _ =>
-                              have hCallSeq : callBuiltinStateful? codePart "extractSequence" [.vBytes pre] s3.txCtx =
+                              have hCallSeq : callBuiltinStateful? codePart "extractSequence" [.vBytes pre] s3.txCtx (props.any (fun p => !p.readonly)) =
                                   .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 44) (pre.size - 40))))) := by
                                 have hNotLt : ¬ (pre.size < 44) := by omega
                                 have hStarts : ("extractSequence" : String).startsWith "extract" = true := by decide +kernel
@@ -1173,8 +1174,9 @@ theorem shippedSimpleNft_transfer_compiled_accept_implies_spec
                                 "___ep_out_0" (.vBytes outBytes) := by
                             have hLkOS : s3.lookupLocal "outputSatoshis" = none ∧ s3.lookupParam "outputSatoshis" = some (.vBigint outputSatoshis) := ⟨rfl, rfl⟩
                             have hLkNO : s3.lookupLocal "newOwner" = none ∧ s3.lookupParam "newOwner" = some (.vBytes newOwner) := ⟨rfl, rfl⟩
+                            have hHS : (props.any (fun p => !p.readonly)) = true := rfl
                             simp only [evalSStmt, evalSExpr, evalSExprs, hLkOS.1, hLkOS.2, hLkNO.1, hLkNO.2,
-                              valueAsNum?, Bind.bind, Except.bind] at hSt6
+                              valueAsNum?, hHS, Bind.bind, Except.bind] at hSt6
                             cases hSer : serializeAddOutputValsChecked [.vBytes newOwner] (props.filter (fun p => !p.readonly)) ByteArray.empty with
                             | error _ => rw [hSer] at hSt6; cases hSt6
                             | ok sb =>
@@ -1838,7 +1840,8 @@ theorem shippedFt_send_compiled_accept_implies_spec
                                 (props.filter (fun p => !p.readonly)) ByteArray.empty with
                             | error _ => rw [hSer] at hSt6; cases hSt6
                             | ok sb =>
-                                rw [hSer] at hSt6; dsimp only at hSt6
+                                have hHS : (props.any (fun p => !p.readonly)) = true := rfl
+                                rw [hSer, hHS] at hSt6; dsimp only at hSt6
                                 cases hCso : computeStateOutputChecked codePart sb outputSatoshis with
                                 | error _ => rw [hCso] at hSt6; cases hSt6
                                 | ok ob => rw [hCso] at hSt6; simp only [Except.ok.injEq] at hSt6; exact ⟨sb, ob, rfl, hCso, by rw [← hSt6]⟩
@@ -2072,7 +2075,8 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
                                         (props.filter (fun p => !p.readonly)) ByteArray.empty with
                                     | error _ => rw [hSer] at hSt9; cases hSt9
                                     | ok sb =>
-                                        rw [hSer] at hSt9; dsimp only at hSt9
+                                        have hHS : (props.any (fun p => !p.readonly)) = true := rfl
+                                        rw [hSer, hHS] at hSt9; dsimp only at hSt9
                                         cases hCso : computeStateOutputChecked codePart sb outputSatoshis with
                                         | error _ => rw [hCso] at hSt9; cases hSt9
                                         | ok ob => rw [hCso] at hSt9; simp only [Except.ok.injEq] at hSt9; exact ⟨sb, ob, rfl, hCso, by rw [← hSt9]⟩
@@ -2119,7 +2123,8 @@ theorem shippedFt_transfer_compiled_accept_implies_spec
                                               (props.filter (fun p => !p.readonly)) ByteArray.empty with
                                           | error _ => rw [hSer1] at hSt10; cases hSt10
                                           | ok sr =>
-                                              rw [hSer1] at hSt10; dsimp only at hSt10
+                                              have hHS : (props.any (fun p => !p.readonly)) = true := rfl
+                                              rw [hSer1, hHS] at hSt10; dsimp only at hSt10
                                               cases hCso1 : computeStateOutputChecked codePart sr outputSatoshis with
                                               | error _ => rw [hCso1] at hSt10; cases hSt10
                                               | ok or1 =>
@@ -2418,33 +2423,33 @@ private theorem evalSStmts_append_ok
           exact ⟨r2, s2, by rw [evalSStmts.eq_3, h1]; exact hX2, hY⟩
 
 private theorem evalSStmt_extractHashPrevouts (codePart pre : ByteArray) (hSz : pre.size ≥ 156) :
-    ∀ txCtx, callBuiltinStateful? codePart "extractHashPrevouts" [.vBytes pre] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "extractHashPrevouts" [.vBytes pre] txCtx hs =
       .ok (some (.vBytes (pre.extract 4 36))) := by
-  intro txCtx
+  intro txCtx hs
   have hNotLt : ¬ (pre.size < 36) := by omega
   have hStarts : ("extractHashPrevouts" : String).startsWith "extract" = true := by decide +kernel
   unfold callBuiltinStateful?; rw [hStarts]
   simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt, ↓reduceIte]
 
 private theorem evalSStmt_extractOutpoint (codePart pre : ByteArray) (hSz : pre.size ≥ 156) :
-    ∀ txCtx, callBuiltinStateful? codePart "extractOutpoint" [.vBytes pre] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "extractOutpoint" [.vBytes pre] txCtx hs =
       .ok (some (.vBytes (pre.extract 68 104))) := by
-  intro txCtx
+  intro txCtx hs
   have hNotLt : ¬ (pre.size < 104) := by omega
   have hStarts : ("extractOutpoint" : String).startsWith "extract" = true := by decide +kernel
   unfold callBuiltinStateful?; rw [hStarts]
   simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt, ↓reduceIte]
 
 private theorem callBuiltin_len (codePart bs : ByteArray) :
-    ∀ txCtx, callBuiltinStateful? codePart "len" [.vBytes bs] txCtx = .ok (some (.vBigint (bs.size : Int))) := by
-  intro txCtx
+    ∀ txCtx hs, callBuiltinStateful? codePart "len" [.vBytes bs] txCtx hs = .ok (some (.vBigint (bs.size : Int))) := by
+  intro txCtx hs
   have hNS : ("len" : String).startsWith "extract" = false := by decide +kernel
   unfold callBuiltinStateful?; rw [hNS]; rfl
 
 private theorem callBuiltin_substr (codePart bs : ByteArray) (start len : Nat) (hBound : start + len ≤ bs.size) :
-    ∀ txCtx, callBuiltinStateful? codePart "substr" [.vBytes bs, .vBigint (start : Int), .vBigint (len : Int)] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "substr" [.vBytes bs, .vBigint (start : Int), .vBigint (len : Int)] txCtx hs =
       .ok (some (.vBytes (bs.extract start (start + len)))) := by
-  intro txCtx
+  intro txCtx hs
   have hNS : ("substr" : String).startsWith "extract" = false := by decide +kernel
   have hNotOob : ¬ (start + len > bs.size) := Nat.not_lt.mpr hBound
   unfold callBuiltinStateful?
@@ -2454,37 +2459,37 @@ private theorem callBuiltin_substr (codePart bs : ByteArray) (start len : Nat) (
   rw [if_neg hNotOob]
 
 private theorem callBuiltin_num2bin_0_1 (codePart : ByteArray) :
-    ∀ txCtx, callBuiltinStateful? codePart "num2bin" [.vBigint 0, .vBigint 1] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "num2bin" [.vBigint 0, .vBigint 1] txCtx hs =
       .ok (some (.vBytes (ByteArray.mk #[0x00]))) := by
-  intro txCtx
+  intro txCtx hs
   have hNS : ("num2bin" : String).startsWith "extract" = false := by decide +kernel
   unfold callBuiltinStateful?; rw [hNS]; rfl
 
 private theorem callBuiltin_bin2num (codePart bs : ByteArray) :
-    ∀ txCtx, callBuiltinStateful? codePart "bin2num" [.vBytes bs] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "bin2num" [.vBytes bs] txCtx hs =
       .ok (some (.vBigint (decodeMinimalLE bs))) := by
-  intro txCtx
+  intro txCtx hs
   have hNS : ("bin2num" : String).startsWith "extract" = false := by decide +kernel
   unfold callBuiltinStateful?; rw [hNS]; rfl
 
 private theorem callBuiltin_cat_s (codePart a b : ByteArray) :
-    ∀ txCtx, callBuiltinStateful? codePart "cat" [.vBytes a, .vBytes b] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "cat" [.vBytes a, .vBytes b] txCtx hs =
       .ok (some (.vBytes (a ++ b))) := by
-  intro txCtx
+  intro txCtx hs
   have hNS : ("cat" : String).startsWith "extract" = false := by decide +kernel
   unfold callBuiltinStateful?; rw [hNS]; rfl
 
 private theorem callBuiltin_extractScriptCode_s (codePart pre : ByteArray) (hSz : pre.size ≥ 156) :
-    ∀ txCtx, callBuiltinStateful? codePart "extractScriptCode" [.vBytes pre] txCtx =
+    ∀ txCtx hs, callBuiltinStateful? codePart "extractScriptCode" [.vBytes pre] txCtx hs =
       .ok (some (.vBytes (pre.extract 104 (pre.size - 52)))) := by
-  intro txCtx
+  intro txCtx hs
   have hNotLt : ¬ (pre.size < 156) := by omega
   have hStarts : ("extractScriptCode" : String).startsWith "extract" = true := by decide +kernel
   unfold callBuiltinStateful?; rw [hStarts]
   simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt, ↓reduceIte]
 
-private theorem callBuiltin_substr_ok_s (codePart bs : ByteArray) (st ln : Int) (txCtx : ByteArray) (v : Value)
-    (h : callBuiltinStateful? codePart "substr" [.vBytes bs, .vBigint st, .vBigint ln] txCtx = .ok (some v)) :
+private theorem callBuiltin_substr_ok_s (codePart bs : ByteArray) (st ln : Int) (txCtx : ByteArray) {hs : Bool} (v : Value)
+    (h : callBuiltinStateful? codePart "substr" [.vBytes bs, .vBigint st, .vBigint ln] txCtx hs = .ok (some v)) :
     0 ≤ st ∧ 0 ≤ ln ∧ st.toNat + ln.toNat ≤ bs.size ∧
     v = .vBytes (bs.extract st.toNat (st.toNat + ln.toNat)) := by
   have hNS : ("substr" : String).startsWith "extract" = false := by decide +kernel
@@ -2554,7 +2559,7 @@ private theorem evalSExpr_uAt_ok
     off + len ≤ bs.size ∧
     v = .vBigint (decodeMinimalLE (bs.extract off (off + len) ++ ByteArray.mk #[0x00])) := by
   simp only [evalSExpr, evalSExprs, hBs, hOff, hPad, Bind.bind, Except.bind] at hEv
-  cases hSub : callBuiltinStateful? codePart "substr" [.vBytes bs, .vBigint (off : Int), .vBigint (len : Int)] s.txCtx with
+  cases hSub : callBuiltinStateful? codePart "substr" [.vBytes bs, .vBigint (off : Int), .vBigint (len : Int)] s.txCtx (props.any (fun p => !p.readonly)) with
   | error _ => rw [hSub] at hEv; cases hEv
   | ok opt =>
       rw [hSub] at hEv; dsimp only at hEv
@@ -3232,7 +3237,7 @@ private theorem walkerStmts_ok_implies_companionSpec
                                                                                     unfold evalSStmt at hSt26
                                                                                     simp only [evalSExpr, evalSExprs, hLkSc24, callBuiltin_len, evalBinOp,
                                                                                       Bind.bind, Except.bind, Pure.pure, Except.pure] at hSt26
-                                                                                    cases hSub26 : callBuiltinStateful? codePart "substr" [.vBytes sc, .vBigint 3, .vBigint ((sc.size : Int) - 3)] s24.txCtx with
+                                                                                    cases hSub26 : callBuiltinStateful? codePart "substr" [.vBytes sc, .vBigint 3, .vBigint ((sc.size : Int) - 3)] s24.txCtx (props.any (fun p => !p.readonly)) with
                                                                                     | error _ => rw [hSub26] at hSt26; cases hSt26
                                                                                     | ok opt26 =>
                                                                                         rw [hSub26] at hSt26; dsimp only at hSt26
@@ -3752,7 +3757,7 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                           have hSt12 : evalSStmt props true codePart sMethods s11
                                               (.varDecl "firstOutpoint" (.call "substr" [.var "allPrevouts", .intLit 0, .intLit 36])) =
                                               .ok (none, s11.setLocal "firstOutpoint" (.vBytes firstOutpoint)) := by
-                                            have hSub : ∀ txCtx, callBuiltinStateful? codePart "substr" [.vBytes allPrevouts, .vBigint 0, .vBigint 36] txCtx =
+                                            have hSub : ∀ txCtx hs, callBuiltinStateful? codePart "substr" [.vBytes allPrevouts, .vBigint 0, .vBigint 36] txCtx hs =
                                                 .ok (some (.vBytes (allPrevouts.extract 0 36))) :=
                                               callBuiltin_substr codePart allPrevouts 0 36 (by omega)
                                             have hLkAP : s11.lookupLocal "allPrevouts" = none ∧ s11.lookupParam "allPrevouts" = some (.vBytes allPrevouts) := ⟨rfl, rfl⟩
@@ -3763,7 +3768,7 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                           have hSt13 : evalSStmt props true codePart sMethods s12
                                               (.varDecl "secondOutpoint" (.call "substr" [.var "allPrevouts", .intLit 36, .intLit 36])) =
                                               .ok (none, s12.setLocal "secondOutpoint" (.vBytes secondOutpoint)) := by
-                                            have hSub : ∀ txCtx, callBuiltinStateful? codePart "substr" [.vBytes allPrevouts, .vBigint 36, .vBigint 36] txCtx =
+                                            have hSub : ∀ txCtx hs, callBuiltinStateful? codePart "substr" [.vBytes allPrevouts, .vBigint 36, .vBigint 36] txCtx hs =
                                                 .ok (some (.vBytes (allPrevouts.extract 36 72))) :=
                                               callBuiltin_substr codePart allPrevouts 36 36 (by omega)
                                             have hLkAP : s12.lookupLocal "allPrevouts" = none ∧ s12.lookupParam "allPrevouts" = some (.vBytes allPrevouts) := ⟨rfl, rfl⟩
@@ -3854,7 +3859,7 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                               have hSt16 : evalSStmt props true codePart sMethods p15.2
                                                   (.varDecl "companionTxid" (.call "substr" [.var "companionOutpoint", .intLit 0, .intLit 32])) =
                                                   .ok (none, p15.2.setLocal "companionTxid" (.vBytes (companionOutpoint.extract 0 32))) := by
-                                                have hSub : ∀ txCtx, callBuiltinStateful? codePart "substr" [.vBytes companionOutpoint, .vBigint 0, .vBigint 32] txCtx =
+                                                have hSub : ∀ txCtx hs, callBuiltinStateful? codePart "substr" [.vBytes companionOutpoint, .vBigint 0, .vBigint 32] txCtx hs =
                                                     .ok (some (.vBytes (companionOutpoint.extract 0 32))) :=
                                                   callBuiltin_substr codePart companionOutpoint 0 32 (by omega)
                                                 simp only [evalSStmt, evalSExpr, evalSExprs, hP15CO, hSub, Bind.bind, Except.bind]
@@ -3868,7 +3873,7 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                                   rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hP15CO
                                                 have hLkPad16 : s16.lookupLocal "pad00" = some (.vBytes (ByteArray.mk #[0x00])) := by
                                                   rw [lookupLocal_setLocal_ne _ _ _ _ (by decide)]; exact hP15Pad
-                                                have hSub : ∀ txCtx, callBuiltinStateful? codePart "substr" [.vBytes companionOutpoint, .vBigint 32, .vBigint 4] txCtx =
+                                                have hSub : ∀ txCtx hs, callBuiltinStateful? codePart "substr" [.vBytes companionOutpoint, .vBigint 32, .vBigint 4] txCtx hs =
                                                     .ok (some (.vBytes (companionOutpoint.extract 32 36))) :=
                                                   callBuiltin_substr codePart companionOutpoint 32 4 (by omega)
                                                 have hCat := callBuiltin_cat codePart (companionOutpoint.extract 32 36) (ByteArray.mk #[0x00])
@@ -4082,7 +4087,8 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                                               (props.filter (fun p => !p.readonly)) ByteArray.empty with
                                                           | error _ => rw [hSer] at hStOut; cases hStOut
                                                           | ok sb =>
-                                                              rw [hSer] at hStOut; dsimp only at hStOut
+                                                              have hHS : (props.any (fun p => !p.readonly)) = true := rfl
+                                                              rw [hSer, hHS] at hStOut; dsimp only at hStOut
                                                               cases hCso : computeStateOutputChecked codePart sb outputSatoshis with
                                                               | error _ => rw [hCso] at hStOut; cases hStOut
                                                               | ok ob =>
@@ -4115,7 +4121,8 @@ private theorem shippedFt_merge_ast_ok_implies_spec
                                                               (props.filter (fun p => !p.readonly)) ByteArray.empty with
                                                           | error _ => rw [hSer] at hStOut; cases hStOut
                                                           | ok sb =>
-                                                              rw [hSer] at hStOut; dsimp only at hStOut
+                                                              have hHS : (props.any (fun p => !p.readonly)) = true := rfl
+                                                              rw [hSer, hHS] at hStOut; dsimp only at hStOut
                                                               cases hCso : computeStateOutputChecked codePart sb outputSatoshis with
                                                               | error _ => rw [hCso] at hStOut; cases hStOut
                                                               | ok ob =>

@@ -1507,7 +1507,7 @@ private theorem evalSStmtNoCall_congr_props (props : List ANFProperty) (uc : Boo
                   | error e => rfl
                   | ok stateBytes =>
                       simp only []
-                      cases computeStateOutputChecked cp stateBytes satI with
+                      cases computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                       | error e => rfl
                       | ok outBytes =>
                           simp only []
@@ -1995,7 +1995,7 @@ private theorem evalSStmt_propsBound_pres (props : List ANFProperty) (uc : Bool)
                     | error _ => simp [h4] at hE
                     | ok stateBytes =>
                         simp [h4] at hE
-                        cases h5 : computeStateOutputChecked cp stateBytes satI with
+                        cases h5 : computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                         | error _ => simp [h5] at hE
                         | ok outBytes =>
                             simp [h5] at hE; rcases hE with ⟨_, rfl⟩
@@ -2161,7 +2161,7 @@ private theorem evalSStmt_propsBound_pres (props : List ANFProperty) (uc : Bool)
                   | error _ => simp [h4] at hE
                   | ok stateBytes =>
                       simp [h4] at hE
-                      cases h5 : computeStateOutputChecked cp stateBytes satI with
+                      cases h5 : computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                       | error _ => simp [h5] at hE
                       | ok outBytes =>
                           simp [h5] at hE; rcases hE with ⟨_, rfl⟩
@@ -2465,7 +2465,7 @@ private theorem evalSStmt_congr_nonLu (props : List ANFProperty) (uc : Bool) (cp
                   | error err => rfl
                   | ok stateBytes =>
                       simp only []
-                      cases computeStateOutputChecked cp stateBytes satI with
+                      cases computeStateOutputChecked cp stateBytes satI (props.any (fun p => !p.readonly)) with
                       | error err => rfl
                       | ok outBytes =>
                           simp only []

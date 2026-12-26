@@ -510,6 +510,7 @@ private theorem counter_ast_accept_implies_invariants
       Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) ∧
       oldCount + 1 > oldCount := by
   let props := astStatefulCounterSingle.properties
+  have hHS : (props.any (fun p => !p.readonly)) = true := rfl
   let s0 : SASTState :=
     { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
       props := initProps, locals := [], outputs := [] }
@@ -572,7 +573,7 @@ private theorem counter_ast_accept_implies_invariants
             rw [hStarts]; simp only [↓reduceIte, evalExtractor?, valueAsBytesNum?, hNotLt, ↓reduceIte]
           have hSigHash : unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧ p2.2 = s0 := by
             simp only [evalSStmt, evalSExpr, evalSExprs, s0, SASTState.lookupLocal, SASTState.lookupParam,
-              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hSt2
+              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hSt2
             rw [hCallSH] at hSt2; dsimp only at hSt2
             have hBinSH : evalBinOp "===" (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size)))
                 (.vBigint 67) none =
@@ -641,7 +642,7 @@ private theorem counter_ast_accept_implies_invariants
                   .ok (none, s4.setLocal "___ep_inAmt" (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))) := by
                 simp only [evalSStmt, evalSExpr, evalSExprs, s4, s3, s0, SASTState.setProp,
                   SASTState.lookupLocal, SASTState.lookupParam,
-                  List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind]
+                  List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS]
                 rw [hCallA]
               simp only [hSt5, Bind.bind, Except.bind] at hOk
               let s5 := s4.setLocal "___ep_inAmt" (.vBigint (decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44))))
@@ -708,7 +709,7 @@ private theorem counter_ast_accept_implies_invariants
                               p8.2 = s7.setLocal "___ep_stOut" (.vBytes outBytes) := by
                             simp only [evalSStmt, evalSExpr, evalSExprs, s7, s5, s4, s3, s0,
                               SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
-                              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hSt8
+                              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hSt8
                             rw [hCallCSO] at hSt8; dsimp only [Bind.bind, Except.bind] at hSt8
                             cases hCSO : computeStateOutputChecked codePart stateBytes newAmount with
                             | error e => rw [hCSO] at hSt8; cases hSt8
@@ -736,7 +737,7 @@ private theorem counter_ast_accept_implies_invariants
                           have hHashMatch : Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) := by
                             simp only [evalSStmt, evalSExpr, evalSExprs, s8, s7, s5, s4, s3, s0,
                               SASTState.setLocal, SASTState.setProp, SASTState.lookupLocal, SASTState.lookupParam,
-                              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind] at hOk
+                              List.find?, Option.map, String.reduceBEq, Bind.bind, Except.bind, hHS] at hOk
                             rw [hCallH] at hOk; dsimp only at hOk
                             rw [hCallOH] at hOk; dsimp only at hOk
                             rw [hBinH] at hOk; dsimp only at hOk

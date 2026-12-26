@@ -1232,12 +1232,12 @@ private theorem step_lb
     (h1 : Lower.lowerValueP progMethods props budget idx lastUses outer localB constInts sm name v rawSlots inBr arrElems =
           (ops1, sm1, localB1))
     (h2 : Lower.lowerBindingsP progMethods props budget (idx + 1) lastUses outer localB1 constInts sm1 rest rawSlots inBr arrElems =
-          (ops2, sm2)) :
+          (ops2, sm2))
+    (hNoGss : Lower.valueHasGetStateScript v = false := by rfl) :
     Lower.lowerBindingsP progMethods props budget idx lastUses outer localB constInts sm (ANFBinding.mk name v :: rest) rawSlots inBr arrElems =
       (ops1 ++ ops2, sm2) := by
-  rw [Lower.lowerBindingsP, h1]
-  dsimp only
-  rw [h2]
+  rw [Lower.lowerBindingsP]
+  simp only [hNoGss, Bool.false_eq_true, ↓reduceIte, h1, h2]
 
 /-- General O(1) helper for `Lower.lowerMethodCore` on a public method ending in
 `assert` whose `lowerBindingsP` emits `pre ++ body ++ [OP_VERIFY]` with empty
