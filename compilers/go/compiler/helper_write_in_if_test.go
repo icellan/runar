@@ -34,7 +34,7 @@ func TestHelperWriteInIfIsAResult(t *testing.T) {
 	if err := json.Unmarshal(raw, &corpus); err != nil {
 		t.Fatal(err)
 	}
-	if len(corpus.Cases) < 29 {
+	if len(corpus.Cases) < 33 {
 		t.Fatalf("corpus has %d cases", len(corpus.Cases))
 	}
 	for _, c := range corpus.Cases {

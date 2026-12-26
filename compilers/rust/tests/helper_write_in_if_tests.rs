@@ -32,7 +32,7 @@ fn a_write_in_a_called_method_is_a_result() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/negatives/helper-write-in-if-cases.json");
     let corpus: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = corpus["cases"].as_array().unwrap();
-    assert!(cases.len() >= 29);
+    assert!(cases.len() >= 33);
     for c in cases {
         let source = c["source"].as_str().unwrap();
         let program = compile_source_str_to_ir(source, Some("Two.runar.ts"))

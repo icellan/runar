@@ -29,7 +29,7 @@ class TestHelperWriteInIf < Minitest::Test
   end
 
   def test_corpus_is_not_empty
-    assert_operator CASES.length, :>=, 29
+    assert_operator CASES.length, :>=, 33
   end
 
   CASES.each do |c|

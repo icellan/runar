@@ -40,7 +40,7 @@ test "a property write in a helper called from an if arm is one of its results" 
     const raw = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, corpus_path, a, .limited(4 * 1024 * 1024));
     const corpus = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
     const cases = corpus.object.get("cases").?.array.items;
-    try std.testing.expect(cases.len >= 29);
+    try std.testing.expect(cases.len >= 33);
     for (cases) |c| {
         const source = c.object.get("source").?.string;
         const parsed = parse_ts.parseTs(a, source, "Two.runar.ts");

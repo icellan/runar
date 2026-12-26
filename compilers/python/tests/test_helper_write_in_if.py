@@ -32,7 +32,7 @@ def _lists_in(bindings):
 
 
 def test_corpus_is_non_empty():
-    assert len(_CASES) >= 29
+    assert len(_CASES) >= 33
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda c: c["name"])

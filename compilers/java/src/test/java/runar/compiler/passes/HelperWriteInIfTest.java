@@ -53,7 +53,7 @@ class HelperWriteInIfTest {
         Path p = Path.of("..", "..", "conformance", "negatives", "helper-write-in-if-cases.json");
         var corpus = (Map<String, Object>) AnfLoader.parseJsonTree(Files.readString(p));
         var cases = (List<Map<String, Object>>) corpus.get("cases");
-        assertTrue(cases.size() >= 29);
+        assertTrue(cases.size() >= 33);
         for (var c : cases) {
             String name = (String) c.get("name");
             String source = (String) c.get("source");

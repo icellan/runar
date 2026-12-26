@@ -8,7 +8,8 @@
  * case of conformance/negatives/helper-write-in-if-cases.json: on @bsv/sdk's `Spend`
  * the script accepts the state worked out by hand from the source and refuses the
  * unchanged state, the other arm's state and each half-applied one, and the SDK
- * computes that state itself. The `results` lists are the hand-written ones.
+ * computes that state itself. The emitted IR gives the same script through
+ * `compileFromANF`, the `--ir` route. The `results` lists are the hand-written ones.
  * Does not prove: the other six tiers (conformance/negatives/helper-write-in-if.test.ts
  * and one unit test per tier do).
  */
@@ -16,7 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { compile, type ANFBinding } from 'runar-compiler';
+import { compile, compileFromANF, loadANFFromJSON, type ANFBinding } from 'runar-compiler';
 import { LocalSigner, MockProvider, RunarContract } from 'runar-sdk';
 import { PrivateKey } from '@bsv/sdk';
 
@@ -63,7 +64,7 @@ async function spend(artifact: unknown, flag: bigint, state?: State): Promise<st
 
 describe('a property write in a helper called from an if arm', () => {
   it('has a corpus', () => {
-    expect(cases.length).toBeGreaterThanOrEqual(29);
+    expect(cases.length).toBeGreaterThanOrEqual(33);
   });
 
   it.each(cases)('$name lists every written property', ({ source, results }) => {
@@ -72,7 +73,9 @@ describe('a property write in a helper called from an if arm', () => {
 
   describe.each([true, false])('disableConstantFolding: %s', (foldOff) => {
     it.each(cases)('$name accepts only the state its source computes', async ({ source, after }) => {
-      const { artifact } = build(source, foldOff);
+      const { artifact, anf } = build(source, foldOff);
+      const ir = JSON.stringify(anf, (_k, v) => (typeof v === 'bigint' ? Number(v) : v));
+      expect(compileFromANF(loadANFFromJSON(ir), { disableConstantFolding: foldOff }).scriptHex).toBe(artifact.script);
       for (const [taken, other, flag] of [['flag=1', 'flag=0', 1n], ['flag=0', 'flag=1', 0n]] as const) {
         const [a, b] = after[taken]!;
         expect(await spend(artifact, flag), `${taken} SDK state`).toEqual([a, b]);
