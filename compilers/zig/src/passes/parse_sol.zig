@@ -922,16 +922,14 @@ const Parser = struct {
         for (body) |stmt| {
             switch (stmt) {
                 .assign => |assign| {
-                    const renamed_value = self.solRenameUnderscoreIdents(assign.value, params);
-                    assignments.append(self.allocator, .{ .target = assign.target, .value = renamed_value }) catch {};
-                    var renamed = assign;
-                    renamed.value = renamed_value;
+                    var renamed = self.solRenameAssign(assign, params);
+                    assignments.append(self.allocator, .{ .target = renamed.target, .value = renamed.value }) catch {};
                     // As in the six other tiers: a top-level assignment to a
                     // property name is a property write (`target = _target;`),
                     // even though the parameter carries the same name.
                     if (assign.index_target == null) {
                         for (properties) |p| {
-                            if (std.mem.eql(u8, p.name, assign.target)) renamed.target_is_property = true;
+                            if (std.mem.eql(u8, p.name, renamed.target)) renamed.target_is_property = true;
                         }
                     }
                     ctor_body.append(self.allocator, .{ .assign = renamed }) catch {};
@@ -975,6 +973,18 @@ const Parser = struct {
         };
     }
 
+    /// The target is renamed too: `_k = 5;` writes the parameter `k`.
+    fn solRenameAssign(self: *Parser, assign: types.Assign, params: []const ParamNode) types.Assign {
+        var out = assign;
+        out.value = self.solRenameUnderscoreIdents(assign.value, params);
+        if (assign.index_target) |ia| {
+            _ = self.solRenameUnderscoreIdents(.{ .index_access = ia }, params);
+        } else if (!assign.target_is_property) {
+            out.target = self.solRenameUnderscoreIdents(.{ .identifier = assign.target }, params).identifier;
+        }
+        return out;
+    }
+
     /// Apply `solRenameUnderscoreIdents` to every expression a statement
     /// carries. The expression walker mutates nested nodes in place and only
     /// ever RETURNS a new value for a bare identifier, so a statement whose
@@ -992,9 +1002,7 @@ const Parser = struct {
                 return .{ .let_decl = out };
             },
             .assign => |a| {
-                var out = a;
-                out.value = self.solRenameUnderscoreIdents(a.value, params);
-                return .{ .assign = out };
+                return .{ .assign = self.solRenameAssign(a, params) };
             },
             .expr_stmt => |e| {
                 var out = e;

@@ -22,7 +22,6 @@ const const_reassign = @import("const_reassign.zig");
 const types = @import("../ir/types.zig");
 const operand_loc = @import("operand_loc.zig");
 const loop_condition = @import("loop_condition.zig");
-const constructor_writes = @import("constructor_writes.zig");
 const readonly_inference = @import("../frontend/readonly_inference.zig");
 
 const Allocator = std.mem.Allocator;
@@ -313,12 +312,6 @@ const Parser = struct {
     /// statements an `init` implies (the super() call and the field writes)
     /// are anchored.
     ctor_loc: types.SourceLocation = .{ .file = "", .line = 1, .column = 1 },
-    /// F-0188: how many `parseBlock` calls are open.
-    block_depth: u32 = 0,
-    /// F-0188: the `block_depth` of a non-`pub` `fn init`'s own body while it
-    /// is being parsed (null otherwise). A `return .{ ... }` at exactly that
-    /// depth is the constructor's struct return, kept as before.
-    init_method_depth: ?u32 = null,
 
     const ParsedFieldType = struct {
         type_node: TypeNode,
@@ -630,9 +623,7 @@ const Parser = struct {
                     _ = self.bump();
                     const fn_name = self.expect(.ident) orelse continue;
                     if (std.mem.eql(u8, fn_name.text, "init")) {
-                        if (self.parseConstructor(properties.items)) |ctor| {
-                            constructor = ctor;
-                        }
+                        if (self.parseConstructor(properties.items, true)) |ctor| constructor = ctor;
                     } else {
                         if (self.parseMethod(fn_name.text, true)) |m| methods.append(self.allocator, m) catch {};
                     }
@@ -645,7 +636,12 @@ const Parser = struct {
             if (self.current.kind == .kw_fn) {
                 _ = self.bump();
                 const fn_name = self.expect(.ident) orelse continue;
-                if (self.parseMethod(fn_name.text, false)) |m| methods.append(self.allocator, m) catch {};
+                // `init` is the constructor with or without `pub`, as in the
+                // six other tiers. Without `pub` it used to be a method here,
+                // and everything it assigned was dropped.
+                if (std.mem.eql(u8, fn_name.text, "init")) {
+                    if (self.parseConstructor(properties.items, false)) |ctor| constructor = ctor;
+                } else if (self.parseMethod(fn_name.text, false)) |m| methods.append(self.allocator, m) catch {};
                 continue;
             }
 
@@ -918,9 +914,15 @@ const Parser = struct {
 
     // ---- Constructor ----
 
-    fn parseConstructor(self: *Parser, properties: []const PropertyNode) ?ConstructorNode {
+    fn parseConstructor(self: *Parser, properties: []const PropertyNode, is_public: bool) ?ConstructorNode {
         const ctor_loc = self.currentSourceLoc();
         if (self.expect(.lparen) == null) return null;
+        // A receiver is not a constructor parameter (the six other tiers skip it).
+        if (self.current.kind == .kw_self) {
+            _ = self.bump();
+            if (self.current.kind == .colon) { _ = self.bump(); self.skipTypeAnnotation(); }
+            _ = self.expectListSeparator(.rparen);
+        }
         var params: std.ArrayListUnmanaged(ParamNode) = .empty;
         while (self.current.kind != .rparen and self.current.kind != .eof) {
             if (self.parseParam()) |p| params.append(self.allocator, p) catch {};
@@ -932,7 +934,7 @@ const Parser = struct {
         // `runar.Sighash(...)` return type on `init` would be dropped.
         if (self.parseSighashReturnType() != null) {
             self.addErrorAtLoc(ctor_loc, sighash_directive.LOST_SIGHASH_ERROR);
-        } else if (self.current.kind == .ident) _ = self.bump(); // return type
+        } else if (self.current.kind != .lbrace) _ = self.parseTypeNode(); // return type
         if (self.expect(.lbrace) == null) return null;
         var assignments: std.ArrayListUnmanaged(AssignmentNode) = .empty;
         var found_struct_return = false;
@@ -951,8 +953,20 @@ const Parser = struct {
                 // for parsePrimary, which refuses it at the `.`; this loop
                 // used to drop it, so `return . x;` compiled.
                 if (self.dotStartsBraceLiteral()) {
+                    const dot_loc = self.currentSourceLoc();
                     _ = self.bump();
+                    const first = assignments.items.len;
                     self.parseStructReturnAssignments(&assignments);
+                    // F-0188: a computed value is refused here for a non-`pub`
+                    // `init`. For `pub fn init`, and for a literal or a
+                    // property read in either, the validator refuses it.
+                    if (!is_public) for (assignments.items[first..]) |f| switch (f.value) {
+                        .identifier, .property_access, .literal_int, .literal_bigint, .literal_bool, .literal_bytes => {},
+                        else => {
+                            const msg = std.fmt.allocPrint(self.allocator, "field '{s}' of the struct return of a non-pub 'init' must be a name or a literal", .{f.target}) catch continue;
+                            self.addErrorAtLoc(dot_loc, msg);
+                        },
+                    };
                     found_struct_return = true;
                     _ = self.expect(.semicolon);
                     continue;
@@ -1067,38 +1081,25 @@ const Parser = struct {
         if (self.parseSighashReturnType()) |spec| {
             sighash_specs.append(self.allocator, spec) catch {};
         } else if (self.current.kind != .lbrace) {
-            // N-331 refuses an unknown name. `init` returns the contract
-            // struct itself, which is not a type to check. D12 FE-F4: the
-            // declared type is kept on the method for the type checker.
+            // N-331 refuses an unknown name. D12 FE-F4: the declared type is
+            // kept on the method for the type checker.
             const rt = self.parseTypeNode();
-            if (!std.mem.eql(u8, name, "init")) {
-                declared_return = types.declaredReturnTypeNode(rt);
-                declared_return_name = types.declaredReturnTypeName(self.allocator, rt);
-                const rt_unknown = types.spelledIfUnknown(typeNodeToRunarType(rt), typeNodeName(rt));
-                if (rt_unknown.len > 0) {
-                    self.addErrorFmt(lex_diag.UNKNOWN_RETURN_TYPE_FMT, .{ rt_unknown, name });
-                } else if (is_public and typeNodeToRunarType(rt) != .void) {
-                    // N-332: public methods return nothing.
-                    self.addErrorFmt(lex_diag.PUBLIC_RETURN_TYPE_FMT, .{name});
-                }
+            declared_return = types.declaredReturnTypeNode(rt);
+            declared_return_name = types.declaredReturnTypeName(self.allocator, rt);
+            const rt_unknown = types.spelledIfUnknown(typeNodeToRunarType(rt), typeNodeName(rt));
+            if (rt_unknown.len > 0) {
+                self.addErrorFmt(lex_diag.UNKNOWN_RETURN_TYPE_FMT, .{ rt_unknown, name });
+            } else if (is_public and typeNodeToRunarType(rt) != .void) {
+                // N-332: public methods return nothing.
+                self.addErrorFmt(lex_diag.PUBLIC_RETURN_TYPE_FMT, .{name});
             }
         }
         if (self.expect(.lbrace) == null) return null;
-        // F-0188: a non-`pub` `fn init` is the constructor (N-093 below);
-        // its top-level `return .{ ... }` stays the struct return.
-        const saved_init_depth = self.init_method_depth;
-        self.init_method_depth = if (std.mem.eql(u8, name, "init")) self.block_depth + 1 else null;
         // F-0254: a private `fn helper(this: *T)` spells its receiver `this`.
         self.this_is_receiver = !has_receiver and params.items.len > 0 and std.mem.eql(u8, params.items[0].name, "this");
         const body = self.parseBlock();
-        self.init_method_depth = saved_init_depth;
         var sighash_type: ?i32 = null;
-        if (std.mem.eql(u8, name, "init")) {
-            // N-093: a (non-`pub`) `fn init` is still the constructor's name,
-            // not a spending entry point (the TS reference checks the name
-            // before visibility).
-            if (sighash_specs.items.len > 0) self.addErrorAtLoc(method_loc, sighash_directive.LOST_SIGHASH_ERROR);
-        } else if (sighash_directive.resolveNativeSighash(self.allocator, name, is_public, sighash_specs.items)) |r| switch (r) {
+        if (sighash_directive.resolveNativeSighash(self.allocator, name, is_public, sighash_specs.items)) |r| switch (r) {
             .value => |v| sighash_type = v,
             .err => |e| self.addErrorAtLoc(method_loc, e),
         };
@@ -1128,8 +1129,6 @@ const Parser = struct {
     // ---- Statements ----
 
     fn parseBlock(self: *Parser) []Statement {
-        self.block_depth += 1;
-        defer self.block_depth -= 1;
         var stmts: std.ArrayListUnmanaged(Statement) = .empty;
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
             if (self.parseStatement()) |s| {
@@ -1487,47 +1486,7 @@ const Parser = struct {
         // with the check gone. Any other `.` after `return` is left for
         // parsePrimary, which refuses it (`return . x;` used to compile as
         // `return x;`).
-        //
-        // The one exception is a non-`pub` `fn init`, which parseMethod (not
-        // the init-body loop) parses: its top-level `return .{ ... }` is the
-        // constructor's struct return, accepted by all seven tiers, and is
-        // parsed as a field list (below). Nested deeper (under `if` /
-        // `while`) it is refused like everywhere else, as the six other
-        // tiers refuse it.
         if (self.dotStartsBraceLiteral()) {
-            if (self.init_method_depth) |d| {
-                if (d == self.block_depth) {
-                    // The literal is parsed with the `pub fn init`
-                    // field grammar (`.field = value`), so a non-field entry
-                    // is refused with ZIG_STRUCT_INIT_DOT as in the six other
-                    // tiers. In this tier a non-`pub` `fn init` is a method
-                    // and the literal is then discarded, so a value that
-                    // evaluates anything (a call, an operator) is refused too.
-                    // So is a literal or a property read: the six other tiers
-                    // read this method as the constructor, where such a write
-                    // would be ignored (see constructor_writes.zig). A name
-                    // and the same property are accepted.
-                    const dot_loc = self.currentSourceLoc();
-                    _ = self.bump();
-                    var fields: std.ArrayListUnmanaged(AssignmentNode) = .empty;
-                    self.parseStructReturnAssignments(&fields);
-                    for (fields.items) |f| switch (f.value) {
-                        .identifier => {},
-                        .property_access, .literal_int, .literal_bigint, .literal_bool, .literal_bytes => {
-                            // `.pk = self.pk` changes nothing.
-                            if (f.value == .property_access and std.mem.eql(u8, f.value.property_access.property, f.target)) continue;
-                            const msg = std.fmt.allocPrint(self.allocator, constructor_writes.MESSAGE_FMT, .{f.target}) catch continue;
-                            self.addErrorAtLoc(loc, msg);
-                        },
-                        else => {
-                            const msg = std.fmt.allocPrint(self.allocator, "field '{s}' of the struct return of a non-pub 'init' must be a name or a literal", .{f.target}) catch continue;
-                            self.addErrorAtLoc(dot_loc, msg);
-                        },
-                    };
-                    _ = self.expect(.semicolon);
-                    return Statement{ .return_stmt = .{ .value = null, .source_loc = loc } };
-                }
-            }
             self.addError("'return .{ ... }' is only supported as the struct return of 'init'");
             _ = self.bump();
             self.skipStructLiteral();
