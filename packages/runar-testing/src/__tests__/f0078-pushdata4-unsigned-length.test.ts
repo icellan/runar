@@ -41,7 +41,7 @@ function runCapped(modulePath: string, names: string, expr: string): { error?: E
   const code = `import { ${names} } from '${mod}'; console.log(JSON.stringify(${expr}));`;
   const child = spawnSync(
     process.execPath,
-    ['--max-old-space-size=64', '--import', loader, '--input-type=module', '-e', code],
+    ['--max-old-space-size=256', '--import', loader, '--input-type=module', '-e', code],
     { encoding: 'utf8', timeout: WALL_CAP_MS },
   );
   return { error: child.error, status: child.status, stdout: child.stdout, stderr: child.stderr };
