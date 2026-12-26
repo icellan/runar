@@ -64,9 +64,7 @@ RSpec.describe Runar::SDK::RunarContract do
       it 'prepare_call + finalize_call match the shared vector and clear the tracked UTXO' do
         prepared = contract.prepare_call(want['method'], want['args'], nil, nil, options)
         expect(prepared.tx_hex).to eq(want.fetch('preparedTxHex'))
-        # covenantSpend: `sighash` is not the digest CovenantVault checks, see
-        # the vector's notes.
-        expect(prepared.sighash).to eq(want.fetch('sighash')) unless name == 'covenantSpend'
+        expect(prepared.sighash).to eq(want.fetch('sighash'))
         contract.finalize_call(prepared, { 0 => want.fetch('signature') })
         expect(sent).to eq([want.fetch('broadcastTxHex')])
         expect(contract.get_utxo).to be_nil

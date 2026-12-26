@@ -21,10 +21,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>Vector: {@code conformance/sdk-call/preimage-param-call.json}, shared by all
  * seven SDKs and stamped by the TS SDK, whose MockProvider ran the scripts.
  *
- * <p>Proves: Java builds the same broadcast bytes as TS, through prepareCall +
- * finalizeCall for every case and through call for the two TwoClaims cases, and
- * clears the tracked UTXO. For CovenantVault, call signs the wrong digest: see
- * {@link #callMatchesTheSharedVector}. Does not prove acceptance by a node.
+ * <p>Proves: Java builds the same broadcast bytes as TS, through call and through
+ * prepareCall + finalizeCall, and clears the tracked UTXO. Does not prove
+ * acceptance by a node.
  */
 class F0262PreimageParamCallTest {
 
@@ -74,15 +73,6 @@ class F0262PreimageParamCallTest {
         }
     }
 
-    /** The tx with the first push of input 0's unlocking script (the Sig) and the script length dropped. */
-    private static String withoutSignature(String tx) {
-        int script = 82; // version, input count, outpoint
-        assertEquals("fd", tx.substring(script, script + 2));
-        int push = script + 6;
-        int end = push + 2 + 2 * Integer.parseInt(tx.substring(push, push + 2), 16);
-        return tx.substring(0, script) + tx.substring(end);
-    }
-
     private void assertBroadcast() {
         assertEquals(List.of((String) want.get("broadcastTxHex")), provider.getBroadcastedTxs());
         assertNull(contract.currentUtxo(), "a spent contract must not be tracked");
@@ -98,16 +88,6 @@ class F0262PreimageParamCallTest {
     void callMatchesTheSharedVector(String name) throws Exception {
         load(name);
         contract.callWithOptions(method, args, options, provider, signer);
-        if (name.equals("covenantSpend")) {
-            // OPEN DEFECT: Java signs the Sig of a stateless method over the
-            // script after the OP_CODESEPARATOR. CovenantVault checks it before
-            // the separator, so the whole script is right (as the other SDKs
-            // sign) and this call is not spendable. Everything but the signature
-            // is compared here; the finalize test below compares all of it.
-            assertEquals(withoutSignature((String) want.get("broadcastTxHex")),
-                withoutSignature(provider.getBroadcastedTxs().get(0)));
-            return;
-        }
         assertBroadcast();
     }
 
@@ -116,11 +96,7 @@ class F0262PreimageParamCallTest {
     void prepareAndFinalizeMatchTheSharedVector(String name) throws Exception {
         load(name);
         PreparedCall p = contract.prepareCallWithOptions(method, args, options, provider, signer);
-        // covenantSpend: the sighash is not the digest CovenantVault checks, see
-        // the vector's notes.
-        if (!name.equals("covenantSpend")) {
-            assertEquals(want.get("sighash"), ScriptUtils.bytesToHex(p.sighashes().get(0)));
-        }
+        assertEquals(want.get("sighash"), ScriptUtils.bytesToHex(p.sighashes().get(0)));
         String sig = (String) want.get("signature");
         // finalizeCall takes the bare DER signature and appends the sighash byte.
         contract.finalizeCall(p, List.of(ScriptUtils.hexToBytes(sig.substring(0, sig.length() - 2))), provider);

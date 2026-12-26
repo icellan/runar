@@ -1,0 +1,138 @@
+package runar.lang.sdk;
+
+import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * F-0204 / F-0250: the artifact's {@code scriptCodeParams} says which part of the
+ * locking script each Sig and SigHashPreimage param is checked against.
+ *
+ * <p>Vector: {@code conformance/sdk-call/script-code-params.json}, shared by all
+ * seven SDKs and stamped by the TS SDK; @bsv/sdk Spend accepts every input.
+ *
+ * <p>Proves: Java builds the same prepared tx, sighash and broadcast tx as TS,
+ * through call and through prepareCall + finalizeCall; refuses with the same
+ * text, broadcasting nothing, when no single digest covers the params, unless
+ * the caller passes the signatures; and still returns the old sighash for an
+ * artifact without the field. Does not prove acceptance by a node.
+ */
+class F0204ScriptCodeParamsTest {
+
+    private static final Path VECTOR = Path.of("../../conformance/sdk-call/script-code-params.json");
+
+    private final MockProvider provider = new MockProvider("testnet");
+    private LocalSigner signer;
+    private Map<String, Object> want;
+    private RunarContract contract;
+    private String method;
+    private final List<Object> args = new ArrayList<>();
+    private CallOptions options = new CallOptions(null, null, null);
+
+    private static Map<String, Object> vector() throws Exception {
+        return Json.asObject(Json.parse(Files.readString(VECTOR)));
+    }
+
+    private static UTXO utxo(Object json) {
+        Map<String, Object> u = Json.asObject(json);
+        return new UTXO((String) u.get("txid"), ((Number) u.get("outputIndex")).intValue(),
+            ((Number) u.get("satoshis")).longValue(), (String) u.get("script"));
+    }
+
+    private void load(String name, boolean withField) throws Exception {
+        Map<String, Object> v = vector();
+        want = Json.asObject(Json.asObject(v.get("cases")).get(name));
+        Map<String, Object> entry = Json.asObject(Json.asObject(v.get("contracts")).get((String) want.get("contract")));
+        signer = new LocalSigner((String) v.get("privKeyHex"));
+        Map<String, Object> artifact = new java.util.LinkedHashMap<>(Json.asObject(entry.get("artifact")));
+        if (!withField) artifact.remove("scriptCodeParams");
+        UTXO spent = utxo(entry.get("contractUtxo"));
+        provider.addKnownOutpoint(spent);
+        if ((Boolean) want.get("funded")) {
+            provider.addUtxo(signer.address(), utxo(v.get("fundingUtxo")));
+        }
+        contract = RunarContract.fromUtxo(RunarArtifact.fromJson(JsonWriter.write(artifact)), spent);
+        method = (String) want.get("method");
+        for (Object a : (List<?>) want.get("args")) {
+            args.add(a == null ? null : BigInteger.valueOf(((Number) a).longValue()));
+        }
+        if (want.get("terminalOutputs") != null) {
+            List<CallOptions.TerminalOutput> outputs = new ArrayList<>();
+            for (Object o : (List<?>) want.get("terminalOutputs")) {
+                Map<String, Object> t = Json.asObject(o);
+                outputs.add(new CallOptions.TerminalOutput(
+                    BigInteger.valueOf(((Number) t.get("satoshis")).longValue()), null, (String) t.get("scriptHex")));
+            }
+            options = new CallOptions(null, outputs, null);
+        }
+    }
+
+    private PreparedCall prepare() {
+        return contract.prepareCallWithOptions(method, args, options, provider, signer);
+    }
+
+    @Test
+    void theVectorHoldsFifteenCases() throws Exception {
+        assertEquals(15, Json.asObject(vector().get("cases")).size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sigFirst", "sigFirstFunded", "preimageFirst", "preimageFirstFunded", "noSeparatorMethod",
+        "separatorAfterPlainMethod", "separatorAfterPlainMethodFunded", "secondSeparator", "secondSeparatorFunded",
+        "signatureOnlyMethod", "multiSigBefore", "multiSigAfter"})
+    void callAndFinalizeMatchTheSharedVector(String name) throws Exception {
+        load(name, true);
+        PreparedCall p = prepare();
+        assertEquals(want.get("preparedTxHex"), p.txHex());
+        List<byte[]> sigs = new ArrayList<>();
+        for (byte[] sighash : p.sighashes()) {
+            assertEquals(want.get("sighash"), ScriptUtils.bytesToHex(sighash));
+            String sig = (String) want.get("signature");
+            // finalizeCall takes the bare DER signature and appends the sighash byte.
+            sigs.add(ScriptUtils.hexToBytes(sig.substring(0, sig.length() - 2)));
+        }
+        contract.finalizeCall(p, sigs, provider);
+        assertEquals(List.of((String) want.get("broadcastTxHex")), provider.getBroadcastedTxs());
+
+        F0204ScriptCodeParamsTest direct = new F0204ScriptCodeParamsTest();
+        direct.load(name, true);
+        direct.contract.callWithOptions(direct.method, direct.args, direct.options, direct.provider, direct.signer);
+        assertEquals(List.of((String) want.get("broadcastTxHex")), direct.provider.getBroadcastedTxs());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bothSides", "bothSidesFunded", "branchOrders"})
+    void aMethodNeedingTwoDigestsIsRefused(String name) throws Exception {
+        load(name, true);
+        assertEquals(want.get("refused"),
+            assertThrows(IllegalArgumentException.class, this::prepare).getMessage());
+        assertEquals(want.get("refused"), assertThrows(IllegalArgumentException.class,
+            () -> contract.callWithOptions(method, args, options, provider, signer)).getMessage());
+        assertEquals(List.of(), provider.getBroadcastedTxs());
+    }
+
+    @Test
+    void signaturesPassedByTheCallerNeedNoSingleDigest() throws Exception {
+        load("bothSides", true);
+        String sig = "30" + "00".repeat(71);
+        args.set(0, sig);
+        args.set(1, sig);
+        assertEquals(List.of(), prepare().sigIndices());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sigFirst", "sigFirstFunded", "preimageFirst", "preimageFirstFunded"})
+    void anArtifactWithoutTheFieldBehavesAsBefore(String name) throws Exception {
+        load(name, false);
+        assertEquals(want.get("legacySighash"), ScriptUtils.bytesToHex(prepare().sighashes().get(0)));
+    }
+}

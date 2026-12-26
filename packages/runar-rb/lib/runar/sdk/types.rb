@@ -131,7 +131,7 @@ module Runar
                   :script, :asm, :state_fields, :constructor_slots,
                   :code_sep_index_slots, :code_part_len_slots,
                   :build_timestamp, :code_separator_index, :code_separator_indices,
-                  :anf, :unsound_primitives, :pq_pub_key_params, :lean_certificate
+                  :anf, :unsound_primitives, :pq_pub_key_params, :script_code_params, :lean_certificate
 
       def initialize(
         version: '',
@@ -160,6 +160,14 @@ module Runar
         # public key ({'index','name','scheme','length'} hashes). nil when the
         # artifact predates the field (the SDK then walks +anf+ instead).
         pq_pub_key_params: nil,
+        # F-0204: which part of the locking script each Sig and SigHashPreimage
+        # param is checked against ({'method','param','separator'} hashes).
+        # separator is the position in code_separator_indices of the last
+        # OP_CODESEPARATOR executed before the check, -1 = none (the whole
+        # script), -2 = more than one part (no single digest covers the param).
+        # nil when the artifact predates the field (call and prepare_call then
+        # infer it as before).
+        script_code_params: nil,
         lean_certificate: nil
       )
         @version                = version
@@ -179,6 +187,7 @@ module Runar
         @anf                    = anf
         @unsound_primitives     = Array(unsound_primitives)
         @pq_pub_key_params      = pq_pub_key_params
+        @script_code_params     = script_code_params
         @lean_certificate       = lean_certificate
       end
 
@@ -269,6 +278,7 @@ module Runar
           anf:                    hash['anf'],
           unsound_primitives:     Array(hash['unsoundPrimitives']),
           pq_pub_key_params:      hash['pqPubKeyParams']&.map(&:dup),
+          script_code_params:     hash['scriptCodeParams']&.map(&:dup),
           lean_certificate:       LeanCertificate.from_hash(hash['leanCertificate'])
         )
       end
@@ -416,6 +426,9 @@ module Runar
       :has_multi_output,
       :contract_outputs,
       :code_sep_idx,
+      # Like code_sep_idx, for the script part the user Sigs cover (-1 = the
+      # whole script).
+      :sig_sep_idx,
       # Pre-resolved intent-intrinsic witness hex (PUSHDATA-encoded
       # `_prevOutScript_*` followed by `_serialisedOutputs`, ABI order).
       # Empty when the method has no auto-injected intent params.
@@ -454,6 +467,7 @@ module Runar
         has_multi_output: false,
         contract_outputs: [],
         code_sep_idx: -1,
+        sig_sep_idx: -1,
         state_before: nil,
         state_after: nil
       )

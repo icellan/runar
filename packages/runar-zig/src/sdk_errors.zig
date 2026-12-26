@@ -325,6 +325,43 @@ pub fn recordSingleMergeRefusal(method_name: []const u8) void {
 }
 
 // ---------------------------------------------------------------------------
+// F-0204 -- a method no single digest covers, or a separator the script lacks
+// ---------------------------------------------------------------------------
+//
+// Same side-channel rationale as `last_error` above: `call` / `prepareCall`
+// return `error.NoSingleScriptCode` or `error.CodeSeparatorNotFound`, and the
+// refusal text shared by all seven SDKs is recorded here.
+pub var last_script_code_buf: [512]u8 = undefined;
+pub var last_script_code_len: usize = 0;
+
+/// The recorded F-0204 refusal text (empty when none was recorded).
+pub fn lastScriptCodeMessage() []const u8 {
+    return last_script_code_buf[0..last_script_code_len];
+}
+
+pub fn recordNoSingleScriptCode(method_name: []const u8, param_type: []const u8) void {
+    const std = @import("std");
+    const s = std.fmt.bufPrint(
+        &last_script_code_buf,
+        "RunarContract: method '{s}' checks its {s} params against more than one part of the " ++
+            "locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; " ++
+            "refusing to build the call (F-0204)",
+        .{ method_name, param_type },
+    ) catch last_script_code_buf[0..0];
+    last_script_code_len = s.len;
+}
+
+pub fn recordCodeSeparatorNotFound(position: i32) void {
+    const std = @import("std");
+    const s = std.fmt.bufPrint(
+        &last_script_code_buf,
+        "RunarContract: scriptCodeParams names OP_CODESEPARATOR {d}, which the script does not have (F-0204)",
+        .{position},
+    ) catch last_script_code_buf[0..0];
+    last_script_code_len = s.len;
+}
+
+// ---------------------------------------------------------------------------
 // PQ-F1 -- wrong-length post-quantum public key at RunarContract.init
 // ---------------------------------------------------------------------------
 //

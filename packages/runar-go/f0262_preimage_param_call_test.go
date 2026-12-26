@@ -114,9 +114,7 @@ func TestF0262_MatchesSharedVector(t *testing.T) {
 			if prepared.TxHex != want.PreparedTxHex {
 				t.Errorf("prepared tx differs from the vector:\n got %s\nwant %s", prepared.TxHex, want.PreparedTxHex)
 			}
-			// covenantSpend: Sighash is not the digest CovenantVault checks,
-			// see the vector's notes.
-			if name != "covenantSpend" && prepared.Sighash != want.Sighash {
+			if prepared.Sighash != want.Sighash {
 				t.Errorf("sighash differs from the vector: got %s want %s", prepared.Sighash, want.Sighash)
 			}
 			if _, _, err := c.FinalizeCall(prepared, map[int]string{0: want.Signature}, p); err != nil {

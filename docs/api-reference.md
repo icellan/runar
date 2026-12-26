@@ -761,7 +761,8 @@ The compiled contract artifact. See `spec/artifact-format.md` for the full schem
 - `stateFields: StateField[]`
 - `constructorSlots: ConstructorSlot[]` -- byte offsets for constructor parameter placeholders
 - `codeSeparatorIndex?: number` -- byte offset of the last `OP_CODESEPARATOR` in the script (present for stateful contracts)
-- `codeSeparatorIndices?: number[]` -- per-method `OP_CODESEPARATOR` byte offsets (for multi-method stateful contracts)
+- `codeSeparatorIndices?: number[]` -- byte offset of every emitted `OP_CODESEPARATOR`, in script order (not one per method)
+- `scriptCodeParams?: { method: string; param: string; separator: number }[]` -- which part of the script each `Sig` / `SigHashPreimage` param of a method is checked against; absent on older artifacts, for which the SDK behaves as before
 
 ---
 

@@ -277,6 +277,13 @@ pub const ContractError = error{
     /// be spent into one continuation; the TS text is in
     /// `sdk_errors.lastSingleMergeMessage()`.
     SingleContinuationMergeUnsupported,
+    /// F-0204: the method checks its Sig (or SigHashPreimage) params against
+    /// more than one part of the locking script, so no single digest covers
+    /// them; the text is in `sdk_errors.lastScriptCodeMessage()`.
+    NoSingleScriptCode,
+    /// F-0204: the artifact's `scriptCodeParams` names an OP_CODESEPARATOR the
+    /// script does not have; same text side channel.
+    CodeSeparatorNotFound,
     /// N-426: `options.change_address` is not the P2PKH address of the key the
     /// covenant's `_changePKH` enforces (see `sdk_errors.ChangeAddressError`).
     ChangeAddressMismatch,
@@ -1248,6 +1255,8 @@ pub const RunarContract = struct {
             resolved_filled = i + 1;
         }
 
+        try self.refuseUnsignable(method, sig_indices.items, needs_preimage);
+
         // Soft heuristic (issue #106): warn only for likely OR-CHECKSIG, not
         // genuine multi-sig. Two or more AUTO-signed Sig slots on an OR-CHECKSIG
         // method means every branch gets a real signature, and the branch that
@@ -1922,7 +1931,8 @@ pub const RunarContract = struct {
 
             // Now sign the contract input's Sig params
             for (sig_indices.items) |idx| {
-                const real_sig = try sign.sign(self.allocator, signed_tx, 0, contract_utxo.script, contract_utxo.satoshis, null);
+                const sig_subscript = try self.userSigSubscript(method, sig_indices.items, contract_utxo.script, contract_utxo.script);
+                const real_sig = try sign.sign(self.allocator, signed_tx, 0, sig_subscript, contract_utxo.satoshis, null);
                 defer self.allocator.free(real_sig);
                 // F-0021: allocate the replacement BEFORE releasing the old value; a
                 // failed allocation after the release left a freed pointer in the
@@ -2244,8 +2254,8 @@ pub const RunarContract = struct {
         // the placeholder-sized tx, and the slightly smaller real sig just means
         // a marginally higher miner fee. This matches the Python/Go SDK approach.
         if (sig_indices.items.len > 0) {
-            // F-0262: a stateless contract's own checkSig is signed over the
-            // whole script, as in every other SDK.
+            // F-0204: without scriptCodeParams a stateless contract's own
+            // checkSig is signed over the whole script.
             var sig_subscript = contract_utxo.script;
             if (if (parent_stateful) code_sep_idx else null) |cs| {
                 const hex_offset: usize = @intCast((@as(usize, @intCast(cs)) + 1) * 2);
@@ -2253,6 +2263,7 @@ pub const RunarContract = struct {
                     sig_subscript = sig_subscript[hex_offset..];
                 }
             }
+            sig_subscript = try self.userSigSubscript(method, sig_indices.items, contract_utxo.script, sig_subscript);
             for (sig_indices.items) |idx| {
                 const real_sig = try sign.sign(self.allocator, signed_tx, 0, sig_subscript, contract_utxo.satoshis, null);
                 resolved_args[idx].deinit(self.allocator);
@@ -2496,6 +2507,7 @@ pub const RunarContract = struct {
             }
             resolved_filled = i + 1;
         }
+        try self.refuseUnsignable(abi_method, sig_idx_list.items, false);
 
         // ---- Funding UTXOs + change address -----------------------------
         const address = try sign.getAddress(self.allocator);
@@ -2647,7 +2659,9 @@ pub const RunarContract = struct {
 
         if (sig_idx_list.items.len > 0) {
             const sh_hex = try computeBip143Sighash(
-                self.allocator, signed_tx, 0, contract_utxo.script, contract_utxo.satoshis,
+                self.allocator, signed_tx, 0,
+                try self.userSigSubscript(abi_method, sig_idx_list.items, contract_utxo.script, contract_utxo.script),
+                contract_utxo.satoshis,
             );
             defer self.allocator.free(sh_hex);
             for (sighashes, 0..) |_, i| {
@@ -2783,6 +2797,7 @@ pub const RunarContract = struct {
             }
             resolved_filled = i + 1;
         }
+        try self.refuseUnsignable(abi_method, sig_idx_list.items, true);
 
         // ---- Funding UTXOs + change address ------------------------------
         const address = try sign.getAddress(self.allocator);
@@ -3185,12 +3200,13 @@ pub const RunarContract = struct {
         // ---- BIP-143 sighash for the contract input ---------------------
         // Subscript honours the OP_CODESEPARATOR boundary: only the bytes
         // after the separator participate in the sighash.
-        // F-0262: not for a stateless contract; see `call()`.
+        // F-0204: without scriptCodeParams, not for a stateless contract.
         var sig_subscript: []const u8 = contract_utxo.script;
         if (code_sep_idx >= 0 and self.artifact.parentStateful()) {
             const hex_offset: usize = @intCast((@as(usize, @intCast(code_sep_idx)) + 1) * 2);
             if (hex_offset <= sig_subscript.len) sig_subscript = sig_subscript[hex_offset..];
         }
+        sig_subscript = try self.userSigSubscript(abi_method, sig_idx_list.items, contract_utxo.script, sig_subscript);
 
         var sighashes = try self.allocator.alloc([]const u8, sig_idx_list.items.len);
         var sighashes_filled: usize = 0;
@@ -3622,6 +3638,7 @@ pub const RunarContract = struct {
             const off: usize = @intCast((@as(usize, @intCast(cs)) + 1) * 2);
             if (off <= sig_subscript.len) sig_subscript = sig_subscript[off..];
         }
+        sig_subscript = try self.userSigSubscript(ctx.abi_method, ctx.sig_indices, xu.script, sig_subscript);
         // Per-input args: copy primary resolved_args (real prevouts already
         // substituted on the final pass), sign the auto-signed Sig slots for
         // this input, then apply any per-input overrides.
@@ -4735,7 +4752,85 @@ pub const RunarContract = struct {
         return 0x41;
     }
 
+    /// F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
+    /// params of `param_type` share, or null when the artifact records none.
+    /// Refused when they do not share one: a single digest cannot cover them.
+    fn recordedSeparator(self: *const RunarContract, method: *const types.ABIMethod, param_type: []const u8) ContractError!?i32 {
+        const entries = self.artifact.script_code_params orelse return null;
+        var found: ?i32 = null;
+        for (entries) |e| {
+            if (!std.mem.eql(u8, e.method, method.name)) continue;
+            for (method.params) |p| {
+                if (!std.mem.eql(u8, p.type_name, param_type) or !std.mem.eql(u8, p.name, e.param)) continue;
+                if (e.separator == -2 or (found != null and found.? != e.separator)) {
+                    errors_mod.recordNoSingleScriptCode(method.name, param_type);
+                    return ContractError.NoSingleScriptCode;
+                }
+                found = e.separator;
+            }
+        }
+        return found;
+    }
+
+    /// Refuses a call no single digest covers, before anything is built (F-0204).
+    fn refuseUnsignable(
+        self: *const RunarContract,
+        method: *const types.ABIMethod,
+        sig_indices: []const usize,
+        needs_preimage: bool,
+    ) ContractError!void {
+        if (sig_indices.len > 0) _ = try self.recordedSeparator(method, "Sig");
+        if (needs_preimage) _ = try self.recordedSeparator(method, "SigHashPreimage");
+    }
+
+    /// Byte offset, in the deployed script, of the separator at this position in
+    /// `code_separator_indices`; null (the whole script) for -1.
+    fn separatorOffset(self: *const RunarContract, position: i32) !?i32 {
+        if (position == -1) return null;
+        if (std.math.cast(usize, position)) |i| {
+            if (self.code_script) |cs| {
+                const real_offsets = try findCodesepOffsets(self.allocator, cs);
+                defer self.allocator.free(real_offsets);
+                if (i < real_offsets.len) return real_offsets[i];
+            } else if (i < self.artifact.code_separator_indices.len) {
+                return try self.adjustCodeSepOffset(self.artifact.code_separator_indices[i]);
+            }
+        }
+        errors_mod.recordCodeSeparatorNotFound(position);
+        return ContractError.CodeSeparatorNotFound;
+    }
+
+    /// The part of `script` the user Sigs at `sig_indices` cover: the one the
+    /// compiler recorded, else `legacy_subscript` (an artifact without
+    /// `scriptCodeParams`). Borrows from its arguments.
+    fn userSigSubscript(
+        self: *const RunarContract,
+        method: *const types.ABIMethod,
+        sig_indices: []const usize,
+        script: []const u8,
+        legacy_subscript: []const u8,
+    ) ![]const u8 {
+        if (sig_indices.len == 0) return legacy_subscript;
+        const position = (try self.recordedSeparator(method, "Sig")) orelse return legacy_subscript;
+        return scriptAfterCodeSep(script, try self.separatorOffset(position));
+    }
+
+    /// The byte offset of the OP_CODESEPARATOR the method's covenant preimage
+    /// starts after, or null.
+    ///
+    /// F-0250: the artifact's `scriptCodeParams` names it. The lookup by method
+    /// index below is for artifacts without that field: `code_separator_indices`
+    /// has one entry per emitted separator, not one per method.
     pub fn getCodeSepIndex(self: *const RunarContract, method_index: usize) !?i32 {
+        var public_index: usize = 0;
+        for (self.artifact.abi.methods) |*m| {
+            if (!m.is_public) continue;
+            if (public_index == method_index) {
+                if (try self.recordedSeparator(m, "SigHashPreimage")) |position| return self.separatorOffset(position);
+                break;
+            }
+            public_index += 1;
+        }
         if (self.code_script) |cs| {
             const real_offsets = try findCodesepOffsets(self.allocator, cs);
             defer self.allocator.free(real_offsets);

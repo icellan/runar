@@ -991,9 +991,11 @@ func (c *RunarContract) Call(
 		// contract with ZERO mutable fields (empty StateFields) still injects
 		// checkPreimage at entry, so the trim is gated on parentStateful
 		// (artifact ParentClass), NOT isStateful (issue #44).
+		// F-0204: that is the rule for an artifact without ScriptCodeParams;
+		// with the field, sigSepIdx is what the compiler recorded.
 		subscript := prepared.contractUtxo.Script
-		if prepared.parentStateful && prepared.codeSepIdx >= 0 {
-			subscript = subscript[(prepared.codeSepIdx+1)*2:]
+		if prepared.sigSepIdx >= 0 {
+			subscript = subscript[(prepared.sigSepIdx+1)*2:]
 		}
 		sig, sigErr := signer.Sign(prepared.TxHex, 0, subscript, prepared.contractUtxo.Satoshis, nil)
 		if sigErr != nil {
@@ -1286,6 +1288,18 @@ func (c *RunarContract) prepareCallInner(
 				}
 				break
 			}
+		}
+	}
+
+	// F-0204: refuse a method no single digest covers before building anything.
+	if len(sigIndices) > 0 {
+		if _, _, sepErr := c.recordedSeparator(methodIndex, "Sig"); sepErr != nil {
+			return nil, sepErr
+		}
+	}
+	if needsOpPushTx {
+		if _, _, sepErr := c.recordedSeparator(methodIndex, "SigHashPreimage"); sepErr != nil {
+			return nil, sepErr
 		}
 	}
 
@@ -1915,6 +1929,15 @@ func (c *RunarContract) prepareCallInner(
 
 	finalPreimage := ""
 	codeSepIdx := c.getCodeSepIndex(methodIndex)
+	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(methodIndex, codeSepIdx, parentStateful, len(sigIndices) > 0)
+	if sepErr != nil {
+		return nil, sepErr
+	}
+	// The part an extra contract input's Sigs cover.
+	extraSigSepIdx := codeSepIdx
+	if sigRecorded {
+		extraSigSepIdx = sigSepIdx
+	}
 	// Issue #123: build every preimage on this path under the method's declared
 	// @sighash mode (default 0x41 for methods with no directive).
 	sigHashType := c.methodSigHashType(methodName)
@@ -1946,8 +1969,8 @@ func (c *RunarContract) prepareCallInner(
 			if inputIdx > 0 {
 				// In stateful contracts, user checkSig is AFTER OP_CODESEPARATOR — trim.
 				sigSubscript := subscript
-				if codeSepIdx >= 0 {
-					sigSubscript = subscript[(codeSepIdx+1)*2:]
+				if extraSigSepIdx >= 0 {
+					sigSubscript = subscript[(extraSigSepIdx+1)*2:]
 				}
 				for _, idx := range sigIndices {
 					realSig, sigErr := signer.Sign(tx, inputIdx, sigSubscript, sats, nil)
@@ -2156,8 +2179,8 @@ func (c *RunarContract) prepareCallInner(
 					return "", fmt.Errorf("OP_PUSH_TX for input %d: %w", i+1, ptxErr)
 				}
 				sigSubscript := mu.Script
-				if codeSepIdx >= 0 {
-					sigSubscript = mu.Script[(codeSepIdx+1)*2:]
+				if extraSigSepIdx >= 0 {
+					sigSubscript = mu.Script[(extraSigSepIdx+1)*2:]
 				}
 				for _, idx := range sigIndices {
 					realSig, sigErr := signer.Sign(txHex, i+1, sigSubscript, mu.Satoshis, nil)
@@ -2302,8 +2325,13 @@ func (c *RunarContract) prepareCallInner(
 	if sighashErr != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall: %w", sighashErr)
 	}
-	if finalPreimage == "" && len(sigIndices) > 0 {
-		if sighash, sighashErr = c.noCovenantUserSigDigest(methodName, signedTx, contractUtxo, codeSepIdx, parentStateful); sighashErr != nil {
+	if sigRecorded || (finalPreimage == "" && len(sigIndices) > 0) {
+		if sigRecorded {
+			sighash, sighashErr = userSigDigestAt(signedTx, contractUtxo, sigSepIdx)
+		} else {
+			sighash, sighashErr = c.noCovenantUserSigDigest(methodName, signedTx, contractUtxo, codeSepIdx, parentStateful)
+		}
+		if sighashErr != nil {
 			return nil, fmt.Errorf("RunarContract.PrepareCall: %w", sighashErr)
 		}
 	}
@@ -2335,6 +2363,7 @@ func (c *RunarContract) prepareCallInner(
 		groth16WAWitnessHex:  groth16WAWitnessHex,
 		intentWitnessHex:     witnessHex,
 		codeSepIdx:           codeSepIdx,
+		sigSepIdx:            sigSepIdx,
 		stateAfter:           copyStateMap(c.state),
 	}, nil
 }
@@ -3219,8 +3248,80 @@ func (c *RunarContract) resolvedCodeSepSlotValues() []struct {
 	return out
 }
 
-// getCodeSepIndex returns the byte offset of an OP_CODESEPARATOR for the given
-// method index, or -1 if no OP_CODESEPARATOR is present.
+// recordedSeparator (F-0204 / F-0250) returns the ScriptCodeParams separator
+// that all of the method's params of paramType share; ok is false when the
+// artifact records none. An error when they do not share one: a single digest
+// cannot cover them.
+func (c *RunarContract) recordedSeparator(methodIndex int, paramType string) (separator int, ok bool, err error) {
+	public := c.getPublicMethods()
+	if methodIndex < 0 || methodIndex >= len(public) {
+		return 0, false, nil
+	}
+	method := public[methodIndex]
+	for _, p := range method.Params {
+		if p.Type != paramType {
+			continue
+		}
+		for _, e := range c.Artifact.ScriptCodeParams {
+			if e.Method != method.Name || e.Param != p.Name {
+				continue
+			}
+			if e.Separator == -2 || (ok && e.Separator != separator) {
+				return 0, false, fmt.Errorf(
+					"RunarContract: method '%s' checks its %s params against more than one part of the "+
+						"locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; "+
+						"refusing to build the call (F-0204)", method.Name, paramType)
+			}
+			separator, ok = e.Separator, true
+		}
+	}
+	return separator, ok, nil
+}
+
+// separatorOffset returns the byte offset, in the deployed script, of the
+// separator at this position in CodeSeparatorIndices; -1 (whole script) as is.
+func (c *RunarContract) separatorOffset(position int) (int, error) {
+	if position == -1 {
+		return -1, nil
+	}
+	if c.codeScript != "" {
+		if real := findCodesepOffsets(c.codeScript); position >= 0 && position < len(real) {
+			return real[position], nil
+		}
+	} else if position >= 0 && position < len(c.Artifact.CodeSeparatorIndices) {
+		return c.adjustCodeSepOffset(c.Artifact.CodeSeparatorIndices[position]), nil
+	}
+	return -1, fmt.Errorf("RunarContract: scriptCodeParams names OP_CODESEPARATOR %d, which the script does not have (F-0204)", position)
+}
+
+// userSigSeparator returns the separator offset whose following script part the
+// method's user Sigs cover (-1 = the whole script), for Call and PrepareCall
+// alike. When the artifact does not record it, Call's rule from before
+// ScriptCodeParams applies and recorded is false. Without a Sig to sign
+// (signs false: the caller passed every signature) the record is not consulted.
+func (c *RunarContract) userSigSeparator(methodIndex, codeSepIdx int, parentStateful, signs bool) (sepIdx int, recorded bool, err error) {
+	position := -1
+	if signs {
+		if position, recorded, err = c.recordedSeparator(methodIndex, "Sig"); err != nil {
+			return -1, false, err
+		}
+	}
+	if recorded {
+		sepIdx, err = c.separatorOffset(position)
+		return sepIdx, true, err
+	}
+	if parentStateful {
+		return codeSepIdx, false, nil
+	}
+	return -1, false, nil
+}
+
+// getCodeSepIndex returns the byte offset of the OP_CODESEPARATOR the method's
+// covenant preimage starts after, or -1 if no OP_CODESEPARATOR is present.
+//
+// F-0250: the artifact's ScriptCodeParams names it. The lookup by method index
+// below is for artifacts without that field: CodeSeparatorIndices has one entry
+// per emitted separator, not one per method.
 //
 // When codeScript is set (i.e. the contract is loaded from chain, or the deploy
 // script has already been built from real constructor args), we walk the actual
@@ -3235,6 +3336,12 @@ func (c *RunarContract) resolvedCodeSepSlotValues() []struct {
 // Falls back to the legacy template-adjusted offset for synthetic / unit-test
 // paths that have no codeScript available.
 func (c *RunarContract) getCodeSepIndex(methodIndex int) int {
+	// Call and PrepareCall have already refused a method with no single part.
+	if position, ok, err := c.recordedSeparator(methodIndex, "SigHashPreimage"); err == nil && ok {
+		if offset, offErr := c.separatorOffset(position); offErr == nil {
+			return offset
+		}
+	}
 	if c.codeScript != "" {
 		if c.Artifact.CodeSeparatorIndices != nil {
 			realOffsets := findCodesepOffsets(c.codeScript)
@@ -3579,7 +3686,12 @@ func (c *RunarContract) prepareCallTerminal(
 	termTx := termTxObj.Hex()
 	finalPreimage := ""
 
-	termCodeSepIdx := c.getCodeSepIndex(c.findMethodIndex(methodName))
+	termMethodIndex := c.findMethodIndex(methodName)
+	termCodeSepIdx := c.getCodeSepIndex(termMethodIndex)
+	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(termMethodIndex, termCodeSepIdx, parentStateful, len(sigIndices) > 0)
+	if sepErr != nil {
+		return nil, sepErr
+	}
 	// Issue #123: terminal preimages are also built under the method's declared
 	// @sighash mode (default 0x41).
 	termSigHashType := c.methodSigHashType(methodName)
@@ -3689,8 +3801,13 @@ func (c *RunarContract) prepareCallTerminal(
 	if sighashErr != nil {
 		return nil, fmt.Errorf("RunarContract.PrepareCall terminal: %w", sighashErr)
 	}
-	if finalPreimage == "" && len(sigIndices) > 0 {
-		if sighash, sighashErr = c.noCovenantUserSigDigest(methodName, termTx, contractUtxo, termCodeSepIdx, parentStateful); sighashErr != nil {
+	if sigRecorded || (finalPreimage == "" && len(sigIndices) > 0) {
+		if sigRecorded {
+			sighash, sighashErr = userSigDigestAt(termTx, contractUtxo, sigSepIdx)
+		} else {
+			sighash, sighashErr = c.noCovenantUserSigDigest(methodName, termTx, contractUtxo, termCodeSepIdx, parentStateful)
+		}
+		if sighashErr != nil {
 			return nil, fmt.Errorf("RunarContract.PrepareCall terminal: %w", sighashErr)
 		}
 	}
@@ -3721,6 +3838,7 @@ func (c *RunarContract) prepareCallTerminal(
 		contractOutputs:      nil,
 		intentWitnessHex:     witnessHex,
 		codeSepIdx:           termCodeSepIdx,
+		sigSepIdx:            sigSepIdx,
 	}, nil
 }
 
@@ -3840,6 +3958,16 @@ func (c *RunarContract) userSigDigest(covenantPreimage, txHex string, utxo UTXO,
 	return computeBip143Sighash(hex.EncodeToString(pre)), nil
 }
 
+// userSigDigestAt is the ALL|FORKID digest of input 0 over the script part
+// after the separator at sepIdx (-1 = the whole script).
+func userSigDigestAt(txHex string, utxo UTXO, sepIdx int) (string, error) {
+	pre, err := ComputeOpPushTxPreimageWithSigHash(txHex, 0, utxo.Script, utxo.Satoshis, sepIdx, 0x41)
+	if err != nil {
+		return "", fmt.Errorf("user-signature digest: %w", err)
+	}
+	return computeBip143Sighash(hex.EncodeToString(pre)), nil
+}
+
 // noCovenantUserSigDigest (F-0083): a stateless Sig method with no
 // checkPreimage has no covenant preimage, but its user Sigs still need a
 // digest to sign: BIP-143 ALL|FORKID of input 0 over the subscript Call()
@@ -3865,11 +3993,7 @@ func (c *RunarContract) noCovenantUserSigDigest(methodName, txHex string, utxo U
 			return "", nil
 		}
 	}
-	pre, err := ComputeOpPushTxPreimageWithSigHash(txHex, 0, utxo.Script, utxo.Satoshis, sepIdx, 0x41)
-	if err != nil {
-		return "", fmt.Errorf("user-signature digest: %w", err)
-	}
-	return computeBip143Sighash(hex.EncodeToString(pre)), nil
+	return userSigDigestAt(txHex, utxo, sepIdx)
 }
 
 // methodMayExecuteCodeSeparator (F-0083/F1): may public method methodIndex

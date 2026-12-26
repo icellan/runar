@@ -4106,12 +4106,21 @@
     },
     {
       "path": "conformance/sdk-call/preimage-param-call.json",
-      "sha256": "c956a1db5406df0ce56ef9f663f264ad9af01c2c7b95b0838a494196e9aa29a1",
+      "sha256": "aab63dc1a421981eb6d76e18dc503cbbbbe489dfae68846b41cbe14ccf5c48dc",
       "verified-against": "second-implementation",
-      "reason": "F-0262: NEW cross-SDK call vector, no existing golden moved (new vector approved by the user). Methods of a contract without mutable state whose ABI carries a SigHashPreimage param: CovenantVault.spend with the covenant's own output, and TwoClaims.claim / claimWith; stamped by the TS SDK's call() and prepareCall() + finalizeCall() via conformance/sdk-call/generate-preimage-param-call.ts (--check reproduces it). Oracles actually run: conformance/sdk-call/preimage-param-call.test.ts runs every input on the real @bsv/sdk Spend, and rejects the contract input when an output value changes, when the preimage is OP_0 and when the selector is missing; the Go, Rust, Python and Ruby SDKs reproduce the prepared and broadcast txs byte for byte, and so does Java, except that Java's call() for CovenantVault signs another digest (open defect; its finalizeCall reproduces the tx). The recorded sighash of covenantSpend is computed by @bsv/sdk over the whole script, because PreparedCall.sighash of those five SDKs and of TS is not the digest that script checks. The Zig SDK reproduces everything in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run.",
-      "reviewer": "fix-session: F-0262 preimage params; independent review: remediation/reviews/group-hardfund25.md (Fable)",
-      "date": "2026-12-23",
-      "review-status": "reviewed"
+      "reason": "F-0204: RE-STAMP, user-approved note change. Only the `notes` text and the embedded CovenantVault artifact move: the artifact gains the new field scriptCodeParams, which records that spend checks its Sig over the whole script. The locking scripts, prepared txs, sighashes, signatures and broadcast txs are byte-identical to the previous version. The recorded covenantSpend sighash is now what PreparedCall.sighash returns in TS, Go, Rust, Python, Ruby and Java, so the exceptions their replay tests carried are gone, and Java's call() signs it too. Oracles run: conformance/sdk-call/preimage-param-call.test.ts on @bsv/sdk Spend, and the replay tests of those five SDKs. The Zig replay passed only in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run. || PREVIOUS: F-0262: NEW cross-SDK call vector, no existing golden moved (new vector approved by the user). Methods of a contract without mutable state whose ABI carries a SigHashPreimage param: CovenantVault.spend with the covenant's own output, and TwoClaims.claim / claimWith; stamped by the TS SDK's call() and prepareCall() + finalizeCall() via conformance/sdk-call/generate-preimage-param-call.ts (--check reproduces it). Oracles actually run: conformance/sdk-call/preimage-param-call.test.ts runs every input on the real @bsv/sdk Spend, and rejects the contract input when an output value changes, when the preimage is OP_0 and when the selector is missing; the Go, Rust, Python and Ruby SDKs reproduce the prepared and broadcast txs byte for byte, and so does Java, except that Java's call() for CovenantVault signs another digest (open defect; its finalizeCall reproduces the tx). The recorded sighash of covenantSpend is computed by @bsv/sdk over the whole script, because PreparedCall.sighash of those five SDKs and of TS is not the digest that script checks. The Zig SDK reproduces everything in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run.",
+      "reviewer": "fix-session: sdk-codesep F-0204 / F-0250; independent review pending",
+      "date": "2026-12-26",
+      "review-status": "pending"
+    },
+    {
+      "path": "conformance/sdk-call/script-code-params.json",
+      "sha256": "253e9b52cce5cb9a070abcd0b7bf3b744f83f989b4cab3ab588c657f95d1a2fd",
+      "verified-against": "second-implementation",
+      "reason": "F-0204 / F-0250: NEW cross-SDK vector for the artifact field scriptCodeParams, no existing golden moved. Fifteen calls of stateless contracts that run checkPreimage (Sig before it, after it, on both sides, in branches, checkMultiSig, and one separator per method in a contract with several methods), stamped by the TS SDK via conformance/sdk-call/generate-script-code-params.ts (--check reproduces it), plus the field value for eighteen contract shapes. Oracles run: conformance/sdk-call/script-code-params.test.ts runs every input on the real @bsv/sdk Spend; the Go, Rust, Python, Ruby and Java SDKs reproduce prepared tx, sighash and broadcast tx byte for byte; the Go, Rust, Python, Ruby and Java compilers record the same field text for every shape. The Zig SDK passed only in a scratch copy adapted to the host's Zig 0.17.1 and the Zig compiler was not run; the pinned 0.16.0 was not run.",
+      "reviewer": "fix-session: sdk-codesep F-0204 / F-0250; independent review pending",
+      "date": "2026-12-26",
+      "review-status": "pending"
     },
     {
       "path": "conformance/sdk-call/merge-null-args.json",

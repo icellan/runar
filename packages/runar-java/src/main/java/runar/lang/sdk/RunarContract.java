@@ -1284,6 +1284,7 @@ public final class RunarContract {
         // the OP_PUSH_TX / codesep-aware path so its user checkSig signs the
         // trimmed subscript (issue #44). stateful+ txPreimage covers the rest.
         boolean needsOpPushTx = parentStateful || isStateful || takesAutoPreimage(m, args);
+        refuseUnsignable(m, sigIndices, needsOpPushTx);
 
         // Only the OP_PUSH_TX path below can bind an extra contract input to its
         // own preimage. The terminal and legacy-stateless builders lay out a
@@ -1407,7 +1408,9 @@ public final class RunarContract {
 
         if (!sigIndices.isEmpty()) {
             // D25: user Sigs sign the ALL|FORKID digest (USER_SIG_HASH).
-            byte[] sighash = computeContractSighash(tx.toHex(), 0, USER_SIG_HASH);
+            byte[] sighash = tx.sighashBIP143(
+                0, userSigSubscript(m, sigIndices, currentUtxo.scriptHex(), currentUtxo.scriptHex()),
+                currentUtxo.satoshis(), USER_SIG_HASH);
             for (int idx : sigIndices) {
                 byte[] der = signer.sign(sighash, null);
                 String sigHex = ScriptUtils.bytesToHex(der)
@@ -2017,7 +2020,8 @@ public final class RunarContract {
         // caller: call() signs it in-process, prepareCall publishes it).
         byte[] userSighash = sigIndices.isEmpty()
             ? new byte[0]
-            : tx.sighashBIP143(0, sighashSubscript, currentUtxo.satoshis(), USER_SIG_HASH);
+            : tx.sighashBIP143(0, userSigSubscript(m, sigIndices, fullScriptHex, sighashSubscript),
+                currentUtxo.satoshis(), USER_SIG_HASH);
 
         // Placeholder-Sig unlock; the final one is spliced in by finishPushTx.
         String finalUnlock = buildPushTxUnlock(
@@ -2045,7 +2049,7 @@ public final class RunarContract {
             List<Integer> sigs = extraSigIndices.get(i);
             if (!sigs.isEmpty()) {
                 byte[] extraSighash = tx.sighashBIP143(
-                    inputIdx, subscript, u.satoshis(), USER_SIG_HASH);
+                    inputIdx, userSigSubscript(m, sigs, u.scriptHex(), subscript), u.satoshis(), USER_SIG_HASH);
                 for (int idx : sigs) {
                     byte[] der = signer.sign(extraSighash, null);
                     r.set(idx, ScriptUtils.bytesToHex(der)
@@ -2241,7 +2245,7 @@ public final class RunarContract {
             // sighash the contract input enforces (D25: user Sigs are ALL|FORKID, USER_SIG_HASH).
             if (!sigIndices.isEmpty()) {
                 byte[] userSighash = tx.sighashBIP143(
-                    0, sighashSubscript, contractSats, USER_SIG_HASH
+                    0, userSigSubscript(m, sigIndices, fullScriptHex, sighashSubscript), contractSats, USER_SIG_HASH
                 );
                 for (int idx : sigIndices) {
                     byte[] der = signer.sign(userSighash, null);
@@ -2266,7 +2270,8 @@ public final class RunarContract {
             tx.setUnlockingScript(0, placeholderUnlock);
             if (!sigIndices.isEmpty()) {
                 byte[] sighash = tx.sighashBIP143(
-                    0, currentUtxo.scriptHex(), contractSats, USER_SIG_HASH
+                    0, userSigSubscript(m, sigIndices, currentUtxo.scriptHex(), currentUtxo.scriptHex()),
+                    contractSats, USER_SIG_HASH
                 );
                 for (int idx : sigIndices) {
                     byte[] der = signer.sign(sighash, null);
@@ -2450,8 +2455,77 @@ public final class RunarContract {
     }
 
     /**
-     * Returns the byte offset of an {@code OP_CODESEPARATOR} for the given
-     * method index, or -1 if none is present.
+     * F-0204 / F-0250: the {@code scriptCodeParams} separator that all of the
+     * method's params of {@code paramType} share, or {@code null} when the
+     * artifact records none. Throws when they do not share one: a single digest
+     * cannot cover them.
+     */
+    private Integer recordedSeparator(RunarArtifact.ABIMethod m, String paramType) {
+        if (artifact.scriptCodeParams() == null) return null;
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (RunarArtifact.ABIParam p : m.params()) {
+            if (paramType.equals(p.type())) names.add(p.name());
+        }
+        java.util.Set<Integer> separators = new java.util.HashSet<>();
+        for (RunarArtifact.ScriptCodeParam e : artifact.scriptCodeParams()) {
+            if (e.method().equals(m.name()) && names.contains(e.param())) separators.add(e.separator());
+        }
+        if (separators.isEmpty()) return null;
+        if (separators.size() > 1 || separators.contains(-2)) {
+            throw new IllegalArgumentException(
+                "RunarContract: method '" + m.name() + "' checks its " + paramType + " params against more than one "
+                    + "part of the locking script (before and after an OP_CODESEPARATOR), so no single digest covers "
+                    + "them; refusing to build the call (F-0204)");
+        }
+        return separators.iterator().next();
+    }
+
+    /** Refuses a call no single digest covers, before anything is built (F-0204). */
+    private void refuseUnsignable(RunarArtifact.ABIMethod m, List<Integer> sigIndices, boolean needsOpPushTx) {
+        if (!sigIndices.isEmpty()) recordedSeparator(m, "Sig");
+        if (needsOpPushTx) recordedSeparator(m, "SigHashPreimage");
+    }
+
+    /**
+     * Byte offset, in the live script, of the separator at this position in
+     * {@code codeSeparatorIndices}; -1 (the whole script) as is.
+     */
+    private int separatorOffset(int position) {
+        if (position == -1) return -1;
+        if (currentUtxo != null && currentUtxo.scriptHex() != null) {
+            List<Integer> realOffsets = findCodesepOffsets(codeScriptForCodesepScan());
+            if (position >= 0 && position < realOffsets.size()) return realOffsets.get(position);
+        } else if (artifact.codeSeparatorIndices() != null
+            && position >= 0 && position < artifact.codeSeparatorIndices().size()) {
+            return adjustCodeSepOffset(artifact.codeSeparatorIndices().get(position));
+        }
+        throw new IllegalArgumentException(
+            "RunarContract: scriptCodeParams names OP_CODESEPARATOR " + position
+                + ", which the script does not have (F-0204)");
+    }
+
+    /**
+     * The part of {@code scriptHex} the user Sigs at {@code sigIndices} cover:
+     * the one the compiler recorded, else {@code legacySubscript} (an artifact
+     * without {@code scriptCodeParams}).
+     */
+    private String userSigSubscript(
+        RunarArtifact.ABIMethod m, List<Integer> sigIndices, String scriptHex, String legacySubscript
+    ) {
+        Integer position = sigIndices.isEmpty() ? null : recordedSeparator(m, "Sig");
+        if (position == null) return legacySubscript;
+        int offset = separatorOffset(position);
+        return offset >= 0 ? subscriptAfterCodeSep(scriptHex, offset) : scriptHex;
+    }
+
+    /**
+     * Returns the byte offset of the {@code OP_CODESEPARATOR} the method's
+     * covenant preimage starts after, or -1 if none is present.
+     *
+     * <p>F-0250: the artifact's {@code scriptCodeParams} names it. The lookup by
+     * method index below is for artifacts without that field:
+     * {@code codeSeparatorIndices} has one entry per emitted separator, not one
+     * per method.
      *
      * <p>When the contract has a live on-chain script ({@code currentUtxo} set),
      * walk the actual script and return the true on-chain byte position. This is
@@ -2468,6 +2542,13 @@ public final class RunarContract {
     // Package-private (not private) so the #132 regression test can assert the
     // byte-walk behaviour directly. See RunarContractSdkFixesTest.
     int getCodeSepIndex(int methodIndex) {
+        int publicIndex = 0;
+        for (RunarArtifact.ABIMethod m : artifact.abi().methods()) {
+            if (!m.isPublic() || publicIndex++ != methodIndex) continue;
+            Integer recorded = recordedSeparator(m, "SigHashPreimage");
+            if (recorded != null) return separatorOffset(recorded);
+            break;
+        }
         if (currentUtxo != null && currentUtxo.scriptHex() != null) {
             java.util.List<Integer> realOffsets =
                 findCodesepOffsets(codeScriptForCodesepScan());
@@ -3035,6 +3116,7 @@ public final class RunarContract {
         }
 
         checkPreparedArgs(methodName, m, resolved);
+        refuseUnsignable(m, sigIndices, false);
 
         String unlockHex = buildUnlockingScript(m, resolved, intentWitnessHex);
         Map<String, Object> continuation = artifact.isStateful() ? new java.util.LinkedHashMap<>(state) : null;
@@ -3059,7 +3141,9 @@ public final class RunarContract {
         byte[] sighash = new byte[0];
         if (!sigIndices.isEmpty()) {
             // D25: user Sigs sign the ALL|FORKID digest (USER_SIG_HASH).
-            sighash = computeContractSighash(txHex, 0, USER_SIG_HASH);
+            sighash = RawTxParser.parse(txHex).sighashBIP143(
+                0, userSigSubscript(m, sigIndices, currentUtxo.scriptHex(), currentUtxo.scriptHex()),
+                currentUtxo.satoshis(), USER_SIG_HASH);
         }
         List<byte[]> sighashes = new ArrayList<>(sigIndices.size());
         for (int i = 0; i < sigIndices.size(); i++) sighashes.add(sighash);
@@ -3247,6 +3331,7 @@ public final class RunarContract {
                 "RunarContract.prepareTerminalCall", m.params().get(i), i, resolved.get(i));
         }
         checkPreparedArgs(methodName, m, resolved);
+        refuseUnsignable(m, sigIndices, needsOpPushTx);
 
         // Build the same tx layout as callTerminal: contract input +
         // funding inputs + caller-supplied outputs. No continuation, no
@@ -3340,7 +3425,7 @@ public final class RunarContract {
             byte[] userSighash = sigIndices.isEmpty()
                 ? new byte[0]
                 : tx.sighashBIP143(
-                    0, sighashSubscript, contractSats, USER_SIG_HASH
+                    0, userSigSubscript(m, sigIndices, fullScriptHex, sighashSubscript), contractSats, USER_SIG_HASH
                 );
             sighashes = new ArrayList<>(sigIndices.size());
             for (int i = 0; i < sigIndices.size(); i++) sighashes.add(userSighash.clone());
@@ -3370,7 +3455,8 @@ public final class RunarContract {
             byte[] sh = sigIndices.isEmpty()
                 ? new byte[0]
                 : tx.sighashBIP143(
-                    0, currentUtxo.scriptHex(), contractSats, USER_SIG_HASH
+                    0, userSigSubscript(m, sigIndices, currentUtxo.scriptHex(), currentUtxo.scriptHex()),
+                    contractSats, USER_SIG_HASH
                 );
             sighashes = new ArrayList<>(sigIndices.size());
             for (int i = 0; i < sigIndices.size(); i++) sighashes.add(sh.clone());
@@ -3640,18 +3726,6 @@ public final class RunarContract {
             ));
         }
         return sb.toString();
-    }
-
-    /** Computes the BIP-143 sighash over the first input of a rendered tx. */
-    private byte[] computeContractSighash(String txHex, int inputIndex) {
-        return computeContractSighash(txHex, inputIndex, RawTx.SIGHASH_ALL_FORKID);
-    }
-
-    /** Issue #123: BIP-143 sighash over the first input under a declared mode. */
-    private byte[] computeContractSighash(String txHex, int inputIndex, int sigHashType) {
-        RawTx parsed = RawTxParser.parse(txHex);
-        return parsed.sighashBIP143(inputIndex, currentUtxo.scriptHex(), currentUtxo.satoshis(),
-            sigHashType);
     }
 
     /**

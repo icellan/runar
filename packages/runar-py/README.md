@@ -383,11 +383,17 @@ prepared = contract.prepare_call(
 # external signer must sign (every Sig of the method signs this one value):
 # sha256(sha256(BIP-143 preimage)), ECDSA-signed DIRECTLY with no further
 # hashing (the same message the on-chain OP_CHECKSIG verifies). It equals
-# hash256(prepared.preimage) only when the covenant preimage is ALL|FORKID; a
+# hash256(prepared.preimage) only when the covenant preimage is ALL|FORKID and the
+# Sig is checked against the same part of the locking script. A stateless method
+# that calls check_sig before check_preimage checks it against the whole script:
+# the compiler records the part in the artifact's `scriptCodeParams` and the SDK
+# signs that part. A method that checks its Sigs against more than one part is
+# refused before anything is built. An artifact without the field (compiled before
+# it existed) behaves as before, so recompile it if a spend is rejected. A
 # stateless Sig method without checkPreimage has an empty preimage but still
 # gets a sighash. It is empty when there is no covenant preimage and the method
 # has no Sig, or when it executes an OP_CODESEPARATOR with no covenant
-# preimage (the SDK cannot determine the post-separator subscript there, so it
+# preimage and the artifact has no `scriptCodeParams` (the SDK cannot determine the post-separator subscript there, so it
 # hands out no digest).
 # `prepared.tx_hex` is the built transaction (P2PKH funding inputs already signed).
 # `prepared.sig_indices` lists which arg positions need external Sig values.

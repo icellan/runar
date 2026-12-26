@@ -57,6 +57,12 @@ public record RunarArtifact(
      */
     List<PqPubKeyParam> pqPubKeyParams,
     /**
+     * F-0204: which part of the locking script each Sig and SigHashPreimage
+     * param is checked against. {@code null} when the artifact predates the
+     * field ({@code call} and {@code prepareCall} then infer it as before).
+     */
+    List<ScriptCodeParam> scriptCodeParams,
+    /**
      * Lean 4 proof certificate attached by {@code runarVerify} / {@code --verify-lean}.
      */
     LeanCertificate leanCertificate
@@ -84,6 +90,43 @@ public record RunarArtifact(
 
     /** One {@code pqPubKeyParams} entry: {@code index} is the param's position in abi.constructor.params. */
     public record PqPubKeyParam(int index, String name, String scheme, int length) {}
+
+    /**
+     * One {@code scriptCodeParams} entry: {@code separator} is the position in
+     * {@link #codeSeparatorIndices()} of the last OP_CODESEPARATOR executed
+     * before the check, -1 = none (the whole script), -2 = more than one part
+     * (no single digest covers the param).
+     */
+    public record ScriptCodeParam(String method, String param, int separator) {}
+
+    /** Backwards-compatible constructor without {@code scriptCodeParams} (F-0204); defaults to absent. */
+    public RunarArtifact(
+        String version,
+        String compilerVersion,
+        String contractName,
+        String parentClass,
+        ABI abi,
+        String scriptHex,
+        String asm,
+        String buildTimestamp,
+        List<StateField> stateFields,
+        List<ConstructorSlot> constructorSlots,
+        List<CodeSepIndexSlot> codeSepIndexSlots,
+        Integer codeSeparatorIndex,
+        List<Integer> codeSeparatorIndices,
+        Map<String, Object> anf,
+        List<String> unsoundPrimitives,
+        List<CodePartLenSlot> codePartLenSlots,
+        List<PqPubKeyParam> pqPubKeyParams,
+        LeanCertificate leanCertificate
+    ) {
+        this(
+            version, compilerVersion, contractName, parentClass, abi, scriptHex, asm,
+            buildTimestamp, stateFields, constructorSlots, codeSepIndexSlots,
+            codeSeparatorIndex, codeSeparatorIndices, anf, unsoundPrimitives, codePartLenSlots,
+            pqPubKeyParams, null, leanCertificate
+        );
+    }
 
     /** Backwards-compatible constructor without {@code leanCertificate}; defaults to absent. */
     public RunarArtifact(
@@ -141,6 +184,7 @@ public record RunarArtifact(
 
     public RunarArtifact {
         pqPubKeyParams = pqPubKeyParams == null ? null : Collections.unmodifiableList(pqPubKeyParams);
+        scriptCodeParams = scriptCodeParams == null ? null : Collections.unmodifiableList(scriptCodeParams);
         unsoundPrimitives = unsoundPrimitives == null
             ? List.of() : Collections.unmodifiableList(unsoundPrimitives);
         codePartLenSlots = codePartLenSlots == null
@@ -352,6 +396,17 @@ public record RunarArtifact(
             }
         }
 
+        // F-0204: the script part each Sig / SigHashPreimage param covers.
+        List<ScriptCodeParam> scriptCode = null;
+        if (m.get("scriptCodeParams") instanceof List<?> scl) {
+            scriptCode = new ArrayList<>();
+            for (Object o : scl) {
+                Map<String, Object> e = Json.asObject(o);
+                scriptCode.add(new ScriptCodeParam(Json.asString(e.get("method")), Json.asString(e.get("param")),
+                    Json.asInt(e.get("separator"))));
+            }
+        }
+
         LeanCertificate leanCert = null;
         if (m.get("leanCertificate") instanceof Map<?, ?> rawCert) {
             leanCert = LeanCertificate.fromMap(Json.asObject(rawCert));
@@ -375,6 +430,7 @@ public record RunarArtifact(
             unsound,
             cpls,
             pq,
+            scriptCode,
             leanCert
         );
     }

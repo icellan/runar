@@ -41,6 +41,7 @@ When the Rúnar compiler processes a `.ts` source file, it produces a `.json` ar
     "rawScriptSpans": [ ... ],
     "unsoundPrimitives": [ ... ],
     "pqPubKeyParams": [ ... ],
+    "scriptCodeParams": [ ... ],
     "buildTimestamp": "string"
 }
 ```
@@ -284,7 +285,7 @@ Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset`
 
 - **Type**: `number` / `number[]`
 - **Required**: No (present only for stateful contracts)
-- **Description**: Byte offset(s) of `OP_CODESEPARATOR` in the locking script, needed to compute the BIP-143 sighash subscript. `codeSeparatorIndices` is indexed by public method (index 0 = first public method); `codeSeparatorIndex` is the single-method form. **Multi-method contracts must use `codeSeparatorIndices`** — the singular field names only one separator and signing against it for a different method produces a sighash the script will not accept.
+- **Description**: Byte offset(s) of `OP_CODESEPARATOR` in the locking script, needed to compute the BIP-143 sighash subscript. `codeSeparatorIndices` has one entry per **emitted** separator, in script order, not one per public method: a stateless method without `checkPreimage` emits none, and a method with several emits several. `codeSeparatorIndex` is the last of them. Which separator a method's params are checked after is in [`scriptCodeParams`](#320-scriptcodeparams); do not index `codeSeparatorIndices` by method.
 
 ### 3.17 `rawScriptSpans`
 
@@ -305,7 +306,15 @@ Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset`
 - **Description**: Constructor params passed directly as the public key of `verifyWOTS`, `verifyWOTSPlus` or a `verifySLHDSA_SHA2_*` verifier. `index` is the param's position in `abi.constructor.params`, `scheme` the verifier builtin, `length` the exact byte length that verifier splits its key at (WOTS+ 64; SLH-DSA 128s/128f 32, 192s/192f 48, 256s/256f 64). A key of any other length deploys fine and then refuses every valid signature, so all seven SDKs refuse a wrong-length value at construction, before anything is broadcast, with the same message. Entries are sorted by (`index`, `scheme`); the value is byte-identical across the seven compilers.
 - **Rules**: Computed from the final ANF: a property load (directly, or through a local alias) reaching the verifier's third argument, in any method including private helpers. Not covered: a key passed to a private helper as an argument, a key supplied at spend time (e.g. hash-committed), a FixedArray element, and an initialized property. For artifacts that predate the field, the SDKs fall back to the same walk over top-level `anf` (stateful artifacts only).
 
-### 3.20 `buildTimestamp`
+### 3.20 `scriptCodeParams`
+
+- **Type**: `{ method: string, param: string, separator: number }[]`
+- **Required**: No, **absent**, not empty, when no method has an entry
+- **Description**: Which part of the locking script each `Sig` and `SigHashPreimage` param of a public method is checked against. A BIP-143 digest covers the script after the last executed `OP_CODESEPARATOR`, and `checkPreimage` emits one, so a `checkSig` before it and a `checkSig` after it need different digests. `separator` is the position in `codeSeparatorIndices` of the last separator executed before the check. `-1` means none: the whole script. `-2` means more than one part, or a part the compiler could not determine: no single digest covers the param.
+- **Rules**: Computed from the final ANF, following branches, loops, private helpers and local aliases, for contracts that emit at least one separator. For a `StatefulSmartContract` it is recorded only when it differs from what an SDK infers without it (the separator at method entry), for example when the method calls `checkPreimage` itself. A method has no entry when its `checkPreimage` argument is not a `SigHashPreimage` param, and the whole field is absent when an `asm` body contains the byte `0xab`, because the compiler does not interpret it. Entries follow method order, then param order. The value is byte-identical across the seven compilers, and it does not change the script or the ANF. An SDK signs every `Sig` param of a method over the recorded part, and builds the covenant preimage over the part recorded for the `SigHashPreimage` param. When the params of one type record different parts, or `-2`, the SDK refuses the call before it builds or broadcasts anything.
+- **Artifacts and methods without an entry**: call building behaves as it did before the field existed. The SDKs then index `codeSeparatorIndices` by public method and do not know the statement order, so some spends of stateless contracts that call `checkPreimage` are rejected by the network. Recompile the contract to get the field; the locking script does not change, so existing outputs can be spent with the new artifact.
+
+### 3.21 `buildTimestamp`
 
 - **Type**: `string` (ISO 8601)
 - **Required**: Yes
@@ -313,7 +322,7 @@ Each piece has `kind` (`"code"` or `"slot"`). A slot piece also has `byteOffset`
 - **Example**: `"2025-06-15T10:30:00Z"`
 - **Rules**: UTC timezone. Informational only -- not used for artifact identity.
 
-### 3.21 `leanCertificate`
+### 3.22 `leanCertificate`
 
 - **Type**: `{ theorem: string, deployment: "direct" | "canonical-ctor", fold: "fold-off" | "fold-on", compilerAxioms: number, nativeDecideInTCB: boolean, scriptSha256?: string }`
 - **Required**: No — **absent** unless compiled with `runar compile --verify-lean`
@@ -474,4 +483,4 @@ The SDK SHOULD reject artifacts with a `version` major number it does not suppor
 | Version | Changes |
 |---|---|
 | `0.1.0` | Initial specification |
-| `1.0.0-rc.1` | Current. Adds `parentClass`, top-level `anf`, `templateDigest`, `codeSepIndexSlots`, `codeSeparatorIndex` / `codeSeparatorIndices`, `rawScriptSpans`, `unsoundPrimitives`, the ABI method fields `isTerminal`, `usesCodePart`, `sigHashType`, and the ANF `check_preimage` fields `sighashFlag`, `bindingVariant` |
+| `1.0.0-rc.1` | Current. Adds `parentClass`, top-level `anf`, `templateDigest`, `codeSepIndexSlots`, `codeSeparatorIndex` / `codeSeparatorIndices`, `rawScriptSpans`, `unsoundPrimitives`, `scriptCodeParams`, the ABI method fields `isTerminal`, `usesCodePart`, `sigHashType`, and the ANF `check_preimage` fields `sighashFlag`, `bindingVariant` |

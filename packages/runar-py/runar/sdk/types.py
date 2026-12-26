@@ -183,6 +183,13 @@ class RunarArtifact:
     # public key ({index, name, scheme, length} dicts). None when the artifact
     # predates the field (the SDK then falls back to walking ``anf``).
     pq_pub_key_params: list[dict] | None = None
+    # F-0204: which part of the locking script each Sig and SigHashPreimage param
+    # is checked against ({method, param, separator} dicts). separator is the
+    # position in code_separator_indices of the last OP_CODESEPARATOR executed
+    # before the check, -1 = none (the whole script), -2 = more than one part (no
+    # single digest covers the param). None when the artifact predates the field
+    # (call and prepare_call then infer it as before).
+    script_code_params: list[dict] | None = None
     lean_certificate: LeanCertificate | None = None
 
     @staticmethod
@@ -256,6 +263,9 @@ class RunarArtifact:
             unsound_primitives=list(d.get('unsoundPrimitives') or []),
             pq_pub_key_params=(
                 [dict(e) for e in d['pqPubKeyParams']] if d.get('pqPubKeyParams') is not None else None
+            ),
+            script_code_params=(
+                [dict(e) for e in d['scriptCodeParams']] if d.get('scriptCodeParams') is not None else None
             ),
             lean_certificate=(
                 LeanCertificate.from_dict(d['leanCertificate'])
@@ -368,9 +378,10 @@ class PreparedCall:
     # another mode (SIGHASH_SINGLE, 0x43, is the default for a mutate-only
     # method) the digest is recomputed over the same transaction under
     # ALL|FORKID and `preimage` cannot be used to reproduce it. The two are
-    # equal only when the covenant preimage is itself ALL|FORKID. '' when there
-    # is no covenant preimage and the method has no Sig, or executes an
-    # OP_CODESEPARATOR.
+    # equal only when the covenant preimage is itself ALL|FORKID and covers the
+    # same script part as the Sig (F-0204, artifact `script_code_params`). ''
+    # when there is no covenant preimage and the method has no Sig, or executes
+    # an OP_CODESEPARATOR and the artifact does not record the script part.
     sighash: str = ''
     preimage: str = ''          # hex -- full BIP-143 preimage
     tx_hex: str = ''            # hex -- built TX (P2PKH funding signed, primary input uses placeholder sigs)
@@ -401,6 +412,7 @@ class PreparedCall:
     has_multi_output: bool = False
     contract_outputs: list[dict] = field(default_factory=list)
     code_sep_idx: int = -1  # adjusted OP_CODESEPARATOR byte offset, -1 if none
+    sig_sep_idx: int = -1  # the same for the script part the user Sigs cover, -1 = whole script
     # Pre-resolved intent-intrinsic witness hex (PUSHDATA-encoded
     # `_prevOutScript_*` followed by `_serialisedOutputs`, ABI order).
     # Empty when the method has no auto-injected intent params.

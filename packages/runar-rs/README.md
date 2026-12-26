@@ -579,11 +579,18 @@ fields are opaque — `finalize_call` consumes them.
 `sha256(sha256(BIP-143 preimage))` — that `OP_CHECKSIG` verifies the method's
 `Sig` argument(s) against; every `Sig` of the method signs this one value. It
 equals `hash256(prepared.preimage)` only when the method's covenant preimage is
-itself ALL|FORKID. A stateless `Sig` method without `checkPreimage` has an empty
+itself ALL|FORKID and the method checks the `Sig` against the same part of the
+locking script as the preimage. A stateless method that calls `check_sig` before
+`check_preimage` checks it against the whole script. The compiler records the
+part for each param in the artifact's `scriptCodeParams`, and the SDK signs that
+part; a method that checks its `Sig` params against more than one part is refused
+before anything is built. An artifact without the field (compiled before it
+existed) behaves as it did before, so recompile it if a spend is rejected. A
+stateless `Sig` method without `checkPreimage` has an empty
 `prepared.preimage` but still gets a `sighash` (over the full locking script).
 `sighash` is empty when there is no covenant preimage and the method has no
-`Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage: the
-SDK cannot determine the post-separator subscript there, so it hands out no
+`Sig`, or when it executes an `OP_CODESEPARATOR` with no covenant preimage and
+the artifact has no `scriptCodeParams`: the SDK cannot determine the post-separator subscript there, so it hands out no
 digest rather than a wrong one. External signers (including
 `WalletSigner::sign_hash`) ECDSA-sign it **directly**, with no further hashing.
 

@@ -217,6 +217,13 @@ pub const TerminalOutput = struct {
 /// public-key byte length it needs.
 pub const PqPubKeyParam = struct { index: usize, name: []const u8, scheme: []const u8, length: usize };
 
+/// One `scriptCodeParams` entry (F-0204): which part of the locking script a Sig
+/// or SigHashPreimage param is checked against. `separator` is the position in
+/// `code_separator_indices` of the last OP_CODESEPARATOR executed before the
+/// check, -1 = none (the whole script), -2 = more than one part (no single
+/// digest covers the param).
+pub const ScriptCodeParam = struct { method: []const u8, param: []const u8, separator: i32 };
+
 /// Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
 pub const LeanCertificate = struct {
     theorem: []const u8 = &.{},
@@ -265,6 +272,10 @@ pub const RunarArtifact = struct {
     /// public key, with the exact byte length each needs. Null when the
     /// artifact predates the field (the SDK then walks `anf_json` instead).
     pq_pub_key_params: ?[]PqPubKeyParam = null,
+    /// F-0204: the script part each Sig / SigHashPreimage param covers. Null when
+    /// the artifact predates the field (`call` and `prepareCall` then infer it
+    /// as before).
+    script_code_params: ?[]ScriptCodeParam = null,
     lean_certificate: ?LeanCertificate = null,
 
     pub fn isStateful(self: *const RunarArtifact) bool {
@@ -308,6 +319,13 @@ pub const RunarArtifact = struct {
                 a.free(e.scheme);
             }
             a.free(pq);
+        }
+        if (self.script_code_params) |params| {
+            for (params) |e| {
+                a.free(e.method);
+                a.free(e.param);
+            }
+            a.free(params);
         }
         if (self.lean_certificate) |*lc| lc.deinit(a);
         self.* = .{ .allocator = a };
@@ -446,6 +464,39 @@ pub const RunarArtifact = struct {
                     n += 1;
                 }
                 artifact.pq_pub_key_params = entries;
+            }
+        }
+
+        // F-0204: the script part each Sig / SigHashPreimage param covers.
+        if (root.get("scriptCodeParams")) |sc_val| {
+            if (sc_val == .array) {
+                const items = sc_val.array.items;
+                var entries = try allocator.alloc(ScriptCodeParam, items.len);
+                var n: usize = 0;
+                errdefer {
+                    for (entries[0..n]) |e| {
+                        allocator.free(e.method);
+                        allocator.free(e.param);
+                    }
+                    allocator.free(entries);
+                }
+                for (items) |item| {
+                    if (item != .object) return error.InvalidArtifact;
+                    const mt = item.object.get("method") orelse return error.InvalidArtifact;
+                    const pr = item.object.get("param") orelse return error.InvalidArtifact;
+                    const sp = item.object.get("separator") orelse return error.InvalidArtifact;
+                    if (mt != .string or pr != .string or sp != .integer) return error.InvalidArtifact;
+                    const separator = std.math.cast(i32, sp.integer) orelse return error.InvalidArtifact;
+                    const method = try allocator.dupe(u8, mt.string);
+                    errdefer allocator.free(method);
+                    entries[n] = .{
+                        .method = method,
+                        .param = try allocator.dupe(u8, pr.string),
+                        .separator = separator,
+                    };
+                    n += 1;
+                }
+                artifact.script_code_params = entries;
             }
         }
 

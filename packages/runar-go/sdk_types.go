@@ -186,8 +186,11 @@ type PreparedCall struct {
 	// signer to produce or push here. Mirrors F-369's TS fix.
 	// F-0083: with no covenant preimage Sighash is still the input-0
 	// ALL|FORKID digest for the method's Sig(s), or "" when the method
-	// executes an OP_CODESEPARATOR (subscript unknown; fail closed).
-	Sighash    string `json:"sighash"`    // 64-char hex — hash256(preimage), the BIP-143 digest external signers ECDSA-sign directly
+	// executes an OP_CODESEPARATOR and the artifact does not record the script
+	// part (subscript unknown; fail closed). It equals hash256(Preimage) only
+	// when the preimage is ALL|FORKID and covers the same script part as the
+	// Sig (F-0204, artifact ScriptCodeParams).
+	Sighash    string `json:"sighash"`    // 64-char hex — the BIP-143 digest external signers ECDSA-sign directly
 	Preimage   string `json:"preimage"`   // hex — full BIP-143 preimage
 	TxHex      string `json:"txHex"`      // hex — built TX (for backward compat / JSON serialization)
 	SigIndices []int  `json:"sigIndices"` // which user-visible arg positions need external Sig values
@@ -216,6 +219,7 @@ type PreparedCall struct {
 	hasMultiOutput       bool
 	contractOutputs      []ContractOutput
 	codeSepIdx           int // adjusted OP_CODESEPARATOR byte offset, -1 if none
+	sigSepIdx            int // the same for the script part the user Sigs cover, -1 = whole script
 
 	// The post-call state (D12 SDK-F1/F2): PrepareCall leaves the tracked
 	// state untouched and FinalizeCall commits this on a successful broadcast
@@ -297,6 +301,11 @@ type RunarArtifact struct {
 	// needs. NewRunarContract refuses a wrong-length value.
 	PqPubKeyParams []PqPubKeyParam `json:"pqPubKeyParams,omitempty"`
 
+	// ScriptCodeParams (F-0204) says which part of the locking script each Sig
+	// and SigHashPreimage param is checked against. Absent in artifacts written
+	// before the field existed; Call and PrepareCall then infer it as before.
+	ScriptCodeParams []ScriptCodeParam `json:"scriptCodeParams,omitempty"`
+
 	// LeanCertificate records the zero-compiler-axiom Lean 4 soundness theorem
 	// that certified byte-for-byte script parity and semantics preservation.
 	LeanCertificate *LeanCertificate `json:"leanCertificate,omitempty"`
@@ -319,6 +328,16 @@ type PqPubKeyParam struct {
 	Name   string `json:"name"`
 	Scheme string `json:"scheme"`
 	Length int    `json:"length"`
+}
+
+// ScriptCodeParam is one entry of RunarArtifact.ScriptCodeParams: Separator is
+// the position in CodeSeparatorIndices of the last OP_CODESEPARATOR executed
+// before the check of Param, -1 when none was (the whole script), -2 when the
+// param is checked against more than one part (no single digest covers it).
+type ScriptCodeParam struct {
+	Method    string `json:"method"`
+	Param     string `json:"param"`
+	Separator int    `json:"separator"`
 }
 
 // ABI describes the contract's public interface.

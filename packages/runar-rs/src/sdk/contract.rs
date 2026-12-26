@@ -353,8 +353,13 @@ fn no_covenant_user_sig_digest(
             _ => return Ok(String::new()),
         }
     }
-    let sep = if parent_stateful { code_sep_idx } else { -1 };
-    let pre = compute_op_push_tx_preimage_with_code_sep_sighash(tx_hex, 0, script, satoshis, sep, 0x41)?;
+    user_sig_digest_at(tx_hex, script, satoshis, if parent_stateful { code_sep_idx } else { -1 })
+}
+
+/// The ALL|FORKID digest of input 0 over the script part after the separator at
+/// `sep_idx` (-1 = the whole script).
+fn user_sig_digest_at(tx_hex: &str, script: &str, satoshis: i64, sep_idx: i64) -> Result<String, String> {
+    let pre = compute_op_push_tx_preimage_with_code_sep_sighash(tx_hex, 0, script, satoshis, sep_idx, 0x41)?;
     Ok(compute_bip143_sighash(&pre))
 }
 
@@ -902,9 +907,12 @@ impl RunarContract {
             // state_fields) still injects checkPreimage at entry, so the trim
             // is gated on `parent_stateful` (artifact parent_class), NOT
             // `is_stateful` (issue #44).
+            // F-0204: that is the rule for an artifact without
+            // `script_code_params`; with the field, `sig_sep_idx` is what the
+            // compiler recorded.
             let mut subscript = contract_utxo.script.clone();
-            if prepared.parent_stateful && prepared.code_sep_idx >= 0 {
-                let trim_pos = ((prepared.code_sep_idx as usize) + 1) * 2;
+            if prepared.sig_sep_idx >= 0 {
+                let trim_pos = ((prepared.sig_sep_idx as usize) + 1) * 2;
                 if trim_pos <= subscript.len() {
                     subscript = subscript[trim_pos..].to_string();
                 }
@@ -1137,6 +1145,14 @@ impl RunarContract {
         // the compiler injects an implicit _opPushTxSig at the beginning of
         // the unlocking script.
         let needs_op_push_tx = preimage_index.is_some() || is_stateful;
+
+        // F-0204: refuse a method no single digest covers before building anything.
+        if !sig_indices.is_empty() {
+            self.recorded_separator(self.find_method_index(method_name), "Sig")?;
+        }
+        if needs_op_push_tx {
+            self.recorded_separator(self.find_method_index(method_name), "SigHashPreimage")?;
+        }
 
         // Compute method selector (needed for both terminal and non-terminal)
         let mut method_selector_hex = String::new();
@@ -1866,6 +1882,9 @@ impl RunarContract {
 
         let method_index = self.find_method_index(method_name);
         let code_sep_idx = self.get_code_sep_index(method_index);
+        let recorded_sig_sep = self.recorded_sig_separator(method_index, &sig_indices)?;
+        // The part an extra contract input's Sigs cover.
+        let extra_sig_sep_idx = recorded_sig_sep.unwrap_or(code_sep_idx);
         // Issue #123: build the OP_PUSH_TX preimage under the method's declared
         // @sighash mode (default 0x41 = ALL|FORKID).
         let sig_hash_type = self.get_sig_hash_type(method_index);
@@ -1897,8 +1916,8 @@ impl RunarContract {
                 if input_idx > 0 {
                     // In stateful contracts, user checkSig is AFTER OP_CODESEPARATOR — trim.
                     let mut sig_subscript = subscript.to_string();
-                    if code_sep_idx >= 0 {
-                        let trim_pos = ((code_sep_idx as usize) + 1) * 2;
+                    if extra_sig_sep_idx >= 0 {
+                        let trim_pos = ((extra_sig_sep_idx as usize) + 1) * 2;
                         if trim_pos <= sig_subscript.len() {
                             sig_subscript = sig_subscript[trim_pos..].to_string();
                         }
@@ -2118,8 +2137,8 @@ impl RunarContract {
                         tx, i + 1, &mu.script, mu.satoshis, code_sep_idx, sig_hash_type,
                     )?;
                     let mut sig_subscript = mu.script.clone();
-                    if code_sep_idx >= 0 {
-                        let trim_pos = ((code_sep_idx as usize) + 1) * 2;
+                    if extra_sig_sep_idx >= 0 {
+                        let trim_pos = ((extra_sig_sep_idx as usize) + 1) * 2;
                         if trim_pos <= sig_subscript.len() {
                             sig_subscript = sig_subscript[trim_pos..].to_string();
                         }
@@ -2250,7 +2269,9 @@ impl RunarContract {
             &final_preimage, &signed_tx, &current_utxo.script, current_utxo.satoshis,
             code_sep_idx, sig_hash_type,
         )?;
-        if final_preimage.is_empty() && !sig_indices.is_empty() {
+        if let Some(sep) = recorded_sig_sep {
+            sighash = user_sig_digest_at(&signed_tx, &current_utxo.script, current_utxo.satoshis, sep)?;
+        } else if final_preimage.is_empty() && !sig_indices.is_empty() {
             sighash = no_covenant_user_sig_digest(
                 &self.artifact, method_name, &signed_tx, &current_utxo.script, current_utxo.satoshis, code_sep_idx, parent_stateful,
             )?;
@@ -2290,6 +2311,7 @@ impl RunarContract {
             has_multi_output,
             contract_outputs: prepared_contract_outputs,
             code_sep_idx,
+            sig_sep_idx: recorded_sig_sep.unwrap_or(if parent_stateful { code_sep_idx } else { -1 }),
             intent_witness_hex: witness_hex,
             state_after: Some(self.state.clone()),
         })
@@ -2625,6 +2647,7 @@ impl RunarContract {
         }
 
         let term_code_sep_idx = self.get_code_sep_index(self.find_method_index(method_name));
+        let recorded_sig_sep = self.recorded_sig_separator(self.find_method_index(method_name), sig_indices)?;
         // Issue #123: terminal calls build the preimage under the method's mode.
         let term_sig_hash_type = self.get_sig_hash_type(self.find_method_index(method_name));
 
@@ -2800,7 +2823,9 @@ impl RunarContract {
             &final_preimage, &term_tx, &current_utxo.script, current_utxo.satoshis,
             term_code_sep_idx, term_sig_hash_type,
         )?;
-        if final_preimage.is_empty() && !sig_indices.is_empty() {
+        if let Some(sep) = recorded_sig_sep {
+            sighash = user_sig_digest_at(&term_tx, &current_utxo.script, current_utxo.satoshis, sep)?;
+        } else if final_preimage.is_empty() && !sig_indices.is_empty() {
             sighash = no_covenant_user_sig_digest(
                 &self.artifact, method_name, &term_tx, &current_utxo.script, current_utxo.satoshis, term_code_sep_idx, parent_stateful,
             )?;
@@ -2831,6 +2856,7 @@ impl RunarContract {
             has_multi_output: false,
             contract_outputs: vec![],
             code_sep_idx: term_code_sep_idx,
+            sig_sep_idx: recorded_sig_sep.unwrap_or(if parent_stateful { term_code_sep_idx } else { -1 }),
             intent_witness_hex: witness_hex.to_string(),
             state_after: None,
         })
@@ -3379,7 +3405,69 @@ impl RunarContract {
         result
     }
 
-    /// Get the byte offset of an `OP_CODESEPARATOR` for a given method index.
+    /// F-0204 / F-0250: the `script_code_params` separator that all of the
+    /// method's params of `param_type` share; `None` when the artifact records
+    /// none. An error when they do not share one: a single digest cannot cover
+    /// them.
+    fn recorded_separator(&self, method_index: usize, param_type: &str) -> Result<Option<i64>, String> {
+        let Some(entries) = &self.artifact.script_code_params else { return Ok(None) };
+        let Some(method) = self.artifact.abi.methods.iter().filter(|m| m.is_public).nth(method_index) else {
+            return Ok(None);
+        };
+        let mut separator = None;
+        for p in method.params.iter().filter(|p| p.param_type == param_type) {
+            for e in entries.iter().filter(|e| e.method == method.name && e.param == p.name) {
+                if e.separator == -2 || separator.is_some_and(|s| s != e.separator) {
+                    return Err(format!(
+                        "RunarContract: method '{}' checks its {} params against more than one part of the \
+                         locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; \
+                         refusing to build the call (F-0204)",
+                        method.name, param_type
+                    ));
+                }
+                separator = Some(e.separator);
+            }
+        }
+        Ok(separator)
+    }
+
+    /// Byte offset, in the deployed script, of the separator at this position
+    /// in `code_separator_indices`; -1 (the whole script) as is.
+    fn separator_offset(&self, position: i64) -> Result<i64, String> {
+        if position == -1 {
+            return Ok(-1);
+        }
+        let offset = usize::try_from(position).ok().and_then(|i| match &self.code_script {
+            Some(code_script) => find_codesep_offsets(code_script).get(i).copied(),
+            None => {
+                let template = self.artifact.code_separator_indices.as_ref()?.get(i)?;
+                Some(self.adjust_code_sep_offset(*template))
+            }
+        });
+        offset.map(|o| o as i64).ok_or_else(|| {
+            format!(
+                "RunarContract: scriptCodeParams names OP_CODESEPARATOR {position}, which the script does not have (F-0204)"
+            )
+        })
+    }
+
+    /// The separator offset whose following script part the method's user Sigs
+    /// cover (-1 = the whole script), or `None` when the artifact does not
+    /// record it or there is no Sig to sign (the caller passed every signature).
+    fn recorded_sig_separator(&self, method_index: usize, sig_indices: &[usize]) -> Result<Option<i64>, String> {
+        if sig_indices.is_empty() {
+            return Ok(None);
+        }
+        self.recorded_separator(method_index, "Sig")?.map(|p| self.separator_offset(p)).transpose()
+    }
+
+    /// Get the byte offset of the `OP_CODESEPARATOR` the method's covenant
+    /// preimage starts after, or -1 if there is none.
+    ///
+    /// F-0250: the artifact's `script_code_params` names it. The lookup by
+    /// method index below is for artifacts without that field:
+    /// `code_separator_indices` has one entry per emitted separator, not one
+    /// per method.
     ///
     /// When `code_script` is set (i.e., the contract is loaded from chain, OR
     /// the deploy script has already been built from real constructor args),
@@ -3395,6 +3483,12 @@ impl RunarContract {
     /// Falls back to the legacy template-adjusted offset for synthetic /
     /// unit-test paths that have no `code_script` available.
     fn get_code_sep_index(&self, method_index: usize) -> i64 {
+        // `prepare_call` has already refused a method with no single part.
+        if let Ok(Some(position)) = self.recorded_separator(method_index, "SigHashPreimage") {
+            if let Ok(offset) = self.separator_offset(position) {
+                return offset;
+            }
+        }
         if let Some(ref code_script) = self.code_script {
             if let Some(ref indices) = self.artifact.code_separator_indices {
                 let real_offsets = find_codesep_offsets(code_script);
@@ -4284,6 +4378,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         }
     }
@@ -4380,6 +4475,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
         RunarContract::new(artifact, vec![]);
@@ -4425,6 +4521,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -4469,6 +4566,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -4522,6 +4620,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -4563,6 +4662,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -4596,6 +4696,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -5336,6 +5437,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -5419,6 +5521,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -5468,6 +5571,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -5704,6 +5808,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -5738,6 +5843,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -5772,6 +5878,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -5806,6 +5913,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 
@@ -5865,6 +5973,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         }
     }
@@ -6005,6 +6114,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
         // Deployed script bakes tag = 42 at the slot (push 1 byte 0x2a).
@@ -6236,6 +6346,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         };
 

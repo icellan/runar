@@ -76,11 +76,7 @@ fn f0262_matches_the_shared_vector() {
         let (mut c, mut provider, signer) = setup(&vector, case);
         let prepared = c.prepare_call(method, &args, &mut provider, &signer, options.as_ref()).unwrap();
         assert_eq!(prepared.tx_hex, text(&case["preparedTxHex"]), "{name}");
-        // covenantSpend: `sighash` is not the digest CovenantVault checks, see
-        // the vector's notes.
-        if name != "covenantSpend" {
-            assert_eq!(prepared.sighash, text(&case["sighash"]), "{name}");
-        }
+        assert_eq!(prepared.sighash, text(&case["sighash"]), "{name}");
         let signatures = HashMap::from([(0, text(&case["signature"]))]);
         c.finalize_call(&prepared, &signatures, &mut provider).unwrap();
         assert_eq!(provider.get_broadcasted_txs(), &broadcast, "{name}: finalize_call");

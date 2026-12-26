@@ -15,6 +15,9 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { BigNumber, ECDSA, LockingScript, PrivateKey, Transaction, UnlockingScript } from '@bsv/sdk';
+import { RunarContract } from '../../packages/runar-sdk/src/contract.js';
+import { MockProvider } from '../../packages/runar-sdk/src/providers/mock.js';
+import { LocalSigner } from '../../packages/runar-sdk/src/signers/local.js';
 import { NullFailSpend } from '../../packages/runar-sdk/src/nullfail-spend.js';
 import { buildScriptCodeVector, SCRIPT_CODE_VECTOR_PATH } from './generate-script-code-params.js';
 
@@ -23,7 +26,7 @@ interface Case {
   contract: string; funded: boolean; refused?: string;
   sighash?: string; legacySighash?: string; signature?: string; broadcastTxHex: string;
 }
-const vector: { privKeyHex: string; fundingUtxo: U; contracts: Record<string, { contractUtxo: U }>; cases: Record<string, Case> } =
+const vector: { privKeyHex: string; fundingUtxo: U; contracts: Record<string, { artifact: unknown; contractUtxo: U }>; cases: Record<string, Case> } =
   JSON.parse(readFileSync(SCRIPT_CODE_VECTOR_PATH, 'utf8'));
 
 function spendInput(tx: Transaction, prevouts: U[], i: number, unlock?: string): boolean {
@@ -54,6 +57,17 @@ function spendInput(tx: Transaction, prevouts: U[], i: number, unlock?: string):
 describe('scriptCodeParams: the cross-SDK call vector', () => {
   it('matches a fresh TS SDK derivation', async () => {
     expect(JSON.parse(JSON.stringify(await buildScriptCodeVector()))).toEqual(vector);
+  });
+
+  it('signatures passed by the caller need no single digest', async () => {
+    const { artifact, contractUtxo } = vector.contracts.Around!;
+    const provider = new MockProvider('testnet');
+    provider.addContractUtxo(contractUtxo.script, contractUtxo);
+    const contract = RunarContract.fromUtxo(artifact as never, contractUtxo);
+    contract.connect(provider, new LocalSigner(vector.privKeyHex));
+    const sig = `30${'00'.repeat(71)}`;
+    const options = { terminalOutputs: [{ scriptHex: '51', satoshis: 1_000 }] };
+    expect((await contract.prepareCall('spend', [sig, sig, null], options)).sigIndices).toEqual([]);
   });
 
   for (const [name, c] of Object.entries(vector.cases).filter(([, c]) => !c.refused)) {

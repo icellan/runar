@@ -341,10 +341,10 @@ All seven produce byte-identical Bitcoin Script on the shared conformance corpus
 
 For stateful contracts, the compiler automatically inserts `OP_CODESEPARATOR` (opcode `0xab`) before the `checkPreimage` verification sequence. This causes `OP_CHECKSIG` to use only the script bytes after the separator as the scriptCode in the BIP-143 sighash preimage, reducing preimage size for large scripts and enabling scripts larger than ~32 KB.
 
-The emit pass tracks the byte offset of each `OP_CODESEPARATOR` and records it in the artifact as `codeSeparatorIndex` (last separator offset) and `codeSeparatorIndices` (per-method offsets for multi-method contracts). The SDK uses these offsets to:
+The emit pass tracks the byte offset of each `OP_CODESEPARATOR` and records it in the artifact as `codeSeparatorIndex` (last separator offset) and `codeSeparatorIndices` (every separator, in script order). The SDK uses these offsets to:
 
 1. Trim the subscript when computing the BIP-143 sighash for OP_PUSH_TX signatures.
-2. Trim the subscript when computing user `checkSig` signatures (stateful contracts only -- stateless contracts have `checkSig` before the separator, so the full script is used).
+2. Trim the subscript when computing user `checkSig` signatures. In a stateful contract every `checkSig` runs after the separator. In a stateless one it depends on whether `checkSig` or `checkPreimage` comes first, so the compiler records the script part per param in `scriptCodeParams` (see `spec/artifact-format.md`); without that field the full script is used, as before.
 3. Push the `_codePart` implicit parameter (the code script without state) in the unlocking script for methods that create continuation outputs.
 
 ---

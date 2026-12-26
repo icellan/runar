@@ -248,6 +248,11 @@ pub struct RunarArtifact {
     /// refuses a wrong-length value. Absent on artifacts without PQ keys.
     #[serde(default)]
     pub pq_pub_key_params: Option<Vec<PqPubKeyParam>>,
+    /// F-0204: which part of the locking script each Sig and SigHashPreimage
+    /// param is checked against. Absent in artifacts written before the field
+    /// existed; `call` and `prepare_call` then infer it as before.
+    #[serde(default)]
+    pub script_code_params: Option<Vec<ScriptCodeParam>>,
     /// Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
     #[serde(default)]
     pub lean_certificate: Option<LeanCertificate>,
@@ -265,6 +270,17 @@ pub struct LeanCertificate {
     pub native_decide_in_tcb: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_sha256: Option<String>,
+}
+
+/// One entry of `RunarArtifact::script_code_params`: `separator` is the
+/// position in `code_separator_indices` of the last OP_CODESEPARATOR executed
+/// before the check of `param`, -1 when none was (the whole script), -2 when
+/// the param is checked against more than one part (no single digest covers it).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct ScriptCodeParam {
+    pub method: String,
+    pub param: String,
+    pub separator: i64,
 }
 
 /// One entry of `RunarArtifact::pq_pub_key_params` (PQ-F1): `index` is the
@@ -760,10 +776,12 @@ pub struct PreparedCall {
     /// 0x43, is the default for a mutate-only method) the digest is recomputed
     /// over the same transaction under ALL|FORKID and `preimage` cannot be used
     /// to reproduce it. The two are equal only when the covenant preimage is
-    /// itself ALL|FORKID.
+    /// itself ALL|FORKID and starts after the same OP_CODESEPARATOR as the
+    /// Sig's script part (F-0204, artifact `script_code_params`).
     /// F-0083: with no covenant preimage it is still the input-0 ALL|FORKID
     /// digest for the method's Sig(s), or "" when the method executes an
-    /// OP_CODESEPARATOR (subscript unknown; fail closed) or has no Sig.
+    /// OP_CODESEPARATOR and the artifact does not record the script part
+    /// (subscript unknown; fail closed) or has no Sig.
     pub sighash: String,
     /// Full BIP-143 preimage (hex).
     pub preimage: String,
@@ -797,6 +815,9 @@ pub struct PreparedCall {
     pub(crate) has_multi_output: bool,
     pub(crate) contract_outputs: Vec<ContractOutputEntry>,
     pub(crate) code_sep_idx: i64,
+    /// Like `code_sep_idx`, for the script part the user Sigs cover (-1 = the
+    /// whole script).
+    pub(crate) sig_sep_idx: i64,
     /// Pre-resolved intent-intrinsic witness hex (PUSHDATA-encoded
     /// `_prevOutScript_*` followed by `_serialisedOutputs`, ABI order).
     /// Empty when the method has no auto-injected intent params.

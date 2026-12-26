@@ -1407,6 +1407,7 @@ mod tests {
             anf: None,
             unsound_primitives: None,
             pq_pub_key_params: None,
+            script_code_params: None,
             lean_certificate: None,
         }
     }

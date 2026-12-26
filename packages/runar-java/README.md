@@ -636,6 +636,12 @@ exposes only the surface an external signer needs:
   72-byte zero placeholders at every `Sig` slot.
 - `sighashes()` — `List<byte[]>` of 32-byte BIP-143 digests, one per
   `Sig` placeholder.
+  The digest covers the part of the locking script the method checks the
+  `Sig` against, which the compiler records in the artifact's
+  `scriptCodeParams`. A method that checks its `Sig` params against more than
+  one part is refused before anything is built. An artifact without the field
+  (compiled before it existed) behaves as it did before, so recompile it if a
+  spend is rejected.
 - `sigIndices()` — the user-visible arg indices each sighash maps to.
 - Plus `contractUtxo()`, `methodName()`, `isStateful()` for
   introspection.

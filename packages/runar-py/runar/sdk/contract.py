@@ -338,10 +338,23 @@ def _no_covenant_user_sig_digest(
         if (method_name not in public
                 or _method_may_execute_code_separator(utxo.script, len(public), public.index(method_name))):
             return ""
+    return _user_sig_digest_at(tx_hex, utxo, code_sep_idx if parent_stateful else -1)
+
+
+def _user_sig_digest_at(tx_hex: str, utxo: Utxo, sep_idx: int) -> str:
+    """The ALL|FORKID digest of input 0 over the script part after the separator
+    at ``sep_idx`` (-1 = the whole script)."""
     return _compute_bip143_sighash(compute_op_push_tx_preimage(
-        tx_hex, 0, utxo.script, utxo.satoshis,
-        code_sep_idx if parent_stateful else -1, 0x41,
+        tx_hex, 0, utxo.script, utxo.satoshis, sep_idx, 0x41,
     ))
+
+
+def _sig_separator(recorded: int | None, code_sep_idx: int, parent_stateful: bool) -> int:
+    """The separator ``call()`` trims the signed script at: the recorded one,
+    else the rule from before ``script_code_params``."""
+    if recorded is not None:
+        return recorded
+    return code_sep_idx if parent_stateful else -1
 
 
 def _compute_bip143_sighash(preimage_hex: str) -> str:
@@ -786,9 +799,12 @@ class RunarContract:
             # A stateful contract with ZERO mutable fields (empty state_fields)
             # still injects checkPreimage at entry, so the trim is gated on
             # parent_stateful (artifact parent_class), NOT is_stateful (issue #44).
+            # F-0204: that is the rule for an artifact without
+            # script_code_params; with the field, sig_sep_idx is what the
+            # compiler recorded.
             subscript = prepared.contract_utxo.script
-            if prepared.parent_stateful and prepared.code_sep_idx >= 0:
-                trim_pos = (prepared.code_sep_idx + 1) * 2
+            if prepared.sig_sep_idx >= 0:
+                trim_pos = (prepared.sig_sep_idx + 1) * 2
                 if trim_pos <= len(subscript):
                     subscript = subscript[trim_pos:]
             signatures[idx] = signer.sign(
@@ -1024,8 +1040,18 @@ class RunarContract:
                         method_selector_hex = _encode_script_number(mi)
                         break
 
+        # F-0204: refuse a method no single digest covers before building anything.
+        method_index = self._find_method_index(method_name)
+        if sig_indices:
+            self._recorded_separator(method_index, 'Sig')
+        if needs_op_push_tx:
+            self._recorded_separator(method_index, 'SigHashPreimage')
+
         # Compute code separator index for this method
-        code_sep_idx = self._get_code_sep_index(self._find_method_index(method_name))
+        code_sep_idx = self._get_code_sep_index(method_index)
+        recorded_sig_sep = self._recorded_sig_separator(method_index) if sig_indices else None
+        # The part an extra contract input's Sigs cover.
+        extra_sig_sep_idx = code_sep_idx if recorded_sig_sep is None else recorded_sig_sep
 
         # Issue #123: build every preimage for this call under the method's
         # declared @sighash mode (default 0x41). A method with no directive
@@ -1624,8 +1650,8 @@ class RunarContract:
                 # Only sign Sig params for extra inputs, not the primary
                 if input_idx > 0:
                     sig_subscript = subscript
-                    if code_sep_idx >= 0:
-                        trim_pos = (code_sep_idx + 1) * 2
+                    if extra_sig_sep_idx >= 0:
+                        trim_pos = (extra_sig_sep_idx + 1) * 2
                         if trim_pos <= len(subscript):
                             sig_subscript = subscript[trim_pos:]
                     for idx in sig_indices:
@@ -1787,8 +1813,8 @@ class RunarContract:
                         tx, i + 1, mu.script, mu.satoshis, code_sep_idx, method_sig_hash_type,
                     )
                     sig_subscript = mu.script
-                    if code_sep_idx >= 0:
-                        trim_pos = (code_sep_idx + 1) * 2
+                    if extra_sig_sep_idx >= 0:
+                        trim_pos = (extra_sig_sep_idx + 1) * 2
                         if trim_pos <= len(mu.script):
                             sig_subscript = mu.script[trim_pos:]
                     for idx in sig_indices:
@@ -1874,7 +1900,9 @@ class RunarContract:
         sighash = self._user_sig_digest(
             final_preimage, signed_tx, contract_utxo, code_sep_idx, method_sig_hash_type,
         )
-        if not final_preimage and sig_indices:
+        if recorded_sig_sep is not None:
+            sighash = _user_sig_digest_at(signed_tx, contract_utxo, recorded_sig_sep)
+        elif not final_preimage and sig_indices:
             sighash = _no_covenant_user_sig_digest(
                 self.artifact, method_name, signed_tx, contract_utxo, code_sep_idx, parent_stateful,
             )
@@ -1904,6 +1932,7 @@ class RunarContract:
             has_multi_output=bool(has_multi_output),
             contract_outputs=contract_outputs or [],
             code_sep_idx=code_sep_idx,
+            sig_sep_idx=_sig_separator(recorded_sig_sep, code_sep_idx, parent_stateful),
             intent_witness_hex=witness_hex,
             state_before=state_before,
             state_after=dict(self._state),
@@ -2469,6 +2498,9 @@ class RunarContract:
         final_preimage = ''
 
         term_code_sep_idx = self._get_code_sep_index(self._find_method_index(method_name))
+        recorded_sig_sep = (
+            self._recorded_sig_separator(self._find_method_index(method_name)) if sig_indices else None
+        )
         # Issue #123: terminal preimages also honour the declared @sighash mode.
         term_sig_hash_type = self._method_sig_hash_type(method_name)
 
@@ -2564,7 +2596,9 @@ class RunarContract:
         sighash = self._user_sig_digest(
             final_preimage, term_tx, contract_utxo, term_code_sep_idx, term_sig_hash_type,
         )
-        if not final_preimage and sig_indices:
+        if recorded_sig_sep is not None:
+            sighash = _user_sig_digest_at(term_tx, contract_utxo, recorded_sig_sep)
+        elif not final_preimage and sig_indices:
             sighash = _no_covenant_user_sig_digest(
                 self.artifact, method_name, term_tx, contract_utxo, term_code_sep_idx, parent_stateful,
             )
@@ -2594,6 +2628,7 @@ class RunarContract:
             has_multi_output=False,
             contract_outputs=[],
             code_sep_idx=term_code_sep_idx,
+            sig_sep_idx=_sig_separator(recorded_sig_sep, term_code_sep_idx, parent_stateful),
             intent_witness_hex=witness_hex,
         )
 
@@ -2658,8 +2693,59 @@ class RunarContract:
             result.append((slot.byte_offset, slot.code_sep_index + shift))
         return result
 
+    def _recorded_separator(self, method_index: int, param_type: str) -> int | None:
+        """F-0204 / F-0250: the ``script_code_params`` separator that all of the
+        method's params of ``param_type`` share, or None when the artifact
+        records none. Raises when they do not share one: a single digest cannot
+        cover them."""
+        public = self._get_public_methods()
+        if not self.artifact.script_code_params or not 0 <= method_index < len(public):
+            return None
+        method = public[method_index]
+        names = {p.name for p in method.params if p.type == param_type}
+        separators = {
+            e['separator'] for e in self.artifact.script_code_params
+            if e['method'] == method.name and e['param'] in names
+        }
+        if not separators:
+            return None
+        if len(separators) > 1 or -2 in separators:
+            raise ValueError(
+                f"RunarContract: method '{method.name}' checks its {param_type} params against more than one part of the "
+                f"locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; "
+                f"refusing to build the call (F-0204)"
+            )
+        return separators.pop()
+
+    def _separator_offset(self, position: int) -> int:
+        """Byte offset, in the deployed script, of the separator at this position
+        in ``code_separator_indices``; -1 (the whole script) as is."""
+        if position == -1:
+            return -1
+        if self._code_script:
+            offsets = _find_codesep_offsets(self._code_script)
+            if 0 <= position < len(offsets):
+                return offsets[position]
+        elif 0 <= position < len(self.artifact.code_separator_indices or []):
+            return self._adjust_code_sep_offset(self.artifact.code_separator_indices[position])
+        raise ValueError(
+            f"RunarContract: scriptCodeParams names OP_CODESEPARATOR {position}, which the script does not have (F-0204)"
+        )
+
+    def _recorded_sig_separator(self, method_index: int) -> int | None:
+        """The separator offset whose following script part the method's user Sigs
+        cover (-1 = the whole script), or None when the artifact records none."""
+        position = self._recorded_separator(method_index, 'Sig')
+        return None if position is None else self._separator_offset(position)
+
     def _get_code_sep_index(self, method_index: int) -> int:
-        """Get the byte offset of an OP_CODESEPARATOR for a method, or -1 if none.
+        """Get the byte offset of the OP_CODESEPARATOR the method's covenant
+        preimage starts after, or -1 if none.
+
+        F-0250: the artifact's ``script_code_params`` names it. The lookup by
+        method index below is for artifacts without that field:
+        ``code_separator_indices`` has one entry per emitted separator, not one
+        per method.
 
         When ``_code_script`` is set (the contract is loaded from chain, or the
         deploy script has already been built from real constructor args), walk
@@ -2675,6 +2761,9 @@ class RunarContract:
         Falls back to the legacy template-adjusted offset for synthetic /
         unit-test paths that have no ``_code_script`` available.
         """
+        recorded = self._recorded_separator(method_index, 'SigHashPreimage')
+        if recorded is not None:
+            return self._separator_offset(recorded)
         if self._code_script:
             if self.artifact.code_separator_indices:
                 real_offsets = _find_codesep_offsets(self._code_script)

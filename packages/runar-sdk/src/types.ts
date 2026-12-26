@@ -115,10 +115,12 @@ export interface PreparedCall {
    * 0x43, is the default for a mutate-only method) the digest is recomputed
    * over the same transaction under ALL|FORKID and `preimage` cannot be used
    * to reproduce it. The two are equal only when the covenant preimage is
-   * itself ALL|FORKID.
+   * itself ALL|FORKID and starts after the same OP_CODESEPARATOR as the Sig's
+   * script part (F-0204, artifact `scriptCodeParams`).
    * F-0083: with no covenant preimage it is still the input-0 ALL|FORKID
    * digest for the method's Sig(s), or '' when the method executes an
-   * OP_CODESEPARATOR (subscript unknown; fail closed) or has no Sig.
+   * OP_CODESEPARATOR and the artifact does not record the script part
+   * (subscript unknown; fail closed) or has no Sig.
    */
   sighash: string;
   /** Full BIP-143 preimage (hex). */

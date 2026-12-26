@@ -71,10 +71,7 @@ def test_prepare_and_finalize_match_the_shared_vector(name):
     contract, provider, signer, options, sent = _setup(want)
     prepared = contract.prepare_call(want['method'], want['args'], provider, signer, options)
     assert prepared.tx_hex == want['preparedTxHex']
-    # covenantSpend: `sighash` is not the digest CovenantVault checks, see the
-    # vector's notes.
-    if name != 'covenantSpend':
-        assert prepared.sighash == want['sighash']
+    assert prepared.sighash == want['sighash']
     contract.finalize_call(prepared, {0: want['signature']}, provider)
     assert sent == [want['broadcastTxHex']]
     assert contract.get_utxo() is None
