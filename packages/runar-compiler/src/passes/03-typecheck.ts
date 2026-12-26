@@ -809,24 +809,50 @@ function flattenAddOutputArgs(args: Expression[]): Expression[] {
 // Type environment
 // ---------------------------------------------------------------------------
 
+// A pass types the locals assigned so far, so only a copy that comes before
+// the assignment costs another. The cap keeps checking linear in source size.
+const MAX_TYPING_PASSES = 16;
+
 class TypeEnv {
   private scopes: Map<string, TType>[] = [];
+  /** Per scope: each empty-array local's declaration ordinal. */
+  private ordinals: Map<string, number>[] = [];
+  private nextOrdinal = 0;
 
-  constructor() {
+  /** `learned` maps an ordinal to the element type a later assignment gave. */
+  constructor(private readonly learned: Map<number, TType> = new Map()) {
     this.pushScope();
+  }
+
+  /**
+   * A declaration with no annotation. An empty array takes the type an earlier
+   * pass saw assigned to it. Every declaration takes an ordinal, so that what
+   * one initializer types as does not renumber the others.
+   */
+  declare(name: string, initType: TType): void {
+    const ordinal = this.nextOrdinal++;
+    if (initType !== '<unknown>[]') {
+      this.define(name, initType);
+      return;
+    }
+    this.define(name, this.learned.get(ordinal) ?? initType);
+    this.ordinals[this.ordinals.length - 1]!.set(name, ordinal);
   }
 
   pushScope(): void {
     this.scopes.push(new Map());
+    this.ordinals.push(new Map());
   }
 
   popScope(): void {
     this.scopes.pop();
+    this.ordinals.pop();
   }
 
   define(name: string, type: TType): void {
     const top = this.scopes[this.scopes.length - 1]!;
     top.set(name, type);
+    this.ordinals[this.ordinals.length - 1]!.delete(name);
   }
 
   lookup(name: string): TType | undefined {
@@ -839,12 +865,10 @@ class TypeEnv {
 
   /** Retype `name` in the scope that binds it. */
   update(name: string, type: TType): void {
-    this.scopes[this.scopeIndexOf(name)]?.set(name, type);
-  }
-
-  /** How many bindings are empty arrays with no element type yet. */
-  untypedArrays(): number {
-    return this.scopes.reduce((n, s) => n + [...s.values()].filter((t) => t === '<unknown>[]').length, 0);
+    const i = this.scopeIndexOf(name);
+    this.scopes[i]?.set(name, type);
+    const ordinal = this.ordinals[i]?.get(name);
+    if (ordinal !== undefined) this.learned.set(ordinal, type);
   }
 
   /** Index of the innermost scope that binds `name`, or -1 if none does. */
@@ -1083,21 +1107,45 @@ class TypeChecker {
     this.checkStatements(ctor.body, env, ctor.sourceLocation);
   }
 
-  checkMethod(method: MethodNode): void {
-    const env = new TypeEnv();
-    this.currentMethod = method;
+  // `let p = []` takes its element type from a later assignment. A use may
+  // come before that assignment in the text and after it at run time (a loop),
+  // so the body is checked again with the types the pass learned, until it
+  // learns none. Loops are not re-checked on their own: that is exponential
+  // in their nesting depth.
+  private checkMethodBody(method: MethodNode): void {
+    const learned = new Map<number, TType>();
+    const errorCount = this.errors.length;
+    for (let pass = 1; ; pass++) {
+      const known = learned.size;
+      const env = new TypeEnv(learned);
 
-    // Reset affine tracking for this method
-    this.consumedValues = new Set();
-    this.affineAliases = new Map();
+      // Reset affine tracking for this method
+      this.consumedValues = new Set();
+      this.affineAliases = new Map();
 
-    // Add method params to env
-    for (const param of method.params) {
-      env.define(param.name, typeNodeToTType(param.type));
+      // Add method params to env
+      for (const param of method.params) {
+        env.define(param.name, typeNodeToTType(param.type));
+      }
+
+      this.currentReturnTypes = [];
+      this.checkStatements(method.body, env, method.sourceLocation);
+      if (learned.size === known) return;
+      if (pass === MAX_TYPING_PASSES) {
+        this.errors.push(makeDiagnostic(
+          `Method '${method.name}': too many empty arrays are copied before they are assigned; assign each before it is copied`,
+          'error',
+          method.sourceLocation,
+        ));
+        return;
+      }
+      this.errors.length = errorCount;
     }
+  }
 
-    this.currentReturnTypes = [];
-    this.checkStatements(method.body, env, method.sourceLocation);
+  checkMethod(method: MethodNode): void {
+    this.currentMethod = method;
+    this.checkMethodBody(method);
 
     // D12 FE-F4: an undeclared private return type is inferred by unifying the
     // returned values. Values that do not unify used to be typed by the FIRST
@@ -1399,7 +1447,7 @@ class TypeChecker {
           }
           env.define(stmt.name, declaredType);
         } else {
-          env.define(stmt.name, initType);
+          env.declare(stmt.name, initType);
         }
         // Record affine alias: when the new local is affine-typed
         // and its initializer is itself an affine origin (param or
@@ -1440,7 +1488,8 @@ class TypeChecker {
           ));
         }
         // `let p = []` has no element type until an array is assigned to it.
-        if (stmt.target.kind === 'identifier' && targetType === '<unknown>[]' && valueType.endsWith('[]')) {
+        if (stmt.target.kind === 'identifier' && targetType === '<unknown>[]'
+            && valueType !== '<unknown>[]' && valueType.endsWith('[]')) {
           env.update(stmt.target.name, valueType);
         }
         break;
@@ -1496,23 +1545,6 @@ class TypeChecker {
         // separately restricts the clause to a unit-step advance; this is the
         // type-level half of the same guard.
         this.checkStatement(stmt.update, env);
-        // A use may come before, in the text, the assignment that types an empty
-        // local: a loop body is checked silently until it types no further local,
-        // so the real pass sees what a later iteration sees.
-        for (let untyped = env.untypedArrays(); untyped > 0; ) {
-          const errorCount = this.errors.length;
-          const consumed = new Set(this.consumedValues);
-          const aliases = new Map(this.affineAliases);
-          env.pushScope();
-          this.checkStatements(stmt.body, env, stmt.sourceLocation);
-          env.popScope();
-          this.errors.length = errorCount;
-          this.consumedValues = consumed;
-          this.affineAliases = aliases;
-          const left = env.untypedArrays();
-          if (left === untyped) break;
-          untyped = left;
-        }
         // Check body. F-110: the body runs once per iteration; see
         // `repeatingLoopScopes`.
         if (repeats) this.repeatingLoopScopes.push(loopScope);

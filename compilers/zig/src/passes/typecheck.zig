@@ -839,11 +839,21 @@ fn isSubtype(actual: RunarType, expected: RunarType) bool {
 // Type environment (scoped symbol table)
 // ============================================================================
 
+/// A pass types the locals assigned so far, so only a copy that comes before
+/// the assignment costs another. The cap keeps checking linear in source size.
+const MAX_TYPING_PASSES = 16;
+
 const TypeEnv = struct {
     scopes: std.ArrayListUnmanaged(Scope) = .empty,
+    /// Per scope: the empty-array declarations, by their ordinal in the body.
+    ordinals: std.ArrayListUnmanaged(Ordinals) = .empty,
+    next_ordinal: usize = 0,
+    /// The type a later assignment gave each ordinal.
+    learned: std.AutoHashMapUnmanaged(usize, RunarType) = .empty,
     allocator: Allocator,
 
     const Scope = std.StringHashMapUnmanaged(RunarType);
+    const Ordinals = std.StringHashMapUnmanaged(usize);
 
     fn init(allocator: Allocator) !TypeEnv {
         var env = TypeEnv{ .allocator = allocator };
@@ -854,9 +864,14 @@ const TypeEnv = struct {
     fn deinit(self: *TypeEnv) void {
         for (self.scopes.items) |*scope| scope.deinit(self.allocator);
         self.scopes.deinit(self.allocator);
+        for (self.ordinals.items) |*o| o.deinit(self.allocator);
+        self.ordinals.deinit(self.allocator);
+        self.learned.deinit(self.allocator);
     }
 
     fn pushScope(self: *TypeEnv) !void {
+        try self.ordinals.append(self.allocator, .empty);
+        errdefer self.ordinals.items.len -= 1;
         try self.scopes.append(self.allocator, .empty);
     }
 
@@ -865,6 +880,9 @@ const TypeEnv = struct {
             var scope = self.scopes.items[self.scopes.items.len - 1];
             self.scopes.items.len -= 1;
             scope.deinit(self.allocator);
+            var ordinals = self.ordinals.items[self.ordinals.items.len - 1];
+            self.ordinals.items.len -= 1;
+            ordinals.deinit(self.allocator);
         }
     }
 
@@ -872,6 +890,23 @@ const TypeEnv = struct {
         const len = self.scopes.items.len;
         if (len == 0) return;
         self.scopes.items[len - 1].put(self.allocator, name, typ) catch {};
+        _ = self.ordinals.items[len - 1].remove(name);
+    }
+
+    /// A declaration with no annotation. An empty array takes the type an
+    /// earlier pass saw assigned to it. Every declaration takes an ordinal, so
+    /// that what one initializer types as does not renumber the others.
+    fn declare(self: *TypeEnv, name: []const u8, init_type: RunarType) void {
+        const ordinal = self.next_ordinal;
+        self.next_ordinal += 1;
+        if (init_type != RunarType.arrayOf(.unknown)) {
+            self.define(name, init_type);
+            return;
+        }
+        self.define(name, self.learned.get(ordinal) orelse init_type);
+        const len = self.scopes.items.len;
+        if (len == 0) return;
+        self.ordinals.items[len - 1].put(self.allocator, name, ordinal) catch {};
     }
 
     fn lookup(self: *const TypeEnv, name: []const u8) ?RunarType {
@@ -883,22 +918,13 @@ const TypeEnv = struct {
         return null;
     }
 
-    /// How many bindings are empty arrays with no element type yet.
-    fn untypedArrays(self: *const TypeEnv) usize {
-        var n: usize = 0;
-        for (self.scopes.items) |scope| {
-            var it = scope.valueIterator();
-            while (it.next()) |t| {
-                if (t.* == RunarType.arrayOf(.unknown)) n += 1;
-            }
-        }
-        return n;
-    }
-
     /// Retype `name` in the scope that binds it.
     fn update(self: *TypeEnv, name: []const u8, typ: RunarType) void {
         const i = self.scopeIndexOf(name) orelse return;
         self.scopes.items[i].put(self.allocator, name, typ) catch {};
+        if (self.ordinals.items[i].get(name)) |ordinal| {
+            self.learned.put(self.allocator, ordinal, typ) catch {};
+        }
     }
 
     /// Index of the innermost scope binding `name`, or null if none does.
@@ -1518,28 +1544,58 @@ const TypeChecker = struct {
 
     /// The body of `method` in a fresh environment of its parameters. Split
     /// out of `checkMethod` for the FE-F4 return-type inference scratch.
+    // `let p = []` takes its element type from a later assignment. A use may
+    // come before that assignment in the text and after it at run time (a loop),
+    // so the body is checked again with the types the pass learned, until it
+    // learns none. Loops are not re-checked on their own: that is exponential
+    // in their nesting depth.
     fn checkMethodBody(self: *TypeChecker, method: MethodNode) void {
-        var env = TypeEnv.init(self.allocator) catch return;
-        defer env.deinit();
-
-        self.consumed_values.clearRetainingCapacity();
-        self.clearAffineAliases();
-        self.stateful_ctx_params.clearRetainingCapacity();
-
-        for (method.params) |param| {
-            // N-453: not bound — see consumedParamIndices.
-            if (isStatefulContextParam(param)) {
-                self.stateful_ctx_params.put(self.allocator, param.name, {}) catch {};
-                continue;
-            }
-            env.define(param.name, param.type_info);
-        }
-
         const prev_method = self.current_method;
         self.current_method = method;
         defer self.current_method = prev_method;
-        self.current_return_types.clearRetainingCapacity();
-        self.checkStatements(method.body, &env);
+
+        var learned: std.AutoHashMapUnmanaged(usize, RunarType) = .empty;
+        defer learned.deinit(self.allocator);
+        const error_count = self.errors.items.len;
+        const loc_count = self.error_locs.items.len;
+        const sink_count = if (self.return_sink) |sink| sink.items.len else 0;
+
+        var pass: usize = 1;
+        while (true) : (pass += 1) {
+            const known = learned.count();
+            var env = TypeEnv.init(self.allocator) catch return;
+            defer env.deinit();
+            env.learned = learned;
+            learned = .empty;
+
+            self.consumed_values.clearRetainingCapacity();
+            self.clearAffineAliases();
+            self.stateful_ctx_params.clearRetainingCapacity();
+
+            for (method.params) |param| {
+                // N-453: not bound — see consumedParamIndices.
+                if (isStatefulContextParam(param)) {
+                    self.stateful_ctx_params.put(self.allocator, param.name, {}) catch {};
+                    continue;
+                }
+                env.define(param.name, param.type_info);
+            }
+
+            self.current_return_types.clearRetainingCapacity();
+            self.checkStatements(method.body, &env);
+
+            learned = env.learned;
+            env.learned = .empty;
+            if (learned.count() == known) break;
+            if (pass == MAX_TYPING_PASSES) {
+                self.addErrorAt(method.source_loc, "Method '{s}': too many empty arrays are copied before they are assigned; assign each before it is copied", .{method.name});
+                break;
+            }
+            for (self.errors.items[error_count..]) |msg| self.allocator.free(msg);
+            self.errors.shrinkRetainingCapacity(error_count);
+            self.error_locs.shrinkRetainingCapacity(loc_count);
+            if (self.return_sink) |sink| sink.shrinkRetainingCapacity(sink_count);
+        }
     }
 
     fn checkMethod(self: *TypeChecker, method: MethodNode) void {
@@ -1759,7 +1815,7 @@ const TypeChecker = struct {
                     env.define(decl.name, declared);
                     break :blk declared;
                 } else blk: {
-                    env.define(decl.name, init_type);
+                    env.declare(decl.name, init_type);
                     break :blk init_type;
                 };
                 self.recordAffineAlias(decl.name, decl.value, decl_type, env);
@@ -1780,7 +1836,7 @@ const TypeChecker = struct {
                         env.define(decl.name, declared);
                         break :blk declared;
                     } else blk: {
-                        env.define(decl.name, init_type);
+                        env.declare(decl.name, init_type);
                         break :blk init_type;
                     };
                     self.recordAffineAlias(decl.name, val, decl_type, env);
@@ -1882,7 +1938,7 @@ const TypeChecker = struct {
                 }
                 // `let p = []` has no element type until an array is assigned to it.
                 if (!assign.target_is_property and target_type == RunarType.arrayOf(.unknown) and
-                    value_type.elementOf() != null)
+                    value_type != RunarType.arrayOf(.unknown) and value_type.elementOf() != null)
                 {
                     env.update(assign.target, value_type);
                 }
@@ -1954,16 +2010,6 @@ const TypeChecker = struct {
                 // clause to a unit-step advance; this is the type-level half of
                 // the same guard.
                 if (for_s.update) |u| self.checkStatement(u.*, env);
-                // A use may come before, in the text, the assignment that types an empty
-                // local: a loop body is checked silently until it types no further local,
-                // so the real pass sees what a later iteration sees.
-                var untyped = env.untypedArrays();
-                while (untyped > 0) {
-                    self.checkSilently(for_s.body, env);
-                    const left = env.untypedArrays();
-                    if (left == untyped) break;
-                    untyped = left;
-                }
                 // F-110: the body runs once per iteration; see
                 // `repeating_loop_scopes`. An allocation failure here would
                 // silently drop the guard, so it is reported, not swallowed.
@@ -2011,34 +2057,6 @@ const TypeChecker = struct {
                 }
             },
         }
-    }
-
-    /// Check `body` for the types it gives outer locals only: its errors and
-    /// affine consumption are undone.
-    fn checkSilently(self: *TypeChecker, body: []const Statement, env: *TypeEnv) void {
-        const error_count = self.errors.items.len;
-        const loc_count = self.error_locs.items.len;
-        var consumed = self.consumed_values.clone(self.allocator) catch {
-            self.addError("out of memory tracking affine consumption", .{});
-            return;
-        };
-        var aliases = self.snapshotAffineAliases() orelse {
-            consumed.deinit(self.allocator);
-            return;
-        };
-        env.pushScope() catch {
-            consumed.deinit(self.allocator);
-            freeAliasMap(self.allocator, &aliases);
-            return;
-        };
-        self.checkStatements(body, env);
-        env.popScope();
-        for (self.errors.items[error_count..]) |msg| self.allocator.free(msg);
-        self.errors.shrinkRetainingCapacity(error_count);
-        self.error_locs.shrinkRetainingCapacity(loc_count);
-        self.consumed_values.deinit(self.allocator);
-        self.consumed_values = consumed;
-        self.restoreAffineAliases(aliases);
     }
 
     // ------------------------------------------------------------------

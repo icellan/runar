@@ -785,21 +785,48 @@ module RunarCompiler
     # -------------------------------------------------------------------
 
     # @api private
+    # A pass types the locals assigned so far, so only a copy that comes before
+    # the assignment costs another. The cap keeps checking linear in source size.
+    MAX_TYPING_PASSES = 16
+
     class TypeEnv
-      def initialize
+      # +learned+ maps the ordinal of an empty-array declaration to the type a
+      # later assignment gave it.
+      def initialize(learned = {})
         @scopes = [{}]
+        # Per scope: the empty-array declarations, by ordinal in the body.
+        @ordinals = [{}]
+        @next_ordinal = 0
+        @learned = learned
+      end
+
+      # A declaration with no annotation. An empty array takes the type an
+      # earlier pass saw assigned to it. Every declaration takes an ordinal, so
+      # that what one initializer types as does not renumber the others.
+      def declare(name, init_type)
+        ordinal = @next_ordinal
+        @next_ordinal += 1
+        return define(name, init_type) if init_type != "<unknown>[]"
+
+        define(name, @learned.fetch(ordinal, init_type))
+        @ordinals.last[name] = ordinal
       end
 
       def push_scope
         @scopes.push({})
+        @ordinals.push({})
       end
 
       def pop_scope
-        @scopes.pop unless @scopes.empty?
+        return if @scopes.empty?
+
+        @scopes.pop
+        @ordinals.pop
       end
 
       def define(name, type_name)
         @scopes.last[name] = type_name
+        @ordinals.last.delete(name)
       end
 
       # @return [Array(String, Boolean)] the type and whether it was found
@@ -810,15 +837,13 @@ module RunarCompiler
         ["", false]
       end
 
-      # How many bindings are empty arrays with no element type yet.
-      def untyped_arrays
-        @scopes.sum { |s| s.values.count("<unknown>[]") }
-      end
-
       # Retype +name+ in the scope that binds it.
       def update(name, type_name)
         i = scope_index_of(name)
-        @scopes[i][name] = type_name if i >= 0
+        return if i.negative?
+
+        @scopes[i][name] = type_name
+        @learned[@ordinals[i][name]] = type_name if @ordinals[i].key?(name)
       end
 
       # Index of the innermost scope binding +name+, or -1 if none does.
@@ -1037,22 +1062,44 @@ module RunarCompiler
         # Lazy: anf_lower.rb requires this file, so a top-level require would be
         # circular. Needed for the F-075 transitive effect predicates below.
         require_relative "anf_lower"
-        env = TypeEnv.new
         @current_method = method
 
         # Set current method location for diagnostics
         @current_method_loc = method.source_location
 
-        # Reset affine tracking
-        @consumed_values = {}
-        @affine_aliases = {}
+        # `let p = []` takes its element type from a later assignment. A use may
+        # come before that assignment in the text and after it at run time (a loop),
+        # so the body is checked again with the types the pass learned, until it
+        # learns none. Loops are not re-checked on their own: that is exponential
+        # in their nesting depth.
+        learned = {}
+        error_count = @errors.length
+        sink_count = @return_type_sink&.length || 0
+        (1..).each do |typing_pass|
+          known = learned.length
+          env = TypeEnv.new(learned)
 
-        method.params.each do |param|
-          env.define(param.name, type_node_to_string(param.type))
+          # Reset affine tracking
+          @consumed_values = {}
+          @affine_aliases = {}
+
+          method.params.each do |param|
+            env.define(param.name, type_node_to_string(param.type))
+          end
+
+          @current_return_types = []
+          check_statements(method.body, env)
+          break if learned.length == known
+
+          if typing_pass == MAX_TYPING_PASSES
+            @errors << Diagnostic.new(message: "Method '#{method.name}': too many empty arrays are copied before they are assigned; assign each before it is copied",
+                                      severity: Severity::ERROR, loc: method.source_location)
+            break
+          end
+
+          @errors.slice!(error_count..)
+          @return_type_sink&.slice!(sink_count..)
         end
-
-        @current_return_types = []
-        check_statements(method.body, env)
 
         # D12 FE-F4: an undeclared private return type is inferred by unifying
         # the returned values. Values that do not unify used to be typed by the
@@ -1594,7 +1641,7 @@ module RunarCompiler
             env.define(stmt.name, declared_type)
             decl_type = declared_type
           else
-            env.define(stmt.name, init_type)
+            env.declare(stmt.name, init_type)
             decl_type = init_type
           end
           # Affine alias tracking — 2026-04-30 audit finding F6.
@@ -1627,7 +1674,7 @@ module RunarCompiler
             add_error("type '#{value_type}' is not assignable to type '#{target_type}'")
           end
           # `let p = []` has no element type until an array is assigned to it.
-          if stmt.target.is_a?(Identifier) && target_type == "<unknown>[]" && value_type.end_with?("[]")
+          if stmt.target.is_a?(Identifier) && target_type == "<unknown>[]" && value_type != "<unknown>[]" && value_type.end_with?("[]")
             env.update(stmt.target.name, value_type)
           end
 
@@ -1675,25 +1722,6 @@ module RunarCompiler
           # separately restricts the clause to a unit-step advance; this is the
           # type-level half of the same guard.
           check_statement(stmt.update, env) unless stmt.update.nil?
-          # A use may come before, in the text, the assignment that types an empty
-          # local: a loop body is checked silently until it types no further local,
-          # so the real pass sees what a later iteration sees.
-          untyped = env.untyped_arrays
-          while untyped.positive?
-            error_count = @errors.length
-            consumed = @consumed_values.dup
-            aliases = @affine_aliases.dup
-            env.push_scope
-            check_statements(stmt.body, env)
-            env.pop_scope
-            @errors.slice!(error_count..)
-            @consumed_values = consumed
-            @affine_aliases = aliases
-            left = env.untyped_arrays
-            break if left == untyped
-
-            untyped = left
-          end
           # F-110: the body runs once per iteration; see @repeating_loop_scopes.
           @repeating_loop_scopes.push(loop_scope) if repeats
           check_statements(stmt.body, env)

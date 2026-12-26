@@ -438,28 +438,62 @@ fn is_bigint_family(t: &str) -> bool {
 // Type environment
 // ---------------------------------------------------------------------------
 
+// A pass types the locals assigned so far, so only a copy that comes before
+// the assignment costs another. The cap keeps checking linear in source size.
+const MAX_TYPING_PASSES: usize = 16;
+
 struct TypeEnv {
     scopes: Vec<HashMap<String, TType>>,
+    /// Per scope: the empty-array declarations, by their ordinal in the body.
+    ordinals: Vec<HashMap<String, usize>>,
+    next_ordinal: usize,
+    /// The type a later assignment gave each ordinal.
+    learned: HashMap<usize, TType>,
 }
 
 impl TypeEnv {
     fn new() -> Self {
         TypeEnv {
             scopes: vec![HashMap::new()],
+            ordinals: vec![HashMap::new()],
+            next_ordinal: 0,
+            learned: HashMap::new(),
+        }
+    }
+
+    /// A declaration with no annotation. An empty array takes the type an
+    /// earlier pass saw assigned to it. Every declaration takes an ordinal, so
+    /// that what one initializer types as does not renumber the others.
+    fn declare(&mut self, name: &str, init_type: &str) {
+        let ordinal = self.next_ordinal;
+        self.next_ordinal += 1;
+        if init_type != "<unknown>[]" {
+            self.define(name, init_type.to_string());
+            return;
+        }
+        let t = self.learned.get(&ordinal).cloned().unwrap_or_else(|| init_type.to_string());
+        self.define(name, t);
+        if let Some(top) = self.ordinals.last_mut() {
+            top.insert(name.to_string(), ordinal);
         }
     }
 
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.ordinals.push(HashMap::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
+        self.ordinals.pop();
     }
 
     fn define(&mut self, name: &str, t: TType) {
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name.to_string(), t);
+        }
+        if let Some(top) = self.ordinals.last_mut() {
+            top.remove(name);
         }
     }
 
@@ -472,16 +506,16 @@ impl TypeEnv {
         None
     }
 
-    /// How many bindings are empty arrays with no element type yet.
-    fn untyped_arrays(&self) -> usize {
-        self.scopes.iter().flat_map(|s| s.values()).filter(|t| *t == "<unknown>[]").count()
-    }
-
     /// Retype `name` in the scope that binds it.
     fn update(&mut self, name: &str, t: TType) {
-        if let Some(scope) = self.scopes.iter_mut().rev().find(|s| s.contains_key(name)) {
-            scope.insert(name.to_string(), t);
+        let i = self.scope_index_of(name);
+        if i < 0 {
+            return;
         }
+        if let Some(ordinal) = self.ordinals[i as usize].get(name) {
+            self.learned.insert(*ordinal, t.clone());
+        }
+        self.scopes[i as usize].insert(name.to_string(), t);
     }
 
     /// Index of the innermost scope binding `name`, or -1 if none does.
@@ -976,8 +1010,6 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_method(&mut self, method: &MethodNode) {
-        let mut env = TypeEnv::new();
-
         // Set current method location for diagnostics
         self.current_method_loc = Some(method.source_location.clone());
         self.current_declared_return = method
@@ -985,17 +1017,47 @@ impl<'a> TypeChecker<'a> {
             .as_ref()
             .map(|t| (method.name.clone(), type_node_to_ttype(t)));
 
-        // Reset affine tracking for this method
-        self.consumed_values.clear();
-        self.affine_aliases.clear();
+        // `let p = []` takes its element type from a later assignment. A use may
+        // come before that assignment in the text and after it at run time (a loop),
+        // so the body is checked again with the types the pass learned, until it
+        // learns none. Loops are not re-checked on their own: that is exponential
+        // in their nesting depth.
+        let mut learned = HashMap::new();
+        let error_count = self.errors.len();
+        let sink_count = self.return_type_sink.as_ref().map_or(0, Vec::len);
+        for pass in 1.. {
+            let known = learned.len();
+            let mut env = TypeEnv::new();
+            env.learned = std::mem::take(&mut learned);
 
-        // Add method params to env
-        for param in &method.params {
-            env.define(&param.name, type_node_to_ttype(&param.param_type));
+            // Reset affine tracking for this method
+            self.consumed_values.clear();
+            self.affine_aliases.clear();
+
+            // Add method params to env
+            for param in &method.params {
+                env.define(&param.name, type_node_to_ttype(&param.param_type));
+            }
+
+            self.current_return_types.clear();
+            self.check_statements(&method.body, &mut env);
+            learned = env.learned;
+            if learned.len() == known {
+                break;
+            }
+            if pass == MAX_TYPING_PASSES {
+                let msg = format!(
+                    "Method '{}': too many empty arrays are copied before they are assigned; assign each before it is copied",
+                    method.name
+                );
+                self.errors.push(Diagnostic::error(msg, Some(method.source_location.clone())));
+                break;
+            }
+            self.errors.truncate(error_count);
+            if let Some(sink) = self.return_type_sink.as_mut() {
+                sink.truncate(sink_count);
+            }
         }
-
-        self.current_return_types.clear();
-        self.check_statements(&method.body, &mut env);
         // N-511 reads the returned value types after the FE-F4 block takes them.
         let seen_return_types = self.current_return_types.clone();
 
@@ -1179,7 +1241,7 @@ terminal (no state mutation)",
                     env.define(name, declared_type.clone());
                     declared_type
                 } else {
-                    env.define(name, init_type.clone());
+                    env.declare(name, &init_type);
                     init_type
                 };
                 // Record affine alias so a subsequent consume of the
@@ -1220,7 +1282,10 @@ terminal (no state mutation)",
                 }
                 // `let p = []` has no element type until an array is assigned to it.
                 if let Expression::Identifier { name, .. } = target {
-                    if target_type == "<unknown>[]" && value_type.ends_with("[]") {
+                    if target_type == "<unknown>[]"
+                        && value_type != "<unknown>[]"
+                        && value_type.ends_with("[]")
+                    {
                         env.update(name, value_type);
                     }
                 }
@@ -1291,26 +1356,6 @@ terminal (no state mutation)",
                 // what catches an unknown name on the `--ir`-adjacent paths
                 // that skip validation.
                 self.check_statement(update, env);
-                // A use may come before, in the text, the assignment that types an empty
-                // local: a loop body is checked silently until it types no further local,
-                // so the real pass sees what a later iteration sees.
-                let mut untyped = env.untyped_arrays();
-                while untyped > 0 {
-                    let error_count = self.errors.len();
-                    let consumed = self.consumed_values.clone();
-                    let aliases = self.affine_aliases.clone();
-                    env.push_scope();
-                    self.check_statements(body, env);
-                    env.pop_scope();
-                    self.errors.truncate(error_count);
-                    self.consumed_values = consumed;
-                    self.affine_aliases = aliases;
-                    let left = env.untyped_arrays();
-                    if left == untyped {
-                        break;
-                    }
-                    untyped = left;
-                }
                 // F-110: the body runs once per iteration; see
                 // `repeating_loop_scopes`.
                 if repeats {

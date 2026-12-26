@@ -5,6 +5,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -247,15 +248,42 @@ public final class Typecheck {
     private static final class Env {
         private final Deque<Map<String, String>> scopes = new ArrayDeque<>();
 
+        /** Per scope: the empty-array declarations, by ordinal in the body. */
+        private final Deque<Map<String, Integer>> ordinals = new ArrayDeque<>();
+        private int nextOrdinal = 0;
+        /** The type a later assignment gave each ordinal. */
+        private final Map<Integer, String> learned;
+
         Env() {
-            scopes.push(new HashMap<>());
+            this(new HashMap<>());
         }
 
-        void push() { scopes.push(new HashMap<>()); }
-        void pop() { scopes.pop(); }
+        Env(Map<Integer, String> learned) {
+            this.learned = learned;
+            push();
+        }
+
+        void push() { scopes.push(new HashMap<>()); ordinals.push(new HashMap<>()); }
+        void pop() { scopes.pop(); ordinals.pop(); }
 
         void define(String name, String type) {
             scopes.peek().put(name, type);
+            ordinals.peek().remove(name);
+        }
+
+        /**
+         * A declaration with no annotation. An empty array takes the type an
+         * earlier pass saw assigned to it. Every declaration takes an ordinal,
+         * so that what one initializer types as does not renumber the others.
+         */
+        void declare(String name, String initType) {
+            int ordinal = nextOrdinal++;
+            if (!"<unknown>[]".equals(initType)) {
+                define(name, initType);
+                return;
+            }
+            define(name, learned.getOrDefault(ordinal, initType));
+            ordinals.peek().put(name, ordinal);
         }
 
         /** Lookup; returns {@code null} if not found. */
@@ -268,16 +296,15 @@ public final class Typecheck {
             return null;
         }
 
-        /** How many bindings are empty arrays with no element type yet. */
-        long untypedArrays() {
-            return scopes.stream().flatMap(s -> s.values().stream()).filter("<unknown>[]"::equals).count();
-        }
-
         /** Retype {@code name} in the scope that binds it. */
         void update(String name, String type) {
+            Iterator<Map<String, Integer>> ords = ordinals.iterator();
             for (Map<String, String> scope : scopes) {
+                Map<String, Integer> ordinalsHere = ords.next();
                 if (scope.containsKey(name)) {
                     scope.put(name, type);
+                    Integer ordinal = ordinalsHere.get(name);
+                    if (ordinal != null) learned.put(ordinal, type);
                     return;
                 }
             }
@@ -709,19 +736,39 @@ public final class Typecheck {
         }
 
         /** The body of {@code m} in a fresh environment of its parameters. */
+        // A pass types the locals assigned so far, so only a copy that comes before
+        // the assignment costs another. The cap keeps checking linear in source size.
+        private static final int MAX_TYPING_PASSES = 16;
+
+        // `let p = []` takes its element type from a later assignment. A use may
+        // come before that assignment in the text and after it at run time (a loop),
+        // so the body is checked again with the types the pass learned, until it
+        // learns none. Loops are not re-checked on their own: that is exponential
+        // in their nesting depth.
         private void checkMethodBody(MethodNode m) {
             currentMethodLoc = m.sourceLocation();
-            consumed = new HashMap<>();
-            affineAliases = new HashMap<>();
-            Env env = new Env();
-            for (ParamNode p : m.params()) {
-                env.define(p.name(), typeToString(p.type()));
-            }
+            Map<Integer, String> learned = new HashMap<>();
+            int errorCount = errors.size();
             MethodNode prevMethod = currentMethod;
             currentMethod = m;
-            currentReturnTypes = new ArrayList<>();
             try {
-                checkStatements(m.body(), env);
+                for (int pass = 1; ; pass++) {
+                    int known = learned.size();
+                    consumed = new HashMap<>();
+                    affineAliases = new HashMap<>();
+                    Env env = new Env(learned);
+                    for (ParamNode p : m.params()) {
+                        env.define(p.name(), typeToString(p.type()));
+                    }
+                    currentReturnTypes = new ArrayList<>();
+                    checkStatements(m.body(), env);
+                    if (learned.size() == known) break;
+                    if (pass == MAX_TYPING_PASSES) {
+                        errors.add(format("Method '" + m.name() + "': too many empty arrays are copied before they are assigned; assign each before it is copied", m.sourceLocation()));
+                        break;
+                    }
+                    errors.subList(errorCount, errors.size()).clear();
+                }
             } finally {
                 currentMethod = prevMethod;
             }
@@ -913,7 +960,7 @@ public final class Typecheck {
                     env.define(v.name(), declared);
                     declType = declared;
                 } else {
-                    env.define(v.name(), initType);
+                    env.declare(v.name(), initType);
                     declType = initType;
                 }
                 // Affine alias tracking — 2026-04-30 audit F6.
@@ -946,7 +993,7 @@ public final class Typecheck {
                 }
                 // `let p = []` has no element type until an array is assigned to it.
                 if (a.target() instanceof Identifier id && "<unknown>[]".equals(targetType)
-                    && valueType.endsWith("[]")) {
+                    && !"<unknown>[]".equals(valueType) && valueType.endsWith("[]")) {
                     env.update(id.name(), valueType);
                 }
             } else if (s instanceof IfStatement i) {
@@ -1011,23 +1058,6 @@ public final class Typecheck {
                 // a unit-step advance; this is the type-level half of the same guard.
                 if (f.update() != null) {
                     checkStatement(f.update(), env);
-                }
-                // A use may come before, in the text, the assignment that types an empty
-                // local: a loop body is checked silently until it types no further local,
-                // so the real pass sees what a later iteration sees.
-                for (long untyped = env.untypedArrays(); untyped > 0; ) {
-                    int errorCount = errors.size();
-                    Map<String, Boolean> consumedBeforePass = new HashMap<>(consumed);
-                    Map<String, List<String>> aliasesBeforePass = new HashMap<>(affineAliases);
-                    env.push();
-                    checkStatements(f.body(), env);
-                    env.pop();
-                    errors.subList(errorCount, errors.size()).clear();
-                    consumed = consumedBeforePass;
-                    affineAliases = aliasesBeforePass;
-                    long left = env.untypedArrays();
-                    if (left == untyped) break;
-                    untyped = left;
                 }
                 // F-110: the body runs once per iteration; see repeatingLoopScopes.
                 if (repeats) repeatingLoopScopes.push(loopScope);

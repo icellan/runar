@@ -508,26 +508,60 @@ func IsByteStringFamilyType(t string) bool { return isByteFamily(t) }
 // Type environment
 // ---------------------------------------------------------------------------
 
+// A pass types the locals assigned so far, so only a copy that comes before
+// the assignment costs another. The cap keeps checking linear in source size.
+const maxTypingPasses = 16
+
 type typeEnv struct {
 	scopes []map[string]string
+	// ordinals: per scope, the empty-array declarations by their ordinal in the
+	// body. learned maps an ordinal to the type a later assignment gave.
+	ordinals    []map[string]int
+	nextOrdinal int
+	learned     map[int]string
 }
 
 func newTypeEnv() *typeEnv {
-	return &typeEnv{scopes: []map[string]string{make(map[string]string)}}
+	return &typeEnv{
+		scopes:   []map[string]string{make(map[string]string)},
+		ordinals: []map[string]int{make(map[string]int)},
+		learned:  make(map[int]string),
+	}
 }
 
 func (e *typeEnv) pushScope() {
 	e.scopes = append(e.scopes, make(map[string]string))
+	e.ordinals = append(e.ordinals, make(map[string]int))
 }
 
 func (e *typeEnv) popScope() {
 	if len(e.scopes) > 0 {
 		e.scopes = e.scopes[:len(e.scopes)-1]
+		e.ordinals = e.ordinals[:len(e.ordinals)-1]
 	}
 }
 
 func (e *typeEnv) define(name, typ string) {
 	e.scopes[len(e.scopes)-1][name] = typ
+	delete(e.ordinals[len(e.ordinals)-1], name)
+}
+
+// declare binds a declaration with no annotation. An empty array takes the type
+// an earlier pass saw assigned to it. Every declaration takes an ordinal, so
+// that what one initializer types as does not renumber the others.
+func (e *typeEnv) declare(name, initType string) {
+	ordinal := e.nextOrdinal
+	e.nextOrdinal++
+	if initType != "<unknown>[]" {
+		e.define(name, initType)
+		return
+	}
+	typ, ok := e.learned[ordinal]
+	if !ok {
+		typ = initType
+	}
+	e.define(name, typ)
+	e.ordinals[len(e.ordinals)-1][name] = ordinal
 }
 
 func (e *typeEnv) lookup(name string) (string, bool) {
@@ -539,23 +573,13 @@ func (e *typeEnv) lookup(name string) (string, bool) {
 	return "", false
 }
 
-// untypedArrays counts the bindings that are empty arrays with no element type yet.
-func (e *typeEnv) untypedArrays() int {
-	n := 0
-	for _, scope := range e.scopes {
-		for _, t := range scope {
-			if t == "<unknown>[]" {
-				n++
-			}
-		}
-	}
-	return n
-}
-
 // update retypes name in the scope that binds it.
 func (e *typeEnv) update(name, typ string) {
 	if i := e.scopeIndexOf(name); i >= 0 {
 		e.scopes[i][name] = typ
+		if ordinal, ok := e.ordinals[i][name]; ok {
+			e.learned[ordinal] = typ
+		}
 	}
 }
 
@@ -1074,22 +1098,41 @@ func (tc *typeChecker) checkConstructor() {
 }
 
 func (tc *typeChecker) checkMethod(method MethodNode) {
-	env := newTypeEnv()
-
 	// Set current method location for diagnostics
 	tc.currentMethodLoc = &method.SourceLocation
 	tc.currentMethod = &method
 
-	// Reset affine tracking for this method
-	tc.consumedValues = make(map[string]bool)
-	tc.affineAliases = make(map[string][]string)
+	// `let p = []` takes its element type from a later assignment. A use may
+	// come before that assignment in the text and after it at run time (a loop),
+	// so the body is checked again with the types the pass learned, until it
+	// learns none. Loops are not re-checked on their own: that is exponential
+	// in their nesting depth.
+	learned := make(map[int]string)
+	errorCount := len(tc.errors)
+	for pass := 1; ; pass++ {
+		known := len(learned)
+		env := newTypeEnv()
+		env.learned = learned
 
-	for _, param := range method.Params {
-		env.define(param.Name, typeNodeToString(param.Type))
+		// Reset affine tracking for this method
+		tc.consumedValues = make(map[string]bool)
+		tc.affineAliases = make(map[string][]string)
+
+		for _, param := range method.Params {
+			env.define(param.Name, typeNodeToString(param.Type))
+		}
+
+		tc.currentReturnTypes = nil
+		tc.checkStatements(method.Body, env)
+		if len(learned) == known {
+			break
+		}
+		if pass == maxTypingPasses {
+			tc.addErrorWithLoc("Method '"+method.Name+"': too many empty arrays are copied before they are assigned; assign each before it is copied", &method.SourceLocation)
+			break
+		}
+		tc.errors = tc.errors[:errorCount]
 	}
-
-	tc.currentReturnTypes = nil
-	tc.checkStatements(method.Body, env)
 
 	// D12 FE-F4: an undeclared private return type is inferred by unifying the
 	// returned values. Values that do not unify used to be typed by the FIRST
@@ -1251,7 +1294,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 			env.define(s.Name, declType)
 		} else {
 			declType = initType
-			env.define(s.Name, initType)
+			env.declare(s.Name, initType)
 		}
 		// Record affine alias when the new local is affine-typed and
 		// its initializer is itself an affine origin (param or
@@ -1284,7 +1327,7 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 			tc.addError(fmt.Sprintf("type '%s' is not assignable to type '%s'", valueType, targetType))
 		}
 		// `let p = []` has no element type until an array is assigned to it.
-		if id, ok := s.Target.(Identifier); ok && targetType == "<unknown>[]" && strings.HasSuffix(valueType, "[]") {
+		if id, ok := s.Target.(Identifier); ok && targetType == "<unknown>[]" && valueType != "<unknown>[]" && strings.HasSuffix(valueType, "[]") {
 			env.update(id.Name, valueType)
 		}
 
@@ -1335,28 +1378,6 @@ func (tc *typeChecker) checkStatement(stmt Statement, env *typeEnv) {
 		// restricts the clause to a unit-step advance; this is the type-level
 		// half of the same guard.
 		tc.checkStatement(s.Update, env)
-		// A use may come before, in the text, the assignment that types an empty
-		// local: a loop body is checked silently until it types no further local,
-		// so the real pass sees what a later iteration sees.
-		for untyped := env.untypedArrays(); untyped > 0; {
-			errorCount := len(tc.errors)
-			consumed := make(map[string]bool, len(tc.consumedValues))
-			for k, v := range tc.consumedValues {
-				consumed[k] = v
-			}
-			aliases := tc.snapshotAffineAliases()
-			env.pushScope()
-			tc.checkStatements(s.Body, env)
-			env.popScope()
-			tc.errors = tc.errors[:errorCount]
-			tc.consumedValues = consumed
-			tc.affineAliases = aliases
-			left := env.untypedArrays()
-			if left == untyped {
-				break
-			}
-			untyped = left
-		}
 		// F-110: the body runs once per iteration; see repeatingLoopScopes.
 		if repeats {
 			tc.repeatingLoopScopes = append(tc.repeatingLoopScopes, loopScope)

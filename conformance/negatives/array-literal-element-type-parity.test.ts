@@ -394,3 +394,94 @@ describe('a loop that reads an empty local before assigning it (seven tiers)', (
     expectOneScript(put('ts', ts(`let p = []; let q = []; ${loop('q = p; p = [this.pk];')} ${checkQ}`)));
   }, 900_000);
 });
+
+// The re-check that types such a local must not repeat per loop: nested loops
+// re-checked each on their own take 2^depth passes. 2^100 does not finish.
+describe('100 nested loops around an empty local (seven tiers)', () => {
+  const nested = (innermost: string) => {
+    let body = innermost;
+    for (let i = 99; i >= 0; i--) body = `for (let i${i} = 0n; i${i} < 1n; i${i}++) { ${body} }`;
+    return ts(`let p = []; let q = []; ${body} ${checkQ}`);
+  };
+
+  /** Each tier answers within the bound; a compiler start-up is well under it. */
+  function expectInTime(file: string, verdict: 'accepted' | 'rejected'): void {
+    const got = Object.fromEntries(TIERS.map((t) => {
+      const start = Date.now();
+      const r = judge(t, file);
+      const ms = Date.now() - start;
+      return [t.id, ms < 30_000 ? r.verdict : `${r.verdict} after ${ms} ms`];
+    }));
+    expect(got).toEqual(all(verdict));
+  }
+
+  it('never assigned', () => {
+    // 0-of-N multisig: refused at stack lowering, after the type check.
+    expectInTime(put('ts', nested('q = p;')), 'rejected');
+  }, 900_000);
+
+  it('assigned in the innermost body, after the use', () => {
+    expectInTime(put('ts', nested('q = p; p = [x];')), 'rejected');
+  }, 900_000);
+
+  it('assigned a key', () => {
+    expectInTime(put('ts', nested('p = [this.pk]; q = p;')), 'accepted');
+  }, 900_000);
+});
+
+// What a pass learns is keyed by declaration. A declaration stops being an
+// empty array once an earlier local is typed, which must not renumber the rest.
+describe('several empty locals feeding each other (seven tiers)', () => {
+  const keys = 'r = [this.pk]; assert(checkMultiSig([s1], r));';
+  const ACCEPTED: [string, string, string?][] = [
+    ['a copy between them', `let p = []; let q = p; let r = []; q = [x]; p = [x]; ${keys}`],
+    ['a const copy between them', `let p = []; const q = p; let r = []; p = [x]; ${keys}`],
+  ];
+  for (const [name, body, helpers] of ACCEPTED) {
+    it(`accepts: ${name}`, () => {
+      expectOneScript(put('ts', ts(body, helpers)));
+    }, 900_000);
+  }
+
+  // Stack lowering cannot place these two; reaching it shows the type check
+  // passed.
+  const LOWERING: [string, string, string?][] = [
+    ['a ternary between them', `let p = []; let q = x > 0n ? p : p; let r = []; q = [x]; p = [x]; ${keys}`],
+    ['a helper result between them', `let p = []; let q = this.e(); let r = []; q = [x]; p = [x]; ${keys}`, '  private e() { return []; }'],
+  ];
+  for (const [name, body, helpers] of LOWERING) {
+    it(`type-checks: ${name}`, () => {
+      expectRefused(put('ts', ts(body, helpers)), 'is not on the stack');
+    }, 900_000);
+  }
+});
+
+// Each pass over a method types the locals assigned before they are read, so a
+// chain of copies written backwards costs a pass per link. The passes are
+// capped: without the cap, a few thousand such locals take minutes.
+describe('a backward chain of empty locals (seven tiers)', () => {
+  const chain = (k: number) => {
+    const decls = Array.from({ length: k + 1 }, (_, i) => `let a${i} = [];`).join(' ');
+    const copies = Array.from({ length: k }, (_, i) => `a${k - i} = a${k - i - 1};`).join(' ');
+    return ts(`${decls} ${copies} a0 = [this.pk]; assert(checkMultiSig([s1], a0));`);
+  };
+  const TOO_MANY = "Method 'go': too many empty arrays are copied before they are assigned";
+
+  it('accepts a short one', () => {
+    expectOneScript(put('ts', chain(14)));
+  }, 900_000);
+
+  it('refuses one longer than the cap', () => {
+    expectRefused(put('ts', chain(15)), TOO_MANY);
+  }, 900_000);
+
+  it('refuses a long one without taking quadratic time', () => {
+    const file = put('ts', chain(1000));
+    for (const t of TIERS) {
+      const start = Date.now();
+      const r = judge(t, file);
+      expect([t.id, r.verdict, r.diag.includes(TOO_MANY)]).toEqual([t.id, 'rejected', true]);
+      expect(Date.now() - start).toBeLessThan(30_000);
+    }
+  }, 900_000);
+});

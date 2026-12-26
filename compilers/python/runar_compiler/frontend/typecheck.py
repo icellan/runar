@@ -6,6 +6,8 @@ Direct port of ``compilers/go/frontend/typecheck.go``.
 
 from __future__ import annotations
 
+import itertools
+
 from dataclasses import dataclass, field
 
 from runar_compiler.frontend.ast_nodes import (
@@ -780,21 +782,46 @@ def is_byte_family(t: str) -> bool:
 # Type environment
 # ---------------------------------------------------------------------------
 
+# A pass types the locals assigned so far, so only a copy that comes before
+# the assignment costs another. The cap keeps checking linear in source size.
+_MAX_TYPING_PASSES = 16
+
+
 class _TypeEnv:
     """Scoped type environment with push/pop semantics."""
 
-    def __init__(self) -> None:
+    def __init__(self, learned: dict[int, str] | None = None) -> None:
         self._scopes: list[dict[str, str]] = [{}]
+        # Per scope: the empty-array declarations, by ordinal in the body.
+        self._ordinals: list[dict[str, int]] = [{}]
+        self._next_ordinal = 0
+        # The type a later assignment gave each ordinal.
+        self.learned: dict[int, str] = {} if learned is None else learned
+
+    def declare(self, name: str, init_type: str) -> None:
+        """A declaration with no annotation. An empty array takes the type an
+        earlier pass saw assigned to it. Every declaration takes an ordinal, so
+        that what one initializer types as does not renumber the others."""
+        ordinal = self._next_ordinal
+        self._next_ordinal += 1
+        if init_type != "<unknown>[]":
+            self.define(name, init_type)
+            return
+        self.define(name, self.learned.get(ordinal, init_type))
+        self._ordinals[-1][name] = ordinal
 
     def push_scope(self) -> None:
         self._scopes.append({})
+        self._ordinals.append({})
 
     def pop_scope(self) -> None:
         if self._scopes:
             self._scopes.pop()
+            self._ordinals.pop()
 
     def define(self, name: str, typ: str) -> None:
         self._scopes[-1][name] = typ
+        self._ordinals[-1].pop(name, None)
 
     def lookup(self, name: str) -> tuple[str, bool]:
         for scope in reversed(self._scopes):
@@ -802,15 +829,13 @@ class _TypeEnv:
                 return scope[name], True
         return "", False
 
-    def untyped_arrays(self) -> int:
-        """How many bindings are empty arrays with no element type yet."""
-        return sum(t == "<unknown>[]" for s in self._scopes for t in s.values())
-
     def update(self, name: str, typ: str) -> None:
         """Retype ``name`` in the scope that binds it."""
         i = self.scope_index_of(name)
         if i >= 0:
             self._scopes[i][name] = typ
+            if name in self._ordinals[i]:
+                self.learned[self._ordinals[i][name]] = typ
 
     def scope_index_of(self, name: str) -> int:
         """Index of the innermost scope binding ``name``, or -1 if none does."""
@@ -1161,21 +1186,44 @@ class _TypeChecker:
         return self._side_effects.get(name) or MethodEffects()
 
     def check_method(self, method: MethodNode) -> None:
-        env = _TypeEnv()
         self._current_method = method
 
         # Set current method location for diagnostics
         self._current_method_loc = method.source_location
 
-        # Reset affine tracking
-        self.consumed_values = {}
-        self.affine_aliases = {}
+        # `let p = []` takes its element type from a later assignment. A use may
+        # come before that assignment in the text and after it at run time (a loop),
+        # so the body is checked again with the types the pass learned, until it
+        # learns none. Loops are not re-checked on their own: that is exponential
+        # in their nesting depth.
+        learned: dict[int, str] = {}
+        error_count = len(self.errors)
+        sink_count = len(self._return_type_sink or [])
+        for typing_pass in itertools.count(1):
+            known = len(learned)
+            env = _TypeEnv(learned)
 
-        for param in method.params:
-            env.define(param.name, _type_node_to_string(param.type))
+            # Reset affine tracking
+            self.consumed_values = {}
+            self.affine_aliases = {}
 
-        self._current_return_types = []
-        self._check_statements(method.body, env)
+            for param in method.params:
+                env.define(param.name, _type_node_to_string(param.type))
+
+            self._current_return_types = []
+            self._check_statements(method.body, env)
+            if len(learned) == known:
+                break
+            if typing_pass == _MAX_TYPING_PASSES:
+                self.errors.append(Diagnostic(
+                    message=f"Method '{method.name}': too many empty arrays are copied before they are assigned; assign each before it is copied",
+                    severity=Severity.ERROR,
+                    loc=method.source_location,
+                ))
+                break
+            del self.errors[error_count:]
+            if self._return_type_sink is not None:
+                del self._return_type_sink[sink_count:]
 
         # D12 FE-F4: an undeclared private return type is inferred by unifying
         # the returned values. Values that do not unify used to be typed by
@@ -1341,7 +1389,7 @@ class _TypeChecker:
                 env.define(stmt.name, declared_type)
                 decl_type = declared_type
             else:
-                env.define(stmt.name, init_type)
+                env.declare(stmt.name, init_type)
                 decl_type = init_type
             # Record affine alias when the new local is affine-typed
             # and its initializer is itself an affine origin
@@ -1378,7 +1426,7 @@ class _TypeChecker:
                 )
             # `let p = []` has no element type until an array is assigned to it.
             if (isinstance(stmt.target, Identifier) and target_type == "<unknown>[]"
-                    and value_type.endswith("[]")):
+                    and value_type != "<unknown>[]" and value_type.endswith("[]")):
                 env.update(stmt.target.name, value_type)
 
         elif isinstance(stmt, IfStmt):
@@ -1424,24 +1472,6 @@ class _TypeChecker:
             # validator.py separately restricts the clause to a unit-step
             # advance; this is the type-level half of the same guard.
             self._check_statement(stmt.update, env)
-            # A use may come before, in the text, the assignment that types an empty
-            # local: a loop body is checked silently until it types no further local,
-            # so the real pass sees what a later iteration sees.
-            untyped = env.untyped_arrays()
-            while untyped > 0:
-                error_count = len(self.errors)
-                consumed = dict(self.consumed_values)
-                aliases = dict(self.affine_aliases)
-                env.push_scope()
-                self._check_statements(stmt.body, env)
-                env.pop_scope()
-                del self.errors[error_count:]
-                self.consumed_values = consumed
-                self.affine_aliases = aliases
-                left = env.untyped_arrays()
-                if left == untyped:
-                    break
-                untyped = left
             # F-110: the body runs once per iteration; see
             # ``_repeating_loop_scopes``.
             if repeats:
