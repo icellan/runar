@@ -536,6 +536,24 @@ const InlineTask = struct {
     prev_in_inlined_helper: bool = false,
     /// F-0032: the caller's `live_at_end`, cleared while the body lowers.
     prev_live_at_end: ?*const std.StringHashMapUnmanaged(usize) = null,
+    /// The caller's array metadata while the body lowers: the helper's arrays
+    /// and the caller's share no names either way.
+    prev_arrays: ?struct {
+        elements: std.StringHashMapUnmanaged([]const []const u8),
+        lengths: std.StringHashMapUnmanaged(usize),
+    } = null,
+
+    fn restoreArrays(t: *InlineTask) void {
+        const prev = t.prev_arrays orelse return;
+        const self = t.ctx;
+        var it = self.array_elements.valueIterator();
+        while (it.next()) |elems| self.allocator.free(elems.*);
+        self.array_elements.deinit(self.allocator);
+        self.array_lengths.deinit(self.allocator);
+        self.array_elements = prev.elements;
+        self.array_lengths = prev.lengths;
+        t.prev_arrays = null;
+    }
 
     fn step(t: *InlineTask) LowerError!?LowerTask {
         if (!t.body_lowered) {
@@ -550,8 +568,12 @@ const InlineTask = struct {
             t.ctx.in_inlined_helper = true;
             t.prev_live_at_end = t.ctx.live_at_end;
             t.ctx.live_at_end = null;
+            t.prev_arrays = .{ .elements = t.ctx.array_elements, .lengths = t.ctx.array_lengths };
+            t.ctx.array_elements = .empty;
+            t.ctx.array_lengths = .empty;
             return .{ .bindings = try BindingsTask.start(t.ctx, t.method.body, false, null) };
         }
+        t.restoreArrays();
         t.ctx.live_at_end = t.prev_live_at_end;
         t.ctx.in_inlined_helper = t.prev_in_inlined_helper;
         t.ctx.declared_arm = t.prev_declared_arm;
@@ -562,6 +584,7 @@ const InlineTask = struct {
 
     fn destroy(t: *InlineTask) void {
         const self = t.ctx;
+        t.restoreArrays();
         if (self.outer_protected_refs == @as(?*const std.StringHashMapUnmanaged(void), &t.protected)) {
             self.outer_protected_refs = t.prev_protected;
         }
@@ -623,6 +646,8 @@ const IfTask = struct {
             },
             else => {
                 try t.parent.lowerIfTail(t);
+                try t.parent.forgetArmArrays(t.ie.then_bindings);
+                try t.parent.forgetArmArrays(t.ie.else_bindings orelse &.{});
                 return null;
             },
         }
@@ -942,6 +967,9 @@ const LowerCtx = struct {
     /// like checkMultiSig can bring each element to TOS at the use site.
     /// Mirrors TS `arrayElements` in `05-stack-lower.ts`.
     array_elements: std.StringHashMapUnmanaged([]const []const u8),
+    /// Element slices dropped from `array_elements`. Freed with the context, not
+    /// before: a `LoopTask`'s snapshot may still borrow them.
+    retired_elements: std.ArrayListUnmanaged([]const []const u8) = .empty,
     owned_push_data: std.ArrayListUnmanaged([]u8),
     scope_bindings: []const types.ANFBinding,
     copy_ref_aliases: bool,
@@ -1046,6 +1074,8 @@ const LowerCtx = struct {
             self.allocator.free(entry.value_ptr.*);
         }
         self.array_elements.deinit(self.allocator);
+        for (self.retired_elements.items) |elems| self.allocator.free(elems);
+        self.retired_elements.deinit(self.allocator);
         for (self.owned_push_data.items) |data| self.allocator.free(data);
         self.owned_push_data.deinit(self.allocator);
         self.updated_props.deinit(self.allocator);
@@ -1936,6 +1966,13 @@ const LowerCtx = struct {
     // Last-use analysis
     // ========================================================================
 
+    /// The name an `@ref:<name>` load_const reads.
+    fn refTarget(value: types.ANFValue) ?[]const u8 {
+        if (value != .load_const or value.load_const.value != .string) return null;
+        const s = value.load_const.value.string;
+        return if (std.mem.startsWith(u8, s, "@ref:")) s[5..] else null;
+    }
+
     /// `computeLastUses` seeded with the array_literal metadata of an
     /// ENCLOSING scope (F-081): an if-arm or loop body can consume an array
     /// declared before it, and its own bindings do not contain that
@@ -1960,35 +1997,21 @@ const LowerCtx = struct {
                 try array_elems.put(self.allocator, entry.key_ptr.*, entry.value_ptr.*);
             }
         }
-        for (bindings) |binding| {
-            switch (binding.value) {
-                .array_literal => |al| {
-                    try array_elems.put(self.allocator, binding.name, al.elements);
-                },
-                // F-081: `const sigs = [a, b]` lowers to `t = array_literal`
-                // plus the alias `sigs = @ref:t`, and checkMultiSig reads the
-                // ALIAS. Without following it the elements got no last-use at
-                // all and were consumed at the first checkMultiSig, so a
-                // second read failed.
-                .load_const => |lc| switch (lc.value) {
-                    .string => |str| {
-                        if (std.mem.startsWith(u8, str, "@ref:")) {
-                            if (array_elems.get(str[5..])) |elems| {
-                                try array_elems.put(self.allocator, binding.name, elems);
-                            }
-                        }
-                    },
-                    else => {},
-                },
-                else => {},
-            }
-        }
+        // Followed in binding order: a name bound to a second array keeps the
+        // first one's elements alive for the reads before that.
         for (bindings, 0..) |binding, idx| {
             // array_literal is metadata-only — do NOT advance its elements'
             // last-use to here; defer to the array's consumer.
-            switch (binding.value) {
-                .array_literal => continue,
-                else => {},
+            if (binding.value == .array_literal) {
+                try array_elems.put(self.allocator, binding.name, binding.value.array_literal.elements);
+                continue;
+            }
+            // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus
+            // the alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS.
+            // Without following it the elements got no last-use at all and were
+            // consumed at the first checkMultiSig, so a second read failed.
+            if (refTarget(binding.value)) |target| {
+                if (array_elems.get(target)) |elems| try array_elems.put(self.allocator, binding.name, elems);
             }
             try self.scanValueForRefs(binding.value, idx, &array_elems);
         }
@@ -2109,11 +2132,12 @@ const LowerCtx = struct {
                     try self.putLastUseExpanding(ado.script_bytes, idx, array_elems);
                 }
             },
-            .array_literal => {
-                // array_literal is metadata-only — skip; computeLastUses
-                // pre-screens these out so scanValueForRefs never receives a
-                // top-level array_literal, and nested ones (if-branches etc.)
-                // are similarly metadata-only.
+            .array_literal => |al| {
+                // Only a literal nested in an arm or a loop body gets here
+                // (computeLastUses skips the ones of its own sequence). Its
+                // consumer is in that block too, but reads it through a name
+                // this scope does not know, so the block needs the elements.
+                for (al.elements) |e| try self.putLastUseExpanding(e, idx, array_elems);
             },
             .raw_script => {
                 // Opaque byte span — no SSA operand refs. Stack effect is
@@ -2145,6 +2169,9 @@ const LowerCtx = struct {
     /// private call, an if, a loop) returns the task that does so instead, for
     /// the caller to run (N-264). Otherwise returns null.
     fn lowerBindingTask(self: *LowerCtx, binding: types.ANFBinding) LowerError!?LowerTask {
+        const binds_array = binding.value == .array_literal or
+            (if (refTarget(binding.value)) |target| self.array_elements.contains(target) else false);
+        try self.forgetArrays(binding.name, binds_array);
         switch (binding.value) {
             .add_output => |ao| try self.lowerAddOutput(binding.name, ao),
             .add_raw_output => |aro| try self.lowerAddRawOutput(binding.name, aro),
@@ -2255,7 +2282,48 @@ const LowerCtx = struct {
         // the lifetime contract local).
         const copy = try self.allocator.alloc([]const u8, elements.len);
         @memcpy(copy, elements);
-        try self.array_elements.put(self.allocator, bind_name, copy);
+        try self.setArrayElements(bind_name, copy);
+    }
+
+    /// Record `elems` (owned by this context from here on) as the elements of
+    /// `name`.
+    fn setArrayElements(self: *LowerCtx, name: []const u8, elems: []const []const u8) !void {
+        if (try self.array_elements.fetchPut(self.allocator, name, elems)) |old| {
+            try self.retired_elements.append(self.allocator, old.value);
+        }
+    }
+
+    /// `name` is bound again, here or in an arm of a conditional that just
+    /// ended: an array holding it as an element now names the wrong value, and
+    /// an array called `name` is gone unless this binding replaces it
+    /// (`binds_array`). Pass 4 never leaves such an array to be read; if one is,
+    /// the read is refused.
+    fn forgetArrays(self: *LowerCtx, name: []const u8, binds_array: bool) !void {
+        var gone: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer gone.deinit(self.allocator);
+        var it = self.array_elements.iterator();
+        while (it.next()) |entry| {
+            const same = !binds_array and std.mem.eql(u8, entry.key_ptr.*, name);
+            const holds = for (entry.value_ptr.*) |e| {
+                if (std.mem.eql(u8, e, name)) break true;
+            } else false;
+            if (same or holds) try gone.append(self.allocator, entry.key_ptr.*);
+        }
+        for (gone.items) |array| {
+            try self.retired_elements.append(self.allocator, self.array_elements.fetchRemove(array).?.value);
+            _ = self.array_lengths.remove(array);
+        }
+    }
+
+    /// `forgetArrays` for every name an arm of a conditional that just ended
+    /// binds.
+    fn forgetArmArrays(self: *LowerCtx, arm: []const types.ANFBinding) !void {
+        if (self.array_elements.count() == 0) return;
+        var names: std.StringHashMapUnmanaged(void) = .empty;
+        defer names.deinit(self.allocator);
+        try collectDeepBindingNames(self.allocator, arm, &names);
+        var it = names.keyIterator();
+        while (it.next()) |name| try self.forgetArrays(name.*, false);
     }
 
     // ========================================================================
@@ -2564,7 +2632,7 @@ const LowerCtx = struct {
                     if (self.array_elements.get(ref_name)) |elems| {
                         const copy = try self.allocator.alloc([]const u8, elems.len);
                         @memcpy(copy, elems);
-                        try self.array_elements.put(self.allocator, bind_name, copy);
+                        try self.setArrayElements(bind_name, copy);
                         if (self.array_lengths.get(ref_name)) |len| {
                             try self.array_lengths.put(self.allocator, bind_name, len);
                         }
@@ -7757,9 +7825,8 @@ const LowerCtx = struct {
         // ELEMENTS are the stack slots. Protecting the array name protects
         // nothing, so the first iteration consumed the elements and the
         // second failed. Protect the elements themselves. The snapshot's
-        // slices are borrowed from `self.array_elements`, which only grows
-        // while the body lowers (an overwrite would free a body-local copy,
-        // never one of these outer entries).
+        // slices are borrowed from `self.array_elements`; one that is dropped
+        // while the body lowers stays allocated (see `retired_elements`).
         t.outer_arrays = try self.array_elements.clone(self.allocator);
         const outer_arrays = &t.outer_arrays;
         {

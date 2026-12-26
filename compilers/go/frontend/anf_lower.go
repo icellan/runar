@@ -261,6 +261,7 @@ func lowerMethods(contract *ContractNode) []ir.ANFMethod {
 	ctorCtx := newLowerCtxWithEffects(contract, sideEffects)
 	ctorCtx.liftUntrustedInputs = true
 	ctorCtx.setMethodParamTypes(contract.Constructor.Params)
+	ctorCtx.arrayPlan = planArrayLocals(contract.Constructor.Body, nil)
 	ctorCtx.lowerStatements(contract.Constructor.Body)
 	result = append(result, ir.ANFMethod{
 		Name:     "constructor",
@@ -410,6 +411,7 @@ func lowerMethods(contract *ContractNode) []ir.ANFMethod {
 			}
 
 			// Lower the developer's method body
+			methodCtx.arrayPlan = planArrayLocals(method.Body, nil)
 			methodCtx.lowerStatements(method.Body)
 
 			// Determine state continuation type.
@@ -586,6 +588,7 @@ func lowerMethods(contract *ContractNode) []ir.ANFMethod {
 				emitEmbedAlwaysPreservation(methodCtx, embedFields)
 				embedInjected = true
 			}
+			methodCtx.arrayPlan = planArrayLocals(method.Body, nil)
 			methodCtx.lowerStatements(method.Body)
 			augmented := lowerParams(method.Params)
 			for i := range augmented {
@@ -681,6 +684,13 @@ type lowerCtx struct {
 	scopeRenames map[string]string
 	// N-046: source names of the loop variables in scope.
 	loopVars map[string]bool
+	// How the array locals of the body being lowered are bound, the array
+	// locals bound element by element (binding name -> element count), and the
+	// other array locals in scope, which have no stack slot. See
+	// array_locals.go.
+	arrayPlan      arrayLocalPlan
+	scalarArrays   map[string]int
+	slotlessArrays map[string]bool
 	currentSourceLoc  *ir.SourceLocation // Debug: source location to attach to emitted ANF bindings
 	// Param substitution stack used when inlining a private method's body
 	// directly into this context. Each entry on top is the active alias
@@ -1294,6 +1304,10 @@ type inlinedScopeState struct {
 	localNames    map[string]bool
 	localAliases  map[string]string
 	loopVars      map[string]bool
+
+	arrayPlan      arrayLocalPlan
+	scalarArrays   map[string]int
+	slotlessArrays map[string]bool
 }
 
 func copyBoolMap(m map[string]bool) map[string]bool {
@@ -1317,8 +1331,14 @@ func (ctx *lowerCtx) enterInlinedScope() inlinedScopeState {
 		localNames:    copyBoolMap(ctx.localNames),
 		localAliases:  aliases,
 		loopVars:      copyBoolMap(ctx.loopVars),
+
+		arrayPlan:      ctx.arrayPlan,
+		scalarArrays:   ctx.scalarArrays,
+		slotlessArrays: ctx.slotlessArrays,
 	}
 	ctx.scopeRenames = nil
+	ctx.scalarArrays = nil
+	ctx.slotlessArrays = nil
 	ctx.methodScope.inlinedBodies = append(ctx.methodScope.inlinedBodies, make(map[string]bool))
 	return saved
 }
@@ -1337,6 +1357,9 @@ func (ctx *lowerCtx) leaveInlinedScope(saved inlinedScopeState) {
 	ctx.localNames = saved.localNames
 	ctx.localAliases = saved.localAliases
 	ctx.loopVars = saved.loopVars
+	ctx.arrayPlan = saved.arrayPlan
+	ctx.scalarArrays = saved.scalarArrays
+	ctx.slotlessArrays = saved.slotlessArrays
 }
 
 // subContext creates a sub-context for nested blocks (if/else, loops).
@@ -1395,6 +1418,12 @@ func (ctx *lowerCtx) subContext() *lowerCtx {
 	for k := range ctx.loopVars {
 		sub.addLoopVar(k)
 	}
+	sub.arrayPlan = ctx.arrayPlan
+	sub.scalarArrays = make(map[string]int, len(ctx.scalarArrays))
+	for k, v := range ctx.scalarArrays {
+		sub.scalarArrays[k] = v
+	}
+	sub.slotlessArrays = copyBoolMap(ctx.slotlessArrays)
 	// Deep-copy the inlined-param alias stack. inlinePrivateMethodCall pushes
 	// the caller's arg refs on the CURRENT context before lowering the private
 	// body; without this, an if/for/ternary inside that body would lower with
@@ -1644,11 +1673,26 @@ func stmtSourceLoc(stmt Statement) *ir.SourceLocation {
 // Lower the init expression, register the variable as local, then emit
 // a named binding that aliases the variable to the computed value via @ref.
 func (ctx *lowerCtx) lowerVariableDecl(stmt VariableDeclStmt) {
-	valueRef := ctx.lowerExprToRef(stmt.Init)
+	if ctx.arrayPlan.scalar[stmt.Name] {
+		if refs, ok := ctx.lowerArrayElements(stmt.Init); ok {
+			array := ctx.declareLocal(stmt.Name)
+			ctx.addLocal(array)
+			ctx.bindArrayElements(array, refs)
+			return
+		}
+	}
+	valueRef := ctx.lowerArrayValue(stmt.Name, stmt.Init)
+	slotless := ctx.isSlotlessArray(stmt.Init)
 	// N-046 / N-047: a declaration reusing an enclosing binding's name is
 	// alpha-renamed (see declareLocal).
 	bindingName := ctx.declareLocal(stmt.Name)
 	ctx.addLocal(bindingName)
+	if slotless {
+		if ctx.slotlessArrays == nil {
+			ctx.slotlessArrays = make(map[string]bool)
+		}
+		ctx.slotlessArrays[bindingName] = true
+	}
 	ctx.emitNamed(bindingName, makeLoadConstString("@ref:"+valueRef))
 }
 
@@ -1656,7 +1700,17 @@ func (ctx *lowerCtx) lowerVariableDecl(stmt VariableDeclStmt) {
 // For this.x = expr -> emit update_prop
 // For local = expr -> emit named binding with @ref alias
 func (ctx *lowerCtx) lowerAssignment(stmt AssignmentStmt) {
-	valueRef := ctx.lowerExprToRef(stmt.Value)
+	valueRef := ""
+	if id, ok := stmt.Target.(Identifier); ok {
+		target := ctx.localTarget(id.Name)
+		if _, scalar := ctx.scalarArrays[target]; scalar {
+			ctx.assignScalarArray(target, stmt)
+			return
+		}
+		valueRef = ctx.lowerArrayValue(id.Name, stmt.Value)
+	} else {
+		valueRef = ctx.lowerExprToRef(stmt.Value)
+	}
 
 	// this.x = expr -> update_prop
 	if pa, ok := stmt.Target.(PropertyAccessExpr); ok {
@@ -1689,6 +1743,8 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 		elseCtx.lowerStatementsWithReads(stmt.Else, readsAfter)
 	}
 	ctx.syncCounter(elseCtx)
+	ctx.requireSameArrayLengths(thenCtx)
+	ctx.requireSameArrayLengths(elseCtx)
 
 	// 2026-04-30 audit finding F2: when a branch contains output
 	// intrinsics, append a cat-chain inside each branch so the
@@ -1883,7 +1939,7 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	if !declaresResults && len(thenCtx.bindings) > 0 && len(elseCtx.bindings) > 0 {
 		thenLast := thenCtx.bindings[len(thenCtx.bindings)-1]
 		elseLast := elseCtx.bindings[len(elseCtx.bindings)-1]
-		if thenLast.Name == elseLast.Name && ctx.isLocal(thenLast.Name) {
+		if thenLast.Name == elseLast.Name && ctx.isLocal(thenLast.Name) && !ctx.slotlessArrays[thenLast.Name] {
 			ctx.setLocalAlias(thenLast.Name, ifName)
 		}
 	}
@@ -1902,6 +1958,11 @@ func (ctx *lowerCtx) collectBranchMergedLocals(thenCtx, elseCtx *lowerCtx) []str
 		lastIndex := make(map[string]int)
 		var order []string
 		for i, b := range branch.bindings {
+			// An array without a slot has nothing to merge, and nothing reads it
+			// after the if (array_locals.go would have made it scalar).
+			if ctx.slotlessArrays[b.Name] {
+				continue
+			}
 			// N-360: a reassigned parameter merges like a local (by its slot name).
 			if !ctx.isLocal(b.Name) && !ctx.isParamSlot(b.Name) {
 				continue
@@ -2151,6 +2212,7 @@ func (ctx *lowerCtx) lowerForStatement(stmt ForStmt, readsAfter map[string]bool)
 	bodyCtx.addLoopVar(stmt.Init.Name)
 	bodyCtx.lowerStatementsWithReads(stmt.Body, bodyReads)
 	ctx.syncCounter(bodyCtx)
+	ctx.requireSameArrayLengths(bodyCtx)
 
 	// F-005 backstop for R-127. An output intrinsic in the body registered its
 	// ref on bodyCtx, which is dropped here, so the continuation hash would not
@@ -2497,6 +2559,11 @@ func (ctx *lowerCtx) lowerIdentifier(id Identifier) string {
 	// 'this' is not a value in ANF
 	if name == "this" {
 		return ctx.emit(makeLoadConstString("@this"))
+	}
+
+	// An array local bound element by element is rebuilt where it is read.
+	if array, ok := ctx.scalarArrayOf(id); ok {
+		return ctx.emit(ir.ANFValue{Kind: "array_literal", Elements: ctx.arrayElementRefs(array)})
 	}
 
 	// N-046 / N-047: a declaration that shadowed an enclosing binding is the
@@ -3248,6 +3315,11 @@ func (ctx *lowerCtx) inlinePrivateMethodCall(methodName string, argRefs []string
 		ctx.emitNamed(bindingName, makeLoadConstString("@ref:"+argRefs[i]))
 	}
 	startIndex := len(ctx.bindings)
+	var boundParams []string
+	for _, i := range reassignedParams {
+		boundParams = append(boundParams, method.Params[i].Name)
+	}
+	ctx.arrayPlan = planArrayLocals(method.Body, boundParams)
 	ctx.lowerStatements(method.Body)
 	ctx.leaveInlinedScope(callerScope)
 	endIndex := len(ctx.bindings)

@@ -940,26 +940,21 @@ def compute_last_uses(
     # reached only through the outer array had no last-use here and was
     # consumed at its first read.
     array_elems: dict[str, list[str]] = dict(inherited_arrays or {})
-    for b in bindings:
-        if b.value.kind == "array_literal":
-            array_elems[b.name] = list(b.value.elements)
-        elif (b.value.kind == "load_const"
-                and b.value.const_string is not None
-                and len(b.value.const_string) > 5
-                and b.value.const_string[:5] == "@ref:"):
-            # F-081: ``const sigs = [a, b]`` lowers to ``t = array_literal``
-            # plus the alias ``sigs = @ref:t``, and checkMultiSig reads the
-            # ALIAS. Without following it the elements got no last-use at all
-            # and were consumed at the first checkMultiSig, so a second read
-            # failed.
-            target = b.value.const_string[5:]
-            if target in array_elems:
-                array_elems[b.name] = list(array_elems[target])
+    # Followed in binding order: a name bound to a second array keeps the first
+    # one's elements alive for the reads before that.
     for i, binding in enumerate(bindings):
         # array_literal is metadata-only -- do NOT advance its elements'
         # last-use to here; defer to the array's consumer.
         if binding.value.kind == "array_literal":
+            array_elems[binding.name] = list(binding.value.elements)
             continue
+        # F-081: ``const sigs = [a, b]`` lowers to ``t = array_literal`` plus the
+        # alias ``sigs = @ref:t``, and checkMultiSig reads the ALIAS. Without
+        # following it the elements got no last-use at all and were consumed at
+        # the first checkMultiSig, so a second read failed.
+        target = _ref_target(binding.value)
+        if target in array_elems:
+            array_elems[binding.name] = list(array_elems[target])
         refs = collect_refs(binding.value)
         for ref in refs:
             last_use[ref] = i
@@ -967,6 +962,13 @@ def compute_last_uses(
                 for e in array_elems[ref]:
                     last_use[e] = i
     return last_use
+
+
+def _ref_target(value: ANFValue) -> str | None:
+    """The name an ``@ref:<name>`` load_const reads."""
+    if value.kind == "load_const" and value.const_string is not None and value.const_string.startswith("@ref:"):
+        return value.const_string[5:]
+    return None
 
 
 def collect_deep_binding_names(bindings: list[ANFBinding]) -> set[str]:
@@ -2318,6 +2320,7 @@ class _LoweringContext:
         name = binding.name
         value = binding.value
         kind = value.kind
+        self._forget_arrays(name, kind == "array_literal" or _ref_target(value) in self.array_elements)
 
         if kind == "load_param":
             self._lower_load_param(name, value.name, binding_index, last_uses)
@@ -2337,6 +2340,9 @@ class _LoweringContext:
         elif kind == "if":
             yield self._lower_if_task(name, value.cond, value.then, value.else_,
                                       value.results or [], binding_index, last_uses)
+            for arm in (value.then, value.else_):
+                for n in collect_deep_binding_names(arm or []):
+                    self._forget_arrays(n, False)
         elif kind == "loop":
             yield self._lower_loop_task(name, value.count, value.body, value.iter_var,
                                         value.start, value.step, binding_index, last_uses)
@@ -2944,7 +2950,11 @@ class _LoweringContext:
         self.in_inlined_helper = True
         prev_live_at_end = self.live_at_end  # F-0032
         self.live_at_end = {}
+        # The helper's arrays and the caller's share no names either way.
+        caller_arrays = (self.array_elements, self.array_lengths)
+        self.array_elements, self.array_lengths = {}, {}
         yield self._lower_bindings_task(method.body, False)
+        self.array_elements, self.array_lengths = caller_arrays
         self.live_at_end = prev_live_at_end
         self.in_inlined_helper = prev_in_inlined_helper
         self.declared_arm = prev_declared_arm
@@ -4881,6 +4891,18 @@ class _LoweringContext:
     # -----------------------------------------------------------------
     # array_literal
     # -----------------------------------------------------------------
+
+    def _forget_arrays(self, name: str, binds_array: bool) -> None:
+        """``name`` is bound again, here or in an arm of a conditional that just
+        ended: an array holding it as an element now names the wrong value, and
+        an array called ``name`` is gone unless this binding replaces it
+        (``binds_array``). Pass 4 never leaves such an array to be read; if one
+        is, the read is refused."""
+        gone = [array for array, elems in self.array_elements.items()
+                if name in elems or (array == name and not binds_array)]
+        for array in gone:
+            del self.array_elements[array]
+            self.array_lengths.pop(array, None)
 
     def _lower_array_literal(self, binding_name: str, elements: list[str],
                               binding_index: int, last_uses: dict[str, int]) -> None:

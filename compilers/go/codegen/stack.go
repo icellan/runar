@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -870,27 +871,23 @@ func computeLastUsesWithArrays(bindings []ir.ANFBinding, inheritedArrays map[str
 	for name, elems := range inheritedArrays {
 		arrayElems[name] = elems
 	}
-	for _, b := range bindings {
-		if b.Value.Kind == "array_literal" {
-			elems := make([]string, len(b.Value.Elements))
-			copy(elems, b.Value.Elements)
-			arrayElems[b.Name] = elems
-		} else if b.Value.Kind == "load_const" && b.Value.ConstString != nil &&
-			len(*b.Value.ConstString) > 5 && (*b.Value.ConstString)[:5] == "@ref:" {
-			// F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus
-			// the alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS.
-			// Without following it the elements got no last-use at all and
-			// were consumed at the first checkMultiSig, so a second read failed.
-			if elems, ok := arrayElems[(*b.Value.ConstString)[5:]]; ok {
-				arrayElems[b.Name] = append([]string(nil), elems...)
-			}
-		}
-	}
+	// Followed in binding order: a name bound to a second array keeps the first
+	// one's elements alive for the reads before that.
 	for i, binding := range bindings {
 		// array_literal is metadata-only — do NOT advance its elements'
 		// last-use to here; defer to the array's consumer.
 		if binding.Value.Kind == "array_literal" {
+			arrayElems[binding.Name] = append([]string(nil), binding.Value.Elements...)
 			continue
+		}
+		if target, ok := refTarget(&binding.Value); ok {
+			// F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus
+			// the alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS.
+			// Without following it the elements got no last-use at all and
+			// were consumed at the first checkMultiSig, so a second read failed.
+			if elems, ok := arrayElems[target]; ok {
+				arrayElems[binding.Name] = elems
+			}
 		}
 		refs := collectRefs(&binding.Value)
 		for _, ref := range refs {
@@ -903,6 +900,14 @@ func computeLastUsesWithArrays(bindings []ir.ANFBinding, inheritedArrays map[str
 		}
 	}
 	return lastUse
+}
+
+// refTarget returns the name an "@ref:<name>" load_const reads.
+func refTarget(v *ir.ANFValue) (string, bool) {
+	if v.Kind != "load_const" || v.ConstString == nil {
+		return "", false
+	}
+	return strings.CutPrefix(*v.ConstString, "@ref:")
 }
 
 // collectDeepBindingNames collects every binding name defined anywhere in a
@@ -2495,6 +2500,11 @@ func (ctx *loweringContext) lowerBindingsWithArrays(bindings []ir.ANFBinding, te
 func (ctx *loweringContext) lowerBinding(binding *ir.ANFBinding, bindingIndex int, lastUses map[string]int) {
 	name := binding.Name
 	value := &binding.Value
+	bindsArray := value.Kind == "array_literal"
+	if target, ok := refTarget(value); ok {
+		_, bindsArray = ctx.arrayElements[target]
+	}
+	ctx.forgetArrays(name, bindsArray)
 
 	switch value.Kind {
 	case "load_param":
@@ -2513,6 +2523,11 @@ func (ctx *loweringContext) lowerBinding(binding *ir.ANFBinding, bindingIndex in
 		ctx.lowerMethodCall(name, value.Object, value.Method, value.Args, bindingIndex, lastUses)
 	case "if":
 		ctx.lowerIf(name, value.Cond, value.Then, value.Else, value.Results, bindingIndex, lastUses)
+		for _, arm := range [][]ir.ANFBinding{value.Then, value.Else} {
+			for n := range collectDeepBindingNames(arm) {
+				ctx.forgetArrays(n, false)
+			}
+		}
 	case "loop":
 		ctx.lowerLoop(name, value.Count, value.Body, value.IterVar, value.Start, value.Step, bindingIndex, lastUses)
 	case "assert":
@@ -3278,7 +3293,11 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	ctx.inInlinedHelper = true
 	prevLiveAtEnd := ctx.liveAtEnd
 	ctx.liveAtEnd = nil // F-0032: caller names
+	// The helper's arrays and the caller's share no names either way.
+	callerElements, callerLengths := ctx.arrayElements, ctx.arrayLengths
+	ctx.arrayElements, ctx.arrayLengths = make(map[string][]string), make(map[string]int)
 	ctx.lowerBindings(method.Body, false)
+	ctx.arrayElements, ctx.arrayLengths = callerElements, callerLengths
 	ctx.liveAtEnd = prevLiveAtEnd
 	ctx.inInlinedHelper = prevInInlinedHelper
 	ctx.declaredArm = prevDeclaredArm
@@ -5498,6 +5517,19 @@ func (ctx *loweringContext) inheritArrays(parent *loweringContext) {
 	}
 	for name, n := range parent.arrayLengths {
 		ctx.arrayLengths[name] = n
+	}
+}
+
+// forgetArrays: name is bound again, here or in an arm of a conditional that
+// just ended. An array holding it as an element now names the wrong value, and
+// an array called name is gone unless this binding replaces it (bindsArray).
+// Pass 4 never leaves such an array to be read; if one is, the read is refused.
+func (ctx *loweringContext) forgetArrays(name string, bindsArray bool) {
+	for array, elems := range ctx.arrayElements {
+		if (array == name && !bindsArray) || slices.Contains(elems, name) {
+			delete(ctx.arrayElements, array)
+			delete(ctx.arrayLengths, array)
+		}
 	}
 }
 

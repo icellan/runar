@@ -506,6 +506,8 @@ An array literal, produced by a `FixedArray` property initializer or an array-li
 
 `FixedArray` properties are expanded into scalar siblings by the expand-fixed-arrays pass (pass 3b) before ANF lowering, so a well-formed program's array literals appear only where the pass leaves them.
 
+An array has no stack slot. Its consumer (`checkMultiSig`) reads the element bindings by name, so none of those names, nor the array's own, may be bound again between the literal and the consumer, unless the array itself is bound to a new literal in the same block. ANF lowering guarantees it, by copying an element or by binding the elements as locals (`<array>@e<i>`) and building the literal where it is read. Stack lowering refuses an ANF file that breaks the rule.
+
 ### 4.19 `raw_script`
 
 A verbatim span of opcode bytes, emitted by the `asm()` escape hatch on an `UnsafeSmartContract`. The compiler does not interpret the bytes; it splices them in and trusts the declared stack effect.

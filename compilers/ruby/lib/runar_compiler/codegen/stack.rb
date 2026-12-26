@@ -390,23 +390,21 @@ module RunarCompiler::Codegen
     # reached only through the outer array had no last-use here and was
     # consumed at its first read.
     array_elems = (inherited_arrays || {}).dup
-    bindings.each do |b|
-      if b.value.kind == "array_literal"
-        array_elems[b.name] = Array(b.value.elements).dup
-      elsif b.value.kind == "load_const" && b.value.const_string &&
-            b.value.const_string.length > 5 && b.value.const_string[0, 5] == "@ref:"
-        # F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus the
-        # alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS. Without
-        # following it the elements got no last-use at all and were consumed
-        # at the first checkMultiSig, so a second read failed.
-        target = b.value.const_string[5..]
-        array_elems[b.name] = array_elems[target].dup if array_elems.key?(target)
-      end
-    end
+    # Followed in binding order: a name bound to a second array keeps the first
+    # one's elements alive for the reads before that.
     bindings.each_with_index do |binding, i|
       # array_literal is metadata-only -- do NOT advance its elements'
       # last-use to here; defer to the array's consumer.
-      next if binding.value.kind == "array_literal"
+      if binding.value.kind == "array_literal"
+        array_elems[binding.name] = Array(binding.value.elements).dup
+        next
+      end
+      # F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus the
+      # alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS. Without
+      # following it the elements got no last-use at all and were consumed at the
+      # first checkMultiSig, so a second read failed.
+      target = ref_target(binding.value)
+      array_elems[binding.name] = array_elems[target].dup if array_elems.key?(target)
 
       refs = collect_refs(binding.value)
       refs.each do |ref|
@@ -417,6 +415,14 @@ module RunarCompiler::Codegen
       end
     end
     last_use
+  end
+
+  # The name an +@ref:<name>+ load_const reads.
+  # @return [String, nil]
+  def self.ref_target(value)
+    return nil unless value.kind == "load_const" && value.const_string.is_a?(String)
+
+    value.const_string.start_with?("@ref:") ? value.const_string[5..] : nil
   end
 
   # F-0032: which names a binding sequence reads and rebinds, path by path.
@@ -2659,6 +2665,8 @@ module RunarCompiler::Codegen
       name = binding.name
       value = binding.value
       kind = value.kind
+      _forget_arrays(name, kind == "array_literal" ||
+                           @array_elements.key?(RunarCompiler::Codegen.ref_target(value)))
 
       case kind
       when "load_param"
@@ -2682,8 +2690,17 @@ module RunarCompiler::Codegen
 
       # --- Advanced kinds ---
       when "if"
-        return _lower_if_task(name, value.cond, value.then, value.else_, value.results || [],
-                              binding_index, last_uses)
+        return RunarCompiler::Codegen.seq_task(
+          lambda do
+            _lower_if_task(name, value.cond, value.then, value.else_, value.results || [], binding_index, last_uses)
+          end,
+          lambda do
+            [value.then, value.else_].each do |arm|
+              RunarCompiler::Codegen.collect_deep_binding_names(arm || []).each { |n| _forget_arrays(n, false) }
+            end
+            nil
+          end
+        )
       when "loop"
         return _lower_loop_task(name, value.count, value.body, value.iter_var, value.start, value.step, binding_index, last_uses)
       when "check_preimage"
@@ -3361,6 +3378,8 @@ module RunarCompiler::Codegen
       prev_declared_arm = @declared_arm # F-0130, restored after the body
       prev_in_inlined_helper = @in_inlined_helper
       prev_live_at_end = @live_at_end # F-0032
+      # The helper's arrays and the caller's share no names either way.
+      prev_arrays = [@array_elements, @array_lengths]
       protected_refs = Set.new(prev_protected || [])
       _helper_reads(method).each do |n|
         protected_refs.add(n) if (last_uses[n] || -1) > binding_index && @sm.has?(n)
@@ -3375,10 +3394,13 @@ module RunarCompiler::Codegen
           @declared_arm = nil
           @in_inlined_helper = true
           @live_at_end = {}
+          @array_elements = {}
+          @array_lengths = {}
           _lower_bindings_task(method.body, false)
         end,
         lambda do
           @live_at_end = prev_live_at_end
+          @array_elements, @array_lengths = prev_arrays
           @in_inlined_helper = prev_in_inlined_helper
           @declared_arm = prev_declared_arm
           @outer_protected_refs = prev_protected
@@ -6228,6 +6250,16 @@ module RunarCompiler::Codegen
     # -----------------------------------------------------------------
     # array_literal
     # -----------------------------------------------------------------
+
+    # +name+ is bound again, here or in an arm of a conditional that just ended:
+    # an array holding it as an element now names the wrong value, and an array
+    # called +name+ is gone unless this binding replaces it (+binds_array+).
+    # Pass 4 never leaves such an array to be read; if one is, the read is
+    # refused.
+    def _forget_arrays(name, binds_array)
+      @array_elements.delete_if { |array, elems| elems.include?(name) || (array == name && !binds_array) }
+      @array_lengths.keep_if { |array, _| @array_elements.key?(array) }
+    end
 
     def _lower_array_literal(binding_name, elements, _binding_index, _last_uses)
       # Metadata-only. Array literals in Rúnar today only feed into

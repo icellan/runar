@@ -8,6 +8,7 @@
 
 pub mod anf_lower;
 pub mod anf_optimize;
+mod array_locals;
 pub mod constant_fold;
 pub mod dce;
 pub mod ast;

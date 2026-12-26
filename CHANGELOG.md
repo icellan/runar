@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (all seven tiers): `checkMultiSig` checks the keys the source says
+
+- **TS, Go, Rust, Python, Zig, Ruby, Java:** a key or signature array held in a local could be read with the wrong
+  elements. `let k = [p1, p2]; if (x > 5n) { k = [p3, p4]; } assert(checkMultiSig([s1, s2], k));` always checked
+  p1 and p2, and `let q = p1; const k = [q, p2]; q = p3;` checked p3, so signers the source excludes could spend
+  and the intended ones could not. The same happened in loops, in private helpers, with signature arrays, and to a
+  plain variable named like an array of a finished loop. Check outputs already locked by such a contract and
+  recompile it. Only scripts of contracts that contain the shape change; no golden, fixture or example does.
+- An `if`, ternary or loop that gives an array local another number of elements than it had before is refused: the
+  number of keys is fixed at compile time.
+- **Zig:** an array literal written inside an `if` arm can use a local that was read before the `if`, as in the
+  other tiers.
+
 ### Compilers (all seven tiers): a local assigned in a loop keeps its value (F-0032)
 
 - **TS, Go, Rust, Python, Zig, Ruby, Java:** a local (or property) assigned in a `for` body and read there

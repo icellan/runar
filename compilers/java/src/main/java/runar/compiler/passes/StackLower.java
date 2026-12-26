@@ -972,28 +972,23 @@ public final class StackLower {
         // was consumed at its first read.
         Map<String, List<String>> arrayElems = new HashMap<>();
         if (inheritedArrays != null) arrayElems.putAll(inheritedArrays);
-        for (AnfBinding b : bindings) {
-            if (b.value() instanceof ArrayLiteral al) {
-                arrayElems.put(b.name(), new ArrayList<>(al.elements()));
-            } else if (b.value() instanceof LoadConst lc
-                && lc.value() instanceof BytesConst bc
-                && bc.hex() != null && bc.hex().startsWith("@ref:")) {
-                // F-081: `const sigs = [a, b]` lowers to `t = array_literal`
-                // plus the alias `sigs = @ref:t`, and checkMultiSig reads the
-                // ALIAS. Without following it the elements got no last-use at
-                // all and were consumed at the first checkMultiSig, so a second
-                // read failed.
-                List<String> elems = arrayElems.get(bc.hex().substring(5));
-                if (elems != null) arrayElems.put(b.name(), new ArrayList<>(elems));
-            }
-        }
+        // Followed in binding order: a name bound to a second array keeps the
+        // first one's elements alive for the reads before that.
         for (int i = 0; i < bindings.size(); i++) {
+            String name = bindings.get(i).name();
             AnfValue v = bindings.get(i).value();
             // array_literal is metadata-only — do NOT advance its elements'
             // last-use to here; defer to the array's consumer.
-            if (v instanceof ArrayLiteral) {
+            if (v instanceof ArrayLiteral al) {
+                arrayElems.put(name, new ArrayList<>(al.elements()));
                 continue;
             }
+            // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus
+            // the alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS.
+            // Without following it the elements got no last-use at all and were
+            // consumed at the first checkMultiSig, so a second read failed.
+            List<String> aliased = arrayElems.get(refTarget(v));
+            if (aliased != null) arrayElems.put(name, new ArrayList<>(aliased));
             for (String r : collectRefs(v)) {
                 lastUse.put(r, i);
                 List<String> elems = arrayElems.get(r);
@@ -1005,6 +1000,12 @@ public final class StackLower {
             }
         }
         return lastUse;
+    }
+
+    /** The name an {@code @ref:<name>} load_const reads, or {@code null}. */
+    private static String refTarget(AnfValue value) {
+        return value instanceof LoadConst lc && lc.value() instanceof BytesConst bc
+            && bc.hex() != null && bc.hex().startsWith("@ref:") ? bc.hex().substring(5) : null;
     }
 
     /**
@@ -2695,6 +2696,7 @@ public final class StackLower {
             PassLocation.set(b.sourceLoc());
             String name = b.name();
             AnfValue v = b.value();
+            forgetArrays(name, v instanceof ArrayLiteral || arrayElements.containsKey(refTarget(v)));
 
             if (v instanceof LoadParam lp) {
                 lowerLoadParam(name, lp.name(), idx, lastUses);
@@ -3989,6 +3991,9 @@ public final class StackLower {
             private DeclaredArm prevDeclaredArm;
             private boolean prevInInlinedHelper;
             private Map<String, Integer> prevLiveAtEnd;
+            /** The caller's array metadata: the helper's arrays and the caller's share no names either way. */
+            private Map<String, List<String>> prevArrayElements;
+            private Map<String, Integer> prevArrayLengths;
 
             InlineTask(String bindingName, AnfMethod m, List<String> args,
                        int idx, Map<String, Integer> lastUses) {
@@ -4030,8 +4035,14 @@ public final class StackLower {
                     inInlinedHelper = true;
                     prevLiveAtEnd = liveAtEnd; // F-0032
                     liveAtEnd = Map.of();
+                    prevArrayElements = arrayElements;
+                    prevArrayLengths = arrayLengths;
+                    arrayElements = new HashMap<>();
+                    arrayLengths = new HashMap<>();
                     return new BindingsTask(m.body(), false, null);
                 }
+                arrayElements = prevArrayElements;
+                arrayLengths = prevArrayLengths;
                 liveAtEnd = prevLiveAtEnd;
                 inInlinedHelper = prevInInlinedHelper;
                 declaredArm = prevDeclaredArm;
@@ -4266,6 +4277,8 @@ public final class StackLower {
                         return f.elseCtx.new BindingsTask(f.elseB, f.terminalAssert, arrayElements);
                     default:
                         lowerIfTail(f);
+                        for (String name : collectDeepBindingNames(f.thenB)) forgetArrays(name, false);
+                        for (String name : collectDeepBindingNames(f.elseB)) forgetArrays(name, false);
                         return null;
                 }
             }
@@ -6929,6 +6942,19 @@ public final class StackLower {
         }
 
         // ---------------- array_literal ----------------
+
+        /**
+         * {@code name} is bound again, here or in an arm of a conditional that
+         * just ended: an array holding it as an element now names the wrong
+         * value, and an array called {@code name} is gone unless this binding
+         * replaces it ({@code bindsArray}). Pass 4 never leaves such an array to
+         * be read; if one is, the read is refused.
+         */
+        void forgetArrays(String name, boolean bindsArray) {
+            arrayElements.entrySet().removeIf(
+                e -> e.getValue().contains(name) || (e.getKey().equals(name) && !bindsArray));
+            arrayLengths.keySet().retainAll(arrayElements.keySet());
+        }
 
         void lowerArrayLiteral(String bindingName, List<String> elements, int idx, Map<String, Integer> lastUses) {
             // Metadata-only. Array literals in Rúnar today only feed into

@@ -995,31 +995,21 @@ fn compute_last_uses_with_arrays(
     // until the array's consumer, not until the array_literal binding itself).
     let mut array_elems: HashMap<String, Vec<String>> =
         inherited_arrays.cloned().unwrap_or_default();
-    for b in bindings {
-        if let ANFValue::ArrayLiteral { elements } = &b.value {
-            array_elems.insert(b.name.clone(), elements.clone());
-        } else if let Some(ConstValue::Str(ref s)) = b.value.const_value() {
-            // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus
-            // the alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS.
-            // Without following it the elements got no last-use at all and
-            // were consumed at the first checkMultiSig, so a second read
-            // failed.
-            // F-268 / CL-BUG-049: `starts_with` compares bytes without ever
-            // constructing an invalid `str` slice, so it never panics on a
-            // non-ASCII string (unlike the old `s.len() > 5 && &s[..5] ==
-            // "@ref:"`, which could land its `..5` byte offset mid-character).
-            if let Some(ref_name) = s.strip_prefix("@ref:") {
-                if let Some(elems) = array_elems.get(ref_name).cloned() {
-                    array_elems.insert(b.name.clone(), elems);
-                }
-            }
-        }
-    }
+    // Followed in binding order: a name bound to a second array keeps the first
+    // one's elements alive for the reads before that.
     for (i, binding) in bindings.iter().enumerate() {
         // array_literal is metadata-only — do NOT advance its elements'
         // last-use to here; defer to the array's consumer.
-        if matches!(&binding.value, ANFValue::ArrayLiteral { .. }) {
+        if let ANFValue::ArrayLiteral { elements } = &binding.value {
+            array_elems.insert(binding.name.clone(), elements.clone());
             continue;
+        }
+        // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus the
+        // alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS. Without
+        // following it the elements got no last-use at all and were consumed at
+        // the first checkMultiSig, so a second read failed.
+        if let Some(elems) = ref_target(&binding.value).and_then(|t| array_elems.get(&t).cloned()) {
+            array_elems.insert(binding.name.clone(), elems);
         }
         for r in collect_refs(&binding.value) {
             if let Some(elems) = array_elems.get(&r) {
@@ -1031,6 +1021,14 @@ fn compute_last_uses_with_arrays(
         }
     }
     last_use
+}
+
+/// The name an `@ref:<name>` load_const reads.
+fn ref_target(value: &ANFValue) -> Option<String> {
+    match value.const_value() {
+        Some(ConstValue::Str(s)) => s.strip_prefix("@ref:").map(str::to_string),
+        _ => None,
+    }
 }
 
 /// Collect every binding name defined anywhere in a binding sequence,
@@ -1650,6 +1648,11 @@ impl<'a> IfTask<'a> {
                     self.then_ctx.take().unwrap(),
                     self.else_ctx.take().unwrap(),
                 );
+                for arm in [self.then_bindings, self.else_bindings] {
+                    for name in collect_deep_binding_names(arm) {
+                        ctx.forget_arrays(&name, false);
+                    }
+                }
                 LowerStep::Done
             }
         }
@@ -1683,6 +1686,9 @@ struct InlineTask<'a> {
     prev_in_inlined_helper: bool,
     /// F-0032: the caller's `live_at_end`, cleared while the body lowers.
     prev_live_at_end: HashMap<String, usize>,
+    /// The caller's array metadata: the helper's arrays and the caller's share
+    /// no names either way.
+    prev_arrays: (HashMap<String, Vec<String>>, HashMap<String, usize>),
 }
 
 impl<'a> InlineTask<'a> {
@@ -1699,11 +1705,13 @@ impl<'a> InlineTask<'a> {
             self.prev_in_inlined_helper = ctx.in_inlined_helper;
             ctx.in_inlined_helper = true;
             self.prev_live_at_end = std::mem::take(&mut ctx.live_at_end);
+            self.prev_arrays = (std::mem::take(&mut ctx.array_elements), std::mem::take(&mut ctx.array_lengths));
             // Lower the method body
             let task = BindingsTask::start(ctx, &self.method.body, false, None);
             return LowerStep::Child(LowerTask::Bindings(task));
         }
         ctx.live_at_end = std::mem::take(&mut self.prev_live_at_end);
+        (ctx.array_elements, ctx.array_lengths) = std::mem::take(&mut self.prev_arrays);
         ctx.in_inlined_helper = self.prev_in_inlined_helper;
         ctx.declared_arm = self.prev_declared_arm.take();
         ctx.outer_protected_refs = self.prev_protected.take();
@@ -3140,6 +3148,11 @@ impl LoweringContext {
             }
         }));
         let name = &binding.name;
+        if !self.array_elements.is_empty() {
+            let binds_array = matches!(binding.value, ANFValue::ArrayLiteral { .. })
+                || ref_target(&binding.value).map_or(false, |t| self.array_elements.contains_key(&t));
+            self.forget_arrays(name, binds_array);
+        }
         match &binding.value {
             ANFValue::LoadParam {
                 name: param_name, ..
@@ -4013,6 +4026,7 @@ impl LoweringContext {
             prev_declared_arm: None,
             prev_in_inlined_helper: false,
             prev_live_at_end: HashMap::new(),
+            prev_arrays: Default::default(),
         })
     }
 
@@ -5828,6 +5842,18 @@ impl LoweringContext {
         self.sm.pop();
         self.sm.push(binding_name);
         self.track_depth();
+    }
+
+    /// `name` is bound again, here or in an arm of a conditional that just ended:
+    /// an array holding it as an element now names the wrong value, and an array
+    /// called `name` is gone unless this binding replaces it (`binds_array`).
+    /// Pass 4 never leaves such an array to be read; if one is, the read is
+    /// refused.
+    fn forget_arrays(&mut self, name: &str, binds_array: bool) {
+        self.array_elements
+            .retain(|array, elems| (array != name || binds_array) && !elems.iter().any(|e| e == name));
+        let elements = &self.array_elements;
+        self.array_lengths.retain(|array, _| elements.contains_key(array));
     }
 
     fn lower_array_literal(

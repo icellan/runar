@@ -45,6 +45,7 @@ import {
   ternaryOutputIntrinsicMessage,
 } from './02-validate.js';
 import { findLoopVariableWrites } from './loop-var-write.js';
+import { planArrayLocals, type ArrayLocalPlan } from './array-locals.js';
 import type { MethodNode, PropertyNode } from '../ir/runar-ast.js';
 import type { BindingVariant } from '../ir/anf-ir.js';
 import { UnknownANFKindError } from 'runar-ir-schema';
@@ -310,6 +311,7 @@ function lowerMethods(contract: ContractNode): ANFMethod[] {
   const ctorCtx = new LoweringContext(contract, sideEffects);
   ctorCtx.liftUntrustedInputs = true;
   ctorCtx.setMethodParamTypes(contract.constructor.params);
+  ctorCtx.arrayPlan = arrayPlanOf(contract.constructor.body);
   lowerStatements(contract.constructor.body, ctorCtx);
   result.push({
     name: 'constructor',
@@ -402,6 +404,7 @@ function lowerMethods(contract: ContractNode): ANFMethod[] {
       }
 
       // Lower the developer's method body
+      methodCtx.arrayPlan = arrayPlanOf(method.body);
       lowerStatements(method.body, methodCtx);
 
       // Determine state continuation type and emit it (N-101: the
@@ -471,6 +474,7 @@ function lowerMethods(contract: ContractNode): ANFMethod[] {
         emitEmbedAlwaysPreservation(methodCtx, embedFields);
         embedInjected = true;
       }
+      methodCtx.arrayPlan = arrayPlanOf(method.body);
       lowerStatements(method.body, methodCtx);
       // Private methods can also call the intent intrinsics; capture
       // their auto-injected witness params. Public callers that inline
@@ -597,6 +601,9 @@ interface InlinedScopeState {
   localNames: Set<string>;
   localAliases: Map<string, string>;
   loopVars: Set<string>;
+  arrayPlan: ArrayLocalPlan;
+  scalarArrays: Map<string, number>;
+  slotlessArrays: Set<string>;
 }
 
 function replaceSet(target: Set<string>, source: Set<string>): void {
@@ -641,6 +648,12 @@ class LoweringContext {
   /** Maps local variable names to their current ANF binding name.
    *  Updated after if-statements that reassign locals in both branches. */
   private readonly localAliases: Map<string, string> = new Map();
+  /** How the array locals of the body being lowered are bound (see array-locals.ts). */
+  arrayPlan: ArrayLocalPlan = { scalar: new Set(), snapshots: new Map() };
+  /** Array locals bound element by element: binding name -> element count. */
+  scalarArrays: Map<string, number> = new Map();
+  /** The other array locals in scope, by binding name. They have no stack slot. */
+  slotlessArrays: Set<string> = new Set();
   /** N-016: private-helper params renamed because they shadow a property. */
   private readonly renamedPrivateParams: Map<string, string> = new Map();
   /** N-016: loop variables in scope whose name is a property's. */
@@ -869,8 +882,13 @@ class LoweringContext {
       localNames: new Set(this.localNames),
       localAliases: new Map(this.localAliases),
       loopVars: new Set(this.loopVars),
+      arrayPlan: this.arrayPlan,
+      scalarArrays: this.scalarArrays,
+      slotlessArrays: this.slotlessArrays,
     };
     this.scopeRenames = new Map();
+    this.scalarArrays = new Map();
+    this.slotlessArrays = new Set();
     this.methodScope.inlinedBodies.push(new Set());
     return saved;
   }
@@ -882,6 +900,9 @@ class LoweringContext {
     replaceSet(this.loopVars, saved.loopVars);
     this.localAliases.clear();
     for (const [k, v] of saved.localAliases) this.localAliases.set(k, v);
+    this.arrayPlan = saved.arrayPlan;
+    this.scalarArrays = saved.scalarArrays;
+    this.slotlessArrays = saved.slotlessArrays;
   }
 
   /** N-016: record a private helper's parameter that shadows a property. */
@@ -1089,6 +1110,9 @@ class LoweringContext {
     for (const v of this.shadowingLoopVars) sub.shadowingLoopVars.add(v);
     sub.scopeRenames = new Map(this.scopeRenames);
     for (const v of this.loopVars) sub.loopVars.add(v);
+    sub.arrayPlan = this.arrayPlan;
+    sub.scalarArrays = new Map(this.scalarArrays);
+    sub.slotlessArrays = new Set(this.slotlessArrays);
     // Deep-copy the inlined-param alias stack. `inlinePrivateMethodCall`
     // pushes the caller's argument refs onto the CURRENT context before
     // lowering the private body; without this, an if arm / loop body /
@@ -1337,15 +1361,117 @@ function lowerVariableDecl(
   stmt: Extract<Statement, { kind: 'variable_decl' }>,
   ctx: LoweringContext,
 ): void {
-  const valueRef = lowerExprToRef(stmt.init, ctx);
+  if (ctx.arrayPlan.scalar.has(stmt.name)) {
+    const refs = lowerArrayElements(stmt.init, ctx);
+    if (refs) {
+      const array = ctx.declareLocal(stmt.name);
+      ctx.addLocal(array);
+      bindArrayElements(array, refs, ctx);
+      return;
+    }
+  }
+  const valueRef = lowerArraySnapshot(stmt.name, stmt.init, ctx) ?? lowerExprToRef(stmt.init, ctx);
   // N-046 / N-047: a declaration reusing an enclosing binding's name is
   // alpha-renamed (see `declareLocal`).
+  const slotless = isSlotlessArray(stmt.init, ctx);
   const bindingName = ctx.declareLocal(stmt.name);
   ctx.addLocal(bindingName);
+  if (slotless) ctx.slotlessArrays.add(bindingName);
 
   // Emit a binding that aliases the variable name to the computed value.
   // We load the temp as a const reference to the computed value.
   ctx.emitNamed(bindingName, { kind: 'load_const', value: `@ref:${valueRef}` });
+}
+
+/** The plan for one body's array locals (see array-locals.ts). */
+function arrayPlanOf(body: Statement[], boundParams: string[] = []): ArrayLocalPlan {
+  return planArrayLocals(body, boundParams, collectExpressionReads, branchEndsWithReturn);
+}
+
+/** The binding of element `i` of a scalar array local. No identifier can spell it. */
+const elementName = (array: string, i: number): string => `${array}@e${i}`;
+
+/** The current refs of a scalar array local's elements. */
+function elementRefs(array: string, count: number, ctx: LoweringContext): string[] {
+  return Array.from({ length: count }, (_, i) => {
+    const name = elementName(array, i);
+    return ctx.getLocalAlias(name) ?? name;
+  });
+}
+
+/** The binding a bare identifier names, or null if it names a parameter. */
+function localBinding(name: string, ctx: LoweringContext): string | null {
+  const renamed = ctx.scopeRename(name);
+  if (renamed !== undefined) return renamed;
+  return ctx.getParamAlias(name) !== undefined || ctx.isParam(name) ? null : ctx.localName(name);
+}
+
+/** The binding of `expr` if it names a scalar array local. */
+function scalarArrayOf(expr: Expression, ctx: LoweringContext): string | null {
+  const binding = expr.kind === 'identifier' ? localBinding(expr.name, ctx) : null;
+  return binding !== null && ctx.scalarArrays.has(binding) ? binding : null;
+}
+
+/** Whether `expr` is an array value that gets no stack slot. */
+function isSlotlessArray(expr: Expression, ctx: LoweringContext): boolean {
+  if (expr.kind === 'array_literal') return true;
+  const binding = expr.kind === 'identifier' ? localBinding(expr.name, ctx) : null;
+  return binding !== null && (ctx.scalarArrays.has(binding) || ctx.slotlessArrays.has(binding));
+}
+
+/** The element refs of an array value, or null if they are not known here. */
+function lowerArrayElements(expr: Expression, ctx: LoweringContext): string[] | null {
+  if (expr.kind === 'array_literal') {
+    refuseReadBeforeIncrement(expr.elements, ctx);
+    return expr.elements.map((e) => lowerExprToRef(e, ctx));
+  }
+  const array = scalarArrayOf(expr, ctx);
+  return array === null ? null : elementRefs(array, ctx.scalarArrays.get(array)!, ctx);
+}
+
+/** Bind each element of a scalar array local. */
+function bindArrayElements(array: string, refs: string[], ctx: LoweringContext): void {
+  refs.forEach((ref, i) => {
+    const name = elementName(array, i);
+    ctx.addLocal(name);
+    ctx.emitNamed(name, { kind: 'load_const', value: `@ref:${ref}` });
+  });
+  ctx.scalarArrays.set(array, refs.length);
+}
+
+/**
+ * Build an array for the local `name`, copying the elements that are locals
+ * reassigned before the array is read. Null if there are none.
+ */
+function lowerArraySnapshot(name: string, value: Expression, ctx: LoweringContext): string | null {
+  const copied = ctx.arrayPlan.snapshots.get(name);
+  if (!copied) return null;
+  const refs = lowerArrayElements(value, ctx);
+  if (!refs) return null;
+  const elements = refs.map((ref, i) => {
+    const source = value.kind === 'array_literal' ? value.elements[i]! : value;
+    return source.kind === 'identifier' && copied.has(source.name)
+      ? ctx.emit({ kind: 'load_const', value: `@ref:${ref}` })
+      : ref;
+  });
+  return ctx.emit({ kind: 'array_literal', elements });
+}
+
+/**
+ * The element count of an array local is fixed at compile time, so a nested
+ * block may not change it for the code after the block.
+ */
+function requireSameArrayLengths(outer: LoweringContext, block: LoweringContext): void {
+  for (const array of [...outer.scalarArrays.keys()].sort()) {
+    const count = outer.scalarArrays.get(array);
+    const inner = block.scalarArrays.get(array);
+    if (inner !== undefined && inner !== count) {
+      throw new Error(
+        `Array local '${sourceLocalName(array)}' has ${count} element(s) before a conditional or loop that ` +
+        `assigns it ${inner}: the number of elements must be the same on every path`,
+      );
+    }
+  }
 }
 
 /**
@@ -1485,7 +1611,33 @@ function lowerAssignment(
   stmt: Extract<Statement, { kind: 'assignment' }>,
   ctx: LoweringContext,
 ): void {
-  const valueRef = lowerExprToRef(stmt.value, ctx);
+  const target = stmt.target.kind === 'identifier' ? localTarget(stmt.target.name, ctx) : null;
+  if (target !== null && ctx.scalarArrays.has(target)) {
+    if (stmt.value.kind === 'ternary_expr') {
+      // `k = c ? a : b` is `if (c) { k = a; } else { k = b; }`.
+      const { condition, consequent, alternate } = stmt.value;
+      lowerIfStatement({
+        kind: 'if_statement',
+        condition,
+        then: [{ ...stmt, value: consequent }],
+        else: [{ ...stmt, value: alternate }],
+        sourceLocation: stmt.sourceLocation,
+      }, ctx);
+      return;
+    }
+    const refs = lowerArrayElements(stmt.value, ctx);
+    if (!refs) {
+      throw new Error(
+        `Array local '${sourceLocalName(target)}' is assigned a value whose elements are not known at ` +
+        `compile time: assign an array literal or another array local`,
+      );
+    }
+    bindArrayElements(target, refs, ctx);
+    return;
+  }
+
+  const snapshot = stmt.target.kind === 'identifier' ? lowerArraySnapshot(stmt.target.name, stmt.value, ctx) : null;
+  const valueRef = snapshot ?? lowerExprToRef(stmt.value, ctx);
 
   // this.x = expr -> update_prop
   if (stmt.target.kind === 'property_access') {
@@ -1522,6 +1674,8 @@ function lowerIfStatement(
     lowerStatements(stmt.else, elseCtx, readsAfter);
   }
   ctx.syncCounter(elseCtx);
+  requireSameArrayLengths(ctx, thenCtx);
+  requireSameArrayLengths(ctx, elseCtx);
 
   // 2026-04-30 audit finding F2: when a branch contains output
   // intrinsics (addOutput / addRawOutput / addDataOutput), the
@@ -1751,7 +1905,7 @@ function lowerIfStatement(
     const elseLast = elseCtx.bindings[elseCtx.bindings.length - 1];
     if (thenLast && elseLast &&
         thenLast.name === elseLast.name &&
-        ctx.isLocal(thenLast.name)) {
+        ctx.isLocal(thenLast.name) && !ctx.slotlessArrays.has(thenLast.name)) {
       ctx.setLocalAlias(thenLast.name, ifName);
     }
   }
@@ -1834,6 +1988,9 @@ function collectBranchMergedLocals(
     const seen = new Map<string, number>();
     branch.bindings.forEach((b, i) => {
       // N-360: a reassigned parameter merges like a local (by its slot name).
+      // An array without a slot has nothing to merge, and nothing reads it after
+      // the `if` (array-locals.ts would have made it scalar).
+      if (ctx.slotlessArrays.has(b.name)) return;
       if (ctx.isLocal(b.name) || ctx.isParamSlot(b.name)) seen.set(b.name, i);
     });
     return [...seen.entries()].sort((a, b) => a[1] - b[1]).map(([name]) => name);
@@ -2028,6 +2185,7 @@ function lowerForStatement(
   bodyCtx.addLoopVar(stmt.init.name);
   lowerStatements(stmt.body, bodyCtx, bodyReads);
   ctx.syncCounter(bodyCtx);
+  requireSameArrayLengths(ctx, bodyCtx);
 
   // N-006 backstop for R-127 (mirrors Go's F-005 fix). An output intrinsic in
   // the body registered its ref on bodyCtx, which is dropped here, so the
@@ -2325,6 +2483,12 @@ function lowerIdentifier(
   // 'this' is not a value in ANF -- it's handled at the member level
   if (name === 'this') {
     return ctx.emit({ kind: 'load_const', value: '@this' });
+  }
+
+  // An array local bound element by element is rebuilt where it is read.
+  const array = scalarArrayOf(expr, ctx);
+  if (array !== null) {
+    return ctx.emit({ kind: 'array_literal', elements: elementRefs(array, ctx.scalarArrays.get(array)!, ctx) });
   }
 
   // N-046 / N-047: a declaration that shadowed an enclosing binding is the
@@ -2961,6 +3125,7 @@ function inlinePrivateMethodCall(
     ctx.emitNamed(bindingName, { kind: 'load_const', value: `@ref:${argRefs[i]!}` });
   }
   const startIndex = ctx.bindings.length;
+  ctx.arrayPlan = arrayPlanOf(method.body, reassignedParams.map((i) => method.params[i]!.name));
   lowerStatements(method.body, ctx);
   ctx.leaveInlinedScope(callerScope);
   const endIndex = ctx.bindings.length;

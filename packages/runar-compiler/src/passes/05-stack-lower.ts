@@ -372,30 +372,27 @@ function computeLastUses(
   // enclosing scope's array metadata is seeded first; without it an element
   // reached only through the outer array had no last-use here and was
   // consumed at its first read.
+  //
+  // Followed in binding order: a name bound to a second array keeps the first
+  // one's elements alive for the reads before that.
   const arrayElems = new Map<string, string[]>(inheritedArrays ?? []);
-  for (const b of bindings) {
-    if (b.value.kind === 'array_literal') {
-      arrayElems.set(b.name, [...b.value.elements]);
-    } else if (
+
+  for (let i = 0; i < bindings.length; i++) {
+    const { name, value } = bindings[i]!;
+    const refs = collectRefs(value);
+    // If this binding is itself an array_literal, do NOT advance its
+    // elements' last-use to here — defer to the array's consumer.
+    if (value.kind === 'array_literal') {
+      arrayElems.set(name, [...value.elements]);
+      continue;
+    }
+    if (value.kind === 'load_const' && typeof value.value === 'string' && value.value.startsWith('@ref:')) {
       // F-081: `const sigs = [a, b]` lowers to `t = array_literal` plus the
       // alias `sigs = @ref:t`, and checkMultiSig reads the ALIAS. Without
       // following it the elements got no last-use at all and were consumed
       // at the first checkMultiSig, so a second read failed.
-      b.value.kind === 'load_const' &&
-      typeof b.value.value === 'string' &&
-      b.value.value.startsWith('@ref:')
-    ) {
-      const elems = arrayElems.get(b.value.value.slice(5));
-      if (elems) arrayElems.set(b.name, [...elems]);
-    }
-  }
-
-  for (let i = 0; i < bindings.length; i++) {
-    const refs = collectRefs(bindings[i]!.value);
-    // If this binding is itself an array_literal, do NOT advance its
-    // elements' last-use to here — defer to the array's consumer.
-    if (bindings[i]!.value.kind === 'array_literal') {
-      continue;
+      const elems = arrayElems.get(value.value.slice(5));
+      if (elems) arrayElems.set(name, [...elems]);
     }
     for (const ref of refs) {
       lastUse.set(ref, i);
@@ -2033,6 +2030,10 @@ class LoweringContext {
     lastUses: Map<string, number>,
   ): LowerTask {
     const { name, value } = binding;
+    const bindsArray = value.kind === 'array_literal' || (value.kind === 'load_const'
+      && typeof value.value === 'string' && value.value.startsWith('@ref:')
+      && this.arrayElements.has(value.value.slice(5)));
+    this.forgetArrays(name, bindsArray);
 
     switch (value.kind) {
       case 'load_param':
@@ -2058,6 +2059,7 @@ class LoweringContext {
         break;
       case 'if':
         yield this.lowerIfTask(name, value.cond, value.then, value.else, value.results ?? [], bindingIndex, lastUses);
+        for (const n of collectDeepBindingNames([...value.then, ...value.else])) this.forgetArrays(n, false);
         break;
       case 'loop':
         yield this.lowerLoopTask(name, value.count, value.body, value.iterVar, value.start, value.step, bindingIndex, lastUses);
@@ -2813,6 +2815,21 @@ class LoweringContext {
     for (const [name, len] of parent.arrayLengths) this.arrayLengths.set(name, len);
   }
 
+  /**
+   * `name` is bound again, here or in an arm of a conditional that just ended:
+   * an array holding it as an element now names the wrong value, and an array
+   * called `name` is gone unless this binding replaces it (`bindsArray`). Pass 4
+   * never leaves such an array to be read; if one is, the read is refused.
+   */
+  private forgetArrays(name: string, bindsArray: boolean): void {
+    for (const [array, elems] of this.arrayElements) {
+      if (elems.includes(name) || (array === name && !bindsArray)) {
+        this.arrayElements.delete(array);
+        this.arrayLengths.delete(array);
+      }
+    }
+  }
+
   private lowerArrayLiteral(
     bindingName: string,
     elements: string[],
@@ -3040,7 +3057,12 @@ class LoweringContext {
     this.inInlinedHelper = true;
     const prevLiveAtEnd = this.liveAtEnd;
     this.liveAtEnd = new Map(); // F-0032: caller names
+    // The helper's arrays and the caller's share no names either way.
+    const callerArrays = [this.arrayElements, this.arrayLengths] as const;
+    this.arrayElements = new Map();
+    this.arrayLengths = new Map();
     yield this.lowerBindingsTask(method.body);
+    [this.arrayElements, this.arrayLengths] = callerArrays;
     this.liveAtEnd = prevLiveAtEnd;
     this.inInlinedHelper = prevInInlinedHelper;
     this.declaredArm = prevDeclaredArm;
