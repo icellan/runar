@@ -62,6 +62,14 @@ func ParseSource(source []byte, fileName string) *ParseResult {
 	// N-115: `10 > i` is `i < 10`; every later pass sees the canonical form.
 	if result != nil {
 		normalizeLoopConditions(result.Contract)
+		// F-0284: later passes drop a method named `constructor` by name.
+		if result.Contract != nil && len(result.Errors) == 0 {
+			for i := range result.Contract.Methods {
+				if m := &result.Contract.Methods[i]; m.Name == "constructor" {
+					result.Errors = append(result.Errors, Diagnostic{Message: MethodNamedConstructorMsg, Severity: SeverityError, Loc: &m.SourceLocation})
+				}
+			}
+		}
 	}
 	return result
 }
@@ -445,6 +453,10 @@ func parseTsSurface(source []byte, fileName string) *ParseResult {
 	// chaining is disallowed; refuse it.
 	p.checkOptionalChaining(root)
 
+	// F-0029: tree-sitter keeps a unicode escape in a name as text, so
+	// `sha\u0032\u0035\u0036` was not seen as the name `sha256`. Refuse it.
+	p.checkIdentifierEscapes(root)
+
 	// tree-sitter is error-tolerant: malformed source still yields a tree, with
 	// the bad region marked ERROR/MISSING. Walking such a tree silently DROPS
 	// whatever failed to resolve (a statement parser returning nil is simply
@@ -546,6 +558,24 @@ func (p *parseContext) checkOptionalChaining(root *sitter.Node) {
 	tsWalk(root, func(n *sitter.Node) bool {
 		if n.Type() == "optional_chain" || n.Type() == "?." {
 			p.errors = append(p.errors, lexDiag(OptionalChainingMsg, p.fileName, int(n.StartPoint().Row)+1, p.origCol(n.StartPoint())))
+			return false
+		}
+		return true
+	})
+}
+
+// checkIdentifierEscapes refuses the first name in the tree that holds a
+// backslash. A TypeScript name may spell its characters as `\uXXXX` or
+// `\u{X}`; Rúnar takes none of them, as the Python, Zig, Ruby and Java tiers.
+func (p *parseContext) checkIdentifierEscapes(root *sitter.Node) {
+	// A name's text is a slice of p.source, so without a backslash there is
+	// nothing to refuse; skip the full-tree walk (CPU cost on large input).
+	if bytes.IndexByte(p.source, '\\') < 0 {
+		return
+	}
+	tsWalk(root, func(n *sitter.Node) bool {
+		if strings.Contains(n.Type(), "identifier") && n.ChildCount() == 0 && strings.Contains(p.nodeText(n), "\\") {
+			p.errors = append(p.errors, lexDiag("Unexpected character '\\'", p.fileName, int(n.StartPoint().Row)+1, p.origCol(n.StartPoint())))
 			return false
 		}
 		return true
@@ -833,9 +863,20 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 				continue
 			}
 			if name == "constructor" {
+				if constructor != nil {
+					// F-0284: the last one used to replace the others.
+					loc := p.loc(member)
+					p.errors = append(p.errors, Diagnostic{Message: "duplicate constructor", Severity: SeverityError, Loc: &loc})
+				}
 				ctor := p.parseConstructor(member)
 				constructor = &ctor
 			} else {
+				if name == "" {
+					// F-0284: a quoted or computed name (`public 'constructor'()`)
+					// used to become a spending path with an empty name.
+					loc := p.loc(member)
+					p.errors = append(p.errors, Diagnostic{Message: NonIdentifierMemberNameMsg, Severity: SeverityError, Loc: &loc})
+				}
 				methodSpans = append(methodSpans, memberCommentSpans(member)...)
 				method := p.parseMethod(member)
 				methods = append(methods, method)
@@ -2466,6 +2507,16 @@ func (p *parseContext) parseAsmCall(callNode, argsNode *sitter.Node) Expression 
 	for i := 0; i < int(objNode.ChildCount()); i++ {
 		prop := objNode.Child(i)
 		if prop.Type() != "pair" {
+			// F-0264: any other entry is refused, not skipped; a skipped
+			// arity fell back to its default.
+			if prop.IsNamed() && prop.Type() != "comment" {
+				loc := p.loc(prop)
+				p.errors = append(p.errors, Diagnostic{
+					Message:  fmt.Sprintf("asm() object-literal entries must be plain property assignments (got '%s'). Shorthand, spread, and method shorthand are not supported.", tsObjectEntryKind(prop)),
+					Severity: SeverityError,
+					Loc:      &loc,
+				})
+			}
 			continue
 		}
 		keyNode := prop.ChildByFieldName("key")
@@ -2521,6 +2572,28 @@ func (p *parseContext) parseAsmCall(callNode, argsNode *sitter.Node) Expression 
 		Args:          []Expression{bodyExpr, inArityExpr, outArityExpr},
 		AsmReturnType: asmReturnType,
 	}
+}
+
+// tsObjectEntryKind names an object-literal entry that is not a `name: value`
+// pair as the TS reference's AST does.
+func tsObjectEntryKind(entry *sitter.Node) string {
+	switch entry.Type() {
+	case "shorthand_property_identifier":
+		return "ShorthandPropertyAssignment"
+	case "spread_element":
+		return "SpreadAssignment"
+	case "method_definition":
+		for i := 0; i < int(entry.ChildCount()); i++ {
+			switch entry.Child(i).Type() {
+			case "get":
+				return "GetAccessor"
+			case "set":
+				return "SetAccessor"
+			}
+		}
+		return "MethodDeclaration"
+	}
+	return entry.Type()
 }
 
 // parseAsmGenericTypeArg parses the optional generic type argument on

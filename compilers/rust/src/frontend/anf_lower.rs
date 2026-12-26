@@ -1920,8 +1920,9 @@ fn lower_assignment(target: &Expression, value: &Expression, ctx: &mut LoweringC
         return;
     }
 
-    // For other targets, lower them
-    lower_expr_to_ref(target, ctx);
+    // F-0529: any other target used to be lowered as a read, dropping the write.
+    // The type checker refuses one from source (F-0034).
+    panic!("ANF lowering: cannot assign to this target: {:?}", target);
 }
 
 fn lower_if_statement(
@@ -2084,8 +2085,8 @@ fn lower_if_statement(
         ctx.sync_counter(&else_ctx);
     }
 
-    let then_bindings = then_ctx.bindings;
-    let else_bindings = else_ctx.bindings;
+    let then_bindings = std::mem::take(&mut then_ctx.bindings);
+    let else_bindings = std::mem::take(&mut else_ctx.bindings);
 
     // If both branches end by reassigning the same single local variable,
     // alias that variable to the if-expression result so that subsequent
@@ -2117,6 +2118,10 @@ fn lower_if_statement(
     });
 
     if branch_has_outputs {
+        // F-0251: the concats above were minted after the arms' counters were
+        // synced. Sync again so no later temporary reuses one of their names.
+        ctx.sync_counter(&then_ctx);
+        ctx.sync_counter(&else_ctx);
         // Register the if's value once with the parent's continuation
         // tracker. CRITICAL: pick the right tracker. If either branch
         // produces a STATE output (addOutput / addRawOutput), the

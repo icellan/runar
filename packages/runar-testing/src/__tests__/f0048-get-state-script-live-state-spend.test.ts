@@ -84,7 +84,9 @@ async function tryCall(
   newState?: Record<string, unknown>,
 ): Promise<string | null> {
   try {
-    await contract.call(method, args, { satoshis: 1000, ...(newState ? { newState } : {}) });
+    // `check` is terminal: it has no continuation, so the SDK refuses an amount.
+    const amount = method === 'check' ? {} : { satoshis: 1000 };
+    await contract.call(method, args, { ...amount, ...(newState ? { newState } : {}) });
     return null;
   } catch (e) {
     return e instanceof Error ? e.message : String(e);

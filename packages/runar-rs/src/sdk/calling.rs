@@ -1,9 +1,10 @@
 //! Transaction construction for contract method invocation.
 
 use super::types::Utxo;
+use super::script_utils::try_build_p2pkh_script;
 use super::deployment::{
     to_little_endian_32, to_little_endian_64, encode_varint, reverse_hex,
-    build_p2pkh_script_from_address,
+    check_change_script, check_fee_rate,
 };
 
 /// A contract output specification (script + satoshis).
@@ -108,6 +109,7 @@ pub fn build_call_transaction_ext(
     fee_rate: Option<i64>,
     options: Option<&CallTxOptions>,
 ) -> Result<(String, usize, i64), String> {
+    check_fee_rate("buildCallTransaction", fee_rate)?;
     let extra_contract_inputs = options
         .and_then(|o| o.additional_contract_inputs.as_ref())
         .map(|v| v.as_slice())
@@ -263,10 +265,11 @@ pub fn build_call_transaction_ext(
         let actual_change_script = if let Some(cs) = change_script {
             cs.to_string()
         } else if let Some(addr) = change_address {
-            build_p2pkh_script_from_address(addr)
+            try_build_p2pkh_script(addr)?
         } else {
             String::new()
         };
+        check_change_script("buildCallTransaction", &actual_change_script)?;
         tx.push_str(&to_little_endian_64(change));
         tx.push_str(&encode_varint((actual_change_script.len() / 2) as u64));
         tx.push_str(&actual_change_script);

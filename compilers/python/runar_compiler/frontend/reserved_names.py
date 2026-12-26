@@ -19,18 +19,22 @@ def reserved_name_message(name: str) -> str:
     return f"'{name}' is reserved for compiler-generated names and cannot be used as an identifier"
 
 
-# 05-stack-lower: _codePart, __param_<name>, __shadowed_<n>_<name>, _pub_<n>.
+# 05-stack-lower: _codePart, __param_<name>, __shadowed_<n>_<name>, _pub_<n>,
+# <slot>#...; control characters separate internal map keys.
 _STACK_LOWERING_RESERVED = [
     re.compile(r"^_codePart\Z"),
     re.compile(r"^__param_"),
     re.compile(r"^__shadowed_"),
     re.compile(r"^_pub_[0-9]+\Z"),
+    re.compile(r"[#\x00-\x1f]"),
 ]
 
-# 04-anf-lower: ANF temps and merged-local temps.
+# 04-anf-lower: ANF temps and merged-local temps. `@...`: a method `@1` would
+# mint the hidden-slot name `<slot>#@1`.
 _ANF_BINDING_RESERVED = [
     re.compile(r"^t[0-9]+\Z"),
     re.compile(r"^__merge\$[0-9]+\Z"),
+    re.compile(r"^@"),
 ]
 
 # 03b FixedArray slot / hoisted temps, and the auto-injected parameters.

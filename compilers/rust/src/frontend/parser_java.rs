@@ -47,7 +47,7 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
+    bare_java_property_assignment_message, lex_error, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_ASSERT_STATEMENT, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message, declared_return_type, unknown_return_type_message,
     Diagnostic, JAVA_CHAR_LITERAL,
     UNTERMINATED_BLOCK_COMMENT,
     UNTERMINATED_STRING_LITERAL,
@@ -1479,6 +1479,17 @@ impl<'a> JavaParser<'a> {
                 self.parse_for_statement(loc)
             }
 
+            // F-0789: the Java `assert` keyword statement is not Rúnar's
+            // assertion (it used to parse as a call to the builtin `assert`).
+            // Refuse it and skip to the `;`, which the block loop consumes.
+            TokenType::Ident(ref n) if n == "assert" => {
+                self.error(JAVA_ASSERT_STATEMENT);
+                while !matches!(self.current().typ, TokenType::Semi | TokenType::RBrace | TokenType::Eof) {
+                    self.advance();
+                }
+                None
+            }
+
             TokenType::Return => {
                 self.advance();
                 let value = if matches!(
@@ -2891,6 +2902,12 @@ fn check_bare_property_assignments(contract: &ContractNode, errors: &mut Vec<Dia
 
     impl<'c> Walker<'c> {
         fn check_target(&mut self, e: &Expression, scope: &[HashSet<String>], loc: &SourceLocation) {
+            // F-1388: `count[0] = ...` writes through its root, so follow the
+            // index chain.
+            let mut e = e;
+            while let Expression::IndexAccess { object, .. } = e {
+                e = object;
+            }
             if let Expression::Identifier { name, .. } = e {
                 if self.props.contains(name.as_str()) && !scope.iter().any(|s| s.contains(name)) {
                     self.errors.push(Diagnostic::error(
@@ -3550,6 +3567,40 @@ mod tests {
         }
     }
 
+    // F-1388: the bare-property rule (N-023) looked only at an identifier target,
+    // so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+    // unshadowed property parsed without the diagnostic. Proves: the write target
+    // is followed through its index chain, with the N-023 shadowing rules, and
+    // bare indexed reads stay accepted. Does not prove: anything past the parser
+    // (validation or stack lowering refused these writes before this rule did).
+    #[test]
+    fn f1388_refuses_indexed_write_through_bare_property() {
+        for body in [
+            "count[0] = Bigint.ONE;",
+            "count[0][1] = Bigint.ONE;",
+            "count[0] += Bigint.ONE;",
+            "count[0]++;",
+            "--count[0];",
+            "if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }",
+            "assertThat((count[0]++).gt(Bigint.ZERO));",
+        ] {
+            let errs = bare_errors(&bare_counter(body, "", "count", BARE_DEFAULT_CTOR));
+            assert_eq!(errs, [BARE_JAVA_MSG], "{body}");
+        }
+        for (body, params) in [
+            ("this.count[0] = Bigint.ONE;", ""),
+            ("this.count[0]++;", ""),
+            ("Bigint count = this.count;\n        count[0] = Bigint.ONE;", ""),
+            ("count[0] = Bigint.ONE;", "Bigint count"),
+            ("for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }", ""),
+            ("this.count = count[0];", ""),
+            ("this.count[count] = Bigint.ONE;", ""),
+        ] {
+            let errs = bare_errors(&bare_counter(body, params, "count", BARE_DEFAULT_CTOR));
+            assert!(errs.is_empty(), "{body}: expected no errors, got {errs:?}");
+        }
+    }
+
     // N-134: TS's ten compound assignment operators (+ - * / % & | ^ << >>)
     // lower `t op= e` to `t = t op e`, as a statement and in a for-header
     // update slot (where the loop rule, not the parser, refuses a non-unit
@@ -3769,6 +3820,27 @@ mod tests {
                 arg,
                 r.errors
             );
+        }
+    }
+
+    /// F-0789: the refused `assert` statement is the only error, also as the
+    /// last statement of a block. `parse_block` advances one token after a
+    /// statement that yields `None`, so consuming the `;` too would swallow
+    /// the closing `}` and report the rest of the file as errors.
+    #[test]
+    fn f0789_assert_statement_is_one_error_and_does_not_swallow_the_block_end() {
+        for stmt in [
+            "assert(sig == sig);",
+            "if (true) { assert(sig == sig); }",
+            "assert sig == sig : \"m\";",
+        ] {
+            let src = P2PKH_SOURCE.replace(
+                "void unlock(Sig sig, PubKey pubKey) {",
+                &format!("void other(Sig sig) {{ {} }}\n@Public void unlock(Sig sig, PubKey pubKey) {{", stmt),
+            );
+            let r = parse_java(&src, Some("P2PKH.runar.java"));
+            let msgs: Vec<&str> = r.errors.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(msgs, [JAVA_ASSERT_STATEMENT], "{}", stmt);
         }
     }
 }

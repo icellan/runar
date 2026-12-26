@@ -13,7 +13,7 @@
 // match at least one file that exists in the repo today.
 // -----------------------------------------------------------------------------
 
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, onTestFinished } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
@@ -33,6 +33,7 @@ import {
   WIRE_FORMAT_GLOBS,
   WIRE_FORMAT_ANCHORS,
   WIRE_FAMILY_PIN_GLOBS,
+  PIN_PATH_SCOPE,
   WITNESS_KIND_REQUIREMENTS,
   BYTE_ARTIFACT_PIN_GLOBS,
   CONTENT_SENSITIVE_PIN_GLOBS,
@@ -749,7 +750,11 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
   });
 
   it('a wire family with NO declared mapping fails closed, even next to a pin of every strong family', () => {
-    expect(WIRE_FAMILY_PIN_GLOBS['sdk-transaction-assembly']).toBeUndefined();
+    // Every family is mapped today, so one mapping is taken away for this test.
+    const mapping = WIRE_FAMILY_PIN_GLOBS as Record<string, readonly string[]>;
+    const saved = mapping['sdk-transaction-assembly']!;
+    delete mapping['sdk-transaction-assembly'];
+    onTestFinished(() => { mapping['sdk-transaction-assembly'] = saved; });
     const res = auditChangedPaths([
       'packages/runar-zig/src/sdk_call.zig',
       'conformance/tests/stateful/expected-script.hex',
@@ -778,14 +783,14 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     }
   });
 
-  it('the only unmapped wire family is the one deliberately left unmapped', () => {
+  it('no wire family is unmapped', () => {
     // A NEW wire family added without a mapping fails closed in the gate; this
     // makes that visible here too. Map it (with a reason) or extend this list
     // in the open.
     const unmapped = WIRE_FORMAT_RULES.map((r) => r.family).filter(
       (f) => WIRE_FAMILY_PIN_GLOBS[f] === undefined,
     );
-    expect(unmapped).toEqual(['sdk-transaction-assembly']);
+    expect(unmapped).toEqual([]);
   });
 
   it('java-deploy-builder: TransactionBuilder.java + a moved sdk-output locking hex ⇒ pass; + only a compiler golden ⇒ FAIL', () => {
@@ -819,6 +824,568 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     ]);
     expect(bad.ok).toBe(false);
     expect(bad.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-multi-contract-assembly']);
+  });
+
+  // --- F-1345: the terminal-call vector ------------------------------------
+  // It counts for the seven SDK contract files, when its transactions move,
+  // and for nothing else.
+  const TERMINAL = 'conformance/sdk-call/terminal-call.json';
+  const terminalVector = (over: Record<string, unknown> = {}) => {
+    const c = { preparedTxHex: 'aa', sighash: 'bb', broadcastTxHex: 'cc' };
+    return JSON.stringify({ notes: 'n', artifact: { asm: 'x' }, funded: c, unfunded: c, ...over });
+  };
+  const movedTx = terminalVector({ funded: { preparedTxHex: 'aa', sighash: 'bb', broadcastTxHex: 'cd' } });
+  const withTerminal = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, TERMINAL], {
+      content: { sha256: () => null, pinContent: (p) => (p === TERMINAL ? { before, after } : null) },
+    });
+
+  it('terminal-call vector: a moved transaction covers each SDK contract file, and all seven together', () => {
+    const files = PIN_PATH_SCOPE[TERMINAL]!;
+    expect(files.length).toBe(7);
+    const splicing = WIRE_FORMAT_RULES.find((r) => r.family === 'constructor-slot-splicing')!;
+    for (const f of files) expect(splicing.globs).toContain(f);
+    for (const paths of [...files.map((f) => [f]), [...files]]) {
+      expect(withTerminal(paths, terminalVector(), movedTx).ok, paths.join()).toBe(true);
+      expect(withTerminal(paths, null, terminalVector()).ok, `new vector: ${paths.join()}`).toBe(true);
+      expect(auditChangedPaths(paths).ok, `no pin: ${paths.join()}`).toBe(false);
+    }
+  });
+
+  it('terminal-call vector: covers no other wire-format file, alone or next to a contract file', () => {
+    const scope = PIN_PATH_SCOPE[TERMINAL]!;
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    expect(others).toContain('packages/runar-java/src/main/java/runar/lang/sdk/ContractScript.java');
+    for (const p of others) {
+      expect(withTerminal([p], terminalVector(), movedTx).ok, p).toBe(false);
+      expect(withTerminal([scope[0]!, p], terminalVector(), movedTx).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(TERMINAL)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('terminal-call vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = [PIN_PATH_SCOPE[TERMINAL]![0]!];
+    const base = terminalVector();
+    const cases: Array<[string, string | null]> = [
+      ['notes', terminalVector({ notes: 'rewritten' })],
+      ['artifact', terminalVector({ artifact: { asm: 'y' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['a case removed', terminalVector({ unfunded: undefined })],
+      ['an empty transaction', terminalVector({ funded: { preparedTxHex: 'aa', sighash: 'bb', broadcastTxHex: '' } })],
+    ];
+    for (const [name, after] of cases) expect(withTerminal(file, base, after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, TERMINAL]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('terminal-call vector: nothing else in sdk-call/ is a pin, and the checked-in file is readable as one', () => {
+    for (const f of ['stateful-merge-prepared.json', 'expected-script.hex', 'generate-terminal-call.ts', 'TerminalVault.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, TERMINAL), 'utf8');
+    expect(withTerminal([...PIN_PATH_SCOPE[TERMINAL]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0262: the preimage-param-call vector -------------------------------
+  // Same rules as the terminal-call vector, over its own three cases.
+  const PREIMAGE = 'conformance/sdk-call/preimage-param-call.json';
+  const preimageCase = { preparedTxHex: 'aa', sighash: 'bb', signature: 'ss', broadcastTxHex: 'cc' };
+  const preimageVector = (cases: Record<string, unknown> = {}, over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      notes: 'n',
+      contracts: { twoClaims: { artifact: { asm: 'x' } } },
+      cases: { covenantSpend: preimageCase, claim: preimageCase, claimWith: preimageCase, ...cases },
+      ...over,
+    });
+  const withPreimage = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, PREIMAGE], {
+      content: { sha256: () => null, pinContent: (p) => (p === PREIMAGE ? { before, after } : null) },
+    });
+
+  it('preimage-param-call vector: a moved transaction of any case covers the seven SDK contract files', () => {
+    const files = [...PIN_PATH_SCOPE[PREIMAGE]!];
+    expect(files).toEqual([...PIN_PATH_SCOPE[TERMINAL]!]);
+    for (const name of ['covenantSpend', 'claim', 'claimWith']) {
+      for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+        const moved = preimageVector({ [name]: { ...preimageCase, [key]: 'dd' } });
+        expect(withPreimage(files, preimageVector(), moved).ok, `${name}.${key}`).toBe(true);
+      }
+    }
+    for (const f of files) expect(withPreimage([f], null, preimageVector()).ok, `new vector: ${f}`).toBe(true);
+  });
+
+  it('preimage-param-call vector: covers no other wire-format file, alone or next to a contract file', () => {
+    const scope = PIN_PATH_SCOPE[PREIMAGE]!;
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    for (const p of others) {
+      expect(withPreimage([p], null, preimageVector()).ok, p).toBe(false);
+      expect(withPreimage([scope[0]!, p], null, preimageVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(PREIMAGE)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('preimage-param-call vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = ['packages/runar-zig/src/sdk_contract.zig'];
+    const cases: Array<[string, string | null]> = [
+      ['notes', preimageVector({}, { notes: 'rewritten' })],
+      ['artifact', preimageVector({}, { contracts: { twoClaims: { artifact: { asm: 'y' } } } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['a case removed', preimageVector({ claimWith: undefined })],
+      ['an empty transaction', preimageVector({ claim: { ...preimageCase, broadcastTxHex: '' } })],
+      ['an extra case only', preimageVector({ other: { ...preimageCase, sighash: 'dd' } })],
+      ['the shape of the terminal-call vector', terminalVector()],
+    ];
+    for (const [name, after] of cases) expect(withPreimage(file, preimageVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, PREIMAGE]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('preimage-param-call vector: its generator, source and test are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-preimage-param-call.ts', 'preimage-param-call.test.ts', 'TwoClaims.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, PREIMAGE), 'utf8');
+    expect(withPreimage([...PIN_PATH_SCOPE[PREIMAGE]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0463: the merge-null-args vector -----------------------------------
+  // Same rules as the two vectors above; its one transaction is at the top level.
+  const MERGE = 'conformance/sdk-call/merge-null-args.json';
+  const mergeVector = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({ notes: 'n', artifact: { asm: 'x' }, ...preimageCase, ...over });
+  const withMerge = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, MERGE], {
+      content: { sha256: () => null, pinContent: (p) => (p === MERGE ? { before, after } : null) },
+    });
+
+  it('merge-null-args vector: a moved transaction covers the seven SDK contract files', () => {
+    const files = [...PIN_PATH_SCOPE[MERGE]!];
+    expect(files).toEqual([...PIN_PATH_SCOPE[TERMINAL]!]);
+    for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+      expect(withMerge(files, mergeVector(), mergeVector({ [key]: 'dd' })).ok, key).toBe(true);
+    }
+    for (const f of files) expect(withMerge([f], null, mergeVector()).ok, `new vector: ${f}`).toBe(true);
+  });
+
+  it('merge-null-args vector: covers no other wire-format file, alone or next to a contract file', () => {
+    const scope = PIN_PATH_SCOPE[MERGE]!;
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    for (const p of others) {
+      expect(withMerge([p], null, mergeVector()).ok, p).toBe(false);
+      expect(withMerge([scope[0]!, p], null, mergeVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(MERGE)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('merge-null-args vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = ['packages/runar-sdk/src/contract.ts'];
+    const cases: Array<[string, string | null]> = [
+      ['notes', mergeVector({ notes: 'rewritten' })],
+      ['artifact', mergeVector({ artifact: { asm: 'y' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['an empty transaction', mergeVector({ broadcastTxHex: '' })],
+      ['a transaction removed', mergeVector({ preparedTxHex: undefined })],
+      ['the shape of the preimage-param-call vector', preimageVector()],
+    ];
+    for (const [name, after] of cases) expect(withMerge(file, mergeVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, MERGE]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('merge-null-args vector: its generator, source and test are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-merge-null-args.ts', 'merge-null-args.test.ts', 'TwoKeyMerge.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, MERGE), 'utf8');
+    expect(withMerge([...PIN_PATH_SCOPE[MERGE]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0448: the outputs-then-call vector ---------------------------------
+  // Same rules as the vectors above; it records two transactions.
+  const OUTPUTS = 'conformance/sdk-call/outputs-then-call.json';
+  const outputsVector = (split: object = {}, inc: object = {}, over: object = {}) =>
+    JSON.stringify({
+      notes: 'n', artifact: { asm: 'x' }, split: { ...preimageCase, ...split }, inc: { ...preimageCase, ...inc }, ...over,
+    });
+  const withOutputs = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, OUTPUTS], {
+      content: { sha256: () => null, pinContent: (p) => (p === OUTPUTS ? { before, after } : null) },
+    });
+
+  it('outputs-then-call vector: either moved transaction covers the seven SDK contract files', () => {
+    const files = [...PIN_PATH_SCOPE[OUTPUTS]!];
+    expect(files).toEqual([...PIN_PATH_SCOPE[TERMINAL]!]);
+    for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+      expect(withOutputs(files, outputsVector(), outputsVector({ [key]: 'dd' })).ok, `split ${key}`).toBe(true);
+      expect(withOutputs(files, outputsVector(), outputsVector({}, { [key]: 'dd' })).ok, `inc ${key}`).toBe(true);
+    }
+    for (const f of files) expect(withOutputs([f], null, outputsVector()).ok, `new vector: ${f}`).toBe(true);
+  });
+
+  it('outputs-then-call vector: covers no other wire-format file, alone or next to a contract file', () => {
+    const scope = PIN_PATH_SCOPE[OUTPUTS]!;
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    for (const p of others) {
+      expect(withOutputs([p], null, outputsVector()).ok, p).toBe(false);
+      expect(withOutputs([scope[0]!, p], null, outputsVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(OUTPUTS)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('outputs-then-call vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = ['packages/runar-sdk/src/contract.ts'];
+    const cases: Array<[string, string | null]> = [
+      ['notes', outputsVector({}, {}, { notes: 'rewritten' })],
+      ['artifact', outputsVector({}, {}, { artifact: { asm: 'y' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['an empty transaction', outputsVector({}, { broadcastTxHex: '' })],
+      ['a transaction removed', outputsVector({ preparedTxHex: undefined })],
+      ['a call removed', outputsVector({}, {}, { inc: undefined })],
+      ['the shape of the merge-null-args vector', mergeVector()],
+    ];
+    for (const [name, after] of cases) expect(withOutputs(file, outputsVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, OUTPUTS]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('outputs-then-call vector: its generator, source and test are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-outputs-then-call.ts', 'outputs-then-call.test.ts', 'Splitter.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, OUTPUTS), 'utf8');
+    expect(withOutputs([...PIN_PATH_SCOPE[OUTPUTS]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0448: the same with a FixedArray state field -----------------------
+  const ARRAY_OUTPUTS = 'conformance/sdk-call/array-outputs-then-call.json';
+  const arrayVector = (moved: Record<string, object> = {}, over: object = {}) =>
+    JSON.stringify({
+      notes: 'n', artifact: { asm: 'x' },
+      ...Object.fromEntries(['first', 'withOutputs', 'after'].map((k) => [k, { ...preimageCase, ...moved[k] }])),
+      ...over,
+    });
+  const withArray = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, ARRAY_OUTPUTS], {
+      content: { sha256: () => null, pinContent: (p) => (p === ARRAY_OUTPUTS ? { before, after } : null) },
+    });
+
+  it('array-outputs-then-call vector: any moved transaction covers the seven SDK contract files and nothing else', () => {
+    const files = [...PIN_PATH_SCOPE[ARRAY_OUTPUTS]!];
+    expect(files).toEqual([...PIN_PATH_SCOPE[TERMINAL]!]);
+    for (const step of ['first', 'withOutputs', 'after']) {
+      for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+        expect(withArray(files, arrayVector(), arrayVector({ [step]: { [key]: 'dd' } })).ok, `${step} ${key}`).toBe(true);
+      }
+    }
+    for (const f of files) expect(withArray([f], null, arrayVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !files.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-sdk/src/slot-layout.ts');
+    for (const p of others) {
+      expect(withArray([p], null, arrayVector()).ok, p).toBe(false);
+      expect(withArray([files[0]!, p], null, arrayVector()).ok, `contract.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(ARRAY_OUTPUTS)).map(([f]) => f))
+      .toEqual(['constructor-slot-splicing']);
+  });
+
+  it('array-outputs-then-call vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const file = ['packages/runar-sdk/src/contract.ts'];
+    const cases: Array<[string, string | null]> = [
+      ['notes', arrayVector({}, { notes: 'rewritten' })],
+      ['artifact', arrayVector({}, { artifact: { asm: 'y' } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['an empty transaction', arrayVector({ after: { broadcastTxHex: '' } })],
+      ['a call removed', arrayVector({}, { after: undefined })],
+      ['the shape of the outputs-then-call vector', outputsVector()],
+    ];
+    for (const [name, after] of cases) expect(withArray(file, arrayVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, ARRAY_OUTPUTS]).ok, 'content unavailable').toBe(false);
+    for (const f of ['generate-array-outputs-then-call.ts', 'array-outputs-then-call.test.ts', 'GridBump.runar.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, ARRAY_OUTPUTS), 'utf8');
+    expect(withArray([...PIN_PATH_SCOPE[ARRAY_OUTPUTS]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0392: the change-pkh vector ----------------------------------------
+  // The first pin of sdk-transaction-assembly. It counts for sdk_call.zig only.
+  const CHANGE_PKH = 'conformance/sdk-call/change-pkh.json';
+  const CALL_ZIG = 'packages/runar-zig/src/sdk_call.zig';
+  const changeCase = { artifact: { asm: 'x' }, preparedTxHex: 'aa', sighash: 'bb', broadcastTxHex: 'cc' };
+  const changeVector = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({ notes: 'n', stateful: changeCase, stateless: changeCase, ...over });
+  const withChange = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, CHANGE_PKH], {
+      content: { sha256: () => null, pinContent: (p) => (p === CHANGE_PKH ? { before, after } : null) },
+    });
+
+  it('change-pkh vector: a moved transaction of either case covers sdk_call.zig', () => {
+    expect(auditChangedPaths([CALL_ZIG]).ok, 'no pin').toBe(false);
+    expect(withChange([CALL_ZIG], null, changeVector()).ok, 'new vector').toBe(true);
+    for (const name of ['stateful', 'stateless']) {
+      for (const key of ['preparedTxHex', 'sighash', 'broadcastTxHex']) {
+        const moved = changeVector({ [name]: { ...changeCase, [key]: 'dd' } });
+        expect(withChange([CALL_ZIG], changeVector(), moved).ok, `${name}.${key}`).toBe(true);
+      }
+    }
+  });
+
+  it('change-pkh vector: no other pin covers sdk_call.zig, and it covers no other wire-format file', () => {
+    const res = auditChangedPaths([
+      CALL_ZIG,
+      'conformance/tests/stateful/expected-script.hex',
+      'conformance/sdk-output/tests/stateful-bytestring-op-n-state/expected-locking.hex',
+      'conformance/sdk-vertical/cases/bigint-0/expected-locking.hex',
+      'conformance/sdk-multi-contract/vectors.json',
+      WITNESS_REL,
+    ]);
+    expect(res.uncoveredFamilies.map((u) => u.family)).toEqual(['sdk-transaction-assembly']);
+    expect(PIN_PATH_SCOPE[CHANGE_PKH]).toEqual([CALL_ZIG]);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => g !== CALL_ZIG)
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-zig/src/sdk_contract.zig');
+    for (const p of others) {
+      expect(withChange([p], null, changeVector()).ok, p).toBe(false);
+      expect(withChange([CALL_ZIG, p], null, changeVector()).ok, `sdk_call.zig + ${p}`).toBe(false);
+    }
+  });
+
+  it('change-pkh vector: prose, artifact-only, deleted, broken or unreadable content does not count', () => {
+    const cases: Array<[string, string | null]> = [
+      ['notes', changeVector({ notes: 'rewritten' })],
+      ['artifact', changeVector({ stateful: { ...changeCase, artifact: { asm: 'y' } } })],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['a case removed', changeVector({ stateless: undefined })],
+      ['an empty transaction', changeVector({ stateful: { ...changeCase, broadcastTxHex: '' } })],
+    ];
+    for (const [name, after] of cases) expect(withChange([CALL_ZIG], changeVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([CALL_ZIG, CHANGE_PKH]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('change-pkh vector: its generator and test are no pins, and the checked-in file is readable as one', () => {
+    for (const f of ['generate-change-pkh.ts', 'change-pkh.test.ts']) {
+      expect(pinKindOf(`conformance/sdk-call/${f}`), f).toBeNull();
+    }
+    const real = readFileSync(join(REPO_ROOT, CHANGE_PKH), 'utf8');
+    expect(withChange([CALL_ZIG], null, real).ok).toBe(true);
+  });
+
+  // --- F-0408: the asm key gate vector ---------------------------------------
+  // Compiled by all seven compilers, so it covers their stack lowerers only.
+  const ASM_GATE = 'conformance/negatives/f0408-asm-pubkey-width-gate.json';
+  const asmVector = (scripts: unknown[] = ['aa', 'bb'], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ description: 'd', cases: scripts.map((scriptHex, i) => ({ name: `c${i}`, source: 's', scriptHex })), ...over });
+  const withAsm = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, ASM_GATE], {
+      content: { sha256: () => null, pinContent: (p) => (p === ASM_GATE ? { before, after } : null) },
+    });
+
+  it('asm key gate vector: a moved script covers the seven stack lowerers and no other wire-format file', () => {
+    const scope = [...PIN_PATH_SCOPE[ASM_GATE]!];
+    expect(scope).toHaveLength(7);
+    expect(withAsm(scope, asmVector(), asmVector(['aa', 'cc'])).ok).toBe(true);
+    for (const f of scope) expect(withAsm([f], null, asmVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-compiler/src/passes/04-anf-lower.ts');
+    for (const p of others) {
+      expect(withAsm([p], null, asmVector()).ok, p).toBe(false);
+      expect(withAsm([scope[0]!, p], null, asmVector()).ok, `05-stack-lower.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(ASM_GATE)).map(([f]) => f))
+      .toEqual(['state-framing-stack-lower']);
+  });
+
+  it('asm key gate vector: prose, source-only, deleted, empty or broken content does not count', () => {
+    const file = ['compilers/go/codegen/stack.go'];
+    const cases: Array<[string, string | null]> = [
+      ['description', asmVector(undefined, { description: 'rewritten' })],
+      ['source', asmVector().replace('"source":"s"', '"source":"t"')],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['no cases', asmVector([])],
+      ['an empty script', asmVector(['aa', ''])],
+    ];
+    for (const [name, after] of cases) expect(withAsm(file, asmVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, ASM_GATE]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('asm key gate vector: the test beside it is no pin, and the checked-in file is readable as one', () => {
+    expect(pinKindOf('conformance/negatives/f0408-asm-pubkey-width-gate-parity.test.ts')).toBeNull();
+    const real = readFileSync(join(REPO_ROOT, ASM_GATE), 'utf8');
+    expect(withAsm([...PIN_PATH_SCOPE[ASM_GATE]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0987: the raw_script multi-output vector ----------------------------
+  // Compiled by all seven compilers, so it covers their stack lowerers only.
+  const RAW_MULTI = 'conformance/negatives/f0987-raw-script-multi-output.json';
+  const rawVector = (scripts: unknown[] = ['aa', 'bb'], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ description: 'd', cases: scripts.map((scriptHex, i) => ({ name: `c${i}`, source: 's', scriptHex })), ...over });
+  const withRaw = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, RAW_MULTI], {
+      content: { sha256: () => null, pinContent: (p) => (p === RAW_MULTI ? { before, after } : null) },
+    });
+
+  it('raw_script multi-output vector: a moved script covers the seven stack lowerers and no other wire-format file', () => {
+    const scope = [...PIN_PATH_SCOPE[RAW_MULTI]!];
+    expect(scope).toHaveLength(7);
+    expect(withRaw(scope, rawVector(), rawVector(['aa', 'cc'])).ok).toBe(true);
+    for (const f of scope) expect(withRaw([f], null, rawVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('packages/runar-compiler/src/passes/04-anf-lower.ts');
+    for (const p of others) {
+      expect(withRaw([p], null, rawVector()).ok, p).toBe(false);
+      expect(withRaw([scope[0]!, p], null, rawVector()).ok, `05-stack-lower.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(RAW_MULTI)).map(([f]) => f))
+      .toEqual(['state-framing-stack-lower']);
+  });
+
+  it('raw_script multi-output vector: prose, source-only, deleted, empty or broken content does not count', () => {
+    const file = ['compilers/go/codegen/stack.go'];
+    const cases: Array<[string, string | null]> = [
+      ['description', rawVector(undefined, { description: 'rewritten' })],
+      ['source', rawVector().replace('"source":"s"', '"source":"t"')],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['no cases', rawVector([])],
+      ['an empty script', rawVector(['aa', ''])],
+    ];
+    for (const [name, after] of cases) expect(withRaw(file, rawVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, RAW_MULTI]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('raw_script multi-output vector: the test beside it is no pin, and the checked-in file is readable as one', () => {
+    expect(pinKindOf('conformance/negatives/f0987-raw-script-multi-output-parity.test.ts')).toBeNull();
+    const real = readFileSync(join(REPO_ROOT, RAW_MULTI), 'utf8');
+    expect(withRaw([...PIN_PATH_SCOPE[RAW_MULTI]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0529: the public constructor vector ---------------------------------
+  // Compiled by all seven compilers, so it covers their stack lowerers only.
+  const PUBLIC_CTOR = 'conformance/negatives/f0529-public-constructor.json';
+  const ctorVector = (scripts: unknown[] = ['aa', 'bb'], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ description: 'd', cases: scripts.map((scriptHex, i) => ({ name: `c${i}`, ir: 's', scriptHex })), ...over });
+  const withCtor = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, PUBLIC_CTOR], {
+      content: { sha256: () => null, pinContent: (p) => (p === PUBLIC_CTOR ? { before, after } : null) },
+    });
+
+  it('public constructor vector: a moved script covers the seven stack lowerers and no other wire-format file', () => {
+    const scope = [...PIN_PATH_SCOPE[PUBLIC_CTOR]!];
+    expect(scope).toEqual([...PIN_PATH_SCOPE[RAW_MULTI]!]);
+    expect(withCtor(scope, ctorVector(), ctorVector(['aa', 'cc'])).ok).toBe(true);
+    for (const f of scope) expect(withCtor([f], null, ctorVector()).ok, `new vector: ${f}`).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => !scope.includes(g))
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('compilers/zig/src/passes/anf_lower.zig');
+    for (const p of others) {
+      expect(withCtor([p], null, ctorVector()).ok, p).toBe(false);
+      expect(withCtor([scope[0]!, p], null, ctorVector()).ok, `05-stack-lower.ts + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(PUBLIC_CTOR)).map(([f]) => f))
+      .toEqual(['state-framing-stack-lower']);
+  });
+
+  it('public constructor vector: prose, program-only, deleted, empty or broken content does not count', () => {
+    const file = ['compilers/zig/src/passes/stack_lower.zig'];
+    const cases: Array<[string, string | null]> = [
+      ['description', ctorVector(undefined, { description: 'rewritten' })],
+      ['program', ctorVector().replace('"ir":"s"', '"ir":"t"')],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['no cases', ctorVector([])],
+      ['an empty script', ctorVector(['aa', ''])],
+    ];
+    for (const [name, after] of cases) expect(withCtor(file, ctorVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([...file, PUBLIC_CTOR]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('public constructor vector: the test beside it is no pin, and the checked-in file is readable as one', () => {
+    expect(pinKindOf('conformance/negatives/f0529-public-constructor-parity.test.ts')).toBeNull();
+    const real = readFileSync(join(REPO_ROOT, PUBLIC_CTOR), 'utf8');
+    expect(withCtor([...PIN_PATH_SCOPE[PUBLIC_CTOR]!], null, real).ok).toBe(true);
+  });
+
+  // --- F-0290: the artifact big-int vector -----------------------------------
+  // Records JSON texts written by the artifact emitter; covers emit.zig only.
+  const BIG_INT = 'conformance/negatives/f0290-artifact-big-int.json';
+  const EMIT_ZIG = 'compilers/zig/src/codegen/emit.zig';
+  const bigIntVector = (constants: unknown[] = ['"9n"'], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ description: 'd', cases: [{ name: 'c', source: 's', constants, initialValues: ['1'] }], ...over });
+  const withBigInt = (paths: string[], before: string | null, after: string | null) =>
+    auditChangedPaths([...paths, BIG_INT], {
+      content: { sha256: () => null, pinContent: (p) => (p === BIG_INT ? { before, after } : null) },
+    });
+
+  it('artifact big-int vector: a moved text covers emit.zig and no other wire-format file', () => {
+    expect(PIN_PATH_SCOPE[BIG_INT]).toEqual([EMIT_ZIG]);
+    expect(withBigInt([EMIT_ZIG], null, bigIntVector()).ok).toBe(true);
+    expect(withBigInt([EMIT_ZIG], bigIntVector(), bigIntVector(['"8n"'])).ok).toBe(true);
+    const others = WIRE_FORMAT_RULES.flatMap((r) => r.globs)
+      .filter((g) => g !== EMIT_ZIG)
+      .map((g) => g.replace(/\*+/g, 'x'))
+      .filter((p) => matchesAnyGlob(p, WIRE_FORMAT_GLOBS));
+    expect(others).toContain('compilers/go/codegen/emit.go');
+    for (const p of others) {
+      expect(withBigInt([p], null, bigIntVector()).ok, p).toBe(false);
+      expect(withBigInt([EMIT_ZIG, p], null, bigIntVector()).ok, `emit.zig + ${p}`).toBe(false);
+    }
+    expect(Object.entries(WIRE_FAMILY_PIN_GLOBS).filter(([, g]) => g.includes(BIG_INT)).map(([f]) => f))
+      .toEqual(['codeseparator-emit-and-artifact']);
+  });
+
+  it('artifact big-int vector: prose, source-only, deleted, empty or broken content does not count', () => {
+    const cases: Array<[string, string | null]> = [
+      ['description', bigIntVector(undefined, { description: 'rewritten' })],
+      ['source', bigIntVector().replace('"source":"s"', '"source":"t"')],
+      ['deleted', null],
+      ['not JSON', '{'],
+      ['no cases', bigIntVector(undefined, { cases: [] })],
+      ['an empty text', bigIntVector(['"9n"', ''])],
+    ];
+    for (const [name, after] of cases) expect(withBigInt([EMIT_ZIG], bigIntVector(), after).ok, name).toBe(false);
+    expect(auditChangedPaths([EMIT_ZIG, BIG_INT]).ok, 'content unavailable').toBe(false);
+  });
+
+  it('artifact big-int vector: the test beside it is no pin, and the checked-in file is readable as one', () => {
+    expect(pinKindOf('conformance/negatives/f0290-artifact-big-int-parity.test.ts')).toBeNull();
+    const real = readFileSync(join(REPO_ROOT, BIG_INT), 'utf8');
+    expect(withBigInt([EMIT_ZIG], null, real).ok).toBe(true);
   });
 
   // --- F-0125 review round 2 -------------------------------------------------
@@ -1722,24 +2289,52 @@ describe('wire-format-pr-audit — exceptions file loader', () => {
     // versions that this branch's own edits replaced, so the pins no longer match
     // and the entries suppress nothing; the goldens move in the same change, which
     // is what the gate asks for.
+    // 2026-12-22 — SPENT and deleted (user decision): F-1345 edits
+    // `packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java` and
+    // `packages/runar-zig/src/sdk_contract.zig` and moves its own pins (the
+    // terminal-call vector and six real-crypto witnesses), so both content pins no
+    // longer match and the entries suppressed nothing.
+    // 2026-12-23 — three entries (F-0456) for `contract.rs`,
+    // `RunarContract.java` and `sdk_contract.zig` are deleted. The first two
+    // files also held F-0448's state tracking at the pinned hash, so they were
+    // not refuse-only, and the outputs-then-call vector covers all three files
+    // without an exception.
+    // 2026-12-23 — the `sdk_state.zig` entry is SPENT and deleted: F-0450 edits
+    // the file (a FixedArray value of the wrong shape is refused) and moves its
+    // own pin, the new sdk-output fixture state-nested-fixed-array.
+    // 2026-12-24 — two entries (F-0613), `packages/runar-rs/src/sdk/contract.rs`
+    // and `script_utils.rs`: bad change addresses, change keys, byte arguments
+    // and scripts are refused with an Err where they panicked or were encoded
+    // as garbage. No encoding or splicing line changed, so no pinned byte can
+    // move. Each is spent, and must be deleted, on the next edit to its file.
+    // 2026-12-24 — eight entries (F-0529), the ANF lowerers of go, java, python,
+    // ruby and rust, the push encoders of python and ruby, and the Zig stack
+    // lowerer: input they cannot lower is refused where it became 0, OP_0, OP_1
+    // or nothing. No accepted program reaches those arms, so no pinned byte can
+    // move. Each is spent, and must be deleted, on the next edit to its file.
+    // 2026-12-24 — the `stack_lower.zig` entry of F-0529 is SPENT and deleted: the
+    // file now skips a constructor marked public, which is not refuse-only, and
+    // the public-constructor vector covers it.
+    // 2026-12-24 — the `sdk_call.zig` entry of F-0639 is SPENT and deleted: F-0392
+    // edits the file and adds the change-pkh vector, the first pin of its family.
     const entries = loadExceptions(REPO_ROOT);
-    const zigReviewer =
-      'fix-session: zigsdkrobust (independent review: remediation/reviews/group-zigsdkrobust.md)';
-    const smallmiscReviewer =
-      'fix-session: smallmisc (independent review: remediation/reviews/group-smallmisc.md)';
     const wiregateReviewer =
       'fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)';
+    const fund28Reviewer = 'fix-session: fund28 (independent review: remediation/reviews/group-fund28.md)';
+    const fund29Reviewer = 'fix-session: fund29 (independent review: remediation/reviews/group-fund29.md, Fable)';
     const expected: Record<string, { expires: string; reviewer: string }> = {
-      'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java': {
-        expires: '2027-06-16',
-        reviewer: smallmiscReviewer,
-      },
-      'packages/runar-zig/src/sdk_call.zig': { expires: '2027-06-16', reviewer: zigReviewer },
-      'packages/runar-zig/src/sdk_contract.zig': { expires: '2027-06-16', reviewer: zigReviewer },
-      'packages/runar-zig/src/sdk_state.zig': { expires: '2027-06-16', reviewer: zigReviewer },
       'packages/runar-py/runar/sdk/local_signer.py': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rb/lib/runar/sdk/bip143.rb': { expires: '2027-06-18', reviewer: wiregateReviewer },
       'packages/runar-rs/src/sdk/signer.rs': { expires: '2027-06-18', reviewer: wiregateReviewer },
+      'packages/runar-rs/src/sdk/contract.rs': { expires: '2027-06-22', reviewer: fund28Reviewer },
+      'packages/runar-rs/src/sdk/script_utils.rs': { expires: '2027-06-22', reviewer: fund28Reviewer },
+      'compilers/go/frontend/anf_lower.go': { expires: '2027-06-22', reviewer: fund29Reviewer },
+      'compilers/java/src/main/java/runar/compiler/passes/AnfLower.java': { expires: '2027-06-22', reviewer: fund29Reviewer },
+      'compilers/python/runar_compiler/codegen/emit.py': { expires: '2027-06-22', reviewer: fund29Reviewer },
+      'compilers/python/runar_compiler/frontend/anf_lower.py': { expires: '2027-06-22', reviewer: fund29Reviewer },
+      'compilers/ruby/lib/runar_compiler/codegen/emit.rb': { expires: '2027-06-22', reviewer: fund29Reviewer },
+      'compilers/ruby/lib/runar_compiler/frontend/anf_lower.rb': { expires: '2027-06-22', reviewer: fund29Reviewer },
+      'compilers/rust/src/frontend/anf_lower.rs': { expires: '2027-06-22', reviewer: fund29Reviewer },
     };
     expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(expected).sort());
     // Pin the shape too: an entry that loses its expiry or sign-off is not an

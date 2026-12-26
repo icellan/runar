@@ -81,6 +81,8 @@ class Anyone extends UnsafeSmartContract {
 - dead-code elimination must not remove it, so it is always emitted;
 - the stack model cannot verify `in_arity` / `out_arity` — it trusts them, and a
   wrong number silently corrupts the stack shape of everything after it;
+- with `in_arity` above 0 the body may consume any parameter, so every `PubKey`
+  parameter of the method is checked to be 33 bytes at entry;
 - no type information crosses it.
 
 This is the one place where the compiler's guarantees stop and the burden of
@@ -203,6 +205,8 @@ private square(x: bigint): bigint {
 - May return a value.
 - Cannot be called from outside the contract.
 - Recursion (direct or mutual) is disallowed.
+
+> **Warning:** do not give a private method the name of a built-in. In `.runar.ts` the compiler refuses the bare call: `checkSig(sig, pk)` in a class with a private `checkSig` does not compile (`Private method 'checkSig' is named like a built-in function, ...`). `this.checkSig(...)` is not refused: it runs your method, so no signature is checked unless the method checks one. A few built-ins (`assert`, `checkPreimage`, `extractPrevOutputScript`, `requireOutputP2PKH`, `continuationAmount`, `currentBlockHeight`, and `toByteString` with a literal) stay the built-in on a bare call, so your method of that name is silently skipped. The other surfaces have their own refusal rules; see [the grammar](../spec/grammar.md).
 
 ---
 
@@ -570,7 +574,7 @@ helper as an `if`/`else`, or as guards at its top level. The full rule is in
 | `ripemd160` | `(data: ByteString) => Ripemd160` | `OP_RIPEMD160` |
 | `checkPreimage` | `(preimage: SigHashPreimage) => boolean` | Verifies sighash preimage matches current transaction (OP_PUSH_TX pattern). Auto-injected for `StatefulSmartContract`; manually callable for stateless covenants. A public method's `SigHashPreimage` parameter must be passed to `checkPreimage` exactly once, on every path, as an asserted condition (`assert(checkPreimage(p))`, or a conjunct of an `&&` chain inside `assert`), or the method does not compile; a discarded, negated or `if`-tested call does not count, and the compile fails with `public method '<m>' must assert checkPreimage(<p>) on every path` (spec/type-system.md 4.2-4.3). Any property holding a `SigHashPreimage` (readonly or mutable, or a `FixedArray` of them) is refused at its declaration with `property '<name>' cannot hold a SigHashPreimage: ...`: a preimage stored in a property was fixed before the spending transaction existed and can never pass `checkPreimage`, so pass the preimage as a method parameter instead (spec/type-system.md 4.3). |
 | `sha256Compress` | `(state: ByteString, block: ByteString) => ByteString` | One round of SHA-256 compression. Takes a 32-byte intermediate state and a 64-byte message block, returns the updated 32-byte state. Inlines ~3000 opcodes. |
-| `sha256Finalize` | `(state: ByteString, remaining: ByteString, msgBitLen: bigint) => ByteString` | Finalize a partial SHA-256 hash. Applies padding to the remaining bytes (< 64 bytes) and runs 1-2 final compression rounds. Returns the final 32-byte hash. Aborts unless `msgBitLen` is in [0, 2^64), the range the 8-byte length field holds; every off-chain implementation refuses the same range. |
+| `sha256Finalize` | `(state: ByteString, remaining: ByteString, msgBitLen: bigint) => ByteString` | Finalize a partial SHA-256 hash. Applies padding to the remaining bytes (0 to 119 bytes: up to 55 run one final compression, 56 to 119 run two; 120 or more aborts). Returns the final 32-byte hash. Aborts unless `msgBitLen` is in [0, 2^64), the range the 8-byte length field holds; every off-chain implementation refuses the same range. |
 | `blake3Compress` | `(chainingValue: ByteString, block: ByteString) => ByteString` | BLAKE3 single-block compression. Takes a 32-byte chaining value and a 64-byte block, returns the 32-byte hash. Hardcodes blockLen=64, counter=0, flags=11 (CHUNK_START\|CHUNK_END\|ROOT), so it cannot chain blocks or compress tree parent nodes. Inlines ~10,000 opcodes (~11 KB). |
 | `blake3Hash` | `(message: ByteString) => ByteString` | BLAKE3 hash for messages up to 64 bytes. Zero-pads the message to 64 bytes and calls the compression function with the BLAKE3 IV as the chaining value. Returns the 32-byte hash. |
 
@@ -968,6 +972,24 @@ These primitives are synthesized from base opcodes, so they are **large** — la
 | `verifyECDSA_P256` | 974,024 | **1.95× over** |
 | `verifyECDSA_P384` | 1,987,394 | **3.97× over** |
 
+Conformance fixtures over the default, as compiled locking-script sizes taken from their goldens (constant folding off, before constructor arguments are spliced in). Your own contracts can exceed it too.
+
+| Contract or builtin | Locking script bytes |
+|---|---:|
+| `verifySLHDSA_SHA2_128f` contract | 533,848 |
+| `verifySLHDSA_SHA2_256f` contract | 733,839 |
+| `verifySLHDSA_SHA2_192f` contract | 787,976 |
+| SchnorrZKP | 874,980 |
+| P-256 primitives | 927,607 |
+| P256Wallet (hybrid) | 955,755 |
+| R1K1Wallet (hybrid) | 956,217 |
+| EC demo, EC primitives | 1,331,645 |
+| P-384 primitives | 1,882,652 |
+| P384Wallet (hybrid) | 1,958,727 |
+| BN254 pairing (Go compiler only) | 4,723,146 |
+
+The `128s`, `192s` and `256s` SLH-DSA verifier contracts (188,579, 276,565 and 369,152 bytes) are under it.
+
 The BSV node default is `DEFAULT_MAX_SCRIPT_SIZE_POLICY_AFTER_GENESIS = 500 * ONE_KILOBYTE` (500,000 B), applied **per script** — the locking script and each unlocking script are checked separately (`src/policy/policy.h`). So a single `verifyECDSA_P256` call puts the locking script over the default on its own, before any contract logic; `verifyECDSA_P384` puts it 4× over. Even one `ecMul` plus modest surrounding logic will exceed it. There is no consensus limit in play here (`maxscriptsizepolicy` is unlimited within consensus, and `maxtxsizepolicy` defaults to 10 MB), so acceptance depends entirely on the receiving miner: a node on stock policy rejects the transaction as non-standard, a node running `maxscriptsizepolicy ≥ 2 MB` accepts and mines it. Coordinate with the target pool before the first mainnet broadcast, the same way [`docs/fri-verifier-measurements.md`](fri-verifier-measurements.md) does for the SP1 FRI verifier.
 
 > **The in-tree on-chain evidence does not test this.** `integration/regtest.sh` starts its node with `maxscriptsizepolicy=0` (unlimited), so every regtest broadcast these primitives have ever passed was against a node with the limit **disabled**. Broadcast success in the integration suite is evidence that the script is *valid*, not that it is *relayable*.
@@ -1130,12 +1152,14 @@ method without the directive gets. Its only failure case for an honest spend
 has probability 2⁻²⁵⁶.
 
 `all` saves 46 bytes by skipping the reduction that keeps the derived
-signature canonical. Roughly half of all honest spends then carry a high-S or
-non-minimal signature, which the node refuses when the spending transaction has
-nVersion 1. **Every Rúnar SDK builds nVersion 1 transactions**, so spending an
-`all` output through the SDKs fails unpredictably. Use it only when you build
-the spending transaction yourself with nVersion greater than 1. The compiler cannot see the spending transaction and does not check
-this for you.
+signature canonical. In exchange, no spend of an `all` output is accepted at
+nVersion 1. About half of spends carry a non-minimally encoded number, which is
+non-standard (nodes will not relay it), and about half carry a high-S signature,
+which is consensus-invalid. **Every Rúnar SDK builds nVersion 1 transactions**
+and none lets you override it, so an `all` output cannot be spent through the
+SDKs. Use it only when you build the spending transaction yourself with nVersion
+greater than 1. The compiler cannot see the spending transaction and does not
+check this for you.
 
 Rules:
 

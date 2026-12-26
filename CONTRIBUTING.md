@@ -47,7 +47,7 @@ Layered test entry points (see the table in [`README.md`](README.md)):
 | Command | Scope |
 |---|---|
 | `pnpm test` | TS unit suites only (fast inner loop). |
-| `pnpm test:all` | `test` + conformance + examples + e2e + wallet-client. Excludes the live regtest node. |
+| `pnpm test:all` | `test` + root tests + conformance + examples + e2e + wallet-client. Needs the mock wallet (`integration/mock-wallet/mock-wallet.sh start`, `RUNAR_WALLET_ENDPOINT=http://127.0.0.1:18480`) and a regtest node (`pnpm integration:svnode:start`, for `wallet-client:ruby`). |
 | `pnpm test:ci` | `test:all` + integration suite (requires `pnpm integration:svnode:start` first) + `test:ci-local` (45 `ci-local:*` steps, ~45–60 min). Mirrors CI except the merge-base lint gates, the network-setup step (`bundle install`) and the cross-target Zig build — see `tests/n283-test-ci-mirrors-ci-contract.test.ts` for the measured, categorized gap. |
 
 **`pnpm test:all` must be green before you open a PR.** If your change touches a

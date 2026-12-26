@@ -1061,6 +1061,9 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 	// Skip "from ... import ..." or "import ..." statements
 	for p.checkIdent("from") || p.checkIdent("import") {
 		for !p.check(pyTokNewline) && !p.check(pyTokEOF) {
+			if p.checkIdent("as") && p.pos+1 < len(p.tokens) && pyImportAliasRenames(p.tokens[p.pos-1].value, p.tokens[p.pos+1].value) {
+				p.addError(fmt.Sprintf("line %d: %s", p.peek().line, PyImportAliasMsg))
+			}
 			p.advance()
 		}
 		p.skipNewlines()
@@ -1100,13 +1103,17 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 			break
 		}
 
-		// Decorators: @public (any others make a private method). N-050: a
-		// method may carry several (`@public @staticmethod`), so read them all.
+		// Decorators: @public. N-050: a method may carry several (`@public
+		// @staticmethod`), so read them all. F-0425: any other one is refused,
+		// not dropped: a misspelled `@public` made the method private, so the
+		// script lost that spending path.
 		if p.check(pyTokAt) {
 			var decorators []string
+			var decoratorLocs []SourceLocation
 			var sighashSpecs []*string
 			for p.check(pyTokAt) {
 				p.advance()
+				decoratorLocs = append(decoratorLocs, p.loc())
 				decoratorTok := p.expect(pyTokIdent)
 				decorators = append(decorators, decoratorTok.value)
 				// N-093: `@public(sighash="FLAGS")` is the native spelling of
@@ -1151,6 +1158,11 @@ func (p *pyParser) parseContract() (*ContractNode, error) {
 					ctor := p.parsePyConstructor(properties)
 					constructor = &ctor
 					continue
+				}
+				for i, d := range decorators {
+					if d != "public" && d != "staticmethod" && d != "classmethod" {
+						p.errors = append(p.errors, Diagnostic{Message: fmt.Sprintf("unsupported decorator @%s (expected @public)", d), Severity: SeverityError, Loc: &decoratorLocs[i]})
+					}
 				}
 				method := p.parsePyMethod(visibility)
 				sighashType, sighashErr := resolveNativeSighash(method.Name, visibility == "public", sighashSpecs)

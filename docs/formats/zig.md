@@ -49,6 +49,7 @@ pub const P2PKH = struct {
 - Set `pub const Contract = runar.SmartContract;` for stateless contracts.
 - Set `pub const Contract = runar.StatefulSmartContract;` for stateful contracts.
 - Contract properties are plain Zig struct fields.
+- The `Contract` line is required, and the file holds the import, one contract struct, and nothing else. A helper struct, a second contract struct, a `test` block and any other top-level source are refused.
 
 ### Properties
 

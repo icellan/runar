@@ -1330,6 +1330,19 @@ public final class Typecheck {
             // Direct builtin / contract-method call
             if (callee instanceof Identifier id) {
                 String name = id.name();
+                // F-0029: a bare call that lowering would hand to a private method named
+                // exactly like a built-in (same argument count, not an intrinsic
+                // lowering takes first) would replace the built-in, so refuse it. A count
+                // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+                // own method and stays legal.
+                if (BuiltinArity.isBuiltinName(name)
+                    && !LocktimeDomain.lowersAsIntrinsic(name, e.args())
+                    && contract.methods().stream().anyMatch(m -> m.visibility() == Visibility.PRIVATE
+                        && m.name().equals(name) && m.params().size() == e.args().size())) {
+                    error("Private method '" + name + "' is named like a built-in function, "
+                        + "so the call to '" + name + "' "
+                        + "is ambiguous; rename the method.");
+                }
                 var sig = BuiltinRegistry.lookup(name);
                 if (sig.isPresent()) {
                     return checkCallArgs(
@@ -1985,6 +1998,7 @@ public final class Typecheck {
 
         /** Resolve the canonical affine origin for an expression. */
         private String affineOriginOfExpr(Expression expr) {
+            expr = bareThisAsProperty(expr);
             if (expr instanceof Identifier id) {
                 // Reached only for an identifier with no recorded alias
                 // (F-0129: aliased identifiers resolve through
@@ -1995,6 +2009,18 @@ public final class Typecheck {
                 return "prop:" + pa.property();
             }
             return null;
+        }
+
+        /**
+         * F-0254: a member read of the name {@code this} as the property access
+         * it denotes. On surfaces whose receiver is spelled differently, a
+         * scalar {@code this.x} is a MemberExpr, yet lowering reads the same
+         * property, so the affine rule must see one origin for both spellings.
+         */
+        private static Expression bareThisAsProperty(Expression expr) {
+            return expr instanceof MemberExpr m && m.object() instanceof Identifier id && id.name().equals("this")
+                ? new PropertyAccessExpr(m.property())
+                : expr;
         }
 
         /**
@@ -2009,6 +2035,7 @@ public final class Typecheck {
          * {@code affineOriginsOfExpr} in the TS reference 03-typecheck.ts.
          */
         private List<String> affineOriginsOfExpr(Expression expr, Env env) {
+            expr = bareThisAsProperty(expr);
             List<String> result = new ArrayList<>();
             if (expr instanceof Identifier id) {
                 List<String> aliased = affineAliases.get(id.name());

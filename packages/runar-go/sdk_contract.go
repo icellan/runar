@@ -3,6 +3,7 @@ package runar
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
@@ -209,7 +210,7 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 			}
 			if field.FixedArray != nil {
 				if field.InitialValue != nil {
-					c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+					c.seedInitialValue(field, restoring)
 				} else if !restoring {
 					// A constructor parameter can never be a FixedArray, so no
 					// constructor argument can seed one.
@@ -228,7 +229,7 @@ func newRunarContract(artifact *RunarArtifact, constructorArgs []interface{}, ch
 						field.Name, artifact.ContractName, problem))
 				}
 			case argIdx < 0:
-				c.state[field.Name] = reviveJSONValue(field.InitialValue, field.Type)
+				c.seedInitialValue(field, restoring)
 			default:
 				c.state[field.Name] = constructorArgs[argIdx]
 			}
@@ -308,8 +309,20 @@ func checkPQPubKeyCtorArgs(artifact *RunarArtifact, args []interface{}) {
 		if p.Index < 0 || p.Index >= len(args) {
 			continue
 		}
-		h, ok := args[p.Index].(string)
-		if !ok || len(h)%2 != 0 || len(h)/2 == p.Length {
+		// F-0446: normalise exactly as checkByteStringCtorArgs does (string and
+		// ByteString are hex text, []byte is raw), or those forms skip the guard.
+		var h string
+		switch t := args[p.Index].(type) {
+		case string:
+			h = t
+		case ByteString:
+			h = string(t)
+		case []byte:
+			h = hex.EncodeToString(t)
+		default:
+			continue // refused by checkByteStringCtorArgs
+		}
+		if len(h)%2 != 0 || len(h)/2 == p.Length {
 			continue
 		}
 		panic(fmt.Sprintf(
@@ -838,6 +851,9 @@ func (c *RunarContract) Deploy(
 	if changeAddress == "" {
 		changeAddress = address
 	}
+	if err := checkFixedArrayShapes(c.Artifact.StateFields, c.state); err != nil {
+		return "", nil, fmt.Errorf("RunarContract.Deploy: %w", err)
+	}
 	lockingScript := c.GetLockingScript()
 
 	// DoS-bound: reject pathological scripts BEFORE any signing / broadcast.
@@ -1050,6 +1066,20 @@ func (c *RunarContract) prepareCallInner(
 		)
 	}
 
+	// F-0450: every state this call can serialize or hand to the interpreter.
+	states := []map[string]interface{}{c.state}
+	if options != nil {
+		states = append(states, options.NewState)
+		for _, out := range options.Outputs {
+			states = append(states, out.State)
+		}
+	}
+	for _, state := range states {
+		if err := checkFixedArrayShapes(c.Artifact.StateFields, state); err != nil {
+			return nil, fmt.Errorf("RunarContract.PrepareCall(%s): %w", methodName, err)
+		}
+	}
+
 	isStateful := len(c.Artifact.StateFields) > 0
 	// parentStateful gates ONLY the issue-#42/#44 terminal sighash subscript
 	// trim. A StatefulSmartContract with zero mutable fields has empty
@@ -1084,6 +1114,31 @@ func (c *RunarContract) prepareCallInner(
 	methodUsesCodePart := methodNeedsChange
 	if method.UsesCodePart != nil {
 		methodUsesCodePart = *method.UsesCodePart
+	}
+	// F-1345: a terminal stateful method has no continuation output. Without
+	// TerminalOutputs the contract value goes back to the caller as change;
+	// re-creating the contract here would report e.g. a burn that never
+	// happened. Options that describe a continuation are refused. An artifact
+	// without the flag keeps the continuation: absent also means "not terminal".
+	isTerminalMethod := isStateful && method.IsTerminal != nil && *method.IsTerminal
+	if isTerminalMethod && options != nil {
+		var unusable []string
+		if len(options.Outputs) > 0 {
+			unusable = append(unusable, "CallOptions.Outputs")
+		}
+		if len(options.NewState) > 0 {
+			unusable = append(unusable, "CallOptions.NewState")
+		}
+		if options.Satoshis != 0 {
+			unusable = append(unusable, "CallOptions.Satoshis")
+		}
+		if len(unusable) > 0 {
+			return nil, fmt.Errorf(
+				"RunarContract.PrepareCall: method '%s' is terminal and has no continuation output, so %s cannot be used. "+
+					"Pass TerminalOutputs to choose the outputs, or omit it to return the contract value as change",
+				methodName, strings.Join(unusable, ", "),
+			)
+		}
 	}
 	// Drop auto-injected continuation params AND intent-intrinsic witness
 	// params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
@@ -1493,7 +1548,12 @@ func (c *RunarContract) prepareCallInner(
 				Satoshis: out.Satoshis,
 			})
 		}
-	} else if isStateful {
+		// F-0448: Outputs[0] is the tracked continuation, so its state is the
+		// next state.
+		c.mergeState(withOutpointBinding(options.Outputs[0].State))
+		// The _newAmount argument, as in TS; it was pushed as 0 on this path.
+		newSatoshis = c.currentUtxo.Satoshis
+	} else if isStateful && !isTerminalMethod {
 		newSatoshis = c.currentUtxo.Satoshis
 		// A method whose body is a single this.addOutput(...) (no raw outputs,
 		// no auto-injected continuation) records its satoshis in the ANF
@@ -1508,13 +1568,9 @@ func (c *RunarContract) prepareCallInner(
 		}
 		if options != nil && options.NewState != nil {
 			// Explicit newState takes priority (backward compat)
-			for k, v := range withOutpointBinding(options.NewState) {
-				c.state[k] = v
-			}
+			c.mergeState(withOutpointBinding(options.NewState))
 		} else if methodHasContinuation && autoComputedState != nil {
-			for k, v := range autoComputedState {
-				c.state[k] = v
-			}
+			c.mergeState(autoComputedState)
 		}
 		newLockingScript = c.GetLockingScript()
 		// DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
@@ -1541,6 +1597,16 @@ func (c *RunarContract) prepareCallInner(
 			hasRawOutput = true
 			break
 		}
+	}
+	if n := len(anfOrderedOutputs); isStateful && !hasRawOutput && !hasMultiOutput && n >= 2 {
+		// F-0448: the single-continuation branch above can only build one of
+		// two or more addOutput continuations, and the covenant commits to all
+		// of them.
+		return nil, fmt.Errorf(
+			"RunarContract.Call(%s): the method emits %d state continuations, but without "+
+				"CallOptions.Outputs the SDK builds only one and the covenant would reject the "+
+				"spend. Pass CallOptions.Outputs with one entry per addOutput, in source order",
+			methodName, n)
 	}
 	if isStateful && hasRawOutput {
 		stateCount := 0
@@ -1708,6 +1774,10 @@ func (c *RunarContract) prepareCallInner(
 		fundingLockLen = len(newLockingScript) / 2
 	} else if len(contractOutputs) > 0 {
 		fundingLockLen = len(contractOutputs[0].Script) / 2
+	} else if isTerminalMethod {
+		// No continuation, but the unlock still carries a preimage (and maybe
+		// codePart) as long as the spent script (F-1345).
+		fundingLockLen = len(contractUtxo.Script) / 2
 	}
 	// C2 — contract-input unlock bytes. SelectUtxos/EstimateDeployFee otherwise
 	// model ONLY the funding inputs (148-byte P2PKH each) + continuation + change;
@@ -1982,6 +2052,12 @@ func (c *RunarContract) prepareCallInner(
 		)
 		if rebuildErr != nil {
 			return nil, fmt.Errorf("RunarContract.PrepareCall: %w", rebuildErr)
+		}
+		if isTerminalMethod && rebuildChange <= 0 && len(resolvedDataOutputs) == 0 {
+			// F-1345: with no change the tx would have no output at all.
+			return nil, fmt.Errorf(
+				"RunarContract.PrepareCall: insufficient funds: the inputs of terminal method '%s' do not cover the fee, "+
+					"so nothing would be returned. Fund the signer address (or pass FundingSigner) and call again", methodName)
 		}
 		inputCount = rebuildCount
 		changeAmount = rebuildChange
@@ -2860,8 +2936,30 @@ func (c *RunarContract) GetCurrentUtxo() *UTXO {
 
 // SetState updates state values directly (for stateful contracts).
 func (c *RunarContract) SetState(newState map[string]interface{}) {
-	for k, v := range newState {
+	c.mergeState(newState)
+}
+
+// mergeState applies update to the tracked state and keeps FixedArray fields in
+// grouped form only (F-0448). The scalar names of a field (`grid__0`) win over
+// its grouped value in SerializeState and at the interpreter boundary, so a
+// scalar kept from an earlier call would hide a grouped value written later.
+// Scalars in update still win: they are folded into the grouped value. A grouped
+// value of the wrong shape is left as it is, for the serializer to refuse.
+func (c *RunarContract) mergeState(update map[string]interface{}) {
+	for k, v := range update {
 		c.state[k] = v
+	}
+	for _, field := range c.Artifact.StateFields {
+		one := []StateField{field}
+		if field.FixedArray == nil || checkFixedArrayShapes(one, c.state) != nil {
+			continue
+		}
+		if grouped, ok := regroupFixedArrayState(c.state, one)[field.Name]; ok {
+			c.state[field.Name] = grouped
+		}
+		for _, name := range field.FixedArray.SyntheticNames {
+			delete(c.state, name)
+		}
 	}
 }
 
@@ -3274,27 +3372,89 @@ func (c *RunarContract) getPublicMethods() []ABIMethod {
 }
 
 // reviveJSONValue converts a value that may have been serialized as a BigInt
-// string with "n" suffix (e.g. "0n", "1000n", "-42n") back into a *big.Int
-// when the field type is "bigint" or "int". This handles the case where
-// artifacts are loaded via standard JSON parsing without a custom reviver.
+// string with "n" suffix (e.g. "0n", "1000n", "-42n") when the field type is
+// numeric (numericArgTypes). This handles the case where artifacts are loaded via
+// standard JSON parsing without a custom reviver. The result is an int64 when
+// the number fits and a *big.Int otherwise (F-0447: never truncated). A value
+// that is not an integer is returned unchanged; seedInitialValue refuses it.
 func reviveJSONValue(value interface{}, fieldType string) interface{} {
-	if fieldType == "bigint" || fieldType == "int" {
-		switch v := value.(type) {
-		case string:
-			s := v
-			if strings.HasSuffix(s, "n") {
-				s = strings.TrimSuffix(s, "n")
-			}
-			n := new(big.Int)
-			n.SetString(s, 10)
-			return n.Int64()
-		case float64:
-			return int64(v)
-		case int64:
-			return v
-		}
+	if !numericArgTypes[fieldType] {
+		return value
 	}
-	return value
+	var n *big.Int
+	var ok bool
+	switch v := value.(type) {
+	case string:
+		s := strings.TrimSuffix(v, "n")
+		if !strings.HasPrefix(s, "+") {
+			n, ok = new(big.Int).SetString(s, 10)
+		}
+	case json.Number:
+		// A JSON number literal, kept exact by StateField.UnmarshalJSON. One
+		// written with a fraction or exponent goes through the float rule.
+		if n, ok = new(big.Int).SetString(v.String(), 10); !ok {
+			if f, err := v.Float64(); err == nil {
+				n, ok = nativeInteger(f)
+			}
+		}
+	default:
+		n, ok = nativeInteger(value)
+	}
+	switch {
+	case !ok:
+		return value
+	case n.IsInt64():
+		return n.Int64()
+	default:
+		return n
+	}
+}
+
+// seedInitialValue (F-0447) stores a state field's compile-time initialValue.
+// A numeric field (scalar or FixedArray leaf) whose initialValue is not an
+// integer, or whose arrays do not match the declared dimensions, is a malformed
+// artifact: refused on a fresh contract, left unseeded on a restore (which
+// replaces the state from the chain).
+func (c *RunarContract) seedInitialValue(field StateField, restoring bool) {
+	v := field.InitialValue
+	if leaf := unwrapFixedArrayLeaf(field.Type); numericArgTypes[leaf] {
+		revived, ok := reviveIntegerTree(v, parseFixedArrayDims(field.Type), leaf)
+		if !ok {
+			if !restoring {
+				panic(fmt.Sprintf("RunarContract: state field '%s' of %s has an initialValue that is not an integer: %v",
+					field.Name, c.Artifact.ContractName, field.InitialValue))
+			}
+			return
+		}
+		v = revived
+	}
+	c.state[field.Name] = v
+}
+
+// reviveIntegerTree applies reviveJSONValue to every leaf of an initialValue
+// with the given FixedArray dimensions (none for a scalar). It reports false
+// for a non-integer leaf or an array of the wrong shape.
+func reviveIntegerTree(value interface{}, dims []int, leafType string) (interface{}, bool) {
+	if len(dims) == 0 {
+		switch v := reviveJSONValue(value, leafType).(type) {
+		case int64, *big.Int:
+			return v, true
+		}
+		return nil, false
+	}
+	items := reflect.ValueOf(value)
+	if (items.Kind() != reflect.Slice && items.Kind() != reflect.Array) || items.Len() != dims[0] {
+		return nil, false
+	}
+	out := make([]interface{}, dims[0])
+	for i := range out {
+		v, ok := reviveIntegerTree(items.Index(i).Interface(), dims[1:], leafType)
+		if !ok {
+			return nil, false
+		}
+		out[i] = v
+	}
+	return out, true
 }
 
 // ---------------------------------------------------------------------------

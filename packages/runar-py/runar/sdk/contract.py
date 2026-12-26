@@ -27,7 +27,7 @@ from runar.sdk.script_utils import is_hex_bytes, restore_constructor_args
 from runar.sdk.state import (
     serialize_state, extract_state_from_script, find_last_op_return,
     encode_push_data, check_fixed_width_value, encode_change_pkh,
-    _parse_fixed_array_dims, _flatten_nested, _regroup_nested,
+    _check_fixed_array_shape, _parse_fixed_array_dims, _flatten_nested, _regroup_nested,
 )
 from runar.sdk.oppushtx import compute_op_push_tx_preimage
 from runar.sdk.anf_interpreter import compute_new_state, compute_new_state_and_data_outputs, _IntentCtx
@@ -934,6 +934,23 @@ class RunarContract:
         )
         address = signer.get_address()
         opts = options or CallOptions()
+
+        # F-1345: a terminal stateful method has no continuation output. Without
+        # terminal_outputs the contract value goes back to the caller as change;
+        # re-creating the contract here would report e.g. a burn that never
+        # happened. Options that describe a continuation are refused. An artifact
+        # without the flag keeps the continuation: absent also means "not terminal".
+        is_terminal_method = is_stateful and method.is_terminal is True
+        if is_terminal_method:
+            unusable = [f'CallOptions.{name}' for name in ('outputs', 'new_state', 'satoshis') if getattr(opts, name)]
+            if unusable:
+                raise ValueError(
+                    f"RunarContract.prepare_call: method '{method_name}' is terminal and has no "
+                    f"continuation output, so {', '.join(unusable)} cannot be used. Pass "
+                    f"terminal_outputs to choose the outputs, or omit it to return the contract "
+                    f"value as change."
+                )
+
         change_address = opts.change_address or address
 
         # Detect Sig/PubKey/SigHashPreimage/ByteString params that need auto-compute (user passed None)
@@ -1276,6 +1293,7 @@ class RunarContract:
             # single-output path's get_locking_script() does.
             code_script = self._get_code_part_hex()
             contract_outputs = []
+            tracked_state: dict | None = None
             for out_spec in opts.outputs:
                 if isinstance(out_spec, dict):
                     state_dict = out_spec['state']
@@ -1285,12 +1303,20 @@ class RunarContract:
                     sats = out_spec.satoshis
                 else:
                     raise ValueError(f"Invalid output spec: {out_spec}")
-                state_hex = serialize_state(self.artifact.state_fields, _with_outpoint_binding(state_dict))
+                state_dict = _with_outpoint_binding(state_dict)
+                if tracked_state is None:
+                    tracked_state = state_dict
+                state_hex = serialize_state(self.artifact.state_fields, state_dict)
                 contract_outputs.append({
                     'script': code_script + '6a' + state_hex,
                     'satoshis': sats,
                 })
-        elif is_stateful:
+            # F-0448: outputs[0] is the tracked continuation, so its state is
+            # the next state.
+            self._merge_state(tracked_state)
+            # The _newAmount argument, as in TS; it was pushed as 0 on this path.
+            new_satoshis = self._current_utxo.satoshis
+        elif is_stateful and not is_terminal_method:
             # For single-output continuations, the on-chain script uses the input amount
             # (extracted from the preimage). The SDK output must match.
             #
@@ -1322,10 +1348,9 @@ class RunarContract:
             else:
                 new_satoshis = self._current_utxo.satoshis
             if opts.new_state:
-                for k, v in _with_outpoint_binding(opts.new_state).items():
-                    self._state[k] = v
+                self._merge_state(_with_outpoint_binding(opts.new_state))
             elif method_has_continuation and anf_computed_state is not None:
-                self._state = {**self._state, **anf_computed_state}
+                self._merge_state(anf_computed_state)
             new_locking_script = self.get_locking_script()
             # DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
             assert_script_hex_under_limit(
@@ -1371,6 +1396,17 @@ class RunarContract:
             # to.
             if len(state_entries) == 1:
                 new_satoshis = int(state_entries[0]['satoshis'])
+        elif is_stateful and not has_multi_output and len(anf_ordered_outputs) >= 2:
+            # F-0448: the single-continuation branch above can only build one of
+            # two or more add_output continuations, and the covenant commits to
+            # all of them.
+            raise ValueError(
+                f"RunarContract.call({method_name}): the method emits "
+                f"{len(anf_ordered_outputs)} state continuations, but without "
+                "CallOptions.outputs the SDK builds only one and the covenant would "
+                "reject the spend. Pass CallOptions.outputs with one entry per "
+                "add_output, in source order."
+            )
 
         # Fetch fee rate and funding UTXOs for all contract types.
         # For stateful contracts with change output support, the change output
@@ -1449,6 +1485,10 @@ class RunarContract:
             funding_lock_len = len(new_locking_script) // 2
         elif contract_outputs:
             funding_lock_len = len(contract_outputs[0]['script']) // 2
+        elif is_terminal_method:
+            # No continuation, but the unlock still carries a preimage (and maybe
+            # codePart) as long as the spent script (F-1345).
+            funding_lock_len = len(contract_utxo.script) // 2
         else:
             funding_lock_len = 0
 
@@ -1651,6 +1691,13 @@ class RunarContract:
                 sequence=opts.sequence,
             )
             signed_tx = tx_hex
+            if is_terminal_method and change_amount <= 0 and not resolved_data_outputs:
+                # F-1345: with no change the tx would have no output at all.
+                raise ValueError(
+                    f"RunarContract.prepare_call: insufficient funds: the inputs of terminal method "
+                    f"'{method_name}' do not cover the fee, so nothing would be returned. Fund the "
+                    f"signer address (or pass funding_signer) and call again."
+                )
 
             # Re-sign P2PKH funding inputs after rebuild (funding_signer — #134)
             p2pkh_start_idx = 1 + len(extra_contract_utxos)
@@ -2215,7 +2262,28 @@ class RunarContract:
 
     def set_state(self, new_state: dict) -> None:
         """Update state values directly."""
-        self._state.update(new_state)
+        self._merge_state(new_state)
+
+    def _merge_state(self, update: dict) -> None:
+        """Apply ``update`` to the tracked state, FixedArray fields in grouped
+        form only (F-0448).
+
+        The scalar names of a field (``grid__0``) win over its grouped value in
+        ``serialize_state`` and at the interpreter boundary, so a scalar kept
+        from an earlier call would hide a grouped value written later. Scalars in
+        ``update`` still win: they are folded into the grouped value.
+        """
+        merged = {**self._state, **update}
+        for field in self.artifact.state_fields or []:
+            fa = getattr(field, 'fixed_array', None)
+            if not fa or not any(n in merged for n in fa['syntheticNames']):
+                continue
+            # _flatten_fixed_array_state refuses a grouped value of the wrong shape.
+            flat = _flatten_fixed_array_state(merged, [field])
+            merged[field.name] = _regroup_fixed_array_state(flat, [field])[field.name]
+            for name in fa['syntheticNames']:
+                merged.pop(name, None)
+        self._state = merged
 
     # -- Ordinals --
 
@@ -2845,6 +2913,7 @@ def _flatten_fixed_array_state(state: dict, state_fields: list) -> dict:
         if not isinstance(value, (list, tuple)):
             continue
         dims = _parse_fixed_array_dims(field.type)
+        _check_fixed_array_shape(value, dims, field.name)
         flat = _flatten_nested(value, dims)
         synthetic_names = fa['syntheticNames']
         for i, synth in enumerate(synthetic_names):

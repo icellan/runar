@@ -601,6 +601,7 @@ public final class AnfLoader {
                 reservedIrBody(lo.body());
             } else if (v instanceof If i) {
                 reservedIr(i.cond(), false);
+                reservedIrAll(i.results());
                 reservedIrBody(i.thenBranch());
                 reservedIrBody(i.elseBranch());
             } else if (v instanceof BinOp bo) {

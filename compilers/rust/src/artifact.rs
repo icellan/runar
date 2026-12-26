@@ -86,7 +86,11 @@ pub struct StateField {
     /// absent.
     #[serde(rename = "ctorParamIndex", skip_serializing_if = "Option::is_none")]
     pub ctor_param_index: Option<usize>,
-    #[serde(rename = "initialValue", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "initialValue",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::ir::serialize_initial_value"
+    )]
     pub initial_value: Option<serde_json::Value>,
     #[serde(rename = "fixedArray", skip_serializing_if = "Option::is_none")]
     pub fixed_array: Option<FixedArrayAbiInfo>,

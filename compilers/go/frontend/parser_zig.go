@@ -653,16 +653,28 @@ func (p *zigParser) parseContract() (*ContractNode, error) {
 	}
 
 	// Find `pub const Name = struct { ... };`
+	// F-0424: the import, one contract struct, and nothing else.
+	var outside *zigToken
 	for p.peek().kind != zigTokEOF {
 		if p.check(zigTokPub) &&
 			p.peekAt(1).kind == zigTokConst &&
 			p.peekAt(3).kind == zigTokAssign {
 			contract := p.tryParseContractDecl()
 			if contract != nil {
+				if outside == nil && !p.check(zigTokEOF) {
+					t := p.peek()
+					outside = &t
+				}
+				if outside != nil {
+					p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, outside.line, outside.col))
+				}
 				return contract, nil
 			}
 		}
-		p.advance()
+		t := p.advance()
+		if outside == nil {
+			outside = &t
+		}
 	}
 
 	return nil, fmt.Errorf("expected Zig contract declaration `pub const Name = struct { ... };`")
@@ -720,6 +732,7 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 	var properties []PropertyNode
 	var methods []MethodNode
 	var constructor *MethodNode
+	sawMarker := false
 
 	for !p.check(zigTokRBrace) && !p.check(zigTokEOF) {
 		// Contract marker: `pub const Contract = runar.SmartContract;`
@@ -728,6 +741,7 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 			p.peekAt(2).kind == zigTokIdent &&
 			p.peekAt(2).value == "Contract" {
 			p.parseContractMarker()
+			sawMarker = true
 			continue
 		}
 
@@ -771,6 +785,9 @@ func (p *zigParser) tryParseContractDecl() *ContractNode {
 
 	p.expect(zigTokRBrace)
 	p.match(zigTokSemicolon)
+	if !sawMarker {
+		p.errors = append(p.errors, lexDiag(ZigMissingContractMarkerMsg, p.fileName, p.ctorLoc.Line, p.ctorLoc.Column))
+	}
 
 	// Collect set of property names that are mutated in any method body.
 	mutatedProps := make(map[string]bool)
@@ -897,6 +914,10 @@ func (p *zigParser) parseMethod(isPublic bool, properties *[]PropertyNode) *Meth
 	// a helper (the multi-method golden's computeThreshold), like R9.
 	if isPublic && receiverName == "" && name != "init" {
 		p.errors = append(p.errors, Diagnostic{Message: StaticMethodMsg(name), Severity: SeverityError, Loc: &loc})
+	}
+	// F-0284: the class loop finds the constructor by this name.
+	if name == "constructor" {
+		p.errors = append(p.errors, Diagnostic{Message: MethodNamedConstructorMsg, Severity: SeverityError, Loc: &loc})
 	}
 
 	// Return type. N-093: `runar.Sighash("FLAGS")` in its place is the

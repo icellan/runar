@@ -1479,23 +1479,40 @@ func ToBool(n int64) bool {
 
 const bbP int64 = 2013265921
 
+// requireFieldElements panics unless every x is in [0, p). The compiled script
+// gates each operand of the public field builtins to that range with OP_WITHIN
+// OP_VERIFY (R-119); reducing a non-canonical operand here would pass a native
+// test for a witness the script refuses (F-0389).
+func requireFieldElements(name string, p int64, xs ...int64) {
+	for i, x := range xs {
+		if x < 0 || x >= p {
+			panic(fmt.Sprintf("%s: argument %d is %d, which is not a field element: "+
+				"the compiled script requires 0 <= x < %d", name, i, x, p))
+		}
+	}
+}
+
 // BbFieldAdd returns (a + b) mod p.
 func BbFieldAdd(a, b int64) int64 {
+	requireFieldElements("bbFieldAdd", bbP, a, b)
 	return (a + b) % bbP
 }
 
 // BbFieldSub returns (a - b + p) mod p.
 func BbFieldSub(a, b int64) int64 {
+	requireFieldElements("bbFieldSub", bbP, a, b)
 	return ((a-b)%bbP + bbP) % bbP
 }
 
 // BbFieldMul returns (a * b) mod p.
 func BbFieldMul(a, b int64) int64 {
+	requireFieldElements("bbFieldMul", bbP, a, b)
 	return (a * b) % bbP
 }
 
 // BbFieldInv returns the multiplicative inverse of a mod p via Fermat's little theorem.
 func BbFieldInv(a int64) int64 {
+	requireFieldElements("bbFieldInv", bbP, a)
 	result := int64(1)
 	base := ((a % bbP) + bbP) % bbP
 	exp := bbP - 2
@@ -1526,6 +1543,7 @@ const bbW int64 = 11
 
 // BbExt4Mul0 returns component 0 of the quartic extension field product.
 func BbExt4Mul0(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
+	requireFieldElements("bbExt4Mul0", bbP, a0, a1, a2, a3, b0, b1, b2, b3)
 	r := BbFieldMul(a0, b0)
 	t := BbFieldAdd(BbFieldMul(a1, b3), BbFieldAdd(BbFieldMul(a2, b2), BbFieldMul(a3, b1)))
 	r = BbFieldAdd(r, BbFieldMul(bbW, t))
@@ -1534,6 +1552,7 @@ func BbExt4Mul0(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
 
 // BbExt4Mul1 returns component 1 of the quartic extension field product.
 func BbExt4Mul1(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
+	requireFieldElements("bbExt4Mul1", bbP, a0, a1, a2, a3, b0, b1, b2, b3)
 	r := BbFieldAdd(BbFieldMul(a0, b1), BbFieldMul(a1, b0))
 	t := BbFieldAdd(BbFieldMul(a2, b3), BbFieldMul(a3, b2))
 	r = BbFieldAdd(r, BbFieldMul(bbW, t))
@@ -1542,6 +1561,7 @@ func BbExt4Mul1(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
 
 // BbExt4Mul2 returns component 2 of the quartic extension field product.
 func BbExt4Mul2(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
+	requireFieldElements("bbExt4Mul2", bbP, a0, a1, a2, a3, b0, b1, b2, b3)
 	r := BbFieldAdd(BbFieldMul(a0, b2), BbFieldAdd(BbFieldMul(a1, b1), BbFieldMul(a2, b0)))
 	r = BbFieldAdd(r, BbFieldMul(bbW, BbFieldMul(a3, b3)))
 	return r
@@ -1549,6 +1569,7 @@ func BbExt4Mul2(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
 
 // BbExt4Mul3 returns component 3 of the quartic extension field product.
 func BbExt4Mul3(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
+	requireFieldElements("bbExt4Mul3", bbP, a0, a1, a2, a3, b0, b1, b2, b3)
 	return BbFieldAdd(BbFieldMul(a0, b3),
 		BbFieldAdd(BbFieldMul(a1, b2),
 			BbFieldAdd(BbFieldMul(a2, b1), BbFieldMul(a3, b0))))
@@ -1556,21 +1577,25 @@ func BbExt4Mul3(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
 
 // BbExt4Inv0 returns component 0 of the quartic extension field inverse.
 func BbExt4Inv0(a0, a1, a2, a3 int64) int64 {
+	requireFieldElements("bbExt4Inv0", bbP, a0, a1, a2, a3)
 	return bbExt4Inv(a0, a1, a2, a3)[0]
 }
 
 // BbExt4Inv1 returns component 1 of the quartic extension field inverse.
 func BbExt4Inv1(a0, a1, a2, a3 int64) int64 {
+	requireFieldElements("bbExt4Inv1", bbP, a0, a1, a2, a3)
 	return bbExt4Inv(a0, a1, a2, a3)[1]
 }
 
 // BbExt4Inv2 returns component 2 of the quartic extension field inverse.
 func BbExt4Inv2(a0, a1, a2, a3 int64) int64 {
+	requireFieldElements("bbExt4Inv2", bbP, a0, a1, a2, a3)
 	return bbExt4Inv(a0, a1, a2, a3)[2]
 }
 
 // BbExt4Inv3 returns component 3 of the quartic extension field inverse.
 func BbExt4Inv3(a0, a1, a2, a3 int64) int64 {
+	requireFieldElements("bbExt4Inv3", bbP, a0, a1, a2, a3)
 	return bbExt4Inv(a0, a1, a2, a3)[3]
 }
 
@@ -1610,21 +1635,25 @@ const kbP int64 = 2130706433
 
 // KbFieldAdd returns (a + b) mod p.
 func KbFieldAdd(a, b int64) int64 {
+	requireFieldElements("kbFieldAdd", kbP, a, b)
 	return (a + b) % kbP
 }
 
 // KbFieldSub returns (a - b + p) mod p.
 func KbFieldSub(a, b int64) int64 {
+	requireFieldElements("kbFieldSub", kbP, a, b)
 	return ((a-b)%kbP + kbP) % kbP
 }
 
 // KbFieldMul returns (a * b) mod p.
 func KbFieldMul(a, b int64) int64 {
+	requireFieldElements("kbFieldMul", kbP, a, b)
 	return (a * b) % kbP
 }
 
 // KbFieldInv returns the multiplicative inverse of a mod p via Fermat's little theorem.
 func KbFieldInv(a int64) int64 {
+	requireFieldElements("kbFieldInv", kbP, a)
 	result := int64(1)
 	base := ((a % kbP) + kbP) % kbP
 	exp := kbP - 2
@@ -1646,6 +1675,7 @@ const kbW int64 = 3
 
 // KbExt4Mul0 returns component 0 of the quartic extension field product over KoalaBear.
 func KbExt4Mul0(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
+	requireFieldElements("kbExt4Mul0", kbP, a0, a1, a2, a3, b0, b1, b2, b3)
 	r := KbFieldMul(a0, b0)
 	t := KbFieldAdd(KbFieldMul(a1, b3), KbFieldAdd(KbFieldMul(a2, b2), KbFieldMul(a3, b1)))
 	r = KbFieldAdd(r, KbFieldMul(kbW, t))
@@ -1654,6 +1684,7 @@ func KbExt4Mul0(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
 
 // KbExt4Mul1 returns component 1 of the quartic extension field product over KoalaBear.
 func KbExt4Mul1(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
+	requireFieldElements("kbExt4Mul1", kbP, a0, a1, a2, a3, b0, b1, b2, b3)
 	r := KbFieldAdd(KbFieldMul(a0, b1), KbFieldMul(a1, b0))
 	t := KbFieldAdd(KbFieldMul(a2, b3), KbFieldMul(a3, b2))
 	r = KbFieldAdd(r, KbFieldMul(kbW, t))
@@ -1662,6 +1693,7 @@ func KbExt4Mul1(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
 
 // KbExt4Mul2 returns component 2 of the quartic extension field product over KoalaBear.
 func KbExt4Mul2(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
+	requireFieldElements("kbExt4Mul2", kbP, a0, a1, a2, a3, b0, b1, b2, b3)
 	r := KbFieldAdd(KbFieldMul(a0, b2), KbFieldAdd(KbFieldMul(a1, b1), KbFieldMul(a2, b0)))
 	r = KbFieldAdd(r, KbFieldMul(kbW, KbFieldMul(a3, b3)))
 	return r
@@ -1669,6 +1701,7 @@ func KbExt4Mul2(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
 
 // KbExt4Mul3 returns component 3 of the quartic extension field product over KoalaBear.
 func KbExt4Mul3(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
+	requireFieldElements("kbExt4Mul3", kbP, a0, a1, a2, a3, b0, b1, b2, b3)
 	return KbFieldAdd(KbFieldMul(a0, b3),
 		KbFieldAdd(KbFieldMul(a1, b2),
 			KbFieldAdd(KbFieldMul(a2, b1), KbFieldMul(a3, b0))))
@@ -1676,24 +1709,28 @@ func KbExt4Mul3(a0, a1, a2, a3, b0, b1, b2, b3 int64) int64 {
 
 // KbExt4Inv0 returns component 0 of the quartic extension field inverse over KoalaBear.
 func KbExt4Inv0(a0, a1, a2, a3 int64) int64 {
+	requireFieldElements("kbExt4Inv0", kbP, a0, a1, a2, a3)
 	r := kbExt4Inv(a0, a1, a2, a3)
 	return r[0]
 }
 
 // KbExt4Inv1 returns component 1 of the quartic extension field inverse over KoalaBear.
 func KbExt4Inv1(a0, a1, a2, a3 int64) int64 {
+	requireFieldElements("kbExt4Inv1", kbP, a0, a1, a2, a3)
 	r := kbExt4Inv(a0, a1, a2, a3)
 	return r[1]
 }
 
 // KbExt4Inv2 returns component 2 of the quartic extension field inverse over KoalaBear.
 func KbExt4Inv2(a0, a1, a2, a3 int64) int64 {
+	requireFieldElements("kbExt4Inv2", kbP, a0, a1, a2, a3)
 	r := kbExt4Inv(a0, a1, a2, a3)
 	return r[2]
 }
 
 // KbExt4Inv3 returns component 3 of the quartic extension field inverse over KoalaBear.
 func KbExt4Inv3(a0, a1, a2, a3 int64) int64 {
+	requireFieldElements("kbExt4Inv3", kbP, a0, a1, a2, a3)
 	r := kbExt4Inv(a0, a1, a2, a3)
 	return r[3]
 }
@@ -1971,7 +2008,17 @@ func MerkleRootPoseidon2KBv(args ...int64) *big.Int {
 // leaf is 8 field elements, proof is depth*8 field elements (consecutive siblings),
 // index determines left/right at each level, depth is the tree depth.
 // Returns the 8-element root digest.
+//
+// Panics where the compiler or the compiled script refuses: a depth outside
+// 1..32, a proof that is not depth*8 limbs, a non-canonical limb, or an index
+// outside [0, 2^depth).
 func MerkleRootPoseidon2KB(leaf [8]int64, proof []int64, index, depth int64) [8]int64 {
+	requireMerkleDomain("merkleRootPoseidon2KB", index, depth, 32)
+	if int64(len(proof)) != 8*depth {
+		panic(fmt.Sprintf("merkleRootPoseidon2KB: proof is %d elements, expected exactly %d (8 * depth)", len(proof), 8*depth))
+	}
+	requireFieldElements("merkleRootPoseidon2KB", kbP, leaf[:]...)
+	requireFieldElements("merkleRootPoseidon2KB", kbP, proof...)
 	current := leaf
 	for i := int64(0); i < depth; i++ {
 		var sibling [8]int64
@@ -1990,20 +2037,41 @@ func MerkleRootPoseidon2KB(leaf [8]int64, proof []int64, index, depth int64) [8]
 // Merkle proof verification
 // ---------------------------------------------------------------------------
 
+// requireMerkleDomain panics unless depth is one the compiler accepts and index
+// is in [0, 2^depth). The script reads only the low depth bits of the index, so
+// it refuses any other bit instead of aliasing another leaf (R-120).
+func requireMerkleDomain(name string, index, depth, maxDepth int64) {
+	if depth < 1 || depth > maxDepth {
+		panic(fmt.Sprintf("%s: depth must be between 1 and %d, got %d", name, maxDepth, depth))
+	}
+	// A non-negative int64 is always below 2^63, so depth 63 and 64 need no
+	// upper check; the shift yields 0 there.
+	if index < 0 || index>>uint(depth) != 0 {
+		panic(fmt.Sprintf("%s: index %d is outside [0, 2^%d)", name, index, depth))
+	}
+}
+
 // MerkleRootSha256 computes a Merkle root using SHA-256 as the hash function.
 // leaf is a 32-byte hash, proof is depth*32 concatenated sibling hashes,
 // index determines left/right at each level, depth is the tree depth.
+// Panics where the compiler or the compiled script refuses: a depth outside
+// 1..64, an index outside [0, 2^depth), or a proof that is not depth*32 bytes.
+// The script does not check the leaf length, so neither does this.
 func MerkleRootSha256(leaf ByteString, proof ByteString, index, depth int64) ByteString {
-	return merkleRootImpl(leaf, proof, index, depth, Sha256)
+	return merkleRootImpl("merkleRootSha256", leaf, proof, index, depth, Sha256)
 }
 
 // MerkleRootHash256 computes a Merkle root using Hash256 (double SHA-256).
 // Same parameters as MerkleRootSha256 but uses Hash256 instead.
 func MerkleRootHash256(leaf ByteString, proof ByteString, index, depth int64) ByteString {
-	return merkleRootImpl(leaf, proof, index, depth, Hash256)
+	return merkleRootImpl("merkleRootHash256", leaf, proof, index, depth, Hash256)
 }
 
-func merkleRootImpl(leaf ByteString, proof ByteString, index, depth int64, hashFn func(ByteString) ByteString) ByteString {
+func merkleRootImpl(name string, leaf ByteString, proof ByteString, index, depth int64, hashFn func(ByteString) ByteString) ByteString {
+	requireMerkleDomain(name, index, depth, 64)
+	if int64(len(proof)) != 32*depth {
+		panic(fmt.Sprintf("%s: proof is %d bytes, expected exactly %d (32 * depth)", name, len(proof), 32*depth))
+	}
 	current := leaf
 	for i := int64(0); i < depth; i++ {
 		sibling := proof[i*32 : (i+1)*32]

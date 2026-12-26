@@ -324,7 +324,9 @@ func onlyVerifiedParam(pname string, m *ir.ANFMethod, privateMethods map[string]
 // entry iff its type is fixed-width (fixedWidthStateBytes), except a PubKey
 // whose value only ever reaches checkSig / checkMultiSig / hash160. That
 // exemption keeps a plain P2PKH on its standard template; OP_CHECKSIG and the
-// 20-byte digest consume such a key without copying its bytes anywhere. Sig
+// 20-byte digest consume such a key without copying its bytes anywhere. A
+// raw_script (asm) takes its operands by stack position, so one with inputs
+// that the method reaches ends the exemption for all its keys (F-0408). Sig
 // is never gated (variable-width DER). Mirrored by paramWidthGate? in
 // runar-verification/RunarVerification/Pipeline.lean and by the TS reference
 // (paramNeedsWidthGate in packages/runar-compiler/src/passes/05-stack-lower.ts).
@@ -333,9 +335,295 @@ func paramNeedsWidthGate(name, t string, method *ir.ANFMethod, privateMethods ma
 		return false
 	}
 	if t == "PubKey" {
-		return !onlyVerifiedParam(name, method, privateMethods)
+		return !onlyVerifiedParam(name, method, privateMethods) || reachesRawScriptInput(method, privateMethods)
 	}
 	return true
+}
+
+// reachesRawScriptInput reports whether m, or a private method it reaches
+// through calls, holds a raw_script that takes a stack operand.
+func reachesRawScriptInput(m *ir.ANFMethod, privateMethods map[string]*ir.ANFMethod) bool {
+	seen := map[string]bool{}
+	for work := []*ir.ANFMethod{m}; len(work) > 0; {
+		body := flattenBindings(work[len(work)-1].Body, nil)
+		work = work[:len(work)-1]
+		for _, b := range body {
+			if b.Value.Kind == "raw_script" && b.Value.InArity > 0 {
+				return true
+			}
+			if b.Value.Kind != "method_call" || seen[b.Value.Method] {
+				continue
+			}
+			if callee, ok := privateMethods[b.Value.Method]; ok {
+				seen[b.Value.Method] = true
+				work = append(work, callee)
+			}
+		}
+	}
+	return false
+}
+
+// keyHolder is a method a PubKey parameter's value may be live in, with the
+// names that may hold it there.
+type keyHolder struct {
+	m     *ir.ANFMethod
+	names map[string]bool
+}
+
+// keyWalk is the state of hiddenKeyUse.
+type keyWalk struct {
+	privateMethods map[string]*ir.ANFMethod
+	properties     []ir.ANFProperty
+	method         *ir.ANFMethod
+	key            string
+	reached        []keyHolder
+	// anywhere: the holding names over all methods, i.e. what an undeclared
+	// read may find.
+	anywhere  map[string]bool
+	returning map[string]bool
+	changed   bool
+}
+
+func (w *keyWalk) add(set map[string]bool, name string) {
+	if !set[name] {
+		set[name] = true
+		w.changed = true
+	}
+}
+
+func (w *keyWalk) reach(m *ir.ANFMethod) map[string]bool {
+	for _, r := range w.reached {
+		if r.m == m {
+			return r.names
+		}
+	}
+	names := map[string]bool{}
+	w.reached = append(w.reached, keyHolder{m, names})
+	w.changed = true
+	return names
+}
+
+// readHolds: does a load_param / load_prop in m yield the key?
+func (w *keyWalk) readHolds(v *ir.ANFValue, m *ir.ANFMethod, names map[string]bool) bool {
+	if v.Kind == "load_prop" {
+		for _, p := range w.properties {
+			if p.Name == v.Name {
+				return !p.Readonly && w.anywhere[v.Name]
+			}
+		}
+	}
+	for _, p := range m.Params {
+		if p.Name == v.Name {
+			return names[v.Name] || (m == w.method && v.Name == w.key)
+		}
+	}
+	if w.outerHolds(v.Name) {
+		w.add(names, v.Name)
+	}
+	return names[v.Name]
+}
+
+// outerHolds: may a slot some other method named name, or a hidden one
+// (__param_k, k#@1), hold the key?
+func (w *keyWalk) outerHolds(name string) bool {
+	slot, _, _ := strings.Cut(name, "#")
+	slot = strings.TrimPrefix(slot, "__param_")
+	return slot == w.key || w.anywhere[slot] || w.anywhere[name]
+}
+
+// refHolds: does the operand ref in m yield the key?
+func (w *keyWalk) refHolds(ref string, m *ir.ANFMethod, names map[string]bool) bool {
+	return names[ref] || (w.outerHolds(ref) &&
+		(strings.Contains(ref, "#") || !leavesSlot(ref, m, w.privateMethods, map[[2]string]bool{})))
+}
+
+func (w *keyWalk) refsHold(v *ir.ANFValue, m *ir.ANFMethod, names map[string]bool) bool {
+	for _, r := range directRefs(v) {
+		if w.refHolds(r, m, names) {
+			return true
+		}
+	}
+	return false
+}
+
+// tailHolds: does the last binding of bs, its value, hold the key?
+func (w *keyWalk) tailHolds(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bool) bool {
+	return len(bs) > 0 && w.refHolds(bs[len(bs)-1].Name, m, names)
+}
+
+// leavesSlot: does every binding of name in m leave a stack slot of that name?
+// One that leaves none (an assert, an array literal, a call of a helper without
+// a result) still satisfies the IR scope rule, and an operand naming it then
+// finds an outer slot. A name no binding of m has is a parameter or a loop
+// iterator, which has a slot. seen holds the names already being checked.
+func leavesSlot(name string, m *ir.ANFMethod, privateMethods map[string]*ir.ANFMethod, seen map[[2]string]bool) bool {
+	id := [2]string{m.Name, name}
+	if seen[id] {
+		return true
+	}
+	seen[id] = true
+	tail := func(bs []ir.ANFBinding, of *ir.ANFMethod) bool {
+		return len(bs) > 0 && leavesSlot(bs[len(bs)-1].Name, of, privateMethods, seen)
+	}
+	for _, b := range flattenBindings(m.Body, nil) {
+		if b.Name != name {
+			continue
+		}
+		v := &b.Value
+		leaves := true
+		switch v.Kind {
+		case "load_const":
+			for _, r := range directRefs(v) {
+				leaves = leaves && leavesSlot(r, m, privateMethods, seen)
+			}
+		case "call":
+			leaves = v.Func != "assert" && v.Func != "exit" && v.Func != "super"
+		case "if":
+			leaves = len(v.Results) == 0 && tail(v.Then, m) && tail(v.Else, m)
+		case "method_call":
+			callee, ok := privateMethods[v.Method]
+			leaves = ok && tail(callee.Body, callee)
+		case "raw_script":
+			leaves = v.OutArity == 1
+		case "assert", "update_prop", "deserialize_state", "array_literal", "loop":
+			leaves = false
+		}
+		if !leaves {
+			return false
+		}
+	}
+	return true
+}
+
+// block makes one pass over bs and returns the name of the first binding that
+// uses the key.
+func (w *keyWalk) block(bs []ir.ANFBinding, m *ir.ANFMethod, names map[string]bool) (string, bool) {
+	for i := range bs {
+		b := &bs[i]
+		v := &b.Value
+		holds := false
+		callee, isPrivate := w.privateMethods[v.Method]
+		switch {
+		case v.Kind == "load_param" || v.Kind == "load_prop":
+			holds = w.readHolds(v, m, names)
+		case v.Kind == "load_const" || v.Kind == "array_literal":
+			holds = w.refsHold(v, m, names)
+		case v.Kind == "method_call" && !names[v.Object] && isPrivate:
+			calleeNames := w.reach(callee)
+			for j := 0; j < len(v.Args) && j < len(callee.Params); j++ {
+				if w.refHolds(v.Args[j], m, names) {
+					w.add(calleeNames, callee.Params[j].Name)
+					w.add(w.anywhere, callee.Params[j].Name)
+				}
+			}
+			holds = w.returning[callee.Name]
+		case v.Kind == "get_state_script":
+			for _, p := range w.properties {
+				if !p.Readonly && w.anywhere[p.Name] {
+					return b.Name, true
+				}
+			}
+		case v.Kind == "call" && pubKeyVerifyFuncs[v.Func]:
+		case w.refsHold(v, m, names):
+			return b.Name, true
+		}
+		switch v.Kind {
+		case "if":
+			for _, arm := range [][]ir.ANFBinding{v.Then, v.Else} {
+				if use, found := w.block(arm, m, names); found {
+					return use, true
+				}
+			}
+			holds = w.tailHolds(v.Then, m, names) || w.tailHolds(v.Else, m, names)
+		case "loop":
+			if use, found := w.block(v.Body, m, names); found {
+				return use, true
+			}
+			holds = w.tailHolds(v.Body, m, names)
+		}
+		if holds {
+			w.add(names, b.Name)
+			w.add(w.anywhere, b.Name)
+		}
+	}
+	return "", false
+}
+
+// hiddenKeyUse (F-0408) finds the first use of a PubKey parameter that
+// paramNeedsWidthGate does not see.
+//
+// The gate follows load_param bindings, which is how every frontend reads a
+// parameter. --ir input can also name the parameter's slot directly, or read
+// it through a name some method on the way gave it (an inlined helper's
+// undeclared load_param finds whatever slot carries that name). This walk
+// follows the key by name through every method it reaches and ignores order and
+// rebinding, so it can see too many uses, never too few.
+//
+// A key named like a mutable property waits under __param_<name> (issue #130),
+// so there the name itself means the state slot, not the key.
+func hiddenKeyUse(method *ir.ANFMethod, key string, privateMethods map[string]*ir.ANFMethod, properties []ir.ANFProperty) (useMethod, binding string, found bool) {
+	names, anywhere := map[string]bool{key: true}, map[string]bool{key: true}
+	for _, p := range properties {
+		if p.Name == key && !p.Readonly {
+			delete(names, key)
+			delete(anywhere, key)
+		}
+	}
+	w := &keyWalk{
+		privateMethods: privateMethods,
+		properties:     properties,
+		method:         method,
+		key:            key,
+		reached:        []keyHolder{{method, names}},
+		anywhere:       anywhere,
+		returning:      map[string]bool{},
+		changed:        true,
+	}
+	for w.changed {
+		w.changed = false
+		for i := 0; i < len(w.reached); i++ {
+			r := w.reached[i]
+			if use, ok := w.block(r.m.Body, r.m, r.names); ok {
+				return r.m.Name, use, true
+			}
+			if w.tailHolds(r.m.Body, r.m, r.names) {
+				w.add(w.returning, r.m.Name)
+			}
+		}
+	}
+	return "", "", false
+}
+
+// CheckIRPubKeyWidthGates (F-0408) refuses an --ir program whose script leaves
+// out the width gate of a PubKey parameter and still copies the parameter
+// somewhere. Run on the ANF that was lowered, where the gate was decided. The
+// source path does not run it: the frontends read a parameter's value through
+// load_param. Shared diagnostic, 7 tiers.
+func CheckIRPubKeyWidthGates(program *ir.ANFProgram) error {
+	privateMethods := map[string]*ir.ANFMethod{}
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if !m.IsPublic && m.Name != "constructor" {
+			privateMethods[m.Name] = m
+		}
+	}
+	for i := range program.Methods {
+		m := &program.Methods[i]
+		if !m.IsPublic || m.Name == "constructor" {
+			continue
+		}
+		for _, p := range m.Params {
+			if p.Type != "PubKey" || paramNeedsWidthGate(p.Name, p.Type, m, privateMethods) {
+				continue
+			}
+			if useMethod, binding, found := hiddenKeyUse(m, p.Name, privateMethods, program.Properties); found {
+				return fmt.Errorf("IR validation: method '%s': PubKey parameter '%s' is used by binding '%s' of method '%s' "+
+					"outside checkSig / checkMultiSig / hash160, and is reached there by name, not through load_param of the parameter; "+
+					"its width gate (#180/#213) would be left out", m.Name, p.Name, binding, useMethod)
+			}
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -781,6 +1069,133 @@ func flattenNestedLoopBodies(body []ir.ANFBinding) []ir.ANFBinding {
 	return flat
 }
 
+// nameFlow (F-0032) records which names a binding sequence reads and rebinds,
+// path by path.
+//
+// The two arms of an `if` are alternatives: a rebinding in one arm only is not
+// on every path, and a read in one arm does not see the other arm's rebinding.
+// A loop body counts as run once, which gives the same three sets as running
+// it any larger number of times; a loop with a zero count binds nothing (its
+// reads are still counted, as collectRefs counts them).
+type nameFlow struct {
+	// readFirst: read on some path before that path rebinds the name.
+	readFirst map[string]bool
+	// alwaysBound: rebound on every path.
+	alwaysBound map[string]bool
+	// readLast: read on some path and not rebound after that read.
+	readLast map[string]bool
+}
+
+// then appends the flow of the code that runs next.
+func (f *nameFlow) then(next nameFlow) {
+	for n := range next.readFirst {
+		if !f.alwaysBound[n] {
+			f.readFirst[n] = true
+		}
+	}
+	for n := range next.alwaysBound {
+		f.alwaysBound[n] = true
+		delete(f.readLast, n)
+	}
+	for n := range next.readLast {
+		f.readLast[n] = true
+	}
+}
+
+func nameFlowOf(bindings []ir.ANFBinding) nameFlow {
+	flow := nameFlow{map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	for i := range bindings {
+		v := &bindings[i].Value
+		switch v.Kind {
+		case "if":
+			cond := map[string]bool{v.Cond: true}
+			flow.then(nameFlow{readFirst: cond, readLast: cond})
+			t, e := nameFlowOf(v.Then), nameFlowOf(v.Else)
+			for n := range e.readFirst {
+				t.readFirst[n] = true
+			}
+			for n := range e.readLast {
+				t.readLast[n] = true
+			}
+			for n := range t.alwaysBound {
+				if !e.alwaysBound[n] {
+					delete(t.alwaysBound, n)
+				}
+			}
+			flow.then(t)
+		case "loop":
+			f := nameFlowOf(v.Body)
+			if v.Count <= 0 {
+				f.alwaysBound = nil
+			}
+			flow.then(f)
+		default:
+			refs := map[string]bool{}
+			for _, ref := range collectRefs(v) {
+				refs[ref] = true
+			}
+			flow.then(nameFlow{readFirst: refs, readLast: refs})
+		}
+		flow.then(nameFlow{alwaysBound: map[string]bool{bindings[i].Name: true}})
+	}
+	return flow
+}
+
+// lastRebinds gives, for each of names, the index of the last binding of
+// bindings that rebinds it on every path, or -1 (F-0032).
+func lastRebinds(names map[string]bool, bindings []ir.ANFBinding) map[string]int {
+	last := make(map[string]int, len(names))
+	if len(names) == 0 {
+		return last
+	}
+	for n := range names {
+		last[n] = -1
+	}
+	for i := range bindings {
+		for n := range nameFlowOf(bindings[i : i+1]).alwaysBound {
+			if names[n] {
+				last[n] = i
+			}
+		}
+	}
+	return last
+}
+
+// lastReadsReachingEnd (F-0032) returns the names whose LAST read in a loop
+// body can consume the value the lap ends with: the read is not followed by a
+// rebinding on some path.
+//
+// The last-use map knows nothing past the end of the body, so that read ROLLs
+// the slot away. When the next lap or the code after the loop still reads the
+// name, it finds the slot of an EARLIER value under the same name:
+// `for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)` checked `e`
+// against the value `acc` had before the loop, byte-identically in all seven
+// tiers. lowerLoop keeps such a slot when the value is live at the end of the
+// lap.
+//
+// `x + x` is left out: a name read by both operands is copied for each of them
+// (operandConsume), so its slot survives anyway.
+func lastReadsReachingEnd(body []ir.ANFBinding) map[string]bool {
+	reaching := map[string]bool{}
+	decided := map[string]bool{}
+	for i := len(body) - 1; i >= 0; i-- {
+		v := &body[i].Value
+		f := nameFlowOf(body[i : i+1])
+		for n := range f.readLast {
+			if !decided[n] && !(v.Kind == "bin_op" && v.Left == v.Right) {
+				reaching[n] = true
+			}
+		}
+		for n := range f.alwaysBound {
+			decided[n] = true
+		}
+		for _, n := range collectRefs(v) {
+			decided[n] = true
+		}
+	}
+	return reaching
+}
+
 // dropSlotAtDepth physically removes the stack slot `depth` places below the
 // top.
 func (ctx *loweringContext) dropSlotAtDepth(depth int) {
@@ -909,6 +1324,14 @@ type loweringContext struct {
 	// helper's bindings are numbered from t0 again, so a name its loop body
 	// binds can also name a slot of the CALLER that is live across the call.
 	inInlinedHelper bool
+	// F-0032: enclosing-loop locals whose value at the end of the sequence
+	// being lowered is read again, by the next lap or after the loop. The
+	// last-use map does not say so for a name the sequence does not read last,
+	// so lowerIf checks this map before it lets a stale copy of such a name
+	// win. Emits nothing.
+	liveAtEnd map[string]int
+	// In an `if` arm: how often the parent held each name when the arm began.
+	parentCounts map[string]int
 	// R-010: true when Emit supplies the script-level OP_CODESEPARATOR, so
 	// lowerCheckPreimage must not emit its own.
 	scriptLevelCodeSeparator bool                // private methods available for inlining
@@ -922,7 +1345,7 @@ type loweringContext struct {
 	gssAfter    map[string]bool
 	gssBindings []ir.ANFBinding
 	currentSourceLoc         *ir.SourceLocation  // Debug: source location to attach to next emitted StackOps
-	constValues              map[string]*big.Int // compile-time constant values tracked for extraction (e.g., Merkle depth)
+	currentBody              []ir.ANFBinding // the binding list being lowered; lowerBinding's index points into it
 	arrayLengths             map[string]int      // element counts for array_literal bindings (used by checkMultiSig)
 	arrayElements            map[string][]string // element refs for array_literal bindings (used by checkMultiSig)
 
@@ -1067,7 +1490,6 @@ func newLoweringContext(params []string, properties []ir.ANFProperty) *loweringC
 		properties:     properties,
 		privateMethods: make(map[string]*ir.ANFMethod),
 		localBindings:  make(map[string]bool),
-		constValues:    make(map[string]*big.Int),
 		arrayLengths:   make(map[string]int),
 		arrayElements:  make(map[string][]string),
 		renamedParams:  make(map[string]string),
@@ -1819,7 +2241,14 @@ func (ctx *loweringContext) dropRebindPredecessors(name string) {
 	if held == 0 {
 		return
 	}
-	if ctx.sm.depth() == 0 || ctx.sm.peekAtDepth(0) != name {
+	ctx.dropSupersededSlots(name, held)
+}
+
+// dropSupersededSlots: `name` has just been bound, on top of the stack. Drop
+// the slots under it that carry the same name, shallowest first, until `held`
+// are left. Emits nothing when `held` is 0 or `name` is not on top.
+func (ctx *loweringContext) dropSupersededSlots(name string, held int) {
+	if held == 0 || ctx.sm.depth() == 0 || ctx.sm.peekAtDepth(0) != name {
 		return
 	}
 	for {
@@ -2056,6 +2485,7 @@ func (ctx *loweringContext) lowerBindingsWithArrays(bindings []ir.ANFBinding, te
 			// Terminal if: propagate terminalAssert into both branches
 			ctx.lowerIf(binding.Name, binding.Value.Cond, binding.Value.Then, binding.Value.Else, binding.Value.Results, i, lastUses, true)
 		} else {
+			ctx.currentBody = bindings
 			ctx.lowerBinding(&binding, i, lastUses)
 		}
 		ctx.currentSourceLoc = nil
@@ -2292,8 +2722,6 @@ func (ctx *loweringContext) lowerLoadConst(bindingName string, value *ir.ANFValu
 		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bool", Bool: *value.ConstBool}})
 	} else if value.ConstBigInt != nil {
 		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bigint", BigInt: new(big.Int).Set(value.ConstBigInt)}})
-		// Track compile-time constant values for extraction (e.g., Merkle depth)
-		ctx.constValues[bindingName] = new(big.Int).Set(value.ConstBigInt)
 	} else if value.ConstString != nil {
 		ctx.emitOp(StackOp{Op: "push", Value: PushValue{Kind: "bytes", Bytes: hexToBytes(*value.ConstString)}})
 	} else {
@@ -2394,8 +2822,8 @@ func (ctx *loweringContext) lowerCall(bindingName, funcName string, args []strin
 			panic(fmt.Sprintf("groth16PublicInput requires exactly 1 argument, got %d", len(args)))
 		}
 		idxArg := args[0]
-		idxVal, ok := ctx.constValues[idxArg]
-		if !ok || idxVal == nil {
+		idxVal := ctx.literalIntAt(idxArg, bindingIndex)
+		if idxVal == nil {
 			panic(fmt.Sprintf(
 				"groth16PublicInput: index must be a compile-time constant integer literal in [0, 4]. Got a runtime value for '%s'.",
 				idxArg,
@@ -2848,7 +3276,10 @@ func (ctx *loweringContext) inlineMethodCall(bindingName string, method *ir.ANFM
 	prevInInlinedHelper := ctx.inInlinedHelper
 	ctx.declaredArm = nil
 	ctx.inInlinedHelper = true
+	prevLiveAtEnd := ctx.liveAtEnd
+	ctx.liveAtEnd = nil // F-0032: caller names
 	ctx.lowerBindings(method.Body, false)
+	ctx.liveAtEnd = prevLiveAtEnd
 	ctx.inInlinedHelper = prevInInlinedHelper
 	ctx.declaredArm = prevDeclaredArm
 	ctx.gssAfter = prevGssAfter
@@ -3140,6 +3571,16 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		}
 	}
 
+	// F-0032: names an enclosing loop reads again although nothing after this
+	// `if` in its body does, unless the rest of the body rebinds them.
+	liveAfter := map[string]bool{}
+	for n, last := range ctx.liveAtEnd {
+		if last <= bindingIndex {
+			liveAfter[n] = true
+		}
+	}
+	readLater := func(n string) bool { return protectedRefs[n] || liveAfter[n] }
+
 	// Snapshot parent stackMap names before branches run
 	preIfNames := ctx.sm.namedSlots()
 
@@ -3193,11 +3634,14 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	if len(enclosingResults) == 0 && ctx.declaredArm != nil {
 		enclosingResults = ctx.declaredArm.results
 	}
+	parentCounts := countNamedSlots(ctx.sm)
 	if len(enclosingResults) > 0 && !ta && !ctx.inInlinedHelper {
-		declaredArm = &declaredArmInfo{parentCounts: countNamedSlots(ctx.sm), results: enclosingResults}
+		declaredArm = &declaredArmInfo{parentCounts: parentCounts, results: enclosingResults}
 	}
 	thenCtx.declaredArm = declaredArm
 	thenCtx.inInlinedHelper = ctx.inInlinedHelper
+	thenCtx.liveAtEnd = lastRebinds(liveAfter, thenBindings) // F-0032
+	thenCtx.parentCounts = parentCounts
 	thenCtx.lowerBindingsWithArrays(thenBindings, ta, ctx.arrayElements)
 
 	thenCtx.drainBranchPrivateResidue(preIfNames)
@@ -3236,6 +3680,8 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 	elseCtx.insideBranch = true
 	elseCtx.declaredArm = declaredArm // F-0130, see thenCtx
 	elseCtx.inInlinedHelper = ctx.inInlinedHelper
+	elseCtx.liveAtEnd = lastRebinds(liveAfter, elseBindings) // F-0032
+	elseCtx.parentCounts = parentCounts
 	elseCtx.lowerBindingsWithArrays(elseBindings, ta, ctx.arrayElements)
 
 	elseCtx.drainBranchPrivateResidue(preIfNames)
@@ -3333,6 +3779,17 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 		}
 		for j := 0; j < elseLost-thenLost; j++ {
 			elseConsumedNames = append(elseConsumedNames, name)
+		}
+	}
+
+	// F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+	// sibling, its live value. That is only right for a name nothing reads
+	// again. Checked rather than assumed. Emits no opcodes.
+	for _, names := range [][]string{consumedNames, elseConsumedNames} {
+		for _, name := range names {
+			if readLater(name) {
+				panic(fmt.Sprintf("internal codegen error: one arm of the conditional gives up a slot of '%s', which is read after it, so the other arm would lose the live value and keep an earlier copy. binding='%s'.", name, bindingName))
+			}
 		}
 	}
 
@@ -3448,7 +3905,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 						doomedIsResult = true
 					}
 				}
-				if doomed != "" && protectedRefs[doomed] && !doomedIsResult && armCtx.sm.count(doomed) > 1 {
+				if doomed != "" && readLater(doomed) && !doomedIsResult && armCtx.sm.count(doomed) > 1 {
 					panic(fmt.Sprintf("conditional reassigns local '%s' only inside a nested conditional of one arm, so '%s' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '%s' directly in that arm, after the nested conditional.", doomed, doomed, doomed))
 				}
 				armCtx.dropSlotAtDepth(nDeclared)
@@ -3650,7 +4107,7 @@ func (ctx *loweringContext) lowerIf(bindingName, cond string, thenBindings, else
 				continue
 			}
 			top := armCtx.sm.peekAtDepth(0)
-			if top != "" && top != bindingName && protectedRefs[top] && ctx.sm.has(top) {
+			if top != "" && top != bindingName && readLater(top) && ctx.sm.has(top) {
 				panic(fmt.Sprintf("conditional reassigns local '%s' only inside a nested conditional of one arm, so '%s' is not among the values the conditional merges and its new value would be discarded in favour of an earlier copy. Refusing rather than emit a script that checks the wrong value: also assign '%s' directly in that arm, after the nested conditional.", top, top, top))
 			}
 		}
@@ -3958,6 +4415,47 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 		}
 	}
 
+	// F-0032: the body's rebound locals whose value is still read once a lap
+	// ends, by the next lap (liveMid) or after the last one (liveFinal). What
+	// the enclosing scope reads is asked precisely: a read that comes after a
+	// rebinding there does not see this loop's value.
+	flow := nameFlowOf(body)
+	enclosing := ctx.currentBody
+	after := nameFlowOf(enclosing[loopBindingIndex+1:])
+	liveMid := map[string]bool{}
+	liveFinal := map[string]bool{}
+	for n := range deepBodyBindingNames {
+		if n == iterVar {
+			continue
+		}
+		readAfterLoop := after.readFirst[n]
+		if !readAfterLoop && !after.alwaysBound[n] {
+			last, ok := enclosingLastUses[n]
+			_, liveAtEnd := ctx.liveAtEnd[n]
+			readAfterLoop = liveAtEnd || (ok && last >= len(enclosing))
+		}
+		if readAfterLoop {
+			liveFinal[n] = true
+		}
+		if readAfterLoop || flow.readFirst[n] {
+			liveMid[n] = true
+		}
+	}
+	endOfMidLap := lastRebinds(liveMid, body)
+	endOfFinalLap := lastRebinds(liveFinal, body)
+	reaching := lastReadsReachingEnd(body)
+	// A name collectLoopCarriedRebinds already protects keeps the slot each
+	// rebinding shadows, as it always did. For the others the superseded slot
+	// is dropped at the rebinding, so that a later `if` cannot pick a stale
+	// copy. An arm goes on holding the name as often as its parent does: the
+	// reconcile in lowerIf counts same-named slots.
+	dropSuperseded := map[string]int{}
+	for n := range reaching {
+		if !outerRefs[n] && (liveFinal[n] || (count > 1 && liveMid[n])) {
+			dropSuperseded[n] = max(1, ctx.parentCounts[n])
+		}
+	}
+
 	// F-081: an outer array_literal binding is metadata only — its ELEMENTS
 	// are the stack slots. Protecting the array name protects nothing, so the
 	// first iteration consumed the elements and the second failed with
@@ -4021,6 +4519,17 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 				lastUses[refName] = len(body)
 			}
 		}
+		live, endOfLap := liveMid, endOfMidLap
+		if isFinalIteration {
+			live, endOfLap = liveFinal, endOfFinalLap
+		}
+		for n := range reaching {
+			if live[n] {
+				lastUses[n] = len(body)
+			}
+		}
+		prevLiveAtEnd := ctx.liveAtEnd
+		ctx.liveAtEnd = endOfLap
 
 		// F-259: each body binding's ops carry that binding's own location (a
 		// binding without one keeps the loop's). The iteration-variable push
@@ -4030,10 +4539,14 @@ func (ctx *loweringContext) lowerLoop(bindingName string, count int, body []ir.A
 			if binding.SourceLoc != nil {
 				ctx.currentSourceLoc = binding.SourceLoc
 			}
+			ctx.currentBody = body
 			ctx.lowerBinding(&binding, j, lastUses)
 			ctx.dropRebindPredecessors(binding.Name) // F-0130
+			ctx.dropSupersededSlots(binding.Name, dropSuperseded[binding.Name]) // F-0032
 			ctx.currentSourceLoc = loopLoc
 		}
+
+		ctx.liveAtEnd = prevLiveAtEnd
 
 		// Clean up the iteration variable if it was not consumed by the body.
 		// The body may not reference iterVar at all, leaving it on the stack.
@@ -5027,7 +5540,7 @@ func (ctx *loweringContext) lowerRawScript(bindingName, bytesHex string, inArity
 	for i := 0; i < outArity; i++ {
 		slotName := bindingName
 		if outArity != 1 {
-			slotName = fmt.Sprintf("%s.%d", bindingName, i)
+			slotName = fmt.Sprintf("%s#%d", bindingName, i)
 		}
 		ctx.sm.push(slotName)
 	}
@@ -7867,6 +8380,43 @@ func (ctx *loweringContext) lowerBN254Builtin(bindingName, funcName string, args
 // Merkle proof verification builtin helpers
 // ---------------------------------------------------------------------------
 
+// literalIntAt returns the integer literal ref holds at bindingIndex of the
+// body being lowered, or nil (F-0404). The last binding of the name before that
+// index must be that literal, and nothing nested in between may bind the name.
+// A name bound only outside the body (a parameter, an enclosing scope, the
+// caller of an inlined helper) has no literal here.
+func (ctx *loweringContext) literalIntAt(ref string, bindingIndex int) *big.Int {
+	for i := bindingIndex - 1; i >= 0; i-- {
+		b := &ctx.currentBody[i]
+		if b.Name == ref {
+			if b.Value.Kind == "load_const" {
+				return b.Value.ConstBigInt
+			}
+			return nil
+		}
+		if bindsNested(&b.Value, ref) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// bindsNested reports whether an if arm or loop body inside value, at any
+// depth, binds name, or a loop iterates it.
+func bindsNested(value *ir.ANFValue, name string) bool {
+	if value.Kind == "loop" && value.IterVar == name {
+		return true
+	}
+	for _, body := range [][]ir.ANFBinding{value.Then, value.Else, value.Body} {
+		for i := range body {
+			if body[i].Name == name || bindsNested(&body[i].Value, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (ctx *loweringContext) lowerMerkleRoot(bindingName, funcName string, args []string, bindingIndex int, lastUses map[string]int) {
 	// args: [leaf, proof, index, depth]
 	// depth must be a compile-time constant
@@ -7874,10 +8424,10 @@ func (ctx *loweringContext) lowerMerkleRoot(bindingName, funcName string, args [
 		panic(fmt.Sprintf("%s requires exactly 4 arguments (leaf, proof, index, depth)", funcName))
 	}
 
-	// Extract depth constant from tracked constant values
+	// Extract depth constant from ANF binding
 	depthArg := args[3]
-	depthVal, ok := ctx.constValues[depthArg]
-	if !ok || depthVal == nil {
+	depthVal := ctx.literalIntAt(depthArg, bindingIndex)
+	if depthVal == nil {
 		panic(fmt.Sprintf(
 			"%s: depth (4th argument) must be a compile-time constant integer literal. Got a runtime value for '%s'.",
 			funcName, depthArg,
@@ -7892,7 +8442,8 @@ func (ctx *loweringContext) lowerMerkleRoot(bindingName, funcName string, args [
 	}
 
 	// Remove depth from the real stack FIRST (compile-time constant, not runtime).
-	if ctx.sm.has(depthArg) {
+	// A depth binding that is read again stays.
+	if ctx.sm.has(depthArg) && ctx.operandConsume(depthArg, args, bindingIndex, lastUses) {
 		ctx.bringToTop(depthArg, true)
 		ctx.emitOp(StackOp{Op: "drop"})
 		ctx.sm.pop()
@@ -7929,10 +8480,10 @@ func (ctx *loweringContext) lowerMerkleRootPoseidon2KB(bindingName string, args 
 		panic(fmt.Sprintf("merkleRootPoseidon2KB requires at least 10 arguments, got %d", nArgs))
 	}
 
-	// Extract depth constant from tracked constant values (last arg)
+	// Extract depth constant from ANF binding (last arg)
 	depthArg := args[nArgs-1]
-	depthVal, ok := ctx.constValues[depthArg]
-	if !ok || depthVal == nil {
+	depthVal := ctx.literalIntAt(depthArg, bindingIndex)
+	if depthVal == nil {
 		panic(fmt.Sprintf(
 			"merkleRootPoseidon2KB: depth (last argument) must be a compile-time constant integer literal. Got a runtime value for '%s'.",
 			depthArg,
@@ -7958,8 +8509,9 @@ func (ctx *loweringContext) lowerMerkleRootPoseidon2KB(bindingName string, args 
 			expectedArgs, depth, nArgs))
 	}
 
-	// Remove depth from the real stack FIRST (compile-time constant, not runtime)
-	if ctx.sm.has(depthArg) {
+	// Remove depth from the real stack FIRST (compile-time constant, not runtime).
+	// A depth binding that is read again stays.
+	if ctx.sm.has(depthArg) && ctx.operandConsume(depthArg, args, bindingIndex, lastUses) {
 		ctx.bringToTop(depthArg, true)
 		ctx.emitOp(StackOp{Op: "drop"})
 		ctx.sm.pop()

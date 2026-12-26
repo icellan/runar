@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/icellan/runar/compilers/go/codegen"
+	"github.com/icellan/runar/compilers/go/ir"
 )
 
 // ---------------------------------------------------------------------------
@@ -1883,6 +1884,19 @@ func (tc *typeChecker) checkCallExpr(e CallExpr, env *typeEnv) string {
 			}
 			return "void"
 		}
+		// F-0029: a bare call that lowering would hand to a private method named
+		// exactly like a built-in (same argument count, not an intrinsic
+		// lowering takes first) would replace the built-in, so refuse it. A count
+		// mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+		// own method and stays legal.
+		if _, ok := ir.BuiltinArity[id.Name]; (ok || id.Name == "merkleRootPoseidon2KB") && !ltLowersAsIntrinsic(id.Name, e.Args) {
+			for _, m := range tc.contract.Methods {
+				if m.Visibility == "private" && m.Name == id.Name && len(m.Params) == len(e.Args) {
+					tc.addError(fmt.Sprintf("Private method '%s' is named like a built-in function, so the call to '%s' is ambiguous; rename the method.", id.Name, id.Name))
+					break
+				}
+			}
+		}
 		// GK-BUG-006: the raw witness-assisted Groth16 marker is a compile
 		// error. Stack lowering refuses it too, for --ir input.
 		if id.Name == "assertGroth16WitnessAssisted" {
@@ -2421,6 +2435,7 @@ func loopMayRunTwice(s ForStmt) bool {
 // accesses use a "prop:<name>" namespace. Returns "" when the
 // expression has no traceable affine origin.
 func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
+	expr = bareThisAsProperty(expr)
 	if id, ok := expr.(Identifier); ok {
 		// Reached only for an identifier with no recorded alias (F-0129:
 		// aliased identifiers resolve through affineOriginsOfExpr first).
@@ -2433,6 +2448,19 @@ func (tc *typeChecker) affineOriginOfExpr(expr Expression) string {
 		return "prop:" + pa.Property
 	}
 	return ""
+}
+
+// bareThisAsProperty turns a member read of the name `this` into the property
+// access it denotes (F-0254). On surfaces whose receiver is spelled
+// differently, a scalar `this.x` is a MemberExpr, yet lowering reads the same
+// property, so the affine rule must see one origin for both spellings.
+func bareThisAsProperty(expr Expression) Expression {
+	if m, ok := expr.(MemberExpr); ok {
+		if id, ok := m.Object.(Identifier); ok && id.Name == "this" {
+			return PropertyAccessExpr{Property: m.Property}
+		}
+	}
+	return expr
 }
 
 // snapshotAffineAliases copies the alias map (F-0129). Aliases follow
@@ -2462,7 +2490,7 @@ func (tc *typeChecker) snapshotAffineAliases() map[string][]string {
 // Anything else carries none. Mirrors affineOriginsOfExpr in the TS
 // reference 03-typecheck.ts.
 func (tc *typeChecker) affineOriginsOfExpr(expr Expression, env *typeEnv) []string {
-	switch e := expr.(type) {
+	switch e := bareThisAsProperty(expr).(type) {
 	case Identifier:
 		if aliased, exists := tc.affineAliases[e.Name]; exists {
 			return append([]string(nil), aliased...)

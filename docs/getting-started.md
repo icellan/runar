@@ -141,7 +141,7 @@ Use the CLI to compile:
 runar compile P2PKH.runar.ts
 ```
 
-This produces `artifacts/P2PKH.json`, a JSON artifact containing:
+This produces `artifacts/P2PKH.runar.json`, a JSON artifact containing:
 
 - **`script`** -- The compiled locking script as hex.
 - **`asm`** -- Human-readable assembly (`OP_DUP OP_HASH160 <pubKeyHash> OP_EQUALVERIFY OP_CHECKSIG`).
@@ -166,7 +166,7 @@ runar compile P2PKH.runar.ts --asm
 The `runar debug <artifact>` subcommand opens an interactive REPL that runs the compiled script one Bitcoin Script opcode at a time, with breakpoints and a source-map link back to the original Rúnar source line:
 
 ```bash
-runar debug ./artifacts/P2PKH.json --method unlock --args '{"sig":"3044...","pubKey":"02abc..."}'
+runar debug ./artifacts/P2PKH.runar.json --method unlock --args '{"sig":"3044...","pubKey":"02abc..."}'
 ```
 
 `runar debug` is available in the **TypeScript, Go, Rust, and Python** compilers. It is **not** available in the Zig, Ruby, or Java compilers — those tiers do not ship an off-chain Bitcoin Script VM (no canonical upstream BSV SDK script interpreter is usable for them). For step-level inspection on Zig / Ruby / Java contracts, use the ANF-interpreter harness in the native `runar` package plus a regtest integration test; see the [Testing Guide → `runar debug`](./testing-guide.md#interactive-step-through-debugger-runar-debug) for the full workflow and the underlying ScriptVM policy.
@@ -223,7 +223,7 @@ The `TestContract` class compiles your contract source, then uses the reference 
 Once your contract compiles and passes tests, deploy it to the BSV testnet:
 
 ```bash
-runar deploy ./artifacts/P2PKH.json --network testnet --key <your-WIF-private-key> --satoshis 10000
+runar deploy ./artifacts/P2PKH.runar.json --network testnet --key <your-WIF-private-key> --satoshis 10000 --args <pubKeyHash-hex>
 ```
 
 This will:

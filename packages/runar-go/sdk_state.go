@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,12 @@ func SerializeState(fields []StateField, values map[string]interface{}) string {
 	sort.Slice(sorted, func(i, j int) bool {
 		return sorted[i].Index < sorted[j].Index
 	})
+
+	// F-0450: a panic, as for every other value this function refuses. Deploy
+	// and PrepareCall check first and return the error.
+	if err := checkFixedArrayShapes(sorted, values); err != nil {
+		panic(err.Error())
+	}
 
 	var hex strings.Builder
 	for _, field := range sorted {
@@ -212,6 +219,41 @@ func unwrapFixedArrayLeaf(t string) string {
 	return current
 }
 
+// checkFixedArrayShapes reports a grouped FixedArray value whose length differs
+// from the declared one at any depth (F-0450). The leaves are written by
+// position, so such a value would shift or drop elements without a sign.
+func checkFixedArrayShapes(fields []StateField, values map[string]interface{}) error {
+	for _, field := range fields {
+		if value := values[field.Name]; field.FixedArray != nil && value != nil {
+			if err := checkFixedArrayShape(value, parseFixedArrayDims(field.Type), field.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkFixedArrayShape(value interface{}, dims []int, label string) error {
+	if len(dims) == 0 {
+		return nil
+	}
+	elems := asInterfaceSlice(value)
+	if elems == nil {
+		return fmt.Errorf("runar: SerializeState: state field %q must be an array of %d elements, got %T",
+			label, dims[0], value)
+	}
+	if len(elems) != dims[0] {
+		return fmt.Errorf("runar: SerializeState: state field %q must have %d elements, got %d",
+			label, dims[0], len(elems))
+	}
+	for i, elem := range elems {
+		if err := checkFixedArrayShape(elem, dims[1:], fmt.Sprintf("%s[%d]", label, i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // flattenNestedValue flattens a nested Go slice/array of depth
 // len(dims) into a flat leaf list. Non-slice inputs are treated as
 // absent and return a zero-filled slice of the product of `dims`.
@@ -276,46 +318,25 @@ func regroupNestedInner(flat []interface{}, dims []int, offset int) (interface{}
 	return out, consumed
 }
 
-// asInterfaceSlice normalises a value into `[]interface{}`. Accepts
-// []interface{}, []int, []int64, []uint, []uint64, []string, and
-// []map[string]interface{}; returns nil for non-slice inputs so the
-// caller can fall back to zero-fill.
+// asInterfaceSlice normalises a value into `[]interface{}`. Accepts any slice
+// or array type ([]int64, [][]int64, [2][2]int, []*big.Int, ...) except a byte
+// one, which is a single value. Returns nil for everything else.
 func asInterfaceSlice(value interface{}) []interface{} {
-	switch v := value.(type) {
-	case []interface{}:
+	if v, ok := value.([]interface{}); ok {
 		return v
-	case []int:
-		out := make([]interface{}, len(v))
-		for i, x := range v {
-			out[i] = x
-		}
-		return out
-	case []int64:
-		out := make([]interface{}, len(v))
-		for i, x := range v {
-			out[i] = x
-		}
-		return out
-	case []uint:
-		out := make([]interface{}, len(v))
-		for i, x := range v {
-			out[i] = x
-		}
-		return out
-	case []uint64:
-		out := make([]interface{}, len(v))
-		for i, x := range v {
-			out[i] = x
-		}
-		return out
-	case []string:
-		out := make([]interface{}, len(v))
-		for i, x := range v {
-			out[i] = x
-		}
-		return out
 	}
-	return nil
+	rv := reflect.ValueOf(value)
+	if kind := rv.Kind(); kind != reflect.Slice && kind != reflect.Array {
+		return nil
+	}
+	if rv.Type().Elem().Kind() == reflect.Uint8 {
+		return nil
+	}
+	out := make([]interface{}, rv.Len())
+	for i := range out {
+		out[i] = rv.Index(i).Interface()
+	}
+	return out
 }
 
 // ExtractStateFromScript extracts state values from a full locking script
@@ -970,6 +991,11 @@ func stateFieldInt64(value interface{}, label string, fieldType string, width in
 		// JSON numbers decode to float64; 2^63 is exactly representable.
 		if math.Abs(v) >= 9223372036854775808.0 {
 			reject(strconv.FormatFloat(v, 'f', -1, 64))
+		}
+		// F-0447: above 2^53-1 the float is no longer the integer the caller
+		// meant (same bound as nativeInteger).
+		if math.Abs(v) > 1<<53-1 {
+			notInteger("a float64 above 2^53-1; pass an int64 or *big.Int")
 		}
 	case string:
 		s := strings.TrimSuffix(v, "n")

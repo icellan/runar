@@ -15,10 +15,7 @@
       ],
       "expect": "accept",
       "note": "count = 0: 11 >= 10, 11 >= 11 and 11 > 0 all hold. The discriminating row: the pre-fix loop-terminal script left count (0) on top and rejected this honest spend.",
-      "expectedState": {
-        "floor": "10n",
-        "count": "0n"
-      }
+      "noContinuation": true
     },
     {
       "method": "close",
@@ -31,10 +28,7 @@
       ],
       "expect": "accept",
       "note": "count = 5: 11 >= 10, 11 >= 11 and 11 > 5 all hold.",
-      "expectedState": {
-        "floor": "10n",
-        "count": "5n"
-      }
+      "noContinuation": true
     },
     {
       "method": "close",

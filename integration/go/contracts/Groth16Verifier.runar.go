@@ -6,6 +6,10 @@ import runar "github.com/icellan/runar/packages/runar-go"
 // (alt_bn128) elliptic curve. This is the on-chain verifier for SP1
 // Groth16 proofs, enabling succinct verification of arbitrary computation.
 //
+// WARNING: this contract must not guard funds on its own. A proof is not bound
+// to the spending transaction, so anyone who sees a valid proof (for example in
+// the mempool) can reuse it in a different transaction and take the output.
+//
 // # Groth16 Verification Equation
 //
 // The verifier checks a product of four pairings equals the identity in
@@ -87,13 +91,22 @@ type Groth16Verifier struct {
 	// For 1 public input, we need IC[0] and IC[1].
 	IC0 runar.Point `runar:"readonly"`
 	IC1 runar.Point `runar:"readonly"`
+
+	// PublicInput is the statement this output accepts a proof of: the BN254
+	// scalar derived from the SP1 public values (SHA-256 hash with top 3 bits
+	// zeroed). It is fixed at deployment. A spender-supplied value would let
+	// a valid proof of any other statement unlock the output.
+	//
+	// It MUST be non-zero mod r. With 0 or a multiple of r, PublicInput * IC1
+	// is the point at infinity, which the script rejects, so the output is
+	// permanently unspendable. Nothing checks this at deployment.
+	PublicInput runar.Bigint `runar:"readonly"`
 }
 
 // Verify checks a Groth16 proof against the baked-in verification key.
 //
-// The proof consists of three elements: A (G1), B (G2), C (G1).
-// The public input is the BN254 scalar field element derived from the
-// SP1 public values (SHA-256 hash with top 3 bits zeroed).
+// The proof consists of three elements: A (G1), B (G2), C (G1). The public
+// input is not one of them: it is the readonly PublicInput property.
 //
 // The verification uses bn254MultiPairing4 which checks:
 //
@@ -110,10 +123,9 @@ func (c *Groth16Verifier) Verify(
 	proofBY0 runar.Bigint, // G2 y real part
 	proofBY1 runar.Bigint, // G2 y imaginary part
 	proofC runar.Point,
-	publicInput runar.Bigint,
 ) {
-	// Step 1: Compute prepared_inputs = IC[0] + publicInput * IC[1]
-	scaledIC1 := runar.Bn254G1ScalarMulP(c.IC1, publicInput)
+	// Step 1: Compute prepared_inputs = IC[0] + PublicInput * IC[1]
+	scaledIC1 := runar.Bn254G1ScalarMulP(c.IC1, c.PublicInput)
 	preparedInputs := runar.Bn254G1AddP(c.IC0, scaledIC1)
 
 	// Step 2: Verify prover-supplied G1 points lie on BN254 curve (y^2 = x^3 + 3)

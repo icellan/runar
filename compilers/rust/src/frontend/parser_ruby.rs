@@ -49,7 +49,7 @@ use super::ast::{
 use super::diagnostic::{
     dangling_ruby_method_directive_message, lex_error, loop_variable_rebind_message, parameter_rebind_in_block_message, static_method_message, unexpected_class_body_token_message,
     unexpected_token_after_class_message, unsupported_statement_message,
-    UNTERMINATED_STRING_LITERAL,
+    METHOD_NAMED_CONSTRUCTOR, UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -1671,6 +1671,10 @@ impl<'a> RbParser<'a> {
 
         let is_public = pending_visibility.as_ref() == Some(&Visibility::Public);
         let method_name = self.idents.declare(&raw_name, snake_to_camel(&raw_name));
+        // F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor" {
+            self.errors.push(format!("{}:{}:{}: {}", def_loc.file, def_loc.line, def_loc.column, METHOD_NAMED_CONSTRUCTOR));
+        }
 
         MethodNode {
             return_type: None,
@@ -2912,16 +2916,13 @@ impl<'a> RbParser<'a> {
                         }
                     } else {
                         // Property access
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
-                            expr = Expression::PropertyAccess { property: prop, source_location: None };
-                            dt = DepthTracker::new();
-                        } else {
-                            if !self.grow(&mut dt, &expr, &[]) { break; }
-                            expr = Expression::MemberExpr {
-                                object: Box::new(expr),
-                                property: prop,
-                            };
-                        }
+                        // F-0254: `@x` is the contract property; `this` is an ordinary
+                        // name in Ruby and is never folded into the receiver.
+                        if !self.grow(&mut dt, &expr, &[]) { break; }
+                        expr = Expression::MemberExpr {
+                            object: Box::new(expr),
+                            property: prop,
+                        };
                     }
                 }
                 Token::LParen => {

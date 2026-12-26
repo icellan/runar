@@ -380,6 +380,8 @@ public final class JavaParser {
     }
 
     private static void bareTarget(Expression e, List<Set<String>> scope, Set<String> props) {
+        // F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+        while (e instanceof IndexAccessExpr x) e = x.object();
         if (e instanceof Identifier id && props.contains(id.name())) {
             for (Set<String> s : scope) {
                 if (s.contains(id.name())) return;
@@ -810,6 +812,13 @@ public final class JavaParser {
         if (s instanceof BlockTree bt) {
             // A bare block inside a block flattens.
             throw new ParseException("nested blocks are unsupported in " + filename + " (at " + loc.line() + ":" + loc.column() + ")");
+        }
+        if (s.getKind() == Tree.Kind.ASSERT) {
+            // F-0789: the Java `assert` statement is not Rúnar's assertion; the
+            // shared sentence names assertThat (it used to be the generic
+            // "unsupported statement kind ASSERT").
+            throw new ParseException(filename + ":" + loc.line() + ":" + loc.column() + ": "
+                + LexDiag.JAVA_ASSERT_STATEMENT);
         }
         throw new ParseException("unsupported statement kind " + s.getKind() + " in " + filename);
     }

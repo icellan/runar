@@ -480,6 +480,33 @@ class Shadow(SmartContract):
 `,
   },
   {
+    // F-0029, the .runar.ts rule (type checker). The seven-tier gate is
+    // conformance/negatives/f0029-builtin-captured-ts.test.ts.
+    target: "Private method '*' is named like a built-in function, so the call to '*' is ambiguous; rename the method.",
+    name: 'ts-builtin-call-captured-by-helper',
+    fileName: 'Shadow.runar.ts',
+    source: `import { SmartContract, assert, checkSig } from 'runar-lang';
+import type { PubKey, Sig } from 'runar-lang';
+
+class Shadow extends SmartContract {
+  readonly owner: PubKey;
+
+  constructor(owner: PubKey) {
+    super(owner);
+    this.owner = owner;
+  }
+
+  private checkSig(sig: Sig, pk: PubKey): boolean {
+    return true;
+  }
+
+  public unlock(sig: Sig) {
+    assert(checkSig(sig, this.owner));
+  }
+}
+`,
+  },
+  {
     // F-0033, declaration rule (.runar.zig / .runar.rb / .runar.sol / .runar.java). Same gate.
     target: "Private method '*' is named like a built-in function (ignoring case and underscores), which a .runar.* source cannot tell apart from the built-in; rename the method.",
     name: 'builtin-named-helper-declaration',

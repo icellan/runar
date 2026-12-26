@@ -226,20 +226,15 @@ fn collectGoDirectives(allocator: Allocator, source: []const u8) []GoDirective {
     return out.items;
 }
 
-/// N-093: the value of the `runar:"..."` key of a Go struct tag (the key must
-/// start the tag or follow whitespace), or null when the tag has no such key.
-/// Mirrors the TS reference's `/(?:^|\s)runar:"([^"]*)"/`.
+/// N-093: the value of a contract field's struct tag, or null when the tag is
+/// anything but one `runar:"..."` key.
+/// Mirrors the TS reference's `/^\s*runar:"([^"]*)"\s*$/`.
 fn goRunarTagValue(tag: []const u8) ?[]const u8 {
     const key = "runar:\"";
-    var from: usize = 0;
-    while (std.mem.indexOfPos(u8, tag, from, key)) |pos| {
-        from = pos + 1;
-        if (pos > 0 and !std.ascii.isWhitespace(tag[pos - 1])) continue;
-        const start = pos + key.len;
-        const end = std.mem.indexOfScalarPos(u8, tag, start, '"') orelse return null;
-        return tag[start..end];
-    }
-    return null;
+    const t = std.mem.trim(u8, tag, " \t\r\n");
+    if (t.len <= key.len or !std.mem.startsWith(u8, t, key) or t[t.len - 1] != '"') return null;
+    const value = t[key.len .. t.len - 1];
+    return if (std.mem.indexOfScalar(u8, value, '"') == null) value else null;
 }
 
 // ============================================================================
@@ -1314,9 +1309,12 @@ const Parser = struct {
                 if (self.parseFuncDecl()) |f| {
                     funcs.append(self.allocator, f) catch {};
                 }
-            } else {
-                // Skip unknown top-level tokens
+            } else if (self.checkIdent("const") or self.checkIdent("var")) {
+                self.skipIgnoredDecl(self.bump());
+            } else if (self.current.kind == .semicolon) {
                 _ = self.bump();
+            } else {
+                self.refuseNonDeclaration();
             }
         }
         self.reportStrayDirectives();
@@ -1421,6 +1419,7 @@ const Parser = struct {
         _ = self.bump(); // consume 'package'
         // Consume package name
         if (self.current.kind == .ident) _ = self.bump();
+        while (self.current.kind == .semicolon) _ = self.bump();
     }
 
     fn skipImportDecl(self: *Parser) void {
@@ -1435,11 +1434,12 @@ const Parser = struct {
                     _ = self.bump();
                 }
                 if (self.current.kind == .rparen) _ = self.bump();
-            } else if (self.current.kind == .ident) {
+            } else if (self.current.kind == .ident or self.current.kind == .dot) {
                 // import alias "path"
                 _ = self.bump(); // alias
                 if (self.current.kind == .string_literal) _ = self.bump();
             }
+            while (self.current.kind == .semicolon) _ = self.bump();
         }
     }
 
@@ -1457,8 +1457,12 @@ const Parser = struct {
     fn parseTypeDecl(self: *Parser) TypeDeclResult {
         const empty = TypeDeclResult{ .found = false, .name = "", .parent_class = .smart_contract, .properties = &.{} };
 
-        _ = self.bump(); // consume 'type'
+        const type_tok = self.bump(); // consume 'type'
 
+        if (self.current.kind == .lparen) {
+            self.skipIgnoredDecl(type_tok);
+            return empty;
+        }
         if (self.current.kind != .ident) {
             self.addError("expected type name after 'type'");
             return empty;
@@ -1467,7 +1471,7 @@ const Parser = struct {
 
         if (!self.checkIdent("struct")) {
             // Not a struct declaration; skip to end
-            self.skipToEndOfDecl();
+            self.skipIgnoredDecl(type_tok);
             return empty;
         }
         const struct_loc = self.tokenSourceLoc(self.bump()); // consume 'struct'
@@ -1482,6 +1486,11 @@ const Parser = struct {
 
         // Parse struct fields
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
+            // F-0256: an unclosed struct must not take the next method with it.
+            if (self.startsFuncDecl()) {
+                self.refuseUnfinishedDecl(type_tok);
+                return empty;
+            }
             // Check for embedded parent class: runar.SmartContract or runar.StatefulSmartContract
             if (self.checkIdent("runar") and self.tokenizer.peek() == '.') {
                 const embed_tok = self.bump(); // consume 'runar'
@@ -1529,16 +1538,33 @@ const Parser = struct {
             // spelling of the `@embedAlways` directive — in any order.
             var is_readonly = false;
             var embed_always = false;
-            if (self.current.kind == .backtick_string) {
-                const tag = self.bump().text;
+            // F-0425: any other tag is refused. A misspelled key or option
+            // used to be dropped, which made the field mutable state.
+            if (self.current.kind == .string_literal) {
+                // F-0425: a double-quoted tag is refused: the compilers read it differently.
+                self.addError("unsupported struct tag: a contract field's tag must be written in backquotes");
+                _ = self.bump();
+            } else if (self.current.kind == .backtick_string) {
+                const tag = self.current.text;
+                var known = false;
                 if (goRunarTagValue(tag)) |value| {
+                    known = true;
+                    // `runar:""` spells a mutable field.
+                    const no_options = std.mem.trim(u8, value, " \t\r\n").len == 0;
                     var opts = std.mem.splitScalar(u8, value, ',');
                     while (opts.next()) |raw_opt| {
                         const opt = std.mem.trim(u8, raw_opt, " \t\r\n");
-                        if (std.mem.eql(u8, opt, "readonly")) is_readonly = true;
-                        if (std.mem.eql(u8, opt, "embedAlways")) embed_always = true;
+                        if (std.mem.eql(u8, opt, "readonly")) {
+                            is_readonly = true;
+                        } else if (std.mem.eql(u8, opt, "embedAlways")) {
+                            embed_always = true;
+                        } else if (!no_options) {
+                            known = false;
+                        }
                     }
                 }
+                if (!known) self.addErrorFmt("unsupported struct tag `{s}` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)", .{tag});
+                _ = self.bump();
             }
 
             // For SmartContract (and UnsafeSmartContract), all properties are readonly
@@ -1574,6 +1600,75 @@ const Parser = struct {
             .properties = properties.items,
             .struct_loc = struct_loc,
         };
+    }
+
+    /// F-0256: consume the rest of one package-scope `const` / `var` /
+    /// non-contract `type` declaration (`first` is its keyword), up to a `;`
+    /// or a line break where Go inserts one. A declaration that starts inside
+    /// it means that it is unfinished: that is refused, or the declaration
+    /// would vanish with it.
+    fn skipIgnoredDecl(self: *Parser, first: Token) void {
+        var prev: ?Token = null; // null at the keyword
+        var depth: usize = 0;
+        while (true) {
+            const t = self.current;
+            const complete = if (prev) |p| switch (p.kind) {
+                .ident, .number, .string_literal, .backtick_string, .rparen, .rbracket, .rbrace => true,
+                else => false,
+            } else false;
+            if (depth == 0 and complete and t.line > prev.?.line) return;
+            const closes = t.kind == .rparen or t.kind == .rbracket or t.kind == .rbrace;
+            if (t.kind == .eof or (depth == 0 and (closes or t.kind == .semicolon))) {
+                if (depth > 0 or !complete) self.refuseUnfinishedDecl(first);
+                return;
+            }
+            if (self.startsFuncDecl() or (depth == 0 and (self.checkIdent("type") or self.checkIdent("const") or
+                self.checkIdent("var") or self.checkIdent("import") or self.checkIdent("package"))))
+            {
+                self.refuseUnfinishedDecl(first);
+                return;
+            }
+            if (t.kind == .lparen or t.kind == .lbracket or t.kind == .lbrace) {
+                depth += 1;
+            } else if (closes) depth -= 1;
+            prev = self.bump();
+        }
+    }
+
+    /// F-0256: at `func Name` or `func (...) Name(`, which only a declaration
+    /// has. Looks ahead on a copy of the tokenizer.
+    fn startsFuncDecl(self: *const Parser) bool {
+        if (!self.checkIdent("func")) return false;
+        var ahead = self.tokenizer;
+        var t = ahead.next();
+        if (t.kind != .lparen) return t.kind == .ident;
+        var depth: usize = 1;
+        while (depth > 0) {
+            t = ahead.next();
+            switch (t.kind) {
+                .eof => return false,
+                .lparen => depth += 1,
+                .rparen => depth -= 1,
+                else => {},
+            }
+        }
+        return ahead.next().kind == .ident and ahead.next().kind == .lparen;
+    }
+
+    fn refuseUnfinishedDecl(self: *Parser, first: Token) void {
+        const found = if (self.current.kind == .eof) "end of file" else self.current.text;
+        self.addErrorFmt("unexpected {s} in the {s} declaration at line {d}", .{ found, first.text, first.line });
+    }
+
+    /// F-0256: the current token begins no top-level declaration. Report it,
+    /// as go/parser does, and resume at the next one. It used to be skipped,
+    /// so a stray `}` ended a method early and the statements after it, a
+    /// signature check included, vanished.
+    fn refuseNonDeclaration(self: *Parser) void {
+        self.addErrorFmt("expected declaration, found {s}", .{self.current.text});
+        _ = self.bump();
+        while (self.current.kind != .eof and !self.checkIdent("func") and !self.checkIdent("type") and
+            !self.checkIdent("const") and !self.checkIdent("var")) _ = self.bump();
     }
 
     fn skipToEndOfDecl(self: *Parser) void {
@@ -2382,8 +2477,14 @@ const Parser = struct {
         // Short variable declaration: name := value
         // We detect this post-hoc: if expr is an identifier and next is :=
         if (self.current.kind == .colon_assign) {
+            // F-0718: only a name may stand on the left. `(y) := x` and
+            // `runar.Abs := x` parse to an identifier too, so check that the
+            // left side was exactly one token.
+            const one_token = if (self.prev) |p| p.line == target_tok.line and p.col == target_tok.col else false;
+            if (!one_token) self.addError("the left side of := must be an identifier");
             _ = self.bump(); // consume ':='
             const rhs = self.parseExpression() orelse return null;
+            if (!one_token) return null;
             // Extract the variable name from the LHS identifier
             switch (expr) {
                 .identifier => |id| {
@@ -2438,6 +2539,19 @@ const Parser = struct {
         }
 
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
+    }
+
+    /// F-0254: a source-level `this` is not the receiver of this method.
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or next == .plus_plus or next == .minus_minus or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
     }
 
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
@@ -2765,6 +2879,7 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -2882,6 +2997,7 @@ const Parser = struct {
                                 expr = .{ .identifier = mapGoBuiltinCamel(self.allocator, member) };
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = goToCamelCase(self.allocator, member) } };
+                                if (std.mem.eql(u8, id, "this")) self.refuseBareThisTarget(expr, start_loc);
                             }
                         },
                         else => {
@@ -3820,6 +3936,20 @@ test "F-0274: a binding spelled true or false is refused" {
     try f0272ExpectError(comptime f0274Src("", "\tfalse := b\n\trunar.Assert(false)"), comptime f0274Msg("false"));
     try f0272ExpectError(comptime f0274Src("", "\tvar true runar.Bool = b\n\trunar.Assert(true)"), comptime f0274Msg("true"));
     try f0272ExpectError(comptime f0274Src("", "\tfor true := 0; true < 2; true++ {\n\t\trunar.Assert(b)\n\t}"), comptime f0274Msg("true"));
+}
+
+// F-0718 (CL-BUG-159): only a name may stand left of `:=`. A parenthesised name
+// and a `runar.` member parse to an identifier, so this tier declared a local
+// named after them.
+// Proves: each left side is refused. Does NOT prove: the other tiers (see
+// conformance/negatives/f0718-go-define-non-name-parity.test.ts).
+test "F-0718: a non-name left side of := is refused" {
+    const want = "the left side of := must be an identifier";
+    try f0272ExpectError(comptime f0274Src("", "\tc.K := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\t(y) := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\trunar.Abs := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\trunar.Bigint(y) := a"), want);
+    try f0272ExpectError(comptime f0274Src("", "\ta + 1 := a"), want);
 }
 
 test "F-0274: a parameter named True is an ordinary name" {

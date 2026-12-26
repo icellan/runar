@@ -223,10 +223,10 @@ runar compile MyContract.runar.ts    # => artifacts/MyContract.runar.json
 ### Go
 
 ```bash
-# In your go.mod, add:
-#   require github.com/icellan/runar/packages/runar-go v1.0.0-rc.1
+# The supported build path is a clone of this repository, using its go.work.
+# Standalone `go get` is not supported yet (see packages/runar-go/README.md).
 # Contracts are real Go — test with go test, compile with the Rúnar Go compiler
-go test ./...
+cd examples/go && go test ./...
 ```
 
 ### Rust
@@ -248,7 +248,7 @@ bundle exec rspec
 ### Python
 
 ```bash
-# pip install runar-lang
+# pip install runar
 # Contracts are real Python — test with pytest, compile with any Rúnar compiler
 PYTHONPATH=packages/runar-py python3 -m pytest
 ```
@@ -270,12 +270,12 @@ Rúnar ships seven deployment SDKs with equivalent capabilities. Each one wraps 
 | Language | Package | Install | Reference |
 |----------|---------|---------|-----------|
 | TypeScript | [`runar-sdk`](packages/runar-sdk/) | `pnpm add runar-sdk` | [README](packages/runar-sdk/README.md) |
-| Go | [`runar-go`](packages/runar-go/) | `go get github.com/icellan/runar/packages/runar-go` | [README](packages/runar-go/README.md) |
-| Rust | [`runar-rs`](packages/runar-rs/) | `cargo add runar` | [README](packages/runar-rs/README.md) |
-| Python | [`runar-py`](packages/runar-py/) | `pip install runar-lang` | [README](packages/runar-py/README.md) |
-| Java | [`runar-java`](packages/runar-java/) | `implementation("build.runar:runar-java")` | [README](packages/runar-java/README.md) |
+| Go | [`runar-go`](packages/runar-go/) | Build from source (clone; `go.work`) | [README](packages/runar-go/README.md) |
+| Rust | [`runar-rs`](packages/runar-rs/) | `cargo add runar-lang --rename runar` | [README](packages/runar-rs/README.md) |
+| Python | [`runar-py`](packages/runar-py/) | `pip install runar` | [README](packages/runar-py/README.md) |
+| Java | [`runar-java`](packages/runar-java/) | Build from source (`cd packages/runar-java && ./gradlew build`); no Maven publication yet | [README](packages/runar-java/README.md) |
 | Ruby | [`runar-rb`](packages/runar-rb/) | `gem install runar-lang` | [README](packages/runar-rb/README.md) |
-| Zig | [`runar-zig`](packages/runar-zig/) | `zig fetch --save runar-zig` | [README](packages/runar-zig/README.md) |
+| Zig | [`runar-zig`](packages/runar-zig/) | Build from source (path dependency on `packages/runar-zig`); there is no Zig registry | [README](packages/runar-zig/README.md) |
 
 Each SDK's Quick Start deploys the same `Counter` contract (stateful, two methods, single `bigint` field) end-to-end, so a developer comparing languages sees identical functionality with idiomatic differences. SDK output is byte-identical across all seven — verified by [`conformance/sdk-output/`](conformance/sdk-output/).
 
@@ -607,16 +607,17 @@ turbo run build --force        # ignore the cache, compile every package here
 `package.json` and `package-lock.json` (`tsx`, `typescript`, `fast-check`), so
 `pnpm install` does not install it and every conformance script fails to resolve
 `tsx` until you run `npm ci` there. CI does the same thing in three jobs. The
-non-TS tiers additionally need their own toolchains built (`cd compilers/go && go
-build`, `cargo build --release`, `zig build`, `./gradlew build`) before the
-cross-tier runner can find them.
+non-TS tiers additionally need their own toolchains built (`cd compilers/go &&
+go build -o runar-go .`, `cargo build --release`, `zig build`, `./gradlew build`) before the
+cross-tier runner can find them. The Python suites also need the dev extra,
+which brings `bsv-sdk`: `pip install -e 'packages/runar-py[dev]'`.
 
 Three layered local-test entry points — pick the one matching your loop:
 
 | Command | Scope | Use when |
 |---|---|---|
 | `pnpm test` | TS unit suites only (workspace `turbo run test`). ~30 s. | Iterating on a single TS package. |
-| `pnpm test:all` | `test` + `conformance:all` + `examples:all` + `e2e:all` + `wallet-client:all`. Excludes regtest integration. ~10–20 min. | Pre-PR sanity. Every cross-tier check the project owns *except* the live BSV regtest node. |
+| `pnpm test:all` | `test` + `test:root` + `conformance:all` + `examples:all` + `e2e:all` + `wallet-client:all`. Needs two local services: the mock wallet (`integration/mock-wallet/mock-wallet.sh start`, then `export RUNAR_WALLET_ENDPOINT=http://127.0.0.1:18480`; the Rust wallet test fails without it) and a regtest node (`pnpm integration:svnode:start`; `wallet-client:ruby` aborts without it). Does not run the integration suites. ~10–20 min. | Pre-PR sanity. Every cross-tier check the project owns short of the integration suites. |
 | `pnpm test:ci` | `test:all` + `integration:all` + `test:ci-local` (the 45 `ci-local:*` steps: per-tier compiler/SDK suites, native builds, conformance vitest directories, drift checks). Requires `pnpm integration:svnode:start` first. ~45–60 min for the `test:ci-local` chain alone. | Mirrors CI except the merge-base lint gates, the network-setup step (`bundle install`) and the cross-target Zig build. `tests/n283-test-ci-mirrors-ci-contract.test.ts` pins that remaining gap. Passing here does not guarantee CI passes; that test is where the counted difference lives. |
 
 Per-tier escape hatches (run an individual compiler / SDK / examples suite):

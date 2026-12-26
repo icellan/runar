@@ -157,9 +157,13 @@ func TestP256Verify_WrongSigFails(t *testing.T) {
 	}
 
 	// Call must fail because the P-256 signature is from a different keypair.
+	before := provider.BroadcastAttempts
 	_, _, callErr := contract.Call("spend", []interface{}{badSigHex, pubKey1Hex}, provider, signer, nil)
 	if callErr == nil {
 		t.Fatal("expected call to fail with wrong P-256 signature, but it succeeded")
+	}
+	if bad := helpers.CheckNodeRejected(provider, before, callErr, helpers.ScriptVerifyFailed); bad != nil {
+		t.Fatalf("not a node rejection: %v", bad)
 	}
 	t.Logf("correctly rejected bad P-256 signature: %v", callErr)
 }

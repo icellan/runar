@@ -418,6 +418,37 @@ class TestParserJava < Minitest::Test
     assert_includes n023_errors(src), N023_MSG, "constructor bare write not refused"
   end
 
+  # F-1388: the bare-property rule (N-023) looked only at an identifier target,
+  # so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+  # unshadowed property parsed without the diagnostic. Proves: the write target
+  # is followed through its index chain, with the N-023 shadowing rules, and
+  # bare indexed reads stay accepted. Does not prove: anything past the parser
+  # (validation or stack lowering refused these writes before this rule did).
+  def test_f1388_indexed_write_through_bare_property
+    [
+      "count[0] = Bigint.ONE;",
+      "count[0][1] = Bigint.ONE;",
+      "count[0] += Bigint.ONE;",
+      "count[0]++;",
+      "--count[0];",
+      "if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }",
+      "assertThat((count[0]++).gt(Bigint.ZERO));",
+    ].each do |body|
+      assert_equal [N023_MSG], n023_errors(n023_source(body)), body
+    end
+    [
+      ["this.count[0] = Bigint.ONE;", ""],
+      ["this.count[0]++;", ""],
+      ["Bigint count = this.count;\n        count[0] = Bigint.ONE;", ""],
+      ["count[0] = Bigint.ONE;", "Bigint count"],
+      ["for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }", ""],
+      ["this.count = count[0];", ""],
+      ["this.count[count] = Bigint.ONE;", ""],
+    ].each do |body, params|
+      assert_empty n023_errors(n023_source(body, params: params)), body
+    end
+  end
+
   def test_n023_accepts_shadowed_or_explicit_assignment
     [
       ["this.count = this.count.plus(Bigint.ONE);", ""],
@@ -543,5 +574,45 @@ class TestParserJava < Minitest::Test
     JAVA
     result = parse(source, "C.runar.java")
     assert_equal ["unsupported annotation @Publlic"], result.errors.map(&:message)
+  end
+
+  # ---------------------------------------------------------------------------
+  # F-0453: a token that cannot start an expression is refused
+  # ---------------------------------------------------------------------------
+  #
+  # The primary-expression parser used to consume any unexpected token and
+  # return the literal 0, so a malformed operand compiled into a weaker
+  # predicate. Proves: the Ruby Java parser reports a located error for these
+  # operands. Does not prove: the wording or verdict of other tiers.
+
+  def f0453_source(expr)
+    <<~JAVA
+      import runar.lang.SmartContract;
+      import runar.lang.annotations.Public;
+      import runar.lang.annotations.Readonly;
+
+      class JavaZero extends SmartContract {
+          @Readonly Bigint x;
+
+          JavaZero(Bigint x) {
+              super(x);
+              this.x = x;
+          }
+
+          @Public
+          void unlock(Bigint y) {
+              assertThat(#{expr});
+          }
+      }
+    JAVA
+  end
+
+  def test_f0453_unexpected_token_is_refused_not_zero
+    ["y == *", "y == )", "y == = x", "y >= ;", "y == ?", "y == ."].each do |expr|
+      result = parse(f0453_source(expr), "JavaZero.runar.java")
+      msgs = result.errors.map(&:format_message)
+      assert msgs.any? { |m| m.match?(/line 15, column \d+: unexpected token/) }, "#{expr}: #{msgs.inspect}"
+    end
+    assert_empty parse(f0453_source("y == x"), "JavaZero.runar.java").errors.map(&:format_message)
   end
 end

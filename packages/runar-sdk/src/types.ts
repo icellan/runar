@@ -188,7 +188,9 @@ export interface PreparedCall {
 }
 
 export interface CallOptions {
-  satoshis?: number; // for next output (stateful)
+  /** Satoshis of the continuation output (stateful). Refused on a terminal
+   *  method, as are `newState` and `outputs`: it has no continuation. */
+  satoshis?: number;
   changeAddress?: string;
   /** Override the public key used for the change output (hex-encoded).
    *  Defaults to the signer's public key. */
@@ -230,6 +232,9 @@ export interface CallOptions {
    * fully spent after this call (currentUtxo becomes null).
    *
    * Each output specifies the exact locking script hex and satoshis.
+   *
+   * Omitted on a terminal stateful method: the contract is still fully spent,
+   * and its value returns to the caller's change address, less the fee.
    */
   terminalOutputs?: Array<{ scriptHex: string; satoshis: number }>;
 

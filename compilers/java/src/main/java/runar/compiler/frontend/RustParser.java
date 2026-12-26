@@ -576,6 +576,16 @@ public final class RustParser {
                     continue;
                 }
 
+                // X-0052: a raw string has no escapes, so read as an ordinary string
+                // `r"\"` ran on and the text of the next string became code.
+                if (word.equals("r") || word.equals("br") || word.equals("cr")) {
+                    int q = pos;
+                    while (q < n && source.charAt(q) == '#') q++;
+                    if (q < n && source.charAt(q) == '"') {
+                        lex.add(LexDiag.at(filename, startLine, startCol, RAW_STRING_MESSAGE));
+                    }
+                }
+
                 Integer kw = KEYWORDS.get(word);
                 if (kw != null) {
                     tokens.add(new Token(kw, word, startLine, startCol));
@@ -641,6 +651,14 @@ public final class RustParser {
         final IdentifierCollision.Declared idents = new IdentifierCollision.Declared();
         /** F-213 measure (A): parse nesting. */
         final SourceNesting.Counter nest = new SourceNesting.Counter();
+        /**
+         * The text of the attribute parsed last, for the exact comparison
+         * with a known attribute and for messages: names, {@code ::} and
+         * parentheses, cut off with {@code ...} at anything else. The compact text
+         * skips the rest, so {@code #[readonly = false]} read as {@code #[readonly]}
+         * (F-0425).
+         */
+        String attrText = "";
 
         State(String filename) {
             this.filename = filename;
@@ -743,9 +761,23 @@ public final class RustParser {
         return new DirectiveAttr("other", null, content);
     }
 
+    private static String attributeText(List<Token> toks) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < toks.size(); i++) {
+            Token t = toks.get(i);
+            if (t.kind == TOK_IDENT && (i == 0 || toks.get(i - 1).kind != TOK_IDENT)) text.append(t.value);
+            else if (t.kind == TOK_COLONCOLON) text.append("::");
+            else if (t.kind == TOK_LPAREN) text.append('(');
+            else if (t.kind == TOK_RPAREN) text.append(')');
+            else return text.append(text.isEmpty() ? "..." : " ...").toString();
+        }
+        return text.toString();
+    }
+
     /** Parse {@code #[...]}. The {@code #[} token is the current peek. */
     private static String parseAttribute(State s) {
         s.advance(); // consume #[
+        int start = s.pos;
         StringBuilder attr = new StringBuilder();
         int depth = 1;
         while (depth > 0 && !s.check(TOK_EOF)) {
@@ -776,6 +808,7 @@ public final class RustParser {
                 s.advance();
             }
         }
+        s.attrText = attributeText(s.tokens.subList(start, Math.max(start, s.pos - 1)));
         return attr.toString();
     }
 
@@ -873,14 +906,25 @@ public final class RustParser {
         SourceLocation ctorLoc = new SourceLocation(s.filename, 1, 0);
         // D10: where a `tx_preimage` field was declared, if one was.
         SourceLocation txPreimageLoc = null;
+        // X-0052: the type each impl block names, checked once the contract is known.
+        List<Token> implTypes = new ArrayList<>();
+        int depth = 0; // open brackets of the items being skipped
+        boolean outsideFunction = false;
 
         while (!s.check(TOK_EOF)) {
             if (s.check(TOK_HASH_BRACKET)) {
                 String attr = parseAttribute(s);
 
-                if (attr.equals("runar::contract")
-                    || attr.equals("runar::stateful_contract")
-                    || attr.equals("runar::unsafe_contract")) {
+                if (s.attrText.equals("runar::contract")
+                    || s.attrText.equals("runar::stateful_contract")
+                    || s.attrText.equals("runar::unsafe_contract")) {
+                    // X-0052: exactly one contract struct, at the top level.
+                    if (!contractName.isEmpty()) {
+                        s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), SECOND_CONTRACT_MESSAGE));
+                    }
+                    if (depth != 0) {
+                        s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), NESTED_CONTRACT_MESSAGE));
+                    }
                     if (attr.equals("runar::stateful_contract")) {
                         parentClass = ParentClass.STATEFUL_SMART_CONTRACT;
                     } else if (attr.equals("runar::unsafe_contract")) {
@@ -913,8 +957,13 @@ public final class RustParser {
                                 embedAlways = true;
                             } else if (fieldAttr.kind().equals("sighash")) {
                                 s.addError(SighashDirective.lostDirectiveMessage("@sighash"));
-                            } else if (fieldAttr.content().equals("readonly")) {
+                            } else if (s.attrText.equals("readonly")) {
                                 readonly = true;
+                            } else if (isCfgAttr(fieldAttr.content())) {
+                                s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
+                            } else {
+                                s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(),
+                                    unsupportedFieldAttribute(s.attrText)));
                             }
                         }
 
@@ -958,12 +1007,34 @@ public final class RustParser {
                     // blocks are discovered directly. Emit a migration
                     // diagnostic; the `impl` branch below still parses the block.
                     s.addError("#[runar::methods] is no longer supported — write a bare 'impl ContractName { ... }' block instead");
+                } else if (attr.equals("cfg(test)")) {
+                    // X-0052: conditional compilation decides what is in the contract.
+                    skipTestOnlyItem(s);
+                } else if (isCfgAttr(attr) && depth == 0) {
+                    s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
                 } else {
                     // Unknown attribute — discard
                 }
             } else if (s.check(TOK_IMPL)) {
+                if (depth != 0) {
+                    s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), NESTED_IMPL_MESSAGE));
+                    s.advance();
+                    continue;
+                }
+                if (s.pos + 1 < s.tokens.size() && s.tokens.get(s.pos + 1).kind == TOK_IDENT) {
+                    implTypes.add(s.tokens.get(s.pos + 1));
+                }
                 methods.addAll(parseImplBlock(s));
             } else {
+                if (s.check(TOK_LPAREN) || s.check(TOK_LBRACKET) || s.check(TOK_LBRACE)) depth++;
+                else if (s.check(TOK_RPAREN) || s.check(TOK_RBRACKET) || s.check(TOK_RBRACE)) {
+                    if (depth == 0) s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), LexDiag.OUTSIDE_CONTRACT));
+                    else depth--;
+                } else if (s.check(TOK_FN) || (s.check(TOK_SELF) && !outsideFunction)) {
+                    // F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+                    outsideFunction = true;
+                    s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), LexDiag.RUST_OUTSIDE_FUNCTION));
+                }
                 s.advance();
             }
         }
@@ -999,6 +1070,14 @@ public final class RustParser {
                 methods,
                 s.filename
             );
+        }
+
+        for (Token t : implTypes) {
+            if (!t.value.equals(contractName)) {
+                s.addError(LexDiag.at(s.filename, t.line, t.col,
+                    "impl block for '" + t.value + "' is not allowed in a contract file: only the contract struct '"
+                        + contractName + "' may have impl blocks; move it to another file"));
+            }
         }
 
         // Extract init() method as inline property initializers.
@@ -1078,11 +1157,71 @@ public final class RustParser {
     // Impl block parsing
     // -----------------------------------------------------------------
 
+    // X-0052: which impl blocks may hold contract methods. Same sentences in
+    // all seven tiers.
+    private static final String NESTED_IMPL_MESSAGE =
+        "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+    private static final String SECOND_CONTRACT_MESSAGE =
+        "more than one contract struct in the file: a contract file holds exactly one contract struct";
+    private static final String NESTED_CONTRACT_MESSAGE =
+        "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
+    // F-0425: an attribute the parser does not know is refused, not dropped. A
+    // misspelled #[readonly] made the field mutable state, and with it the
+    // contract a stateful one; a misspelled #[sighash(...)] lost the sighash type.
+    private static String unsupportedFieldAttribute(String attr) {
+        return "unsupported attribute #[" + attr + "] on a contract field (expected readonly or embed_always)";
+    }
+
+    private static String unsupportedMethodAttribute(String attr) {
+        return "unsupported attribute #[" + attr + "] on a contract method (expected sighash)";
+    }
+
+    private static final String UNSUPPORTED_CFG_MESSAGE =
+        "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+    private static final String RAW_STRING_MESSAGE =
+        "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
+
+    /** Whether the attribute compiles its item conditionally. */
+    private static boolean isCfgAttr(String attr) {
+        return attr.startsWith("cfg(") || attr.startsWith("cfg_attr(");
+    }
+
+    /**
+     * X-0052: skip the item under {@code #[cfg(test)]}. rustc leaves it out of
+     * the contract, so its impl blocks and functions are not contract methods.
+     * {@code const}, {@code static}, {@code use} and {@code type} items end at
+     * their {@code ;}: a closing brace at depth 0 can close a block operand. Any
+     * other item also ends at the closing brace of its body.
+     */
+    private static void skipTestOnlyItem(State s) {
+        SourceLocation loc = s.loc();
+        int depth = 0;
+        String item = "unknown"; // then "const", "semi" or "block"
+        while (!s.check(TOK_EOF)) {
+            int kind = s.peek().kind;
+            String value = s.peek().value;
+            if (depth == 0 && item.equals("const")) {
+                item = List.of("fn", "unsafe", "async", "extern").contains(value) ? "block" : "semi";
+            } else if (depth == 0 && item.equals("unknown")
+                && kind != TOK_HASH_BRACKET && kind != TOK_LPAREN && kind != TOK_PUB) {
+                item = value.equals("const") ? "const"
+                    : List.of("static", "use", "type").contains(value) ? "semi" : "block";
+            }
+            if (kind == TOK_LPAREN || kind == TOK_LBRACKET || kind == TOK_HASH_BRACKET || kind == TOK_LBRACE) {
+                depth++;
+            } else if (kind == TOK_RPAREN || kind == TOK_RBRACKET || kind == TOK_RBRACE) {
+                if (depth == 0) return; // the enclosing block ends
+                depth--;
+            }
+            s.advance();
+            if (depth == 0 && (kind == TOK_SEMI || (kind == TOK_RBRACE && !item.equals("semi")))) return;
+        }
+        s.addError(LexDiag.at(s.filename, loc.line(), loc.column(), "unterminated #[cfg(test)] item"));
+    }
+
     /**
      * Parses a bare {@code impl ContractName { ... }} block and returns its
-     * methods. The type name is consumed and discarded (unrelated {@code impl}
-     * blocks merge the same way they did under the old {@code #[runar::methods]}
-     * gate). {@code pub fn} marks a public spending entry point; bare
+     * methods. The caller checks the type name (X-0052). {@code pub fn} marks a public spending entry point; bare
      * {@code fn} is a private helper.
      */
     private static List<MethodNode> parseImplBlock(State s) {
@@ -1097,16 +1236,30 @@ public final class RustParser {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             List<String> sighashSpecs = new ArrayList<>();
+            List<String> unknown = new ArrayList<>();
+            boolean testOnly = false;
             while (s.check(TOK_HASH_BRACKET)) {
                 DirectiveAttr methodAttr = parseDirectiveAttribute(s);
                 if (methodAttr.kind().equals("sighash")) {
                     sighashSpecs.add(methodAttr.flags());
                 } else if (methodAttr.kind().equals("embed_always")) {
                     s.addError(SighashDirective.lostDirectiveMessage("@embedAlways"));
-                } else if (methodAttr.content().equals("public")) {
+                } else if (s.attrText.equals("public")) {
                     s.addError("#[public] is no longer supported — use 'pub fn' for public methods");
+                } else if (methodAttr.content().equals("cfg(test)")) {
+                    testOnly = true;
+                } else if (isCfgAttr(methodAttr.content())) {
+                    s.addError(LexDiag.at(s.filename, s.loc().line(), s.loc().column(), UNSUPPORTED_CFG_MESSAGE));
+                } else {
+                    unknown.add(LexDiag.at(s.filename, s.loc().line(), s.loc().column(),
+                        unsupportedMethodAttribute(s.attrText)));
                 }
             }
+            if (testOnly) {
+                skipTestOnlyItem(s);
+                continue;
+            }
+            unknown.forEach(s::addError);
 
             Visibility visibility = Visibility.PRIVATE;
             if (s.check(TOK_PUB)) {

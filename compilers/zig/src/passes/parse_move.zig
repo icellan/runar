@@ -895,8 +895,9 @@ const Parser = struct {
     // ---- Module parsing ----
 
     fn parseModule(self: *Parser) ?ContractNode {
-        // Skip top-level use declarations before module
+        // F-0424: `use` lines go inside the module.
         while (self.checkIdent("use")) {
+            self.addError(lex_diag.OUTSIDE_CONTRACT);
             self.skipUseDecl();
         }
 
@@ -930,8 +931,11 @@ const Parser = struct {
         var methods: std.ArrayListUnmanaged(MethodNode) = .empty;
         var parent_class: ParentClass = if (is_unsafe) .unsafe_smart_contract else .smart_contract;
         var has_init_fn = false;
+        var unknown = false; // F-0424: one error for a run of unknown tokens
 
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
+            const after_unknown = unknown;
+            unknown = false;
             // N-093: attributes before a function (`#[sighash(...)]`).
             // Anything else they precede reads neither directive, so each one
             // is refused.
@@ -960,6 +964,8 @@ const Parser = struct {
                 if (!saw_struct) {
                     saw_struct = true;
                     ctor_loc = kind_loc;
+                } else {
+                    self.addError(lex_diag.MOVE_SECOND_STRUCT);
                 }
                 const props = self.parseMoveStruct(parent_class);
                 for (props) |p| properties.append(self.allocator, p) catch {};
@@ -980,11 +986,13 @@ const Parser = struct {
                 continue;
             }
 
-            // Skip unknown tokens
+            if (!after_unknown) self.addError(lex_diag.MOVE_UNKNOWN_ITEM);
+            unknown = true;
             _ = self.bump();
         }
 
         _ = self.expect(.rbrace);
+        if (self.current.kind != .eof) self.addError(lex_diag.OUTSIDE_CONTRACT);
 
         // Finalize property readonly flags based on parent class
         if (parent_class == .stateful_smart_contract) {
@@ -1285,14 +1293,6 @@ const Parser = struct {
 
         if (self.matchIdent("public")) {
             is_public = true;
-            // Skip optional (friend) or (script) visibility
-            if (self.current.kind == .lparen) {
-                _ = self.bump();
-                while (self.current.kind != .rparen and self.current.kind != .eof) {
-                    _ = self.bump();
-                }
-                _ = self.match(.rparen);
-            }
         }
 
         if (!self.matchIdent("fun")) {
@@ -1884,6 +1884,19 @@ const Parser = struct {
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 
+    /// F-0254: a source-level `this` is not the receiver on this surface (`contract` / `self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
+    }
+
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
         if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
             types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
@@ -2187,6 +2200,7 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
         while (true) {
             if (self.current.kind == .dot) {
@@ -2235,6 +2249,7 @@ const Parser = struct {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
                             } else if (std.mem.eql(u8, id, "this")) {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
+                                self.refuseBareThisTarget(expr, start_loc);
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = member } };
                             }

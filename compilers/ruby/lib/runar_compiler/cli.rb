@@ -508,6 +508,11 @@ module RunarCompiler
           # Skip value_ref if raw_value was already emitted as "value"
           next if name_str == "value_ref" && has_raw_value
 
+          if name_str == "initial_value"
+            d["initialValue"] = RunarCompiler._initial_value_to_json(v)
+            next
+          end
+
           key = _snake_key(name_str)
           d[key] = _anf_to_camel_dict(v)
         end
@@ -532,7 +537,10 @@ module RunarCompiler
 
           if name_str == "raw_value"
             begin
-              d["value"] = v.is_a?(String) ? JSON.parse(v) : v
+              # JSON text from the frontend, the decoded value from the IR
+              # loader (F-0251): the hex constant "3030" is not a number.
+              decoded = !v.is_a?(String) || v == obj.const_string
+              d["value"] = decoded ? v : JSON.parse(v)
             rescue JSON::ParserError, TypeError
               d["value"] = v
             end

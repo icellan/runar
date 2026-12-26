@@ -22,7 +22,7 @@ All seven compilers (TypeScript, Go, Rust, Python, Zig, Ruby, Java) support `.ru
 from runar import SmartContract, Addr, Sig, PubKey, public, assert_, hash160, check_sig
 ```
 
-The `from runar import ...` line is consumed by the parser but does not affect compilation. All Runar types and built-in functions are available regardless of what is imported.
+The `from runar import ...` line is consumed by the parser but does not affect compilation. All Runar types and built-in functions are available regardless of what is imported. An alias that renames what it imports (`from runar import sha256 as hash160`) is refused, because the contract would then call a different function than Python does. A respelling of the same name (`require_output_p2pkh as requireOutputP2PKH`) and `bool_cast as bool` are allowed. The first letters must agree in case: `Sha256 as sha256` gives a type the name of a hash function and is refused.
 
 ### Class Declaration
 
@@ -77,6 +77,7 @@ Properties with initializers are excluded from the auto-generated constructor. O
 |--------------|-----------------|
 | `@public` decorator before `def` | `public` (spending entry point) |
 | No decorator (or `_` prefix convention) | `private` (inlined helper) |
+| Any other decorator, such as a misspelled `@pubic` | refused |
 
 ```python
 @public

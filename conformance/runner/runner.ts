@@ -714,7 +714,7 @@ export function splitCmd(s: string): { cmd: string; args: string[] } {
  * Uses `node --import tsx` instead of `npx tsx` to avoid the package-manager
  * resolution overhead that `npx` pays on every invocation.
  */
-async function runTsCompiler(source: string, sourceFile: string): Promise<CompilerOutput> {
+async function runTsCompiler(source: string, sourceFile: string, fold: readonly string[] = foldFlag()): Promise<CompilerOutput> {
   const start = performance.now();
   let tmpFile = '';
   let artifactDir = '';
@@ -742,7 +742,7 @@ async function runTsCompiler(source: string, sourceFile: string): Promise<Compil
     const tsxLoader = resolveTsxLoader();
     const result = await runCmd(
       'node',
-      ['--import', tsxLoader, cliEntry, 'compile', tmpFile, '--ir', ...foldFlag(), '-o', artifactDir],
+      ['--import', tsxLoader, cliEntry, 'compile', tmpFile, '--ir', ...fold, '-o', artifactDir],
       // 180_000ms: tsx pays a cold-start cost per invocation; the prior 30s
       // budget tripped on arithmetic / blake3 / convergence-proof on slower
       // hosts.
@@ -2190,8 +2190,9 @@ export function printIrParityReport(report: IrParityReport): void {
 // script and an artifact without them — and the SDK signs by those fields.
 // This mode compiles every fixture three ways per tier (`--source` artifact,
 // `--source --emit-ir`, `--ir` of that IR artifact) and requires the two
-// artifacts to agree on script, parentClass, abi and stateFields. TS is out:
-// its `--from-ir` CLI writes a minimal artifact (contractName/script/asm).
+// artifacts to be equal in every field but the build clock and the source map
+// (F-0290). TS takes part too, on the three fields its `--from-ir` CLI writes
+// (contractName/script/asm).
 // The per-fixture `compilers` allowlist scopes it, as it scopes --ir-parity.
 
 export interface IrRoundTripFixtureResult {
@@ -2208,8 +2209,29 @@ export interface IrRoundTripReport {
   failures: Array<{ fixture: string; error: string }>;
 }
 
-/** The artifact fields the SDK reads to deploy and sign. */
-const ROUND_TRIP_FIELDS = ['script', 'parentClass', 'abi', 'stateFields'] as const;
+/**
+ * Artifact fields the round trip does not compare: the build clock, and the
+ * source map, which an IR input cannot have. `sourceLoc` inside `anf` is
+ * dropped by `sortKeys`.
+ */
+const ROUND_TRIP_IGNORED = new Set(['buildTimestamp', 'sourceMap']);
+
+function roundTripDiffs(
+  id: string,
+  fields: Iterable<string>,
+  direct: Record<string, unknown>,
+  viaIr: Record<string, unknown>,
+): string[] {
+  const errors: string[] = [];
+  for (const field of fields) {
+    const a = JSON.stringify(sortKeys(direct[field]));
+    const b = JSON.stringify(sortKeys(viaIr[field]));
+    if (a !== b) {
+      errors.push(`${id}: ${field} differs after --emit-ir -> --ir\n    --source: ${(a ?? 'undefined').slice(0, 300)}\n    --ir:     ${(b ?? 'undefined').slice(0, 300)}`);
+    }
+  }
+  return errors;
+}
 
 /**
  * Required-field check for one leg of the round trip. `script` and `abi` are
@@ -2273,14 +2295,58 @@ export function compareRoundTripArtifacts(
   } else if (ir.parentClass !== direct.parentClass) {
     errors.push(`${id}: --emit-ir parentClass ${JSON.stringify(ir.parentClass)} != artifact ${JSON.stringify(direct.parentClass)}`);
   }
-  for (const field of ROUND_TRIP_FIELDS) {
-    const a = JSON.stringify(sortKeys(direct[field]));
-    const b = JSON.stringify(sortKeys(viaIr[field]));
-    if (a !== b) {
-      errors.push(`${id}: ${field} differs after --emit-ir -> --ir\n    --source: ${(a ?? 'undefined').slice(0, 300)}\n    --ir:     ${(b ?? 'undefined').slice(0, 300)}`);
+  // F-0290: every field either artifact has, not a chosen few, so a field added
+  // later is compared without anyone remembering this list.
+  const fields = [...new Set([...Object.keys(direct), ...Object.keys(viaIr)])]
+    .filter((f) => !ROUND_TRIP_IGNORED.has(f));
+  errors.push(...roundTripDiffs(id, fields, direct, viaIr));
+  return errors;
+}
+
+/** The fields runar-cli's `compile --from-ir` writes. */
+const TS_ROUND_TRIP_FIELDS = ['contractName', 'script', 'asm'] as const;
+
+/** Compare a TS source artifact with the `--from-ir` artifact of its own ANF. Pure. */
+export function compareTsRoundTripArtifacts(
+  direct: Record<string, unknown>,
+  viaIr: Record<string, unknown>,
+): string[] {
+  const errors: string[] = [];
+  for (const [leg, artifact] of [['source', direct], ['--from-ir', viaIr]] as const) {
+    for (const field of TS_ROUND_TRIP_FIELDS) {
+      if (typeof artifact[field] !== 'string' || artifact[field] === '') {
+        errors.push(`ts: the ${leg} artifact's ${field} is missing or not a non-empty string (round trip would compare nothing)`);
+      }
     }
   }
+  errors.push(...roundTripDiffs('ts', TS_ROUND_TRIP_FIELDS, direct, viaIr));
   return errors;
+}
+
+/** TS leg: `compile <source> --ir`, then `compile --from-ir` of the ANF in that artifact. */
+async function irRoundTripTs(sourceFile: string, stem: string): Promise<string[]> {
+  const compileTs = async (inputArgs: string[], outDir: string, stemName: string): Promise<Record<string, unknown>> => {
+    const res = await runCmd(
+      'node',
+      ['--import', resolveTsxLoader(), resolve(__dirname, '../../packages/runar-cli/src/bin.ts'), 'compile', ...inputArgs, '-o', outDir],
+      { timeoutMs: 180_000, cwd: REPO_ROOT, label: `ts ${inputArgs.join(' ')}` },
+    );
+    if (res.code !== 0) throw new Error(`${describeExit(res)}: ${res.stderr || res.stdout}`);
+    return JSON.parse(readFileSync(join(outDir, `${stemName}.json`), 'utf-8')) as Record<string, unknown>;
+  };
+  const irFile = `${stem}.ir.json`;
+  try {
+    const direct = await compileTs([sourceFile, '--ir', ...foldFlag()], `${stem}.direct`, basename(sourceFile, extname(sourceFile)));
+    const anf = (direct.ir as { anf?: unknown } | undefined)?.anf;
+    if (anf === undefined) throw new Error('the source artifact carries no ANF IR');
+    writeFileSync(irFile, JSON.stringify(anf), 'utf-8');
+    const viaIr = await compileTs(['--from-ir', irFile], `${stem}.via-ir`, basename(irFile, '.json'));
+    return compareTsRoundTripArtifacts(direct, viaIr);
+  } catch (err) {
+    return [`ts: ${(err as Error).message}`];
+  } finally {
+    for (const p of [irFile, `${stem}.direct`, `${stem}.via-ir`]) safeRm(p);
+  }
 }
 
 async function irRoundTripOneTier(
@@ -2315,8 +2381,8 @@ async function irRoundTripOneTier(
 
   const errors: string[] = [];
   try {
-    // N-445: this leg compares only script/parentClass/abi/stateFields, so it
-    // asks for the artifact without its sourceMap (--no-source-map). The
+    // N-445: the comparison skips the source map, so both legs ask for the
+    // artifact without it (--no-source-map). The
     // default artifact carries one (N-152), and for the Go-only bn254-pairing
     // fixture that is 566 MB of an 831 MB artifact: past the capture cap below
     // and past V8's maximum string length.
@@ -2326,6 +2392,8 @@ async function irRoundTripOneTier(
     if (emit.code !== 0) throw new Error(`--emit-ir ${describeExit(emit)}: ${emit.stderr.split('\n').slice(0, 5).join(' | ')}`);
     writeFileSync(irFile, emit.stdout, 'utf-8');
     const ir = JSON.parse(emit.stdout) as Record<string, unknown>;
+    // No fold flag here: an IR input is compiled as given. Were a tier to fold
+    // it, a fold-OFF run would have to show that as a difference, not hide it.
     const viaIr = await artifactOf(id === 'zig' ? ['compile-ir', irFile, '--no-source-map'] : ['--ir', irFile, '--no-source-map'], '--ir', `${stem}.via-ir.json`);
 
     errors.push(...compareRoundTripArtifacts(id, ir, direct, viaIr));
@@ -2348,7 +2416,7 @@ export async function runAllIrRoundTripChecks(
   const results = await Promise.all(testDirs.map((testDir) => limit(async (): Promise<IrRoundTripFixtureResult> => {
     const fixture = basename(testDir);
     const allowlist = readFixtureCompilerAllowlist(testDir);
-    const inScope = IR_PARITY_COMPILERS.filter((c) => !allowlist || allowlist.has(c));
+    const inScope = (['ts', ...IR_PARITY_COMPILERS] as const).filter((c) => !allowlist || allowlist.has(c));
     const sourceFile = resolveSourceFile(testDir, fixture);
     const errors: string[] = [];
     const active: CompilerId[] = [];
@@ -2357,7 +2425,7 @@ export async function runAllIrRoundTripChecks(
     const runs = await Promise.all(inScope.map(async (id) => {
       const stem = join(tmpDir, `roundtrip-${id}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
       stems.push(stem);
-      return { id, errs: await irRoundTripOneTier(id, sourceFile, stem) };
+      return { id, errs: id === 'ts' ? await irRoundTripTs(sourceFile, stem) : await irRoundTripOneTier(id, sourceFile, stem) };
     }));
     for (const stem of stems) {
       for (const ext of ['.ir.json', '.direct.json', '.via-ir.json']) rmSync(`${stem}${ext}`, { force: true });
@@ -2378,7 +2446,7 @@ export async function runAllIrRoundTripChecks(
 /** Pretty-print an --ir-roundtrip report to stdout. */
 export function printIrRoundTripReport(report: IrRoundTripReport): void {
   console.log('');
-  console.log('--emit-ir -> --ir round trip (artifact script/parentClass/abi/stateFields vs --source):');
+  console.log('--emit-ir -> --ir round trip (whole artifact vs --source, except build clock and source map; ts: contractName/script/asm):');
   console.log('');
   for (const r of report.results) {
     const activeCsv = r.activeCompilers.join(',');
@@ -3247,7 +3315,10 @@ export async function updateGoldenFiles(
   const sourceFile = resolveSourceFile(testDir, testName);
   const source = readFileSync(sourceFile, 'utf-8');
 
-  const tsResult = await (deps.runTs ?? runTsCompiler)(source, sourceFile);
+  // F-0268: goldens are fold-OFF by definition, whatever
+  // RUNAR_DISABLE_CONSTANT_FOLDING says in this shell.
+  const runTs = deps.runTs ?? ((src: string, file: string) => runTsCompiler(src, file, ['--disable-constant-folding']));
+  const tsResult = await runTs(source, sourceFile);
   if (!tsResult.success) {
     throw new Error(`Cannot update golden files: TS compiler failed: ${tsResult.error}`);
   }

@@ -814,21 +814,22 @@ module RunarCompiler
       def parse_import_line
         if check_ident("from")
           advance # 'from'
-          until check_ident("import") || check(TOK_NEWLINE) || check(TOK_EOF)
-            advance
-          end
-          if match_ident("import")
-            until check(TOK_NEWLINE) || check(TOK_EOF)
-              advance
-            end
-          end
+          skip_imported_names
         elsif check_ident("import")
           advance
-          until check(TOK_NEWLINE) || check(TOK_EOF)
-            advance
-          end
+          skip_imported_names
         end
         skip_newlines
+      end
+
+      # Skip the rest of an import line, refusing any alias on it (F-0427).
+      def skip_imported_names
+        until check(TOK_NEWLINE) || check(TOK_EOF)
+          if check_ident("as") && Frontend.py_import_alias_renames?(@tokens[@pos - 1].value.to_s, peek_next.value.to_s)
+            add_error("line #{peek.line}: #{Frontend::PY_IMPORT_ALIAS}")
+          end
+          advance
+        end
       end
 
       # -- Class parsing ----------------------------------------------------
@@ -875,12 +876,21 @@ module RunarCompiler
           end
 
           # Decorators
+          # F-0425: any decorator but these is refused, not dropped: a
+          # misspelled `@public` made the method private, so the script lost
+          # that spending path. The last two have their own refusal (N-050).
           decorators = []
+          unknown = []
           sighash_specs = []
           while check(TOK_AT)
             advance # '@'
+            dec_loc = loc
             dec_name = advance.value
             decorators << dec_name
+            unless %w[public staticmethod classmethod].include?(dec_name)
+              unknown << Diagnostic.new(message: "unsupported decorator @#{dec_name} (expected @public)",
+                                        severity: Severity::ERROR, loc: dec_loc)
+            end
             # N-093: `@public(sighash="FLAGS")` is the native spelling of the
             # `@sighash` directive.
             sighash_specs.concat(parse_public_decorator_args) if dec_name == "public" && check(TOK_LPAREN)
@@ -891,13 +901,15 @@ module RunarCompiler
           if check_ident("def")
             method = parse_method_def(decorators, sighash_specs)
             if method.name == "constructor"
-              constructor = method
+              constructor = method # N-303: decorators on __init__ are ignored.
             else
+              @errors.concat(unknown)
               methods << method
             end
             skip_newlines
             next
           end
+          add_error("line #{peek.line}: expected 'def' after @#{decorators.last} decorator") unless decorators.empty?
 
           # Property: name: Type
           if check(TOK_IDENT)
@@ -1134,6 +1146,11 @@ module RunarCompiler
 
         is_public = decorators.include?("public")
         method_name = declare(raw_name)
+        # F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor"
+          @errors << Diagnostic.new(message: Frontend::METHOD_NAMED_CONSTRUCTOR,
+                                    severity: Severity::ERROR, loc: location)
+        end
 
         sighash = SighashDirective.resolve_native_sighash(method_name, is_public, sighash_specs)
         if sighash && sighash[:error]
@@ -1886,7 +1903,7 @@ module RunarCompiler
 
             if check(TOK_LPAREN)
               args = parse_call_args
-              if expr.is_a?(Identifier) && expr.name == "this"
+              if expr.is_a?(Identifier) && expr.name == "self"
                 expr = CallExpr.new(
                   callee: MemberExpr.new(
                     object: Identifier.new(name: "this"),
@@ -1901,7 +1918,7 @@ module RunarCompiler
                 )
               end
             else
-              if expr.is_a?(Identifier) && expr.name == "this"
+              if expr.is_a?(Identifier) && expr.name == "self"
                 expr = PropertyAccessExpr.new(property: prop_name)
               else
                 expr = MemberExpr.new(object: expr, property: prop_name)
@@ -2022,10 +2039,12 @@ module RunarCompiler
           end
         end
 
-        # self -> this
+        # F-0254: kept as +self+. The postfix loop folds +self.x+ into the
+        # contract property, so a source-level +this+ (an ordinary name in
+        # Python) must not share its spelling.
         if tok.kind == TOK_IDENT && tok.value == "self"
           advance
-          return Identifier.new(name: "this")
+          return Identifier.new(name: "self")
         end
 
         # Parenthesized expression

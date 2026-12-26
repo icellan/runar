@@ -11,18 +11,22 @@
 module RunarCompiler
   module Frontend
     module ReservedNames
-      # 05-stack-lower: _codePart, __param_<name>, __shadowed_<n>_<name>, _pub_<n>
+      # 05-stack-lower: _codePart, __param_<name>, __shadowed_<n>_<name>, _pub_<n>,
+      # <slot>#...; control characters separate internal map keys
       STACK_LOWERING_RESERVED = [
         /\A_codePart\z/,
         /\A__param_/,
         /\A__shadowed_/,
-        /\A_pub_[0-9]+\z/
+        /\A_pub_[0-9]+\z/,
+        /[#\x00-\x1f]/
       ].freeze
 
-      # 04-anf-lower: t<digits>, __merge$<digits>
+      # 04-anf-lower: t<digits>, __merge$<digits>. @...: a method @1 would mint
+      # the hidden-slot name <slot>#@1
       ANF_BINDING_RESERVED = [
         /\At[0-9]+\z/,
-        /\A__merge\$[0-9]+\z/
+        /\A__merge\$[0-9]+\z/,
+        /\A@/
       ].freeze
 
       # 03b fixed-array slots / temps and the auto-injected parameters.
@@ -78,7 +82,7 @@ module RunarCompiler
       end
 
       REF_FIELDS = %w[left right operand cond object preimage satoshis scriptBytes].freeze
-      REF_LIST_FIELDS = %w[args stateValues elements].freeze
+      REF_LIST_FIELDS = %w[args stateValues elements results].freeze
 
       # Mirror of TS assertNoReservedIrNames, on the parsed IR JSON hash.
       # Raises ArgumentError with the shared message.

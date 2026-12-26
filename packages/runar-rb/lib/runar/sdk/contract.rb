@@ -477,6 +477,15 @@ module Runar
         )
         address        = signer.get_address
         opts           = options || CallOptions.new
+
+        # F-1345: a terminal stateful method has no continuation output. Without
+        # terminal_outputs the contract value goes back to the caller as change;
+        # re-creating the contract here would report e.g. a burn that never
+        # happened. Options that describe a continuation are refused. An artifact
+        # without the flag keeps the continuation: absent also means "not terminal".
+        is_terminal_method = is_stateful && method.is_terminal == true
+        refuse_continuation_options(method_name, opts) if is_terminal_method
+
         change_address = opts.change_address.to_s.empty? ? address : opts.change_address
         # Funding (and terminal fee) inputs are signed by funding_signer when
         # set (#134). The method's own Sig args stay with the connected signer.
@@ -667,13 +676,19 @@ module Runar
           # N-075: get_code_part_hex carries the inscription envelope, as the
           # single-output path's get_locking_script does.
           code_script = get_code_part_hex
-          contract_outputs = Array(opts.outputs).map do |out_spec|
+          # The _newAmount argument, as in TS; it was pushed as 0 on this path.
+          new_satoshis = @current_utxo.satoshis
+          contract_outputs = Array(opts.outputs).each_with_index.map do |out_spec, idx|
             state_dict = out_spec.is_a?(OutputSpec) ? out_spec.state : (out_spec['state'] || out_spec[:state])
             sats = out_spec.is_a?(OutputSpec) ? out_spec.satoshis : (out_spec['satoshis'] || out_spec[:satoshis] || 1)
-            state_hex = State.serialize_state(@artifact.state_fields, with_outpoint_binding.call(state_dict))
+            state_dict = with_outpoint_binding.call(state_dict)
+            state_hex = State.serialize_state(@artifact.state_fields, state_dict)
+            # F-0448: outputs[0] is the tracked continuation, so its state is
+            # the next state.
+            merge_state(state_dict.transform_keys(&:to_s)) if idx.zero?
             { script: "#{code_script}6a#{state_hex}", satoshis: sats }
           end
-        else
+        elsif !is_terminal_method
           new_locking_script, new_satoshis = build_continuation(is_stateful, opts, anf_ordered_outputs)
         end
 
@@ -710,6 +725,14 @@ module Runar
           # the continuation output's sats — add_output(0, ...) makes it 0, not
           # the input value the single-continuation branch defaulted to.
           new_satoshis = state_entries.first[:satoshis] if state_entries.length == 1
+        elsif is_stateful && !has_multi_output && anf_ordered_outputs.length >= 2
+          # F-0448: the single-continuation branch above can only build one of
+          # two or more add_output continuations, and the covenant commits to all
+          # of them.
+          raise "RunarContract.call(#{method_name}): the method emits #{anf_ordered_outputs.length} " \
+                'state continuations, but without CallOptions.outputs the SDK builds only one and ' \
+                'the covenant would reject the spend. Pass CallOptions.outputs with one entry per ' \
+                'add_output, in source order.'
         end
 
         # DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
@@ -822,6 +845,10 @@ module Runar
             new_locking_script.length / 2
           elsif contract_outputs && contract_outputs.first
             contract_outputs.first[:script].length / 2
+          elsif is_terminal_method
+            # No continuation, but the unlock still carries a preimage (and maybe
+            # codePart) as long as the spent script (F-1345).
+            contract_utxo.script.length / 2
           else
             0
           end
@@ -969,6 +996,12 @@ module Runar
             funding_signer: funding_signer,
             method_uses_code_part: method_uses_code_part
           )
+        if is_terminal_method && change_amount <= 0 && resolved_data_outputs.empty?
+          # F-1345: with no change the tx would have no output at all.
+          raise "RunarContract.prepare_call: insufficient funds: the inputs of terminal method '#{method_name}' " \
+                'do not cover the fee, so nothing would be returned. Fund the signer address (or pass ' \
+                'funding_signer) and call again.'
+        end
 
         # D25: the ALL|FORKID digest when the covenant mode differs.
         sighash = user_sig_digest(final_preimage, signed_tx, contract_utxo, code_sep_idx, method_name)
@@ -1494,7 +1527,7 @@ module Runar
       #
       # @param new_state [Hash]
       def set_state(new_state)
-        @state.merge!(new_state)
+        merge_state(new_state)
       end
 
       private
@@ -1670,7 +1703,7 @@ module Runar
           end
           if field.respond_to?(:fixed_array) && field.fixed_array
             if !field.initial_value.nil?
-              @state[field.name] = revive_state_value(field.initial_value, field)
+              seed_initial_value(field, restoring)
             elsif !restoring
               # A constructor parameter can never be a FixedArray, so no
               # constructor argument can seed one.
@@ -1687,7 +1720,7 @@ module Runar
 
             raise ArgumentError, "RunarContract: state field '#{field.name}' of #{@artifact.contract_name} #{problem}"
           elsif arg_idx.negative?
-            @state[field.name] = revive_state_value(field.initial_value, field)
+            seed_initial_value(field, restoring)
           else
             @state[field.name] = @constructor_args[arg_idx]
           end
@@ -1734,10 +1767,28 @@ module Runar
       end
 
       def revive_json_value(value, field_type)
-        return value unless value.is_a?(String)
-        return value unless %w[bigint int].include?(field_type)
+        return value unless NUMERIC_ARG_TYPES.include?(field_type)
 
-        value.end_with?('n') ? value.chomp('n').to_i : value.to_i
+        # F-0447: String#to_i reads "12x3n" as 12, so only a whole decimal
+        # integer (or an integral Float within 2^53) is accepted.
+        case value
+        when Integer then return value
+        when String then return Integer(value.chomp('n'), 10) if value.match?(/\A-?[0-9]+n?\z/)
+        when Float then return value.to_i if value == value.truncate && value.abs < 2**53
+        end
+        raise ArgumentError, "not an integer: #{value.inspect}"
+      end
+
+      # F-0447: seed a field from its initial_value. A malformed one is refused
+      # on a fresh contract and left unseeded on a restore, which replaces the
+      # state from the chain.
+      def seed_initial_value(field, restoring)
+        @state[field.name] = revive_state_value(field.initial_value, field)
+      rescue ArgumentError => e
+        return if restoring
+
+        raise ArgumentError, "RunarContract: state field '#{field.name}' of #{@artifact.contract_name} " \
+                             "has an initialValue that is #{e.message}"
       end
 
       # ---------------------------------------------------------------------------
@@ -1980,6 +2031,26 @@ module Runar
         out
       end
 
+      # Apply +update+ to the tracked state, FixedArray fields in grouped form
+      # only (F-0448). The interpreter boundary prefers the scalar names of a
+      # field (+grid__0+) to its grouped value, so a scalar kept from an earlier
+      # call would hide a grouped value written later. In +update+ the grouped
+      # value wins, as in +State.serialize_state+; scalars without it are folded
+      # into the tracked grouped value.
+      def merge_state(update)
+        merged = @state.merge(update)
+        Array(@artifact.state_fields).each do |field|
+          next unless field.respond_to?(:fixed_array) && field.fixed_array
+
+          names = field.fixed_array[:synthetic_names]
+          if !update.key?(field.name) && names.any? { |n| merged.key?(n) }
+            merged[field.name] = regroup_fixed_array_state(merged, [field])[field.name]
+          end
+          names.each { |n| merged.delete(n) }
+        end
+        @state = merged
+      end
+
       # Rebuild each grouped FixedArray entry of a state record from the
       # synthetic scalar leaves the ANF interpreter writes, so +get_state+ and
       # +State.serialize_state+ — which reads a FixedArray field from its GROUPED
@@ -2144,6 +2215,21 @@ module Runar
         pkh
       end
 
+      # F-1345: outputs / new_state / satoshis describe a continuation output,
+      # which a terminal stateful method does not have.
+      def refuse_continuation_options(method_name, opts)
+        unusable = []
+        unusable << 'CallOptions.outputs' unless Array(opts.outputs).empty?
+        unusable << 'CallOptions.new_state' unless opts.new_state.nil? || opts.new_state.empty?
+        unusable << 'CallOptions.satoshis' unless opts.satoshis.nil? || opts.satoshis.zero?
+        return if unusable.empty?
+
+        raise ArgumentError,
+              "RunarContract.prepare_call: method '#{method_name}' is terminal and has no continuation output, " \
+              "so #{unusable.join(', ')} cannot be used. Pass terminal_outputs to choose the outputs, or omit " \
+              'it to return the contract value as change.'
+      end
+
       def build_continuation(is_stateful, opts, anf_ordered_outputs = [])
         return ['', 0] unless is_stateful
 
@@ -2170,7 +2256,7 @@ module Runar
           else
             @current_utxo.satoshis
           end
-        opts.new_state&.each { |k, v| @state[k] = v }
+        merge_state(opts.new_state) if opts.new_state
         [get_locking_script, new_satoshis]
       end
 

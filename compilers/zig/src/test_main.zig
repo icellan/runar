@@ -43,6 +43,7 @@ test {
     _ = @import("tests/n509_redeclare.zig");
     _ = @import("tests/n050_static_methods.zig");
     _ = @import("tests/f0193_ts_member_skip.zig");
+    _ = @import("tests/f0251_branch_output_temp_names.zig");
     _ = @import("tests/n303_decorated_init.zig");
     _ = @import("tests/f011_unterminated_literal.zig");
     _ = @import("tests/f203_py_bytes_escape.zig");
@@ -96,6 +97,7 @@ test {
     _ = @import("tests/n046_block_scope_alpha_rename.zig");
     _ = @import("tests/r297_lowering_allocation_failures.zig");
     _ = @import("tests/f0730_dce_oom.zig");
+    _ = @import("tests/f0249_ec_helper_oom.zig");
     _ = @import("tests/private_varlen_state_read.zig");
     _ = @import("tests/sig_state_varlen.zig");
     _ = @import("tests/stale_state_unrelated_varlen.zig");
@@ -135,6 +137,7 @@ test {
     _ = @import("tests/n086_expansion_field_preservation.zig");
     _ = @import("tests/n086_cross_tier_sighash_fixed_array.zig");
     _ = @import("tests/r238_merkle_depth_diagnostic.zig");
+    _ = @import("tests/f0815_max_stack_depth.zig");
     _ = @import("tests/n254_merkle_root_poseidon2kb_ir_test.zig");
     _ = @import("tests/n092_fixed_array_ctor_param.zig");
     _ = @import("tests/n095_synthetic_array_chain.zig");
@@ -145,6 +148,7 @@ test {
     _ = @import("tests/n134_oversize_hex_literal.zig");
     _ = @import("tests/n119_asm_push_oversize_literal.zig");
     _ = @import("tests/f0134_asm_push_wide_decimal.zig");
+    _ = @import("tests/f0264_ts_asm_object_entry.zig");
     _ = @import("tests/r125_wave3_placeholders.zig");
     _ = @import("passes/int_literal.zig");
     _ = @import("tests/n098_bytestring_satoshis.zig");
@@ -155,6 +159,7 @@ test {
     _ = @import("tests/n064_rebind_fold.zig");
     _ = @import("tests/n065_reserved_names.zig");
     _ = @import("tests/n151_raw_script_spans.zig");
+    _ = @import("tests/f0290_artifact_big_int.zig");
     _ = @import("tests/pq_f1_pubkey_params.zig");
     _ = @import("passes/reserved_names.zig");
     _ = @import("tests/f039_sighash_malformed.zig");
@@ -199,6 +204,7 @@ test {
     _ = @import("tests/x0008_line_separator.zig");
     _ = @import("tests/f0260_uninitialised_local.zig");
     _ = @import("tests/x0014_py_none_value.zig");
+    _ = @import("tests/parser_refusal.zig");
     _ = @import("tests/n034_ec_fusing_rules.zig");
     _ = @import("tests/f086_ec_fresh_name_collision.zig");
     _ = @import("tests/f072_exit_phantom_slot.zig");
@@ -214,8 +220,12 @@ test {
     _ = @import("tests/f0535_fixed_array_oversize_literal_index.zig");
     _ = @import("tests/f0414_ir_unknown_unary_op.zig");
     _ = @import("tests/f0409_ir_helper_param_property_name.zig");
+    _ = @import("tests/f0987_ir_method_call_object.zig");
     _ = @import("tests/f0415_ir_loop_step.zig");
+    _ = @import("tests/f0387_for_const_body_write.zig");
+    _ = @import("tests/f0410_ir_state_call_names.zig");
     _ = @import("tests/f0252_non_receiver_member_read.zig");
+    _ = @import("tests/f0254_bare_this_target.zig");
     _ = @import("tests/f0257_loop_eq_condition.zig");
     _ = @import("tests/f0629_smartcontract_readonly_keyword.zig");
     _ = @import("tests/f0633_sighash_single_continuation_suffix.zig");
@@ -227,6 +237,9 @@ test {
     _ = @import("tests/f0518_ir_builtin_aliases.zig");
     _ = @import("tests/f0553_rb_inclusive_range_i64_max.zig");
     _ = @import("tests/f0554_py_leading_double_underscore.zig");
+    _ = @import("tests/f0218_ts_line_break_productions.zig");
+    _ = @import("tests/f0404_merkle_depth_binding.zig");
+    _ = @import("tests/f0408_ir_pubkey_width_gate.zig");
     _ = @import("compiler_api.zig");
     _ = @import("passes/helpers/koalabear_emitters.zig");
     _ = @import("passes/helpers/poseidon2_koalabear.zig");
@@ -244,6 +257,7 @@ test {
     _ = @import("passes/helpers/merkle_emitters.zig");
     _ = @import("passes/helpers/babybear_emitters.zig");
     _ = @import("passes/helpers/stateful_templates.zig");
+    _ = @import("tests/f1770_state_width_tables_agree.zig");
     // CLI flag plumbing tests for --parse-only (GAP-015).
     _ = @import("main.zig");
 }

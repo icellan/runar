@@ -19,12 +19,14 @@ and reports, with the diagnostics all seven tiers share
 (conformance/negatives/ir-stateful-scaffold-cases.json), the first of: (1) the
 auto-injected parameters, (2) the prologue or (3) the continuation differ, or
 (4) a scaffolding binding, or an output the continuation commits to, is bound
-more than once or shares a property or parameter name.
+more than once or shares a property or parameter name, or (5) a name the method
+or a private method it reaches uses can take or drop one of those values.
 """
 
 from __future__ import annotations
 
 import json
+import re
 
 from runar_compiler.ir.types import ANFBinding, ANFMethod, ANFProgram, ANFValue
 
@@ -146,6 +148,80 @@ def _contains(bindings: list[ANFBinding], kinds: frozenset[str]) -> bool:
         b.value.kind in kinds or any(_contains(n, kinds) for n in _nested(b.value))
         for b in bindings
     )
+
+
+def _loop_body_output(bindings: list[ANFBinding], in_loop: bool = False) -> str | None:
+    """F-0987: the first output intrinsic inside a loop body, at any depth. The
+    continuation commits to top-level and if-arm outputs only, so this is the
+    source validator's R-127 rule, re-derived for ``--ir``. (An output reached
+    through a ``method_call`` is refused by stack lowering.)"""
+    for b in bindings:
+        k = b.value.kind
+        if in_loop and (k in _STATE_OUTPUT_KINDS or k in _DATA_OUTPUT_KINDS):
+            return k
+        for n in _nested(b.value):
+            hit = _loop_body_output(n, in_loop or k == "loop")
+            if hit is not None:
+                return hit
+    return None
+
+
+def _uncommitted_arm(bindings: list[ANFBinding], in_scope: set[str]) -> tuple[str, str] | None:
+    """F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
+    outputs. The continuation commits to an output-carrying `if` through the value
+    of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+    its outputs (state, then data; a nested output-carrying `if` counts once), or
+    with empty bytes when it has none. Any other last binding leaves an output
+    uncommitted. A name in that chain must be bound once in the arm and must not be
+    a property, a parameter or any name made before the arm: a reader of that name
+    would otherwise take the output in its place. Names made inside an earlier `if`
+    or loop count, because lowering can leave their slots (`results`, loop bodies).
+    Returns (arm, `if` name)."""
+    taken = set(in_scope)
+    for b in bindings:
+        v = b.value
+        if v.kind == "if" and _contains([b], _STATE_OUTPUT_KINDS | _DATA_OUTPUT_KINDS):
+            if not _arm_commits_its_outputs(v.then or [], taken):
+                return "then", b.name
+            if not _arm_commits_its_outputs(v.else_ or [], taken):
+                return "else", b.name
+        for n in _nested(v):
+            hit = _uncommitted_arm(n, taken)
+            if hit is not None:
+                return hit
+        made: dict[str, int] = {}
+        _collect_names([b], made)
+        taken.update(made)
+    return None
+
+
+def _arm_commits_its_outputs(arm: list[ANFBinding], taken: set[str]) -> bool:
+    state = [b for b in arm if _contains([b], _STATE_OUTPUT_KINDS)]
+    data = [
+        b for b in arm
+        if _contains([b], _DATA_OUTPUT_KINDS) and not _contains([b], _STATE_OUTPUT_KINDS)
+    ]
+    outputs = state + data
+    if not outputs:
+        return bool(arm) and arm[-1].value.kind == "load_const" and arm[-1].value.const_string == ""
+    chain = arm[len(arm) - (len(outputs) - 1):]
+    acc = outputs[0].name
+    for c, o in zip(chain, outputs[1:]):
+        v = c.value
+        if v.kind != "call" or v.func != "cat" or v.args != [acc, o.name]:
+            return False
+        acc = c.name
+    if arm[-1].name != acc:
+        return False
+    counts: dict[str, int] = {}
+    _collect_names(arm, counts)
+    for b in outputs + chain:
+        inner: dict[str, int] = {}
+        for n in _nested(b.value):
+            _collect_names(n, inner)
+        if counts[b.name] - inner.get(b.name, 0) != 1 or b.name in taken:
+            return False
+    return True
 
 
 def _shape(program: ANFProgram, method: ANFMethod) -> tuple[bool, bool, bool]:
@@ -287,6 +363,94 @@ def _collect_names(bindings: list[ANFBinding], counts: dict[str, int]) -> None:
             _collect_names(n, counts)
 
 
+def _reached_methods(program: ANFProgram, method: ANFMethod) -> list[ANFMethod]:
+    """The private methods `method` reaches through method_calls, each once, in call order."""
+    privates = {
+        m.name: m for m in program.methods if not m.is_public and m.name != "constructor"
+    }
+    reached: dict[str, ANFMethod] = {}
+
+    def walk(bindings: list[ANFBinding]) -> None:
+        for b in bindings:
+            if b.value.kind == "method_call":
+                target = privates.get(b.value.method or "")
+                if target is not None and target.name not in reached:
+                    reached[target.name] = target
+                    walk(target.body)
+            for n in _nested(b.value):
+                walk(n)
+
+    walk(method.body)
+    return list(reached.values())
+
+
+def _collect_output_names(bindings: list[ANFBinding], in_arm: bool, names: dict[str, None]) -> None:
+    """Every output, and every binding that concatenates the outputs of an if arm."""
+    outputs = [b for b in bindings if _contains([b], _STATE_OUTPUT_KINDS | _DATA_OUTPUT_KINDS)]
+    names.update(dict.fromkeys(b.name for b in outputs))
+    if in_arm and len(outputs) > 1:
+        names.update(dict.fromkeys(b.name for b in bindings[1 - len(outputs):]))
+    for b in bindings:
+        for n in _nested(b.value):
+            _collect_output_names(n, b.value.kind == "if", names)
+
+
+def _slot_capture_problem(
+    method: ANFMethod, reached: list[ANFMethod], committed: dict[str, None],
+) -> str | None:
+    """F-0987: the first place, in the method or a private method it reaches, that
+    could make stack lowering take another value for a committed one, or drop it.
+    Lowering finds every value by name on one stack, and inlines private methods
+    onto it. So a committed name must be plain (a hidden caller slot is called
+    `<name>#...`, an implicit one starts with `_`), and no parameter, loop
+    variable, `if` result or load_param / load_prop may use it. (A method_call
+    drops the slot its object names; S4 in ref_scope.py covers that.)
+    A private method's own bindings may share a committed name, as the frontends'
+    `t<N>` do: lowering hides the caller's slot during the call (X-0004).
+    """
+    for n in committed:
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", n) is None:
+            return f"commits to '{n}', a name that is not a letter followed by letters, digits or underscores"
+
+    def uses(m: ANFMethod, what: str, name: str | None) -> str | None:
+        if (name or "").split("#")[0] not in committed:
+            return None
+        return (
+            f"uses '{name}' as {what} in '{m.name}', but an output or an injected binding has "
+            f"that name: values are found by name, so one could stand in for the other"
+        )
+
+    for m in [method, *reached]:
+        for p in m.params:
+            hit = uses(m, "a parameter", p.name)
+            if hit is not None:
+                return hit
+
+        def walk(bindings: list[ANFBinding]) -> str | None:
+            for b in bindings:
+                v = b.value
+                hit: str | None = None
+                if v.kind == "loop":
+                    hit = uses(m, "a loop variable", v.iter_var)
+                elif v.kind == "if":
+                    for r in v.results or []:
+                        hit = hit or uses(m, "an if result", r)
+                elif v.kind in ("load_param", "load_prop"):
+                    hit = uses(m, f"a {v.kind} name", v.name)
+                if hit is not None:
+                    return hit
+                for n in _nested(v):
+                    hit = walk(n)
+                    if hit is not None:
+                        return hit
+            return None
+
+        hit = walk(m.body)
+        if hit is not None:
+            return hit
+    return None
+
+
 def _scaffold(method: str, detail: str) -> str:
     return (
         f"stateful method '{method}' does not carry the scaffolding "
@@ -303,6 +467,23 @@ def stateful_scaffold_error(program: ANFProgram) -> str | None:
     for m in program.methods:
         if not m.is_public or m.name == "constructor":
             continue
+        # (0) F-0987: no output the continuation cannot commit to.
+        loop_output = _loop_body_output(m.body)
+        if loop_output is not None:
+            return (
+                f"stateful method '{m.name}' declares {loop_output} inside a loop body: "
+                f"a loop body lowers into its own scope, so the state continuation never "
+                f"commits to that output"
+            )
+        arm = _uncommitted_arm(m.body, props | {p.name for p in m.params})
+        if arm is not None:
+            return (
+                f"stateful method '{m.name}' declares outputs in an if arm whose value does "
+                f"not commit to them: the {arm[0]} arm of '{arm[1]}' must end with the "
+                f"concatenation of its outputs (state outputs, then data outputs), or with "
+                f"empty bytes when it declares none; each name in that chain must be bound once, "
+                f"and be used by no property, parameter or earlier binding"
+            )
         needs_change, includes_change, needs_new_amount = _shape(program, m)
 
         # (1) the parameters, contiguous and once each.
@@ -392,6 +573,13 @@ def stateful_scaffold_error(program: ANFProgram) -> str | None:
                     f"no property or parameter uses: the injected scaffolding binds it or the "
                     f"continuation commits to it"
                 )
+
+        # (5) nothing else the method lowers can take or drop those values.
+        committed = dict.fromkeys(b.name for b in checked)
+        _collect_output_names(m.body, False, committed)
+        problem = _slot_capture_problem(m, _reached_methods(program, m), committed)
+        if problem is not None:
+            return f"stateful method '{m.name}' {problem}"
     return None
 
 

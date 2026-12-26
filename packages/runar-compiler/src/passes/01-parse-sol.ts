@@ -18,7 +18,7 @@ import type {
   BinaryOp,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, OUTSIDE_CONTRACT, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral, scanNumberEnd } from './int-literal.js';
@@ -264,6 +264,13 @@ class SolParser {
       if (this.current().type === ';') this.advance();
     }
 
+    // F-0424: an import is refused. The compilers do not read the file it names.
+    while (this.current().value === 'import') {
+      this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
+      while (this.current().type !== ';' && this.current().type !== 'eof') this.advance();
+      this.match(';');
+    }
+
     // Parse contract
     const contractToken = this.expect('contract');
     const nameToken = this.expect('ident');
@@ -303,6 +310,7 @@ class SolParser {
       }
     }
     this.expect('}');
+    if (this.current().type !== 'eof') this.errors.push(makeDiagnostic(OUTSIDE_CONTRACT, 'error', this.loc()));
 
     // Build constructor if not explicitly defined
     if (!constructorNode) {

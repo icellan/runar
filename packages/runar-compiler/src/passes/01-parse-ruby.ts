@@ -36,6 +36,7 @@ import {
   makeDiagnostic,
   loopVariableRebindMessage,
   parameterRebindInBlockMessage,
+  METHOD_NAMED_CONSTRUCTOR,
   staticMethodMessage,
   unexpectedClassBodyTokenMessage,
   unexpectedTokenAfterClassMessage,
@@ -1322,6 +1323,10 @@ class RbParser {
 
     const isPublic = pendingVisibility === 'public';
     const methodName = this.declare(rawName);
+    // F-0284: the class loop finds the constructor by this name.
+    if (methodName === 'constructor') {
+      this.errors.push(makeDiagnostic(METHOD_NAMED_CONSTRUCTOR, 'error', loc));
+    }
 
     return {
       kind: 'method',
@@ -2193,11 +2198,9 @@ class RbParser {
           }
         } else {
           // Property access
-          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'this') {
-            expr = { kind: 'property_access', property: propName };
-          } else {
-            expr = { kind: 'member_expr', object: expr, property: propName };
-          }
+          // F-0254: `@x` is the contract property; `this` is an ordinary name in
+          // Ruby and is never folded into the receiver.
+          expr = { kind: 'member_expr', object: expr, property: propName };
         }
         continue;
       }

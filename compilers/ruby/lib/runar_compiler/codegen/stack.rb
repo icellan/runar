@@ -419,6 +419,100 @@ module RunarCompiler::Codegen
     last_use
   end
 
+  # F-0032: which names a binding sequence reads and rebinds, path by path.
+  #
+  # The two arms of an +if+ are alternatives: a rebinding in one arm only is not
+  # on every path, and a read in one arm does not see the other arm's rebinding.
+  # A loop body counts as run once, which gives the same three sets as running
+  # it any larger number of times; a loop with a zero count binds nothing (its
+  # reads are still counted, as collect_refs counts them).
+  #
+  # - +read_first+: read on some path before that path rebinds the name;
+  # - +always_bound+: rebound on every path;
+  # - +read_last+: read on some path and not rebound after that read.
+  NameFlow = Struct.new(:read_first, :always_bound, :read_last) do
+    # Append the flow of the code that runs next.
+    def then_run(following)
+      self.read_first |= following.read_first - always_bound
+      self.always_bound |= following.always_bound
+      self.read_last = (read_last - following.always_bound) | following.read_last
+    end
+  end
+
+  # @param bindings [Array<IR::ANFBinding>]
+  # @return [NameFlow]
+  def self.name_flow(bindings)
+    flow = NameFlow.new(Set.new, Set.new, Set.new)
+    (bindings || []).each do |b|
+      value = b.value
+      case value.kind
+      when "if"
+        flow.then_run(NameFlow.new(Set[value.cond], Set.new, Set[value.cond]))
+        t = name_flow(value.then)
+        e = name_flow(value.else_)
+        flow.then_run(NameFlow.new(
+                        t.read_first | e.read_first,
+                        t.always_bound & e.always_bound,
+                        t.read_last | e.read_last
+                      ))
+      when "loop"
+        f = name_flow(value.body)
+        f.always_bound = Set.new if (value.count || 0).zero?
+        flow.then_run(f)
+      else
+        refs = collect_refs(value).to_set
+        flow.then_run(NameFlow.new(refs, Set.new, refs))
+      end
+      flow.then_run(NameFlow.new(Set.new, Set[b.name], Set.new))
+    end
+    flow
+  end
+
+  # F-0032: for each of +names+, the index of the last of +bindings+ that rebinds
+  # it on every path, or -1.
+  #
+  # @param names [Set<String>]
+  # @param bindings [Array<IR::ANFBinding>]
+  # @return [Hash{String => Integer}]
+  def self.last_rebinds(names, bindings)
+    last = names.to_h { |n| [n, -1] }
+    return last if last.empty?
+
+    (bindings || []).each_with_index do |b, i|
+      name_flow([b]).always_bound.each { |n| last[n] = i if last.key?(n) }
+    end
+    last
+  end
+
+  # F-0032: the names whose LAST read in a loop body can consume the value the
+  # lap ends with: the read is not followed by a rebinding on some path.
+  #
+  # The last-use map knows nothing past the end of the body, so that read ROLLs
+  # the slot away. When the next lap or the code after the loop still reads the
+  # name, it finds the slot of an EARLIER value under the same name:
+  # <tt>for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)</tt> checked
+  # +e+ against the value +acc+ had before the loop, byte-identically in all
+  # seven tiers. _lower_loop_task keeps such a slot when the value is live at the
+  # end of the lap.
+  #
+  # <tt>x + x</tt> is left out: a name read by both operands is copied for each
+  # of them (_operand_consume), so its slot survives anyway.
+  #
+  # @param body [Array<IR::ANFBinding>]
+  # @return [Set<String>]
+  def self.last_reads_reaching_end(body)
+    reaching = Set.new
+    decided = Set.new
+    body.reverse_each do |b|
+      f = name_flow([b])
+      copied = b.value.kind == "bin_op" && b.value.left == b.value.right
+      reaching |= f.read_last - decided unless copied
+      decided |= f.always_bound
+      decided.merge(collect_refs(b.value))
+    end
+    reaching
+  end
+
   # Collect all variable references from an ANF value.
   #
   # @param value [IR::ANFValue]
@@ -1100,15 +1194,213 @@ module RunarCompiler::Codegen
   # type is fixed-width (`fixed_width_state_bytes`), except a `PubKey` whose
   # value only ever reaches checkSig / checkMultiSig / hash160. That exemption
   # keeps a plain P2PKH on its standard template; OP_CHECKSIG and the 20-byte
-  # digest consume such a key without copying its bytes anywhere. `Sig` is
+  # digest consume such a key without copying its bytes anywhere. A raw_script
+  # (asm) takes its operands by stack position, so one with inputs that the
+  # method reaches ends the exemption for all its keys (F-0408). `Sig` is
   # never gated (variable-width DER). Mirrored by `paramWidthGate?` in
   # runar-verification/RunarVerification/Pipeline.lean and by the TS reference
   # (`paramNeedsWidthGate` in 05-stack-lower.ts).
   def self.param_needs_width_gate?(name, type, method, private_methods)
     return false if fixed_width_state_bytes(type).zero?
-    return !only_verified_param?(name, method, private_methods) if type == "PubKey"
+    return true unless type == "PubKey"
 
-    true
+    !only_verified_param?(name, method, private_methods) ||
+      some_reachable_binding?(method.body, private_methods, nil) do |b|
+        b.value.kind == "raw_script" && b.value.in_arity.to_i.positive?
+      end
+  end
+
+  # F-0408: the first use of a PubKey parameter that
+  # `param_needs_width_gate?` does not see.
+  #
+  # The gate follows `load_param` bindings, which is how every frontend reads a
+  # parameter. `--ir` input can also name the parameter's slot directly, or
+  # read it through a name some method on the way gave it (an inlined helper's
+  # undeclared `load_param` finds whatever slot carries that name). This walk
+  # follows the key by name through every method it reaches and ignores order
+  # and rebinding, so it can see too many uses, never too few.
+  #
+  # A key named like a mutable property waits under `__param_<name>` (issue
+  # #130), so there the name itself means the state slot, not the key.
+  class KeyWalk
+    def initialize(private_methods, properties)
+      @private_methods = private_methods
+      @readonly = properties.to_h { |p| [p.name, p.readonly] }
+      # The methods the key may be live in, each with the names that may hold it.
+      @reached = []
+      # Those names over all methods: what an undeclared read may find.
+      @anywhere = Set.new
+      @returning = Set.new
+      @changed = true
+    end
+
+    # @return [Array(String, String), nil] method and binding of the first use
+    def find(method, key)
+      @method = method
+      @key = key
+      own = @readonly.fetch(key, true) ? [key] : []
+      @reached << [method, own.to_set]
+      @anywhere.merge(own)
+      while @changed
+        @changed = false
+        i = 0
+        while i < @reached.length # grows while it is walked
+          m, names = @reached[i]
+          use = block(m.body, m, names)
+          return [m.name, use] unless use.nil?
+
+          add(@returning, m.name) if tail_holds?(m.body, m, names)
+          i += 1
+        end
+      end
+      nil
+    end
+
+    private
+
+    def add(names, name)
+      @changed = true if names.add?(name)
+    end
+
+    def reach(method)
+      entry = @reached.find { |m, _| m.equal?(method) }
+      if entry.nil?
+        entry = [method, Set.new]
+        @reached << entry
+        @changed = true
+      end
+      entry[1]
+    end
+
+    # Does the last binding of +bs+, its value, hold the key?
+    def tail_holds?(bs, m, names)
+      !bs.empty? && ref_holds?(bs.last.name, m, names)
+    end
+
+    def refs_hold?(v, m, names)
+      RunarCompiler::Codegen.direct_refs(v).any? { |r| ref_holds?(r, m, names) }
+    end
+
+    # Does a `load_param` / `load_prop` in +m+ yield the key?
+    def read_holds?(v, m, names)
+      return !@readonly[v.name] && @anywhere.include?(v.name) if v.kind == "load_prop" && @readonly.key?(v.name)
+      if m.params.any? { |p| p.name == v.name }
+        return names.include?(v.name) || (m.equal?(@method) && v.name == @key)
+      end
+
+      add(names, v.name) if outer_holds?(v.name)
+      names.include?(v.name)
+    end
+
+    # May a slot some other method named +name+, or a hidden one (`__param_k`,
+    # `k#@1`), hold the key?
+    def outer_holds?(name)
+      slot = name.sub(/#.*\z/m, "").delete_prefix("__param_")
+      slot == @key || @anywhere.include?(slot) || @anywhere.include?(name)
+    end
+
+    # Does the operand +ref+ in +m+ yield the key?
+    def ref_holds?(ref, m, names)
+      names.include?(ref) ||
+        (outer_holds?(ref) && (ref.include?("#") || !leaves_slot?(ref, m, Set.new)))
+    end
+
+    # Does every binding of +name+ in +m+ leave a stack slot of that name? One
+    # that leaves none (an assert, an array literal, a call of a helper without
+    # a result) still satisfies the IR scope rule, and an operand naming it then
+    # finds an outer slot. A name no binding of +m+ has is a parameter or a loop
+    # iterator, which has a slot. +seen+ holds the names already being checked.
+    def leaves_slot?(name, m, seen)
+      return true unless seen.add?([m.name, name])
+
+      tail = ->(bs, of) { !bs.empty? && leaves_slot?(bs.last.name, of, seen) }
+      RunarCompiler::Codegen.flatten_bindings(m.body).all? do |b|
+        next true unless b.name == name
+
+        v = b.value
+        case v.kind
+        when "load_const" then RunarCompiler::Codegen.direct_refs(v).all? { |r| leaves_slot?(r, m, seen) }
+        when "call" then !%w[assert exit super].include?(v.func)
+        when "if" then (v.results || []).empty? && tail.call(v.then || [], m) && tail.call(v.else_ || [], m)
+        when "method_call"
+          callee = @private_methods[v.method]
+          !callee.nil? && tail.call(callee.body, callee)
+        when "raw_script" then v.out_arity == 1
+        when "assert", "update_prop", "deserialize_state", "array_literal", "loop" then false
+        else true
+        end
+      end
+    end
+
+    # One pass over a block; the name of the first binding that uses the key.
+    def block(bs, m, names)
+      bs.each do |b|
+        v = b.value
+        holds = false
+        if %w[load_param load_prop].include?(v.kind)
+          holds = read_holds?(v, m, names)
+        elsif %w[load_const array_literal].include?(v.kind)
+          holds = refs_hold?(v, m, names)
+        elsif v.kind == "method_call" && !names.include?(v.object) && @private_methods.key?(v.method)
+          callee = @private_methods[v.method]
+          callee_names = reach(callee)
+          (v.args || []).zip(callee.params).each do |arg, param|
+            next if param.nil? || !ref_holds?(arg, m, names)
+
+            add(callee_names, param.name)
+            add(@anywhere, param.name)
+          end
+          holds = @returning.include?(callee.name)
+        elsif v.kind == "get_state_script"
+          return b.name if @readonly.any? { |name, readonly| !readonly && @anywhere.include?(name) }
+        elsif !(v.kind == "call" && PUBKEY_VERIFY_FUNCS.include?(v.func)) && refs_hold?(v, m, names)
+          return b.name
+        end
+        blocks = case v.kind
+                 when "if" then [v.then || [], v.else_ || []]
+                 when "loop" then [v.body || []]
+                 else []
+                 end
+        blocks.each do |nested|
+          use = block(nested, m, names)
+          return use unless use.nil?
+        end
+        holds = true if blocks.any? { |nested| tail_holds?(nested, m, names) }
+        next unless holds
+
+        add(names, b.name)
+        add(@anywhere, b.name)
+      end
+      nil
+    end
+  end
+
+  # F-0408: refuse an `--ir` program whose script leaves out the width gate of
+  # a PubKey parameter and still copies the parameter somewhere. Run on the ANF
+  # that was lowered, where the gate was decided. The source path does not run
+  # it: the frontends read a parameter's value through `load_param`. Shared
+  # diagnostic, 7 tiers.
+  def self.assert_ir_pubkey_width_gates!(program)
+    private_methods = program.methods
+                             .reject { |m| m.is_public || m.name == "constructor" }
+                             .to_h { |m| [m.name, m] }
+    program.methods.each do |m|
+      next if !m.is_public || m.name == "constructor"
+
+      m.params.each do |p|
+        next if p.type != "PubKey" || param_needs_width_gate?(p.name, p.type, m, private_methods)
+
+        use = KeyWalk.new(private_methods, program.properties).find(m, p.name)
+        next if use.nil?
+
+        raise ArgumentError,
+              "IR validation: method '#{m.name}': PubKey parameter '#{p.name}' is used by " \
+              "binding '#{use[1]}' of method '#{use[0]}' " \
+              "outside checkSig / checkMultiSig / hash160, and is reached there by name, " \
+              "not through load_param of the parameter; " \
+              "its width gate (#180/#213) would be left out"
+      end
+    end
   end
 
   # -----------------------------------------------------------------------
@@ -1192,6 +1484,16 @@ module RunarCompiler::Codegen
                   # from t0 again, so a name its loop body binds can also name
                   # a slot of the CALLER that is live across the call.
                   :in_inlined_helper,
+                  # F-0032: enclosing-loop locals whose value at the end of the
+                  # sequence being lowered is read again, by the next lap or
+                  # after the loop. The last-use map does not say so for a name
+                  # the sequence does not read last, so _lower_if_task checks
+                  # this map before it lets a stale copy of such a name win.
+                  # Emits nothing.
+                  :live_at_end,
+                  # In an +if+ arm: how often the parent held each name when the
+                  # arm began.
+                  :parent_counts,
                   :current_source_loc,
                   # R-010: true when the emitter supplies the script-level
                   # OP_CODESEPARATOR, so _lower_check_preimage must not emit
@@ -1301,7 +1603,8 @@ module RunarCompiler::Codegen
       @local_bindings = {}
       @array_lengths = {}
       @array_elements = {}
-      @const_values = {}
+      # The binding list being lowered; lower_binding_task's index points into it.
+      @current_body = []
       @outer_protected_refs = nil
       # Memo for helper_outer_reads, per private method name.
       @helper_reads_memo = {}
@@ -1309,6 +1612,8 @@ module RunarCompiler::Codegen
       @inside_branch = false
       @declared_arm = nil
       @in_inlined_helper = false
+      @live_at_end = {}
+      @parent_counts = Hash.new(0)
       @current_source_loc = nil
 
       # #130 (stack layer): a method param whose name collides with a MUTABLE
@@ -2052,6 +2357,14 @@ module RunarCompiler::Codegen
 
       held = parent_counts[name]
       return if held.zero?
+
+      drop_superseded_slots(name, held)
+    end
+
+    # +name+ has just been bound, on top of the stack: drop the slots under it
+    # that carry the same name, shallowest first, until +held+ are left. Emits
+    # nothing when +name+ is not on top.
+    def drop_superseded_slots(name, held)
       return if @sm.depth.zero? || @sm.peek_at_depth(0) != name
 
       loop do
@@ -2291,6 +2604,7 @@ module RunarCompiler::Codegen
                 i, last_uses, true
               )
             else
+              @current_body = bindings
               lower_binding_task(binding, i, last_uses)
             end
           break if child
@@ -2317,6 +2631,7 @@ module RunarCompiler::Codegen
 
       bindings.each_with_index do |binding, i|
         @current_source_loc = binding.source_loc
+        @current_body = bindings
         lower_binding(binding, i, last_uses)
         @current_source_loc = nil
       end
@@ -2578,13 +2893,10 @@ module RunarCompiler::Codegen
 
       if !value.const_bool.nil?
         emit_push_bool(value.const_bool)
-        @const_values[binding_name] = value.const_bool
       elsif !value.const_int.nil?
         emit_push_int(value.const_int)
-        @const_values[binding_name] = value.const_int
       elsif !value.const_string.nil?
         emit_push_bytes(RunarCompiler::Codegen.hex_to_bytes(value.const_string))
-        @const_values[binding_name] = value.const_string
       else
         # Fallback: push 0
         emit_push_int(0)
@@ -2592,12 +2904,32 @@ module RunarCompiler::Codegen
       @sm.push(binding_name)
     end
 
-    # Look up a compile-time constant value by binding name.
+    # The integer literal +ref+ holds at +binding_index+ of the body being
+    # lowered, or nil (F-0404). The last binding of the name before that index
+    # must be that literal, and nothing nested in between may bind the name. A
+    # name bound only outside the body (a parameter, an enclosing scope, the
+    # caller of an inlined helper) has no literal here.
     #
-    # @param binding_name [String]
-    # @return [Object, nil] the constant value, or nil if not a constant
-    def get_constant_value(binding_name)
-      @const_values[binding_name]
+    # @param ref [String]
+    # @param binding_index [Integer]
+    # @return [Integer, nil]
+    def literal_int_at(ref, binding_index)
+      (binding_index - 1).downto(0) do |i|
+        b = @current_body[i]
+        return b.value.kind == "load_const" ? b.value.const_int : nil if b.name == ref
+        return nil if binds_nested?(b.value, ref)
+      end
+      nil
+    end
+
+    # Whether an if arm or loop body inside +value+, at any depth, binds +name+,
+    # or a loop iterates it.
+    def binds_nested?(value, name)
+      return true if value.kind == "loop" && value.iter_var == name
+
+      [value.then, value.else_, value.body].any? do |body|
+        (body || []).any? { |b| b.name == name || binds_nested?(b.value, name) }
+      end
     end
 
     # -----------------------------------------------------------------
@@ -3028,6 +3360,7 @@ module RunarCompiler::Codegen
       prev_protected = @outer_protected_refs
       prev_declared_arm = @declared_arm # F-0130, restored after the body
       prev_in_inlined_helper = @in_inlined_helper
+      prev_live_at_end = @live_at_end # F-0032
       protected_refs = Set.new(prev_protected || [])
       _helper_reads(method).each do |n|
         protected_refs.add(n) if (last_uses[n] || -1) > binding_index && @sm.has?(n)
@@ -3041,9 +3374,11 @@ module RunarCompiler::Codegen
           # drop_rebind_predecessors.
           @declared_arm = nil
           @in_inlined_helper = true
+          @live_at_end = {}
           _lower_bindings_task(method.body, false)
         end,
         lambda do
+          @live_at_end = prev_live_at_end
           @in_inlined_helper = prev_in_inlined_helper
           @declared_arm = prev_declared_arm
           @outer_protected_refs = prev_protected
@@ -3268,6 +3603,12 @@ module RunarCompiler::Codegen
         protected_refs.add(name) if @sm.has?(name)
       end
 
+      # F-0032: names an enclosing loop reads again although nothing after this
+      # +if+ in its body does, unless the rest of the body rebinds them.
+      live_after = @live_at_end.select { |_, last| last <= binding_index }.keys.to_set
+      read_later = protected_refs | live_after
+      arm_parent_counts = @sm.name_counts
+
       # Snapshot parent stackMap names before branches run
       pre_if_names = @sm.named_slots
 
@@ -3286,10 +3627,12 @@ module RunarCompiler::Codegen
       enclosing_results = @declared_arm[1] if enclosing_results.empty? && !@declared_arm.nil?
       declared_arm =
         if !enclosing_results.empty? && !terminal_assert && !@in_inlined_helper
-          [@sm.name_counts, enclosing_results]
+          [arm_parent_counts, enclosing_results]
         end
       then_ctx.declared_arm = declared_arm
       then_ctx.in_inlined_helper = @in_inlined_helper
+      then_ctx.live_at_end = RunarCompiler::Codegen.last_rebinds(live_after, then_bindings)
+      then_ctx.parent_counts = arm_parent_counts
       then_ctx.private_methods = @private_methods
       then_ctx.helper_reads_memo = @helper_reads_memo
       then_ctx.gss_consumable = @gss_consumable # F-0048
@@ -3344,6 +3687,8 @@ module RunarCompiler::Codegen
         else_ctx.inside_branch = true
         else_ctx.declared_arm = declared_arm # F-0130, see then_ctx
         else_ctx.in_inlined_helper = @in_inlined_helper
+        else_ctx.live_at_end = RunarCompiler::Codegen.last_rebinds(live_after, else_bindings)
+        else_ctx.parent_counts = arm_parent_counts
         else_ctx.private_methods = @private_methods
         else_ctx.helper_reads_memo = @helper_reads_memo
         else_ctx.gss_consumable = @gss_consumable # F-0048
@@ -3421,6 +3766,17 @@ module RunarCompiler::Codegen
           else_lost = [0, held - else_counts[name]].max
           (then_lost - else_lost).times { consumed_names << name } if then_lost > else_lost
           (else_lost - then_lost).times { else_consumed_names << name } if else_lost > then_lost
+        end
+
+        # F-0032: matching the arms drops the SHALLOWEST slot of the name in the
+        # sibling, its live value. That is only right for a name nothing reads
+        # again. Checked rather than assumed. Emits no opcodes.
+        (consumed_names + else_consumed_names).each do |name|
+          next unless read_later.include?(name)
+
+          raise "internal codegen error: one arm of the conditional gives up a slot of " \
+                "'#{name}', which is read after it, so the other arm would lose the live " \
+                "value and keep an earlier copy. binding='#{binding_name}'."
         end
 
         # Phase 2: perform ALL drops before any placeholder pushes.
@@ -3527,7 +3883,7 @@ module RunarCompiler::Codegen
               # deeper; dropping it leaves every later read on the earlier copy.
               # Refuse (emits no opcodes). Same rule as the TS reference.
               doomed = arm_ctx.sm.peek_at_depth(n_declared)
-              if doomed && !doomed.empty? && protected_refs.include?(doomed) &&
+              if doomed && !doomed.empty? && read_later.include?(doomed) &&
                  !results.include?(doomed) && arm_ctx.sm.count(doomed) > 1
                 raise "conditional reassigns local '#{doomed}' only inside a nested " \
                       "conditional of one arm, so '#{doomed}' is not among the values the " \
@@ -3719,7 +4075,7 @@ module RunarCompiler::Codegen
           [then_ctx, else_ctx].each do |arm_ctx|
             top = arm_ctx.sm.depth > 0 ? arm_ctx.sm.peek_at_depth(0) : nil
             next if top.nil? || top.empty? || top == binding_name
-            next unless protected_refs.include?(top) && @sm.has?(top)
+            next unless read_later.include?(top) && @sm.has?(top)
 
             raise "conditional reassigns local '#{top}' only inside a nested " \
                   "conditional of one arm, so '#{top}' is not among the values the " \
@@ -4019,6 +4375,41 @@ module RunarCompiler::Codegen
         outer_refs.add(ref) if ref != iter_var
       end
 
+      # F-0032: the body's rebound locals whose value is still read once a lap
+      # ends, by the next lap (+live_mid+) or after the last one (+live_final+).
+      # What the enclosing scope reads is asked precisely: a read that comes after
+      # a rebinding there does not see this loop's value.
+      flow = RunarCompiler::Codegen.name_flow(body)
+      enclosing = @current_body
+      after = RunarCompiler::Codegen.name_flow(enclosing[((loop_binding_index || -1) + 1)..])
+      live_mid = Set.new
+      live_final = Set.new
+      deep_body_binding_names.each do |n|
+        next if n == iter_var
+
+        read_after_loop =
+          after.read_first.include?(n) ||
+          (!after.always_bound.include?(n) &&
+            (@live_at_end.include?(n) || ((enclosing_last_uses || {})[n] || -1) >= enclosing.length))
+        live_final.add(n) if read_after_loop
+        live_mid.add(n) if read_after_loop || flow.read_first.include?(n)
+      end
+      end_of_mid_lap = RunarCompiler::Codegen.last_rebinds(live_mid, body)
+      end_of_final_lap = RunarCompiler::Codegen.last_rebinds(live_final, body)
+      reaching = RunarCompiler::Codegen.last_reads_reaching_end(body)
+      # A name collect_loop_carried_rebinds already protects keeps the slot each
+      # rebinding shadows, as it always did. For the others the superseded slot is
+      # dropped at the rebinding, so that a later +if+ cannot pick a stale copy.
+      # An arm goes on holding the name as often as its parent does: the reconcile
+      # in _lower_if_task counts same-named slots.
+      drop_superseded = {}
+      reaching.each do |n|
+        next if outer_refs.include?(n)
+        next unless live_final.include?(n) || (count > 1 && live_mid.include?(n))
+
+        drop_superseded[n] = [1, @parent_counts[n]].max
+      end
+
       # F-081: an outer array_literal binding is metadata only -- its ELEMENTS
       # are the stack slots. Protecting the array name protects nothing, so
       # the first iteration consumed the elements and the second failed with
@@ -4040,10 +4431,12 @@ module RunarCompiler::Codegen
       loop_loc = nil
       awaiting_child = false
       shadowed = 0 # F-0165: slots named like the iterator before this lap pushed it
+      prev_live_at_end = nil
       LowerTask.new do
         if awaiting_child
           awaiting_child = false
           drop_rebind_predecessors(body[j].name) # F-0130
+          drop_superseded_slots(body[j].name, drop_superseded[body[j].name]) if drop_superseded.key?(body[j].name) # F-0032
           @current_source_loc = loop_loc
           j += 1
         end
@@ -4082,6 +4475,10 @@ module RunarCompiler::Codegen
                 (enclosing_last_uses[ref_name] || -1) > loop_binding_index
               lu[ref_name] = body.length if !is_final_iteration || used_after_loop
             end
+            live = is_final_iteration ? live_final : live_mid
+            (reaching & live).each { |n| lu[n] = body.length }
+            prev_live_at_end = @live_at_end
+            @live_at_end = is_final_iteration ? end_of_final_lap : end_of_mid_lap
 
             # F-259: each body binding's ops carry that binding's own location (a
             # binding without one keeps the loop's). The iteration-variable push
@@ -4092,14 +4489,18 @@ module RunarCompiler::Codegen
           while j < body.length
             b = body[j]
             @current_source_loc = b.source_loc unless b.source_loc.nil?
+            @current_body = body
             child = lower_binding_task(b, j, lu)
             break if child
 
             drop_rebind_predecessors(b.name) # F-0130
+            drop_superseded_slots(b.name, drop_superseded[b.name]) if drop_superseded.key?(b.name) # F-0032
             @current_source_loc = loop_loc
             j += 1
           end
           break if child
+
+          @live_at_end = prev_live_at_end
 
           # Clean up the iteration variable if it was not consumed
           #
@@ -4585,12 +4986,11 @@ module RunarCompiler::Codegen
 
       # Extract depth constant from ANF binding (last arg)
       depth_arg = args[n_args - 1]
-      depth_value = get_constant_value(depth_arg)
-      if depth_value.nil? || !depth_value.is_a?(Integer)
+      depth = literal_int_at(depth_arg, binding_index)
+      if depth.nil?
         raise "merkleRootPoseidon2KB: depth (last argument) must be a compile-time constant " \
               "integer literal. Got a runtime value for '#{depth_arg}'."
       end
-      depth = depth_value
       # The bound is 32, not 64 (Go R-172 / Rust N-237 / Python F-260): the
       # emitter (Poseidon2Merkle.emit_poseidon2_merkle_root) refuses anything
       # above 32 itself -- its roll counts grow quadratically in depth -- so a
@@ -4609,8 +5009,9 @@ module RunarCompiler::Codegen
               "(8 leaf + #{depth}*8 proof + index + depth), got #{n_args}"
       end
 
-      # Remove depth from the real stack FIRST (compile-time constant, not runtime)
-      if @sm.has?(depth_arg)
+      # Remove depth from the real stack FIRST (compile-time constant, not runtime).
+      # A depth binding that is read again stays.
+      if @sm.has?(depth_arg) && _operand_consume(depth_arg, args, binding_index, last_uses)
         bring_to_top(depth_arg, true)
         emit_op({ op: "drop" })
         @sm.pop
@@ -4652,18 +5053,18 @@ module RunarCompiler::Codegen
 
       # Extract depth constant from ANF binding
       depth_arg = args[3]
-      depth_value = get_constant_value(depth_arg)
-      if depth_value.nil? || !depth_value.is_a?(Integer)
+      depth = literal_int_at(depth_arg, binding_index)
+      if depth.nil?
         raise "#{func_name}: depth (4th argument) must be a compile-time constant integer literal. " \
               "Got a runtime value for '#{depth_arg}'."
       end
-      depth = depth_value
       if depth < 1 || depth > 64
         raise "#{func_name}: depth must be between 1 and 64, got #{depth}"
       end
 
       # Remove depth from the real stack FIRST (compile-time constant, not runtime).
-      if @sm.has?(depth_arg)
+      # A depth binding that is read again stays.
+      if @sm.has?(depth_arg) && _operand_consume(depth_arg, args, binding_index, last_uses)
         bring_to_top(depth_arg, true)
         emit_op({ op: "drop" })
         @sm.pop
@@ -5861,7 +6262,7 @@ module RunarCompiler::Codegen
       emit_op({ op: "raw_bytes", raw_bytes: bytes, in_arity: in_arity, out_arity: out_arity })
       in_arity.times { @sm.pop }
       out_arity.times do |i|
-        slot_name = out_arity == 1 ? binding_name : "#{binding_name}.#{i}"
+        slot_name = out_arity == 1 ? binding_name : "#{binding_name}##{i}"
         @sm.push(slot_name)
       end
       _track_depth

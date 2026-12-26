@@ -6,7 +6,7 @@
 use num_bigint::BigInt;
 use swc_common::comments::{Comments, SingleThreadedComments};
 use swc_common::sync::Lrc;
-use swc_common::{BytePos, FileName, SourceMap, Spanned};
+use swc_common::{BytePos, FileName, SourceMap, SourceMapper, Spanned};
 use swc_ecma_ast as swc;
 use swc_ecma_ast::{
     Accessibility, AssignExpr, MethodKind, AssignOp, AssignTarget, CallExpr, Callee, Class,
@@ -24,7 +24,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OPTIONAL_CHAINING};
+use super::diagnostic::{lex_error, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, OPTIONAL_CHAINING};
 use super::int_literal::{invalid_integer_literal, parse_int_literal};
 use super::sighash_directive::lost_directive_message;
 
@@ -2107,7 +2107,7 @@ fn parse_call_expression(
     if let Callee::Expr(callee_expr) = &call.callee {
         if let Expr::Ident(ident) = callee_expr.as_ref() {
             if ident.sym.as_ref() == "asm" {
-                return parse_asm_call(call, file, errors);
+                return parse_asm_call(call, file, errors, cm);
             }
         }
     }
@@ -2167,7 +2167,7 @@ fn parse_call_expression(
 ///
 /// On malformed input we still return a syntactically valid CallExpr so later
 /// passes can produce additional diagnostics without crashing.
-fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> Expression {
+fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>, cm: &SourceMap) -> Expression {
     let callee = Box::new(Expression::Identifier {
         name: "asm".to_string(),
         source_location: None,
@@ -2229,24 +2229,44 @@ fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> 
     let mut out_arity_expr: Option<Expression> = None;
 
     for prop in &obj.props {
-        let kv = match prop {
+        let entry_loc = real_loc(cm, file, prop.span().lo);
+        let plain = match prop {
             PropOrSpread::Prop(p) => match p.as_ref() {
-                Prop::KeyValue(kv) => kv,
-                _ => continue,
+                Prop::KeyValue(kv) => Ok(kv),
+                Prop::Shorthand(_) | Prop::Assign(_) => Err("ShorthandPropertyAssignment"),
+                Prop::Getter(_) => Err("GetAccessor"),
+                Prop::Setter(_) => Err("SetAccessor"),
+                Prop::Method(_) => Err("MethodDeclaration"),
             },
-            PropOrSpread::Spread(_) => continue,
+            PropOrSpread::Spread(_) => Err("SpreadAssignment"),
         };
+        let kv = match plain {
+            Ok(kv) => kv,
+            // F-0264: any other entry is refused, not skipped; a skipped
+            // arity fell back to its default.
+            Err(kind) => {
+                errors.push(Diagnostic::error(
+                    format!(
+                        "asm() object-literal entries must be plain property assignments (got '{}'). Shorthand, spread, and method shorthand are not supported.",
+                        kind
+                    ),
+                    Some(entry_loc),
+                ));
+                continue;
+            }
+        };
+        // F-0264: a quoted or computed key keeps its source spelling, which
+        // names no field.
         let key = match &kv.key {
             PropName::Ident(id) => id.sym.to_string(),
-            PropName::Str(s) => str_value(s),
-            _ => continue,
+            other => cm.span_to_snippet(other.span()).unwrap_or_default(),
         };
 
         match key.as_str() {
             "body" => match kv.value.as_ref() {
                 Expr::Lit(Lit::Str(s)) => {
                     body_expr = Some(Expression::ByteStringLiteral {
-                        value: str_value(s),
+                        value: str_source_text(s),
                         source_location: None,
                     });
                 }
@@ -2290,7 +2310,7 @@ fn parse_asm_call(call: &CallExpr, file: &str, errors: &mut Vec<Diagnostic>) -> 
                         "asm() does not accept the '{}' field; valid fields are 'body', 'in_arity', 'out_arity'.",
                         other
                     ),
-                    None,
+                    Some(entry_loc),
                 ));
             }
         }
@@ -2522,7 +2542,7 @@ fn encode_asm_push_literal(expr: &Expr, errors: &mut Vec<Diagnostic>) -> Option<
             // OP_TRUE = 0x51, OP_FALSE = 0x00 (alias of OP_0)
             Some(if b.value { "51".to_string() } else { "00".to_string() })
         }
-        Expr::Lit(Lit::Str(s)) => encode_asm_push_hex(&str_value(s), errors),
+        Expr::Lit(Lit::Str(s)) => encode_asm_push_hex(&str_source_text(s), errors),
         Expr::Tpl(tpl) if tpl.exprs.is_empty() && tpl.quasis.len() == 1 => {
             encode_asm_push_hex(&tpl.quasis[0].raw, errors)
         }
@@ -2536,6 +2556,15 @@ fn encode_asm_push_literal(expr: &Expr, errors: &mut Vec<Diagnostic>) -> Option<
             ));
             None
         }
+    }
+}
+
+/// F-0264: a string literal's text between its quotes, escapes undecoded, as
+/// the TS reference reads an asm() hex string.
+fn str_source_text(s: &swc::Str) -> String {
+    match s.raw.as_deref() {
+        Some(raw) if raw.len() >= 2 => raw[1..raw.len() - 1].to_string(),
+        _ => str_value(s),
     }
 }
 
@@ -2794,6 +2823,12 @@ pub fn parse_source(source: &str, file_name: Option<&str>) -> ParseResult {
     // N-115: `10 > i` is `i < 10`; every later pass sees the canonical form.
     if let Some(contract) = result.contract.as_mut() {
         super::loop_condition::normalize_loop_conditions(contract);
+        // F-0284: later passes drop a method named `constructor` by name.
+        if result.errors.is_empty() {
+            for m in contract.methods.iter().filter(|m| m.name == "constructor") {
+                result.errors.push(Diagnostic::error(METHOD_NAMED_CONSTRUCTOR, Some(m.source_location.clone())));
+            }
+        }
     }
     result
 }

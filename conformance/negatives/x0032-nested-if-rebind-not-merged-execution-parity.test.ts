@@ -79,7 +79,8 @@ import { isCiEnv } from '../env.js';
  * ANF, moves bytes of programs compiled correctly today and is left for a
  * user decision); loops (X-0016 / X-0017 stay open; the F-0032.r2 arm-loop
  * shapes C5d, C5c, C4b, Z5n, Z7n, Z2 and F-0048's arm loop already execute
- * correctly and are not refused by this check, but they are not pinned here);
+ * correctly and are not refused by this check; the F-0032.r2 ones are pinned in
+ * f0032-loop-local-value-execution-parity.test.ts);
  * stateful contracts and property writes; formats other than `.runar.ts`
  * (the check is in stack lowering, after every parser produced the same ANF);
  * hand-built `--ir` programs. The Wave 8 reproducer itself (NestedIfNoElse)

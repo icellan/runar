@@ -379,7 +379,10 @@ public final class StackLower {
      * {@code PubKey} whose value only ever reaches checkSig / checkMultiSig /
      * hash160. That exemption keeps a plain P2PKH on its standard template;
      * OP_CHECKSIG and the 20-byte digest consume such a key without copying
-     * its bytes anywhere. {@code Sig} is never gated (variable-width DER).
+     * its bytes anywhere. A raw_script (asm) takes its operands by stack
+     * position, so one with inputs that the method reaches ends the exemption
+     * for all its keys (F-0408). {@code Sig} is never gated (variable-width
+     * DER).
      * Mirrored by {@code paramWidthGate?} in
      * runar-verification/RunarVerification/Pipeline.lean and by the TS
      * reference ({@code paramNeedsWidthGate} in
@@ -389,8 +392,229 @@ public final class StackLower {
         String name, String type, AnfMethod method, Map<String, AnfMethod> privateMethods
     ) {
         if (fixedWidthStateBytes(type) == 0) return false;
-        if ("PubKey".equals(type)) return !onlyVerifiedParam(name, method, privateMethods);
+        if ("PubKey".equals(type)) {
+            return !onlyVerifiedParam(name, method, privateMethods)
+                || someReachableBinding(method.body(), privateMethods, Set.of(),
+                    v -> v instanceof RawScript rs && rs.inArity() > 0);
+        }
         return true;
+    }
+
+    /**
+     * F-0408: the first use of a PubKey parameter that
+     * {@link #paramNeedsWidthGate} does not see.
+     *
+     * <p>The gate follows {@code load_param} bindings, which is how every
+     * frontend reads a parameter. {@code --ir} input can also name the
+     * parameter's slot directly, or read it through a name some method on the
+     * way gave it (an inlined helper's undeclared {@code load_param} finds
+     * whatever slot carries that name). This walk follows the key by name
+     * through every method it reaches and ignores order and rebinding, so it
+     * can see too many uses, never too few.
+     *
+     * <p>A key named like a mutable property waits under
+     * {@code __param_<name>} (issue #130), so there the name itself means the
+     * state slot, not the key.
+     */
+    private static final class KeyWalk {
+        /** A method the key may be live in, with the names that may hold it. */
+        private record Holder(AnfMethod m, Set<String> names) {}
+
+        private final Map<String, AnfMethod> privateMethods;
+        private final List<AnfProperty> properties;
+        private AnfMethod method;
+        private String key;
+        private final List<Holder> reached = new ArrayList<>();
+        /** The holding names over all methods: what an undeclared read may find. */
+        private final Set<String> anywhere = new HashSet<>();
+        private final Set<String> returning = new HashSet<>();
+        private boolean changed = true;
+
+        KeyWalk(Map<String, AnfMethod> privateMethods, List<AnfProperty> properties) {
+            this.privateMethods = privateMethods;
+            this.properties = properties;
+        }
+
+        /** {method, binding} of the first use, or null. */
+        String[] find(AnfMethod method, String key) {
+            this.method = method;
+            this.key = key;
+            if (properties.stream().noneMatch(p -> key.equals(p.name()) && !p.readonly())) anywhere.add(key);
+            reached.add(new Holder(method, new HashSet<>(anywhere)));
+            while (changed) {
+                changed = false;
+                for (int i = 0; i < reached.size(); i++) {
+                    Holder h = reached.get(i);
+                    String use = block(h.m().body(), h.m(), h.names());
+                    if (use != null) return new String[] {h.m().name(), use};
+                    if (tailHolds(h.m().body(), h.m(), h.names())) changed |= returning.add(h.m().name());
+                }
+            }
+            return null;
+        }
+
+        private Set<String> reach(AnfMethod m) {
+            for (Holder h : reached) {
+                if (h.m() == m) return h.names();
+            }
+            Holder h = new Holder(m, new HashSet<>());
+            reached.add(h);
+            changed = true;
+            return h.names();
+        }
+
+        /** Does the last binding of {@code bs}, its value, hold the key? */
+        private boolean tailHolds(List<AnfBinding> bs, AnfMethod m, Set<String> names) {
+            return bs != null && !bs.isEmpty() && refHolds(bs.get(bs.size() - 1).name(), m, names);
+        }
+
+        private boolean refsHold(AnfValue v, AnfMethod m, Set<String> names) {
+            for (String r : directRefs(v)) {
+                if (refHolds(r, m, names)) return true;
+            }
+            return false;
+        }
+
+        /** Does the operand {@code ref} in {@code m} yield the key? */
+        private boolean refHolds(String ref, AnfMethod m, Set<String> names) {
+            if (ref == null) return false;
+            return names.contains(ref)
+                || (outerHolds(ref) && (ref.indexOf('#') >= 0 || !leavesSlot(ref, m, new HashSet<>())));
+        }
+
+        /**
+         * May a slot some other method named {@code name}, or a hidden one
+         * ({@code __param_k}, {@code k#@1}), hold the key?
+         */
+        private boolean outerHolds(String name) {
+            int hash = name.indexOf('#');
+            String slot = hash < 0 ? name : name.substring(0, hash);
+            if (slot.startsWith("__param_")) slot = slot.substring("__param_".length());
+            return slot.equals(key) || anywhere.contains(slot) || anywhere.contains(name);
+        }
+
+        /**
+         * Does every binding of {@code name} in {@code m} leave a stack slot of
+         * that name? One that leaves none (an assert, an array literal, a call
+         * of a helper without a result) still satisfies the IR scope rule, and
+         * an operand naming it then finds an outer slot. A name no binding of
+         * {@code m} has is a parameter or a loop iterator, which has a slot.
+         * {@code seen} holds the names already being checked.
+         */
+        private boolean leavesSlot(String name, AnfMethod m, Set<List<String>> seen) {
+            if (!seen.add(List.of(m.name(), name))) return true;
+            for (AnfBinding b : flattenBindings(m.body(), new ArrayList<>())) {
+                if (!name.equals(b.name())) continue;
+                AnfValue v = b.value();
+                boolean leaves = true;
+                if (v instanceof LoadConst) {
+                    for (String r : directRefs(v)) leaves = leaves && leavesSlot(r, m, seen);
+                } else if (v instanceof Call c) {
+                    leaves = !Set.of("assert", "exit", "super").contains(c.func());
+                } else if (v instanceof If iff) {
+                    leaves = (iff.results() == null || iff.results().isEmpty())
+                        && tailLeavesSlot(iff.thenBranch(), m, seen) && tailLeavesSlot(iff.elseBranch(), m, seen);
+                } else if (v instanceof MethodCall mc) {
+                    AnfMethod callee = privateMethods.get(mc.method());
+                    leaves = callee != null && tailLeavesSlot(callee.body(), callee, seen);
+                } else if (v instanceof RawScript rs) {
+                    leaves = rs.outArity() == 1;
+                } else if (v instanceof Assert || v instanceof UpdateProp || v instanceof DeserializeState
+                    || v instanceof ArrayLiteral || v instanceof Loop) {
+                    leaves = false;
+                }
+                if (!leaves) return false;
+            }
+            return true;
+        }
+
+        private boolean tailLeavesSlot(List<AnfBinding> bs, AnfMethod m, Set<List<String>> seen) {
+            return bs != null && !bs.isEmpty() && leavesSlot(bs.get(bs.size() - 1).name(), m, seen);
+        }
+
+        /** Does a {@code load_param} / {@code load_prop} of {@code name} in {@code m} yield the key? */
+        private boolean readHolds(String name, boolean isProp, AnfMethod m, Set<String> names) {
+            if (isProp) {
+                for (AnfProperty p : properties) {
+                    if (name.equals(p.name())) return !p.readonly() && anywhere.contains(name);
+                }
+            }
+            if (m.params().stream().anyMatch(p -> name.equals(p.name()))) {
+                return names.contains(name) || (m == method && name.equals(key));
+            }
+            if (outerHolds(name)) changed |= names.add(name);
+            return names.contains(name);
+        }
+
+        /** One pass over a block; the name of the first binding that uses the key. */
+        private String block(List<AnfBinding> bs, AnfMethod m, Set<String> names) {
+            if (bs == null) return null;
+            for (AnfBinding b : bs) {
+                AnfValue v = b.value();
+                boolean holds = false;
+                if (v instanceof LoadParam lp) {
+                    holds = readHolds(lp.name(), false, m, names);
+                } else if (v instanceof LoadProp pr) {
+                    holds = readHolds(pr.name(), true, m, names);
+                } else if (v instanceof GetStateScript) {
+                    if (properties.stream().anyMatch(p -> !p.readonly() && anywhere.contains(p.name()))) return b.name();
+                } else if (v instanceof LoadConst || v instanceof ArrayLiteral) {
+                    holds = refsHold(v, m, names);
+                } else if (v instanceof MethodCall mc && !names.contains(mc.object())
+                    && privateMethods.containsKey(mc.method())) {
+                    AnfMethod callee = privateMethods.get(mc.method());
+                    Set<String> calleeNames = reach(callee);
+                    for (int i = 0; i < mc.args().size() && i < callee.params().size(); i++) {
+                        if (!refHolds(mc.args().get(i), m, names)) continue;
+                        changed |= calleeNames.add(callee.params().get(i).name());
+                        changed |= anywhere.add(callee.params().get(i).name());
+                    }
+                    holds = returning.contains(callee.name());
+                } else if (!(v instanceof Call c && PUBKEY_VERIFY_FUNCS.contains(c.func())) && refsHold(v, m, names)) {
+                    return b.name();
+                }
+                if (v instanceof If iff) {
+                    String use = block(iff.thenBranch(), m, names);
+                    if (use == null) use = block(iff.elseBranch(), m, names);
+                    if (use != null) return use;
+                    holds = tailHolds(iff.thenBranch(), m, names) || tailHolds(iff.elseBranch(), m, names);
+                } else if (v instanceof Loop lp) {
+                    String use = block(lp.body(), m, names);
+                    if (use != null) return use;
+                    holds = tailHolds(lp.body(), m, names);
+                }
+                if (holds) {
+                    changed |= names.add(b.name());
+                    changed |= anywhere.add(b.name());
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * F-0408: refuse an {@code --ir} program whose script leaves out the width
+     * gate of a PubKey parameter and still copies the parameter somewhere. Run
+     * on the ANF that was lowered, where the gate was decided. The source path
+     * does not run it: the frontends read a parameter's value through
+     * {@code load_param}. Shared diagnostic, 7 tiers.
+     */
+    public static void checkIrPubKeyWidthGates(AnfProgram program) {
+        Map<String, AnfMethod> privateMethods = privateMethodMap(program);
+        for (AnfMethod m : program.methods()) {
+            if (!m.isPublic() || "constructor".equals(m.name())) continue;
+            for (AnfParam p : m.params()) {
+                if (!"PubKey".equals(p.type()) || paramNeedsWidthGate(p.name(), p.type(), m, privateMethods)) continue;
+                String[] use = new KeyWalk(privateMethods, program.properties()).find(m, p.name());
+                if (use != null) {
+                    throw new RuntimeException("IR validation: method '" + m.name() + "': PubKey parameter '" + p.name()
+                        + "' is used by binding '" + use[1] + "' of method '" + use[0] + "' "
+                        + "outside checkSig / checkMultiSig / hash160, and is reached there by name, "
+                        + "not through load_param of the parameter; "
+                        + "its width gate (#180/#213) would be left out");
+                }
+            }
+        }
     }
 
     /**
@@ -945,6 +1169,111 @@ public final class StackLower {
             }
         }
         return flat;
+    }
+
+    /**
+     * F-0032: which names a binding sequence reads and rebinds, path by path.
+     *
+     * <p>The two arms of an {@code if} are alternatives: a rebinding in one arm
+     * only is not on every path, and a read in one arm does not see the other
+     * arm's rebinding. A loop body counts as run once, which gives the same
+     * three sets as running it any larger number of times; a loop with a zero
+     * count binds nothing (its reads are still counted, as {@code collectRefs}
+     * counts them).
+     *
+     * @param readFirst   read on some path before that path rebinds the name
+     * @param alwaysBound rebound on every path
+     * @param readLast    read on some path and not rebound after that read
+     */
+    record NameFlow(Set<String> readFirst, Set<String> alwaysBound, Set<String> readLast) {
+        NameFlow() {
+            this(new LinkedHashSet<>(), new LinkedHashSet<>(), new LinkedHashSet<>());
+        }
+
+        static NameFlow reads(List<String> refs) {
+            return new NameFlow(new LinkedHashSet<>(refs), new LinkedHashSet<>(), new LinkedHashSet<>(refs));
+        }
+
+        /** Append the flow of the code that runs next. */
+        void then(NameFlow next) {
+            for (String n : next.readFirst) {
+                if (!alwaysBound.contains(n)) readFirst.add(n);
+            }
+            alwaysBound.addAll(next.alwaysBound);
+            readLast.removeAll(next.alwaysBound);
+            readLast.addAll(next.readLast);
+        }
+
+        static NameFlow of(List<AnfBinding> bindings) {
+            NameFlow flow = new NameFlow();
+            for (AnfBinding b : bindings) {
+                if (b.value() instanceof If iv) {
+                    flow.then(reads(List.of(iv.cond())));
+                    NameFlow arms = of(iv.thenBranch());
+                    NameFlow e = of(iv.elseBranch());
+                    arms.readFirst.addAll(e.readFirst);
+                    arms.alwaysBound.retainAll(e.alwaysBound);
+                    arms.readLast.addAll(e.readLast);
+                    flow.then(arms);
+                } else if (b.value() instanceof Loop l) {
+                    NameFlow body = of(l.body());
+                    if (l.count() == 0) body.alwaysBound.clear();
+                    flow.then(body);
+                } else {
+                    flow.then(reads(collectRefs(b.value())));
+                }
+                flow.alwaysBound.add(b.name());
+                flow.readLast.remove(b.name());
+            }
+            return flow;
+        }
+    }
+
+    /**
+     * F-0032: for each of {@code names}, the index of the last of
+     * {@code bindings} that rebinds it on every path, or -1.
+     */
+    static Map<String, Integer> lastRebinds(Set<String> names, List<AnfBinding> bindings) {
+        Map<String, Integer> last = new HashMap<>();
+        if (names.isEmpty()) return last;
+        for (String n : names) last.put(n, -1);
+        for (int i = 0; i < bindings.size(); i++) {
+            for (String n : NameFlow.of(bindings.subList(i, i + 1)).alwaysBound()) {
+                if (names.contains(n)) last.put(n, i);
+            }
+        }
+        return last;
+    }
+
+    /**
+     * F-0032: the names whose LAST read in a loop body can consume the value the
+     * lap ends with: the read is not followed by a rebinding on some path.
+     *
+     * <p>The last-use map knows nothing past the end of the body, so that read
+     * ROLLs the slot away. When the next lap or the code after the loop still
+     * reads the name, it finds the slot of an EARLIER value under the same name:
+     * {@code for (i<2) { acc = step + i; w = w + acc; } assert(acc === e)}
+     * checked {@code e} against the value {@code acc} had before the loop,
+     * byte-identically in all seven tiers. {@code LoopTask} keeps such a slot
+     * when the value is live at the end of the lap.
+     *
+     * <p>{@code x + x} is left out: a name read by both operands is copied for
+     * each of them, so its slot survives anyway.
+     */
+    static Set<String> lastReadsReachingEnd(List<AnfBinding> body) {
+        Set<String> reaching = new LinkedHashSet<>();
+        Set<String> decided = new java.util.HashSet<>();
+        for (int i = body.size() - 1; i >= 0; i--) {
+            AnfBinding b = body.get(i);
+            NameFlow f = NameFlow.of(List.of(b));
+            boolean copied = b.value() instanceof BinOp bo && bo.left().equals(bo.right());
+            for (String n : f.readLast()) {
+                if (!decided.contains(n) && !copied) reaching.add(n);
+            }
+            decided.addAll(f.alwaysBound());
+            decided.addAll(collectRefs(b.value()));
+        }
+        return reaching;
     }
 
     static List<String> collectRefs(AnfValue value) {
@@ -1593,6 +1922,16 @@ public final class StackLower {
          */
         boolean inInlinedHelper;
         /**
+         * F-0032: enclosing-loop locals whose value at the end of the sequence
+         * being lowered is read again, by the next lap or after the loop. The
+         * last-use map does not say so for a name the sequence does not read
+         * last, so {@code lowerIf} checks this map before it lets a stale copy
+         * of such a name win. Emits nothing.
+         */
+        Map<String, Integer> liveAtEnd = Map.of();
+        /** In an {@code if} arm: how often the parent held each name when the arm began. */
+        Map<String, Integer> parentCounts = Map.of();
+        /**
          * R-010, contract-level: true when ANY public method of this contract
          * authenticates a {@code _codePart} witness, in which case the emitter
          * puts a single OP_CODESEPARATOR at offset 1 of the locking script and
@@ -2067,6 +2406,15 @@ public final class StackLower {
             if (arm == null || arm.results().contains(name)) return;
             int held = arm.parentCounts().getOrDefault(name, 0);
             if (held == 0) return;
+            dropSupersededSlots(name, held);
+        }
+
+        /**
+         * {@code name} has just been bound, on top of the stack: drop the slots
+         * under it that carry the same name, shallowest first, until
+         * {@code held} are left. Emits nothing when {@code name} is not on top.
+         */
+        void dropSupersededSlots(String name, int held) {
             if (sm.depth() == 0 || !name.equals(sm.peekAtDepth(0))) return;
             while (true) {
                 int count = 0;
@@ -2317,7 +2665,7 @@ public final class StackLower {
                             child = new IfTask(b.name(), iv.cond(), iv.thenBranch(), iv.elseBranch(),
                                 iv.results() == null ? List.of() : iv.results(), i, lastUses, true);
                         } else {
-                            child = lowerBinding(b, i, lastUses);
+                            child = lowerBinding(b, bindings.subList(i + 1, bindings.size()), i, lastUses);
                         }
                     } catch (RuntimeException | Error e) {
                         currentSourceLoc = prev;
@@ -2336,11 +2684,11 @@ public final class StackLower {
         // ---------------- lower_binding dispatch ----------------
 
         /**
-         * Lowers {@code b}; for a binding that lowers a nested body (an inlined
+         * Lowers {@code b}, which {@code rest} follows in its sequence; for a binding that lowers a nested body (an inlined
          * private call, an if, a loop) returns the task that does so instead,
          * for the caller to run (N-264). Otherwise returns {@code null}.
          */
-        LowerTask lowerBinding(AnfBinding b, int idx, Map<String, Integer> lastUses) {
+        LowerTask lowerBinding(AnfBinding b, List<AnfBinding> rest, int idx, Map<String, Integer> lastUses) {
             // R-144: the binding carries its own position — round-tripped
             // through the --ir JSON, so it is there even when this pass never
             // saw a source file. Published for the error path only.
@@ -2366,7 +2714,7 @@ public final class StackLower {
                 return new IfTask(name, iv.cond(), iv.thenBranch(), iv.elseBranch(),
                     iv.results() == null ? List.of() : iv.results(), idx, lastUses, false);
             } else if (v instanceof Loop l) {
-                return new LoopTask(name, l.count(), l.body(), l.iterVar(), l.start(), l.step(), idx, lastUses);
+                return new LoopTask(name, l.count(), l.body(), l.iterVar(), l.start(), l.step(), idx, lastUses, rest);
             } else if (v instanceof Assert a) {
                 lowerAssert(a.value(), idx, lastUses, false);
             } else if (v instanceof UpdateProp up) {
@@ -3640,6 +3988,7 @@ public final class StackLower {
             private Set<String> prevProtected;
             private DeclaredArm prevDeclaredArm;
             private boolean prevInInlinedHelper;
+            private Map<String, Integer> prevLiveAtEnd;
 
             InlineTask(String bindingName, AnfMethod m, List<String> args,
                        int idx, Map<String, Integer> lastUses) {
@@ -3679,8 +4028,11 @@ public final class StackLower {
                     prevInInlinedHelper = inInlinedHelper;
                     declaredArm = null;
                     inInlinedHelper = true;
+                    prevLiveAtEnd = liveAtEnd; // F-0032
+                    liveAtEnd = Map.of();
                     return new BindingsTask(m.body(), false, null);
                 }
+                liveAtEnd = prevLiveAtEnd;
                 inInlinedHelper = prevInInlinedHelper;
                 declaredArm = prevDeclaredArm;
                 outerProtectedRefs = prevProtected;
@@ -3869,6 +4221,10 @@ public final class StackLower {
             int idx;
             Map<String, Integer> lastUses;
             boolean terminalAssert;
+            /** Names an enclosing loop reads again after this {@code if} (F-0032). */
+            final Set<String> liveAfter = new LinkedHashSet<>();
+            /** {@code protectedRefs}, and what an enclosing loop reads again (F-0032). */
+            Set<String> readLater;
             Set<String> protectedRefs;
             Set<String> preIfNames;
             LoweringContext thenCtx;
@@ -4063,6 +4419,15 @@ public final class StackLower {
             // results trims its arms down to them; every other `if` keeps its
             // existing paths. The else-arm takes the same value in lowerIfMid.
             thenCtx.inInlinedHelper = inInlinedHelper;
+            // F-0032: names an enclosing loop reads again although nothing after
+            // this `if` in its body does, unless the rest of the body rebinds them.
+            for (Map.Entry<String, Integer> e : liveAtEnd.entrySet()) {
+                if (e.getValue() <= idx) f.liveAfter.add(e.getKey());
+            }
+            f.readLater = new LinkedHashSet<>(protectedRefs);
+            f.readLater.addAll(f.liveAfter);
+            thenCtx.liveAtEnd = lastRebinds(f.liveAfter, thenB);
+            thenCtx.parentCounts = sm.nameCounts();
             // An `if` WITHOUT results nested in such an arm gets the rule too,
             // against its own parent's counts and with the enclosing results:
             // whatever its arms leave behind flows straight into the enclosing
@@ -4070,7 +4435,7 @@ public final class StackLower {
             List<String> enclosingResults =
                 !results.isEmpty() ? results : (declaredArm != null ? declaredArm.results() : null);
             if (enclosingResults != null && !f.terminalAssert && !inInlinedHelper) {
-                thenCtx.declaredArm = new DeclaredArm(sm.nameCounts(), enclosingResults);
+                thenCtx.declaredArm = new DeclaredArm(thenCtx.parentCounts, enclosingResults);
             }
             f.protectedRefs = protectedRefs;
             f.preIfNames = preIfNames;
@@ -4109,6 +4474,8 @@ public final class StackLower {
             elseCtx.insideBranch = true;
             elseCtx.declaredArm = thenCtx.declaredArm; // F-0130, see thenCtx
             elseCtx.inInlinedHelper = inInlinedHelper;
+            elseCtx.liveAtEnd = lastRebinds(f.liveAfter, f.elseB); // F-0032, see thenCtx
+            elseCtx.parentCounts = thenCtx.parentCounts;
             f.elseCtx = elseCtx;
         }
 
@@ -4200,6 +4567,20 @@ public final class StackLower {
                 for (int i = 0; i < elseLost - thenLost; i++) elseConsumedNames.add(n);
             }
 
+            // F-0032: matching the arms drops the SHALLOWEST slot of the name in
+            // the sibling, its live value. That is only right for a name nothing
+            // reads again. Checked rather than assumed. Emits no opcodes.
+            for (List<String> names : List.of(consumedNames, elseConsumedNames)) {
+                for (String n : names) {
+                    if (f.readLater.contains(n)) {
+                        throw new IllegalStateException(
+                            "Internal codegen error: one arm of the conditional gives up a slot of '"
+                            + n + "', which is read after it, so the other arm would lose the live "
+                            + "value and keep an earlier copy. binding='" + bindingName + "'.");
+                    }
+                }
+            }
+
             if (!consumedNames.isEmpty()) {
                 for (int d : elseCtx.sm.dropDepthsFor(consumedNames)) dropAtDepth(elseCtx, d);
             }
@@ -4274,7 +4655,7 @@ public final class StackLower {
                         // every later read on the earlier copy. Refuse (emits no
                         // opcodes). Same rule as the TS reference.
                         String doomed = armCtx.sm.peekAtDepth(nDeclared);
-                        if (doomed != null && !doomed.isEmpty() && protectedRefs.contains(doomed)
+                        if (doomed != null && !doomed.isEmpty() && f.readLater.contains(doomed)
                                 && !results.contains(doomed) && armCtx.sm.count(doomed) > 1) {
                             throw new RuntimeException(
                                 "conditional reassigns local '" + doomed + "' only inside a nested "
@@ -4506,7 +4887,7 @@ public final class StackLower {
                 for (LoweringContext armCtx : List.of(thenCtx, elseCtx)) {
                     String top = armCtx.sm.depth() > 0 ? armCtx.sm.peekAtDepth(0) : null;
                     if (top != null && !top.isEmpty() && !top.equals(bindingName)
-                            && protectedRefs.contains(top) && sm.has(top)) {
+                            && f.readLater.contains(top) && sm.has(top)) {
                         throw new RuntimeException(
                             "conditional reassigns local '" + top + "' only inside a nested "
                             + "conditional of one arm, so '" + top + "' is not among the values the "
@@ -4788,10 +5169,22 @@ public final class StackLower {
             private boolean awaitingChild;
             /** F-0165: slots named like the iterator before this lap pushed it. */
             private int shadowed;
+            /** What follows the loop in its sequence (F-0032). */
+            private final List<AnfBinding> rest;
+            /** F-0032: see the set-up in {@link #step}. */
+            private Set<String> reaching;
+            private final Set<String> liveMid = new LinkedHashSet<>();
+            private final Set<String> liveFinal = new LinkedHashSet<>();
+            private final Map<String, Integer> dropSuperseded = new HashMap<>();
+            private Map<String, Integer> endOfMidLap;
+            private Map<String, Integer> endOfFinalLap;
+            private Map<String, Integer> prevLiveAtEnd;
 
             LoopTask(String bindingName, int count, List<AnfBinding> body, String iterVar,
                      BigInteger start, int step,
-                     Integer loopBindingIndex, Map<String, Integer> enclosingLastUses) {
+                     Integer loopBindingIndex, Map<String, Integer> enclosingLastUses,
+                     List<AnfBinding> rest) {
+                this.rest = rest;
                 this.bindingName = bindingName;
                 this.count = count;
                 this.body = body;
@@ -4800,6 +5193,12 @@ public final class StackLower {
                 this.step = step;
                 this.loopBindingIndex = loopBindingIndex;
                 this.enclosingLastUses = enclosingLastUses;
+            }
+
+            /** F-0032: the body binding {@code name} has just been lowered. */
+            private void dropSuperseded(String name) {
+                Integer held = dropSuperseded.get(name);
+                if (held != null) dropSupersededSlots(name, held);
             }
 
             @Override
@@ -4851,6 +5250,40 @@ public final class StackLower {
                         }
                     }
 
+                    // F-0032: the body's rebound locals whose value is still read
+                    // once a lap ends, by the next lap (liveMid) or after the last
+                    // one (liveFinal). What the enclosing scope reads is asked
+                    // precisely: a read that comes after a rebinding there does not
+                    // see this loop's value.
+                    NameFlow flow = NameFlow.of(body);
+                    NameFlow after = NameFlow.of(rest);
+                    int enclosingSize = (loopBindingIndex == null ? 0 : loopBindingIndex + 1) + rest.size();
+                    for (String n : deepBodyBindingNames) {
+                        if (n.equals(iterVar)) continue;
+                        boolean readAfterLoop = after.readFirst().contains(n)
+                            || (!after.alwaysBound().contains(n)
+                                && (liveAtEnd.containsKey(n)
+                                    || (enclosingLastUses != null
+                                        && enclosingLastUses.getOrDefault(n, -1) >= enclosingSize)));
+                        if (readAfterLoop) liveFinal.add(n);
+                        if (readAfterLoop || flow.readFirst().contains(n)) liveMid.add(n);
+                    }
+                    endOfMidLap = lastRebinds(liveMid, body);
+                    endOfFinalLap = lastRebinds(liveFinal, body);
+                    reaching = lastReadsReachingEnd(body);
+                    // A name collectLoopCarriedRebinds already protects keeps the
+                    // slot each rebinding shadows, as it always did. For the others
+                    // the superseded slot is dropped at the rebinding, so that a
+                    // later `if` cannot pick a stale copy. An arm goes on holding
+                    // the name as often as its parent does: the reconcile in
+                    // lowerIf counts same-named slots.
+                    for (String n : reaching) {
+                        if (!outerRefs.contains(n)
+                            && (liveFinal.contains(n) || (count > 1 && liveMid.contains(n)))) {
+                            dropSuperseded.put(n, Math.max(1, parentCounts.getOrDefault(n, 0)));
+                        }
+                    }
+
                     // F-081: an outer array_literal binding is metadata only — its
                     // ELEMENTS are the stack slots. Protecting the array name protects
                     // nothing, so the first iteration consumed the elements and the
@@ -4869,6 +5302,7 @@ public final class StackLower {
                 } else if (awaitingChild) {
                     awaitingChild = false;
                     dropRebindPredecessors(body.get(j).name()); // F-0130
+                    dropSuperseded(body.get(j).name());
                     currentSourceLoc = loopLoc;
                     j++;
                 }
@@ -4910,6 +5344,12 @@ public final class StackLower {
                                 lastUses.put(ref, body.size());
                             }
                         }
+                        Set<String> live = isFinalIteration ? liveFinal : liveMid;
+                        for (String n : reaching) {
+                            if (live.contains(n)) lastUses.put(n, body.size());
+                        }
+                        prevLiveAtEnd = liveAtEnd;
+                        liveAtEnd = isFinalIteration ? endOfFinalLap : endOfMidLap;
 
                         // F-259: each body binding's ops carry that binding's own
                         // location (a binding without one keeps the loop's). The
@@ -4925,7 +5365,7 @@ public final class StackLower {
                         }
                         LowerTask child;
                         try {
-                            child = lowerBinding(b, j, lastUses);
+                            child = lowerBinding(b, body.subList(j + 1, body.size()), j, lastUses);
                         } catch (RuntimeException | Error e) {
                             currentSourceLoc = loopLoc;
                             throw e;
@@ -4935,9 +5375,12 @@ public final class StackLower {
                             return child;
                         }
                         dropRebindPredecessors(b.name()); // F-0130
+                        dropSuperseded(b.name());
                         currentSourceLoc = loopLoc;
                         j++;
                     }
+                    liveAtEnd = prevLiveAtEnd;
+
                     // Clean up the iteration variable if it was not consumed by the body.
                     //
                     // R-186 / R-292: it is not always on TOP when that happens. A body
@@ -6479,7 +6922,7 @@ public final class StackLower {
             for (int i = 0; i < inArity; i++) sm.pop();
             for (int i = 0; i < outArity; i++) {
                 String slotName = bindingName;
-                if (outArity != 1) slotName = bindingName + "." + i;
+                if (outArity != 1) slotName = bindingName + "#" + i;
                 sm.push(slotName);
             }
             trackDepth();

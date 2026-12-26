@@ -12,7 +12,8 @@ import type { TransactionData, UTXO, DeployOptions, CallOptions, PreparedCall, C
 import type { Inscription } from './ordinals/types.js';
 import { buildDeployTransaction, selectUtxos } from './deployment.js';
 import { buildCallTransaction, resolveInputSequence } from './calling.js';
-import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue } from './state.js';
+import { serializeState, extractStateFromScript, findLastOpReturn, assertFixedWidthValue, checkFixedArrayShape } from './state.js';
+import { assertPlaceholderByte } from './slot-layout.js';
 import { computeOpPushTx, computeOpPushTxPreimage } from './oppushtx.js';
 import { assertChangeAddressMatchesCovenantKey, buildP2PKHScript, extractConstructorArgs, isHexBytes } from './script-utils.js';
 import { computeNewStateAndDataOutputs } from './anf-interpreter.js';
@@ -194,6 +195,29 @@ function invalidateTxCache(tx: BsvTransaction): void {
  * this name is a cross-tier calling convention, not a per-tier ergonomic.
  */
 const AUTO_PREVOUTS_PARAM_NAME = 'allPrevouts';
+
+/** Finding G6: null is not auto-resolved for any other ByteString param. */
+function nullByteStringArgError(name: string, index: number): Error {
+  return new Error(
+    `RunarContract.prepareCall: null arg for ByteString param ` +
+      `'${name}' (index ${index}): null is only auto-resolved for ` +
+      `Sig (auto-signed), PubKey (taken from the signer), SigHashPreimage, ` +
+      `and the '${AUTO_PREVOUTS_PARAM_NAME}' outpoint slot. Pass an explicit ` +
+      `value (hex string, or '' for an empty ByteString).`,
+  );
+}
+
+/** Every input's outpoint (txid LE || vout LE), the value of `allPrevouts`. */
+function serializeOutpoints(tx: BsvTransaction): string {
+  let hex = '';
+  for (const inp of tx.inputs) {
+    const txidLE = inp.sourceTXID!.match(/.{2}/g)!.reverse().join('');
+    const voutLE = inp.sourceOutputIndex.toString(16).padStart(8, '0')
+      .match(/.{2}/g)!.reverse().join('');
+    hex += txidLE + voutLE;
+  }
+  return hex;
+}
 
 /**
  * Decode the value of every EQUALITY `verify_code_part_len` pin in a compiled
@@ -1122,6 +1146,26 @@ export class RunarContract {
     // builders AND terminal var-length-state readers — issue #100). Older
     // artifacts lack it; fall back to the legacy rule (codePart iff continuation).
     const methodUsesCodePart = method.usesCodePart ?? methodNeedsChange;
+    // F-1345: a terminal stateful method has no continuation output. Without
+    // `terminalOutputs` the contract value goes back to the caller as change;
+    // re-creating the contract here would report e.g. a burn that never
+    // happened. Options that describe a continuation are refused. An artifact
+    // without the flag keeps the continuation: absent also means "not terminal".
+    const isTerminalMethod = isStateful && method.isTerminal === true;
+    if (isTerminalMethod) {
+      const unusable = [
+        ...(options?.outputs?.length ? ['CallOptions.outputs'] : []),
+        ...(options?.newState && Object.keys(options.newState).length > 0 ? ['CallOptions.newState'] : []),
+        ...(options?.satoshis !== undefined ? ['CallOptions.satoshis'] : []),
+      ];
+      if (unusable.length > 0) {
+        throw new Error(
+          `RunarContract.prepareCall: method '${methodName}' is terminal and has no continuation output, so ` +
+            `${unusable.join(', ')} cannot be used. Pass terminalOutputs to choose the outputs, or omit it to ` +
+            'return the contract value as change.',
+        );
+      }
+    }
     // Drop auto-injected continuation params AND intent-intrinsic witness
     // params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
     // user-facing arg count check. Witness values come from
@@ -1183,13 +1227,7 @@ export class RunarContract {
         // offending parameter. Matches Go `isAutoPrevoutsParam`/`errNilNonSigArg`
         // and the Rust/Python/Ruby/Zig/Java equivalents.
         if (userParams[i]!.name !== AUTO_PREVOUTS_PARAM_NAME) {
-          throw new Error(
-            `RunarContract.prepareCall: null arg for ByteString param ` +
-              `'${userParams[i]!.name}' (index ${i}): null is only auto-resolved for ` +
-              `Sig (auto-signed), PubKey (taken from the signer), SigHashPreimage, ` +
-              `and the '${AUTO_PREVOUTS_PARAM_NAME}' outpoint slot. Pass an explicit ` +
-              `value (hex string, or '' for an empty ByteString).`,
-          );
+          throw nullByteStringArgError(userParams[i]!.name, i);
         }
         prevoutsIndices.push(i);
         const estimatedInputs = 1 + (options?.additionalContractInputs?.length ?? 0) + 1;
@@ -1675,7 +1713,9 @@ export class RunarContract {
         const stateHex = serializeState(this.artifact.stateFields!, withOutpointBinding(out.state));
         return { script: codeScript + '6a' + stateHex, satoshis: out.satoshis ?? 1 };
       });
-    } else if (isStateful) {
+      // F-0448: outputs[0] is the tracked continuation, so its state is the next state.
+      this._state = this.mergedState(this._state, withOutpointBinding(options!.outputs![0]!.state));
+    } else if (isStateful && !isTerminalMethod) {
       // Honor an explicit `this.addOutput(<sats>, ...)` state continuation: the
       // ANF interpreter records that amount in `anfOrderedOutputs` (one
       // `kind:'state'` entry per addOutput). A method with a single explicit
@@ -1694,11 +1734,11 @@ export class RunarContract {
       newSatoshis = options?.satoshis ?? singleExplicitStateSats ?? this.currentUtxo.satoshis;
       if (options?.newState) {
         // Explicit newState takes priority (backward compat)
-        this._state = { ...this._state, ...withOutpointBinding(options.newState) };
+        this._state = this.mergedState(this._state, withOutpointBinding(options.newState));
       } else if (methodHasContinuation && autoComputedState && autoFlatState) {
         const merged = { ...autoFlatState, ...autoComputedState };
         const regrouped = regroupFixedArrayState(merged, this.artifact.stateFields);
-        this._state = { ...this._state, ...regrouped };
+        this._state = this.mergedState(this._state, regrouped);
       }
       newLockingScript = this.getLockingScript();
       // DoS-bound: also reject pathological continuation scripts BEFORE broadcast.
@@ -1764,10 +1804,10 @@ export class RunarContract {
               `continuation ${idx}; refusing to build ${ordStateEntries.length} continuations from guessed state (#197).`,
           );
         }
-        const entryState = {
-          ...base,
-          ...regroupFixedArrayState({ ...autoFlatState, ...o.state }, this.artifact.stateFields),
-        };
+        const entryState = this.mergedState(
+          base,
+          regroupFixedArrayState({ ...autoFlatState, ...o.state }, this.artifact.stateFields),
+        );
         scriptsByIndex.set(idx, { script: this.lockingScriptForState(entryState), state: entryState });
       });
       contractOutputs = anfOrderedOutputs.map((o, idx) =>
@@ -1832,17 +1872,34 @@ export class RunarContract {
     // and therefore the contract-input byte size the funding fee must cover —
     // are known before we size the funding. Consumed again later when the real
     // merge unlocks are built.
+    // F-0463: a null per-input arg follows the primary's rules. The slots to
+    // sign / fill with the prevouts are the primary's (N-296) plus the ones
+    // this input left null.
+    const signerPubKey = options?.additionalContractInputArgs ? await signer.getPublicKey() : '';
+    const extraSigIndices: number[][] = [];
+    const extraPrevoutsIndices: number[][] = [];
     const resolvedPerInputArgs: unknown[][] | undefined = options?.additionalContractInputArgs
-      ? options.additionalContractInputArgs.map((inputArgs) => {
+      ? options.additionalContractInputArgs.map((inputArgs, inputNo) => {
           const resolved = [...inputArgs];
+          const sigSlots = new Set(sigIndices);
+          const prevoutsSlots = new Set(prevoutsIndices);
           for (let i = 0; i < userParams.length; i++) {
             if (userParams[i]!.type === 'Sig' && resolved[i] === null) {
+              sigSlots.add(i);
               resolved[i] = '00'.repeat(72);
             }
             if (userParams[i]!.type === 'PubKey' && resolved[i] === null) {
-              resolved[i] = resolvedArgs[userParams.findIndex((p) => p.type === 'PubKey')];
+              resolved[i] = signerPubKey;
+            }
+            // Only the slot that is rebuilt per input; elsewhere null is refused.
+            if (i === preimageIndex && resolved[i] === null) {
+              resolved[i] = '00'.repeat(181);
             }
             if (userParams[i]!.type === 'ByteString' && resolved[i] === null) {
+              if (userParams[i]!.name !== AUTO_PREVOUTS_PARAM_NAME) {
+                throw nullByteStringArgError(userParams[i]!.name, i);
+              }
+              prevoutsSlots.add(i);
               const estimatedInputs = 1 + (options?.additionalContractInputs?.length ?? 0) + 1;
               resolved[i] = '00'.repeat(36 * estimatedInputs);
             }
@@ -1855,6 +1912,8 @@ export class RunarContract {
               );
             }
           }
+          extraSigIndices[inputNo] = [...sigSlots];
+          extraPrevoutsIndices[inputNo] = [...prevoutsSlots];
           return resolved;
         })
       : undefined;
@@ -1880,9 +1939,12 @@ export class RunarContract {
       + extraContractUtxos.reduce((sum, u) => sum + u.satoshis, 0);
     const fundingTarget = Math.max(0, contractOutputSats - contractInputSats);
     // Fee sizing hint for selectUtxos: the continuation script length (falls
-    // back to the first multi-output script, else 0 for stateless calls).
+    // back to the first multi-output script, else 0 for stateless calls). A
+    // terminal method has no continuation, but its unlock still carries a
+    // preimage (and maybe codePart) as long as the spent script (F-1345).
     const fundingLockLen =
-      (newLockingScript?.length ?? contractOutputs?.[0]?.script.length ?? 0) / 2;
+      (newLockingScript?.length ?? contractOutputs?.[0]?.script.length
+        ?? (isTerminalMethod ? contractUtxo.script.length : 0)) / 2;
     // Contract-input unlock bytes. selectUtxos/estimateDeployFee otherwise model
     // ONLY the funding inputs (148-byte P2PKH each) + continuation + change —
     // they are blind to the contract input(s) being spent. For a MERGE each
@@ -2025,19 +2087,16 @@ export class RunarContract {
           // Stateful: user checkSig is AFTER OP_CODESEPARATOR — use trimmed script.
           const trimmedSubscript = this.getSubscriptForSigning(subscript, methodIndex);
           const currentHex = currentTx.toHex();
-          for (const idx of sigIndices) {
+          for (const idx of extraSigIndices[inputIdx - 1] ?? sigIndices) {
             inputArgs[idx] = await signer.sign(currentHex, inputIdx, trimmedSubscript, sats);
           }
         }
-        if (prevoutsIndices.length > 0) {
-          let allPrevoutsHex = '';
-          for (const inp of currentTx.inputs) {
-            const txidLE = inp.sourceTXID!.match(/.{2}/g)!.reverse().join('');
-            const voutLE = inp.sourceOutputIndex.toString(16).padStart(8, '0')
-              .match(/.{2}/g)!.reverse().join('');
-            allPrevoutsHex += txidLE + voutLE;
-          }
-          for (const idx of prevoutsIndices) {
+        const prevoutsSlots = inputIdx > 0
+          ? extraPrevoutsIndices[inputIdx - 1] ?? prevoutsIndices
+          : prevoutsIndices;
+        if (prevoutsSlots.length > 0) {
+          const allPrevoutsHex = serializeOutpoints(currentTx);
+          for (const idx of prevoutsSlots) {
             inputArgs[idx] = allPrevoutsHex;
           }
         }
@@ -2109,6 +2168,14 @@ export class RunarContract {
           sequence: options?.sequence,
         },
       ));
+      if (isTerminalMethod && !(changeAmount > 0) && resolvedDataOutputs.length === 0) {
+        // F-1345: with no change the tx would have no output at all.
+        throw new Error(
+          `RunarContract.prepareCall: insufficient funds: the inputs of terminal method '${methodName}' ` +
+            'do not cover the fee, so nothing would be returned. Fund the signer address ' +
+            '(or pass fundingSigner) and call again.',
+        );
+      }
 
       // Second pass: recompute with final tx
       const { unlock: finalInput0Unlock, preimage } = await buildStatefulUnlock(
@@ -2198,8 +2265,11 @@ export class RunarContract {
           );
           const currentHex = currentTx.toHex();
           const sigSubscript = this.getSubscriptForSigning(mu.script, sigMethodIndex);
-          for (const idx of sigIndices) {
+          for (const idx of extraSigIndices[i] ?? sigIndices) {
             inputArgs[idx] = await signer.sign(currentHex, i + 1, sigSubscript, mu.satoshis);
+          }
+          for (const idx of extraPrevoutsIndices[i] ?? []) {
+            inputArgs[idx] = serializeOutpoints(currentTx);
           }
           inputArgs[preimageIndex] = extraPre;
           return this.buildStatefulPrefix('') + this.buildUnlockingScript(methodName, inputArgs, witnessHex);
@@ -2600,7 +2670,30 @@ export class RunarContract {
   }
 
   setState(newState: Record<string, unknown>): void {
-    this._state = { ...this._state, ...newState };
+    this._state = this.mergedState(this._state, newState);
+  }
+
+  /**
+   * `state` with `update` applied, FixedArray fields in grouped form only
+   * (F-0448). The scalar names of a field (`grid__0`) win over its grouped value
+   * in `serializeState` and at the interpreter boundary, so a scalar kept from
+   * an earlier call would hide a grouped value written later. Scalars in
+   * `update` still win: they are folded into the grouped value.
+   */
+  private mergedState(
+    state: Record<string, unknown>, update: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const merged = { ...state, ...update };
+    for (const field of this.artifact.stateFields ?? []) {
+      if (!field.fixedArray) continue;
+      const names = field.fixedArray.syntheticNames;
+      if (!names.some((n) => n in merged)) continue;
+      // flattenFixedArrayState refuses a grouped value of the wrong shape.
+      const flat = flattenFixedArrayState(merged, [field]);
+      merged[field.name] = regroupFixedArrayState(flat, [field])[field.name];
+      for (const n of names) delete merged[n];
+    }
+    return merged;
   }
 
   // -------------------------------------------------------------------------
@@ -2760,6 +2853,26 @@ export class RunarContract {
             encoded: encodeScriptNumber(BigInt(rs.adjustedValue)),
           });
         }
+      }
+
+      // F-0462: check every descriptor against the untouched template before
+      // the first splice: each slot sits on its own OP_0 placeholder.
+      const seen = new Set<number>();
+      const check = (byteOffset: number, kind: string, label: string): void => {
+        assertPlaceholderByte(this.artifact, byteOffset, kind, label, 'RunarContract');
+        if (seen.has(byteOffset)) {
+          throw new Error(
+            `RunarContract: ${this.artifact.contractName} has two template slots at byteOffset ${byteOffset} ` +
+              '(corrupted or mismatched artifact JSON)',
+          );
+        }
+        seen.add(byteOffset);
+      };
+      for (const s of this.artifact.constructorSlots ?? []) {
+        check(s.byteOffset, 'constructor slot', `'${s.name ?? `param${s.paramIndex}`}'`);
+      }
+      for (const s of this.artifact.codeSepIndexSlots ?? []) {
+        check(s.byteOffset, 'codeSepIndex slot', `(index ${s.codeSepIndex})`);
       }
 
       // Sort descending by byte offset and apply
@@ -3427,6 +3540,7 @@ function flattenFixedArrayState(
     const value = state[field.name];
     if (!Array.isArray(value)) continue;
     const dims = parseFixedArrayDims(field.type);
+    checkFixedArrayShape(value, dims, field.name);
     const flat = flattenNested(value, dims);
     const syntheticNames = field.fixedArray.syntheticNames;
     for (let i = 0; i < syntheticNames.length; i++) {

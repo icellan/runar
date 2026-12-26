@@ -59,8 +59,12 @@ export interface SpendSpec {
    *  on-chain state decoded from the call tx MUST equal this — accept/reject
    *  cannot catch a state-transition miscompile that is self-consistent between
    *  the SDK-built output and the covenant. Required for every stateful accept
-   *  spend unless `noStateCheck` is set. */
+   *  spend unless `noContinuation` or `noStateCheck` is set. */
   expectedState?: Record<string, unknown>;
+  /** Stateful accept of a TERMINAL method (F-1345): the call must leave no
+   *  output that carries the contract (see `assertNoContinuation`). Takes the
+   *  place of `expectedState`; setting both is refused. */
+  noContinuation?: true;
   /** Opt out of the state-value check (justify in `note`) — only for a stateful
    *  accept whose continuation genuinely carries no decodable state. Requires
    *  a non-empty `issue` field alongside `note` (audit P2-3) — a free opt-out
@@ -83,6 +87,27 @@ export interface SpendSpec {
   /** Stateful accept only: the slot layout and slot-excised template hash of
    *  the EXECUTED deployment (see `checkTemplateHash`). */
   templateHash?: TemplateHashPin;
+}
+
+/**
+ * F-1345: an accepted terminal spend must not re-create the contract in ANY
+ * output. Throws when one does, and when the oracle reported nothing (a rejected
+ * or tampered spend), so the check cannot pass on missing evidence.
+ */
+export function assertNoContinuation(
+  label: string,
+  r: { contractOutputs?: number[]; continuationState?: Record<string, unknown> | null },
+): void {
+  if (r.contractOutputs === undefined) {
+    throw new Error(`${label}: "noContinuation" needs an accepted, untampered spend`);
+  }
+  if (r.contractOutputs.length > 0 || r.continuationState) {
+    throw new Error(
+      `${label}: "noContinuation" is set, but the contract is re-created at output(s) ` +
+        `[${r.contractOutputs.join(', ')}] with state ${JSON.stringify(r.continuationState, (_k, v) =>
+          typeof v === 'bigint' ? `${v}n` : v)}`,
+    );
+  }
 }
 
 /** Resolve the `.runar.ts` source for a fixture. */
@@ -179,11 +204,22 @@ export function resolveCtorArray(raw: unknown): (bigint | boolean | string)[] {
   });
 }
 
-/** Resolve stateless method args (sig → SignMarker, pubkey/pkh → bytes). */
+/** Resolve stateless method args (sig → SignMarker, pubkey/pkh → bytes).
+ *  F-0233: `{"$preimage": "spend" | "other-tx"}` is a real BIP-143 preimage and
+ *  `{"$p256sig": "<private scalar hex>"}` a real P-256 signature over it; the
+ *  runner fills in both, see PreimageMarker and P256SignMarker. */
 export function resolveStatelessArgs(raw: unknown[]): StatelessArg[] {
   return raw.map((v) => {
     const ph = placeholder(v);
     if (ph?.tag === 'sig') return { signWith: ph.key };
+    if (ph?.tag === 'preimage') {
+      if (ph.key !== 'spend' && ph.key !== 'other-tx') throw new Error(`$preimage: unknown value ${ph.key}`);
+      return { preimageOf: ph.key };
+    }
+    if (ph?.tag === 'p256sig') {
+      if (!/^[0-9a-f]{64}$/.test(ph.key)) throw new Error('$p256sig: need a 32-byte private scalar in hex');
+      return { p256SignWith: ph.key };
+    }
     if (ph?.tag === 'pubkey') return hexBytes(testKey(ph.key).pubKey);
     if (ph?.tag === 'pkh') return hexBytes(testKey(ph.key).pubKeyHash);
     const s = scalar(v);

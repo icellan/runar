@@ -2053,6 +2053,22 @@ module RunarCompiler
         # Direct builtin call
         if expr.callee.is_a?(Identifier)
           name = expr.callee.name
+          # F-0029: a bare call that lowering would hand to a private method named
+          # exactly like a built-in (same argument count, not an intrinsic
+          # lowering takes first) would replace the built-in, so refuse it. A count
+          # mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+          # own method and stays legal.
+          if (@contract.methods || []).any? { |m| m.visibility == "private" && m.name == name && (m.params || []).length == expr.args.length } &&
+             !LocktimeDomain.lowers_as_intrinsic?(name, expr.args)
+            # Lazy: validator.rb requires this file.
+            require_relative "validator"
+            if (BUILTIN_FUNCTIONS.key?(name) && !COMPILER_INTERNAL_BUILTINS.include?(name)) ||
+               ValidationContext::GO_ONLY_BUILTIN_NAMES.include?(name)
+              add_error("Private method '#{name}' is named like a built-in " \
+                        "function, so the call to '#{name}' " \
+                        "is ambiguous; rename the method.")
+            end
+          end
           # N-459: compiler-internal builtins sit in BUILTIN_FUNCTIONS for the IR
           # loader and anf_lower, but a source call to one is not part of the
           # language; refuse it here like the other six tiers.
@@ -2466,6 +2482,8 @@ module RunarCompiler
       # Resolve the canonical affine origin for an expression.
       def affine_origin_of_expr(expr)
         return nil if expr.nil?
+
+        expr = bare_this_as_property(expr)
         if expr.is_a?(Identifier)
           # Reached only for an identifier with no recorded alias (F-0129:
           # aliased identifiers resolve through affine_origins_of_expr).
@@ -2473,6 +2491,16 @@ module RunarCompiler
         elsif expr.is_a?(PropertyAccessExpr)
           "prop:#{expr.property}"
         end
+      end
+
+      # F-0254: a member read of the name `this` as the property access it
+      # denotes. On surfaces whose receiver is spelled differently, a scalar
+      # `this.x` is a MemberExpr, yet lowering reads the same property, so the
+      # affine rule must see one origin for both spellings.
+      def bare_this_as_property(expr)
+        return expr unless expr.is_a?(MemberExpr) && expr.object.is_a?(Identifier) && expr.object.name == "this"
+
+        PropertyAccessExpr.new(property: expr.property)
       end
 
       # F-0129: the affine origin keys an expression carries, one entry per
@@ -2486,6 +2514,7 @@ module RunarCompiler
       # Anything else carries none. Mirrors affineOriginsOfExpr in the TS
       # reference 03-typecheck.ts.
       def affine_origins_of_expr(expr, env)
+        expr = bare_this_as_property(expr)
         case expr
         when Identifier
           return @affine_aliases[expr.name].dup if @affine_aliases.key?(expr.name)

@@ -264,7 +264,21 @@ pub fn buildCallTransaction(
     // Change output
     if (change > 0) {
         if (change_address) |addr| {
-            try builder.payToAddress(addr, change);
+            // F-0392: as in deploy, a bare 40-hex pubkey hash is an "address"
+            // here too, in every SDK's options.changeAddress, and
+            // payToAddress only takes Base58Check.
+            if (addr.len == 40 and deploy_mod.isHex(addr)) {
+                const change_script_hex = try deploy_mod.buildP2PKHScript(allocator, addr);
+                defer allocator.free(change_script_hex);
+                const change_script = try bsvz.primitives.hex.decode(allocator, change_script_hex);
+                defer allocator.free(change_script);
+                try builder.addOutput(.{
+                    .satoshis = change,
+                    .locking_script = bsvz.script.Script.init(change_script),
+                });
+            } else {
+                try builder.payToAddress(addr, change);
+            }
         }
     }
 
@@ -456,6 +470,33 @@ test "buildCallTransaction keeps exact-cover (change == 0) as an omit (issue #11
 
     try std.testing.expect(result.tx_hex.len > 0);
     try std.testing.expectEqual(@as(i64, 0), result.change_amount);
+}
+
+// F-0392: a pubkey hash given as the change address pays the same change
+// output as the Base58Check address of that hash (the secp256k1 generator's).
+// It used to fail with a Base58 error, so a call given such a change address
+// was refused whenever it had change to return.
+//
+// Does NOT prove: that the change is spendable (no script runs here), or
+// anything about call()'s own `_changePKH` argument.
+test "buildCallTransaction accepts a pubkey hash as the change address (F-0392)" {
+    const allocator = std.testing.allocator;
+    const contract_utxo = types.UTXO{
+        .txid = "aa" ** 32,
+        .output_index = 0,
+        .satoshis = 1000,
+        .script = "5100",
+    };
+    const pkh = "751e76e8199196d454941c45d1b3a323f1433bd6";
+
+    var from_pkh = try buildCallTransaction(allocator, contract_utxo, "51", "", 0, pkh, &.{}, 100, null);
+    defer from_pkh.deinit(allocator);
+    try std.testing.expect(from_pkh.change_amount > 0);
+    try std.testing.expect(std.mem.indexOf(u8, from_pkh.tx_hex, "76a914" ++ pkh ++ "88ac") != null);
+
+    var from_address = try buildCallTransaction(allocator, contract_utxo, "51", "", 0, "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH", &.{}, 100, null);
+    defer from_address.deinit(allocator);
+    try std.testing.expectEqualStrings(from_address.tx_hex, from_pkh.tx_hex);
 }
 
 test "buildCallTransaction locktime override appears in tx (issue #40)" {

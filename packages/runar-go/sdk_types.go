@@ -1,6 +1,9 @@
 package runar
 
 import (
+	"bytes"
+	"encoding/json"
+
 	"github.com/icellan/runar/packages/runar-go/bn254witness"
 )
 
@@ -374,6 +377,35 @@ type StateField struct {
 	CtorParamIndex *int           `json:"ctorParamIndex,omitempty"`
 	InitialValue   interface{}    `json:"initialValue,omitempty"`
 	FixedArray     *ABIFixedArray `json:"fixedArray,omitempty"`
+}
+
+// UnmarshalJSON keeps the numbers of a numeric (numericArgTypes) initialValue exact, as
+// json.Number, whether the field is a scalar or a (nested) FixedArray. The Go
+// compiler writes them as bare JSON numbers, and the default float64 rounds
+// anything above 2^53 (F-0447). Other fields decode as usual.
+func (f *StateField) UnmarshalJSON(data []byte) error {
+	type plain StateField
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	if leaf := unwrapFixedArrayLeaf(p.Type); p.InitialValue != nil && numericArgTypes[leaf] {
+		var raw struct {
+			InitialValue json.RawMessage `json:"initialValue"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw.InitialValue))
+		dec.UseNumber()
+		var exact interface{}
+		if err := dec.Decode(&exact); err != nil {
+			return err
+		}
+		p.InitialValue = exact
+	}
+	*f = StateField(p)
+	return nil
 }
 
 // ConstructorSlot describes where a constructor parameter placeholder

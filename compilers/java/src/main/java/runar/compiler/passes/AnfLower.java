@@ -1582,8 +1582,13 @@ public final class AnfLower {
                 emitNamed(localTarget(id.name()), makeLoadConstString("@ref:" + valueRef));
                 return;
             }
-            // Fallback
-            lowerExprToRef(stmt.target());
+            // F-0529: any other target used to be lowered as a read, dropping the
+            // write. The type checker refuses one from source (F-0034).
+            throw new IllegalStateException("ANF lowering: cannot assign to a target of type " + typeName(stmt.target()));
+        }
+
+        private static String typeName(Object node) {
+            return node == null ? "null" : node.getClass().getSimpleName();
         }
 
         void lowerIfStatement(IfStatement stmt) {
@@ -1753,6 +1758,10 @@ public final class AnfLower {
                 declaresResults ? List.copyOf(resultNames) : null));
 
             if (branchHasOutputs) {
+                // F-0251: the concats above were minted after the arms' counters were
+                // synced. Sync again so no later temporary reuses one of their names.
+                syncCounter(thenCtx);
+                syncCounter(elseCtx);
                 // Register the if's value once with the parent's
                 // continuation tracker. CRITICAL: pick the right
                 // tracker. If either branch produces a STATE output,
@@ -2108,9 +2117,6 @@ public final class AnfLower {
         // -----------------------------------------------------------
 
         String lowerExprToRef(Expression expr) {
-            if (expr == null) {
-                return emit(makeLoadConstInt(BigInteger.ZERO));
-            }
             if (expr instanceof BigIntLiteral bi) {
                 return emit(makeLoadConstInt(bi.value()));
             }
@@ -2235,7 +2241,8 @@ public final class AnfLower {
                 }
                 return emit(new ArrayLiteral(elementRefs));
             }
-            return emit(makeLoadConstInt(BigInteger.ZERO));
+            // F-0529: a missing expression used to become the number 0.
+            throw new IllegalStateException("ANF lowering: cannot lower an expression of type " + typeName(expr));
         }
 
         private String lowerIdentifier(Identifier id) {

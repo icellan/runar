@@ -800,6 +800,9 @@ const Parser = struct {
     /// F-0035: the current method's parameters, and the statement-list
     /// nesting (1 is the method body itself).
     method_params: []const ParamNode = &.{},
+    /// The method being parsed declares an untyped `this`, which the validator
+    /// refuses; see `types.hasUntypedThisParam`. False in a constructor.
+    this_is_untyped_param: bool = false,
     /// F-0428 (round 2): every `for` loop variable of the class, checked
     /// against the property names once the whole class is parsed.
     loop_vars: std.ArrayListUnmanaged(types.LoopVarRef) = .empty,
@@ -1500,6 +1503,7 @@ const Parser = struct {
             _ = self.expect(.rparen);
         }
         self.method_params = params;
+        self.this_is_untyped_param = !std.mem.eql(u8, raw_name, "initialize") and types.hasUntypedThisParam(params);
 
         self.skipNewlines();
 
@@ -1519,8 +1523,12 @@ const Parser = struct {
             };
         }
 
+        const method_name = self.declare(raw_name);
+        // F-0284: the class loop finds the constructor by this name.
+        if (std.mem.eql(u8, method_name, "constructor")) self.addErrorAtLoc(method_loc, lex_diag.METHOD_NAMED_CONSTRUCTOR);
+
         return .{
-            .name = self.declare(raw_name),
+            .name = method_name,
             .is_public = is_public,
             .params = params,
             .body = body,
@@ -2232,6 +2240,21 @@ const Parser = struct {
         return .{ .expr_stmt = .{ .expr = expr, .source_loc = loc } };
     }
 
+    /// F-0254: a source-level `this` is not the receiver on this surface
+    /// (`@x` is the property). A scalar read of it is the contract property in
+    /// all seven tiers, but the six peers refuse it as an assignment target
+    /// and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        if (self.this_is_untyped_param) return;
+        const next = self.peek().kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
+    }
+
     fn buildAssignment(self: *Parser, target: Expression, value: Expression, loc: types.SourceLocation) ?Statement {
         if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
             types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
@@ -2677,13 +2700,14 @@ const Parser = struct {
     }
 
     fn parsePostfix(self: *Parser) ?Expression {
+        const start_loc = self.currentSourceLoc();
         var expr = self.parsePrimary() orelse return null;
-        expr = self.parsePostfixFrom(expr);
+        expr = self.parsePostfixFrom(expr, start_loc);
         return expr;
     }
 
     /// Parse postfix operations (method calls, property access, indexing) from a given expression.
-    fn parsePostfixFrom(self: *Parser, start_expr: Expression) Expression {
+    fn parsePostfixFrom(self: *Parser, start_expr: Expression, start_loc: types.SourceLocation) Expression {
         var expr = start_expr;
         while (true) {
             // Method call or property access: expr.name or expr.name(...)
@@ -2739,6 +2763,7 @@ const Parser = struct {
                         .identifier => |id| {
                             if (std.mem.eql(u8, id, "this")) {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
+                                self.refuseBareThisTarget(expr, start_loc);
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = member } };
                             }

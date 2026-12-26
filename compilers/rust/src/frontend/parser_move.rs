@@ -33,7 +33,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName, PropertyNode,
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{char_index_positions, lex_error_at_index, declared_return_type, unknown_return_type_message, Diagnostic, MOVE_SECOND_STRUCT, MOVE_UNKNOWN_ITEM, OUTSIDE_CONTRACT, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash, unknown_move_attribute_message};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
@@ -714,16 +714,14 @@ impl<'a> MoveParser<'a> {
         // SmartContract / StatefulSmartContract structurally as before.
         let mut is_unsafe = false;
 
-        // Skip until 'module'
+        // Skip until 'module'. F-0424: only `unsafe` may stand there.
+        let mut outside: Option<SourceLocation> = None;
         while *self.peek() != Token::Module && *self.peek() != Token::Eof {
-            // Also allow struct at top level without module wrapper
-            if *self.peek() == Token::Struct || *self.peek() == Token::Resource || *self.peek() == Token::Public {
-                let loc = self.loc();
-                return self.parse_top_level_without_module(is_unsafe, loc);
-            }
             // `unsafe` immediately before `module` marks an UnsafeSmartContract.
             if matches!(self.peek(), Token::Ident(n) if n == "unsafe") {
                 is_unsafe = true;
+            } else if outside.is_none() {
+                outside = Some(self.loc());
             }
             self.advance();
         }
@@ -733,6 +731,9 @@ impl<'a> MoveParser<'a> {
             return None;
         }
 
+        if outside.is_some() {
+            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, outside));
+        }
         let module_loc = self.loc();
         self.advance(); // consume 'module'
         let module_name = self.expect_ident();
@@ -748,12 +749,12 @@ impl<'a> MoveParser<'a> {
         let result = self.parse_module_body(is_unsafe, Some(module_name), module_loc);
 
         self.expect(&Token::RBrace);
+        if *self.peek() != Token::Eof {
+            let loc = self.loc();
+            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, Some(loc)));
+        }
 
         result
-    }
-
-    fn parse_top_level_without_module(&mut self, is_unsafe: bool, loc: SourceLocation) -> Option<ContractNode> {
-        self.parse_module_body(is_unsafe, None, loc)
     }
 
     /// `module_loc` is the `module` keyword; N-490 anchors the synthesized
@@ -770,6 +771,8 @@ impl<'a> MoveParser<'a> {
         let mut properties: Vec<PropertyNode> = Vec::new();
         let mut methods: Vec<MethodNode> = Vec::new();
         let mut is_resource = false;
+        let mut saw_struct = false;
+        let mut unknown_end = usize::MAX; // where the last run of unknown tokens ended
 
         // Skip use declarations first
         while *self.peek() == Token::Use {
@@ -788,6 +791,12 @@ impl<'a> MoveParser<'a> {
             let item_loc = self.loc();
             if !attrs.is_empty() && !matches!(self.peek(), Token::Public | Token::Fun) {
                 self.report_lost_attributes(&attrs);
+            }
+            if matches!(self.peek(), Token::Resource | Token::Struct) {
+                if saw_struct {
+                    self.errors.push(Diagnostic::error(MOVE_SECOND_STRUCT, Some(item_loc.clone())));
+                }
+                saw_struct = true;
             }
             match self.peek().clone() {
                 Token::Use => {
@@ -851,7 +860,12 @@ impl<'a> MoveParser<'a> {
                     methods.push(self.parse_fun(Visibility::Private, &attrs, item_loc));
                 }
                 _ => {
+                    // F-0424: one error for a run of unknown tokens.
+                    if self.pos != unknown_end {
+                        self.errors.push(Diagnostic::error(MOVE_UNKNOWN_ITEM, Some(item_loc)));
+                    }
                     self.advance();
+                    unknown_end = self.pos;
                 }
             }
         }

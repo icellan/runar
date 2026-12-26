@@ -242,6 +242,8 @@ Scripts using these operators get larger — a branch costs more than a single
     <e_arr[e_idx], env, sigma>  -->  vs[i]
 ```
 
+**Indexing is defined for `FixedArray` only.** A `ByteString` is not an array in this rule; see `grammar.md`, "Indexing semantics".
+
 ### 3.11 Function Calls
 
 Built-in functions evaluate their arguments left-to-right, then apply the built-in:
@@ -355,6 +357,8 @@ The loop variable `i` is substituted with the concrete iteration value in each u
 > **Do not add the start offset yourself.** An earlier revision of this section claimed the iteration variable was always `[0 .. count-1]` regardless of the initializer, and told authors to write a 0-based loop and add the offset by hand (`const j = i + 3n`). That is now double counting: the lowerer already substitutes the absolute value, so the workaround produces `2*start` and a script that is silently wrong rather than one that fails to compile. If you are carrying that idiom forward from older code, remove it.
 
 > **Implementers:** `start` and `step` are on-the-wire fields of the `loop` node, not optional decorations — see `ir-format.md` §4.9. Both are always serialized, including `start: 0` and `step: 1`.
+
+**Increment and decrement as expressions.** `++` and `--` may also appear where a value is used. Postfix `x++` / `x--` yields the value before the update; prefix `++x` / `--x` yields the value after it. It is a compile error when an operand that is a bare local (not a parameter) is followed by a sibling operand that changes it with `++` / `--` (for example `x + x++`). Other shapes, such as `(x + 1n) + x++` or `p + p++` on a parameter `p`, compile and evaluate left to right.
 
 ### 4.5 Expression Statement
 

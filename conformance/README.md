@@ -168,7 +168,7 @@ The runner's `--ir-parity` mode (CI step "Run IR -> hex cross-tier parity") comp
 
 Unlike `--parser-only`, this gate **is** scoped by the per-fixture `compilers` allowlist — hex parity is exactly what the allowlist governs. A fixture whose allowlist has no overlap with the six non-TS tiers is skipped. The mode always runs fold-OFF (`--disable-constant-folding`), regardless of `RUNAR_DISABLE_CONSTANT_FOLDING`, because the goldens were stamped fold-OFF; fold-ON parity is `--multi-format`'s job.
 
-`--ir-roundtrip` (F-038) is its companion: per non-TS tier it compiles every fixture with `--source`, and again through that tier's own `--emit-ir` -> `--ir`, and requires the two artifacts to agree on `script`, `parentClass`, `abi` and `stateFields` — the fields the SDKs sign by, which hex parity cannot see. Same allowlist scoping.
+`--ir-roundtrip` (F-038) is its companion: per tier it compiles every fixture with `--source`, and again through that tier's own `--emit-ir` -> `--ir`, and requires the two artifacts to be equal in every field except `buildTimestamp`, `sourceMap` and the ANF `sourceLoc`s, so it covers the fields the SDKs sign by, which hex parity cannot see. For TS it compares `contractName`, `script` and `asm`, the only fields `runar compile --from-ir` writes. Same allowlist scoping.
 
 This replaces ~180 lines of inline bash/jq that `.github/workflows/ci.yml` used to carry, which held its **own** copy of the allowlist rule and could drift from the runner's. The workflow step is now a thin caller. `runar-verification/scripts/cross-compiler-diff.sh` remains a separate implementation — it is the Tier-6.1 verification gate and additionally drives the Lean reference tier, which this runner does not know about. **If you change parity or allowlist semantics, change `runner/runner.ts` first and mirror it there.**
 
@@ -582,6 +582,11 @@ Goldens are **self-produced** by the very implementation under test — `pnpm ru
 - `conformance/anf-interpreter/expected*/*.json` (ANF-interpreter execution goldens: `expected-strict/` registered F-164 round 2; `expected/` and `expected-real-crypto/` registered F-0124)
 - `conformance/sdk-call/*.{json,hex}` (cross-SDK call vectors and the compiler pins they are derived from, registered N-038; the `.runar.ts` contract source beside them is input and not guarded)
 - `conformance/sdk-multi-contract/vectors.json` (the TS multi-contract call vector, registered F-0158; the contracts, generator and test beside it are not guarded)
+- `conformance/negatives/f0408-asm-pubkey-width-gate.json` (the seven-compiler vector for the `PubKey` width gate in contracts with `asm()`, registered F-0408; the other JSON files in `negatives/` are inputs or case tables and are not guarded)
+- `conformance/negatives/f0987-raw-script-multi-output.json` (the seven-compiler vector for a `raw_script` that leaves several values on the stack, registered F-0987)
+- `conformance/negatives/f0529-public-constructor.json` (the seven-compiler vector for an `--ir` constructor marked public, registered F-0529)
+- `conformance/negatives/f0290-artifact-big-int.json` (the seven-compiler vector for integers past 2^53 - 1 in the artifact JSON, registered F-0290)
+- `conformance/negatives/f0290-initial-value-shapes.json` (the seven-compiler vector for readonly, FixedArray and ByteString initial values in the artifact and IR JSON, registered F-0290)
 - `conformance/script-size-baseline.json`
 - `packages/decompiler/coverage-baseline.json`
 
@@ -706,13 +711,13 @@ The golden-provenance gate above asks *"you changed a golden — prove the new b
 changed ∩ wire-format paths ≠ ∅   ∧   changed ∩ STRONG pin paths = ∅   ⇒   CI fails
 ```
 
-The rule is applied **per wire family**: every family that moved needs a strong pin from the globs `WIRE_FAMILY_PIN_GLOBS` (in `scripts/wire-format-pr-audit.ts`) declares for *that* family, with the reason. A strong pin of an unrelated family does not count — a compiler golden says nothing about a hand-rolled BIP-143 serializer — and a family with no declared mapping (today `sdk-transaction-assembly`, which now holds only `sdk_call.zig`: `TransactionBuilder.java` and `multi-contract.ts` were split out into `java-deploy-builder` and `sdk-multi-contract-assembly` once a strong pin executed each) fails closed until one is added (F-0125). A real-crypto witness counts only for the witness kinds `WITNESS_KIND_REQUIREMENTS` allows (a `stateless-signed` witness runs no SDK, a `precompiled-hex` one runs neither compiler nor SDK), and a witness whose content the gate cannot read counts for no family.
+The rule is applied **per wire family**: every family that moved needs a strong pin from the globs `WIRE_FAMILY_PIN_GLOBS` (in `scripts/wire-format-pr-audit.ts`) declares for *that* family, with the reason. A strong pin of an unrelated family does not count — a compiler golden says nothing about a hand-rolled BIP-143 serializer — and a family with no declared mapping (none today) fails closed until one is added (F-0125). A real-crypto witness counts only for the witness kinds `WITNESS_KIND_REQUIREMENTS` allows (a `stateless-signed` witness runs no SDK, a `precompiled-hex` one runs neither compiler nor SDK), and a witness whose content the gate cannot read counts for no family.
 
 **Why "strong" (2026-08-06).** The rule used to accept *any* pin, weak ones included, and only print a `⚠` when every pin was weak. Replaying the literal changed set of `bd7ec284` — the incident commit this whole section exists for — through the gate exited **0**: that commit co-added `packages/runar-sdk/src/__tests__/encode-push-data-minimaldata.test.ts`, whose name matches the `*minimaldata*` tier-local pin glob, and one weak pin was enough. A round-trip-class test added in the *same* commit as the encoder it exercises is not independent evidence of anything — it is the encoder graded against its own inverse, and it asserted the wrong framing as correct. The weak-pin allowance had been granted because `conformance/sdk-vertical/**` did not exist yet; it does now (39 cases × 7 tiers of absolute compiler↔SDK pins), so a strong pin is available to every wire-format change. `conformance/scripts/__tests__/wire-format-pr-audit.test.ts` carries the replay as a named regression (`bd7ec284 (the incident this gate exists for)`).
 
 **Before you push a change to any wire-format path, do one of these:**
 
-1. **Move a pinned byte artifact** (preferred) — `conformance/tests/<fixture>/expected-script.hex`, `conformance/sdk-output/tests/*/expected-*.hex`, `conformance/sdk-vertical/cases/*/expected-*`, `conformance/anf-interpreter/expected*/*.json`, `conformance/sdk-bip143/fixtures.json`, `conformance/sdk-multi-contract/vectors.json` (the TS multi-contract call vector), `conformance/sdk-wots-plus-wallet/fixture.json` (the cross-SDK WOTS+ wallet helper fixture, which also covers the finalize late-argument path), or a `conformance/witnesses/real-crypto/*.json` witness. If no existing fixture exercises the value class you changed, **add one**. "No fixture covers it" is the hole, not the excuse — that is precisely why the 1-byte OP_N-range ByteString state bug shipped.
+1. **Move a pinned byte artifact** (preferred) — `conformance/tests/<fixture>/expected-script.hex`, `conformance/sdk-output/tests/*/expected-*.hex`, `conformance/sdk-vertical/cases/*/expected-*`, `conformance/anf-interpreter/expected*/*.json`, `conformance/sdk-bip143/fixtures.json`, `conformance/sdk-multi-contract/vectors.json` (the TS multi-contract call vector), `conformance/sdk-wots-plus-wallet/fixture.json` (the cross-SDK WOTS+ wallet helper fixture, which also covers the finalize late-argument path), `conformance/sdk-call/terminal-call.json` (the cross-SDK terminal-call vector; it counts only when its recorded transactions move, and only for changes limited to the seven SDK contract files, see `PIN_PATH_SCOPE`), `conformance/sdk-call/preimage-param-call.json` (the cross-SDK vector for a `SigHashPreimage` param of a contract without mutable state; same limits), `conformance/sdk-call/merge-null-args.json` (the cross-SDK vector for null per-input args of a merge; same limits), `conformance/sdk-call/outputs-then-call.json` (the cross-SDK vector for the call after a call with `outputs`; same limits), `conformance/sdk-call/array-outputs-then-call.json` (the same for a `FixedArray` state field; same limits), `conformance/sdk-call/change-pkh.json` (the cross-SDK vector for a `changeAddress` given as a pubkey hash; it counts only when its recorded transactions move, and only for the Zig call builder `sdk_call.zig`), `conformance/negatives/f0408-asm-pubkey-width-gate.json` (the seven-compiler vector for the `PubKey` width gate in contracts with `asm()`; it counts only when a recorded script moves, and only for changes limited to the seven stack lowerers), `conformance/negatives/f0987-raw-script-multi-output.json` (the same for a `raw_script` with several outputs; same limits), `conformance/negatives/f0529-public-constructor.json` (the same for an `--ir` constructor marked public; same limits), `conformance/negatives/f0290-artifact-big-int.json` (the seven-compiler vector for integers past 2^53 - 1 in the artifact; it counts only when a recorded JSON text moves, and only for `compilers/zig/src/codegen/emit.zig`), or a `conformance/witnesses/real-crypto/*.json` witness. If no existing fixture exercises the value class you changed, **add one**. "No fixture covers it" is the hole, not the excuse — that is precisely why the 1-byte OP_N-range ByteString state bug shipped.
 2. **Add a cross-component pin** for the primitive you touched — a byte comparison against the **other** implementation of the format (compiler ↔ SDK, or SDK ↔ peer SDK). Never `deserialize(serialize(x)) === x` alone; see the plan's design principle P3. A tier-local unit test is recorded as a **weak pin** and named in the report, but it does **not** satisfy the gate on its own — write it *and* move a strong pin.
 3. **Record an explicit, dated `UNCOVERED`** — strongly discouraged for wire format. Add an entry to `conformance/wire-format-exceptions.json`:
 
@@ -743,7 +748,7 @@ The rule is applied **per wire family**: every family that moved needs a strong 
 | `bip143-sighash-preimage` | Hand-rolled BIP-143 signing-preimage serialization (Rust/Python/Ruby/Java) |
 | `state-framing-stack-lower` | `OP_RETURN` / P2PKH output framing + `addOutput` ordering — emitted by **anf-lower** as well as stack-lower |
 | `sdk-anf-interpreter` | Off-chain ANF interpreters: post-state values + the output order `hash256(outputs)` binds |
-| `sdk-transaction-assembly` | Continuation-output list assembly done outside the per-tier contract module (Zig `sdk_call.zig`); unmapped, so it fails closed |
+| `sdk-transaction-assembly` | Continuation-output list assembly done outside the per-tier contract module (Zig `sdk_call.zig`); pinned by `sdk-call/change-pkh.json` |
 | `java-deploy-builder` | Java `TransactionBuilder`: the deployed locking script incl. its initial state section (pinned by sdk-output: the Java driver deploys every plain fixture through `buildDeployTransaction`), + the static call builder's `codePart ‖ 6a ‖ state` continuation (no pin executes that part) |
 | `sdk-multi-contract-assembly` | TS multi-contract per-input unlocking-script layout (`multi-contract.ts`), pinned by `sdk-multi-contract/vectors.json` (reassembled and replayed on `Spend`) |
 
@@ -924,15 +929,20 @@ The suite currently contains **104 fixtures** under `tests/` — that directory 
 `script_execution_test.go` compiles a curated set of contract families to their
 **fold-ON deployed bytes** (the compiler default), builds a valid spend witness,
 and executes the unlocking+locking scripts through the go-sdk Bitcoin Script
-interpreter. Every contract family also ships adversarial **near-miss** witnesses
-(wrong key, wrong state, tampered signature, off-curve point) that MUST fail.
+interpreter. **Near-miss** witnesses that MUST fail exist for some families only:
+for example P2PKH (wrong key), Stateful (wrong state), the WOTS+ and SLH-DSA
+verifiers (tampered signature, wrong message), and the SHA-256 and
+`blake3Compress` hashes (wrong expected digest). `boolean-logic`, `if-else`,
+`bounded-loop`, `asm-raw-script` and `blake3Hash` are accept-only, as are most
+of the `ec-primitives` methods (only `checkX` and `checkAdd` have a reject);
+there is no off-curve point case.
 Gated in CI by the `Script Execution Oracle` job. It is a curated family list
 (not a completeness gate over every fixture); the TS `witnesses/differential.test.ts`
 ScriptVM also executes fold-ON bytes against a script engine.
 
-### SDK-output conformance (89 fixtures, 7 SDKs)
+### SDK-output conformance (92 fixtures, 7 SDKs)
 
-`sdk-output/tests/` contains 89 fixtures (one `input.json` + one
+`sdk-output/tests/` contains 92 fixtures (one `input.json` + one
 `expected-locking.hex` per directory). The runner in `sdk-output/runner/sdk-runner.ts`
 compiles each fixture through all seven SDK tools in `sdk-output/tools/` (TypeScript,
 Go, Python, Ruby, Rust, Zig, Java) and asserts byte-identical locking-script hex

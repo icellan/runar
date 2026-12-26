@@ -4094,6 +4094,186 @@
       "reviewer": "fix-session: F-0712 verifyWOTS; independent review: remediation/reviews/F-0712.md (Fable)",
       "date": "2026-12-20",
       "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/terminal-call.json",
+      "sha256": "fdda9816a751fdb521636314268bfbeb2db43a248f23911acaaa66ffa640e044",
+      "verified-against": "second-implementation",
+      "reason": "F-1345: NEW cross-SDK call vector, no existing golden moved (shared vector chosen by the user, 2026-12-22). A terminal stateful method (TerminalVault.burn) called without terminalOutputs, once with a wallet UTXO and once without; stamped by the TS SDK's prepareCall()/call() via conformance/sdk-call/generate-terminal-call.ts (--check reproduces it). Oracles actually run: conformance/sdk-call/terminal-call.test.ts runs every input on the real @bsv/sdk Spend, rejects the contract input when the output value changes, and requires a hand-written P2PKH script as the only output, holding the input value minus the fee; the Go, Rust, Python, Ruby and Java SDKs reproduce the sighash and the whole broadcast tx byte for byte. The Zig test reads the same file but was not compiled or run (host Zig 0.17.1), only read and passed through zig ast-check.",
+      "reviewer": "fix-session: F-1345 terminal calls; independent review: remediation/reviews/F-1345.md (Fable)",
+      "date": "2026-12-22",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/preimage-param-call.json",
+      "sha256": "c956a1db5406df0ce56ef9f663f264ad9af01c2c7b95b0838a494196e9aa29a1",
+      "verified-against": "second-implementation",
+      "reason": "F-0262: NEW cross-SDK call vector, no existing golden moved (new vector approved by the user). Methods of a contract without mutable state whose ABI carries a SigHashPreimage param: CovenantVault.spend with the covenant's own output, and TwoClaims.claim / claimWith; stamped by the TS SDK's call() and prepareCall() + finalizeCall() via conformance/sdk-call/generate-preimage-param-call.ts (--check reproduces it). Oracles actually run: conformance/sdk-call/preimage-param-call.test.ts runs every input on the real @bsv/sdk Spend, and rejects the contract input when an output value changes, when the preimage is OP_0 and when the selector is missing; the Go, Rust, Python and Ruby SDKs reproduce the prepared and broadcast txs byte for byte, and so does Java, except that Java's call() for CovenantVault signs another digest (open defect; its finalizeCall reproduces the tx). The recorded sighash of covenantSpend is computed by @bsv/sdk over the whole script, because PreparedCall.sighash of those five SDKs and of TS is not the digest that script checks. The Zig SDK reproduces everything in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run.",
+      "reviewer": "fix-session: F-0262 preimage params; independent review: remediation/reviews/group-hardfund25.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/merge-null-args.json",
+      "sha256": "9863d71598cf182555495bdfec28ddc98901f57e8bd378cc140d66cd674e268e",
+      "verified-against": "second-implementation",
+      "reason": "F-0463: NEW cross-SDK call vector, no existing golden moved (new vector approved by the user). TwoKeyMerge.merge spends two contract UTXOs, with a null Sig and a null second PubKey in the primary args and in additionalContractInputArgs; stamped by the TS SDK's call() and prepareCall() + finalizeCall() via conformance/sdk-call/generate-merge-null-args.ts (--check reproduces it). Oracles actually run: MockProvider refused the transaction the pre-fix TS SDK built (input 1, OP_EQUALVERIFY: it pushed the first PubKey param as owner); conformance/sdk-call/merge-null-args.test.ts runs every input on the real @bsv/sdk Spend, and rejects the second contract input when its owner is the first PubKey param, when its signature is a zero placeholder and when it carries input 0's signature; the Go, Rust, Python, Ruby and Java SDKs reproduce the prepared sighash and the broadcast tx byte for byte without code changes. The Zig SDK's call() reproduces the broadcast tx after its own fix in the same commit, in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run, and Zig's prepareCall refuses per-input args (N-277).",
+      "reviewer": "fix-session: F-0463 null per-input args; independent review: remediation/reviews/group-vec25.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-output/tests/state-initializer-above-2p53/expected-locking.hex",
+      "sha256": "5461c71bbbbbc39c488624d26ee81ab150a83ffbcd2de4569ecee75949de5daa",
+      "verified-against": "second-implementation",
+      "reason": "F-0447 (CL-BUG-288): NEW cross-SDK fixture state-initializer-above-2p53 (new fixture approved by the user), no existing golden moved. StateInitializerAbove2p53 declares bigint state initializers that a double cannot hold: a = 2^60 + 1, b = -(2^53 + 1) and a FixedArray [2^53 + 1, -(2^63 - 1)], written as \"...n\" strings by the TS compiler. Artifact generated by sdk-output/generate-inputs.ts; golden written by sdk-output/runner/sdk-runner.ts --update-golden from the TS tier. Verified against: (1) a second implementation: the Go, Rust, Python, Ruby and Java SDK tools, built from the same tree, each produce the byte-identical locking script; the Zig SDK does too, in a scratch copy adapted to the host's Zig 0.17.1 (the pinned 0.16.0 was not run); (2) by hand: the golden equals the artifact script (no constructor slots) followed by 6a and the sign-magnitude LE words 0100000000000010, 0100000000002080, 0100000000002000, ffffffffffffffff. packages/runar-go/sdk_f0447_shared_vector_test.go also requires these bytes from the same artifact with bare JSON numbers; the Go SDK before F-0447 fails it.",
+      "reviewer": "fix-session: F-0447 initial values above 2^53; independent review: remediation/reviews/group-vec25.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-output/tests/branch-three-outputs/expected-locking.hex",
+      "sha256": "227806f6b9fe02a06b7e08b4c2028128bd651222c4831bd9cf85d316c4113c7d",
+      "verified-against": "second-implementation",
+      "reason": "F-0251 (CL-BUG-072): NEW cross-SDK fixture branch-three-outputs (new vectors are covered by a standing user approval), no existing golden moved. BranchThreeOutputs has an if arm that emits two state outputs and a data output, the shape whose joining temporaries the ANF lowering of all seven compilers named twice, so the --ir routes and the Go source route refused it. Artifact generated by sdk-output/generate-inputs.ts; golden written by sdk-output/runner/sdk-runner.ts --update-golden from the TS tier. Verified against: (1) second implementations: the Go, Rust, Python, Ruby and Java SDK tools each produce the byte-identical locking script, and conformance/negatives/f0251-source-and-ir-routes-agree-parity.test.ts requires the artifact script (sha256 389ddb62...) from the source route and the --ir route of the TS, Go, Rust, Python, Ruby and Java compilers; (2) execution: conformance/sdk-call/branch-three-outputs.test.ts spends the pinned script on @bsv/sdk Spend, which accepts the declared outputs of both arms and refuses seven changed output sets. The fix changes binding names only: the TS, Rust, Python, Ruby and Java source routes gave this script before it. Zig 0.16.0 was not run, neither the SDK nor the compiler.",
+      "reviewer": "fix-session: F-0251 branch output temporaries; independent review: remediation/reviews/group-emit26.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/helper-bytes-probe.json",
+      "sha256": "b698db3f9a40798249c66b9d7236bdde65d000af9fe25ed4bec31a50c95edf27",
+      "verified-against": "second-implementation",
+      "reason": "F-0202: NEW cross-SDK ANF-interpreter vector, no existing golden moved (new vectors approved by the user). programs/HelperBytesProbe.runar.ts writes orFive(n << 8n) to intoHelper and shiftByte(n) | 5n to outOfHelper, with n = 2, so a shifted number that is not minimally encoded (the byte 00) crosses a private helper once as an argument and once as a return value before a bitwise OR reads its bytes. The golden (5 and 5) was written by hand from the script's byte rules (00 | 05 = 05), not from an interpreter, and is checked against an independent authority: cross-interpreter.test.ts's script oracle compiles the contract, spends it on the real @bsv/sdk Spend and the state decoded from the continuation equals this golden. The TS reference and the Go, Python, Ruby, Rust and Java drivers (Rust and Java rebuilt from this tree) print the same state in lenient and strict mode; before the fix the Go, Python and Ruby drivers refused the call with 'OP_OR: operands must be same length'. The pre-fix Rust and Java interpreters were not run on this vector (their unit tests refused the same pattern before the fix). The Zig driver was not rebuilt (host Zig 0.17.1); the Zig arm was checked by reading and zig ast-check only.",
+      "reviewer": "fix-session: F-0202 helper raw bytes; independent review: remediation/reviews/group-anfsdk26.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/helper-bytes-probe.json",
+      "sha256": "b698db3f9a40798249c66b9d7236bdde65d000af9fe25ed4bec31a50c95edf27",
+      "verified-against": "second-implementation",
+      "reason": "F-0202: NEW cross-SDK ANF-interpreter vector, no existing golden moved (new vectors approved by the user). programs/HelperBytesProbe.runar.ts writes orFive(n << 8n) to intoHelper and shiftByte(n) | 5n to outOfHelper, with n = 2, so a shifted number that is not minimally encoded (the byte 00) crosses a private helper once as an argument and once as a return value before a bitwise OR reads its bytes. The golden (5 and 5) was written by hand from the script's byte rules (00 | 05 = 05), not from an interpreter, and is checked against an independent authority: cross-interpreter.test.ts's script oracle compiles the contract, spends it on the real @bsv/sdk Spend and the state decoded from the continuation equals this golden. The TS reference and the Go, Python, Ruby, Rust and Java drivers (Rust and Java rebuilt from this tree) print the same state in lenient and strict mode; before the fix the Go, Python and Ruby drivers refused the call with 'OP_OR: operands must be same length'. The pre-fix Rust and Java interpreters were not run on this vector (their unit tests refused the same pattern before the fix). The Zig driver was not rebuilt (host Zig 0.17.1); the Zig arm was checked by reading and zig ast-check only.",
+      "reviewer": "fix-session: F-0202 helper raw bytes; independent review: remediation/reviews/group-anfsdk26.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/outputs-then-call.json",
+      "sha256": "ebccb94f87a6f55231237d19a8a70ac75b6b46583db2642a22a2e899880ad2f8",
+      "verified-against": "second-implementation",
+      "reason": "F-0448: NEW cross-SDK call vector, no existing golden moved (new vectors approved by the user). Splitter.split emits two continuations, whose states the caller names in CallOptions.outputs (6 and 105, from 5); Splitter.inc is then called without options on the same contract object and must write 7, the successor of the first continuation. Stamped by the TS SDK's call() and prepareCall() + finalizeCall() via conformance/sdk-call/generate-outputs-then-call.ts (--check reproduces it). Oracles actually run: MockProvider (Spend) refused the inc transaction the pre-fix TS SDK built, which wrote the successor of the state from before the split; conformance/sdk-call/outputs-then-call.test.ts runs every input of both transactions on the real @bsv/sdk Spend; the Go, Rust, Python, Ruby and Java SDKs reproduce the prepared and broadcast bytes of both calls after the fix in the same commit and failed the vector before it. Go, Rust, Python and Ruby also reproduce the sighash; the Java prepareCall returns digests for Sig params only, and these methods have none. The Zig SDK needed no change by reading. Its replay test sends split through call() only, because the Zig prepareCall does not carry CallOptions.outputs and refuses a method with two continuations; inc goes through call() and prepareCall() + finalizeCall(). That test was only put through zig ast-check, not compiled or run (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0448 outputs state tracking; independent review: remediation/reviews/group-anfsdk26.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-output/tests/state-nested-fixed-array/expected-locking.hex",
+      "sha256": "cca19072a0f5af5027be90d1b1b1843506dce17aa511936d8ba135eb2c847349",
+      "verified-against": "second-implementation",
+      "reason": "F-0450: NEW cross-SDK fixture state-nested-fixed-array (new vectors approved by the user), no existing golden moved. NestedFixedArrayState declares grid: FixedArray<FixedArray<bigint, 3>, 2> = [[1, 2, 3], [4, 5, 6]] followed by after = 7; no sdk-output fixture held a nested FixedArray before. Artifact generated by sdk-output/generate-inputs.ts. The golden was written by hand, not by an SDK: the artifact script (no constructor slots) followed by 6a and the seven words 1 to 7 as 8-byte little-endian numbers, row by row. Second implementations: the TypeScript, Go, Rust, Python, Ruby and Java SDK tools, run by sdk-output/runner/sdk-runner.ts on the tree with the F-0450 shape check, each produce it byte for byte. packages/runar-go/sdk_f0450_fixed_array_shape_test.go also requires these bytes when the grid is a typed Go slice, which the Go SDK before F-0450 refused, and requires a refusal when the row boundary moves. The Zig SDK tool was not built or run (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0450 FixedArray shapes; independent review: remediation/reviews/group-anfsdk26.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/array-outputs-then-call.json",
+      "sha256": "62012fc9e5ccd8a24084865bf70151fdd21ee20ccb5736fab92fe439236897e7",
+      "verified-against": "second-implementation",
+      "reason": "F-0448: NEW cross-SDK call vector, no existing golden moved (new vectors approved by the user). GridBump.bump adds 1 to the first element of a FixedArray<bigint, 2>, from [1, 2]. It is called three times on one contract object: without options, with CallOptions.outputs naming [3, 2], and without options again, which must write [4, 2], the successor of the given grid. Stamped by the TS SDK's call() and prepareCall() + finalizeCall() via conformance/sdk-call/generate-array-outputs-then-call.ts (--check reproduces it). Oracles actually run: MockProvider (Spend) refused the third transaction the pre-fix TS SDK built, which wrote the successor of the grid from before the second call; conformance/sdk-call/array-outputs-then-call.test.ts runs every input of the three transactions on the real @bsv/sdk Spend; the Go, Rust, Python, Ruby and Java SDKs reproduce the prepared and broadcast bytes of all three calls after the fix in the same commit. Go, Rust, Python and Ruby failed the vector before it and also reproduce the sighash. Java already reproduced it through outputs and failed the same bytes through newState; its prepareCall returns digests for Sig params only, and this method has none. The Zig SDK needed no change by reading; its replay test uses call() only and was only put through zig ast-check, not compiled or run (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0448 outputs state tracking; independent review: remediation/reviews/group-anfsdk26.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/negatives/f0408-asm-pubkey-width-gate.json",
+      "sha256": "5b3c90b16ef63113abb661d847cc4c632676a2c42dfbb8b7ada7276a7abc4558",
+      "verified-against": "second-implementation",
+      "reason": "F-0408: NEW compiler vector, no existing golden moved (new vector approved by the user). Seven UnsafeSmartContract sources with a PubKey parameter and asm(). The scripts were written by hand from the width-gate rule (OP_SIZE 0x21 OP_NUMEQUALVERIFY OP_DROP on a copy of the key at method entry, before the body bytes the compiler already emitted) and no compiler stamps them. Oracles actually run: conformance/negatives/f0408-asm-pubkey-width-gate-parity.test.ts requires the TS, Go, Rust, Python, Ruby and Java compilers to emit them from source and from the ANF of that source on --ir, and runs five of the seven on the real @bsv/sdk Spend, which accepts a 33-byte key and refuses a longer or shorter one; the two contracts with checkSig are compared as bytes only. Before the fix Spend accepted the 34-byte key. The Zig compiler was not run: the host has Zig 0.17.1 and the build needs the pinned 0.16.0.",
+      "reviewer": "fix-session: F-0408 asm key gate; independent review: remediation/reviews/group-tsparse26.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/bytestring-eq-case.json",
+      "sha256": "dae561abddd01f8640be7a621940e5de281f9ba1af7f7346c347fce7bc748379",
+      "verified-against": "differential-oracle",
+      "reason": "F-0626: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/ByteStringEqCase.runar.ts compares caller ByteStrings with a stored one: same = \"ABCD\" and other = \"ABCE\" against want = \"abcd\". The golden (hits 1, misses 1) was written by hand from OP_EQUAL's byte semantics, not from an interpreter; every SDK interpreter compared the hex text and failed it before the fix. The input carries a scriptOracle block, so cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and compares the decoded continuation state with the lenient golden, whose state is identical to the strict one. The TS, Go, Python, Rust, Ruby and Java drivers reproduce it. The Zig driver was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0626 ByteString equality; independent review: remediation/reviews/group-fund28.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/bytestring-eq-case.json",
+      "sha256": "dae561abddd01f8640be7a621940e5de281f9ba1af7f7346c347fce7bc748379",
+      "verified-against": "differential-oracle",
+      "reason": "F-0626: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/ByteStringEqCase.runar.ts compares caller ByteStrings with a stored one: same = \"ABCD\" and other = \"ABCE\" against want = \"abcd\". The golden (hits 1, misses 1, and the assert passes) was written by hand from OP_EQUAL's byte semantics, not from an interpreter; every SDK interpreter compared the hex text and failed it before the fix. The input carries a scriptOracle block, so cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and compares the decoded continuation state with the lenient golden, whose state is identical to the strict one. The TS, Go, Python, Rust, Ruby and Java drivers reproduce it. The Zig driver was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0626 ByteString equality; independent review: remediation/reviews/group-fund28.md (Fable)",
+      "date": "2026-12-23",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/negatives/f0987-raw-script-multi-output.json",
+      "sha256": "d6a2aa6fa9174fcb3d4dc3f4634ce9a39aa6bb15a6e60573a163a053cc252f1c",
+      "verified-against": "second-implementation",
+      "reason": "F-0987: NEW compiler vector, no existing golden moved. One UnsafeSmartContract source and three --ir programs in which a raw_script leaves two or three values on the stack, two of them with a constant named like the first output. The scripts were recorded from the TypeScript compiler and no tool restamps them. Oracles actually run: conformance/negatives/f0987-raw-script-multi-output-parity.test.ts requires the TS, Go, Rust, Python, Ruby and Java compilers to emit them on --ir (and from source for the first), and runs every script on the real @bsv/sdk Spend with hand-computed accepted and refused values. A Zig binary built before the fix emits other bytes for the two cases with the constant. The current Zig source was not run: the host has Zig 0.17.1 and the build needs the pinned 0.16.0.",
+      "reviewer": "fix-session: fund28 F-0987 raw_script output names; independent review: remediation/reviews/group-fund28.md (Fable)",
+      "date": "2026-12-24",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/negatives/f0529-public-constructor.json",
+      "sha256": "ce0b9da5a89412d6a37cf18243eac35920a29ce1d68cf7ffe436210cfa4e7cc1",
+      "verified-against": "second-implementation",
+      "reason": "F-0529 follow-up: NEW compiler vector, no existing golden moved. Three --ir programs taken from the arithmetic and multi-method fixtures with the constructor marked isPublic:true, two of them with assert(true) appended to the constructor. Each script is copied from the fixture's expected-script.hex, not stamped, because the constructor is no spend method and its flag must change nothing. Oracles actually run: conformance/negatives/f0529-public-constructor-parity.test.ts requires the TS, Go, Rust, Python, Ruby and Java compilers to emit them on --ir, and runs them on the real @bsv/sdk Spend. A Zig binary built on 2026-12-11 emits an extra dispatch arm for all three, and Spend accepts a key-less spend of the two whose constructor ends with an assert. The current Zig source was not run: the host has Zig 0.17.1 and the build needs the pinned 0.16.0.",
+      "reviewer": "fix-session: zigfu F-0529 public constructor; independent review: remediation/reviews/group-zigfu.md (Fable)",
+      "date": "2026-12-24",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/sdk-call/change-pkh.json",
+      "sha256": "d19920c9ed708355c0e41a3afb9e9cc686c9aa5de739d2276452467966186184",
+      "verified-against": "second-implementation",
+      "reason": "F-0392: NEW cross-SDK call vector, no existing golden moved. Two calls whose changeAddress is a 40-hex pubkey hash that is not the signer's: MergeCounter.increment, a stateful call that names the same key in changePubKey, and P2PKH.unlock, a stateless one. Stamped by the TS SDK's prepareCall() and call() via conformance/sdk-call/generate-change-pkh.ts (--check reproduces it), which also requires the Base58Check address of the same key to give the same transactions. Oracles actually run: conformance/sdk-call/change-pkh.test.ts runs every input of both transactions on the real @bsv/sdk Spend and checks that the last output pays the hash; packages/runar-go/sdk_f0392_change_pkh_test.go reproduces the prepared tx, sighash and broadcast tx of both. The Rust, Python, Ruby and Java SDKs were not run on it. The Zig SDK, whose fix this vector pins, was only put through zig ast-check, not compiled or run (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: zigfu F-0392 change address; independent review: remediation/reviews/group-zigfu.md (Fable)",
+      "date": "2026-12-24",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/negatives/f0290-artifact-big-int.json",
+      "sha256": "8f0752c864801598691fe3e486fd3897bd00d92d72a1c5ebfc001a35c32aa355",
+      "verified-against": "second-implementation",
+      "reason": "F-0290 follow-up: NEW compiler vector, no existing golden moved. One StatefulSmartContract whose literals lie on both sides of 2^53 - 1 and 2^127, and the JSON text the artifact must hold for each. The texts and states were written by hand from the source literals, not stamped by a compiler. Oracles actually run: conformance/negatives/f0290-artifact-big-int-parity.test.ts requires the TS, Go, Rust, Python, Ruby and Java compilers to write the method constants as recorded and the TS SDK to compute the recorded next state from each artifact; TS, Rust and Java also write the initial values as recorded. Go, Python and Ruby write an initial value past 2^53 - 1 as a bare number, which the test lists as a known gap. A Zig binary built on 2026-12-11 writes bare numbers and the TS SDK computes a wrong next state from them. The current Zig source passes in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run.",
+      "reviewer": "fix-session: fund31 F-0290 artifact integers; independent review: remediation/reviews/group-fund31.md (Fable)",
+      "date": "2026-12-24",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/negatives/f0290-initial-value-shapes.json",
+      "sha256": "78475480a05d390924251f5fbc84d20e60bda1f5493736093f00f9fd83a03f7a",
+      "verified-against": "second-implementation",
+      "reason": "F-0290: NEW compiler vector, no existing golden moved. One StatefulSmartContract with a readonly integer past 2^53 - 1, one past 128 bits, a ByteString of decimal digits, a boolean and a nested FixedArray, and the JSON text of each initial value. The texts were written by hand from the source literals, not stamped by a compiler. Oracles actually run: conformance/negatives/f0290-artifact-big-int-parity.test.ts requires all seven compilers to write the texts in the artifact and in --emit-ir, and to give the same script and texts from that IR and from the same IR with bare numbers. TS, Rust (source path) and Java already wrote them; Go, Python and Ruby did not before this change, nor did Rust from bare IR numbers. The Zig rows pass with the current source in a scratch copy adapted to the host's Zig 0.17.1; the pinned 0.16.0 was not run. Known gap, held by the test: Zig writes no initialValue for a FixedArray in stateFields.",
+      "reviewer": "fix-session: F-0290 initial values; independent review: remediation/reviews/group-initval.md (Fable); Zig not verified locally",
+      "date": "2026-12-24",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected/initial-value-consts.json",
+      "sha256": "ef96c318777f6e3636b44c687f451579cd435da9e7f0b352e1ead328727d867f",
+      "verified-against": "differential-oracle",
+      "reason": "F-0290: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/InitialValueConsts.runar.ts uses readonly properties with compile-time values past 2^53 - 1 with each other (>, +, unary -, &, ^, <<), so an interpreter must read them from the quoted initialValue in the ANF. The golden was written by hand from the literals and the script's byte rules, not from an interpreter. The input carries a scriptOracle block: cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and the decoded continuation state equals the lenient golden. Before the fix the TS, Python and Ruby interpreters refused the call ('>' on ByteString operands). The TS SDK and the Go, Python, Ruby, Rust and Java drivers reproduce it; the Java driver was built from this tree. The Zig driver binary of 2026-12-07 reproduces it too, but was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0290 initial values; independent review: remediation/reviews/group-initval.md (Fable); Zig not verified locally",
+      "date": "2026-12-24",
+      "review-status": "reviewed"
+    },
+    {
+      "path": "conformance/anf-interpreter/expected-strict/initial-value-consts.json",
+      "sha256": "ef96c318777f6e3636b44c687f451579cd435da9e7f0b352e1ead328727d867f",
+      "verified-against": "differential-oracle",
+      "reason": "F-0290: NEW cross-SDK ANF-interpreter vector, no existing golden moved. programs/InitialValueConsts.runar.ts uses readonly properties with compile-time values past 2^53 - 1 with each other (>, +, unary -, &, ^, <<), so an interpreter must read them from the quoted initialValue in the ANF. The golden was written by hand from the literals and the script's byte rules, not from an interpreter. The input carries a scriptOracle block: cross-interpreter.test.ts spends the compiled contract on the real @bsv/sdk Spend with real secp256k1 and the decoded continuation state equals the lenient golden, whose state is identical to this strict one. Before the fix the TS, Python and Ruby interpreters refused the call ('>' on ByteString operands). The TS SDK and the Go, Python, Ruby, Rust and Java drivers reproduce it; the Java driver was built from this tree. The Zig driver binary of 2026-12-07 reproduces it too, but was not rebuilt (host Zig 0.17.1, pinned 0.16.0).",
+      "reviewer": "fix-session: F-0290 initial values; independent review: remediation/reviews/group-initval.md (Fable); Zig not verified locally",
+      "date": "2026-12-24",
+      "review-status": "reviewed"
     }
   ]
 }

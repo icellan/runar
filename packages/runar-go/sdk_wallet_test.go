@@ -158,8 +158,9 @@ func TestWalletProvider_GetRawTransaction_Cached(t *testing.T) {
 	wp := NewWalletProvider(WalletProviderOptions{
 		Wallet: newMockWalletClient(""),
 	})
-	txid := strings.Repeat("ab", 32)
 	rawHex := "0100000001" + strings.Repeat("00", 100)
+	// F-0584: a cached tx must hash to its txid, so the key is the real one.
+	txid := "6bdf2a53a16f31c0a319915bb52d90dfda7f78dd37a5785196f52371ff83d4ef"
 
 	wp.mu.Lock()
 	wp.txCache[txid] = rawHex

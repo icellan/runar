@@ -1,0 +1,565 @@
+{
+  "contractName": "ByteStringEqCase",
+  "methods": [
+    {
+      "body": [
+        {
+          "name": "t0",
+          "value": {
+            "kind": "load_prop",
+            "name": "want"
+          }
+        },
+        {
+          "name": "t1",
+          "value": {
+            "kind": "load_prop",
+            "name": "hits"
+          }
+        },
+        {
+          "name": "t2",
+          "value": {
+            "kind": "load_prop",
+            "name": "misses"
+          }
+        },
+        {
+          "name": "t3",
+          "value": {
+            "args": [
+              "t0",
+              "t1",
+              "t2"
+            ],
+            "func": "super",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t4",
+          "value": {
+            "kind": "load_prop",
+            "name": "want"
+          }
+        },
+        {
+          "name": "t5",
+          "value": {
+            "kind": "update_prop",
+            "name": "want",
+            "value": "t4"
+          }
+        },
+        {
+          "name": "t6",
+          "value": {
+            "kind": "load_prop",
+            "name": "hits"
+          }
+        },
+        {
+          "name": "t7",
+          "value": {
+            "kind": "update_prop",
+            "name": "hits",
+            "value": "t6"
+          }
+        },
+        {
+          "name": "t8",
+          "value": {
+            "kind": "load_prop",
+            "name": "misses"
+          }
+        },
+        {
+          "name": "t9",
+          "value": {
+            "kind": "update_prop",
+            "name": "misses",
+            "value": "t8"
+          }
+        }
+      ],
+      "isPublic": false,
+      "name": "constructor",
+      "params": [
+        {
+          "name": "want",
+          "type": "ByteString"
+        },
+        {
+          "name": "hits",
+          "type": "bigint"
+        },
+        {
+          "name": "misses",
+          "type": "bigint"
+        }
+      ]
+    },
+    {
+      "body": [
+        {
+          "name": "t0",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t1",
+          "value": {
+            "kind": "check_preimage",
+            "preimage": "t0",
+            "sighashFlag": 67
+          }
+        },
+        {
+          "name": "t2",
+          "value": {
+            "kind": "assert",
+            "value": "t1"
+          }
+        },
+        {
+          "name": "t3",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t4",
+          "value": {
+            "args": [
+              "t3"
+            ],
+            "func": "extractSigHashType",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t5",
+          "value": {
+            "kind": "load_const",
+            "value": 67
+          }
+        },
+        {
+          "name": "t6",
+          "value": {
+            "kind": "bin_op",
+            "left": "t4",
+            "op": "===",
+            "right": "t5"
+          }
+        },
+        {
+          "name": "t7",
+          "value": {
+            "kind": "assert",
+            "value": "t6"
+          }
+        },
+        {
+          "name": "t8",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t9",
+          "value": {
+            "kind": "deserialize_state",
+            "preimage": "t8"
+          }
+        },
+        {
+          "name": "t10",
+          "value": {
+            "kind": "load_param",
+            "name": "same"
+          }
+        },
+        {
+          "name": "t11",
+          "value": {
+            "kind": "load_prop",
+            "name": "want"
+          }
+        },
+        {
+          "name": "t12",
+          "value": {
+            "kind": "bin_op",
+            "left": "t10",
+            "op": "===",
+            "result_type": "bytes",
+            "right": "t11"
+          }
+        },
+        {
+          "name": "t17",
+          "value": {
+            "cond": "t12",
+            "else": [],
+            "kind": "if",
+            "then": [
+              {
+                "name": "t13",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "hits"
+                }
+              },
+              {
+                "name": "t14",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t15",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "t13",
+                  "op": "+",
+                  "right": "t14"
+                }
+              },
+              {
+                "name": "t16",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "hits",
+                  "value": "t15"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "t18",
+          "value": {
+            "kind": "load_param",
+            "name": "same"
+          }
+        },
+        {
+          "name": "t19",
+          "value": {
+            "kind": "load_prop",
+            "name": "want"
+          }
+        },
+        {
+          "name": "t20",
+          "value": {
+            "kind": "bin_op",
+            "left": "t18",
+            "op": "!==",
+            "result_type": "bytes",
+            "right": "t19"
+          }
+        },
+        {
+          "name": "t25",
+          "value": {
+            "cond": "t20",
+            "else": [],
+            "kind": "if",
+            "then": [
+              {
+                "name": "t21",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "misses"
+                }
+              },
+              {
+                "name": "t22",
+                "value": {
+                  "kind": "load_const",
+                  "value": 10
+                }
+              },
+              {
+                "name": "t23",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "t21",
+                  "op": "+",
+                  "right": "t22"
+                }
+              },
+              {
+                "name": "t24",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "misses",
+                  "value": "t23"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "t26",
+          "value": {
+            "kind": "load_param",
+            "name": "other"
+          }
+        },
+        {
+          "name": "t27",
+          "value": {
+            "kind": "load_prop",
+            "name": "want"
+          }
+        },
+        {
+          "name": "t28",
+          "value": {
+            "kind": "bin_op",
+            "left": "t26",
+            "op": "!==",
+            "result_type": "bytes",
+            "right": "t27"
+          }
+        },
+        {
+          "name": "t33",
+          "value": {
+            "cond": "t28",
+            "else": [],
+            "kind": "if",
+            "then": [
+              {
+                "name": "t29",
+                "value": {
+                  "kind": "load_prop",
+                  "name": "misses"
+                }
+              },
+              {
+                "name": "t30",
+                "value": {
+                  "kind": "load_const",
+                  "value": 1
+                }
+              },
+              {
+                "name": "t31",
+                "value": {
+                  "kind": "bin_op",
+                  "left": "t29",
+                  "op": "+",
+                  "right": "t30"
+                }
+              },
+              {
+                "name": "t32",
+                "value": {
+                  "kind": "update_prop",
+                  "name": "misses",
+                  "value": "t31"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "t34",
+          "value": {
+            "kind": "load_param",
+            "name": "same"
+          }
+        },
+        {
+          "name": "t35",
+          "value": {
+            "kind": "load_prop",
+            "name": "want"
+          }
+        },
+        {
+          "name": "t36",
+          "value": {
+            "kind": "bin_op",
+            "left": "t34",
+            "op": "===",
+            "result_type": "bytes",
+            "right": "t35"
+          }
+        },
+        {
+          "name": "t37",
+          "value": {
+            "kind": "assert",
+            "value": "t36"
+          }
+        },
+        {
+          "name": "t38",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t39",
+          "value": {
+            "args": [
+              "t38"
+            ],
+            "func": "extractAmount",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t40",
+          "value": {
+            "kind": "load_param",
+            "name": "_newAmount"
+          }
+        },
+        {
+          "name": "t41",
+          "value": {
+            "kind": "bin_op",
+            "left": "t40",
+            "op": ">=",
+            "right": "t39"
+          }
+        },
+        {
+          "name": "t42",
+          "value": {
+            "kind": "assert",
+            "value": "t41"
+          }
+        },
+        {
+          "name": "t43",
+          "value": {
+            "kind": "get_state_script"
+          }
+        },
+        {
+          "name": "t44",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t45",
+          "value": {
+            "kind": "load_param",
+            "name": "_newAmount"
+          }
+        },
+        {
+          "name": "t46",
+          "value": {
+            "args": [
+              "t44",
+              "t43",
+              "t45"
+            ],
+            "func": "computeStateOutput",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t47",
+          "value": {
+            "args": [
+              "t46"
+            ],
+            "func": "hash256",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t48",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "t49",
+          "value": {
+            "args": [
+              "t48"
+            ],
+            "func": "extractOutputHash",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "t50",
+          "value": {
+            "kind": "bin_op",
+            "left": "t47",
+            "op": "===",
+            "result_type": "bytes",
+            "right": "t49"
+          }
+        },
+        {
+          "name": "t51",
+          "value": {
+            "isAutoInjectedStateCheck": true,
+            "kind": "assert",
+            "value": "t50"
+          }
+        }
+      ],
+      "isPublic": true,
+      "name": "probe",
+      "params": [
+        {
+          "name": "same",
+          "type": "ByteString"
+        },
+        {
+          "name": "other",
+          "type": "ByteString"
+        },
+        {
+          "name": "_newAmount",
+          "type": "bigint"
+        },
+        {
+          "name": "txPreimage",
+          "type": "SigHashPreimage"
+        }
+      ],
+      "sigHashType": 67
+    }
+  ],
+  "parentClass": "StatefulSmartContract",
+  "properties": [
+    {
+      "name": "want",
+      "readonly": true,
+      "type": "ByteString"
+    },
+    {
+      "name": "hits",
+      "readonly": false,
+      "type": "bigint"
+    },
+    {
+      "name": "misses",
+      "readonly": false,
+      "type": "bigint"
+    }
+  ]
+}

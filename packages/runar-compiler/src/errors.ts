@@ -195,6 +195,25 @@ export function javaMethodWithoutBody(name: string): string {
 export const JAVA_EXTRA_TOP_LEVEL_DECLARATION =
   'only one class declaration is allowed in a .runar.java file; nothing may follow the contract class';
 
+/**
+ * F-0789: the Java `assert` keyword statement in a .runar.java method body.
+ * The Rúnar Java subset has no assertion statement (docs/formats/java.md);
+ * assertions are assertThat(...). javac reads `assert` as an AssertTree and a
+ * JVM runs it only under -ea.
+ */
+export const JAVA_ASSERT_STATEMENT =
+  "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)";
+
+/**
+ * F-0284: a method whose AST name is `constructor` on any surface but
+ * .runar.java (which has its own sentence, F-0358). `constructor` is the AST
+ * name of the real constructor, so stack lowering and emit dropped the method
+ * by name (an empty script when it was the only one), or the parser installed
+ * it in place of the real constructor.
+ */
+export const METHOD_NAMED_CONSTRUCTOR =
+  "a method named 'constructor' is not allowed: the name is reserved for the contract constructor";
+
 export const JAVA_METHOD_NAMED_CONSTRUCTOR =
   "a method named 'constructor' is not allowed in .runar.java; declare the constructor with the class name";
 
@@ -210,6 +229,11 @@ export function staticFieldMessage(name: string): string {
  */
 export const NON_IDENTIFIER_MEMBER_NAME =
   'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
+
+/** F-0269: a .runar.ts class member the contract AST has no place for. */
+export function unsupportedClassMemberMessage(kind: string): string {
+  return `unsupported class member: ${kind}. A contract class holds only properties, a constructor and methods`;
+}
 
 /**
  * F-0255: a `public` get/set accessor on .runar.ts. An accessor is never a
@@ -251,6 +275,53 @@ export function missingInitializerMessage(name: string): string {
  * legal.
  */
 export const PY_NONE_VALUE = 'None is not supported: Rúnar has no null value; initialise with an explicit value';
+
+/**
+ * F-0424: source before or after the one contract of a .runar.zig, .runar.sol
+ * or .runar.move file, and a stray closing bracket at the top level of a
+ * .runar.rs file, used to be skipped, so a method written there was lost.
+ */
+export const OUTSIDE_CONTRACT = 'unexpected source outside the contract: a contract file holds exactly one contract';
+
+/** F-0424: a second struct in a .runar.move module added its fields to the constructor. */
+export const MOVE_SECOND_STRUCT = 'more than one struct in the module: a contract module holds exactly one struct';
+
+/**
+ * F-0424: anything else in a .runar.move module, such as a misspelled `public`,
+ * was skipped, so a method written there was lost.
+ */
+export const MOVE_UNKNOWN_ITEM =
+  'unexpected source in the module: a contract module holds only use lines, one struct and functions';
+
+/**
+ * F-0424: a function outside the contract's `impl` block in a .runar.rs file was
+ * skipped, so a method written there was lost.
+ */
+export const RUST_OUTSIDE_FUNCTION =
+  "function outside the contract's impl block: a method written there would not be part of the contract";
+
+/** F-0424: a .runar.zig struct without the marker is not a contract. */
+export const ZIG_MISSING_CONTRACT_MARKER =
+  "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'";
+
+/**
+ * F-0427: `as` on a .runar.py import line is refused unless both names mean
+ * the same built-in (see pyImportAliasRenames). Import lines are otherwise not
+ * read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+ * OP_HASH160 while Python calls sha256.
+ */
+export const PY_IMPORT_ALIAS =
+  "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'";
+
+/**
+ * False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+ * spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+ * The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
+ */
+export function pyImportAliasRenames(name: string, alias: string): boolean {
+  const fold = (s: string) => s.replaceAll('_', '').replace(/(?<=.).+/, (rest) => rest.toLowerCase());
+  return fold(name) !== fold(alias) && !(name === 'bool_cast' && alias === 'bool');
+}
 
 /**
  * F-0428: a `.runar.py` / `.runar.rb` `for` loop whose variable already names

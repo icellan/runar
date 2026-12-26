@@ -396,6 +396,7 @@ fn checkReservedIrBindings(bindings: []const types.ANFBinding) ParseError!void {
             },
             .@"if" => |v| {
                 try checkReservedIrName(v.cond, false);
+                for (v.results) |r| try checkReservedIrName(r, false);
                 try checkReservedIrBindings(v.then);
                 try checkReservedIrBindings(v.@"else");
             },
@@ -2323,7 +2324,7 @@ fn writeANFValue(writer: anytype, value: types.ANFValue, depth: usize) anyerror!
 /// Go's `interface{}`, which is `float64`) is an IEEE-754 double, so `i64` is
 /// NOT the boundary: `9007199254740993` fits `i64` and still reads back as
 /// `9007199254740992`.
-const js_max_safe_integer: i128 = 9007199254740991;
+pub const js_max_safe_integer: i128 = 9007199254740991;
 
 fn writeConstValue(writer: anytype, value: types.ConstValue) !void {
     switch (value) {

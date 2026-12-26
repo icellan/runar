@@ -432,7 +432,10 @@ function runMethod(
     if (prop.name in currentState) {
       env[prop.name] = currentState[prop.name];
     } else if (prop.initialValue !== undefined) {
-      env[prop.name] = prop.initialValue;
+      // F-0290: an integer is written as `"<n>n"`, as in `load_const` below.
+      // Kept as a string it took the ByteString arm of a binary operator.
+      const init: unknown = prop.initialValue;
+      env[prop.name] = typeof init === 'string' && /^-?\d+n$/.test(init) ? BigInt(init.slice(0, -1)) : init;
     } else {
       const ctorIdx = ctorParamNames.indexOf(prop.name);
       if (ctorIdx >= 0 && ctorIdx < constructorArgs.length) {
@@ -1156,10 +1159,11 @@ function evalBytesBinOp(op: string, left: string, right: string): unknown {
   switch (op) {
     case '+':  // cat
       return left + right;
+    // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
     case '==': case '===':
-      return left === right;
+      return left.toLowerCase() === right.toLowerCase();
     case '!=': case '!==':
-      return left !== right;
+      return left.toLowerCase() !== right.toLowerCase();
     default:
       // F-145: fail closed instead of inventing ''.
       throw new Error(`ANF interpreter does not model the binary operator '${op}' on ByteString operands`);

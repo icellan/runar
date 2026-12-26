@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const types = @import("../ir/types.zig");
+const ir_json = @import("../ir/json.zig");
 const opcodes = @import("opcodes.zig");
 const stack_lower = @import("../passes/stack_lower.zig");
 const sighash_directive = @import("../frontend/sighash_directive.zig");
@@ -1421,7 +1422,12 @@ fn emitANFValueJson(w: anytype, value: types.ANFValue) error{OutOfMemory}!void {
 fn emitConstValueJson(w: anytype, cv: types.ConstValue) !void {
     switch (cv) {
         .boolean => |b| try w.writeAll(if (b) "true" else "false"),
-        .integer => |n| try w.print("{d}", .{n}),
+        // F-0290: past 2^53 - 1 a bare number is read back wrong by any double-based
+        // JSON reader, the TS SDK included, so it takes the quoted form below.
+        .integer => |n| if (n > ir_json.js_max_safe_integer or n < -ir_json.js_max_safe_integer)
+            try w.print("\"{d}n\"", .{n})
+        else
+            try w.print("{d}", .{n}),
         .big_integer => |s| {
             // Canonical JS-BigInt encoding: quoted decimal string with `n`
             // suffix. Matches Go's `makeLoadConstInt` and Python's
@@ -1438,6 +1444,25 @@ fn emitConstValueJson(w: anytype, cv: types.ConstValue) !void {
 // ============================================================================
 // Tests
 // ============================================================================
+
+// F-0290: the artifact wrote an integer in (2^53 - 1, 2^127) as a bare JSON
+// number, while the other six tiers and this tier's own --emit-ir quote it as
+// "<n>n". Proves the constant writer's text on both sides of the boundary; does
+// not prove the rest of the artifact.
+test "emitConstValueJson: an integer a double cannot hold is quoted with the n suffix" {
+    const Row = struct { value: i128, json: []const u8 };
+    for ([_]Row{
+        .{ .value = 9007199254740991, .json = "9007199254740991" },
+        .{ .value = -9007199254740991, .json = "-9007199254740991" },
+        .{ .value = 9007199254740993, .json = "\"9007199254740993n\"" },
+        .{ .value = -9007199254740993, .json = "\"-9007199254740993n\"" },
+    }) |row| {
+        var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer aw.deinit();
+        try emitConstValueJson(&aw.writer, .{ .integer = row.value });
+        try std.testing.expectEqualStrings(row.json, aw.written());
+    }
+}
 
 test "emitStackInstruction — opcode" {
     const allocator = std.testing.allocator;

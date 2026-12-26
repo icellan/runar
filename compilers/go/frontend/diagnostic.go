@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -212,6 +213,19 @@ func JavaMethodWithoutBodyMsg(name string) string {
 // declaration used to be silently discarded.
 const JavaExtraTopLevelDeclarationMsg = "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class"
 
+// JavaAssertStatementMsg is F-0789's refusal of the Java `assert` keyword
+// statement in a .runar.java method body. The Rúnar Java subset has no
+// assertion statement (docs/formats/java.md); assertions are assertThat(...).
+const JavaAssertStatementMsg = "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)"
+
+// MethodNamedConstructorMsg is the diagnostic of F-0284.
+// F-0284: a method whose AST name is `constructor` on any surface but
+// .runar.java (which has its own sentence, F-0358). `constructor` is the AST
+// name of the real constructor, so stack lowering and emit dropped the method
+// by name (an empty script when it was the only one), or the parser installed
+// it in place of the real constructor.
+const MethodNamedConstructorMsg = "a method named 'constructor' is not allowed: the name is reserved for the contract constructor"
+
 // JavaMethodNamedConstructorMsg is F-0358's refusal of an ordinary
 // .runar.java method named `constructor`. `constructor` is the AST name of the
 // real constructor, so such a method was installed as the constructor (Go,
@@ -244,6 +258,47 @@ func MissingInitializerMsg(name string) string {
 // `fee = None; assert(paid >= fee)` into `paid >= 0`. The `-> None` return
 // annotation is not a value and stays legal.
 const PyNoneValueMsg = "None is not supported: Rúnar has no null value; initialise with an explicit value"
+
+// OutsideContractMsg: F-0424, source before or after the one contract of a .runar.zig, .runar.sol
+// or .runar.move file, and a stray closing bracket at the top level of a
+// .runar.rs file, used to be skipped, so a method written there was lost.
+const OutsideContractMsg = "unexpected source outside the contract: a contract file holds exactly one contract"
+
+// MoveSecondStructMsg: F-0424, a second struct in a .runar.move module added
+// its fields to the constructor.
+const MoveSecondStructMsg = "more than one struct in the module: a contract module holds exactly one struct"
+
+// MoveUnknownItemMsg:
+// F-0424: anything else in a .runar.move module, such as a misspelled `public`,
+// was skipped, so a method written there was lost.
+const MoveUnknownItemMsg = "unexpected source in the module: a contract module holds only use lines, one struct and functions"
+
+// RustOutsideFunctionMsg:
+// F-0424: a function outside the contract's `impl` block in a .runar.rs file was
+// skipped, so a method written there was lost.
+const RustOutsideFunctionMsg = "function outside the contract's impl block: a method written there would not be part of the contract"
+
+// ZigMissingContractMarkerMsg: F-0424, a .runar.zig struct without the marker
+// is not a contract.
+const ZigMissingContractMarkerMsg = "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'"
+
+// PyImportAliasMsg is F-0427's refusal of `as` on a .runar.py import line,
+// unless both names mean the same built-in (pyImportAliasRenames). Import lines
+// are otherwise not read, so `from runar import sha256 as hash160` compiled
+// `hash160(x)` to OP_HASH160 while Python calls sha256.
+const PyImportAliasMsg = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'"
+
+// pyImportAliasRenames is false for `require_output_p2pkh as requireOutputP2PKH`
+// (one name in two spellings) and for `bool_cast as bool`, the Python package's
+// name for `bool`. The first letters must agree in case: `Sha256` is a type and
+// `sha256` a hash.
+func pyImportAliasRenames(name, alias string) bool {
+	fold := func(s string) string {
+		s = strings.ReplaceAll(s, "_", "")
+		return s[:min(1, len(s))] + strings.ToLower(s[min(1, len(s)):])
+	}
+	return fold(name) != fold(alias) && !(name == "bool_cast" && alias == "bool")
+}
 
 // PublicAccessorMsg is F-0255's refusal of a `public` get/set accessor on
 // .runar.ts (the TS reference's publicAccessorMessage). An accessor is never a

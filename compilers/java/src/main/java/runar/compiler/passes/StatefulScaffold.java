@@ -4,6 +4,8 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,6 +29,7 @@ import runar.compiler.ir.anf.GetStateScript;
 import runar.compiler.ir.anf.If;
 import runar.compiler.ir.anf.LoadConst;
 import runar.compiler.ir.anf.LoadParam;
+import runar.compiler.ir.anf.LoadProp;
 import runar.compiler.ir.anf.Loop;
 import runar.compiler.ir.anf.MethodCall;
 import runar.compiler.ir.anf.UpdateProp;
@@ -50,7 +53,9 @@ import runar.compiler.ir.anf.UpdateProp;
  * (conformance/negatives/ir-stateful-scaffold-cases.json), when (1) the
  * auto-injected parameters, (2) the prologue or (3) the continuation differ,
  * or (4) a scaffolding binding, or an output the continuation commits to, is
- * bound more than once or shares a property or parameter name.
+ * bound more than once or shares a property or parameter name, or (5) a name
+ * the method or a private method it reaches uses can take or drop one of those
+ * values.
  */
 public final class StatefulScaffold {
 
@@ -193,6 +198,90 @@ public final class StatefulScaffold {
     }
 
     /**
+     * F-0987: the kind of the first output intrinsic inside a loop body, at any
+     * depth, or null. The continuation commits to top-level and if-arm outputs
+     * only, so this is the source validator's R-127 rule, re-derived for
+     * {@code --ir}. (An output reached through a method_call is refused by
+     * stack lowering.)
+     */
+    private static String loopBodyOutput(List<AnfBinding> bindings, boolean inLoop) {
+        for (AnfBinding b : bindings) {
+            AnfValue v = b.value();
+            if (inLoop && (isStateOutput(v) || v instanceof AddDataOutput)) return v.kind();
+            for (List<AnfBinding> n : nested(v)) {
+                String hit = loopBodyOutput(n, inLoop || v instanceof Loop);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * F-0987 sibling: the first {@code if} arm, at any depth, whose value does not commit to its
+     * outputs. The continuation commits to an output-carrying {@code if} through the value
+     * of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+     * its outputs (state, then data; a nested output-carrying {@code if} counts once), or
+     * with empty bytes when it has none. Any other last binding leaves an output
+     * uncommitted. A name in that chain must be bound once in the arm and must not be
+     * a property, a parameter or any name made before the arm: a reader of that name
+     * would otherwise take the output in its place. Names made inside an earlier {@code if}
+     * or loop count, because lowering can leave their slots (`results`, loop bodies).
+     * Returns {arm, name of the if}, or null.
+     */
+    private static String[] uncommittedArm(List<AnfBinding> bindings, Set<String> inScope) {
+        Set<String> taken = new HashSet<>(inScope);
+        for (AnfBinding b : bindings) {
+            if (b.value() instanceof If iff && (contains(List.of(b), true) || contains(List.of(b), false))) {
+                if (!armCommitsItsOutputs(iff.thenBranch(), taken)) return new String[] {"then", b.name()};
+                if (!armCommitsItsOutputs(iff.elseBranch(), taken)) return new String[] {"else", b.name()};
+            }
+            for (List<AnfBinding> n : nested(b.value())) {
+                String[] hit = uncommittedArm(n, taken);
+                if (hit != null) return hit;
+            }
+            Map<String, Integer> made = new HashMap<>();
+            collectNames(List.of(b), made);
+            taken.addAll(made.keySet());
+        }
+        return null;
+    }
+
+    private static boolean armCommitsItsOutputs(List<AnfBinding> arm, Set<String> taken) {
+        if (arm == null || arm.isEmpty()) return false;
+        List<AnfBinding> outputs = new ArrayList<>();
+        List<AnfBinding> data = new ArrayList<>();
+        for (AnfBinding b : arm) {
+            if (contains(List.of(b), true)) outputs.add(b);
+            else if (contains(List.of(b), false)) data.add(b);
+        }
+        outputs.addAll(data);
+        AnfBinding last = arm.get(arm.size() - 1);
+        if (outputs.isEmpty()) {
+            return last.value() instanceof LoadConst lc && lc.value() instanceof BytesConst bc && bc.hex().isEmpty();
+        }
+        List<AnfBinding> chain = arm.subList(arm.size() - (outputs.size() - 1), arm.size());
+        String acc = outputs.get(0).name();
+        for (int i = 0; i < chain.size(); i++) {
+            if (!(chain.get(i).value() instanceof Call c) || !"cat".equals(c.func())
+                    || !List.of(acc, outputs.get(i + 1).name()).equals(c.args())) {
+                return false;
+            }
+            acc = chain.get(i).name();
+        }
+        if (!last.name().equals(acc)) return false;
+        Map<String, Integer> counts = new HashMap<>();
+        collectNames(arm, counts);
+        List<AnfBinding> checked = new ArrayList<>(outputs);
+        checked.addAll(chain);
+        for (AnfBinding b : checked) {
+            Map<String, Integer> inner = new HashMap<>();
+            for (List<AnfBinding> n : nested(b.value())) collectNames(n, inner);
+            if (counts.getOrDefault(b.name(), 0) - inner.getOrDefault(b.name(), 0) != 1 || taken.contains(b.name())) return false;
+        }
+        return true;
+    }
+
+    /**
      * The frontend's side-effect summary, read off the IR (update_prop is a
      * state mutation, add_output / add_raw_output a state output,
      * add_data_output a data output) at any depth and through method_calls to
@@ -314,6 +403,109 @@ public final class StatefulScaffold {
         }
     }
 
+    /** The private methods {@code method} reaches through method_calls, each once, in call order. */
+    private static List<AnfMethod> reachedMethods(List<AnfMethod> methods, AnfMethod method) {
+        Map<String, AnfMethod> privates = new HashMap<>();
+        for (AnfMethod m : methods) {
+            if (!m.isPublic() && !"constructor".equals(m.name())) privates.put(m.name(), m);
+        }
+        Map<String, AnfMethod> reached = new LinkedHashMap<>();
+        walkReached(method.body(), privates, reached);
+        return new ArrayList<>(reached.values());
+    }
+
+    private static void walkReached(List<AnfBinding> bindings, Map<String, AnfMethod> privates, Map<String, AnfMethod> reached) {
+        for (AnfBinding b : bindings) {
+            if (b.value() instanceof MethodCall mc) {
+                AnfMethod target = privates.get(mc.method());
+                if (target != null && reached.putIfAbsent(target.name(), target) == null) {
+                    walkReached(target.body(), privates, reached);
+                }
+            }
+            for (List<AnfBinding> n : nested(b.value())) walkReached(n, privates, reached);
+        }
+    }
+
+    /** Every output, and every binding that concatenates the outputs of an if arm. */
+    private static void collectOutputNames(List<AnfBinding> bindings, boolean inArm, Set<String> names) {
+        int outputs = 0;
+        for (AnfBinding b : bindings) {
+            if (contains(List.of(b), true) || contains(List.of(b), false)) {
+                outputs++;
+                names.add(b.name());
+            }
+        }
+        if (inArm && outputs > 1) {
+            for (AnfBinding b : bindings.subList(bindings.size() - (outputs - 1), bindings.size())) names.add(b.name());
+        }
+        for (AnfBinding b : bindings) {
+            for (List<AnfBinding> n : nested(b.value())) collectOutputNames(n, b.value() instanceof If, names);
+        }
+    }
+
+    /**
+     * F-0987: the first place, in the method or a private method it reaches, that
+     * could make stack lowering take another value for a committed one, or drop it.
+     * Lowering finds every value by name on one stack, and inlines private methods
+     * onto it. So a committed name must be plain (a hidden caller slot is called
+     * {@code <name>#...}, an implicit one starts with {@code _}), and no parameter, loop
+     * variable, {@code if} result or load_param / load_prop may use it. (A method_call
+     * drops the slot its object names; S4 in {@link IrRefScope} covers that.)
+     * A private method's own bindings may share a committed name, as the frontends'
+     * {@code t<N>} do: lowering hides the caller's slot during the call (X-0004).
+     */
+    private static String slotCaptureProblem(AnfMethod method, List<AnfMethod> reached, Set<String> committed) {
+        for (String n : committed) {
+            if (!n.matches("[A-Za-z][A-Za-z0-9_]*")) {
+                return "commits to '" + n + "', a name that is not a letter followed by letters, digits or underscores";
+            }
+        }
+        List<AnfMethod> all = new ArrayList<>();
+        all.add(method);
+        all.addAll(reached);
+        for (AnfMethod m : all) {
+            if (m.params() != null) {
+                for (AnfParam p : m.params()) {
+                    String hit = captures(m, committed, "a parameter", p.name());
+                    if (hit != null) return hit;
+                }
+            }
+            String hit = findCapture(m, m.body(), committed);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static String captures(AnfMethod m, Set<String> committed, String what, String name) {
+        int hash = name == null ? -1 : name.indexOf('#');
+        if (!committed.contains(hash < 0 ? name : name.substring(0, hash))) return null;
+        return "uses '" + name + "' as " + what + " in '" + m.name() + "', but an output or an injected binding has"
+            + " that name: values are found by name, so one could stand in for the other";
+    }
+
+    private static String findCapture(AnfMethod m, List<AnfBinding> bindings, Set<String> committed) {
+        for (AnfBinding b : bindings) {
+            String hit = null;
+            if (b.value() instanceof Loop loop) {
+                hit = captures(m, committed, "a loop variable", loop.iterVar());
+            } else if (b.value() instanceof If iff && iff.results() != null) {
+                for (String r : iff.results()) {
+                    if (hit == null) hit = captures(m, committed, "an if result", r);
+                }
+            } else if (b.value() instanceof LoadParam lp) {
+                hit = captures(m, committed, "a load_param name", lp.name());
+            } else if (b.value() instanceof LoadProp lp) {
+                hit = captures(m, committed, "a load_prop name", lp.name());
+            }
+            if (hit != null) return hit;
+            for (List<AnfBinding> n : nested(b.value())) {
+                hit = findCapture(m, n, committed);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
     private static RuntimeException scaffold(String method, String detail) {
         return new RuntimeException("IR validation: stateful method '" + method
             + "' does not carry the scaffolding StatefulSmartContract lowering injects: " + detail);
@@ -334,6 +526,23 @@ public final class StatefulScaffold {
 
         for (AnfMethod m : methods) {
             if (!m.isPublic() || "constructor".equals(m.name())) continue;
+            // (0) F-0987: no output the continuation cannot commit to.
+            String loopOutput = loopBodyOutput(m.body(), false);
+            if (loopOutput != null) {
+                throw new RuntimeException("IR validation: stateful method '" + m.name() + "' declares " + loopOutput
+                    + " inside a loop body: a loop body lowers into its own scope, so the state continuation never"
+                    + " commits to that output");
+            }
+            Set<String> inScope = new HashSet<>(propNames);
+            for (AnfParam p : m.params()) inScope.add(p.name());
+            String[] arm = uncommittedArm(m.body(), inScope);
+            if (arm != null) {
+                throw new RuntimeException("IR validation: stateful method '" + m.name() + "' declares outputs in an if"
+                    + " arm whose value does not commit to them: the " + arm[0] + " arm of '" + arm[1] + "' must end with"
+                    + " the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it"
+                    + " declares none; each name in that chain must be bound once, and be used by no property, parameter"
+                    + " or earlier binding");
+            }
             boolean[] shape = shape(methods, m);
             boolean needsChange = shape[0];
             boolean needsNewAmount = shape[1];
@@ -433,6 +642,15 @@ public final class StatefulScaffold {
                         + b.name() + "' exactly once, under a name no property or parameter uses: the injected"
                         + " scaffolding binds it or the continuation commits to it");
                 }
+            }
+
+            // (5) nothing else the method lowers can take or drop those values.
+            Set<String> committed = new LinkedHashSet<>();
+            for (AnfBinding b : checked) committed.add(b.name());
+            collectOutputNames(m.body(), false, committed);
+            String problem = slotCaptureProblem(m, reachedMethods(methods, m), committed);
+            if (problem != null) {
+                throw new RuntimeException("IR validation: stateful method '" + m.name() + "' " + problem);
             }
         }
     }

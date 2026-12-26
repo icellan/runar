@@ -49,7 +49,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     lex_error,
     with_lex_errors,
 )
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
+from runar_compiler.frontend.diagnostic import Diagnostic, Severity, reject_unknown_return_type, static_field_message, JAVA_METHOD_NAMED_CONSTRUCTOR, JAVA_EXTRA_TOP_LEVEL_DECLARATION, JAVA_ASSERT_STATEMENT, java_method_without_body_message, JAVA_FROM_HEX_RECEIVER, JAVA_GENERIC_NEW, static_method_message
 from runar_compiler.frontend.sighash_directive import lost_directive_message, resolve_native_sighash
 
 
@@ -714,6 +714,10 @@ class _JavaParser:
             return
 
         def check_target(e, scope: list[set[str]], loc) -> None:
+            # F-1388: ``count[0] = ...`` writes through its root, so follow
+            # the index chain.
+            while isinstance(e, IndexAccessExpr):
+                e = e.object
             if isinstance(e, Identifier) and e.name in props \
                     and not any(e.name in s for s in scope):
                 self.errors.append(Diagnostic(
@@ -1245,6 +1249,18 @@ class _JavaParser:
         # N-053: an empty statement `;` is a no-op, as in the TS reference.
         if tok.kind == TOK_SEMI:
             self.advance()
+            return None
+
+        # F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        # (it used to parse as a call to the builtin `assert`). Refuse it and
+        # skip to the `;`.
+        if tok.kind == TOK_IDENT and tok.value == "assert":
+            self.errors.append(Diagnostic(
+                message=JAVA_ASSERT_STATEMENT, severity=Severity.ERROR, loc=self.loc()))
+            while not (self.check(TOK_SEMI) or self.check(TOK_RBRACE) or self.check(TOK_EOF)):
+                self.advance()
+            if self.check(TOK_SEMI):
+                self.advance()
             return None
 
         # Block → flatten single block to its statements sequence. The Java

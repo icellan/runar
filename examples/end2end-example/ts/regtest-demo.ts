@@ -9,6 +9,10 @@
  *   - BSV regtest node running on localhost:18332
  *   - Node wallet loaded and funded (mine some blocks first)
  *   - pnpm install && pnpm run build
+ *   - A node that accepts and mines zero-fee transactions: this demo pays no
+ *     fee. A node that enforces a minimum fee rate (bitcoin-sv:
+ *     `minminingtxfee`) can reject or never mine them, which stops the demo.
+ *     integration/regtest.sh sets `minminingtxfee=0.00000001`, not 0.
  *
  * Run:
  *   npx tsx examples/end2end-example/ts/regtest-demo.ts
@@ -623,7 +627,7 @@ async function main(): Promise<void> {
   console.log('    Stack after scriptSig:       [ aliceSig, bobSig, 1 ]');
   console.log('    OP_DUP OP_0 OP_NUMEQUAL:     [ ..., false ]  (1 != 0)');
   console.log('    OP_IF → OP_ELSE (cancel):    [ aliceSig, bobSig, 1 ]');
-  console.log('    OP_DROP:                      [ aliceSig, bobSig ]');
+  console.log('    OP_1 OP_NUMEQUALVERIFY:       [ aliceSig, bobSig ]  (1 == 1)');
   console.log('    OP_SWAP:                      [ bobSig, aliceSig ]');
   console.log(`    push <alicePK> CHECKSIGVERIFY [ bobSig ]              ${C.green}✓${C.reset}`);
   console.log(`    push <bobPK>   CHECKSIG       [ true ]               ${C.green}✓${C.reset}`);

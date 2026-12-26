@@ -682,6 +682,8 @@ module RunarCompiler
       end
 
       def bare_check_target(expr, scope, props, loc)
+        # F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+        expr = expr.object while expr.is_a?(IndexAccessExpr)
         return unless expr.is_a?(Identifier) && props.include?(expr.name)
         return if scope.any? { |s| s.include?(expr.name) }
 
@@ -1130,6 +1132,17 @@ module RunarCompiler
         # N-053: an empty statement `;` is a no-op, as in the TS reference.
         if check(TOK_SEMI)
           advance
+          return nil
+        end
+
+        # F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        # (it used to parse as a call to the builtin `assert`). Refuse it and
+        # skip to the `;`.
+        if check(TOK_IDENT) && peek.value == "assert"
+          @errors << Diagnostic.new(message: Frontend::JAVA_ASSERT_STATEMENT,
+                                    severity: Severity::ERROR, loc: loc)
+          advance until check(TOK_SEMI) || check(TOK_RBRACE) || check(TOK_EOF)
+          advance if check(TOK_SEMI)
           return nil
         end
 
@@ -2071,9 +2084,9 @@ module RunarCompiler
           return Identifier.new(name: tok.value, source_location: SourceLocation.new(file: @file_name, line: tok.line, column: tok.col))
         end
 
-        # Fallback: consume to avoid infinite loop, surface as zero.
-        advance
-        BigIntLiteral.new(value: 0)
+        # F-0453: anything else cannot start an expression. It used to be
+        # consumed and read as 0, compiling a weaker predicate.
+        fatal("line #{tok.line}, column #{tok.col}: unexpected token #{tok.value.inspect} in #{@file_name}")
       end
 
       def parse_number(s)

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from runar_compiler.frontend.ast_nodes import ContractNode
 
-from runar_compiler.frontend.diagnostic import Diagnostic, Severity
+from runar_compiler.frontend.diagnostic import METHOD_NAMED_CONSTRUCTOR, Diagnostic, Severity
 from runar_compiler.frontend.binding_variant_directive import (
     BINDING_VARIANT_MARKER,
     binding_variant_unsupported_message,
@@ -178,6 +178,13 @@ def parse_source(source: str, file_name: str | None) -> ParseResult:
     if result.contract is not None:
         from runar_compiler.frontend.loop_condition import normalize_loop_conditions
         normalize_loop_conditions(result.contract)
+        # F-0284: later passes drop a method named ``constructor`` by name.
+        if not result.errors:
+            result.errors.extend(
+                Diagnostic(message=METHOD_NAMED_CONSTRUCTOR, severity=Severity.ERROR, loc=m.source_location)
+                for m in result.contract.methods
+                if m.name == "constructor"
+            )
     return result
 
 

@@ -134,6 +134,10 @@ Two exceptions:
   use (`cat`, a comparison, an output, a state write, another built-in) makes the
   parameter gated at exactly 33 bytes. An unused `PubKey` parameter is not gated.
 
+  `asm()` with `in_arity` above 0 takes its operands by stack position, so any of
+  them may be a key: when the method, or a private helper it calls, contains one,
+  every `PubKey` parameter of the method is gated.
+
   The analysis is deliberately conservative (fail closed), so it gates some keys
   that only ever reach a signature check:
   - a key that leaves a body as its VALUE -- the result of an `if`/ternary arm
@@ -540,9 +544,10 @@ private method:
 extractAmount() needs a checked SigHashPreimage: its argument must be a SigHashPreimage parameter (one a public method must assert with checkPreimage()) or the implicit txPreimage of a StatefulSmartContract; any other value is not bound to the spending transaction, so every field an extractor reads from it is unverified
 ```
 
-`extractPrevOutputScript(index, script)` is not a preimage extractor: it takes
-an input index and a script, and checks the script against the implicit
-`txPreimage` itself.
+`extractPrevOutputScript(index, expectedHash)` is not a preimage extractor. It
+reads no input and no preimage: it asserts that a spender-supplied witness
+hashes to `expectedHash` and returns that witness. `index` only names the
+witness parameter (`spec/grammar.md`, "Intent intrinsics").
 
 **The IR path (D15).** `--ir` / `compileFromANF` skip validate and typecheck,
 so every tier's IR loader re-derives these rules from the ANF: a property

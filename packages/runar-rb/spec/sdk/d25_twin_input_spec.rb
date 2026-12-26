@@ -284,9 +284,9 @@ RSpec.describe 'D25: twin-input continuation binding (SDK)' do
       expect(tx[:outputs][0][:script]).to eq(expected_script.call(2, spent))
       expect(contract.get_utxo.script).to eq(expected_script.call(2, spent))
 
-      # 2. new_state copied from get_state (the stale deploy-time hash).
+      # 2. new_state copied from get_state (the previous call's hash, stale for this spend).
       stale = contract.get_state.dup.merge('count' => 3)
-      expect(stale[field]).to eq('00' * 32)
+      expect(stale[field]).to eq(Digest::SHA256.hexdigest([outpoint_hex(spent)].pack('H*')))
       spent, tx = broadcast_continuation.call('increment', Runar::SDK::CallOptions.new(new_state: stale))
       expect(tx[:outputs][0][:script]).to eq(expected_script.call(3, spent))
       expect(contract.get_state[field]).to eq(Digest::SHA256.hexdigest([outpoint_hex(spent)].pack('H*')))

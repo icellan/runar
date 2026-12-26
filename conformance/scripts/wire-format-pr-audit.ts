@@ -291,7 +291,7 @@ export const WIRE_FORMAT_RULES: readonly WireFormatRule[] = [
   {
     // Split from sdk-transaction-assembly (F-0145): the Java sdk-output driver
     // now builds every plain deploy through buildDeployTransaction, so this
-    // file has a strong pin and the Zig file above still has none.
+    // file has a strong pin of its own.
     family: 'java-deploy-builder',
     what: 'Java static deploy builder: the deployed locking script incl. the initial state section, + the continuation output (codePart ‖ "6a" ‖ state) of the static call builder',
     globs: [
@@ -415,6 +415,36 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
   // finalize late-argument path in all seven SDK contract files. CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/sdk-wots-plus-wallet/fixture.json',
+  // Cross-SDK terminal-call vector (F-1345): the prepared and broadcast
+  // transactions every SDK's RunarContract builds for a terminal method.
+  // CONTENT SENSITIVE and limited to the SDK contract files, see PIN_PATH_SCOPE.
+  // The other files in sdk-call/ are not registered.
+  'conformance/sdk-call/terminal-call.json',
+  // Cross-SDK vector for a SigHashPreimage param of a contract without mutable
+  // state (F-0262). Same rules as the terminal-call vector.
+  'conformance/sdk-call/preimage-param-call.json',
+  // Cross-SDK vector for null per-input args of a merge (F-0463). Same rules.
+  'conformance/sdk-call/merge-null-args.json',
+  // Cross-SDK vector for the call after a call with CallOptions.outputs
+  // (F-0448). Same rules.
+  'conformance/sdk-call/outputs-then-call.json',
+  // The same for a FixedArray state field (F-0448). Same rules.
+  'conformance/sdk-call/array-outputs-then-call.json',
+  // Cross-SDK vector for a changeAddress given as a pubkey hash (F-0392). CONTENT
+  // SENSITIVE and limited to the Zig call builder, see PIN_PATH_SCOPE.
+  'conformance/sdk-call/change-pkh.json',
+  // Compiler vector for the PubKey width gate in contracts with asm() (F-0408):
+  // the script all seven compilers emit, run on @bsv/sdk Spend by the test
+  // beside it. CONTENT SENSITIVE and limited to the seven stack lowerers, see
+  // PIN_PATH_SCOPE. Nothing else in negatives/ is registered.
+  'conformance/negatives/f0408-asm-pubkey-width-gate.json',
+  // Compiler vector for a raw_script with several outputs (F-0987). Same rules.
+  'conformance/negatives/f0987-raw-script-multi-output.json',
+  // Compiler vector for an --ir constructor marked public (F-0529). Same rules.
+  'conformance/negatives/f0529-public-constructor.json',
+  // Compiler vector for integers past 2^53 - 1 in the artifact (F-0290): counts
+  // only when a recorded JSON text moves, and only for the Zig emitter.
+  'conformance/negatives/f0290-artifact-big-int.json',
   // Real-crypto execution witnesses (accept/reject + expectedState). CONTENT
   // SENSITIVE — see CONTENT_SENSITIVE_PIN_GLOBS.
   'conformance/witnesses/real-crypto/*.json',
@@ -429,6 +459,16 @@ export const BYTE_ARTIFACT_PIN_GLOBS: readonly string[] = [
 export const CONTENT_SENSITIVE_PIN_GLOBS: readonly string[] = [
   'conformance/witnesses/real-crypto/*.json',
   'conformance/sdk-wots-plus-wallet/fixture.json',
+  'conformance/sdk-call/terminal-call.json',
+  'conformance/sdk-call/preimage-param-call.json',
+  'conformance/sdk-call/merge-null-args.json',
+  'conformance/sdk-call/outputs-then-call.json',
+  'conformance/sdk-call/array-outputs-then-call.json',
+  'conformance/sdk-call/change-pkh.json',
+  'conformance/negatives/f0408-asm-pubkey-width-gate.json',
+  'conformance/negatives/f0987-raw-script-multi-output.json',
+  'conformance/negatives/f0529-public-constructor.json',
+  'conformance/negatives/f0290-artifact-big-int.json',
 ];
 
 /** Evidence ABOUT bytes, in a repo-level file rather than a tier's test root. */
@@ -513,11 +553,10 @@ function isStrongPin(path: string): boolean {
 //
 // A wire family with NO entry fails closed: the gate names it and tells the
 // editor to add a mapping here. It never falls back to "any strong pin".
-// `sdk-transaction-assembly` is deliberately unmapped: no strong pin exercises
-// sdk_call.zig today (no conformance generator or runner calls it), so its
-// changes need a new pin family or a reviewed exception. TransactionBuilder.java
-// and multi-contract.ts used to sit in it; each was split into its own family
-// once a strong pin executed it (java-deploy-builder, sdk-multi-contract-assembly).
+// No family is unmapped today. `sdk-transaction-assembly` was the last one: it
+// got the change-pkh vector (F-0392). TransactionBuilder.java and
+// multi-contract.ts used to sit in it; each was split into its own family once a
+// strong pin executed it (java-deploy-builder, sdk-multi-contract-assembly).
 //
 // Known residual (file-level granularity): the Zig tier's BIP-143 signing
 // serializer, `computeBip143Sighash`, lives in `sdk_contract.zig`, which is
@@ -540,6 +579,72 @@ const ANF_INTERPRETER_PINS = ['conformance/anf-interpreter/expected*/*.json'] as
 const BIP143_FIXTURE_PINS = ['conformance/sdk-bip143/fixtures.json'] as const;
 const REAL_CRYPTO_WITNESS_PINS = ['conformance/witnesses/real-crypto/*.json'] as const;
 const MULTI_CONTRACT_VECTOR_PINS = ['conformance/sdk-multi-contract/vectors.json'] as const;
+const TERMINAL_CALL_VECTOR = 'conformance/sdk-call/terminal-call.json';
+const PREIMAGE_PARAM_CALL_VECTOR = 'conformance/sdk-call/preimage-param-call.json';
+const MERGE_NULL_ARGS_VECTOR = 'conformance/sdk-call/merge-null-args.json';
+const OUTPUTS_THEN_CALL_VECTOR = 'conformance/sdk-call/outputs-then-call.json';
+const ARRAY_OUTPUTS_VECTOR = 'conformance/sdk-call/array-outputs-then-call.json';
+const CHANGE_PKH_VECTOR = 'conformance/sdk-call/change-pkh.json';
+const ASM_KEY_GATE_VECTOR = 'conformance/negatives/f0408-asm-pubkey-width-gate.json';
+const RAW_MULTI_OUTPUT_VECTOR = 'conformance/negatives/f0987-raw-script-multi-output.json';
+const PUBLIC_CONSTRUCTOR_VECTOR = 'conformance/negatives/f0529-public-constructor.json';
+const ARTIFACT_BIG_INT_VECTOR = 'conformance/negatives/f0290-artifact-big-int.json';
+
+/** The files the sdk-call vectors evidence: RunarContract in each SDK. */
+const SDK_CONTRACT_FILES = [
+  'packages/runar-sdk/src/contract.ts',
+  'packages/runar-go/sdk_contract.go',
+  'packages/runar-rs/src/sdk/contract.rs',
+  'packages/runar-py/runar/sdk/contract.py',
+  'packages/runar-zig/src/sdk_contract.zig',
+  'packages/runar-rb/lib/runar/sdk/contract.rb',
+  'packages/runar-java/src/main/java/runar/lang/sdk/RunarContract.java',
+] as const;
+
+/** The stack lowerer of each compiler, the only wire file that places the width gate, names raw_script outputs or picks the spend methods. */
+const STACK_LOWER_FILES = [
+  'packages/runar-compiler/src/passes/05-stack-lower.ts',
+  'compilers/go/codegen/stack.go',
+  'compilers/rust/src/codegen/stack.rs',
+  'compilers/python/runar_compiler/codegen/stack.py',
+  'compilers/zig/src/passes/stack_lower.zig',
+  'compilers/ruby/lib/runar_compiler/codegen/stack.rb',
+  'compilers/java/src/main/java/runar/compiler/passes/StackLower.java',
+] as const;
+
+/**
+ * Strong pins that evidence only SOME files of a family. Such a pin covers a
+ * family only when every changed wire path of that family is listed here.
+ *
+ * Five of the sdk-call vectors are replayed by the RunarContract of all seven SDKs,
+ * so they evidence those seven files. They do not evidence the rest of
+ * `constructor-slot-splicing`: contract.ts never calls slot-layout.ts, and
+ * ContractScript.java (the splicing itself) is pinned by the deploy-time hexes.
+ *
+ * The change-pkh vector evidences sdk_call.zig alone. The Zig SDK replays it
+ * through RunarContract.call and prepareCall, which build the whole transaction
+ * with buildCallTransaction; the contract files are not what it was added for.
+ *
+ * The asm key gate, raw_script multi-output and public constructor vectors are
+ * compiled by all seven compilers. Their contracts have no transaction outputs, so they do not evidence
+ * the framing in anf-lower.
+ *
+ * The artifact big-int vector evidences the Zig emitter alone. It records JSON
+ * texts, no script, and in the other tiers the artifact's integers are written
+ * outside the emit file of this family.
+ */
+export const PIN_PATH_SCOPE: Readonly<Record<string, readonly string[]>> = {
+  [TERMINAL_CALL_VECTOR]: SDK_CONTRACT_FILES,
+  [PREIMAGE_PARAM_CALL_VECTOR]: SDK_CONTRACT_FILES,
+  [MERGE_NULL_ARGS_VECTOR]: SDK_CONTRACT_FILES,
+  [OUTPUTS_THEN_CALL_VECTOR]: SDK_CONTRACT_FILES,
+  [ARRAY_OUTPUTS_VECTOR]: SDK_CONTRACT_FILES,
+  [CHANGE_PKH_VECTOR]: ['packages/runar-zig/src/sdk_call.zig'],
+  [ASM_KEY_GATE_VECTOR]: STACK_LOWER_FILES,
+  [RAW_MULTI_OUTPUT_VECTOR]: STACK_LOWER_FILES,
+  [PUBLIC_CONSTRUCTOR_VECTOR]: STACK_LOWER_FILES,
+  [ARTIFACT_BIG_INT_VECTOR]: ['compilers/zig/src/codegen/emit.zig'],
+};
 
 export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> = {
   // The state section is part of the deployed locking script: sdk-output pins
@@ -566,8 +671,18 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   ],
   // Splicing happens at deploy time in the SDK: sdk-vertical is the C3 pin for
   // it, sdk-output is the spliced locking script, a stateful witness deploys
-  // through RunarContract.
-  'constructor-slot-splicing': [...SDK_OUTPUT_PINS, ...SDK_VERTICAL_PINS, ...REAL_CRYPTO_WITNESS_PINS],
+  // through RunarContract. Five sdk-call vectors count for the seven SDK
+  // contract files of this family only (PIN_PATH_SCOPE).
+  'constructor-slot-splicing': [
+    ...SDK_OUTPUT_PINS,
+    ...SDK_VERTICAL_PINS,
+    ...REAL_CRYPTO_WITNESS_PINS,
+    TERMINAL_CALL_VECTOR,
+    PREIMAGE_PARAM_CALL_VECTOR,
+    MERGE_NULL_ARGS_VECTOR,
+    OUTPUTS_THEN_CALL_VECTOR,
+    ARRAY_OUTPUTS_VECTOR,
+  ],
   // Emit moves the compiler goldens; sdk-vertical is the C4 pin (codesep
   // indices vs the real opcode walk, plus the compiled artifacts); sdk-output
   // embeds compiled artifacts and splices at their constructorSlots; a stateful
@@ -577,6 +692,7 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
     ...SDK_VERTICAL_PINS,
     ...SDK_OUTPUT_PINS,
     ...REAL_CRYPTO_WITNESS_PINS,
+    ARTIFACT_BIG_INT_VECTOR,
   ],
   // Every SDK driver in sdk-output and sdk-vertical parses the artifact before
   // it can produce a locking script or a readback verdict. Compiler goldens do
@@ -606,12 +722,17 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   // they carry post-state values and output sequences, not script bytes, so no
   // lowering change can move them (their `programs/` also hold .runar.ts
   // sources that cross-interpreter.test.ts compiles, but the compiled script is
-  // not what the expectation files pin).
+  // not what the expectation files pin). The asm key gate, raw_script
+  // multi-output and public constructor vectors count for the seven stack
+  // lowerers of this family only (PIN_PATH_SCOPE).
   'state-framing-stack-lower': [
     ...COMPILER_GOLDEN_PINS,
     ...SDK_OUTPUT_PINS,
     ...SDK_VERTICAL_PINS,
     ...REAL_CRYPTO_WITNESS_PINS,
+    ASM_KEY_GATE_VECTOR,
+    RAW_MULTI_OUTPUT_VECTOR,
+    PUBLIC_CONSTRUCTOR_VECTOR,
   ],
   // The cross-tier ANF-interpreter expectations are replayed by all seven SDK
   // interpreters; a stateful witness's expectedState is the TS interpreter's
@@ -627,6 +748,14 @@ export const WIRE_FAMILY_PIN_GLOBS: Readonly<Record<string, readonly string[]>> 
   // continuation) are executed by no pin, yet an sdk-output hex satisfies the
   // family for an edit there too.
   'java-deploy-builder': [...SDK_OUTPUT_PINS],
+  // The Zig SDK replays both cases of the vector through
+  // RunarContract.call and prepareCall, so buildCallTransaction in sdk_call.zig
+  // builds the inputs, the continuation, the change output and the fee of each
+  // recorded tx. Limit: neither case has a data output, a second contract input,
+  // a locktime or terminal outputs, yet an edit to those lines is covered too.
+  // The other pins do NOT count: sdk-output and sdk-vertical only deploy, and
+  // the witnesses run the TS SDK.
+  'sdk-transaction-assembly': [CHANGE_PKH_VECTOR],
   // TS-only module (no peer SDK implements it), so the oracle is the script
   // engine: the vector's expected bytes are reassembled by
   // assembleMultiContractCall and every input is run on @bsv/sdk Spend.
@@ -699,8 +828,12 @@ function pinCoversFamily(
   family: string,
   acceptable: readonly string[],
   witnesses: ReadonlyMap<string, WitnessInfo>,
+  famPaths: readonly string[],
+  unverifiedPins: readonly string[],
 ): boolean {
   if (!matchesAnyGlob(pin, acceptable)) return false;
+  const scope = ownEntry(PIN_PATH_SCOPE, pin);
+  if (scope) return !unverifiedPins.includes(pin) && famPaths.every((p) => scope.includes(p));
   if (!matchesAnyGlob(pin, REAL_CRYPTO_WITNESS_PINS)) return true;
   const req = ownEntry(WITNESS_KIND_REQUIREMENTS, family);
   const info = witnesses.get(pin);
@@ -712,6 +845,8 @@ function acceptedPinsText(family: string, acceptable: readonly string[]): string
   const req = ownEntry(WITNESS_KIND_REQUIREMENTS, family);
   return acceptable
     .map((g) => {
+      const scope = ownEntry(PIN_PATH_SCOPE, g);
+      if (scope) return `${g} (only for changes limited to: ${scope.join(', ')})`;
       if (!REAL_CRYPTO_WITNESS_PINS.includes(g as (typeof REAL_CRYPTO_WITNESS_PINS)[number])) return g;
       if (!req) return `${g} (no witness kind accepted)`;
       return `${g} (kind ${req.kinds.join('/')}${req.needsExpectedState ? ' with expectedState' : ''}, content readable)`;
@@ -812,6 +947,45 @@ export function pinDiffIsMaterial(before: string | null, after: string | null): 
     return true;
   }
   return JSON.stringify(stripFreeText(beforeJson)) !== JSON.stringify(stripFreeText(afterJson));
+}
+
+const callTxs = (c: any): unknown[] => [c.preparedTxHex, c.sighash, c.broadcastTxHex];
+
+/** The recorded bytes of each vector that also carries sources or artifacts. */
+const VECTOR_BYTES: Readonly<Record<string, (v: any) => unknown[]>> = {
+  [TERMINAL_CALL_VECTOR]: (v) => [v.funded, v.unfunded].flatMap(callTxs),
+  [PREIMAGE_PARAM_CALL_VECTOR]: (v) => [v.cases.covenantSpend, v.cases.claim, v.cases.claimWith].flatMap(callTxs),
+  [MERGE_NULL_ARGS_VECTOR]: (v) => callTxs(v),
+  [OUTPUTS_THEN_CALL_VECTOR]: (v) => [v.split, v.inc].flatMap(callTxs),
+  [ARRAY_OUTPUTS_VECTOR]: (v) => [v.first, v.withOutputs, v.after].flatMap(callTxs),
+  [CHANGE_PKH_VECTOR]: (v) => [v.stateful, v.stateless].flatMap(callTxs),
+  [ASM_KEY_GATE_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
+  [RAW_MULTI_OUTPUT_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
+  [PUBLIC_CONSTRUCTOR_VECTOR]: (v) => v.cases.map((c: any) => c.scriptHex),
+  [ARTIFACT_BIG_INT_VECTOR]: (v) => v.cases.flatMap((c: any) => [...c.constants, ...c.initialValues]),
+};
+
+/** The recorded bytes of a vector, or null if it has none or is unreadable. */
+function vectorBytes(bytesOf: (v: any) => unknown[], content: string | null): string | null {
+  if (content === null) return null;
+  try {
+    const bytes = bytesOf(JSON.parse(content));
+    return bytes.length > 0 && bytes.every((t) => typeof t === 'string' && t.length > 0) ? bytes.join() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Did this diff move the evidence of a content-sensitive pin? A vector in
+ * VECTOR_BYTES also carries sources or compiled artifacts, so only its recorded
+ * transactions or scripts count, and a deleted or unreadable one is no evidence.
+ */
+function pinEvidenceMoved(path: string, c: PinContent): boolean {
+  const bytesOf = ownEntry(VECTOR_BYTES, path);
+  if (!bytesOf) return pinDiffIsMaterial(c.before, c.after);
+  const after = vectorBytes(bytesOf, c.after);
+  return after !== null && after !== vectorBytes(bytesOf, c.before);
 }
 
 // --- Exceptions -------------------------------------------------------------
@@ -1121,7 +1295,7 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
       // it is the only evidence for a family, the gate fails closed.
       unverifiedPins.push(p);
       pinHits.push(p);
-    } else if (pinDiffIsMaterial(c.before, c.after)) {
+    } else if (pinEvidenceMoved(p, c)) {
       pinHits.push(p);
       if (matchesAnyGlob(p, REAL_CRYPTO_WITNESS_PINS)) {
         const info = witnessInfoOf(c.after);
@@ -1151,7 +1325,7 @@ export function auditChangedPaths(changed: readonly string[], opts: AuditOptions
   const uncoveredFamilies: UncoveredFamily[] = [];
   for (const [family, { rule, paths: famPaths }] of hitsByFamily) {
     const acceptable = ownEntry(WIRE_FAMILY_PIN_GLOBS, family);
-    if (acceptable !== null && strongPins.some((p) => pinCoversFamily(p, family, acceptable, witnesses))) {
+    if (acceptable !== null && strongPins.some((p) => pinCoversFamily(p, family, acceptable, witnesses, famPaths, unverifiedPins))) {
       continue;
     }
     uncoveredFamilies.push({ family, what: rule.what, paths: famPaths, acceptable });
@@ -1207,7 +1381,7 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   }
 
   if (res.immaterialPins.length > 0) {
-    lines.push('Pin(s) that did NOT count — only free text changed:');
+    lines.push('Pin(s) that did NOT count — only free text changed, or no recorded transaction moved:');
     for (const p of res.immaterialPins) lines.push(`    ~ ${p}`);
     lines.push(
       '    A witness whose spends / expectedState did not move is prose, not evidence that ' +
@@ -1277,6 +1451,16 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
     lines.push('        conformance/sdk-bip143/fixtures.json             (cross-tier sighash preimage)');
     lines.push('        conformance/sdk-multi-contract/vectors.json      (TS multi-contract call vector)');
     lines.push('        conformance/sdk-wots-plus-wallet/fixture.json    (cross-SDK WOTS+ wallet helper)');
+    lines.push('        conformance/sdk-call/terminal-call.json          (terminal calls; SDK contract files only)');
+    lines.push('        conformance/sdk-call/preimage-param-call.json    (SigHashPreimage params; SDK contract files only)');
+    lines.push('        conformance/sdk-call/merge-null-args.json        (null per-input merge args; SDK contract files only)');
+    lines.push('        conformance/sdk-call/outputs-then-call.json      (a call after CallOptions.outputs; SDK contract files only)');
+    lines.push('        conformance/sdk-call/array-outputs-then-call.json (the same with array state; SDK contract files only)');
+    lines.push('        conformance/sdk-call/change-pkh.json              (changeAddress as a pubkey hash; sdk_call.zig only)');
+    lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
+    lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
+    lines.push('        conformance/negatives/f0529-public-constructor.json (--ir constructor marked public; stack lowerers only)');
+    lines.push('        conformance/negatives/f0290-artifact-big-int.json (integers past 2^53 - 1 in the artifact; emit.zig only)');
     lines.push('        conformance/witnesses/real-crypto/*.json         (spends + expectedState)');
     lines.push('');
     lines.push('The wire-format path(s) that need it, by family:');
@@ -1326,6 +1510,16 @@ function renderMessage(res: Omit<AuditResult, 'message'>): string {
   lines.push('        conformance/sdk-bip143/fixtures.json                 (cross-tier sighash preimage)');
   lines.push('        conformance/sdk-multi-contract/vectors.json          (TS multi-contract call vector)');
   lines.push('        conformance/sdk-wots-plus-wallet/fixture.json        (cross-SDK WOTS+ wallet helper)');
+  lines.push('        conformance/sdk-call/terminal-call.json              (terminal calls; SDK contract files only)');
+  lines.push('        conformance/sdk-call/preimage-param-call.json        (SigHashPreimage params; SDK contract files only)');
+  lines.push('        conformance/sdk-call/merge-null-args.json            (null per-input merge args; SDK contract files only)');
+  lines.push('        conformance/sdk-call/outputs-then-call.json          (a call after CallOptions.outputs; SDK contract files only)');
+  lines.push('        conformance/sdk-call/array-outputs-then-call.json    (the same with array state; SDK contract files only)');
+  lines.push('        conformance/sdk-call/change-pkh.json                 (changeAddress as a pubkey hash; sdk_call.zig only)');
+  lines.push('        conformance/negatives/f0408-asm-pubkey-width-gate.json (asm() key gate; stack lowerers only)');
+  lines.push('        conformance/negatives/f0987-raw-script-multi-output.json (raw_script with several outputs; stack lowerers only)');
+  lines.push('        conformance/negatives/f0529-public-constructor.json (--ir constructor marked public; stack lowerers only)');
+  lines.push('        conformance/negatives/f0290-artifact-big-int.json (integers past 2^53 - 1 in the artifact; emit.zig only)');
   lines.push('        conformance/witnesses/real-crypto/*.json             (spends + expectedState)');
   lines.push('      An `input.json`, a runner, a generator or a note is NOT a pin, and a');
   lines.push('      tier-local unit test is only a WEAK pin — it never satisfies this gate');

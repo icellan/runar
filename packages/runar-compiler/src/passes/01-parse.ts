@@ -47,7 +47,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, METHOD_NAMED_CONSTRUCTOR, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, unsupportedClassMemberMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -157,6 +157,14 @@ export function parse(source: string, fileName?: string): ParseResult {
   const result = parseDispatch(source, fileName);
   // N-115: `10n > i` is `i < 10n`; every later pass sees the canonical form.
   if (result.contract) normalizeLoopConditions(result.contract);
+  // F-0284: later passes drop a method named `constructor` by name.
+  if (result.contract && !result.errors.some((e) => e.severity === 'error')) {
+    for (const m of result.contract.methods) {
+      if (m.name === 'constructor') {
+        result.errors.push(makeDiagnostic(METHOD_NAMED_CONSTRUCTOR, 'error', m.sourceLocation));
+      }
+    }
+  }
   return result;
 }
 
@@ -397,10 +405,17 @@ function parseTsSurface(source: string, file: string, errors: CompilerDiagnostic
     };
   } else {
     constructorNode = parseConstructor(ctors[0]!, file, errors);
+    // F-0284: the others (`public 'constructor'()` is one too) were dropped.
+    for (const extra of ctors.slice(1)) {
+      errors.push(makeDiagnostic('duplicate constructor', 'error', locFromNode(extra, file)));
+    }
   }
 
   // Extract methods
   const methods = parseMethods(contractClass, file, errors);
+
+  // F-0269: the getters above skip every other member kind.
+  reportUnsupportedMembers(contractClass, file, errors);
 
   // N-199 (R75): a directive in the class body that no member reads.
   reportLostDirectives(contractClass, file, errors);
@@ -734,6 +749,30 @@ function reportLostDirectives(cls: ClassDeclaration, file: string, errors: Compi
   lost.sort((a, b) => a.pos - b.pos);
   for (const { pos, directive } of lost) {
     errors.push(makeDiagnostic(lostDirectiveMessage(directive), 'error', locFromPos(text, pos, file)));
+  }
+}
+
+/**
+ * F-0269: refuse every member kind the contract AST has no place for (a
+ * `static { }` block, an index signature), so no code is dropped in silence.
+ * Default-deny over the raw member list. Accessors are handled by
+ * `parseMethods` (F-0255); a lone `;` is not a member.
+ */
+function reportUnsupportedMembers(cls: ClassDeclaration, file: string, errors: CompilerDiagnostic[]): void {
+  const sf = cls.getSourceFile();
+  for (const member of cls.compilerNode.members) {
+    if (
+      ts.isPropertyDeclaration(member) || ts.isConstructorDeclaration(member) ||
+      ts.isMethodDeclaration(member) || ts.isAccessor(member) || ts.isSemicolonClassElement(member)
+    ) continue;
+    const kind = ts.isClassStaticBlockDeclaration(member) ? 'static initializer block'
+      : ts.isIndexSignatureDeclaration(member) ? 'index signature'
+      : ts.SyntaxKind[member.kind]!;
+    errors.push(makeDiagnostic(
+      unsupportedClassMemberMessage(kind),
+      'error',
+      locFromPos(sf.getFullText(), member.getStart(sf.compilerNode), file),
+    ));
   }
 }
 
@@ -1369,49 +1408,9 @@ function parseForUpdate(
 ): Statement {
   const loc = locFromNode(node, file);
 
-  // i++ or i--
-  if (node.isKind(SyntaxKind.PostfixUnaryExpression)) {
-    const postfix = node.asKindOrThrow(SyntaxKind.PostfixUnaryExpression);
-    const operand = parseExpression(postfix.getOperand(), file, errors);
-    const op = postfix.getOperatorToken();
-
-    if (op === SyntaxKind.PlusPlusToken) {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'increment_expr', operand, prefix: false, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    } else {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'decrement_expr', operand, prefix: false, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    }
-  }
-
-  // ++i or --i
-  if (node.isKind(SyntaxKind.PrefixUnaryExpression)) {
-    const prefix = node.asKindOrThrow(SyntaxKind.PrefixUnaryExpression);
-    const operand = parseExpression(prefix.getOperand(), file, errors);
-    const op = prefix.getOperatorToken();
-
-    if (op === SyntaxKind.PlusPlusToken) {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'increment_expr', operand, prefix: true, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    } else {
-      return {
-        kind: 'expression_statement',
-        expression: { kind: 'decrement_expr', operand, prefix: true, sourceLocation: loc },
-        sourceLocation: loc,
-      };
-    }
-  }
-
-  // i += 1 etc. -- parse as expression statement
+  // Every update form goes through the ordinary expression converter, which
+  // tells `++` / `--` apart from the non-mutating operators (F-0270). The
+  // validator then refuses an update the loop model cannot represent.
   const expr = parseExpression(node, file, errors);
   return {
     kind: 'expression_statement',

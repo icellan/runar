@@ -319,6 +319,8 @@ bad: FixedArray<bigint, 3> = [0n, hash(x), 0n];
 
 **Indexing semantics:**
 
+Indexing a `ByteString` has no defined meaning. The compilers do not yet refuse it consistently (the TypeScript compiler rejects `data[0n]` as an operand of `===`, `>` or `+`, but accepts `const b: ByteString = data[0n]`), so do not use it; use `substr`, `left`, `right` or `split`.
+
 - `this.arr[K]` where `K` is a bigint literal in `[0, N)` lowers to a
   direct field access. The emitted Bitcoin Script is identical to a
   hand-rolled `this.arr_K` reference -- there is no array-like runtime
@@ -610,8 +612,8 @@ Reserved words follow TypeScript conventions. Additionally, the following are re
 - All type names listed in section 8
 - All built-in function names (e.g., `assert`, `checkSig`, `hash256`, `hash160`)
 
-On every source format except `.runar.ts` a private method may not take the
-place of a built-in function it is named like. Names are compared ignoring case and underscores, so
+A private method may not take the place of a built-in function it is named like.
+Except on `.runar.ts`, names are compared ignoring case and underscores, so
 `_check_sig`, `checkSig` and `check_sig_` all count as `checkSig`. The refusal
 reads `Private method '<name>' is named like a built-in function`:
 
@@ -632,6 +634,14 @@ reads `Private method '<name>' is named like a built-in function`:
   a built-in is refused by the rule above instead.
 - `.runar.zig`, `.runar.rb`, `.runar.sol`, `.runar.java`: such a private method
   is refused where it is declared.
+- `.runar.ts`: a bare call `checkSig(...)` is refused when the contract has a
+  private method of exactly that name with as many parameters as the call has
+  arguments. (With any other parameter count the call is refused as an argument
+  count mismatch.) `this.checkSig(...)` names the contract's own method and
+  stays legal. A few built-ins are always compiled as the built-in, even when a
+  private method has the name, so a bare call of them is not refused: `assert`,
+  `checkPreimage`, `extractPrevOutputScript`, `requireOutputP2PKH`,
+  `continuationAmount`, `currentBlockHeight`, and `toByteString` with a literal.
 
 ---
 
@@ -848,6 +858,7 @@ BuiltinFunction_State
 BuiltinFunction_Intent
     = 'requireOutputP2PKH'      /* requireOutputP2PKH(outputIndex: bigint, pubKeyHash: ByteString, amount: bigint): void */
     | 'extractPrevOutputScript' /* extractPrevOutputScript(witnessSlot: bigint, expectedHash: ByteString): ByteString -- hash-preimage check on a caller-supplied string; does NOT read an input (W6) */
+                                /* also extractPrevOutputScript(witnessSlot: bigint, prefixHash: ByteString, prefixLen: bigint): ByteString -- checks a prefix only */
     | 'currentBlockHeight'      /* currentBlockHeight(): bigint */
     | 'continuationAmount'      /* continuationAmount(): bigint -- read-only _newAmount of the default continuation */
     ;
@@ -944,6 +955,13 @@ a constraint on the transaction, which is what the index rule above adds.
 witness parameter, asserts `hash256` of that witness equals `expectedHash`, and
 returns the witness bytes. **`i` must be an integer literal** — the parameter
 name is built from it at compile time.
+
+The 3-argument form `extractPrevOutputScript(i, prefixHash, prefixLen)` asserts
+`hash256(substr(witness, 0, prefixLen)) == prefixHash` and still returns the
+whole witness. `prefixLen` must be an integer literal from 32 to 4 MiB. It is
+weaker than the 2-argument form: the bytes after `prefixLen` are not checked, so
+the spender chooses them freely. Do not trust anything read from that tail
+unless the contract checks it separately.
 
 **`i` is a label, not an input (W6 / GhostInput).** The emitted script contains
 no vin lookup, no parent transaction, no outpoint comparison and no input-count

@@ -1320,6 +1320,10 @@ public final class RbParser {
                 return new MethodNode("constructor", params, body, Visibility.PUBLIC, methodLoc);
             }
             boolean isPublic = "public".equals(pendingVisibility);
+            // F-0284: the class loop finds the constructor by this name.
+            if (snakeToCamel(rawName).equals("constructor")) {
+                errors.add(file + ":" + nameTok.line + ":" + nameTok.col + ": " + LexDiag.METHOD_NAMED_CONSTRUCTOR);
+            }
             return new MethodNode(
                 idents.declare(rawName, snakeToCamel(rawName)),
                 params,
@@ -2005,11 +2009,9 @@ public final class RbParser {
                             expr = new CallExpr(new MemberExpr(expr, propName), args);
                         }
                     } else {
-                        if (expr instanceof Identifier id && "this".equals(id.name())) {
-                            expr = new PropertyAccessExpr(propName);
-                        } else {
-                            expr = new MemberExpr(expr, propName);
-                        }
+                        // F-0254: `@x` is the contract property; `this` is an ordinary
+                        // name in Ruby and is never folded into the receiver.
+                        expr = new MemberExpr(expr, propName);
                     }
                     continue;
                 }

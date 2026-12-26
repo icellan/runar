@@ -1285,6 +1285,9 @@ class _LowerCtx:
                 # F-0131: an empty context (an arm whose only statement is `return r`, r an outer local) needs the load too, or the arm carries no value.
                 if not self.bindings or self.bindings[-1].name != ref:
                     self.emit(_make_load_const_string(f"@ref:{ref}"))
+        else:
+            # F-0529: a statement kind this pass does not know used to vanish.
+            raise ValueError(f"ANF lowering: cannot lower a statement of type {type(stmt).__name__}")
 
         self.current_source_loc = None
 
@@ -1309,8 +1312,9 @@ class _LowerCtx:
             self.emit_named(self.local_target(stmt.target.name), _make_load_const_string("@ref:" + value_ref))
             return
 
-        # For other targets, lower the target expression
-        self.lower_expr_to_ref(stmt.target)
+        # F-0529: any other target used to be lowered as a read, dropping the
+        # write. The type checker refuses one from source (F-0034).
+        raise ValueError(f"ANF lowering: cannot assign to a target of type {type(stmt.target).__name__}")
 
     def _lower_if_statement(
         self, stmt: IfStmt, reads_after: frozenset[str] = frozenset()
@@ -1481,6 +1485,10 @@ class _LowerCtx:
         ))
 
         if branch_has_outputs:
+            # F-0251: the concats above were minted after the arms' counters were
+            # synced. Sync again so no later temporary reuses one of their names.
+            self.sync_counter(then_ctx)
+            self.sync_counter(else_ctx)
             # Register the if's value once with the parent's continuation
             # tracker. CRITICAL: pick the right tracker. If either
             # branch produces a STATE output, the parent must take the
@@ -1609,10 +1617,7 @@ class _LowerCtx:
     # Expression lowering (the core ANF conversion)
     # -------------------------------------------------------------------
 
-    def lower_expr_to_ref(self, expr: Expression | None) -> str:
-        if expr is None:
-            return self.emit(_make_load_const_int(0))
-
+    def lower_expr_to_ref(self, expr: Expression) -> str:
         if isinstance(expr, BigIntLiteral):
             return self.emit(_make_load_const_int(expr.value))
 
@@ -1732,7 +1737,9 @@ class _LowerCtx:
             element_refs = [self.lower_expr_to_ref(elem) for elem in expr.elements]
             return self.emit(ANFValue(kind="array_literal", elements=element_refs))
 
-        return self.emit(_make_load_const_int(0))
+        # F-0529: a missing expression, or a kind this pass does not know, used
+        # to become the number 0.
+        raise ValueError(f"ANF lowering: cannot lower an expression of type {type(expr).__name__}")
 
     def _lower_identifier(self, id_node: Identifier) -> str:
         name = id_node.name

@@ -109,15 +109,112 @@ module RunarCompiler
       # N-060 / N-065: no name the compiler mints (shared diagnostic, 7 tiers).
       Frontend::ReservedNames.assert_no_reserved_ir_names!(d)
 
-      program = anf_program_from_hash(d)
+      program = _program_from_document(d)
+      _assert_program_rules!(program)
+      program
+    end
 
-      # Decode typed constant values from raw JSON
+    # F-0251: hold a program handed over as an object to the loader's rules, and
+    # return the program they were run on, for the caller to compile. That is
+    # the program the loader would build from this one's --emit-ir
+    # serialization: a separate copy, so nothing the caller does to its own
+    # program afterwards reaches the compiler. +program+ is never changed.
+    # Raises ArgumentError with the loader's words.
+    #
+    # Every field must be equal in the two. A field held twice (a constant or a
+    # value reference, raw and decoded) whose halves disagree would otherwise
+    # compile to a script the caller did not ask for. The size and nesting
+    # bounds are not run: they guard the JSON decoder.
+    def self.checked_program(program)
+      require_relative "../cli"
+      begin
+        d = JSON.parse(JSON.generate(CLI._anf_to_camel_dict(program), max_nesting: false), max_nesting: false)
+      rescue JSON::GeneratorError => e
+        raise ArgumentError, "IR validation: #{e.message}"
+      end
+      begin
+        InputLimits.assert_no_json_floats(d)
+      rescue InputLimits::IRFloatValueError => e
+        raise ArgumentError, e.message
+      end
+      RequiredFields.assert!(d)
+      Frontend::ReservedNames.assert_no_reserved_ir_names!(d)
+
+      loaded = _program_from_document(d)
+      _match_program!(program, loaded)
+      _assert_program_rules!(loaded)
+      loaded
+    end
+
+    def self._match_program!(got, want)
+      _match_fields!("program", got, want, %i[contract_name])
+      _match_field!("program", :parent_class, got.parent_class || "", want.parent_class)
+      _match_lists!("program", :properties, got.properties, want.properties) do |g, w|
+        at = "property #{g.name}"
+        _match_fields!(at, g, w, %i[name type readonly initial_value])
+        # The frontend keys the chain by symbols, the loader by strings.
+        chain = g.synthetic_array_chain&.map { |e| e.is_a?(Hash) ? e.transform_keys(&:to_s) : e }
+        _match_field!(at, :synthetic_array_chain, chain, w.synthetic_array_chain)
+      end
+      _match_lists!("program", :methods, got.methods, want.methods) do |g, w|
+        at = "method #{g.name}"
+        _match_fields!(at, g, w, %i[name is_public])
+        # The wire form leaves the default sighash mode out.
+        mode = g.sighash_type
+        mode = nil if mode == Frontend::SighashDirective::SIGHASH_DEFAULT
+        _match_field!(at, :sighash_type, mode, w.sighash_type)
+        _match_lists!(at, :params, g.params, w.params) { |gp, wp| _match_fields!(at, gp, wp, %i[name type]) }
+        _match_bindings!(at, :body, g.body, w.body)
+      end
+    end
+
+    NESTED_BINDING_FIELDS = %i[then else_ body].freeze
+    # raw_value is what the other fields were decoded from; preserve is copied.
+    MATCHED_VALUE_FIELDS = (ANFValue::FIELDS - NESTED_BINDING_FIELDS - %i[raw_value preserve]).freeze
+
+    def self._match_bindings!(at, field, got, want)
+      _match_lists!(at, field, got, want) do |g, w|
+        here = "#{at} binding #{g.name}"
+        _match_field!(here, :name, g.name, w.name)
+        _match_fields!(here, g.value, w.value, MATCHED_VALUE_FIELDS)
+        # The IR does not carry these two; the source map and the @embedAlways
+        # dead-code opt-out need them.
+        w.source_loc = g.source_loc.dup
+        w.value.preserve = g.value.preserve
+        NESTED_BINDING_FIELDS.each { |f| _match_bindings!(here, f, g.value.send(f), w.value.send(f)) }
+      end
+    end
+
+    def self._match_lists!(at, field, got, want)
+      _match_field!(at, field, got&.length, want&.length)
+      (got || []).zip(want || []) { |g, w| yield g, w }
+    end
+
+    def self._match_fields!(at, got, want, fields)
+      fields.each { |f| _match_field!(at, f, got.send(f), want.send(f)) }
+    end
+
+    def self._match_field!(at, field, got, want)
+      return if got.eql?(want)
+
+      raise ArgumentError, "IR validation: #{at}: #{field} does not match its serialized value " \
+                           "(#{got.inspect}, serialized #{want.inspect}); decode the program with " \
+                           "decode_constants (as the IR loader does) before compiling it"
+    end
+
+    # Build the typed program of a parsed IR document, constants decoded.
+    def self._program_from_document(d)
+      program = anf_program_from_hash(d)
       begin
         decode_constants(program)
       rescue ArgumentError => e
         raise ArgumentError, "decoding constants: #{e.message}"
       end
+      program
+    end
 
+    # The rules that read the decoded program rather than the JSON document.
+    def self._assert_program_rules!(program)
       # D15 / GK-BUG-015: a repeated method name, before anything looks a
       # method up by name.
       PreimageRules.assert_unique_method_names!(program)
@@ -169,8 +266,6 @@ module RunarCompiler
       # (ref_scope.rb). Last, so every earlier IR rule keeps its own
       # diagnostic. S1 runs after stack lowering (compiler.rb).
       RefScope.assert!(program)
-
-      program
     end
 
     # Load an ANF IR program from a JSON file on disk.
@@ -572,6 +667,14 @@ module RunarCompiler
       "extractPrevOutputScript" => [2, 3]
     }.freeze
 
+    # F-0410: calls the compiler itself emits and no source program may spell.
+    # `computeStateOutput` is in this tier's signature table as well (N-459).
+    INTRINSIC_ARITY = {
+      "__array_access" => [2],
+      "computeStateOutput" => [3],
+      "computeStateOutputHash" => [2]
+    }.freeze
+
     def self._check_builtin_arity(method_name, binding)
       func_name = binding.value.func.to_s
       got = (binding.value.args || []).length
@@ -590,7 +693,7 @@ module RunarCompiler
         return nil
       end
 
-      allowed = VARIABLE_ARITY[func_name]
+      allowed = VARIABLE_ARITY[func_name] || INTRINSIC_ARITY[func_name]
       if allowed.nil?
         sig = ::RunarCompiler::Frontend::BUILTIN_FUNCTIONS[func_name]
         return nil if sig.nil?

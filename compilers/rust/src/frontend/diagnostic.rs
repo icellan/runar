@@ -87,6 +87,42 @@ pub fn missing_initializer_message(name: &str) -> String {
 /// legal.
 pub const PY_NONE_VALUE: &str = "None is not supported: Rúnar has no null value; initialise with an explicit value";
 
+/// F-0424: source before or after the one contract of a .runar.zig, .runar.sol
+/// or .runar.move file, and a stray closing bracket at the top level of a
+/// .runar.rs file, used to be skipped, so a method written there was lost.
+pub const OUTSIDE_CONTRACT: &str = "unexpected source outside the contract: a contract file holds exactly one contract";
+
+/// F-0424: a second struct in a .runar.move module replaced the first one.
+pub const MOVE_SECOND_STRUCT: &str = "more than one struct in the module: a contract module holds exactly one struct";
+
+/// F-0424: anything else in a .runar.move module, such as a misspelled `public`,
+/// was skipped, so a method written there was lost.
+pub const MOVE_UNKNOWN_ITEM: &str = "unexpected source in the module: a contract module holds only use lines, one struct and functions";
+
+/// F-0424: a function outside the contract's `impl` block in a .runar.rs file was
+/// skipped, so a method written there was lost.
+pub const RUST_OUTSIDE_FUNCTION: &str = "function outside the contract's impl block: a method written there would not be part of the contract";
+
+/// F-0424: a .runar.zig struct without the marker is not a contract.
+pub const ZIG_MISSING_CONTRACT_MARKER: &str = "missing 'pub const Contract = runar.SmartContract;' or 'runar.StatefulSmartContract;'";
+
+/// F-0427: `as` on a .runar.py import line is refused unless both names mean
+/// the same built-in (`py_import_alias_renames`). Import lines are otherwise not
+/// read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+/// OP_HASH160 while Python calls sha256.
+pub const PY_IMPORT_ALIAS: &str = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'";
+
+/// False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+/// spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+/// The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
+pub fn py_import_alias_renames(name: &str, alias: &str) -> bool {
+    let fold = |s: &str| {
+        let s = s.replace('_', "");
+        s.chars().next().map(|c| (c, s.to_lowercase()))
+    };
+    fold(name) != fold(alias) && !(name == "bool_cast" && alias == "bool")
+}
+
 pub const UNTERMINATED_STRING_LITERAL: &str = "unterminated string literal";
 
 /// F-0016: a `/*` comment that reaches end of input without its `*/`, on the
@@ -238,6 +274,20 @@ pub fn java_method_without_body_message(name: &str) -> String {
 /// class's closing brace used to be silently discarded.
 pub const JAVA_EXTRA_TOP_LEVEL_DECLARATION: &str =
     "only one class declaration is allowed in a .runar.java file; nothing may follow the contract class";
+
+/// F-0789: the Java `assert` keyword statement in a .runar.java method body.
+/// The Rúnar Java subset has no assertion statement (docs/formats/java.md);
+/// assertions are assertThat(...).
+pub const JAVA_ASSERT_STATEMENT: &str =
+    "the Java 'assert' statement is not supported in Rúnar contracts; use assertThat(...)";
+
+/// F-0284: a method whose AST name is `constructor` on any surface but
+/// .runar.java (which has its own sentence, F-0358). `constructor` is the AST
+/// name of the real constructor, so stack lowering and emit dropped the method
+/// by name (an empty script when it was the only one), or the parser installed
+/// it in place of the real constructor.
+pub const METHOD_NAMED_CONSTRUCTOR: &str =
+    "a method named 'constructor' is not allowed: the name is reserved for the contract constructor";
 
 /// F-0358: an ordinary .runar.java method named `constructor`. `constructor`
 /// is the AST name of the real constructor, so such a method was installed as

@@ -259,7 +259,7 @@ pub fn buildP2PKHScript(allocator: std.mem.Allocator, address: []const u8) ![]u8
     return hex_buf;
 }
 
-fn isHex(s: []const u8) bool {
+pub fn isHex(s: []const u8) bool {
     for (s) |c| {
         if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')))
             return false;

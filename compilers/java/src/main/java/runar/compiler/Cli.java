@@ -429,6 +429,7 @@ public final class Cli {
             // F-0409 S3: a private method's parameter named like a property.
             IrRefScope.checkHelperParamNames(anf.properties(), anf.methods());
             IrRefScope.checkRefScope(anf.methods());
+            IrRefScope.checkMethodCallObjects(anf.properties(), anf.methods());
         } catch (RuntimeException e) {
             err.println("runar-java: ir validation error: " + e.getMessage());
             return 65;
@@ -474,6 +475,7 @@ public final class Cli {
             // first (lowerChecked), keeping lowering's own refusals ahead.
             try {
                 IrRefScope.checkUniquePropertyNames(anf.properties());
+                IrRefScope.checkLocalNames(anf.properties(), anf.methods());
             } catch (RuntimeException e) {
                 err.println("runar-java: ir validation error: " + e.getMessage());
                 return 65;
@@ -849,10 +851,16 @@ public final class Cli {
         return anf;
     }
 
-    /** StackLower.run, then F-0164 S1 when the program came from {@code --ir}. */
+    /** StackLower.run, then F-0164 S1, F-0408 and F-0987 when the program came from {@code --ir}. */
     private StackProgram lowerChecked(AnfProgram anf) {
         StackProgram stack = StackLower.run(anf);
-        if (irInput) IrRefScope.checkUniquePropertyNames(anf.properties());
+        if (irInput) {
+            IrRefScope.checkUniquePropertyNames(anf.properties());
+            StackLower.checkIrPubKeyWidthGates(anf);
+            // F-0987: no local stands in for a property.
+            IrRefScope.checkLocalNames(anf.properties(), anf.methods());
+            IrRefScope.checkMethodCallObjects(anf.properties(), anf.methods());
+        }
         return stack;
     }
 

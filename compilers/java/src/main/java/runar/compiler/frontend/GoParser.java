@@ -895,9 +895,13 @@ public final class GoParser {
         };
     }
 
-    /** N-093: the {@code runar} key of a struct tag. */
+    /**
+     * N-093: a contract field's struct tag, one {@code runar} key. F-0425: any
+     * other tag is refused. A misspelled key or option used to be dropped,
+     * which made the field mutable state.
+     */
     private static final java.util.regex.Pattern RUNAR_TAG =
-        java.util.regex.Pattern.compile("(?:^|\\s)runar:\"([^\"]*)\"");
+        java.util.regex.Pattern.compile("\\s*runar:\"([^\"]*)\"\\s*");
 
     /**
      * N-093: the segment rule of extractSighashDirective: the flag text
@@ -1135,8 +1139,10 @@ public final class GoParser {
                 } else if (checkIdent("func")) {
                     FuncDecl f = parseFuncDecl();
                     if (f != null) funcs.add(f);
+                } else if (checkIdent("const") || checkIdent("var")) {
+                    skipIgnoredDecl(advance());
                 } else {
-                    advance();
+                    refuseNonDeclaration();
                 }
             }
             reportStrayDirectives();
@@ -1238,7 +1244,7 @@ public final class GoParser {
                     advance();
                 }
             } else {
-                if (check(Tok.IDENT)) advance();
+                if (check(Tok.IDENT) || check(Tok.DOT)) advance();
                 if (check(Tok.STRING)) advance();
             }
         }
@@ -1261,13 +1267,17 @@ public final class GoParser {
         }
 
         TypeDeclResult parseTypeDecl() {
-            expectIdent("type");
+            Token typeTok = advance();
+            if (check(Tok.LPAREN)) {
+                skipIgnoredDecl(typeTok);
+                return null;
+            }
             Token nameTok = expect(Tok.IDENT);
             String typeName = nameTok.value;
 
             SourceLocation structLoc = loc();
             if (!matchIdent("struct")) {
-                skipToSemicolonOrBrace();
+                skipIgnoredDecl(typeTok);
                 return null;
             }
 
@@ -1320,15 +1330,27 @@ public final class GoParser {
                     // spelling of the `@embedAlways` directive — in any order.
                     boolean readonly = false;
                     boolean embedAlways = false;
-                    if (check(Tok.BACKTICK_STRING)) {
+                    if (check(Tok.STRING)) {
+                        // F-0425: a double-quoted tag is refused: the compilers read it differently.
+                        Token tagTok = advance();
+                        addError(LexDiag.at(fileName, tagTok.line, tagTok.col,
+                            "unsupported struct tag: a contract field's tag must be written in backquotes"));
+                    } else if (check(Tok.BACKTICK_STRING)) {
                         Token tagTok = advance();
                         java.util.regex.Matcher runarTag = RUNAR_TAG.matcher(tagTok.value);
-                        if (runarTag.find()) {
+                        boolean known = runarTag.matches();
+                        // `runar:""` spells a mutable field.
+                        if (known && !runarTag.group(1).isBlank()) {
                             for (String o : runarTag.group(1).split(",", -1)) {
                                 String option = o.trim();
                                 if (option.equals("readonly")) readonly = true;
-                                if (option.equals("embedAlways")) embedAlways = true;
+                                else if (option.equals("embedAlways")) embedAlways = true;
+                                else known = false;
                             }
+                        }
+                        if (!known) {
+                            addError(LexDiag.at(fileName, tagTok.line, tagTok.col, "unsupported struct tag `" + tagTok.value
+                                + "` (expected runar:\"readonly\", runar:\"embedAlways\" or both in one tag)"));
                         }
                     }
 
@@ -1734,9 +1756,71 @@ public final class GoParser {
             skipSemicolons();
         }
 
-        void skipToSemicolonOrBrace() {
-            while (!check(Tok.SEMICOLON) && !check(Tok.LBRACE) && !check(Tok.EOF)) advance();
-            skipSemicolons();
+        /**
+         * F-0256: consume the rest of one package-scope {@code const} /
+         * {@code var} / non-contract {@code type} declaration ({@code first}
+         * is its keyword), up to a {@code ;} or a line break where Go inserts
+         * one. A declaration that starts inside it means that it is
+         * unfinished: that is refused, or the declaration would vanish with it.
+         */
+        void skipIgnoredDecl(Token first) {
+            Token prev = first;
+            int depth = 0;
+            while (true) {
+                Token t = peek();
+                boolean complete = prev != first && endsStatement(prev);
+                if (depth == 0 && complete && t.line > prev.line) return;
+                boolean closes = t.kind == Tok.RPAREN || t.kind == Tok.RBRACKET || t.kind == Tok.RBRACE;
+                if (t.kind == Tok.EOF || (depth == 0 && (closes || t.kind == Tok.SEMICOLON))) {
+                    if (depth > 0 || !complete) refuseUnfinishedDecl(first);
+                    return;
+                }
+                if (startsFuncDecl() || (depth == 0 && t.kind == Tok.IDENT
+                    && List.of("type", "const", "var", "import", "package").contains(t.value))) {
+                    refuseUnfinishedDecl(first);
+                    return;
+                }
+                if (t.kind == Tok.LPAREN || t.kind == Tok.LBRACKET || t.kind == Tok.LBRACE) depth++;
+                else if (closes) depth--;
+                prev = advance();
+            }
+        }
+
+        /** F-0256: at {@code func Name} or {@code func (...) Name(}, which only a declaration has. */
+        private boolean startsFuncDecl() {
+            if (!checkIdent("func")) return false;
+            int i = pos + 1;
+            if (i < tokens.size() && tokens.get(i).kind == Tok.LPAREN) {
+                int depth = 0;
+                do {
+                    if (i >= tokens.size() || tokens.get(i).kind == Tok.EOF) return false;
+                    if (tokens.get(i).kind == Tok.LPAREN) depth++;
+                    else if (tokens.get(i).kind == Tok.RPAREN) depth--;
+                    i++;
+                } while (depth > 0);
+                return isNameAt(i) && i + 1 < tokens.size() && tokens.get(i + 1).kind == Tok.LPAREN;
+            }
+            return isNameAt(i);
+        }
+
+        private void refuseUnfinishedDecl(Token first) {
+            Token t = peek();
+            addError(LexDiag.at(fileName, t.line, t.col, "unexpected " + (t.kind == Tok.EOF ? "end of file" : t.value)
+                + " in the " + first.value + " declaration at line " + first.line));
+        }
+
+        /**
+         * F-0256: the current token begins no top-level declaration. Report
+         * it, as go/parser does, and resume at the next one. It used to be
+         * skipped, so a stray {@code }} ended a method early and the
+         * statements after it, a signature check included, vanished.
+         */
+        void refuseNonDeclaration() {
+            Token t = peek();
+            addError(LexDiag.at(fileName, t.line, t.col, "expected declaration, found " + t.value));
+            do {
+                advance();
+            } while (!check(Tok.EOF) && !checkIdent("func") && !checkIdent("type") && !checkIdent("const") && !checkIdent("var"));
         }
 
         // -- Block / statements ------------------------------------------
@@ -1938,6 +2022,7 @@ public final class GoParser {
 
         Statement parseExprStatement(SourceLocation loc, boolean consumeSemis) {
             Token targetTok = peek();
+            int targetPos = pos;
             Expression expr = parseExpression();
             if (expr == null) {
                 advance();
@@ -1947,6 +2032,13 @@ public final class GoParser {
 
             // Short variable declaration: name := expr
             if (match(Tok.COLONEQ)) {
+                // F-0718: only a name may stand on the left. `c.Count := x`
+                // became a declaration with an empty name, dropping the state
+                // write.
+                if (pos - 1 != targetPos + 1 || targetTok.kind != Tok.IDENT) {
+                    addError(LexDiag.at(fileName, targetTok.line, targetTok.col,
+                        "the left side of := must be an identifier"));
+                }
                 Expression init = parseExpression();
                 String name = "";
                 if (expr instanceof Identifier id) {

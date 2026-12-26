@@ -19,8 +19,8 @@ import { isCiEnv } from '../env.js';
  *
  * `anf-ir.schema.json` types `load_const.value` and `initialValue` as
  * `string | integer | boolean`, and JSON puts no width limit on an integer.
- * Go, Python and Ruby `--emit-ir` write an oversize property initializer as a
- * bare number. Measured before the fix, fold-off, with the secp256k1 order N
+ * Go, Python and Ruby `--emit-ir` wrote an oversize property initializer as a
+ * bare number until F-0290, so such IR files exist. Measured before the fix, fold-off, with the secp256k1 order N
  * written bare:
  *
  *   load_const    ts REFUSE · go/python/zig/ruby/java exact

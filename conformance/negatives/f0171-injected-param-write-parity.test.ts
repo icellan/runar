@@ -76,10 +76,12 @@ import { buildSourceTiers, buildIrTiers, judge, compileHex, type Tier } from './
  * those IRs was ACCEPTED by ts/go/rust/python/ruby/java (the top-level one is
  * the exploit: its script accepts a spend whose outputs differ from the ones
  * the checked preimage commits to). Proven here, per IR tier: each is refused
- * with the shared sentence; the unmodified IR still compiles to one hex; and
- * a binding whose name only LOOKS injected (`_prevOutScript_1` plus a
- * trailing newline) is accepted by every tier with the hex of a neutral name
- * (the name predicate is one rule in every tier, end-of-string anchored).
+ * with the shared sentence; the unmodified IR still compiles to one hex; a
+ * binding named `_prevOutScript_1` plus a trailing newline is refused by every
+ * tier as a reserved name (control characters separate internal map keys); and
+ * a binding whose name only LOOKS injected (`_prevOutScript_1x`) is accepted by
+ * every tier with the hex of a neutral name (the name predicate is one rule in
+ * every tier, end-of-string anchored).
  * Not proven: a stateless contract's own `txPreimage` parameter rebound in
  * IR (legal there, not driven).
  */
@@ -485,6 +487,14 @@ describe('F-0171: an IR binding named like a compiler-injected parameter is refu
     expect(IR_TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
   });
 
+  // Not an injected name (the predicate is end-anchored), but a control
+  // character is reserved in every IR name position.
+  IR_BAD.push({
+    name: 'a binding named `_prevOutScript_1` + trailing newline',
+    ir: () => spliced(flat, bind('_prevOutScript_1\n')),
+    want: `'_prevOutScript_1\n' is reserved for compiler-generated names and cannot be used as an identifier`,
+  });
+
   for (const c of IR_BAD) {
     it(`refused: ${c.name}`, () => {
       const text = c.ir();
@@ -510,8 +520,8 @@ describe('F-0171: an IR binding named like a compiler-injected parameter is refu
     expect(hexes.size, 'all IR tiers agree on the control').toBe(1);
   }, 900_000);
 
-  it('accepted with a neutral name\'s hex: a binding named `_prevOutScript_1` + trailing newline', () => {
-    const odd = write(spliced(flat, bind('_prevOutScript_1\n')), 'lookalike.ir.json');
+  it('accepted with a neutral name\'s hex: a binding named `_prevOutScript_1x`', () => {
+    const odd = write(spliced(flat, bind('_prevOutScript_1x')), 'lookalike.ir.json');
     const neutral = write(spliced(flat, bind('zz900')), 'neutral.ir.json');
     const got: Record<string, string> = {};
     for (const tier of IR_TIERS) got[tier.id] = compileHex(tier, odd) === compileHex(tier, neutral) ? 'same' : 'differs';

@@ -546,8 +546,10 @@ public final class SolParser {
                 match(TOK_SEMICOLON);
             }
 
-            // Skip import statements
+            // F-0424: an import is refused. The compilers do not read the file it names.
             while (checkIdent("import")) {
+                SourceLocation l = loc();
+                addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.OUTSIDE_CONTRACT));
                 while (!check(TOK_SEMICOLON) && !check(TOK_EOF)) {
                     advance();
                 }
@@ -605,6 +607,10 @@ public final class SolParser {
             }
 
             expect(TOK_RBRACE);
+            if (!check(TOK_EOF)) {
+                SourceLocation l = loc();
+                addError(LexDiag.at(l.file(), l.line(), l.column(), LexDiag.OUTSIDE_CONTRACT));
+            }
 
             if (constructor == null) {
                 // R-114: synthesise one from the declared properties, with

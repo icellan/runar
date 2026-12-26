@@ -812,6 +812,14 @@ func (p *javaParser) checkBarePropertyAssignments(c *ContractNode) {
 		p.errors = append(p.errors, Diagnostic{Message: BareJavaPropertyAssignmentMsg(name), Severity: SeverityError, Loc: &l})
 	}
 	checkTarget := func(e Expression, sc scope, loc SourceLocation) {
+		// F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+		for {
+			ia, ok := e.(IndexAccessExpr)
+			if !ok {
+				break
+			}
+			e = ia.Object
+		}
 		if id, ok := e.(Identifier); ok && props[id.Name] && !shadowed(sc, id.Name) {
 			report(id.Name, loc)
 		}
@@ -1662,6 +1670,21 @@ func (p *javaParser) parseStatementInner() Statement {
 	case javaTokSemi:
 		// empty statement
 		p.advance()
+		return nil
+	}
+
+	// F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+	// (javac reads it as an AssertTree, a JVM runs it only under -ea). It used
+	// to parse as a call to the builtin `assert` (`assert (c);`) or as a local
+	// of type `assert` (`assert c;`). Refuse it and skip to the `;`.
+	if p.current().kind == javaTokIdent && p.current().value == "assert" {
+		p.addError(JavaAssertStatementMsg)
+		for p.current().kind != javaTokSemi && p.current().kind != javaTokRBrace && p.current().kind != javaTokEOF {
+			p.advance()
+		}
+		if p.current().kind == javaTokSemi {
+			p.advance()
+		}
 		return nil
 	}
 

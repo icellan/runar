@@ -12,6 +12,7 @@ use num_bigint::BigInt;
 
 use super::ast::*;
 use super::diagnostic::Diagnostic;
+use super::locktime_domain::lowers_as_intrinsic;
 use super::side_effect_summary::{compute_side_effect_summary, MethodEffects, SideEffectSummary};
 
 // ---------------------------------------------------------------------------
@@ -110,6 +111,10 @@ pub fn builtin_allowed_arity(name: &str) -> Option<Vec<usize>> {
     match name {
         "assert" => return Some(vec![1, 2]),
         "extractPrevOutputScript" => return Some(vec![2, 3]),
+        // F-0410: calls the compiler itself emits. They are absent from the
+        // signature table because no source program may spell them.
+        "computeStateOutput" => return Some(vec![3]),
+        "computeStateOutputHash" | "__array_access" => return Some(vec![2]),
         _ => {}
     }
     builtin_functions().get(name).map(|sig| vec![sig.params.len()])
@@ -513,6 +518,20 @@ fn loop_may_run_twice(init: &Statement, condition: &Expression) -> bool {
 // ---------------------------------------------------------------------------
 // Type checker
 // ---------------------------------------------------------------------------
+
+/// F-0254: the property a member read of the name `this` denotes. On surfaces
+/// whose receiver is spelled differently, a scalar `this.x` is a `MemberExpr`,
+/// yet lowering reads the same property, so the affine rule must see one origin
+/// for both spellings.
+fn bare_this_property(expr: &Expression) -> Option<&String> {
+    match expr {
+        Expression::MemberExpr { object, property } => match object.as_ref() {
+            Expression::Identifier { name, .. } if name == "this" => Some(property),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// Types whose values can be consumed at most once.
 fn is_affine_type(t: &str) -> bool {
@@ -2012,6 +2031,21 @@ terminal (no state mutation)",
 
         // Direct builtin call: assert(...), checkSig(...), sha256(...), etc.
         if let Expression::Identifier { name, .. } = callee {
+            // F-0029: a bare call that lowering would hand to a private method named
+            // exactly like a built-in (same argument count, not an intrinsic
+            // lowering takes first) would replace the built-in, so refuse it. A count
+            // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+            // own method and stays legal.
+            let captured = self.contract.methods.iter().any(|m| {
+                m.visibility == Visibility::Private && m.name == *name && m.params.len() == args.len()
+            });
+            if captured && builtin_function_names().iter().any(|b| *b == name.as_str()) && !lowers_as_intrinsic(name, args) {
+                self.add_error(format!(
+                    "Private method '{}' is named like a built-in function, so the call to '{}' is ambiguous; rename the method.",
+                    name, name
+                ));
+            }
+
             if let Some(sig) = self.builtins.get(name.as_str()) {
                 let sig_params = sig.params.clone();
                 let sig_return_type = sig.return_type;
@@ -2622,6 +2656,9 @@ terminal (no state mutation)",
     /// Identifiers consult the alias map; property accesses use the
     /// "prop:<name>" namespace; everything else returns None.
     fn affine_origin_of_expr(&self, expr: &Expression) -> Option<String> {
+        if let Some(property) = bare_this_property(expr) {
+            return Some(format!("prop:{}", property));
+        }
         match expr {
             // Reached only for an identifier with no recorded alias
             // (F-0129: aliased identifiers resolve through
@@ -2649,6 +2686,12 @@ terminal (no state mutation)",
     /// Anything else carries none. Mirrors affineOriginsOfExpr in the TS
     /// reference 03-typecheck.ts.
     fn affine_origins_of_expr(&self, expr: &Expression, env: &TypeEnv) -> Vec<String> {
+        if let Some(property) = bare_this_property(expr) {
+            return match self.prop_types.get(property) {
+                Some(t) if is_affine_type(t) => vec![format!("prop:{}", property)],
+                _ => Vec::new(),
+            };
+        }
         match expr {
             Expression::Identifier { name, .. } => {
                 if let Some(aliased) = self.affine_aliases.get(name) {

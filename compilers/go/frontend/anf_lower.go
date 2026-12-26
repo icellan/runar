@@ -1608,6 +1608,9 @@ func (ctx *lowerCtx) lowerStatementWithReads(stmt Statement, readsAfter map[stri
 				ctx.emit(makeLoadConstString("@ref:" + ref))
 			}
 		}
+	default:
+		// F-0529: a statement kind this pass does not know used to vanish.
+		panic(fmt.Sprintf("ANF lowering: cannot lower a statement of type %T", stmt))
 	}
 }
 
@@ -1667,8 +1670,9 @@ func (ctx *lowerCtx) lowerAssignment(stmt AssignmentStmt) {
 		return
 	}
 
-	// For other targets, lower the target expression
-	ctx.lowerExprToRef(stmt.Target)
+	// F-0529: any other target used to be lowered as a read, dropping the
+	// write. The type checker refuses one from source (F-0034).
+	panic(fmt.Sprintf("ANF lowering: cannot assign to a target of type %T", stmt.Target))
 }
 
 func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
@@ -1845,6 +1849,10 @@ func (ctx *lowerCtx) lowerIfStatement(stmt IfStmt, readsAfter map[string]bool) {
 	ifName := ctx.emit(ifValue)
 
 	if branchHasOutputs {
+		// F-0251: the concats above were minted after the arms' counters were
+		// synced. Sync again so no later temporary reuses one of their names.
+		ctx.syncCounter(thenCtx)
+		ctx.syncCounter(elseCtx)
 		// Register the if's value once with the parent's continuation
 		// tracker. CRITICAL: pick the right tracker. If either branch
 		// produces a STATE output (addOutput / addRawOutput), the
@@ -2460,7 +2468,9 @@ func (ctx *lowerCtx) lowerExprToRef(expr Expression) string {
 		return ctx.emit(ir.ANFValue{Kind: "array_literal", Elements: elementRefs})
 	}
 
-	return ctx.emit(makeLoadConstInt(big.NewInt(0)))
+	// F-0529: a missing expression, or a kind this pass does not know, used to
+	// become the number 0.
+	panic(fmt.Sprintf("ANF lowering: cannot lower an expression of type %T", expr))
 }
 
 // lowerIdentifier matches the TS reference's lowerIdentifier exactly:

@@ -358,7 +358,7 @@ For multi-contract-input spends like merge/swap patterns, drop the extra UTXOs i
 
 ### Terminal methods
 
-When a contract method burns its UTXO instead of producing a continuation (e.g. an auction settlement that sends value to the winner and seller), use `CallOptions.TerminalOutputs`. With `TerminalOutputs` set, the SDK builds a transaction with **only** the contract UTXO as input (no funding inputs, no change output) — fees come from the contract balance. Pass `FundingUtxos` to add P2PKH funding when the contract balance can't cover the outputs + fee.
+When a contract method burns its UTXO instead of producing a continuation (e.g. an auction settlement that sends value to the winner and seller), use `CallOptions.TerminalOutputs`. With `TerminalOutputs` set, the SDK builds a transaction with **only** the contract UTXO as input (no funding inputs, no change output) — fees come from the contract balance. Pass `FundingUtxos` to add P2PKH funding when the contract balance can't cover the outputs + fee. Without `TerminalOutputs`, a terminal stateful method still spends the contract fully and returns its value, less the fee, to the change address; `Outputs`, `NewState` and `Satoshis` are refused.
 
 ### OP_CODESEPARATOR
 
@@ -584,7 +584,7 @@ The reference end-to-end test for `Counter` is [`integration/go/counter_test.go`
 
 The integration suite uses `RPCProvider` (or `NewRegtestRPCProvider` for auto-mining) and the helpers in [`integration/go/helpers/`](../../integration/go/helpers) to fund wallets and sign with the test SDK. The same harness ships in [`integration/`](../../integration) for all seven SDKs.
 
-The cross-SDK conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all 7 SDKs produce **byte-identical deployed locking scripts** for the same artifact + constructor args. The `stateful-counter` test case is one of 89 fixtures.
+The cross-SDK conformance suite at [`conformance/sdk-output/`](../../conformance/sdk-output) verifies that all 7 SDKs produce **byte-identical deployed locking scripts** for the same artifact + constructor args. The `stateful-counter` test case is one of 92 fixtures.
 
 ---
 

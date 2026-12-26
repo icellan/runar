@@ -36,6 +36,7 @@ from runar_compiler.frontend.input_limits import NestingCounter, assert_body_nes
 from runar_compiler.frontend.int_literal import invalid_integer_literal, lex_number  # F-026
 from runar_compiler.frontend.diagnostic import (  # F-011
     JAVA_CHAR_LITERAL,
+    METHOD_NAMED_CONSTRUCTOR,
     UNTERMINATED_STRING_LITERAL,
     dangling_ruby_method_directive_message,
     lex_error,
@@ -1294,6 +1295,11 @@ class _RbParser:
 
         is_public = pending_visibility == "public"
         method_name = self._declare(raw_name)
+        # F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor":
+            self._errors.append(
+                f"{self._file}:{name_tok.line}:{name_tok.col}: {METHOD_NAMED_CONSTRUCTOR}"
+            )
 
         return MethodNode(
             name=method_name,
@@ -2134,10 +2140,9 @@ class _RbParser:
                         )
                 else:
                     # Property access
-                    if isinstance(expr, Identifier) and expr.name == "this":
-                        expr = PropertyAccessExpr(property=prop_name)
-                    else:
-                        expr = MemberExpr(object=expr, property=prop_name)
+                    # F-0254: ``@x`` is the contract property; ``this`` is an
+                    # ordinary name in Ruby and is never folded into the receiver.
+                    expr = MemberExpr(object=expr, property=prop_name)
                 continue
 
             # Function call: ``expr(args...)``

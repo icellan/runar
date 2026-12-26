@@ -482,8 +482,9 @@ func (p *solParser) parseContract() (*ContractNode, error) {
 		p.match(solTokSemicolon)
 	}
 
-	// Skip import statements
+	// F-0424: an import is refused. The compilers do not read the file it names.
 	for p.checkIdent("import") {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, p.peek().line, p.peek().col))
 		for !p.check(solTokSemicolon) && !p.check(solTokEOF) {
 			p.advance()
 		}
@@ -533,6 +534,9 @@ func (p *solParser) parseContract() (*ContractNode, error) {
 	}
 
 	p.expect(solTokRBrace)
+	if t := p.peek(); t.kind != solTokEOF {
+		p.errors = append(p.errors, lexDiag(OutsideContractMsg, p.fileName, t.line, t.col))
+	}
 
 	if constructor == nil {
 		// Only non-initialized properties become constructor params

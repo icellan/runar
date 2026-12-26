@@ -550,6 +550,14 @@ class _TsParser:
         tok = self.peek()
         return SourceLocation(file=self.file_name, line=tok.line, column=tok.col)
 
+    def _on_new_line(self) -> bool:
+        """Whether a line break separates the next token from the last one read.
+
+        F-0218: TypeScript allows none before a postfix ``++`` / ``--`` or
+        between ``return`` and its value; there it ends the statement.
+        """
+        return self.pos > 0 and self.peek().line > self.tokens[self.pos - 1].line
+
     def skip_semicolons(self) -> None:
         while self.check(TOK_SEMICOLON):
             self.advance()
@@ -1648,7 +1656,8 @@ class _TsParser:
         self.expect_ident("return")
 
         value: Expression | None = None
-        if not self.check(TOK_SEMICOLON) and not self.check(TOK_RBRACE) and not self.check(TOK_EOF):
+        if (not self.check(TOK_SEMICOLON) and not self.check(TOK_RBRACE) and not self.check(TOK_EOF)
+                and not self._on_new_line()):
             value = self._parse_expression()
 
         self.match(TOK_SEMICOLON)  # F-064: one terminator; a second `;` is an EmptyStatement
@@ -1907,11 +1916,11 @@ class _TsParser:
                 expr = CallExpr(callee=expr, args=args)
 
             # Postfix ++
-            elif self.match(TOK_PLUSPLUS):
+            elif not self._on_new_line() and self.match(TOK_PLUSPLUS):
                 expr = IncrementExpr(operand=expr, prefix=False)
 
             # Postfix --
-            elif self.match(TOK_MINUSMINUS):
+            elif not self._on_new_line() and self.match(TOK_MINUSMINUS):
                 expr = DecrementExpr(operand=expr, prefix=False)
 
             # TypeScript 'as' type assertion — skip the type, return expression

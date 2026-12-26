@@ -1041,9 +1041,10 @@ class _GoParser:
                 func = self._parse_func_decl()
                 if func is not None:
                     funcs.append(func)
+            elif self.check_ident("const") or self.check_ident("var"):
+                self._skip_ignored_decl(self.advance())
             else:
-                # Skip unknown top-level declarations
-                self.advance()
+                self._refuse_non_declaration()
         self._report_stray_directives()
         self._check_runar_qualified_capture([go_name for _, go_name, _ in funcs])
 
@@ -1135,7 +1136,7 @@ class _GoParser:
                 self.advance()
         else:
             # Single import: import "path" or import name "path"
-            if self.check(TOK_IDENT):
+            if self.check(TOK_IDENT) or self.check(TOK_DOT):
                 self.advance()  # alias
             if self.check(TOK_STRING):
                 self.advance()  # path
@@ -1146,14 +1147,17 @@ class _GoParser:
         Returns (contractName, parentClass, properties, location of the
         `struct` keyword) if a contract struct is found, or None otherwise.
         """
-        self.expect_ident("type")
+        type_tok = self.advance()
+        if self.check(TOK_LPAREN):
+            self._skip_ignored_decl(type_tok)
+            return None
         name_tok = self.expect(TOK_IDENT)
         type_name = name_tok.value
 
         struct_loc = self.loc()
         if not self.match_ident("struct"):
             # Not a struct -- skip to end of declaration
-            self._skip_to_semicolon_or_brace()
+            self._skip_ignored_decl(type_tok)
             return None
 
         self.expect(TOK_LBRACE)
@@ -1209,14 +1213,28 @@ class _GoParser:
                 # spelling of the `@embedAlways` directive -- in any order.
                 readonly = False
                 embed_always = False
-                if self.check(TOK_BACKTICK_STRING):
-                    tag_tok = self.advance()
-                    runar_tag = re.search(r'(?:^|\s)runar:"([^"]*)"', tag_tok.value)
-                    options = [o.strip() for o in runar_tag.group(1).split(",")] if runar_tag else []
-                    if "readonly" in options:
-                        readonly = True
-                    if "embedAlways" in options:
-                        embed_always = True
+                # F-0425: any other tag is refused. A misspelled key or option
+                # used to be dropped, which made the field mutable state.
+                if self.check(TOK_STRING):
+                    # F-0425: a double-quoted tag is refused: the compilers read it differently.
+                    self.errors.append(Diagnostic(
+                        message="unsupported struct tag: a contract field's tag must be written in backquotes",
+                        severity=Severity.ERROR, loc=self.loc()))
+                    self.advance()
+                elif self.check(TOK_BACKTICK_STRING):
+                    tag_loc = self.loc()
+                    tag = self.advance().value
+                    runar_tag = re.fullmatch(r'\s*runar:"([^"]*)"\s*', tag)
+                    options = {o.strip() for o in runar_tag.group(1).split(",")} if runar_tag else {""}
+                    # `runar:""` spells a mutable field.
+                    if options <= {"readonly", "embedAlways"} or (runar_tag and options == {""} and "," not in tag):
+                        readonly = "readonly" in options
+                        embed_always = "embedAlways" in options
+                    else:
+                        self.errors.append(Diagnostic(
+                            message=f"unsupported struct tag `{tag}` "
+                                    '(expected runar:"readonly", runar:"embedAlways" or both in one tag)',
+                            severity=Severity.ERROR, loc=tag_loc))
 
                 for fname in field_names:
                     prop_name = self.declare(fname)
@@ -1582,11 +1600,76 @@ class _GoParser:
                 self.advance()
         self.skip_semicolons()
 
-    def _skip_to_semicolon_or_brace(self) -> None:
-        """Skip tokens until a semicolon or opening brace."""
-        while not self.check(TOK_SEMICOLON) and not self.check(TOK_LBRACE) and not self.check(TOK_EOF):
+    def _skip_ignored_decl(self, first: Token) -> None:
+        """F-0256: consume the rest of one package-scope ``const`` / ``var`` /
+        non-contract ``type`` declaration (``first`` is its keyword), up to a
+        ``;`` or a line break where Go inserts one. A declaration that starts
+        inside it means that it is unfinished: that is refused, or the
+        declaration would vanish with it."""
+        prev = first
+        depth = 0
+        while True:
+            tok = self.peek()
+            complete = prev is not first and prev.kind in (
+                TOK_IDENT, TOK_NUMBER, TOK_STRING, TOK_BACKTICK_STRING, TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE)
+            if depth == 0 and complete and tok.line > prev.line:
+                return
+            closes = tok.kind in (TOK_RPAREN, TOK_RBRACKET, TOK_RBRACE)
+            if tok.kind == TOK_EOF or (depth == 0 and (closes or tok.kind == TOK_SEMICOLON)):
+                if depth > 0 or not complete:
+                    self._refuse_unfinished_decl(first)
+                return
+            if self._starts_func_decl() or (
+                depth == 0 and tok.kind == TOK_IDENT and tok.value in ("type", "const", "var", "import", "package")
+            ):
+                self._refuse_unfinished_decl(first)
+                return
+            if tok.kind in (TOK_LPAREN, TOK_LBRACKET, TOK_LBRACE):
+                depth += 1
+            elif closes:
+                depth -= 1
+            prev = self.advance()
+
+    def _starts_func_decl(self) -> bool:
+        """F-0256: at ``func Name`` or ``func (...) Name(``, which only a
+        declaration has."""
+        if not self.check_ident("func"):
+            return False
+        toks = self.tokens
+        i = self.pos + 1
+        if i < len(toks) and toks[i].kind == TOK_LPAREN:
+            depth = 0
+            while True:
+                if i >= len(toks) or toks[i].kind == TOK_EOF:
+                    return False
+                if toks[i].kind == TOK_LPAREN:
+                    depth += 1
+                elif toks[i].kind == TOK_RPAREN:
+                    depth -= 1
+                i += 1
+                if depth == 0:
+                    break
+            return i + 1 < len(toks) and toks[i].kind == TOK_IDENT and toks[i + 1].kind == TOK_LPAREN
+        return i < len(toks) and toks[i].kind == TOK_IDENT
+
+    def _refuse_unfinished_decl(self, first: Token) -> None:
+        self.errors.append(Diagnostic(
+            message=f"unexpected {self.peek().value or 'end of file'} in the {first.value} declaration at line {first.line}",
+            severity=Severity.ERROR, loc=self.loc()))
+
+    def _refuse_non_declaration(self) -> None:
+        """F-0256: the current token begins no top-level declaration. Report
+        it, as go/parser does, and resume at the next one. It used to be
+        skipped, so a stray ``}`` ended a method early and the statements
+        after it, a signature check included, vanished."""
+        self.errors.append(Diagnostic(
+            message=f"expected declaration, found {self.peek().value}",
+            severity=Severity.ERROR, loc=self.loc()))
+        self.advance()
+        while not self.check(TOK_EOF) and not (
+            self.check(TOK_IDENT) and self.peek().value in ("func", "type", "const", "var")
+        ):
             self.advance()
-        self.skip_semicolons()
 
     # -- Block and statement parsing -----------------------------------------
 
@@ -1858,6 +1941,7 @@ class _GoParser:
     ) -> Statement | None:
         """Parse an expression statement, assignment, short var decl, or inc/dec."""
         target_tok = self.peek()
+        target_pos = self.pos
         expr = self._parse_expression()
         if expr is None:
             self.advance()
@@ -1867,6 +1951,15 @@ class _GoParser:
 
         # Short variable declaration: name := expr
         if self.match(TOK_COLONEQ):
+            # F-0718: only a name may stand on the left. `c.Count := x` became
+            # a declaration with an empty name, dropping the state write.
+            if self.pos - 1 != target_pos + 1 or target_tok.kind != TOK_IDENT:
+                self.errors.append(
+                    lex_error(
+                        "the left side of := must be an identifier",
+                        self.file_name, target_tok.line, target_tok.col,
+                    )
+                )
             init = self._parse_expression()
             name = ""
             if isinstance(expr, Identifier):

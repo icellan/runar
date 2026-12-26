@@ -105,6 +105,12 @@ requires the TS fold-OFF compile to equal `expected-script.hex`. It then runs
 each spend on exactly those golden bytes and asserts the same declared verdict
 and `expectedState`. Both lanes read the specs through `real-crypto-spec.ts`.
 
+An accepted spend of a terminal method has no continuation, so it declares
+`noContinuation: true` instead of `expectedState` (F-1345). Both lanes then
+fail when any output of the call transaction starts with the contract's
+deployed code part. `coverage-claims.test.ts` refuses the flag on a reject or
+next to `expectedState` or `noStateCheck`.
+
 Each fixture carries ≥1 accept and ≥1 reject/near-miss, ENFORCED in code by
 `coverage-claims.test.ts` (same `acceptOnly` opt-out convention as above). A
 near-miss is a wrong key, a wrong signer (`owner` ≠ the call signer), or a
@@ -121,6 +127,13 @@ hex for byte payloads, `true`/`false`, and `null` for an SDK-auto-signed Sig.
 `satoshis` sets a continuation output amount that must match a method's
 explicit `addOutput(<sats>, …)`; `lockTime` threads `nLockTime` for
 `extractLocktime` / `currentBlockHeight` introspection.
+
+A stateless method that calls `checkPreimage` takes two more placeholders in
+its args. `{"$preimage":"spend"}` is the BIP-143 preimage of the spending
+transaction, and `{"$preimage":"other-tx"}` is a well-formed preimage of a
+different one, which the script must refuse. `{"$p256sig":"<private scalar>"}`
+is a P-256 signature by that 32-byte hex key over whichever preimage the spend
+supplies. `r1-k1-wallet.json` uses all three.
 
 ## Exemptions — every fixture is witnessed, executed, OR in the coverage ledger
 

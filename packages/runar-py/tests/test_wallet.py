@@ -85,6 +85,9 @@ MINIMAL_TX_HEX = (
     + '51'               # OP_1
     + '00000000'         # locktime 0
 )
+MINIMAL_TXID = hashlib.sha256(
+    hashlib.sha256(bytes.fromhex(MINIMAL_TX_HEX)).digest()
+).digest()[::-1].hex()
 
 
 # ---------------------------------------------------------------------------
@@ -482,22 +485,22 @@ class TestWalletProviderGetTransaction:
         signer = WalletSigner(wallet, protocol_id=(2, 'test'), key_id='1')
         provider = WalletProvider(wallet, signer, basket='test')
 
-        provider.cache_tx('aabb', MINIMAL_TX_HEX)
-        tx = provider.get_transaction('aabb')
+        provider.cache_tx(MINIMAL_TXID, MINIMAL_TX_HEX)
+        tx = provider.get_transaction(MINIMAL_TXID)
 
-        assert tx.txid == 'aabb'
+        assert tx.txid == MINIMAL_TXID
         assert tx.version == 1
         assert len(tx.outputs) == 1
 
-    def test_fallback_for_unknown_txid(self):
-        """get_transaction returns minimal fallback for unknown txid."""
+    def test_raises_for_unknown_txid(self):
+        """get_transaction raises for an unknown txid. F-0584: it used to return
+        an empty transaction, which a caller cannot tell from a real one."""
         wallet = MockWalletClient()
         signer = WalletSigner(wallet, protocol_id=(2, 'test'), key_id='1')
         provider = WalletProvider(wallet, signer, basket='test')
 
-        tx = provider.get_transaction('unknown')
-        assert tx.txid == 'unknown'
-        assert tx.version == 1
+        with pytest.raises(RuntimeError, match='could not fetch tx unknown'):
+            provider.get_transaction('unknown')
 
 
 # ---------------------------------------------------------------------------
@@ -567,8 +570,10 @@ class TestWalletProviderTxCache:
         signer = WalletSigner(wallet, protocol_id=(2, 'test'), key_id='1')
         provider = WalletProvider(wallet, signer, basket='test')
 
-        provider.cache_tx('txid123', 'deadbeef')
-        assert provider.get_raw_transaction('txid123') == 'deadbeef'
+        # F-0584: a cached tx must hash to its txid, so the key is the real one.
+        txid = hashlib.sha256(hashlib.sha256(bytes.fromhex('deadbeef')).digest()).digest()[::-1].hex()
+        provider.cache_tx(txid, 'deadbeef')
+        assert provider.get_raw_transaction(txid) == 'deadbeef'
 
     def test_raises_for_uncached_without_overlay(self):
         """get_raw_transaction raises when tx is not cached and no overlay."""

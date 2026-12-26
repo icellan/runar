@@ -10,7 +10,7 @@ use super::state::{serialize_state, extract_state_from_script, encode_push_data,
 use super::oppushtx::compute_op_push_tx_preimage_with_code_sep_sighash;
 use super::deployment::{
     build_deploy_transaction, select_utxos,
-    build_p2pkh_script_from_address, encode_varint,
+    encode_varint,
     to_little_endian_32, to_little_endian_64, reverse_hex,
 };
 use super::calling::{build_call_transaction_ext, resolve_input_sequence, CallTxOptions, ContractOutput, AdditionalContractInput};
@@ -800,7 +800,7 @@ impl RunarContract {
         let utxos = select_utxos(&all_utxos, options.satoshis, locking_script.len() / 2, Some(fee_rate), 0, 0);
 
         // Build the deploy transaction
-        let change_script = build_p2pkh_script_from_address(change_address);
+        let change_script = super::script_utils::try_build_p2pkh_script(change_address)?;
         let (tx_hex, input_count) = build_deploy_transaction(
             &locking_script,
             &utxos,
@@ -1000,6 +1000,34 @@ impl RunarContract {
         // continuation builders AND terminal var-length-state readers — issue
         // #100). Older artifacts lack it; fall back to the legacy rule.
         let method_uses_code_part = method.uses_code_part.unwrap_or(method_needs_change);
+        // F-1345: a terminal stateful method has no continuation output.
+        // Without `terminal_outputs` the contract value goes back to the caller
+        // as change; re-creating the contract here would report e.g. a burn
+        // that never happened. Options that describe a continuation are
+        // refused. An artifact without the flag keeps the continuation: absent
+        // also means "not terminal".
+        let is_terminal_method = is_stateful && method.is_terminal == Some(true);
+        if let (true, Some(o)) = (is_terminal_method, options) {
+            let mut unusable: Vec<&str> = Vec::new();
+            if o.outputs.as_ref().map_or(false, |v| !v.is_empty()) {
+                unusable.push("CallOptions.outputs");
+            }
+            if o.new_state.as_ref().map_or(false, |m| !m.is_empty()) {
+                unusable.push("CallOptions.new_state");
+            }
+            if o.satoshis.is_some() {
+                unusable.push("CallOptions.satoshis");
+            }
+            if !unusable.is_empty() {
+                return Err(format!(
+                    "RunarContract.prepareCall: method '{}' is terminal and has no continuation output, \
+                     so {} cannot be used. Pass terminal_outputs to choose the outputs, or omit it to \
+                     return the contract value as change.",
+                    method_name,
+                    unusable.join(", ")
+                ));
+            }
+        }
         // Drop auto-injected continuation params AND intent-intrinsic witness
         // params (`_prevOutScript_<i>`, `_serialisedOutputs`) from the
         // user-facing arg count check. Witness values come from
@@ -1073,7 +1101,7 @@ impl RunarContract {
         // F-0162: numeric / boolean args take native values, and no Auto
         // survives auto-resolution.
         for (i, param) in user_params.iter().enumerate() {
-            if let Some(problem) = typed_arg_problem(&param.param_type, &resolved_args[i], true) {
+            if let Some(problem) = method_arg_problem(&param.param_type, &resolved_args[i], true) {
                 return Err(format!(
                     "RunarContract.prepareCall: method '{}' arg '{}' ({}) {}",
                     method_name, param.name, param.param_type, problem
@@ -1129,20 +1157,24 @@ impl RunarContract {
 
         // Compute change PKH for stateful methods that need it
         let change_pkh_hex = if is_stateful && method_needs_change {
-            let change_pub_key_hex = options
-                .and_then(|o| o.change_pub_key.as_deref())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| signer.get_public_key().unwrap_or_default());
-            let pub_key_bytes: Vec<u8> = (0..change_pub_key_hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&change_pub_key_hex[i..i + 2], 16).unwrap_or(0))
-                .collect();
-            let hash = compute_hash160(&pub_key_bytes);
+            let change_pub_key_hex = match options.and_then(|o| o.change_pub_key.as_deref()) {
+                Some(k) => k.to_string(),
+                None => signer.get_public_key()?,
+            };
+            // F-0613: the change is paid to this hash. A key that is not one
+            // hashes to an address nobody can spend from.
+            if !matches!(change_pub_key_hex.len(), 66 | 130) || !super::script_utils::is_hex_bytes(&change_pub_key_hex) {
+                return Err(format!(
+                    "RunarContract.prepareCall: the change public key must be 33 or 65 bytes of hex, got {:?}",
+                    change_pub_key_hex
+                ));
+            }
+            let hash = compute_hash160(&super::script_utils::hex_to_bytes(&change_pub_key_hex));
             let pkh_hex = hash.iter().map(|b| format!("{:02x}", b)).collect::<String>();
             // N-426: refuse before any signing/broadcast when the explicit change
             // address is not the key the covenant's _changePKH enforces.
             if let Some(explicit) = options.and_then(|o| o.change_address.as_deref()) {
-                if super::script_utils::build_p2pkh_script(explicit)
+                if super::script_utils::try_build_p2pkh_script(explicit)?
                     != super::script_utils::build_p2pkh_script(&pkh_hex)
                 {
                     return Err(format!(
@@ -1434,7 +1466,11 @@ impl RunarContract {
                     }
                 }).collect()
             );
-        } else if is_stateful {
+            // F-0448: outputs[0] is the tracked continuation, so its state is
+            // the next state.
+            let tracked_state = with_outpoint_binding(&outputs[0].state);
+            self.merge_state(tracked_state);
+        } else if is_stateful && !is_terminal_method {
             // For single-output continuations, the on-chain script uses the input amount
             // (extracted from the preimage). The SDK output must match.
             //
@@ -1473,14 +1509,10 @@ impl RunarContract {
             // Explicit newState takes priority (backward compat); otherwise
             // auto-compute from ANF IR if available.
             if let Some(new_state) = options.and_then(|o| o.new_state.as_ref()) {
-                for (k, v) in with_outpoint_binding(new_state) {
-                    self.state.insert(k, v);
-                }
+                self.merge_state(with_outpoint_binding(new_state));
             } else if method_has_continuation {
                 if let Some(computed) = auto_computed_state.take() {
-                    for (k, v) in computed {
-                        self.state.insert(k, v);
-                    }
+                    self.merge_state(computed);
                 }
             }
             new_locking_script = Some(self.get_locking_script());
@@ -1553,13 +1585,27 @@ impl RunarContract {
                     new_satoshis = Some(state_entry.satoshis);
                 }
             }
+        } else if is_stateful && !has_multi_output {
+            // F-0456: the single-continuation branch above can only build one of
+            // two or more `addOutput` continuations, and the covenant commits to
+            // all of them.
+            let state_count = anf_ordered_outputs.len();
+            if state_count >= 2 {
+                return Err(format!(
+                    "RunarContract.call('{}'): the method emits {} state continuations, but \
+                     without CallOptions.outputs the SDK builds only one and the covenant \
+                     would reject the spend. Pass CallOptions.outputs with one entry per \
+                     addOutput, in source order.",
+                    method_name, state_count,
+                ));
+            }
         }
 
         // Fetch fee rate and funding UTXOs for all contract types.
         // For stateful contracts with change output support, the change output
         // is verified by the on-chain script (hashOutputs check).
         let fee_rate = provider.get_fee_rate()?;
-        let change_script_str = build_p2pkh_script_from_address(change_address);
+        let change_script_str = super::script_utils::try_build_p2pkh_script(change_address)?;
         // D12 SDK-F3: a UTXO-lookup failure is an error, not "no funding" (which
         // built a zero-fee spend).
         let all_funding_utxos = provider.get_utxos(&address)?;
@@ -1601,7 +1647,7 @@ impl RunarContract {
                                 }
                             }
                             // F-0162: numeric / boolean args take native values.
-                            if let Some(problem) = resolved.get(i).and_then(|v| typed_arg_problem(&param.param_type, v, false)) {
+                            if let Some(problem) = resolved.get(i).and_then(|v| method_arg_problem(&param.param_type, v, false)) {
                                 return Err(format!(
                                     "RunarContract.prepareCall (additional contract input): method '{}' arg '{}' ({}) {}",
                                     method_name, param.name, param.param_type, problem
@@ -1649,7 +1695,10 @@ impl RunarContract {
             .as_ref()
             .map(|s| s.len())
             .or_else(|| contract_outputs.as_ref().and_then(|c| c.first()).map(|o| o.script.len()))
-            .unwrap_or(0)
+            // A terminal method has no continuation, but its unlock still
+            // carries a preimage (and maybe codePart) as long as the spent
+            // script (F-1345).
+            .unwrap_or(if is_terminal_method { current_utxo.script.len() } else { 0 })
             / 2;
         // C2: contract-input unlock bytes. select_utxos / estimate_deploy_fee
         // otherwise model ONLY the funding inputs (148-byte P2PKH each) +
@@ -1972,6 +2021,15 @@ impl RunarContract {
             )?;
             signed_tx = rebuilt_tx;
             change_amount = rebuilt_change;
+            if is_terminal_method && change_amount <= 0 && resolved_data_outputs.is_empty() {
+                // F-1345: with no change the tx would have no output at all.
+                return Err(format!(
+                    "RunarContract.prepareCall: insufficient funds: the inputs of terminal method '{}' \
+                     do not cover the fee, so nothing would be returned. Fund the signer address (or pass \
+                     funding_signer) and call again.",
+                    method_name
+                ));
+            }
 
             // Second pass: recompute with final tx (preimage changes with unlock size)
             // N-213/N-253: build_stateful_unlock computes no OP_PUSH_TX
@@ -2789,9 +2847,40 @@ impl RunarContract {
 
     /// Update state values directly (for stateful contracts).
     pub fn set_state(&mut self, new_state: HashMap<String, SdkValue>) {
-        for (k, v) in new_state {
-            self.state.insert(k, v);
+        self.merge_state(new_state);
+    }
+
+    /// Apply `update` to the tracked state, FixedArray fields in grouped form
+    /// only (F-0448). The interpreter boundary prefers the scalar names of a
+    /// field (`grid__0`) to its grouped value, so a scalar kept from an earlier
+    /// call would hide a grouped value written later. In `update` the grouped
+    /// value wins, as in `serialize_state`; scalars without it are folded into
+    /// the tracked grouped value.
+    fn merge_state(&mut self, update: HashMap<String, SdkValue>) {
+        let mut merged = self.state.clone();
+        merged.extend(update.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for field in self.artifact.state_fields.as_deref().unwrap_or(&[]) {
+            let Some(fa) = &field.fixed_array else { continue };
+            if !update.contains_key(&field.name) {
+                let given = fa.synthetic_names.iter().filter(|n| merged.contains_key(*n)).count();
+                let has_grouped = matches!(merged.get(&field.name), Some(SdkValue::Array(_)));
+                // An incomplete array with nothing to complete it from stays as
+                // it is: regrouping would fill the missing elements with zeros.
+                if given == 0 || (given < fa.synthetic_names.len() && !has_grouped) {
+                    continue;
+                }
+                let one = std::slice::from_ref(field);
+                // flatten_fixed_array_state refuses a wrong shape.
+                let flat = flatten_fixed_array_state(&merged, one);
+                if let Some(value) = regroup_fixed_array_state(&flat, one).remove(&field.name) {
+                    merged.insert(field.name.clone(), value);
+                }
+            }
+            for name in &fa.synthetic_names {
+                merged.remove(name);
+            }
         }
+        self.state = merged;
     }
 
     // -----------------------------------------------------------------------
@@ -3757,6 +3846,22 @@ fn typed_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool) 
         (refuse_auto_all && matches!(v, SdkValue::Auto)).then_some("must not be SdkValue::Auto")
     }
     check(value, leaf, fixed_array, refuse_auto_all)
+}
+
+/// [`typed_arg_problem`] for a method arg, plus F-0613: `encode_arg` pushes
+/// every `SdkValue::Bytes` as hex, so text that is not hex would become a
+/// corrupt push. Constructor args have the same rule in
+/// `check_byte_string_ctor_args`.
+fn method_arg_problem(param_type: &str, value: &SdkValue, refuse_auto_all: bool) -> Option<&'static str> {
+    fn hex_ok(v: &SdkValue) -> bool {
+        match v {
+            SdkValue::Bytes(h) => super::script_utils::is_hex_bytes(h),
+            SdkValue::Array(items) => items.iter().all(hex_ok),
+            _ => true,
+        }
+    }
+    typed_arg_problem(param_type, value, refuse_auto_all)
+        .or_else(|| (!hex_ok(value)).then_some("must be an even-length hex string"))
 }
 
 /// Encode an argument value as a Bitcoin Script push data element.

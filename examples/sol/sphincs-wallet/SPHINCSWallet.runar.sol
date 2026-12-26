@@ -1,3 +1,10 @@
+// SPENDING SAFETY, READ BEFORE USE
+// THE SIGHASH FLAG IS NOT PINNED. The contract accepts whatever sighash byte the ECDSA signature
+// carries. Sign with ALL|FORKID (0x41) only: under NONE, SINGLE or ANYONECANPAY, anyone who sees the
+// spend can reuse the unlocking script with the uncommitted inputs or outputs changed.
+// HASH160 COMMITMENT. The SLH-DSA public key is committed as a 160-bit hash160, which gives
+// about 80 bits against a Grover search for a second preimage, below the 128 bits of sha256.
+
 pragma runar ^0.1.0;
 
 /// @title SPHINCSWallet

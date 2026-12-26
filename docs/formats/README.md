@@ -50,7 +50,7 @@ All formats parse into the same `ContractNode` AST. From that point forward, the
 | Stateless contracts | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | Stateful contracts | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | `addOutput` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| Ternary expressions | Yes | No (use `if`) | Yes | Yes | No (use if/else) | Yes | No (use if/else) | Yes | Yes |
+| Ternary expressions | Yes | No (use `if`) | Yes | No (use if/else) | Yes | Yes | No (use if/else) | No (use if/else) | Yes |
 | `FixedArray<T, N>` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No (javac parse error) |
 | Learning curve (from TS) | None | Medium | Low | Medium | Low | Low | Medium | Medium | Low |
 

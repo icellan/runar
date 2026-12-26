@@ -247,8 +247,9 @@ const EvalCtx = struct {
     /// script byte-for-byte. `env` stays pure (decoded i64 values) so state
     /// serialization is unaffected. Mirrors the `scriptBytes` side-map in
     /// packages/runar-sdk/src/anf-interpreter.ts. Backed by the interpretation
-    /// arena (freed at arena.deinit); a FRESH map is used per private-method
-    /// body (see evalMethodCall), matching the TS reference.
+    /// arena (freed at arena.deinit); each private-method body gets its OWN map,
+    /// seeded with its arguments' bytes (see evalMethodCall), matching the TS
+    /// reference.
     script_bytes: *std.StringHashMap([]const u8),
     /// Source-ordered state-class outputs (state continuation + raw), finding
     /// G1. Appended to in the `add_output` / `add_raw_output` arms and shared
@@ -929,6 +930,11 @@ fn evalNode(
                 // downstream desugar will fail its hash check, which
                 // matches lenient behaviour.
             }
+            // F-0202: a private helper's parameter slot holds the caller's stack
+            // item, so its raw bytes (seeded under the param name by
+            // evalMethodCall) follow the load. A public method's params have no
+            // entry: this clears.
+            try aliasScriptBytes(eval_ctx.script_bytes, lp.name, binding_name);
             return env.get(lp.name) orelse anf_none;
         },
         .load_prop => |lp| {
@@ -1161,7 +1167,7 @@ fn evalNode(
             return result;
         },
         .method_call => |mc| {
-            return evalMethodCall(allocator, mc.method, mc.args, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx);
+            return evalMethodCall(allocator, mc.method, mc.args, env, state_delta, data_outputs, raw_outputs, anf, eval_ctx, binding_name);
         },
         .if_node => |ifn| {
             const cond = env.get(ifn.cond) orelse anf_none;
@@ -1736,10 +1742,11 @@ fn evalBytesBinOp(allocator: std.mem.Allocator, op: []const u8, left: ANFValue, 
         return .{ .bytes = result };
     }
     if (std.mem.eql(u8, op, "==") or std.mem.eql(u8, op, "===")) {
-        return .{ .boolean = std.mem.eql(u8, l_str, r_str) };
+        // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+        return .{ .boolean = std.ascii.eqlIgnoreCase(l_str, r_str) };
     }
     if (std.mem.eql(u8, op, "!=") or std.mem.eql(u8, op, "!==")) {
-        return .{ .boolean = !std.mem.eql(u8, l_str, r_str) };
+        return .{ .boolean = !std.ascii.eqlIgnoreCase(l_str, r_str) };
     }
     // F-0161 (TS F-145): fail closed instead of inventing "". ByteString
     // `& | ^` are not modelled here (nor in TS); they are refused too.
@@ -2273,6 +2280,7 @@ fn evalMethodCall(
     raw_outputs: *std.ArrayList(DataOutputEntry),
     anf: *const ANFProgram,
     eval_ctx: EvalCtx,
+    binding_name: []const u8,
 ) error{ OutOfMemory, AssertionFailure, MissingWitness, ScriptNumberError, NotModelled }!ANFValue {
     // Find the private method
     for (anf.methods) |*m| {
@@ -2294,22 +2302,25 @@ fn evalMethodCall(
                 try method_env.put("txPreimage", val);
             }
 
-            // Map method params to passed args
+            // Map method params to passed args. F-0202: the method's binding
+            // names are scoped to its own body, so it gets its OWN byte-op side
+            // map, never the caller's; the raw stack bytes of each argument
+            // cross the boundary under the parameter's name.
+            var method_script_bytes = std.StringHashMap([]const u8).init(allocator);
+            defer method_script_bytes.deinit();
             for (m.params, 0..) |param, i| {
                 if (i < arg_names.len) {
                     const val = env.get(arg_names[i]) orelse anf_none;
                     try method_env.put(param.name, val);
+                    if (eval_ctx.script_bytes.get(arg_names[i])) |raw| {
+                        try method_script_bytes.put(param.name, raw);
+                    }
                 }
             }
 
             // Execute the method body — propagate strict + MockEnv so nested
-            // private-method asserts (and overrides) also apply, but with a
-            // FRESH byte-op side map: the method's binding names are scoped to
-            // its own body, so its byte-op results must not collide with (or
-            // leak into) the caller's side map. Mirrors the TS reference, which
-            // recurses into a private method with a default-empty scriptBytes.
-            var method_script_bytes = std.StringHashMap([]const u8).init(allocator);
-            defer method_script_bytes.deinit();
+            // private-method asserts (and overrides) also apply, with the
+            // method's own byte-op side map.
             const method_ctx: EvalCtx = .{
                 .strict = eval_ctx.strict,
                 .mock_env = eval_ctx.mock_env,
@@ -2320,6 +2331,18 @@ fn evalMethodCall(
                 .ordered_outputs = eval_ctx.ordered_outputs,
             };
             try evalBindings(allocator, m.body, &method_env, state_delta, data_outputs, raw_outputs, anf, method_ctx);
+
+            // The call's value IS the helper's last binding: carry its raw bytes
+            // out, or clear a stale entry under this binding's name.
+            const returned: ?[]const u8 = if (m.body.len > 0)
+                method_script_bytes.get(m.body[m.body.len - 1].name)
+            else
+                null;
+            if (returned) |raw| {
+                try eval_ctx.script_bytes.put(binding_name, raw);
+            } else {
+                _ = eval_ctx.script_bytes.remove(binding_name);
+            }
 
             // Propagate property changes back
             for (anf.properties) |prop| {
@@ -5224,5 +5247,25 @@ test "N-102 binary / and % refuse a zero divisor and truncate toward zero" {
         } else {
             try std.testing.expectError(error.ScriptNumberError, got);
         }
+    }
+}
+
+// OP_EQUAL compares bytes. This compared hex text, so a caller's upper-case
+// argument took the wrong branch and strict mode accepted `assert(a !== b)` for
+// equal bytes. The same case runs through every SDK driver and the compiled
+// script as conformance/anf-interpreter/inputs/bytestring-eq-case.json.
+test "F-0626: ByteString equality ignores hex case" {
+    const a = std.testing.allocator;
+    const V = struct { l: []const u8, r: []const u8, eq: bool };
+    for ([_]V{
+        .{ .l = "aabb", .r = "AABB", .eq = true },
+        .{ .l = "aabb", .r = "AABC", .eq = false },
+        .{ .l = "aabb", .r = "AABB00", .eq = false },
+        .{ .l = "", .r = "", .eq = true },
+    }) |v| {
+        const l: ANFValue = .{ .bytes = v.l };
+        const r: ANFValue = .{ .bytes = v.r };
+        try std.testing.expectEqual(v.eq, (try evalBytesBinOp(a, "===", l, r)).boolean);
+        try std.testing.expectEqual(!v.eq, (try evalBytesBinOp(a, "!==", l, r)).boolean);
     }
 }

@@ -1302,6 +1302,10 @@ module RunarCompiler
 
         is_public = pending_visibility == "public"
         method_name = declare(raw_name)
+        # F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor"
+          @errors << "#{@file}:#{name_tok.line}:#{name_tok.col}: #{Frontend::METHOD_NAMED_CONSTRUCTOR}"
+        end
 
         MethodNode.new(
           name: method_name,
@@ -2186,11 +2190,9 @@ module RunarCompiler
               end
             else
               # Property access
-              if expr.is_a?(Identifier) && expr.name == "this"
-                expr = PropertyAccessExpr.new(property: prop_name)
-              else
-                expr = MemberExpr.new(object: expr, property: prop_name)
-              end
+              # F-0254: +@x+ is the contract property; +this+ is an ordinary name
+              # in Ruby and is never folded into the receiver.
+              expr = MemberExpr.new(object: expr, property: prop_name)
             end
             next
           end

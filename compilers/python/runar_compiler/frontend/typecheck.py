@@ -50,6 +50,7 @@ from runar_compiler.frontend.continuation_rules import (
     dropped_continuation_message,
 )
 from runar_compiler.frontend.locktime_domain import (
+    _lowers_as_intrinsic,
     compares_current_block_height_to_timestamp,
     contract_reads_locktime,
     current_block_height_timestamp_message,
@@ -894,6 +895,20 @@ def _consumed_param_summary(
                 summary[method.name] = consumed
                 changed = True
     return summary
+
+
+def _bare_this_as_property(expr: Expression) -> Expression:
+    """F-0254: a member read of the name ``this`` as the property access it
+    denotes. On surfaces whose receiver is spelled differently, a scalar
+    ``this.x`` is a MemberExpr, yet lowering reads the same property, so the
+    affine rule must see one origin for both spellings."""
+    if (
+        isinstance(expr, MemberExpr)
+        and isinstance(expr.object, Identifier)
+        and expr.object.name == "this"
+    ):
+        return PropertyAccessExpr(property=expr.property)
+    return expr
 
 
 class _TypeChecker:
@@ -1793,6 +1808,23 @@ class _TypeChecker:
                 if e.asm_return_type:
                     return e.asm_return_type
                 return "void"
+            # F-0029: a bare call that lowering would hand to a private method named
+            # exactly like a built-in (same argument count, not an intrinsic
+            # lowering takes first) would replace the built-in, so refuse it. A count
+            # mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+            # own method and stays legal.
+            if (
+                (name in BUILTIN_FUNCTIONS or name in GO_ONLY_BUILTINS)
+                and any(
+                    m.visibility == "private" and m.name == name and len(m.params) == len(e.args)
+                    for m in self.contract.methods
+                )
+                and not _lowers_as_intrinsic(name, e.args)
+            ):
+                self._add_error(
+                    f"Private method '{name}' is named like a built-in function, "
+                    f"so the call to '{name}' is ambiguous; rename the method."
+                )
             if name in BUILTIN_FUNCTIONS:
                 return self._check_call_args(name, BUILTIN_FUNCTIONS[name], e.args, env)
             # Check if it's a known contract method
@@ -2340,6 +2372,7 @@ class _TypeChecker:
         """Resolve the canonical affine origin for an expression.
         Identifiers consult the alias map; property accesses use a
         ``prop:<name>`` namespace."""
+        expr = _bare_this_as_property(expr)
         if isinstance(expr, Identifier):
             # Reached only for an identifier with no recorded alias (F-0129:
             # aliased identifiers resolve through _affine_origins_of_expr).
@@ -2361,6 +2394,7 @@ class _TypeChecker:
 
         Anything else carries none. Mirrors affineOriginsOfExpr in the TS
         reference 03-typecheck.ts."""
+        expr = _bare_this_as_property(expr)
         if isinstance(expr, Identifier):
             if expr.name in self.affine_aliases:
                 return list(self.affine_aliases[expr.name])

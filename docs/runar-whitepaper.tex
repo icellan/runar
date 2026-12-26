@@ -1483,7 +1483,7 @@ and the APIs may change in future releases.
 \label{sec:wots}
 %-----------------------------------------------------------------------------
 
-The \texttt{verifyWOTS} built-in compiles to approximately 10 KB of Bitcoin
+The \texttt{verifyWOTS} built-in compiles to approximately 20 KB of Bitcoin
 Script implementing the WOTS+ signature verification algorithm with
 Winternitz parameter $w = 16$.
 
@@ -1492,10 +1492,12 @@ The verification proceeds as follows:
   \item Hash the message with SHA-256 to produce a 32-byte digest.
   \item Process the digest in 4-bit nibbles (64 chains), plus 3 checksum
     chains (67 chains total).
-  \item For each chain: extract 15 bytes of the signature, apply up to 15
-    SHA-256 iterations based on the nibble value, and accumulate the endpoint.
-  \item Hash the concatenated 67 endpoints to compute the public key.
-  \item Compare the computed public key against the stored public key.
+  \item For each chain: extract a 32-byte element of the signature, apply up to
+    15 iterations of a tweaked SHA-256 based on the nibble value, and accumulate
+    the endpoint.
+  \item Hash the concatenated 67 endpoints to compute \texttt{pkRoot}.
+  \item Compare it against \texttt{pkRoot} in the 64-byte public key
+    (\texttt{pubSeed} $\|$ \texttt{pkRoot}).
 \end{enumerate}
 
 A critical implementation detail is the \emph{BIN2NUM sign bit pitfall}:
@@ -1537,7 +1539,7 @@ SLH-DSA verification composes three sub-algorithms:
     each verifying a WOTS+ signature and a Merkle authentication path.
 \end{enumerate}
 
-Unlike standalone WOTS+ which uses plain SHA-256, every hash operation in
+Unlike standalone \texttt{verifyWOTS}, which uses a simplified tweak, every hash operation in
 SLH-DSA is a \emph{tweakable hash}:
 \[
   T(\text{PK.seed}, \text{ADRS}, M) =
@@ -1567,7 +1569,7 @@ Parameter set & $n$ & $d$ & $h'$ & $k$ & $a$ & Sig size & Script size \\
   Other values estimated by parameter scaling.}
 \end{table}
 
-The script sizes are substantially larger than WOTS+ ($\sim$10~KB)
+The script sizes are substantially larger than WOTS+ ($\sim$20~KB)
 due to the three-tier tree structure and per-hash domain separation.
 The measured SHA2-128s script (203~KB) is approximately $5\times$ larger
 than the earlier estimates, primarily because the tweakable hash
@@ -1650,7 +1652,7 @@ boolean-logic & 31 & Boolean operators \\
 arithmetic & 35 & Integer arithmetic \\
 bounded-loop & 51 & Loop unrolling \\
 stateful & 129 & OP\_PUSH\_TX + state continuation \\
-post-quantum-wots & 10,530 & WOTS+ hash-based signature \\
+post-quantum-wots & 19,584 & WOTS+ hash-based signature \\
 post-quantum-slhdsa & 207,874 & SLH-DSA (SHA2-128s) \\
 \bottomrule
 \end{tabular}
@@ -1689,7 +1691,7 @@ Auction & 142 & 74 & Stateful, multi-method \\
 FungibleTokenExample & 259 & 154 & Stateful, multi-output \\
 FunctionPatterns & 373 & 231 & Private method inlining \\
 MathDemo & 2,548 & 2,215 & Extended math builtins \\
-PostQuantumWallet & 10,530 & 10,461 & WOTS+ (67 chains) \\
+PostQuantumWallet & 19,596 & --- & WOTS+ (67 chains) \\
 \bottomrule
 \end{tabular}
 \caption{Compiled script sizes for the example contract suite.
@@ -1712,13 +1714,13 @@ Several observations emerge from these measurements:
     14.8~KB of script. This illustrates the size--generality tradeoff
     inherent in full loop unrolling.
   \item \textbf{Post-quantum scripts are large but feasible.}
-    \texttt{PostQuantumWallet} at 10.5~KB is 2--3 orders of magnitude
+    \texttt{PostQuantumWallet} at about 20~KB is roughly two orders of magnitude
     larger than typical contracts, but remains well under Bitcoin SV's
     10~MB script size limit.
   \item \textbf{Opcode-to-byte ratio varies.} Contracts with many push
     data operations (CovenantVault, NFTExample) have lower opcode-to-byte
     ratios due to inline data, while computation-heavy contracts
-    (MathDemo, PostQuantumWallet) have ratios near 1:1.
+    (MathDemo) have ratios near 1:1.
 \end{itemize}
 
 %-----------------------------------------------------------------------------

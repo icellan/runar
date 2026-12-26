@@ -31,7 +31,7 @@ import type {
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
 import { identifierCollisionMessage, snakeToCamelCore } from './snake-to-camel.js';
-import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, loopVariableRebindMessage, makeDiagnostic, missingInitializerMessage, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_FROMHEX_STRING_LITERAL, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { checkReturnType, declaredReturnType, invalidEscapeSequenceMessage, loopVariableRebindMessage, makeDiagnostic, METHOD_NAMED_CONSTRUCTOR, missingInitializerMessage, PY_IMPORT_ALIAS, pyImportAliasRenames, PY_NONE_VALUE, parameterRebindInBlockMessage, staticMethodMessage, unexpectedClassBodyTokenMessage, unexpectedTokenAfterClassMessage, unsupportedStatementMessage, PY_BYTES_NON_ASCII, PY_FROMHEX_STRING_LITERAL, PY_STATEMENT_LINE_BREAK, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { lostDirectiveMessage, resolveNativeSighash } from './sighash-directive.js';
 import type { ParseResult } from './01-parse.js';
 import { assertSourceWithinLimits, loneCarriageReturnResult, NestingCounter, withNestingLimit } from './source-limits.js';
@@ -660,6 +660,13 @@ function literalIntValue(expr: Expression): bigint | null {
   return null;
 }
 
+/**
+ * F-0425: decorators a method may carry. Any other one is refused, not dropped:
+ * a misspelled `@public` made the method private, so the script lost that
+ * spending path. The last two have their own refusal (N-050).
+ */
+const KNOWN_DECORATORS: ReadonlySet<string> = new Set(['public', 'staticmethod', 'classmethod']);
+
 class PyParser {
   private tokens: Token[];
   private pos = 0;
@@ -795,15 +802,12 @@ class PyParser {
     // or: import X
     if (this.peek().type === 'from') {
       this.advance(); // 'from'
-      // consume module path
-      while (this.peek().type !== 'import' && this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') {
-        this.advance();
-      }
-      if (this.match('import')) {
-        // consume imported names
-        while (this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') {
-          this.advance();
+      // consume the module path and the imported names
+      while (this.peek().type !== 'NEWLINE' && this.peek().type !== 'eof') {
+        if (this.checkIdent('as') && pyImportAliasRenames(this.tokens[this.pos - 1]!.value, this.tokens[this.pos + 1]!.value)) {
+          this.errors.push(makeDiagnostic(PY_IMPORT_ALIAS, 'error', this.loc()));
         }
+        this.advance();
       }
     } else if (this.peek().type === 'import') {
       this.advance();
@@ -870,11 +874,16 @@ class PyParser {
 
       // Decorators
       const decorators: string[] = [];
+      const unknown: CompilerDiagnostic[] = [];
       const sighashSpecs: Array<string | null> = [];
       while (this.peek().type === '@') {
         this.advance(); // '@'
+        const decLoc = this.loc();
         const decName = this.advance().value;
         decorators.push(decName);
+        if (!KNOWN_DECORATORS.has(decName)) {
+          unknown.push(makeDiagnostic(`unsupported decorator @${decName} (expected @public)`, 'error', decLoc));
+        }
         // N-093: `@public(sighash="FLAGS")` is the native spelling of the
         // `@sighash` directive.
         if (decName === 'public' && this.peek().type === '(') {
@@ -887,12 +896,16 @@ class PyParser {
       if (this.peek().type === 'def') {
         const method = this.parseMethodDef(decorators, sighashSpecs);
         if (method.name === 'constructor') {
-          constructor = method;
+          constructor = method; // N-303: decorators on __init__ are ignored.
         } else {
+          this.errors.push(...unknown);
           methods.push(method);
         }
         this.skipNewlines();
         continue;
+      }
+      if (decorators.length > 0) {
+        this.errors.push(makeDiagnostic(`expected 'def' after @${decorators[decorators.length - 1]} decorator`, 'error', this.loc()));
       }
 
       // Property: name: Type
@@ -1131,6 +1144,10 @@ class PyParser {
     const isPublic = decorators.includes('public');
     const methodName = methodAstName(rawName);
     this.declared.push([rawName, methodName]);
+    // F-0284: the class loop finds the constructor by this name.
+    if (methodName === 'constructor') {
+      this.errors.push(makeDiagnostic(METHOD_NAMED_CONSTRUCTOR, 'error', loc));
+    }
 
     const sighash = resolveNativeSighash(methodName, isPublic, sighashSpecs);
     if (sighash && 'error' in sighash) {
@@ -1938,7 +1955,7 @@ class PyParser {
         if (isCall) {
           const args = this.parseCallArgs();
           // Handle self.method(...) → this.method(...)
-          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'this') {
+          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'self') {
             expr = {
               kind: 'call_expr',
               callee: { kind: 'member_expr', object: { kind: 'identifier', name: 'this' }, property: propName },
@@ -1953,7 +1970,7 @@ class PyParser {
           }
         } else {
           // Property access
-          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'this') {
+          if (expr.kind === 'identifier' && (expr as { name: string }).name === 'self') {
             expr = { kind: 'property_access', property: propName };
           } else {
             expr = { kind: 'member_expr', object: expr, property: propName };
@@ -2054,10 +2071,12 @@ class PyParser {
       }
     }
 
-    // self -> this
+    // F-0254: kept as `self`. The postfix loop folds `self.x` into the contract
+    // property, so a source-level `this` (an ordinary name in Python) must not
+    // share its spelling.
     if (tok.type === 'self') {
       this.advance();
-      return { kind: 'identifier', name: 'this' };
+      return { kind: 'identifier', name: 'self' };
     }
 
     // Parenthesized expression

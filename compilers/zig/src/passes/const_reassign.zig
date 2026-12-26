@@ -86,6 +86,9 @@ const Walker = struct {
                     const loop_mark = self.scope.items.len;
                     self.scope.append(self.allocator, .{ .name = s.var_name, .mutable = true }) catch {};
                     if (s.update) |u| self.checkSimple(u.*);
+                    // F-0387: the body sees the header's own `const`. The
+                    // update above does not: `parse_ts.zig` reports that one.
+                    self.scope.append(self.allocator, .{ .name = s.var_name, .mutable = !s.var_declared_const }) catch {};
                     self.walk(s.body);
                     self.scope.shrinkRetainingCapacity(loop_mark);
                 },

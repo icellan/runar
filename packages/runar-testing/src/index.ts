@@ -76,6 +76,8 @@ export type {
   RealExecResult,
   SignMarker,
   StatelessArg,
+  PreimageMarker,
+  P256SignMarker,
   StatelessSignedOptions,
   StatefulSpendOptions,
   PrecompiledHexOptions,

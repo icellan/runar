@@ -5,7 +5,7 @@
 //! diagnostics, 7 tiers); read its header for the full spec. In short: S1 no
 //! two properties share a name; S2 every operand ref (stack lowering's
 //! collectRefs minus `load_param.name` and the `method_call` object, which
-//! lowering drops only when a slot of that name exists; an empty `add_output`
+//! S4 covers; an empty `add_output`
 //! preimage is exempt) names a binding made EARLIER in the same block or an
 //! enclosing one, an enclosing loop's iterVar, or a parameter (always in
 //! scope; F-0164 R2 stays OPEN, see ir-ref-scope.ts). Arm and loop-body
@@ -103,7 +103,129 @@ fn checkBlock(a: Allocator, bindings: []const types.ANFBinding, outer: *const Sc
     }
 }
 
-/// S1, S3 then S2, methods in program order; the first refusal wins.
+fn localProperty(method: []const u8, what: []const u8, name: []const u8) Error {
+    required_fields.setDiag(
+        "IR validation: method '{s}': {s} '{s}' has the name of a property; " ++
+            "stack lowering resolves this.{s} by name and would read the {s}, so the frontends bind it as '{s}@local'",
+        .{ method, what, name, name, what, name },
+    );
+    return error.RefScopeViolation;
+}
+
+/// S3 for bindings (F-0987): no binding or loop variable of a method may have a
+/// property's name. Its slot would answer `load_prop`, and the state continuation,
+/// in place of the property. Every frontend spells such a local `<p>@local`.
+/// Runs after stack lowering, so a refusal lowering raises keeps its own message.
+pub fn checkLocals(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
+    var props: Scope = .empty;
+    defer props.deinit(allocator);
+    for (properties) |p| try props.put(allocator, p.name, {});
+    for (methods) |m| {
+        if (!std.mem.eql(u8, m.name, "constructor")) try checkLocalNames(methodBindings(m), &props, m.name);
+    }
+}
+
+fn checkLocalNames(bindings: []const types.ANFBinding, props: *const Scope, method: []const u8) Error!void {
+    for (bindings) |b| {
+        if (props.contains(b.name)) return localProperty(method, "binding", b.name);
+        switch (b.value) {
+            .@"if" => |iv| {
+                try checkLocalNames(iv.then, props, method);
+                try checkLocalNames(iv.@"else", props, method);
+            },
+            .loop => |lp| {
+                if (props.contains(lp.iter_var)) return localProperty(method, "loop variable", lp.iter_var);
+                try checkLocalNames(lp.body, props, method);
+            },
+            else => {},
+        }
+    }
+}
+
+fn collectNames(
+    a: Allocator,
+    bindings: []const types.ANFBinding,
+    values: *Scope,
+    this_refs: *Scope,
+    calls: *std.ArrayListUnmanaged(types.ANFBinding),
+) Error!void {
+    for (bindings) |b| {
+        switch (b.value) {
+            .load_const => |v| if (v.value == .string and std.mem.eql(u8, v.value.string, "@this")) {
+                try this_refs.put(a, b.name, {});
+                continue;
+            },
+            .method_call => try calls.append(a, b),
+            .@"if" => |iv| {
+                for (iv.results) |r| try values.put(a, r, {});
+                try collectNames(a, iv.then, values, this_refs, calls);
+                try collectNames(a, iv.@"else", values, this_refs, calls);
+            },
+            .loop => |lp| {
+                try values.put(a, lp.iter_var, {});
+                try collectNames(a, lp.body, values, this_refs, calls);
+            },
+            else => {},
+        }
+        try values.put(a, b.name, {});
+    }
+}
+
+/// S4 (F-0987): a method_call's object must be bound to `@this`, and to nothing
+/// else, in its method. The object has no runtime value, so lowering drops the slot
+/// of that name before it inlines the call. A value of that name was dropped, and a
+/// later read then found an older one. A private method that does not bind the name
+/// dropped its caller's value. An object that names nothing in the whole program
+/// matches no slot and still compiles (F-0159, F-0164), unless it is empty or starts
+/// with `_`, as unnamed and implicit slots do. The constructor is exempt.
+/// Run again on the optimized program, which has bindings the EC optimizer named.
+pub fn checkObjects(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var names: Scope = .empty;
+    for (properties) |p| try names.put(a, p.name, {});
+    try checkMethodCallObjects(a, methods, &names);
+}
+
+/// `taken` holds the property names on entry.
+fn checkMethodCallObjects(a: Allocator, methods: []const types.ANFMethod, taken: *Scope) Error!void {
+    var offenders: std.ArrayListUnmanaged(Offender) = .empty;
+    for (methods) |m| {
+        if (!std.mem.eql(u8, m.name, "constructor")) try methodCallOffenders(a, m, taken, &offenders);
+    }
+    for (offenders.items) |o| {
+        if (o.object.len > 0 and o.object[0] != '_' and !taken.contains(o.object)) continue;
+        required_fields.setDiag(
+            "IR validation: method '{s}': method_call '{s}' has object '{s}', which is not bound to @this only; " ++
+                "stack lowering drops the value of that name before the call",
+            .{ o.method, o.binding, o.object },
+        );
+        return error.RefScopeViolation;
+    }
+}
+
+const Offender = struct { method: []const u8, binding: []const u8, object: []const u8 };
+
+/// Adds the method's names to `taken`, and its calls whose object is not `@this` only to `out`.
+fn methodCallOffenders(a: Allocator, m: types.ANFMethod, taken: *Scope, out: *std.ArrayListUnmanaged(Offender)) Error!void {
+    var values: Scope = .empty;
+    var this_refs: Scope = .empty;
+    var calls: std.ArrayListUnmanaged(types.ANFBinding) = .empty;
+    for (m.params) |p| try values.put(a, p.name, {});
+    try collectNames(a, methodBindings(m), &values, &this_refs, &calls);
+    for ([_]*const Scope{ &values, &this_refs }) |names| {
+        var it = names.keyIterator();
+        while (it.next()) |n| try taken.put(a, n.*, {});
+    }
+    for (calls.items) |b| {
+        const object = b.value.method_call.object;
+        if (this_refs.contains(object) and !values.contains(object)) continue;
+        try out.append(a, .{ .method = m.name, .binding = b.name, .object = object });
+    }
+}
+
+/// S1, S3, S2 then S4, methods in program order; the first refusal wins.
 pub fn check(allocator: Allocator, properties: []const types.ANFProperty, methods: []const types.ANFMethod) Error!void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
@@ -146,4 +268,5 @@ pub fn check(allocator: Allocator, properties: []const types.ANFProperty, method
         for (m.params) |p| try seed.put(a, p.name, {});
         try checkBlock(a, body, &seed, m.name);
     }
+    try checkMethodCallObjects(a, methods, &seen);
 }

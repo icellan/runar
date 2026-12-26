@@ -2266,6 +2266,10 @@ fn lowerIfStatementFull(ctx: *LowerCtx, condition: Expression, then_body: []cons
     const if_name = try ctx.emit(.{ .@"if" = if_val });
 
     if (branch_has_outputs) {
+        // F-0251: the concats above were minted after the arms' counters were
+        // synced. Sync again so no later temporary reuses one of their names.
+        ctx.syncCounter(&then_ctx);
+        ctx.syncCounter(&else_ctx);
         // Register the if's value once with the parent's continuation
         // tracker. CRITICAL: pick the right tracker. If either branch
         // produces a STATE output, the parent must take the

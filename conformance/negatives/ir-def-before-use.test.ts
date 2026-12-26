@@ -18,9 +18,8 @@ import { isCiEnv } from '../env.js';
  * run both before lowering, and also on their source path):
  *   S1  no two properties share a name;
  *   S2  every operand ref (bin_op left/right, unary_op operand, call /
- *       method_call args (not the method_call object: lowering drops it only
- *       when a slot of that name exists, and Go's F-0159/F-0160 tests pin an
- *       unbound object compiling), if cond,
+ *       method_call args (not the method_call object: an unbound one compiles,
+ *       and ir-method-call-object.test.ts covers one that names a value), if cond,
  *       assert / update_prop value, check_preimage / deserialize_state
  *       preimage, add_output satoshis / stateValues / a preimage that is
  *       present and non-empty, add_raw_output / add_data_output satoshis /

@@ -125,7 +125,7 @@ import { injectContinuationBinding } from './passes/continuation-binding.js';
 import { lowerToANF } from './passes/04-anf-lower.js';
 import { assertIrPreimageRules, assertIrUniqueMethodNames } from './passes/ir-preimage-rules.js';
 import { assertIrSighashUsage } from './passes/ir-sighash-usage.js';
-import { lowerToStack, bakedPropPushOrigin, methodCallTargetMessage } from './passes/05-stack-lower.js';
+import { lowerToStack, assertIrPubKeyWidthGates, bakedPropPushOrigin, methodCallTargetMessage } from './passes/05-stack-lower.js';
 import { emit } from './passes/06-emit.js';
 import { optimizeStackIR } from './optimizer/peephole.js';
 import { optimizeEC } from './optimizer/anf-ec.js';
@@ -138,7 +138,7 @@ import { MAX_LOOP_COUNT } from './ir/index.js';
 import { assertRequiredIrFields } from './ir/anf-required-fields.js';
 import { assertSyntheticArrayChains } from './ir/synthetic-array-chain.js';
 import { assertRabinKeyProvenance } from './ir/rabin-key-provenance.js';
-import { assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
+import { assertIrLocalNames, assertIrMethodCallObjects, assertIrRefScope, assertIrUniquePropertyNames } from './ir/ir-ref-scope.js';
 import { builtinArityViolation } from './ir/builtin-arity.js';
 import { isReservedIrName, reservedNameMessage, isInjectedParamName } from './passes/reserved-names.js';
 import { assertIrContinuationBinding, assertIrStatefulScaffolding } from './passes/stateful-scaffold.js';
@@ -774,6 +774,11 @@ export function compileFromANF(
   // F-0164 S1: unique property names, after lowering so a refusal lowering
   // raises (an unknown builtin such as bn254MultiPairing3) keeps its message.
   assertIrUniquePropertyNames(anf);
+  // F-0408: no PubKey parameter is copied while its width gate is left out.
+  assertIrPubKeyWidthGates(optimizedAnf);
+  // F-0987: no local stands in for a property.
+  assertIrLocalNames(optimizedAnf);
+  assertIrMethodCallObjects(optimizedAnf);
   if (!opts.disablePeephole) {
     for (const method of stackProgram.methods) {
       method.ops = optimizeStackIR(method.ops);
@@ -1258,7 +1263,7 @@ function assertBindingValueRules(program: ANFProgram): void {
  * spelling and stay legal. See `passes/reserved-names.ts`.
  *
  * Checked: property names; method names; parameter names; binding names and
- * loop `iterVar`s; the name a `load_param` / `load_prop` / `update_prop`
+ * loop `iterVar`s; `if` result names; the name a `load_param` / `load_prop` / `update_prop`
  * addresses; every binding reference (operands, arguments, `@ref:` aliases).
  * The message is the source validator's, shared verbatim with the six native
  * loaders.
@@ -1293,7 +1298,7 @@ function assertNoReservedIrNames(program: ANFProgram): void {
             check(v[key], false);
           }
           if (v.kind === 'assert') check(v.value, false);
-          for (const key of ['args', 'stateValues', 'elements']) {
+          for (const key of ['args', 'stateValues', 'elements', 'results']) {
             const list = v[key];
             if (Array.isArray(list)) for (const r of list) check(r, false);
           }

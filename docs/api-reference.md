@@ -25,15 +25,15 @@ npx runar <command> [options]
 Initialize a new Rúnar project in the current directory.
 
 ```bash
-runar init [project-name]
+runar init [project-name] [-l ts|zig|go|rust|python|ruby]
 ```
 
-Creates a project scaffold with:
-- `package.json` with Rúnar dependencies
-- `tsconfig.json` configured for Rúnar
-- `contracts/` directory with a sample contract
-- `tests/` directory with a sample test
-- `artifacts/` directory (gitignored)
+The default TypeScript scaffold has:
+- `package.json` and `tsconfig.json` at the root
+- `contract/` with a sample contract (`P2PKH.runar.ts`), its test, an `integration/` directory and a gitignored `artifacts/` directory
+- `src/generated/` for codegen output
+
+Other languages (`--lang`) get that language's own layout.
 
 ### `runar compile`
 
@@ -58,7 +58,7 @@ runar compile contracts/P2PKH.runar.ts --output ./build --asm
 
 # Output:
 # Compiling: /path/to/contracts/P2PKH.runar.ts
-#   Artifact written: /path/to/build/P2PKH.json
+#   Artifact written: /path/to/build/P2PKH.runar.json
 #
 #   ASM (P2PKH):
 #   OP_DUP OP_HASH160 <pubKeyHash> OP_EQUALVERIFY OP_CHECKSIG
@@ -89,11 +89,18 @@ runar deploy <artifact-path> [options]
 | `--network <net>` | Yes | `mainnet` or `testnet` |
 | `--key <wif>` | Yes | WIF-encoded private key for funding the deployment |
 | `--satoshis <n>` | No (default: `10000`) | Amount of satoshis to lock in the contract UTXO |
+| `--args <values...>` | When the constructor has parameters | Constructor values in ABI order: integers decimal, byte strings hex, booleans `true`/`false` |
+| `--require-lean-cert` | No | Refuse to broadcast unless the artifact carries an acceptable `leanCertificate` with `deployment: "direct"` and the final locking script equals the certified `artifact.script` byte for byte |
+| `--allow-stateful-prefix` | No | With `--require-lean-cert`, also accept a stateful contract's locking script of the form `artifact.script`, then `OP_RETURN` (`6a`), then state bytes. No effect on its own |
+
+**What `--require-lean-cert` does not guarantee.** `deploy` does not run Lean and the certificate is not signed. The CLI checks the fields written in the artifact JSON (theorem name prefix, `deployment`, `fold`, zero compiler axioms, no `native_decide`) and that `scriptSha256` matches `artifact.script`. Anyone who can edit the artifact can write a certificate that passes, so use it only with artifacts you compiled yourself or otherwise trust. To have Lean check the script, compile with `runar compile --verify-lean`.
+
+The exact-match rule refuses any contract whose final script differs from the template, including one with constructor arguments spliced into it (such as `P2PKH` with `--args`). With `--allow-stateful-prefix`, only the code before `OP_RETURN` is compared; the state bytes are not certified. The check says nothing about whether the contract's logic or the values passed to `--args` are what you intended.
 
 **Example:**
 
 ```bash
-runar deploy ./artifacts/P2PKH.json --network testnet --key cN1... --satoshis 10000
+runar deploy ./artifacts/P2PKH.runar.json --network testnet --key cN1... --satoshis 10000 --args <pubKeyHash-hex>
 
 # Output:
 # Deploying contract: P2PKH
@@ -163,10 +170,10 @@ The `<artifacts...>` argument accepts one or more artifact paths and supports sh
 
 ```bash
 # Single artifact
-runar codegen artifacts/Auction.json -o src/generated/
+runar codegen artifacts/Auction.runar.json -o src/generated/
 
 # Multiple artifacts
-runar codegen artifacts/Auction.json artifacts/Counter.json -o src/generated/
+runar codegen artifacts/Auction.runar.json artifacts/Counter.runar.json -o src/generated/
 
 # Glob pattern
 runar codegen artifacts/*.json -o src/generated/
@@ -205,10 +212,10 @@ runar debug <artifact> [options]
 **Examples:**
 
 ```bash
-runar debug build/P2PKH.json --method unlock --args '{"sig":"30...","pubKey":"02..."}'
+runar debug build/P2PKH.runar.json --method unlock --args '{"sig":"30...","pubKey":"02..."}'
 
 # Break at a source line, then step
-runar debug build/Counter.json --method increment --break Counter.runar.ts:14
+runar debug build/Counter.runar.json --method increment --break Counter.runar.ts:14
 ```
 
 ### `runar analyze`
@@ -236,7 +243,7 @@ runar analyze <input> [options]
 **Examples:**
 
 ```bash
-runar analyze build/P2PKH.json
+runar analyze build/P2PKH.runar.json
 runar analyze script.hex --severity warning
 runar analyze 76a914...88ac --json
 ```
@@ -266,7 +273,7 @@ runar decompile <input> [options]
 **Examples:**
 
 ```bash
-runar decompile build/P2PKH.json
+runar decompile build/P2PKH.runar.json
 cat script.hex | runar decompile - --quiet
 runar decompile stas-faucet.hex --raw -o Recovered.runar.ts
 ```
@@ -355,6 +362,8 @@ async call(
 | `terminalOutputs` | `Array<{ scriptHex, satoshis }>?` | Terminal outputs for methods that verify `extractOutputHash()`. No change output; fee comes from the contract balance. |
 
 For stateful contracts, a new UTXO is created with the updated state. For stateless contracts, the UTXO is consumed.
+
+A terminal stateful method (`isTerminal` in the ABI, e.g. an NFT `burn`) has no continuation: without `terminalOutputs` the contract is spent and its value, less the fee, returns to the change address. `outputs`, `newState` and `satoshis` are refused on such a method.
 
 #### `connect(provider, signer)`
 
@@ -594,12 +603,12 @@ const signer = new WalletSigner({
 
 ## OP_PUSH_TX Helper
 
-For contracts that use `checkPreimage()` (stateful and some stateless patterns), `computeOpPushTx` computes the BIP-143 sighash preimage and OP_PUSH_TX signature.
+For contracts that use `checkPreimage()`, the unlocking script supplies the BIP-143 sighash preimage and no signature: the script derives the OP_PUSH_TX signature from the preimage on-chain. `RunarContract.call()` builds that preimage for you. For manual transaction building, `computeOpPushTxPreimage` returns it.
 
 ```typescript
-import { computeOpPushTx } from 'runar-sdk';
+import { computeOpPushTxPreimage } from 'runar-sdk';
 
-const { sigHex, preimageHex } = computeOpPushTx(txHex, inputIndex, subscript, satoshis);
+const { preimageHex } = computeOpPushTxPreimage(txHex, inputIndex, subscript, satoshis);
 ```
 
 | Parameter | Type | Description |
@@ -608,10 +617,10 @@ const { sigHex, preimageHex } = computeOpPushTx(txHex, inputIndex, subscript, sa
 | `inputIndex` | `number` | The contract input index (usually 0) |
 | `subscript` | `string` | Locking script of the UTXO being spent (hex) |
 | `satoshis` | `number` | Satoshi value of the UTXO being spent |
+| `codeSeparatorIndex` | `number?` | Byte offset of `OP_CODESEPARATOR`, when the artifact has one |
+| `sigHashType` | `number?` | Must match the method's `sigHashType`; default `0x41` |
 
-Returns `{ sigHex: string; preimageHex: string }` — the DER signature (+ sighash byte) and raw BIP-143 preimage, both hex-encoded.
-
-This is called internally by `RunarContract.call()` for stateful contracts. It is exposed for manual transaction building workflows. Uses private key k=1 (public key = generator point G) and enforces low-S.
+`computeOpPushTx` takes the same arguments and also returns `sigHex`, a signature made with private key 1. No compiled Rúnar script consumes it: do not push it in an unlocking script.
 
 ---
 

@@ -81,6 +81,7 @@ public final class IntegrationWallet {
                     + "suite (no node wallet, no coinbase-funding path). Teranode integration is Go-only: "
                     + "run integration/go with NODE_TYPE=teranode.");
         }
+        rpc.ensureRegtest();
         IntegrationWallet w = create();
         // F-0586: importaddress succeeds on an already-imported address, so a
         // failure here is a real fault (no wallet, wrong node) and must surface.

@@ -77,6 +77,22 @@ const KEYWORDS = new Map<string, TokenType>([
 ]);
 
 /**
+ * F-0425: the options of a contract field's struct tag, or null when the tag is
+ * anything but one `runar:"..."` key with known options. A misspelled key or
+ * option used to be dropped, which made the field mutable state.
+ */
+function runarTagOptions(tag: string): string[] | null {
+  const value = /^\s*runar:"([^"]*)"\s*$/.exec(tag)?.[1]!.trim();
+  if (value === '') return []; // `runar:""` spells a mutable field
+  const options = value?.split(',').map((o) => o.trim());
+  return options?.every((o) => o === 'readonly' || o === 'embedAlways') ? options : null;
+}
+const QUOTED_STRUCT_TAG = "unsupported struct tag: a contract field's tag must be written in backquotes";
+function unsupportedStructTagMessage(tag: string): string {
+  return `unsupported struct tag \`${tag}\` (expected runar:"readonly", runar:"embedAlways" or both in one tag)`;
+}
+
+/**
  * N-093: a Go DSL directive comment `//runar:<name> <args>` (Go's own
  * `//go:` convention: no space after `//`). `tokenIndex` is the index of the
  * first token after the comment, so a directive attaches to the declaration
@@ -680,6 +696,7 @@ class GoParser extends ParserCore<GoToken> {
     if (this.current().type === 'package') {
       this.advance();
       if (this.current().type === 'ident') this.advance();
+      while (this.current().type === ';') this.advance();
     }
 
     // Skip `import runar "..."`
@@ -690,12 +707,17 @@ class GoParser extends ParserCore<GoToken> {
 
     // Parse top-level declarations
     while (this.current().type !== 'eof') {
-      if (this.current().type === 'type') {
+      const t = this.current();
+      if (t.type === ';') {
+        this.advance();
+      } else if (t.type === 'type' && this.tokens[this.pos + 2]?.type === 'struct') {
         structs.push(this.parseStructDecl());
-      } else if (this.current().type === 'func') {
+      } else if (t.type === 'func') {
         funcs.push(this.parseFuncDecl());
+      } else if (t.type === 'type' || t.type === 'var' || (t.type === 'ident' && t.value === 'const')) {
+        this.skipIgnoredDecl();
       } else {
-        this.advance(); // skip unknown top-level tokens
+        this.refuseNonDeclaration();
       }
     }
     this.reportStrayDirectives();
@@ -833,6 +855,75 @@ class GoParser extends ParserCore<GoToken> {
   // Import skipping
   // -----------------------------------------------------------------------
 
+  /**
+   * F-0256: consume one package-scope `const` / `var` / non-contract `type`
+   * declaration, up to a `;` or a line break where Go inserts one. A
+   * declaration that starts inside it means that it is unfinished: that is
+   * refused, or the declaration would vanish with it.
+   */
+  private skipIgnoredDecl(): void {
+    const first = this.advance();
+    let prev = first;
+    let depth = 0;
+    for (;;) {
+      const t = this.current();
+      const complete = prev !== first &&
+        ['ident', 'number', 'hexstring', 'string', 'backtick', 'true', 'false', ')', ']', '}'].includes(prev.type);
+      if (depth === 0 && complete && t.line > prev.line) return;
+      const closes = t.type === ')' || t.type === ']' || t.type === '}';
+      if (t.type === 'eof' || (depth === 0 && (closes || t.type === ';'))) {
+        if (depth > 0 || !complete) this.refuseUnfinishedDecl(first);
+        return;
+      }
+      if (this.startsFuncDecl() || (depth === 0 && (['type', 'var', 'import', 'package'].includes(t.type) ||
+          (t.type === 'ident' && t.value === 'const')))) {
+        this.refuseUnfinishedDecl(first);
+        return;
+      }
+      if (t.type === '(' || t.type === '[' || t.type === '{') depth++;
+      else if (closes) depth--;
+      prev = this.advance();
+    }
+  }
+
+  /** F-0256: at `func Name` or `func (...) Name(`, which only a declaration has. */
+  private startsFuncDecl(): boolean {
+    if (this.current().type !== 'func') return false;
+    let i = this.pos + 1;
+    if (this.tokens[i]?.type === '(') {
+      let depth = 0;
+      do {
+        const type = this.tokens[i]?.type;
+        if (type === undefined || type === 'eof') return false;
+        if (type === '(') depth++;
+        else if (type === ')') depth--;
+        i++;
+      } while (depth > 0);
+      return this.tokens[i]?.type === 'ident' && this.tokens[i + 1]?.type === '(';
+    }
+    return this.tokens[i]?.type === 'ident';
+  }
+
+  private refuseUnfinishedDecl(first: GoToken): void {
+    const t = this.current();
+    this.errors.push(makeDiagnostic(
+      `unexpected ${t.value || 'end of file'} in the ${first.value} declaration at line ${first.line}`, 'error', this.loc()));
+  }
+
+  /**
+   * F-0256: the current token begins no top-level declaration. Report it, as
+   * go/parser does, and resume at the next one. It used to be skipped, so a
+   * stray `}` ended a method early and the statements after it, a signature
+   * check included, vanished.
+   */
+  private refuseNonDeclaration(): void {
+    this.errors.push(makeDiagnostic(`expected declaration, found ${this.current().value}`, 'error', this.loc()));
+    do {
+      this.advance();
+    } while (!['func', 'type', 'var', 'eof'].includes(this.current().type) &&
+      !(this.current().type === 'ident' && this.current().value === 'const'));
+  }
+
   private skipImports(): void {
     while (this.current().type === 'import') {
       this.advance();
@@ -846,12 +937,10 @@ class GoParser extends ParserCore<GoToken> {
       } else {
         // import runar "..."
         // Could be: import ident "string"
-        while (this.current().type !== 'eof') {
-          const t = this.current().type;
-          if (t === 'type' || t === 'func' || t === 'import' || t === 'package' || t === 'var') break;
-          this.advance();
-        }
+        if (this.current().type === 'ident' || this.current().type === '.') this.advance();
+        if (this.current().type === 'string' || this.current().type === 'hexstring') this.advance();
       }
+      while (this.current().type === ';') this.advance();
     }
   }
 
@@ -928,10 +1017,16 @@ class GoParser extends ParserCore<GoToken> {
       let embedAlways = false;
       if (this.current().type === 'backtick') {
         const tagValue = this.current().value;
-        const runarTag = /(?:^|\s)runar:"([^"]*)"/.exec(tagValue);
-        const options = runarTag ? runarTag[1]!.split(',').map((o) => o.trim()) : [];
-        if (options.includes('readonly')) readonly = true;
-        if (options.includes('embedAlways')) embedAlways = true;
+        const options = runarTagOptions(tagValue);
+        if (options === null) this.errors.push(makeDiagnostic(unsupportedStructTagMessage(tagValue), 'error', this.loc()));
+        else {
+          readonly = options.includes('readonly');
+          embedAlways = options.includes('embedAlways');
+        }
+        this.advance();
+      } else if (this.current().type === 'string') {
+        // F-0425: a double-quoted tag is refused: the compilers read it differently.
+        this.errors.push(makeDiagnostic(QUOTED_STRUCT_TAG, 'error', this.loc()));
         this.advance();
       }
 

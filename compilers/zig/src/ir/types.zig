@@ -314,11 +314,33 @@ pub const ParamNode = struct { name: []const u8, type_info: RunarType = .unknown
 pub fn spelledIfUnknown(ti: RunarType, spelled: []const u8) []const u8 {
     return if (ti == .unknown) spelled else "";
 }
+
+/// F-0036: whether `p` was written with no type annotation (or the word
+/// "unknown"). The validator refuses every such method parameter.
+pub fn isUntypedParam(p: ParamNode) bool {
+    return p.type_info == .unknown and (p.spelled_type.len == 0 or std.mem.eql(u8, p.spelled_type, "unknown"));
+}
+
+/// Whether a method declares `this` as a parameter with no type annotation.
+/// The validator then refuses the method with the F-0036 sentence, which the
+/// other six tiers report alone: they apply the F-0254 rule only after
+/// validation. This tier applies it in the .py and .rb parsers, so those skip
+/// it for such a method. Never use this for a constructor: the validator does
+/// not check that its parameters are annotated.
+pub fn hasUntypedThisParam(params: []const ParamNode) bool {
+    for (params) |p| {
+        if (std.mem.eql(u8, p.name, "this") and isUntypedParam(p)) return true;
+    }
+    return false;
+}
 pub const ANFParam = ParamNode;
 pub const AssignmentNode = struct { target: []const u8, value: Expression };
 
 /// F-0034: the one diagnostic every tier emits for a write to a non-lvalue.
 pub const INVALID_ASSIGNMENT_TARGET = "Invalid assignment target: only a local variable, a parameter, a contract property or an element of a FixedArray property can be assigned.";
+
+/// F-0254: `this.arr[i]` where `this` is not the surface's receiver spelling.
+pub const BARE_THIS_INDEX = "'this' is not the contract receiver in this format, so an element of its property cannot be read or written; use the format's own receiver.";
 
 /// F-0034: whether `target` can be written (`=`, `op=`, `++`, `--`): a local
 /// or parameter, a contract property, or an index chain over one of those.
@@ -360,6 +382,15 @@ pub fn appendUnwritableTarget(allocator: std.mem.Allocator, errors: *std.ArrayLi
     // The AST column is 1-based; diagnostics print 0-based columns (N-078).
     const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
     const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, col, msg }) catch @panic("out of memory");
+    errors.append(allocator, f) catch @panic("out of memory");
+}
+
+/// F-0254: record BARE_THIS_INDEX at `loc`; an allocation failure is a hard
+/// stop, see `appendUnwritableTarget`.
+pub fn appendBareThisIndex(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation) void {
+    // The AST column is 1-based; diagnostics print 0-based columns (N-078).
+    const col: u32 = if (loc.column > 0) loc.column - 1 else 0;
+    const f = std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}", .{ file_name, loc.line, col, BARE_THIS_INDEX }) catch @panic("out of memory");
     errors.append(allocator, f) catch @panic("out of memory");
 }
 
@@ -500,6 +531,32 @@ pub fn refuseLoopVarProperties(allocator: std.mem.Allocator, errors: *std.ArrayL
 /// into `paid >= 0`. The `-> None` return annotation is not a value and stays
 /// legal.
 pub const py_none_value = "None is not supported: Rúnar has no null value; initialise with an explicit value";
+
+/// F-0427: `as` on a .runar.py import line is refused unless both names mean
+/// the same built-in (pyImportAliasRenames). Import lines are otherwise not
+/// read, so `from runar import sha256 as hash160` compiled `hash160(x)` to
+/// OP_HASH160 while Python calls sha256.
+pub const py_import_alias = "import aliases that rename what they import are not supported: Rúnar resolves built-ins by name, so the alias would not mean the imported name; import it without 'as'";
+
+/// False for `require_output_p2pkh as requireOutputP2PKH` (one name in two
+/// spellings) and for `bool_cast as bool`, the Python package's name for `bool`.
+/// The first letters must agree in case: `Sha256` is a type and `sha256` a hash.
+pub fn pyImportAliasRenames(name: []const u8, alias: []const u8) bool {
+    if (std.mem.eql(u8, name, "bool_cast") and std.mem.eql(u8, alias, "bool")) return false;
+    var i: usize = 0;
+    var j: usize = 0;
+    var first = true;
+    while (true) {
+        while (i < name.len and name[i] == '_') i += 1;
+        while (j < alias.len and alias[j] == '_') j += 1;
+        if (i == name.len or j == alias.len) return i != name.len or j != alias.len;
+        if (first and name[i] != alias[j]) return true;
+        first = false;
+        if (std.ascii.toLower(name[i]) != std.ascii.toLower(alias[j])) return true;
+        i += 1;
+        j += 1;
+    }
+}
 
 pub fn refusePyNoneValue(allocator: std.mem.Allocator, errors: *std.ArrayListUnmanaged([]const u8), file_name: []const u8, loc: SourceLocation) void {
     // The AST column is 1-based; diagnostics print 0-based columns (N-078).
@@ -661,7 +718,9 @@ pub const MAX_LOOP_COUNT: i64 = 10_000;
 /// false, since this tier's `bound` is an i64): the refusal the validator
 /// prints instead of the compile-time-constant sentence, naming the loop
 /// count or the endpoint's range.
-pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null, bound_oversize: ?[]const u8 = null };
+/// `var_declared_const` (F-0387): the header declares the iterator with
+/// `const`. Set by the .runar.ts parser only; const_reassign.zig reads it.
+pub const ForStmt = struct { var_name: []const u8, init_value: i64, bound: i64, body: []Statement, descending: bool = false, inclusive: bool = false, bound_is_const: bool = false, bound_ident: ?[]const u8 = null, init_is_const: bool = false, cond_tests_iter: bool = true, update: ?*const Statement = null, header_requires_update: bool = false, cond_lhs_name: ?[]const u8 = null, source_loc: ?SourceLocation = null, cond_op: ?BinOperator = null, bound_oversize: ?[]const u8 = null, var_declared_const: bool = false };
 pub const AssertStmt = struct { condition: Expression, message: ?[]const u8 = null, source_loc: ?SourceLocation = null };
 
 pub const Expression = union(enum) {

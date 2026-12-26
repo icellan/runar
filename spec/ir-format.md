@@ -27,7 +27,10 @@ This document specifies the Administrative Normal Form (ANF) Intermediate Repres
 ANFProgram = {
     contractName: string,         // Name of the contract class
     properties: ANFProperty[],    // Property declarations in order
-    methods: ANFMethod[]          // Methods in declaration order
+    methods: ANFMethod[],         // Constructor first, then methods in declaration order
+    parentClass?: string          // "SmartContract" | "StatefulSmartContract" |
+                                  // "UnsafeSmartContract"; every current compiler
+                                  // emits it, optional only for older IR
 }
 ```
 
@@ -38,7 +41,12 @@ ANFProperty = {
     name: string,                 // Property name
     type: ANFType,                // Property type
     readonly: boolean,            // true = immutable, false = stateful
-    initialValue?: string | bigint | boolean  // Optional initial value for the property
+    initialValue?: string | bigint | boolean, // Omitted when there is no initializer
+    syntheticArrayChain?: {       // Only on a scalar leaf minted from a FixedArray;
+        base: string,             // omitted otherwise. Outermost level first.
+        index: number,
+        length: number
+    }[]
 }
 ```
 
@@ -49,7 +57,9 @@ ANFMethod = {
     name: string,                 // Method name
     params: ANFParam[],           // Parameters in declaration order
     body: ANFBinding[],           // Flat list of bindings
-    isPublic: boolean             // true = entry point, false = helper
+    isPublic: boolean,            // true = entry point, false = helper
+    sigHashType?: number          // non-default BIP-143 sighash byte from @sighash;
+                                  // omitted for ALL|FORKID (0x41)
 }
 ```
 
@@ -83,9 +93,20 @@ Temporaries are named sequentially starting from `t0` within each method body:
 t0, t1, t2, t3, ...
 ```
 
-The numbering resets for each method. The compiler MUST use sequential `t{i}` names for intermediate computations -- no gaps, no reordering.
+The numbering starts at `t0` in each method. The method body, `if` arms and `loop` bodies draw from one counter as they are lowered, but the final names are not a dense or ordered sequence. Two sibling arms can both use the same `t{i}`. An `if` can carry the same name as a temporary inside one of its arms. Later passes remove bindings (gaps) and insert new ones with numbers above the method's maximum, so textual order need not be numeric order. Resolve a reference by name and scope, never by comparing numbers.
 
 **Exception: variable declarations and reassignments.** When the source code declares a variable (e.g., `let x = ...`) or reassigns one, the compiler emits a binding using the original variable name (e.g., `x`) instead of a sequential temp name. These named bindings are interleaved with the `t{i}` temporaries and do not affect the sequential numbering of temp names. For example, a method body might contain: `t0, t1, x, t2, t3, counter, t4, ...`.
+
+**Other compiler-generated names.** `@` cannot occur in a source identifier. The other families below are reserved, and a source program that declares such a name is refused (the EC optimizer instead picks names the method does not use).
+
+| Name | Meaning |
+|---|---|
+| `__merge$<i>` | Copy of the `i`-th entry of `results`. An `if` that carries `results` ends each arm with one `__merge$<i>` binding per result, followed by one rebind per result (`update_prop` for a property) |
+| `<name>@local` | Local, loop variable or private-helper parameter whose name equals a property name |
+| `<name>@<n>` | Block-scoped declaration that reuses a name already in scope, or a name already bound by an earlier inlined helper. `n` counts from 1 per method |
+| `<name>__<i>` | Element `i` of an expanded `FixedArray` |
+| `__idx_<n>`, `__val_<n>` | Hoisted index and value of a `FixedArray` element access. `n` is one counter shared by both families |
+| `<binding>_<suffix>` | Bindings the EC optimizer inserts, for example `t2_inf`, `t2_ok`, `t2_gate` |
 
 ---
 
@@ -141,9 +162,9 @@ Load a compile-time constant.
 | `kind` | `"load_const"` | Node discriminator |
 | `value` | `string \| bigint \| boolean` | The constant value |
 
-The `value` field holds the constant directly. In JSON serialization, `bigint` values are represented as strings or numbers, `boolean` as JSON booleans, and byte string literals as hex strings.
+The `value` field holds the constant directly. An integer whose magnitude is at most 2^53 - 1 is a bare JSON number; a larger one is the string `"<decimal>n"` (`n` is not a hex digit, so it cannot be read as a byte string). `boolean` is a JSON boolean and a byte string literal is a hex string. The string `"@this"` stands for a bare `this` expression.
 
-> **Implementation note:** When the `value` field is a string with the prefix `@ref:` (e.g., `"@ref:t3"`), it represents an alias to another binding rather than a literal constant. This is used internally by the ANF lowerer for variable aliasing (e.g., `let x = y` or reassignment `x = expr`). The stack lowerer resolves `@ref:` values by looking up the referenced binding on the virtual stack. This convention affects cross-compiler conformance: all three compilers must emit identical `@ref:` aliases for the same source input.
+> **Implementation note:** When the `value` field is a string with the prefix `@ref:` (e.g., `"@ref:t3"`), it represents an alias to another binding rather than a literal constant. This is used internally by the ANF lowerer for variable aliasing (e.g., `let x = y` or reassignment `x = expr`). The stack lowerer resolves `@ref:` values by looking up the referenced binding on the virtual stack. This convention affects cross-compiler conformance: all compilers must emit identical `@ref:` aliases for the same source input.
 
 ### 4.4 `bin_op`
 
@@ -221,6 +242,7 @@ Unary operation.
 | `kind` | `"unary_op"` | Node discriminator |
 | `op` | `string` | `"!"` (logical NOT), `"-"` (negate), `"~"` (bitwise NOT) |
 | `operand` | `string` | Name of operand binding |
+| `result_type` | `string?` | `"bytes"` when the operand is a byte type; omitted otherwise |
 
 ### 4.6 `call`
 
@@ -239,6 +261,12 @@ Call a built-in function.
 | `kind` | `"call"` | Node discriminator |
 | `func` | `string` | Built-in function name |
 | `args` | `string[]` | Names of argument bindings |
+
+Three `func` names are compiler-internal rather than built-ins:
+
+- `super` appears in the `constructor` method. The constructor is emitted as a non-public method named `constructor`: one load per `super` argument (`load_prop` when the parameter has a property's name, otherwise `load_param`), the `super` call, then a load of the same form and an `update_prop` per `this.x = x` assignment (section 8).
+- `__array_access` reads an element by index, with `args` `[object, index]`.
+- `computeStateOutput`, `args` `[preimage, stateScript, newAmount]`, builds the serialized continuation output of a single-output stateful method.
 
 ### 4.7 `method_call`
 
@@ -285,8 +313,9 @@ Conditional with two branches. Both branches are sequences of bindings that prod
 | `cond` | `string` | Name of boolean binding |
 | `then` | `ANFBinding[]` | Bindings in the then branch |
 | `else` | `ANFBinding[]` | Bindings in the else branch |
+| `results` | `string[]?` | Named slots (locals or properties) that both arms leave behind, deepest first. Emitted when the arms rebind two or more outer locals, or when there is at least one result and the else arm is not empty. Not emitted when an arm emits an output, for a property-update chain the compiler flattens, or for the terminal `if` of a public method. Omitted otherwise, never `[]` |
 
-Branch temporary names continue the global sequence. If the `if` node is at position `k`, then `then` temporaries start at `t{k+1}`, and `else` temporaries start after the last `then` temporary.
+Temporaries in the arms follow the naming rules of section 3.
 
 ### 4.9 `loop`
 
@@ -331,6 +360,7 @@ Assert a condition.
 |---|---|---|
 | `kind` | `"assert"` | Node discriminator |
 | `value` | `string` | Name of boolean binding |
+| `isAutoInjectedStateCheck` | `boolean?` | `true` only on the compiler-injected `hash256(outputs) === extractOutputHash(txPreimage)` assert of a stateful method; omitted on every other assert |
 
 ### 4.11 `update_prop`
 
@@ -360,7 +390,9 @@ Get the serialized state script for the current contract state.
 }
 ```
 
-No additional fields.
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `"get_state_script"` | Node discriminator. No other fields |
 
 ### 4.13 `check_preimage`
 
@@ -377,6 +409,8 @@ Verify the sighash preimage.
 |---|---|---|
 | `kind` | `"check_preimage"` | Node discriminator |
 | `preimage` | `string` | Name of preimage binding |
+| `sighashFlag` | `number` (optional) | BIP-143 sighash byte the on-chain OP_PUSH_TX binding appends to the derived signature. Omitted for the default `ALL\|FORKID` (`0x41`); in a public method it must equal the method's `sigHashType` |
+| `bindingVariant` | `"lowS"` or `"all"` (optional) | Binding construction from `@bindingVariant`. Omitted for the default `lowS`. `all` is spendable only when the spending transaction has `nVersion` > 1 |
 
 ### 4.14 `add_output`
 
@@ -386,7 +420,8 @@ Add an output to the transaction being constructed (used by stateful contracts f
 {
     "kind": "add_output",
     "satoshis": "t10",
-    "stateValues": ["t11", "t12"]
+    "stateValues": ["t11", "t12"],
+    "preimage": ""
 }
 ```
 
@@ -395,6 +430,7 @@ Add an output to the transaction being constructed (used by stateful contracts f
 | `kind` | `"add_output"` | Node discriminator |
 | `satoshis` | `string` | Name of binding holding the satoshis amount |
 | `stateValues` | `string[]` | Names of bindings for each mutable property value, in declaration order |
+| `preimage` | `string` | Name of the verified preimage binding. The source lowering emits the empty string `""`; the field is always present |
 
 ### 4.15 `deserialize_state`
 
@@ -510,6 +546,8 @@ Types are represented as strings in the IR:
 | `Addr` | `"Addr"` | 20-byte address (RIPEMD-160 of SHA-256) |
 | `SigHashPreimage` | `"SigHashPreimage"` | BIP-143 sighash preimage |
 | `Point` | `"Point"` | 64-byte EC point (x[32] \|\| y[32], big-endian) |
+| `P256Point` | `"P256Point"` | 64-byte NIST P-256 point |
+| `P384Point` | `"P384Point"` | 96-byte NIST P-384 point |
 | `RabinSig` | `"RabinSig"` | Rabin signature value |
 | `RabinPubKey` | `"RabinPubKey"` | Rabin public key |
 | `void` | `"void"` | No value |
@@ -626,6 +664,50 @@ export class P2PKH extends SmartContract {
                 {
                     "name": "t0",
                     "value": {
+                        "kind": "load_prop",
+                        "name": "pubKeyHash"
+                    }
+                },
+                {
+                    "name": "t1",
+                    "value": {
+                        "args": [
+                            "t0"
+                        ],
+                        "func": "super",
+                        "kind": "call"
+                    }
+                },
+                {
+                    "name": "t2",
+                    "value": {
+                        "kind": "load_prop",
+                        "name": "pubKeyHash"
+                    }
+                },
+                {
+                    "name": "t3",
+                    "value": {
+                        "kind": "update_prop",
+                        "name": "pubKeyHash",
+                        "value": "t2"
+                    }
+                }
+            ],
+            "isPublic": false,
+            "name": "constructor",
+            "params": [
+                {
+                    "name": "pubKeyHash",
+                    "type": "Addr"
+                }
+            ]
+        },
+        {
+            "body": [
+                {
+                    "name": "t0",
+                    "value": {
                         "kind": "load_param",
                         "name": "pubKey"
                     }
@@ -633,11 +715,11 @@ export class P2PKH extends SmartContract {
                 {
                     "name": "t1",
                     "value": {
-                        "kind": "call",
-                        "func": "hash160",
                         "args": [
                             "t0"
-                        ]
+                        ],
+                        "func": "hash160",
+                        "kind": "call"
                     }
                 },
                 {
@@ -651,8 +733,9 @@ export class P2PKH extends SmartContract {
                     "name": "t3",
                     "value": {
                         "kind": "bin_op",
-                        "op": "===",
                         "left": "t1",
+                        "op": "===",
+                        "result_type": "bytes",
                         "right": "t2"
                     }
                 },
@@ -680,12 +763,12 @@ export class P2PKH extends SmartContract {
                 {
                     "name": "t7",
                     "value": {
-                        "kind": "call",
-                        "func": "checkSig",
                         "args": [
                             "t5",
                             "t6"
-                        ]
+                        ],
+                        "func": "checkSig",
+                        "kind": "call"
                     }
                 },
                 {
@@ -710,6 +793,7 @@ export class P2PKH extends SmartContract {
             ]
         }
     ],
+    "parentClass": "SmartContract",
     "properties": [
         {
             "name": "pubKeyHash",
@@ -728,8 +812,8 @@ Note: The above is pretty-printed for readability. The canonical form (per RFC 8
 
 A conforming ANF IR must satisfy:
 
-1. **Sequential naming**: Bindings use sequential `t{i}` names for compiler-generated temporaries, except for user-declared variables (e.g., `let x = ...` or reassignments) which retain their original names. Named bindings are interleaved with the `t{i}` sequence and do not affect the sequential numbering of temporaries (see Section 3, Naming Convention).
-2. **Forward references only**: A binding may only reference temporaries with smaller indices (i.e., defined earlier in the same body or branch).
+1. **Sequential naming**: Bindings (nested arms and loop bodies included) use `t{i}` names for compiler-generated temporaries, except for user-declared variables (e.g., `let x = ...` or reassignments) which retain their original names. Named bindings are interleaved with the `t{i}` sequence and do not affect the numbering of temporaries (see Section 3, Naming Convention).
+2. **Forward references only**: A binding may only reference temporaries defined earlier in the same body or an enclosing one.
 3. **No orphan references**: Every name referenced in an `ANFValue` must be either a method parameter, a property name, or a previously defined temporary.
 4. **Public method assertion**: For `SmartContract` (stateless) contracts, the last binding in a public method's body must have kind `assert`. For `StatefulSmartContract` contracts, the compiler auto-injects bindings (preimage check, state continuation) so this rule does not apply.
 

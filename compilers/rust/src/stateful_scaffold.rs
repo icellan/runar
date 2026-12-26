@@ -16,7 +16,9 @@
 //! (conformance/negatives/ir-stateful-scaffold-cases.json), when (1) the
 //! auto-injected parameters, (2) the prologue or (3) the continuation differ,
 //! or (4) a scaffolding binding, or an output the continuation commits to, is
-//! bound more than once or shares a property or parameter name.
+//! bound more than once or shares a property or parameter name, or (5) a name
+//! the method or a private method it reaches uses can take or drop one of those
+//! values.
 
 use std::collections::{HashMap, HashSet};
 
@@ -173,6 +175,101 @@ fn is_data_output(v: &ANFValue) -> bool {
 
 fn contains(bindings: &[ANFBinding], pred: fn(&ANFValue) -> bool) -> bool {
     bindings.iter().any(|b| pred(&b.value) || nested(&b.value).into_iter().any(|n| contains(n, pred)))
+}
+
+/// F-0987: the kind of the first output intrinsic inside a loop body, at any
+/// depth. The continuation commits to top-level and if-arm outputs only, so
+/// this is the source validator's R-127 rule, re-derived for `--ir`. (An output
+/// reached through a `method_call` is refused by stack lowering.)
+fn loop_body_output(bindings: &[ANFBinding], in_loop: bool) -> Option<&'static str> {
+    for b in bindings {
+        if in_loop {
+            match &b.value {
+                ANFValue::AddOutput { .. } => return Some("add_output"),
+                ANFValue::AddRawOutput { .. } => return Some("add_raw_output"),
+                ANFValue::AddDataOutput { .. } => return Some("add_data_output"),
+                _ => {}
+            }
+        }
+        let inside = in_loop || matches!(b.value, ANFValue::Loop { .. });
+        for n in nested(&b.value) {
+            if let Some(kind) = loop_body_output(n, inside) {
+                return Some(kind);
+            }
+        }
+    }
+    None
+}
+
+/// F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
+/// outputs. The continuation commits to an output-carrying `if` through the value
+/// of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+/// its outputs (state, then data; a nested output-carrying `if` counts once), or
+/// with empty bytes when it has none. Any other last binding leaves an output
+/// uncommitted. A name in that chain must be bound once in the arm and must not be
+/// a property, a parameter or any name made before the arm: a reader of that name
+/// would otherwise take the output in its place. Names made inside an earlier `if`
+/// or loop count, because lowering can leave their slots (`results`, loop bodies).
+/// Returns (arm, `if` name).
+fn uncommitted_arm<'a>(bindings: &'a [ANFBinding], in_scope: &HashSet<&'a str>) -> Option<(&'static str, &'a str)> {
+    let mut taken = in_scope.clone();
+    for b in bindings {
+        if let ANFValue::If { then, else_branch, .. } = &b.value {
+            if holds(b, is_state_output) || holds(b, is_data_output) {
+                if !arm_commits_its_outputs(then, &taken) {
+                    return Some(("then", &b.name));
+                }
+                if !arm_commits_its_outputs(else_branch, &taken) {
+                    return Some(("else", &b.name));
+                }
+            }
+        }
+        for n in nested(&b.value) {
+            if let Some(hit) = uncommitted_arm(n, &taken) {
+                return Some(hit);
+            }
+        }
+        insert_names(b, &mut taken);
+    }
+    None
+}
+
+fn holds(b: &ANFBinding, pred: fn(&ANFValue) -> bool) -> bool {
+    contains(std::slice::from_ref(b), pred)
+}
+
+fn arm_commits_its_outputs(arm: &[ANFBinding], taken: &HashSet<&str>) -> bool {
+    let mut outputs: Vec<&ANFBinding> = arm.iter().filter(|b| holds(b, is_state_output)).collect();
+    outputs.extend(arm.iter().filter(|b| holds(b, is_data_output) && !holds(b, is_state_output)));
+    let last = match arm.last() {
+        Some(b) => b,
+        None => return false,
+    };
+    if outputs.is_empty() {
+        return matches!(&last.value, ANFValue::LoadConst { value } if value.as_str() == Some(""));
+    }
+    let chain = &arm[arm.len() - (outputs.len() - 1)..];
+    let mut acc = &outputs[0].name;
+    for (c, o) in chain.iter().zip(&outputs[1..]) {
+        match &c.value {
+            ANFValue::Call { func, args } if func == "cat" && args.len() == 2 && args[0] == *acc && args[1] == o.name => {}
+            _ => return false,
+        }
+        acc = &c.name;
+    }
+    if last.name != *acc {
+        return false;
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    collect_names(arm, &mut counts);
+    outputs.into_iter().chain(chain).all(|b| {
+        let mut inner: HashMap<String, usize> = HashMap::new();
+        for n in nested(&b.value) {
+            collect_names(n, &mut inner);
+        }
+        counts.get(&b.name).copied().unwrap_or(0) - inner.get(&b.name).copied().unwrap_or(0) == 1
+            && !taken.contains(b.name.as_str())
+    })
 }
 
 /// The frontend's side-effect summary, read off the IR (update_prop is a state
@@ -337,6 +434,126 @@ fn collect_names(bindings: &[ANFBinding], counts: &mut HashMap<String, usize>) {
     }
 }
 
+/// Every name `b` makes: itself, its `if` results, its loop variable and what
+/// its nested bodies make.
+fn insert_names<'a>(b: &'a ANFBinding, names: &mut HashSet<&'a str>) {
+    names.insert(&b.name);
+    match &b.value {
+        ANFValue::If { results, .. } => names.extend(results.iter().map(String::as_str)),
+        ANFValue::Loop { iter_var, .. } => {
+            names.insert(iter_var);
+        }
+        _ => {}
+    }
+    for inner in nested(&b.value).into_iter().flatten() {
+        insert_names(inner, names);
+    }
+}
+
+/// The private methods `method` reaches through method_calls, each once, in call order.
+fn reached_methods<'a>(program: &'a ANFProgram, method: &'a ANFMethod) -> Vec<&'a ANFMethod> {
+    fn walk<'a>(program: &'a ANFProgram, bindings: &'a [ANFBinding], reached: &mut Vec<&'a ANFMethod>) {
+        for b in bindings {
+            if let ANFValue::MethodCall { method: name, .. } = &b.value {
+                let target = program.methods.iter().find(|m| !m.is_public && m.name != "constructor" && m.name == *name);
+                if let Some(t) = target {
+                    if !reached.iter().any(|r| r.name == t.name) {
+                        reached.push(t);
+                        walk(program, &t.body, reached);
+                    }
+                }
+            }
+            for n in nested(&b.value) {
+                walk(program, n, reached);
+            }
+        }
+    }
+    let mut reached = Vec::new();
+    walk(program, &method.body, &mut reached);
+    reached
+}
+
+/// Every output, and every binding that concatenates the outputs of an if arm.
+fn collect_output_names<'a>(bindings: &'a [ANFBinding], in_arm: bool, names: &mut Vec<&'a str>) {
+    let outputs: Vec<&ANFBinding> =
+        bindings.iter().filter(|b| holds(b, is_state_output) || holds(b, is_data_output)).collect();
+    names.extend(outputs.iter().map(|b| b.name.as_str()));
+    if in_arm && outputs.len() > 1 {
+        names.extend(bindings[bindings.len() - (outputs.len() - 1)..].iter().map(|b| b.name.as_str()));
+    }
+    for b in bindings {
+        for n in nested(&b.value) {
+            collect_output_names(n, matches!(b.value, ANFValue::If { .. }), names);
+        }
+    }
+}
+
+/// F-0987: the first place, in the method or a private method it reaches, that
+/// could make stack lowering take another value for a committed one, or drop it.
+/// Lowering finds every value by name on one stack, and inlines private methods
+/// onto it. So a committed name must be plain (a hidden caller slot is called
+/// `<name>#...`, an implicit one starts with `_`), and no parameter, loop
+/// variable, `if` result or load_param / load_prop may use it. (A method_call
+/// drops the slot its object names; S4 in ir/ref_scope.rs covers that.)
+/// A private method's own bindings may share a committed name, as the frontends'
+/// `t<N>` do: lowering hides the caller's slot during the call (X-0004).
+fn slot_capture_problem(method: &ANFMethod, reached: &[&ANFMethod], committed: &[&str]) -> Option<String> {
+    for n in committed {
+        let plain = n.starts_with(|c: char| c.is_ascii_alphabetic())
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !plain {
+            return Some(format!(
+                "commits to '{}', a name that is not a letter followed by letters, digits or underscores",
+                n
+            ));
+        }
+    }
+    let uses = |m: &ANFMethod, what: &str, name: &str| -> Option<String> {
+        let base = name.split('#').next().unwrap_or("");
+        committed.contains(&base).then(|| {
+            format!(
+                "uses '{}' as {} in '{}', but an output or an injected binding has that name: values are found by name, so one could stand in for the other",
+                name, what, m.name
+            )
+        })
+    };
+    fn walk(
+        m: &ANFMethod,
+        bindings: &[ANFBinding],
+        uses: &dyn Fn(&ANFMethod, &str, &str) -> Option<String>,
+    ) -> Option<String> {
+        for b in bindings {
+            let hit = match &b.value {
+                ANFValue::Loop { iter_var, .. } => uses(m, "a loop variable", iter_var),
+                ANFValue::If { results, .. } => results.iter().find_map(|r| uses(m, "an if result", r)),
+                ANFValue::LoadParam { name, .. } => uses(m, "a load_param name", name),
+                ANFValue::LoadProp { name, .. } => uses(m, "a load_prop name", name),
+                _ => None,
+            };
+            if hit.is_some() {
+                return hit;
+            }
+            for n in nested(&b.value) {
+                let hit = walk(m, n, uses);
+                if hit.is_some() {
+                    return hit;
+                }
+            }
+        }
+        None
+    }
+    for m in std::iter::once(method).chain(reached.iter().copied()) {
+        if let Some(hit) = m.params.iter().find_map(|p| uses(m, "a parameter", &p.name)) {
+            return Some(hit);
+        }
+        let hit = walk(m, &m.body, &uses);
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    None
+}
+
 fn scaffold_error(method: &str, detail: String) -> String {
     format!(
         "IR validation: stateful method '{}' does not carry the scaffolding StatefulSmartContract lowering injects: {}",
@@ -352,6 +569,21 @@ pub(crate) fn check_ir_stateful_scaffolding(program: &ANFProgram) -> Result<(), 
     for m in &program.methods {
         if !m.is_public || m.name == "constructor" {
             continue;
+        }
+        // (0) F-0987: no output the continuation cannot commit to.
+        if let Some(kind) = loop_body_output(&m.body, false) {
+            return Err(format!(
+                "IR validation: stateful method '{}' declares {} inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output",
+                m.name, kind
+            ));
+        }
+        let mut in_scope = props.clone();
+        in_scope.extend(m.params.iter().map(|p| p.name.as_str()));
+        if let Some((arm, name)) = uncommitted_arm(&m.body, &in_scope) {
+            return Err(format!(
+                "IR validation: stateful method '{}' declares outputs in an if arm whose value does not commit to them: the {} arm of '{}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none; each name in that chain must be bound once, and be used by no property, parameter or earlier binding",
+                m.name, arm, name
+            ));
         }
         let (needs_change, includes_change, needs_new_amount) = shape(program, m);
 
@@ -447,7 +679,7 @@ pub(crate) fn check_ir_stateful_scaffolding(program: &ANFProgram) -> Result<(), 
         }
         checked.extend(state_out.iter().copied());
         checked.extend(data_out.iter().copied());
-        for b in checked {
+        for b in &checked {
             let mut inner: HashMap<String, usize> = HashMap::new();
             for n in nested(&b.value) {
                 collect_names(n, &mut inner);
@@ -459,6 +691,13 @@ pub(crate) fn check_ir_stateful_scaffolding(program: &ANFProgram) -> Result<(), 
                     m.name, b.name
                 ));
             }
+        }
+
+        // (5) nothing else the method lowers can take or drop those values.
+        let mut committed: Vec<&str> = checked.iter().map(|b| b.name.as_str()).collect();
+        collect_output_names(&m.body, false, &mut committed);
+        if let Some(problem) = slot_capture_problem(m, &reached_methods(program, m), &committed) {
+            return Err(format!("IR validation: stateful method '{}' {}", m.name, problem));
         }
     }
     Ok(())

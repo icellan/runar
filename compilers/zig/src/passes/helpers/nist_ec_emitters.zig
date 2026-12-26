@@ -345,6 +345,17 @@ const NistTracker = struct {
         try self.ops.append(self.allocator, op);
     }
 
+    /// Emit an `if` with one op per arm. The arms are this function's to free
+    /// only until the tracker holds them: an `errdefer` left armed after that
+    /// frees them a second time (F-0249).
+    fn emitIf(self: *NistTracker, then_op: StackOp, else_op: StackOp) !void {
+        const then_ops = try self.allocator.dupe(StackOp, &.{then_op});
+        errdefer self.allocator.free(then_ops);
+        const else_ops = try self.allocator.dupe(StackOp, &.{else_op});
+        errdefer self.allocator.free(else_ops);
+        try self.emitRaw(.{ .@"if" = .{ .then = then_ops, .@"else" = else_ops } });
+    }
+
     pub fn emitOpcode(self: *NistTracker, code: []const u8) !void {
         try self.emitRaw(.{ .opcode = code });
     }
@@ -1569,11 +1580,7 @@ fn decompressPubKey(t: *NistTracker, pk_name: []const u8, qx_name: []const u8, q
     try t.toTop("_dk_match");
     t.popNames(1);
 
-    const then_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .drop = {} }});
-    errdefer t.allocator.free(then_ops);
-    const else_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .nip = {} }});
-    errdefer t.allocator.free(else_ops);
-    try t.emitRaw(.{ .@"if" = .{ .then = then_ops, .@"else" = else_ops } });
+    try t.emitIf(.{ .drop = {} }, .{ .nip = {} });
 
     // Remove one from tracker (the branch consumed one of _dk_neg_y / _dk_y_cand)
     var neg_idx: ?usize = null;
@@ -2023,13 +2030,9 @@ pub fn buildBuiltinOps(allocator: Allocator, builtin: registry.CryptoBuiltin) !E
             try t.emitOpcode("OP_MOD");
             try t.names.append(t.allocator, "_parity");
             // [x_bytes, parity]
-            const then_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .push = .{ .bytes = &.{0x03} } }});
-            errdefer t.allocator.free(then_ops);
-            const else_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .push = .{ .bytes = &.{0x02} } }});
-            errdefer t.allocator.free(else_ops);
             try t.toTop("_parity");
             t.popNames(1);
-            try t.emitRaw(.{ .@"if" = .{ .then = then_ops, .@"else" = else_ops } });
+            try t.emitIf(.{ .push = .{ .bytes = &.{0x03} } }, .{ .push = .{ .bytes = &.{0x02} } });
             try t.names.append(t.allocator, "_prefix");
             // [x_bytes, prefix] -> swap -> prefix || x_bytes
             try t.swap();
@@ -2122,13 +2125,9 @@ pub fn buildBuiltinOps(allocator: Allocator, builtin: registry.CryptoBuiltin) !E
             try t.emitOpcode("OP_MOD");
             try t.names.append(t.allocator, "_parity");
             // [x_bytes, parity]
-            const then_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .push = .{ .bytes = &.{0x03} } }});
-            errdefer t.allocator.free(then_ops);
-            const else_ops = try t.allocator.dupe(StackOp, &.{StackOp{ .push = .{ .bytes = &.{0x02} } }});
-            errdefer t.allocator.free(else_ops);
             try t.toTop("_parity");
             t.popNames(1);
-            try t.emitRaw(.{ .@"if" = .{ .then = then_ops, .@"else" = else_ops } });
+            try t.emitIf(.{ .push = .{ .bytes = &.{0x03} } }, .{ .push = .{ .bytes = &.{0x02} } });
             try t.names.append(t.allocator, "_prefix");
             // [x_bytes, prefix] -> swap -> prefix || x_bytes
             try t.swap();
@@ -2263,6 +2262,30 @@ test "nist_ec_emitters: P-384 negate emits ops" {
     var bundle = try buildBuiltinOps(std.testing.allocator, .p384_negate);
     defer bundle.deinit();
     try std.testing.expect(bundle.ops.len > 0);
+}
+
+// F-0249: point decompression handed its two `if` arms to the tracker and kept
+// the `errdefer`s that free them, so an OutOfMemory in the rest of the function
+// (the residue check) freed them twice. Fails each of the last allocations of a
+// run in turn; std.testing.allocator aborts on a second free.
+test "F-0249: point decompression frees its if arms once when an allocation fails" {
+    const allocator = std.testing.allocator;
+    const run = struct {
+        fn f(a: Allocator) !void {
+            var t = try NistTracker.init(a, &.{"_pk"}, &p256_params);
+            defer t.deinit();
+            try decompressPubKey(&t, "_pk", "_qx", "_qy");
+        }
+    }.f;
+
+    var counting = std.testing.FailingAllocator.init(allocator, .{});
+    try run(counting.allocator());
+    const total = counting.alloc_index;
+    try std.testing.expect(total > 12);
+    for (total - 12..total) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        try std.testing.expectError(error.OutOfMemory, run(failing.allocator()));
+    }
 }
 
 test "nist_ec_emitters: beToUnsignedScriptNumAlloc" {

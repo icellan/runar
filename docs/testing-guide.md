@@ -56,10 +56,23 @@ permanently unspendable.
 |---|---|---|
 | PALMER-1 Face A (unspendable) | Conformance fixtures of that shape + the source-vs-script differential oracle | `conformance/tests/merge-locals-shapes`, `merge-locals-prop-updates`, `branch-merged-locals`; `witnesses/differential.test.ts` |
 | PALMER-1 Face B (wrong state, still accepted) | Real-crypto witness with a hand-authored `expectedState`, machine-required for every stateful accept | `conformance/witnesses/real-crypto/branch-merged-locals.json`; enforced by `witnesses/coverage-claims.test.ts` + `real-crypto-execution.test.ts` |
-| PALMER-1 (as a *class*, not a fixture) | Construct ledger row + mutation mutants + Spend-oracle fuzz | `conformance/construct-ledger.json` (`merge-locals-*`), mutants `anflower-merge-locals-single-only` / `stacklower-merge-locals-property-only`, `conformance/fuzzer --spend-oracle` |
+| PALMER-1 (the `if`-merge shapes the ledger names, not only the reported fixture) | Construct ledger row + mutation mutants + Spend-oracle fuzz | `conformance/construct-ledger.json` (`merge-locals-*`), mutants `anflower-merge-locals-single-only` / `stacklower-merge-locals-property-only`, `conformance/fuzzer --spend-oracle` |
 | PALMER-2 (framing) | Compiler↔SDK vertical pin + a 1-byte OP_N-range state fixture + wire-primitive register | `conformance/sdk-output/tests/stateful-bytestring-op-n-state`, `conformance/sdk-vertical/**`, `conformance/wire-primitives.json` (`state-section-framing`) |
 | PALMER-2 (the *process* hole: zero goldens moved) | Must-move-a-golden gate | `conformance/scripts/wire-format-pr-audit.ts`, `wire-format-must-move-golden` CI job |
 | Both (as regressions) | Mutation corpus with `expectCaughtBy` gates | `conformance/mutation/mutants.json` (`sdkstate-encode-minimaldata-opn`, `sdkstate-decode-opn-as-length`, …) |
+
+These gates cover the shapes they name, not every way a local can be rebound.
+Two neighbours got past all of them, again with seven tiers emitting the same
+bytes:
+
+- **Two sequential `if`s that each rebind the same two locals.** The script
+  accepted only wrong values. Every tier now refuses the shape instead of
+  compiling it (ledger row `sequential-if-rebind-k2`).
+- **A local that a loop assigns without reading it first, read again after the
+  loop or by the next lap.** The script used the value from before the loop. It
+  compiles correctly now, and
+  `packages/runar-testing/src/__tests__/f0032-loop-differential-fuzz.test.ts`
+  compares generated loop programs with their source on the script engine.
 
 The rule that falls out of this, and which the rest of the guide applies:
 
@@ -438,8 +451,12 @@ state transition (PALMER-1 Face B).
 }
 ```
 
+A terminal method leaves no continuation, so its accepted spends declare
+`noContinuation: true` instead: the run fails if any output of the call
+transaction carries the contract's code part (F-1345).
+
 Each fixture carries **≥1 accept and ≥1 reject/near-miss**. The only escape
-from the `expectedState` requirement is `noStateCheck: true`, which additionally
+from pinning `expectedState` or `noContinuation` is `noStateCheck: true`, which additionally
 requires a non-empty `note` **and** a non-empty `issue`, and is **ratcheted at
 zero occurrences** — adding one means editing that assertion in the open. (The
 remediation plan sketched a `terminal` / `expectedState: null` pair for this;
@@ -555,7 +572,7 @@ The quick-reference commands per CLAUDE.md ⇒ "Build & Test":
 
 The Zig example suite is backed by `packages/runar-zig`, which provides the `runar` module, compile-check helpers, fixtures, and the native helper/runtime surface used by `examples/zig/*/*_test.zig`. Some Zig examples now execute the real contract module directly; others still rely on mirror coverage where the current Zig execution model is not yet natural enough.
 
-The Java example suite uses JUnit 5 via the committed Gradle wrapper. `runar.lang.sdk.CompileCheck` invokes the real compiler frontend (composite-built from `compilers/java`), and `runar.lang.runtime.ContractSimulator` lets Java tests run the compiled artifact against real hashes + real secp256k1 with mocked sig-verify — a Java-only off-chain capability covered in detail under [Cryptographic verification in tests](#cryptographic-verification-in-tests).
+The Java example suite uses JUnit 5 via the committed Gradle wrapper. `runar.lang.sdk.CompileCheck` invokes the real compiler frontend (composite-built from `compilers/java`), and `runar.lang.runtime.ContractSimulator` runs the contract's Java source natively (by reflection, not the compiled script) with real hashes + real secp256k1 and mocked sig-verify; only `callStateful` / `callWithSpend` consult the compiled artifact, to check the preimage — a Java-only off-chain capability covered in detail under [Cryptographic verification in tests](#cryptographic-verification-in-tests).
 
 The full per-tier tooling for Go, Rust, Python, Zig, Ruby, and Java is documented in [Testing Go Contracts](#testing-go-contracts) and [Testing Rust Contracts](#testing-rust-contracts) below, plus the comparison table under [Cross-Language Testing Comparison](#cross-language-testing-comparison).
 
@@ -738,7 +755,7 @@ it('on-chain script rejects a bad signature', () => {
 });
 ```
 
-For Zig, Ruby, and Java contracts, drop the `ScriptVM` step and write the equivalent rejection test in `integration/{zig,ruby,java}` against regtest. The Java SDK additionally exposes `runar.lang.runtime.ContractSimulator`, which runs compiled artifacts against real hashes and real secp256k1 with mocked signature-verify — useful for shape/round-trip assertions on the compiled artifact, but **not** a substitute for real-ECDSA rejection (it still mocks the sig check).
+For Zig, Ruby, and Java contracts, drop the `ScriptVM` step and write the equivalent rejection test in `integration/{zig,ruby,java}` against regtest. The Java SDK additionally exposes `runar.lang.runtime.ContractSimulator`, which runs the contract's Java source natively (not the compiled script) against real hashes and real secp256k1 with mocked signature-verify; `callStateful` / `callWithSpend` use the artifact only to check the preimage. It is useful for business-logic and state assertions, but it exercises no compiled bytes and is **not** a substitute for real-ECDSA rejection (it still mocks the sig check).
 
 ---
 

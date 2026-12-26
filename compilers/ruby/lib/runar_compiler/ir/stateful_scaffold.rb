@@ -22,7 +22,9 @@
 # (conformance/negatives/ir-stateful-scaffold-cases.json), the first of: (1)
 # the auto-injected parameters, (2) the prologue or (3) the continuation
 # differ, or (4) a scaffolding binding, or an output the continuation commits
-# to, is bound more than once or shares a property or parameter name.
+# to, is bound more than once or shares a property or parameter name, or (5) a
+# name the method or a private method it reaches uses can take or drop one of
+# those values.
 
 require "json"
 require "set"
@@ -159,6 +161,77 @@ module RunarCompiler
         bindings.any? { |b| kinds.include?(b.value.kind) || nested(b.value).any? { |n| contains?(n, kinds) } }
       end
 
+      # F-0987: the kind of the first output intrinsic inside a loop body, at any
+      # depth, or nil. The continuation commits to top-level and if-arm outputs
+      # only, so this is the source validator's R-127 rule, re-derived for --ir.
+      # (An output reached through a method_call is refused by stack lowering.)
+      def self.loop_body_output(bindings, in_loop = false)
+        bindings.each do |b|
+          k = b.value.kind
+          return k if in_loop && (STATE_OUTPUT_KINDS.include?(k) || DATA_OUTPUT_KINDS.include?(k))
+
+          nested(b.value).each do |n|
+            hit = loop_body_output(n, in_loop || k == "loop")
+            return hit unless hit.nil?
+          end
+        end
+        nil
+      end
+
+      # F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
+      # outputs. The continuation commits to an output-carrying `if` through the value
+      # of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+      # its outputs (state, then data; a nested output-carrying `if` counts once), or
+      # with empty bytes when it has none. Any other last binding leaves an output
+      # uncommitted. A name in that chain must be bound once in the arm and must not be
+      # a property, a parameter or any name made before the arm: a reader of that name
+      # would otherwise take the output in its place. Names made inside an earlier `if`
+      # or loop count, because lowering can leave their slots (`results`, loop bodies).
+      # Returns [arm, +if+ name] or nil.
+      def self.uncommitted_arm(bindings, in_scope)
+        taken = in_scope.dup
+        bindings.each do |b|
+          v = b.value
+          if v.kind == "if" && (contains?([b], STATE_OUTPUT_KINDS) || contains?([b], DATA_OUTPUT_KINDS))
+            return ["then", b.name] unless arm_commits_its_outputs?(v.then || [], taken)
+            return ["else", b.name] unless arm_commits_its_outputs?(v.else_ || [], taken)
+          end
+          nested(v).each do |n|
+            hit = uncommitted_arm(n, taken)
+            return hit unless hit.nil?
+          end
+          made = Hash.new(0)
+          collect_names([b], made)
+          taken.merge(made.keys)
+        end
+        nil
+      end
+
+      def self.arm_commits_its_outputs?(arm, taken)
+        state, rest = arm.partition { |b| contains?([b], STATE_OUTPUT_KINDS) }
+        outputs = state + rest.select { |b| contains?([b], DATA_OUTPUT_KINDS) }
+        last = arm.last
+        return !last.nil? && last.value.kind == "load_const" && last.value.const_string == "" if outputs.empty?
+
+        chain = arm.last(outputs.length - 1)
+        acc = outputs[0].name
+        chain.each_with_index do |c, i|
+          v = c.value
+          return false unless v.kind == "call" && v.func == "cat" && v.args == [acc, outputs[i + 1].name]
+
+          acc = c.name
+        end
+        return false unless last.name == acc
+
+        counts = Hash.new(0)
+        collect_names(arm, counts)
+        (outputs + chain).all? do |b|
+          inner = Hash.new(0)
+          nested(b.value).each { |n| collect_names(n, inner) }
+          counts[b.name] - inner[b.name] == 1 && !taken.include?(b.name)
+        end
+      end
+
       # The frontend's side-effect summary, read off the IR (update_prop is a
       # state mutation, add_output / add_raw_output a state output,
       # add_data_output a data output) at any depth and through method_calls to
@@ -280,6 +353,84 @@ module RunarCompiler
         end
       end
 
+      # The private methods `method` reaches through method_calls, each once, in call order.
+      def self.reached_methods(program, method)
+        privates = program.methods.reject { |m| m.is_public || m.name == "constructor" }.to_h { |m| [m.name, m] }
+        reached = {}
+        walk = lambda do |bindings|
+          bindings.each do |b|
+            target = b.value.kind == "method_call" ? privates[b.value.method.to_s] : nil
+            if target && !reached.key?(target.name)
+              reached[target.name] = target
+              walk.call(target.body)
+            end
+            nested(b.value).each { |n| walk.call(n) }
+          end
+        end
+        walk.call(method.body)
+        reached.values
+      end
+
+      # Every output, and every binding that concatenates the outputs of an if arm.
+      def self.collect_output_names(bindings, in_arm, names)
+        outputs = bindings.select { |b| contains?([b], STATE_OUTPUT_KINDS) || contains?([b], DATA_OUTPUT_KINDS) }
+        names.concat(outputs.map(&:name))
+        names.concat(bindings.last(outputs.length - 1).map(&:name)) if in_arm && outputs.length > 1
+        bindings.each do |b|
+          nested(b.value).each { |n| collect_output_names(n, b.value.kind == "if", names) }
+        end
+      end
+
+      # F-0987: the first place, in the method or a private method it reaches, that
+      # could make stack lowering take another value for a committed one, or drop it.
+      # Lowering finds every value by name on one stack, and inlines private methods
+      # onto it. So a committed name must be plain (a hidden caller slot is called
+      # `<name>#...`, an implicit one starts with `_`), and no parameter, loop
+      # variable, `if` result or load_param / load_prop may use it. (A method_call
+      # drops the slot its object names; S4 in ref_scope.rb covers that.)
+      # A private method's own bindings may share a committed name, as the frontends'
+      # `t<N>` do: lowering hides the caller's slot during the call (X-0004).
+      def self.slot_capture_problem(method, reached, committed)
+        committed.each do |n|
+          next if n.match?(/\A[A-Za-z][A-Za-z0-9_]*\z/)
+
+          return "commits to '#{n}', a name that is not a letter followed by letters, digits or underscores"
+        end
+        [method, *reached].each do |m|
+          uses = lambda do |what, name|
+            next nil unless committed.include?(name.to_s.split("#", -1).first.to_s)
+
+            "uses '#{name}' as #{what} in '#{m.name}', but an output or an injected binding has that " \
+              "name: values are found by name, so one could stand in for the other"
+          end
+          m.params.each do |p|
+            hit = uses.call("a parameter", p.name)
+            return hit if hit
+          end
+          walk = lambda do |bindings|
+            bindings.each do |b|
+              v = b.value
+              hit =
+                case v.kind
+                when "loop" then uses.call("a loop variable", v.iter_var)
+                when "if" then (v.results || []).lazy.map { |r| uses.call("an if result", r) }.find(&:itself)
+                when "load_param", "load_prop" then uses.call("a #{v.kind} name", v.name)
+                end
+              return hit if hit
+
+              nested(v).each do |n|
+                hit = walk.call(n)
+                return hit if hit
+              end
+            end
+            nil
+          end
+          hit = walk.call(m.body)
+          return hit if hit
+        end
+        nil
+      end
+
       def self.scaffold(method, detail)
         "stateful method '#{method}' does not carry the scaffolding " \
           "StatefulSmartContract lowering injects: #{detail}"
@@ -293,6 +444,23 @@ module RunarCompiler
         binds_outpoint = props.include?(TWIN_BINDING_FIELD)
         program.methods.each do |m|
           next if !m.is_public || m.name == "constructor"
+
+          # (0) F-0987: no output the continuation cannot commit to.
+          loop_output = loop_body_output(m.body)
+          unless loop_output.nil?
+            return "stateful method '#{m.name}' declares #{loop_output} inside a loop body: " \
+                   "a loop body lowers into its own scope, so the state continuation never " \
+                   "commits to that output"
+          end
+
+          arm, if_name = uncommitted_arm(m.body, props | m.params.map(&:name))
+          unless arm.nil?
+            return "stateful method '#{m.name}' declares outputs in an if arm whose value does " \
+                   "not commit to them: the #{arm} arm of '#{if_name}' must end with the " \
+                   "concatenation of its outputs (state outputs, then data outputs), or with " \
+                   "empty bytes when it declares none; each name in that chain must be bound once, " \
+                   "and be used by no property, parameter or earlier binding"
+          end
 
           needs_change, includes_change, needs_new_amount = shape(program, m)
 
@@ -379,6 +547,12 @@ module RunarCompiler
                    "no property or parameter uses: the injected scaffolding binds it or the " \
                    "continuation commits to it"
           end
+
+          # (5) nothing else the method lowers can take or drop those values.
+          committed = checked.map(&:name)
+          collect_output_names(m.body, false, committed)
+          problem = slot_capture_problem(m, reached_methods(program, m), committed.uniq)
+          return "stateful method '#{m.name}' #{problem}" if problem
         end
         nil
       end

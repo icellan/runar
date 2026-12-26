@@ -1701,6 +1701,10 @@ function lowerIfStatement(
   });
 
   if (branchHasOutputs) {
+    // F-0251: the concats above were minted after the arms' counters were
+    // synced. Sync again so no later temporary reuses one of their names.
+    ctx.syncCounter(thenCtx);
+    ctx.syncCounter(elseCtx);
     // Register the if's value once with the parent's continuation
     // tracker. Both state and data bytes from the chosen branch are
     // already concatenated into this single ref in declaration order.

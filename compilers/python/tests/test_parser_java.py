@@ -331,7 +331,7 @@ class TestJavaAnnotationNames:
         class C extends SmartContract {
             C() { super(); }
             @runar.lang.annotations.Public
-            void check() { assert(true); }
+            void check() { assertThat(true); }
         }
         """
         result = parse_source(src, "C.runar.java")
@@ -351,7 +351,7 @@ class TestJavaAnnotationNames:
         class C extends SmartContract {
             C() { super(); }
             @Publlic
-            void check() { assert(true); }
+            void check() { assertThat(true); }
         }
         """
         result = parse_source(src, "C.runar.java")
@@ -817,3 +817,36 @@ def test_n134_compound_assignment_in_for_update(tok: str, op: str) -> None:
     f = r.contract.methods[0].body[0]
     assert isinstance(f, ForStmt), f
     _n134_assert_compound(f.update, "i", op)
+
+
+# F-1388: the bare-property rule (N-023) looked only at an identifier target,
+# so a write through an index (`count[0] = ...`, `count[0]++`) rooted in an
+# unshadowed property parsed without the diagnostic. Proves: the write target
+# is followed through its index chain, with the N-023 shadowing rules, and
+# bare indexed reads stay accepted. Does not prove: anything past the parser
+# (validation or stack lowering refused these writes before this rule did).
+
+@pytest.mark.parametrize("body", [
+    "count[0] = Bigint.ONE;",
+    "count[0][1] = Bigint.ONE;",
+    "count[0] += Bigint.ONE;",
+    "count[0]++;",
+    "--count[0];",
+    "if (this.count.gt(Bigint.ZERO)) { count[0] = Bigint.ONE; }",
+    "assertThat((count[0]++).gt(Bigint.ZERO));",
+])
+def test_f1388_refuses_indexed_write_through_bare_property(body: str) -> None:
+    assert _bare_errors(_bare_counter(body)) == [_BARE_MSG]
+
+
+@pytest.mark.parametrize("body,params", [
+    ("this.count[0] = Bigint.ONE;", ""),
+    ("this.count[0]++;", ""),
+    ("Bigint count = this.count;\n        count[0] = Bigint.ONE;", ""),
+    ("count[0] = Bigint.ONE;", "Bigint count"),
+    ("for (Bigint count = Bigint.ZERO; count.lt(Bigint.TWO); count++) { count[0] = Bigint.ONE; }", ""),
+    ("this.count = count[0];", ""),
+    ("this.count[count] = Bigint.ONE;", ""),
+])
+def test_f1388_accepts_explicit_shadowed_or_read(body: str, params: str) -> None:
+    assert _bare_errors(_bare_counter(body, params)) == []

@@ -634,10 +634,25 @@ public final class AnfInterpreter {
         String methodName
     ) {
         // A fresh per-method-body side map for raw byte-array-op results
-        // (& | ^ << >> ~). Private method calls route through this overload,
-        // so each private method gets its own map — matching the TS/Go/Python
-        // references, which pass no scriptBytes across the private-method
-        // boundary.
+        // (& | ^ << >> ~).
+        evalBindings(anf, bindings, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, new HashMap<>());
+    }
+
+    /** {@code scriptBytes}: the body's own raw-stack-bytes side map (see the full overload). */
+    private static void evalBindings(
+        Map<String, Object> anf,
+        List<Map<String, Object>> bindings,
+        Map<String, Object> env,
+        Map<String, Object> stateDelta,
+        List<DataOutput> dataOutputs,
+        List<DataOutput> rawOutputs,
+        List<OrderedOutput> outputs,
+        boolean strict,
+        OnChainCryptoContext realCrypto,
+        WitnessContext witness,
+        String methodName,
+        Map<String, byte[]> scriptBytes
+    ) {
         // F-164 (round 2): compute the mocked-prologue-assert identity set
         // once per bindings list (fresh for the top-level method body AND
         // for each private-method-call body — both route through this
@@ -646,7 +661,7 @@ public final class AnfInterpreter {
         java.util.Set<Map<String, Object>> mockedPrologueAsserts = (strict && realCrypto == null)
             ? detectAutoInjectedPrologueAsserts(bindings)
             : java.util.Collections.emptySet();
-        evalBindings(anf, bindings, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, new java.util.HashSet<>(), new HashMap<>(), mockedPrologueAsserts);
+        evalBindings(anf, bindings, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, new java.util.HashSet<>(), scriptBytes, mockedPrologueAsserts);
     }
 
     /**
@@ -844,7 +859,15 @@ public final class AnfInterpreter {
         String kind = String.valueOf(value.getOrDefault("kind", ""));
 
         switch (kind) {
-            case "load_param":
+            case "load_param": {
+                // F-0202: a private helper's parameter slot holds the caller's
+                // stack item, so its raw bytes (seeded under the param name by
+                // evalMethodCall) follow the load. A public method's params
+                // have no entry: this clears.
+                String pname = (String) value.get("name");
+                aliasScriptBytes(scriptBytes, pname, bindingName);
+                return env.get(pname);
+            }
             case "load_prop": {
                 return env.get((String) value.get("name"));
             }
@@ -993,7 +1016,7 @@ public final class AnfInterpreter {
                 List<String> argNames = stringList(value.get("args"));
                 List<Object> argVals = new ArrayList<>(argNames.size());
                 for (String n : argNames) argVals.add(env.get(n));
-                return evalMethodCall(anf, mname, argVals, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName);
+                return evalMethodCall(anf, mname, argVals, env, stateDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, methodName, argNames, bindingName, scriptBytes);
             }
             case "if": {
                 Object cond = env.get((String) value.get("cond"));
@@ -1171,7 +1194,10 @@ public final class AnfInterpreter {
         boolean strict,
         OnChainCryptoContext realCrypto,
         WitnessContext witness,
-        String callerMethodName
+        String callerMethodName,
+        List<String> argNames,
+        String bindingName,
+        Map<String, byte[]> callerScriptBytes
     ) {
         if (anf == null || methodName == null) return null;
         for (Map<String, Object> m : listOfObjects(anf.get("methods"))) {
@@ -1189,17 +1215,33 @@ public final class AnfInterpreter {
                 // F-024 integer input amount) or `extractAmount` in the helper
                 // answers the placeholder (ports #172).
                 if (callerEnv.containsKey("txPreimage")) callEnv.put("txPreimage", callerEnv.get("txPreimage"));
-                // Map params to args
+                // Map params to args. F-0202: the helper has its own
+                // binding-name scope, so it gets its own side map, never the
+                // caller's; the raw stack bytes of each argument cross the
+                // boundary under the parameter's name.
+                Map<String, byte[]> callScriptBytes = new HashMap<>();
                 List<Map<String, Object>> params = listOfObjects(m.get("params"));
                 for (int i = 0; i < params.size() && i < argVals.size(); i++) {
-                    callEnv.put((String) params.get(i).get("name"), argVals.get(i));
+                    String pname = (String) params.get(i).get("name");
+                    callEnv.put(pname, argVals.get(i));
+                    byte[] raw = callerScriptBytes.get(argNames.get(i));
+                    if (raw != null) callScriptBytes.put(pname, raw);
                 }
                 List<Map<String, Object>> body = listOfObjects(m.get("body"));
                 Map<String, Object> childDelta = new LinkedHashMap<>();
                 // Strict-mode failures inside a private helper still report
                 // the public method name the caller invoked. Mirrors how the
                 // TS SDK threads `methodName` through evalMethodCall.
-                evalBindings(anf, body, callEnv, childDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, callerMethodName);
+                evalBindings(anf, body, callEnv, childDelta, dataOutputs, rawOutputs, outputs, strict, realCrypto, witness, callerMethodName, callScriptBytes);
+                // The call's value IS the helper's last binding: carry its raw
+                // bytes out, or clear a stale entry under this binding's name.
+                byte[] returned = body.isEmpty()
+                    ? null : callScriptBytes.get((String) body.get(body.size() - 1).get("name"));
+                if (returned != null) {
+                    callerScriptBytes.put(bindingName, returned);
+                } else {
+                    callerScriptBytes.remove(bindingName);
+                }
                 stateDelta.putAll(childDelta);
                 // Mirror property mutations back into caller env
                 for (Map.Entry<String, Object> e : childDelta.entrySet()) {
@@ -1257,8 +1299,9 @@ public final class AnfInterpreter {
     private static Object evalBytesBinOp(String op, String left, String right) {
         switch (op) {
             case "+":  return left + right;
-            case "==": case "===": return left.equals(right);
-            case "!=": case "!==": return !left.equals(right);
+            // F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+            case "==": case "===": return left.equalsIgnoreCase(right);
+            case "!=": case "!==": return !left.equalsIgnoreCase(right);
             // D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings -- bytewise, and
             // the script aborts when the operands differ in length. This used
             // to return "" (an invented value the covenant refuses).

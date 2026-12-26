@@ -7,7 +7,7 @@
  *   - All 32-bit words stored as **4-byte little-endian** during computation.
  *     LE→num conversion is just push(0x00)+CAT+BIN2NUM (3 ops) vs 15 ops for BE.
  *   - Bitwise ops (AND, OR, XOR, INVERT) are endian-agnostic on equal-length arrays.
- *   - ROTR uses arithmetic (DIV+MUL+MOD) on script numbers — no OP_LSHIFT needed.
+ *   - ROTR uses native shifts (OP_RSHIFT, OP_LSHIFT, OP_OR) on big-endian words.
  *   - Batched addN for T1 (5 addends) converts all to numeric once, adds, converts back.
  *   - BE→LE conversion only at input unpack; LE→BE only at output pack.
  *

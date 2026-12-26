@@ -297,6 +297,7 @@ test {
     _ = @import("sdk_state_rabin_width_test.zig");
     _ = @import("sdk_state_boolean_spelling_test.zig");
     _ = @import("sdk_state_fixed_array_test.zig");
+    _ = @import("sdk_f0450_fixed_array_shape_test.zig");
     _ = @import("sdk_fixed_array_call_continuation_test.zig");
     _ = @import("sdk_artifact_fixed_array_trust_test.zig");
     _ = @import("sdk_anf_interpreter.zig");
@@ -332,12 +333,14 @@ test {
     _ = @import("sdk_f0162_typed_numeric_args_test.zig");
     _ = @import("sdk_n073_ctor_arg_width_test.zig");
     _ = @import("sdk_satcounter_continuation_test.zig");
+    _ = @import("sdk_f0456_two_continuations_refused_test.zig");
     _ = @import("sdk_f024_continuation_amount_test.zig");
     _ = @import("sdk_n189_scriptcode_intent_test.zig");
     _ = @import("sdk_d12_prepare_state_test.zig");
     _ = @import("sdk_d12_pq_pubkey_length_test.zig");
     _ = @import("sdk_anf_interpreter_d12_test.zig");
     _ = @import("sdk_anf_interpreter_f0161_test.zig");
+    _ = @import("sdk_anf_interpreter_f0202_test.zig");
     _ = @import("sdk_n227_zero_mutable_field_fee_floor_test.zig");
     _ = @import("sdk_n038_sighash_single_call_test.zig");
     _ = @import("sdk_d25_twin_input_test.zig");
@@ -377,9 +380,15 @@ test {
     _ = @import("runtime_vectors_test.zig");
     _ = @import("wots_plus_test.zig");
     _ = @import("sdk_wots_plus_wallet_test.zig");
+    _ = @import("sdk_f1345_terminal_call_no_continuation_test.zig");
     _ = @import("builtins_math_onchain_test.zig");
     _ = @import("builtins_n171_substr_onchain_test.zig");
     _ = @import("builtins_n173_panic_text_test.zig");
     _ = @import("builtins_d12_ec_mod_reduce_test.zig");
+    _ = @import("sdk_f0262_preimage_params_test.zig");
+    _ = @import("sdk_f0463_merge_null_args_test.zig");
+    _ = @import("sdk_f0448_outputs_then_call_test.zig");
+    _ = @import("sdk_f0448_array_outputs_test.zig");
+    _ = @import("sdk_f0392_change_pkh_test.zig");
     _ = @import("leak_detector_probe_test.zig");
 }

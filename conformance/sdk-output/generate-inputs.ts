@@ -405,6 +405,26 @@ const TEST_SPECS: TestSpec[] = [
     source: 'conformance/sdk-output/contracts/StatefulFlagInitializer.runar.ts',
     constructorArgs: [{ type: 'bigint', value: '7' }],
   },
+  // F-0447: bigint state INITIALIZERS above 2^53, scalar and in a FixedArray.
+  // An SDK that reads an initialValue through a double deploys a neighbour.
+  {
+    name: 'state-initializer-above-2p53',
+    source: 'conformance/sdk-output/contracts/StateInitializerAbove2p53.runar.ts',
+    constructorArgs: [],
+  },
+  // F-0251: an `if` arm with three outputs, the shape whose joining
+  // temporaries the ANF lowering of all seven compilers used to name twice.
+  {
+    name: 'branch-three-outputs',
+    source: 'conformance/sdk-output/contracts/BranchThreeOutputs.runar.ts',
+    constructorArgs: [{ type: 'bigint', value: '7' }],
+  },
+  // F-0450: a NESTED FixedArray state field (2 rows of 3), written row by row.
+  {
+    name: 'state-nested-fixed-array',
+    source: 'conformance/sdk-output/contracts/NestedFixedArrayState.runar.ts',
+    constructorArgs: [],
+  },
   // F-0182: a constructor-seeded state field must be seeded from the argument
   // at `stateFields[].ctorParamIndex`, never from `index` (a declaration
   // position that counts initialized properties) nor by name (the parameter

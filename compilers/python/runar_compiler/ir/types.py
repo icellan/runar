@@ -45,6 +45,19 @@ def bigint_json_value(val: int) -> Any:
     return f"{val}n"
 
 
+def initial_value_to_json(val: Any) -> Any:
+    """The form of a property's initial value that goes into JSON (F-0290).
+
+    An integer as ``bigint_json_value`` encodes it, a list element by element,
+    anything else unchanged.
+    """
+    if isinstance(val, list):
+        return [initial_value_to_json(v) for v in val]
+    if isinstance(val, int) and not isinstance(val, bool):
+        return bigint_json_value(val)
+    return val
+
+
 # ---------------------------------------------------------------------------
 # Source location
 # ---------------------------------------------------------------------------

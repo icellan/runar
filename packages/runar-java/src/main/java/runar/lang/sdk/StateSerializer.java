@@ -39,7 +39,8 @@ public final class StateSerializer {
                 String leafType = unwrapFixedArrayLeaf(f.type());
                 List<Integer> dims = parseFixedArrayDims(f.type());
                 List<Object> flatFromArr = null;
-                if (values.containsKey(f.name())) {
+                if (values.get(f.name()) != null) {
+                    checkFixedArrayShape(values.get(f.name()), dims, f.name());
                     flatFromArr = flattenNestedValue(values.get(f.name()), dims);
                 }
                 for (int i = 0; i < fa.syntheticNames().size(); i++) {
@@ -446,7 +447,9 @@ public final class StateSerializer {
             if (f.fixedArray() == null) continue;
             Object value = state.get(f.name());
             if (!(value instanceof List)) continue;
-            List<Object> flat = flattenNestedValue(value, parseFixedArrayDims(f.type()));
+            List<Integer> dims = parseFixedArrayDims(f.type());
+            checkFixedArrayShape(value, dims, f.name());
+            List<Object> flat = flattenNestedValue(value, dims);
             List<String> names = f.fixedArray().syntheticNames();
             for (int i = 0; i < names.size(); i++) {
                 String synth = names.get(i);
@@ -507,6 +510,26 @@ public final class StateSerializer {
             out.put(f.name(), regroupNestedValue(flat, dims));
         }
         return out;
+    }
+
+    /**
+     * Refuses a FixedArray value whose length differs from the declared one at
+     * any depth (F-0450). The leaves are written by position, so such a value
+     * would shift or drop elements without a sign.
+     */
+    private static void checkFixedArrayShape(Object value, List<Integer> dims, String label) {
+        if (dims.isEmpty()) return;
+        if (!(value instanceof List<?> items)) {
+            throw new IllegalArgumentException("StateSerializer: state field '" + label + "' must be a list of "
+                + dims.get(0) + " elements, got " + (value == null ? "null" : value.getClass().getSimpleName()));
+        }
+        if (items.size() != dims.get(0)) {
+            throw new IllegalArgumentException("StateSerializer: state field '" + label + "' must have "
+                + dims.get(0) + " elements, got " + items.size());
+        }
+        for (int i = 0; i < items.size(); i++) {
+            checkFixedArrayShape(items.get(i), dims.subList(1, dims.size()), label + "[" + i + "]");
+        }
     }
 
     @SuppressWarnings("unchecked")

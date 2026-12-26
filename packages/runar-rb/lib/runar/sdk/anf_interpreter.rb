@@ -359,7 +359,10 @@ module Runar
           if current_state.key?(name)
             env[name] = current_state[name]
           elsif !prop['initialValue'].nil?
-            env[name] = prop['initialValue']
+            # F-0290: an integer is written as "<n>n", as in load_const below.
+            # Kept as a string it took the ByteString arm of a binary operator.
+            init = prop['initialValue']
+            env[name] = init.is_a?(String) && init.match?(BIGINT_LITERAL_RE) ? init.chomp('n').to_i : init
           elsif ctor_idx.key?(name) && ctor_idx[name] < constructor_args.length
             env[name] = constructor_args[ctor_idx[name]]
           end
@@ -462,6 +465,11 @@ module Runar
         case kind
         when 'load_param'
           name = value['name']
+          # F-0202: a private helper's parameter slot holds the caller's stack
+          # item, so its raw bytes (seeded under the param name by
+          # eval_method_call) follow the load. A public method's params have no
+          # entry: this clears.
+          alias_script_bytes(name, binding_name) if binding_name
           if env.key?(name)
             env[name]
           else
@@ -628,7 +636,8 @@ module Runar
 
         when 'method_call'
           call_args = Array(value['args']).map { |a| env[a] }
-          eval_method_call(env[value['object']], value['method'], call_args, env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf)
+          eval_method_call(env[value['object']], value['method'], call_args, env, state_delta, data_outputs, raw_outputs, ordered_outputs, anf,
+                           Array(value['args']), binding_name)
 
         when 'if'
           cond   = env[value['cond']]
@@ -935,8 +944,9 @@ module Runar
       def eval_bytes_bin_op(op, left, right)
         case op
         when '+'          then left + right   # concatenation
-        when '==', '===' then left == right
-        when '!=', '!==' then left != right
+        # F-0626: OP_EQUAL compares bytes, so hex case must not matter.
+        when '==', '===' then left.downcase == right.downcase
+        when '!=', '!==' then left.downcase != right.downcase
         # D12 BM-F4: OP_AND / OP_OR / OP_XOR on ByteStrings -- bytewise, and
         # the script aborts when the operands differ in length. This used to
         # return '' (an invented value the covenant refuses).
@@ -1347,7 +1357,8 @@ module Runar
       #   in source order (finding G1)
       # @param anf          [Hash, nil]
       # @return [Object]
-      def eval_method_call(_obj, method_name, args, caller_env = nil, state_delta = nil, data_outputs = [], raw_outputs = [], ordered_outputs = [], anf = nil)
+      def eval_method_call(_obj, method_name, args, caller_env = nil, state_delta = nil, data_outputs = [], raw_outputs = [], ordered_outputs = [], anf = nil,
+                           arg_names = [], binding_name = nil)
         private_method = anf && method_name && Array(anf['methods']).find do |m|
           m['name'] == method_name && !m['isPublic']
         end
@@ -1387,17 +1398,32 @@ module Runar
         # caller's frame after we return.
         saved_index = Thread.current[:runar_method_body_index]
         Thread.current[:runar_method_body_index] = {} if saved_index
-        # Private methods have their own binding namespace, so they get a fresh
+        # Private methods have their own binding namespace, so they get their own
         # byte-op side-map (binding names like +t0+ can collide with the
-        # caller's). Mirrors the TS +evalMethodCall+, which calls +evalBindings+
-        # without threading the parent +scriptBytes+.
-        saved_script_bytes = Thread.current[:runar_script_bytes]
-        Thread.current[:runar_script_bytes] = {}
+        # caller's). F-0202: the raw stack bytes of each argument cross the
+        # boundary under the parameter's name. Mirrors the TS +evalMethodCall+.
+        saved_script_bytes = (Thread.current[:runar_script_bytes] ||= {})
+        method_script_bytes = {}
+        params.each_with_index do |param, i|
+          raw = saved_script_bytes[arg_names[i]]
+          method_script_bytes[param['name']] = raw if raw
+        end
+        Thread.current[:runar_script_bytes] = method_script_bytes
         begin
           eval_bindings(body, new_env, child_delta, data_outputs, raw_outputs, ordered_outputs, anf)
         ensure
           Thread.current[:runar_method_body_index] = saved_index
           Thread.current[:runar_script_bytes] = saved_script_bytes
+        end
+        # The call's value IS the helper's last binding: carry its raw bytes out,
+        # or clear a stale entry under this binding's name.
+        if binding_name
+          returned = body.empty? ? nil : method_script_bytes[body.last['name']]
+          if returned
+            saved_script_bytes[binding_name] = returned
+          else
+            saved_script_bytes.delete(binding_name)
+          end
         end
 
         # Propagate state mutations back to the caller environment.

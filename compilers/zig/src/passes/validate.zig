@@ -280,8 +280,8 @@ fn checkDuplicateParams(
 /// their built-in before comparing (see `builtin_arity.surfaceLookalike`), so
 /// a helper spelled like an alias is refused the same way in every tier.
 ///
-/// `.runar.ts` is not covered: a private method named exactly like a built-in
-/// there is F-0029.
+/// `.runar.ts` is not covered here: names are exact there, and the type checker
+/// refuses the bare call a private method would capture (F-0029).
 fn checkBuiltinCapturedByPrivateMethod(
     allocator: Allocator,
     contract: ContractNode,
@@ -1224,7 +1224,7 @@ fn validateMethods(
             // `runar_public x: T`); it used to reach the ABI as a parameter of
             // type "" that no SDK can encode. `spelled_type` is empty when no
             // annotation was written and "unknown" when that word was.
-            if (p.type_info == .unknown and (p.spelled_type.len == 0 or std.mem.eql(u8, p.spelled_type, "unknown"))) {
+            if (types.isUntypedParam(p)) {
                 try errors.append(allocator, .{
                     .message = try std.fmt.allocPrint(allocator, "Parameter '{s}' in method '{s}' must have a type annotation", .{ p.name, method.name }),
                     .owned_message = true,

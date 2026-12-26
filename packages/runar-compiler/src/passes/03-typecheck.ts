@@ -20,7 +20,8 @@ import type { CompilerDiagnostic } from '../errors.js';
 import { makeDiagnostic } from '../errors.js';
 import { computeSideEffectSummary } from './side-effect-summary.js';
 import { continuationVerdict } from './continuation-rules.js';
-import { comparesCurrentBlockHeightToTimestamp, contractReadsLocktime, hasUnpinnedLocktimeGate } from './locktime-domain.js';
+import { isBuiltinName } from '../ir/builtin-arity.js';
+import { comparesCurrentBlockHeightToTimestamp, contractReadsLocktime, hasUnpinnedLocktimeGate, lowersAsIntrinsic } from './locktime-domain.js';
 import type { MethodEffects, SideEffectSummary } from './side-effect-summary.js';
 
 // ---------------------------------------------------------------------------
@@ -1967,6 +1968,22 @@ class TypeChecker {
         return VOID;
       }
 
+      // F-0029: a bare call that lowering would hand to a private method named
+      // exactly like a built-in (same argument count, not an intrinsic
+      // lowering takes first) would replace the built-in, so refuse it. A count
+      // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+      // own method and stays legal.
+      if (
+        this.contract.methods.some(m => m.visibility === 'private' && m.name === callee.name && m.params.length === args.length) &&
+        isBuiltinName(callee.name) && !lowersAsIntrinsic(callee.name, args)
+      ) {
+        this.errors.push(makeDiagnostic(
+          `Private method '${callee.name}' is named like a built-in function, so the call to '${callee.name}' is ambiguous; rename the method.`,
+          'error',
+          expr.sourceLocation ?? this.currentStmtLoc,
+        ));
+      }
+
       const sig = BUILTIN_FUNCTIONS.get(callee.name);
       if (sig) {
         return this.checkCallArgs(callee.name, sig, args, env);
@@ -2936,6 +2953,8 @@ class TypeChecker {
    * undefined (meaning "no traceable affine origin").
    */
   private affineOriginOfExpr(expr: Expression): string | undefined {
+    const bare = bareThisProperty(expr);
+    if (bare !== undefined) return `prop:${bare}`;
     if (expr.kind === 'identifier') {
       // Reached only for an identifier with no recorded alias (F-0129:
       // aliased identifiers resolve through affineOriginsOfExpr first).
@@ -2971,6 +2990,11 @@ class TypeChecker {
    * Anything else carries none.
    */
   private affineOriginsOfExpr(expr: Expression, env: TypeEnv): string[] {
+    const bare = bareThisProperty(expr);
+    if (bare !== undefined) {
+      const t = this.propTypes.get(bare);
+      return t && AFFINE_TYPES.has(t) ? [`prop:${bare}`] : [];
+    }
     switch (expr.kind) {
       case 'identifier': {
         // A copy: callers (the ternary case) append to the result.
@@ -3009,6 +3033,18 @@ class TypeChecker {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * F-0254: the property a member read of the name `this` denotes. On surfaces
+ * whose receiver is spelled differently, a scalar `this.x` is a `member_expr`,
+ * not a `property_access`, yet lowering reads the same property, so the affine
+ * rule must see one origin for both spellings.
+ */
+function bareThisProperty(expr: Expression): string | undefined {
+  return expr.kind === 'member_expr' && expr.object.kind === 'identifier' && expr.object.name === 'this'
+    ? expr.property
+    : undefined;
+}
 
 /**
  * F-110: whether a for-statement may execute its body two or more times.

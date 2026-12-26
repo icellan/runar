@@ -836,6 +836,13 @@ const Parser = struct {
     /// last; the caller copies them onto the call node it builds, as
     /// parse_ts.zig does (N-463).
     last_arg_locs: []const ?types.SourceLocation = &.{},
+    /// F-0254: where the last primary was a source-level `this`, else null.
+    /// `this` is an ordinary name on this surface, but the receiver has the
+    /// same spelling in this tier's AST; see `refuseBareThisTarget`.
+    bare_this_loc: ?types.SourceLocation = null,
+    /// The method being parsed declares an untyped `this`, which the validator
+    /// refuses; see `types.hasUntypedThisParam`. False in a constructor.
+    this_is_untyped_param: bool = false,
     file_name: []const u8,
     /// N-492: parenthesised-primary positions, for operand locations.
     operand_locs: operand_loc.OperandLocs(Token) = .{},
@@ -1061,8 +1068,12 @@ const Parser = struct {
     /// Skip `from ... import ...` and `import ...` statements.
     fn skipImports(self: *Parser) void {
         while (self.checkIdent("from") or self.checkIdent("import")) {
+            var name: []const u8 = "";
             while (self.current.kind != .newline and self.current.kind != .eof) {
-                _ = self.bump();
+                if (self.checkIdent("as") and types.pyImportAliasRenames(name, self.tokenizer.peek().text)) {
+                    self.addError(types.py_import_alias);
+                }
+                name = self.bump().text;
             }
             self.skipNewlines();
         }
@@ -1113,18 +1124,25 @@ const Parser = struct {
             self.skipNewlines();
             if (self.current.kind == .dedent or self.current.kind == .eof) break;
 
-            // Decorators: @public (any others make a private method). N-050: a
-            // method may carry several (`@public @staticmethod`), so read them all.
+            // Decorators: @public. N-050: a method may carry several (`@public
+            // @staticmethod`), so read them all. F-0425: any other one is
+            // refused, not dropped: a misspelled `@public` made the method
+            // private, so the script lost that spending path.
             if (self.current.kind == .at_sign) {
                 var decorator: []const u8 = "";
                 var any_public = false;
                 var any_static = false;
+                var unknown: std.ArrayListUnmanaged(Token) = .empty;
                 var sighash_specs: std.ArrayListUnmanaged(?[]const u8) = .empty;
                 while (self.current.kind == .at_sign) {
                     _ = self.bump(); // consume '@'
+                    const dec_tok = self.current;
                     decorator = if (self.current.kind == .ident) self.bump().text else "";
-                    if (std.mem.eql(u8, decorator, "public")) any_public = true;
-                    if (std.mem.eql(u8, decorator, "staticmethod") or std.mem.eql(u8, decorator, "classmethod")) any_static = true;
+                    if (std.mem.eql(u8, decorator, "public")) {
+                        any_public = true;
+                    } else if (std.mem.eql(u8, decorator, "staticmethod") or std.mem.eql(u8, decorator, "classmethod")) {
+                        any_static = true;
+                    } else unknown.append(self.allocator, dec_tok) catch @panic("out of memory");
                     // N-093: `@public(sighash="FLAGS")` is the native
                     // spelling of the `@sighash` directive.
                     if (std.mem.eql(u8, decorator, "public") and self.current.kind == .lparen) {
@@ -1148,6 +1166,10 @@ const Parser = struct {
                         // N-093: the constructor is not a spending entry point.
                         if (sighash_specs.items.len > 0) self.addErrorAtLoc(def_loc, sighash_directive.LOST_SIGHASH_ERROR);
                         continue;
+                    }
+                    for (unknown.items) |t| {
+                        const msg = std.fmt.allocPrint(self.allocator, "unsupported decorator @{s} (expected @public)", .{t.text}) catch @panic("out of memory");
+                        self.addErrorAtLoc(self.tokenSourceLoc(t), msg);
                     }
                     var method = self.parsePyMethod(if (any_public) "public" else "private");
                     if (sighash_directive.resolveNativeSighash(self.allocator, method.name, method.is_public, sighash_specs.items)) |r| switch (r) {
@@ -1389,6 +1411,7 @@ const Parser = struct {
 
         const params = self.parsePyParams();
         self.method_params = params;
+        self.this_is_untyped_param = false;
 
         // Optional return type: -> Type
         if (self.match(.arrow)) {
@@ -1544,6 +1567,7 @@ const Parser = struct {
 
         const params = self.parsePyParams();
         self.method_params = params;
+        self.this_is_untyped_param = types.hasUntypedThisParam(params);
 
         // Optional return type: -> Type. N-331 refuses an unknown name. `None`
         // is Python's spelling of "returns nothing". D12 FE-F4: the declared
@@ -2013,6 +2037,20 @@ const Parser = struct {
 
     /// `raw_name` is the source spelling of an identifier target (F-0035), or
     /// "" when the target is not a single identifier token.
+    /// F-0254: a source-level `this` is not the receiver on this surface (`self` is).
+    /// A scalar read of it is the contract property in all seven tiers, but the
+    /// six peers refuse it as an assignment target and as the base of an index.
+    /// Called after the member name; the current token decides.
+    fn refuseBareThisTarget(self: *Parser, target: Expression, loc: types.SourceLocation) void {
+        if (self.this_is_untyped_param) return;
+        const next = self.current.kind;
+        if (next == .lbracket) {
+            types.appendBareThisIndex(self.allocator, &self.errors, self.file_name, loc);
+        } else if (next == .assign or isCompoundAssignOp(next)) {
+            types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
+        }
+    }
+
     fn buildAssignment(self: *Parser, target: Expression, raw_name: []const u8, value: Expression, loc: types.SourceLocation) ?Statement {
         if ((target == .identifier or target == .property_access) and !types.isWritableTarget(target)) {
             types.appendUnwritableTarget(self.allocator, &self.errors, self.file_name, loc, target);
@@ -2404,6 +2442,7 @@ const Parser = struct {
                         .identifier => |id| {
                             if (std.mem.eql(u8, id, "self") or std.mem.eql(u8, id, "this")) {
                                 expr = .{ .property_access = .{ .object = "this", .property = member } };
+                                if (self.bare_this_loc) |loc| self.refuseBareThisTarget(expr, loc);
                             } else {
                                 expr = .{ .property_access = .{ .object = id, .property = member } };
                             }
@@ -2440,6 +2479,7 @@ const Parser = struct {
     }
 
     fn parsePrimary(self: *Parser) ?Expression {
+        self.bare_this_loc = null;
         return switch (self.current.kind) {
             .number => blk: {
                 const tok = self.bump();
@@ -2481,6 +2521,7 @@ const Parser = struct {
                     break :blk Expression{ .literal_int = 0 };
                 }
                 if (std.mem.eql(u8, name, "self")) break :blk Expression{ .identifier = "this" };
+                if (std.mem.eql(u8, name, "this")) self.bare_this_loc = self.tokenSourceLoc(tok);
                 if (std.mem.eql(u8, name, "super")) break :blk Expression{ .identifier = "super" };
 
                 // bytes.fromhex("dead") pattern

@@ -61,6 +61,7 @@ pub fn serialize_state(
                 // list of leaves in declaration order.
                 let dims = parse_fixed_array_dims(&field.field_type);
                 let leaf_type = innermost_element_type(&field.field_type, &fa.element_type);
+                check_fixed_array_shape(value, &dims, &field.name);
                 let flat = flatten_nested(value, &dims);
                 // Each leaf is encoded with the innermost element type.
                 for (i, leaf) in flat.iter().enumerate() {
@@ -240,6 +241,25 @@ fn innermost_element_type(field_type: &str, outer_element_type: &str) -> String 
     }
 }
 
+/// Refuse a FixedArray value whose length differs from the declared one at any
+/// depth (F-0450). The leaves are written by position, so such a value would
+/// shift or drop elements without a sign.
+fn check_fixed_array_shape(value: &SdkValue, dims: &[usize], label: &str) {
+    let Some((len, rest)) = dims.split_first() else { return };
+    let SdkValue::Array(items) = value else {
+        panic!("runar: serialize_state: state field {label:?} must be an array of {len} elements");
+    };
+    if items.len() != *len {
+        panic!(
+            "runar: serialize_state: state field {label:?} must have {len} elements, got {}",
+            items.len(),
+        );
+    }
+    for (i, item) in items.iter().enumerate() {
+        check_fixed_array_shape(item, rest, &format!("{label}[{i}]"));
+    }
+}
+
 /// Recursively flatten a nested `SdkValue::Array` (depth = `dims.len()`)
 /// into a flat list of leaf `SdkValue`s in declaration order. Missing /
 /// wrong-shape values produce `Int(0)` placeholders so the caller can
@@ -294,6 +314,7 @@ pub fn flatten_fixed_array_state(
             _ => continue,
         };
         let dims = parse_fixed_array_dims(&field.field_type);
+        check_fixed_array_shape(value, &dims, &field.name);
         let flat = flatten_nested(value, &dims);
         for (i, synth) in fa.synthetic_names.iter().enumerate() {
             if !out.contains_key(synth) {

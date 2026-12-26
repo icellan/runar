@@ -298,6 +298,159 @@ export function irMethodShape(program: ANFProgram, method: ANFMethod): Continuat
   return continuationShape(effects, method.sigHashType);
 }
 
+/**
+ * F-0987: the first output intrinsic inside a loop body, at any depth. The
+ * continuation commits to top-level and if-arm outputs only, so this is the
+ * source validator's R-127 rule, re-derived for `--ir`. (An output reached
+ * through a `method_call` is refused by stack lowering.)
+ */
+function loopBodyOutputKind(bindings: ANFBinding[], inLoop = false): string | undefined {
+  for (const b of bindings) {
+    const k = b.value.kind;
+    if (inLoop && (OUTPUT_STATE_KINDS.has(k) || DATA_OUTPUT_KINDS.has(k))) return k;
+    for (const n of nested(b.value)) {
+      const hit = loopBodyOutputKind(n, inLoop || k === 'loop');
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * F-0987 sibling: the first `if` arm, at any depth, whose value does not commit to its
+ * outputs. The continuation commits to an output-carrying `if` through the value
+ * of the arm that ran, so ANF lowering ends each arm with the left-to-right cat of
+ * its outputs (state, then data; a nested output-carrying `if` counts once), or
+ * with empty bytes when it has none. Any other last binding leaves an output
+ * uncommitted. A name in that chain must be bound once in the arm and must not be
+ * a property, a parameter or any name made before the arm: a reader of that name
+ * would otherwise take the output in its place. Names made inside an earlier `if`
+ * or loop count, because lowering can leave their slots (`results`, loop bodies).
+ */
+function uncommittedArm(bindings: ANFBinding[], inScope: Iterable<string>): { arm: string; name: string } | undefined {
+  const taken = new Set(inScope);
+  for (const b of bindings) {
+    const v = b.value;
+    if (v.kind === 'if' && nested(v).some((n) => containsKind(n, OUTPUT_STATE_KINDS) || containsKind(n, DATA_OUTPUT_KINDS))) {
+      if (!armCommitsItsOutputs(v.then ?? [], taken)) return { arm: 'then', name: b.name };
+      if (!armCommitsItsOutputs(v.else ?? [], taken)) return { arm: 'else', name: b.name };
+    }
+    for (const n of nested(v)) {
+      const hit = uncommittedArm(n, taken);
+      if (hit !== undefined) return hit;
+    }
+    const made = new Map<string, number>();
+    collectNames([b], made);
+    for (const n of made.keys()) taken.add(n);
+  }
+  return undefined;
+}
+
+function armCommitsItsOutputs(arm: ANFBinding[], taken: Set<string>): boolean {
+  const state: ANFBinding[] = [];
+  const data: ANFBinding[] = [];
+  for (const b of arm) {
+    if (containsKind([b], OUTPUT_STATE_KINDS)) state.push(b);
+    else if (containsKind([b], DATA_OUTPUT_KINDS)) data.push(b);
+  }
+  const outputs = [...state, ...data];
+  const last = arm[arm.length - 1];
+  if (outputs.length === 0) return last !== undefined && last.value.kind === 'load_const' && last.value.value === '';
+
+  const chain = arm.slice(arm.length - (outputs.length - 1));
+  let acc = outputs[0]!.name;
+  for (let i = 1; i < outputs.length; i++) {
+    const c = chain[i - 1]!;
+    const v = c.value;
+    if (v.kind !== 'call' || v.func !== 'cat' || v.args.length !== 2 || v.args[0] !== acc || v.args[1] !== outputs[i]!.name) return false;
+    acc = c.name;
+  }
+  if (last!.name !== acc) return false;
+  const counts = new Map<string, number>();
+  collectNames(arm, counts);
+  return [...outputs, ...(outputs.length > 1 ? chain : [])].every((b) => {
+    const inner = new Map<string, number>();
+    for (const n of nested(b.value)) collectNames(n, inner);
+    return (counts.get(b.name) ?? 0) - (inner.get(b.name) ?? 0) === 1 && !taken.has(b.name);
+  });
+}
+
+/** The private methods `method` reaches through method_calls, each once, in call order. */
+function reachedMethods(program: ANFProgram, method: ANFMethod): ANFMethod[] {
+  const privates = new Map(
+    program.methods.filter((m) => !m.isPublic && m.name !== 'constructor').map((m) => [m.name, m]),
+  );
+  const reached = new Set<ANFMethod>();
+  const walk = (bindings: ANFBinding[]): void => {
+    for (const b of bindings) {
+      const target = b.value.kind === 'method_call' ? privates.get(b.value.method) : undefined;
+      if (target && !reached.has(target)) {
+        reached.add(target);
+        walk(target.body);
+      }
+      for (const n of nested(b.value)) walk(n);
+    }
+  };
+  walk(method.body);
+  return [...reached];
+}
+
+/** Every output, and every binding that concatenates the outputs of an if arm. */
+function collectOutputNames(bindings: ANFBinding[], inArm: boolean, names: Set<string>): void {
+  const outputs = bindings.filter((b) => containsKind([b], OUTPUT_STATE_KINDS) || containsKind([b], DATA_OUTPUT_KINDS));
+  for (const b of outputs) names.add(b.name);
+  if (inArm && outputs.length > 1) for (const b of bindings.slice(1 - outputs.length)) names.add(b.name);
+  for (const b of bindings) for (const n of nested(b.value)) collectOutputNames(n, b.value.kind === 'if', names);
+}
+
+/**
+ * F-0987: the first place, in the method or a private method it reaches, that
+ * could make stack lowering take another value for a committed one, or drop it.
+ * Lowering finds every value by name on one stack, and inlines private methods
+ * onto it. So a committed name must be plain (a hidden caller slot is called
+ * `<name>#...`, an implicit one starts with `_`), and no parameter, loop
+ * variable, `if` result or load_param / load_prop may use it. (A method_call
+ * drops the slot its object names; S4 in ir/ir-ref-scope.ts covers that.)
+ * A private method's own bindings may share a committed name, as the frontends'
+ * `t<N>` do: lowering hides the caller's slot during the call (X-0004).
+ */
+function slotCaptureProblem(method: ANFMethod, reached: ANFMethod[], committed: ReadonlySet<string>): string | undefined {
+  for (const n of committed) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(n)) {
+      return `commits to '${n}', a name that is not a letter followed by letters, digits or underscores`;
+    }
+  }
+  for (const m of [method, ...reached]) {
+    const uses = (what: string, name: string): string | undefined =>
+      committed.has(name.split('#')[0]!)
+        ? `uses '${name}' as ${what} in '${m.name}', but an output or an injected binding has that name: values are found by name, so one could stand in for the other`
+        : undefined;
+    for (const p of m.params) {
+      const hit = uses('a parameter', p.name);
+      if (hit !== undefined) return hit;
+    }
+    const walk = (bindings: ANFBinding[]): string | undefined => {
+      for (const b of bindings) {
+        const v = b.value;
+        let hit: string | undefined;
+        if (v.kind === 'loop') hit = uses('a loop variable', v.iterVar);
+        else if (v.kind === 'if') {
+          for (const r of v.results ?? []) hit ??= uses('an if result', r);
+        } else if (v.kind === 'load_param' || v.kind === 'load_prop') hit = uses(`a ${v.kind} name`, v.name);
+        if (hit !== undefined) return hit;
+        for (const n of nested(v)) {
+          hit = walk(n);
+          if (hit !== undefined) return hit;
+        }
+      }
+      return undefined;
+    };
+    const hit = walk(m.body);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}
+
 function describe(v: ANFValue): string {
   switch (v.kind) {
     case 'load_param': return `load_param ${v.name}`;
@@ -401,10 +554,13 @@ function scaffoldError(method: string, detail: string): Error {
 /**
  * N-101: refuse a StatefulSmartContract `--ir` program any of whose public
  * methods lacks, reorders or alters the scaffolding the frontend injects.
- * Checked per public method, in program order: (1) the auto-injected
+ * Checked per public method, in program order: (0) no output intrinsic sits in
+ * a loop body, which no continuation commits to (F-0987), and every if arm
+ * with outputs ends in a value that commits to all of them; (1) the auto-injected
  * parameters; (2) the prologue; (3) the continuation; (4) every scaffolding
  * binding, and every output the continuation commits to, is bound exactly once
- * and shares no property or parameter name.
+ * and shares no property or parameter name; (5) no name the method or a
+ * private method it reaches uses can take or drop one of those values.
  */
 export function assertIrStatefulScaffolding(program: ANFProgram): void {
   const hasMutableState = program.properties.some((p) => !p.readonly);
@@ -413,6 +569,21 @@ export function assertIrStatefulScaffolding(program: ANFProgram): void {
 
   for (const method of program.methods) {
     if (!method.isPublic || method.name === 'constructor') continue;
+    // (0) no output the continuation cannot commit to.
+    const loopOutput = loopBodyOutputKind(method.body);
+    if (loopOutput !== undefined) {
+      throw new Error(
+        `IR validation: stateful method '${method.name}' declares ${loopOutput} inside a loop body: a loop body lowers into its own scope, so the state continuation never commits to that output`,
+      );
+    }
+
+    const arm = uncommittedArm(method.body, [...propNames, ...method.params.map((p) => p.name)]);
+    if (arm !== undefined) {
+      throw new Error(
+        `IR validation: stateful method '${method.name}' declares outputs in an if arm whose value does not commit to them: the ${arm.arm} arm of '${arm.name}' must end with the concatenation of its outputs (state outputs, then data outputs), or with empty bytes when it declares none; each name in that chain must be bound once, and be used by no property, parameter or earlier binding`,
+      );
+    }
+
     const shape = irMethodShape(program, method);
 
     // (1) the parameters, contiguous and once each.
@@ -496,6 +667,14 @@ export function assertIrStatefulScaffolding(program: ANFProgram): void {
           `IR validation: stateful method '${method.name}' must bind '${b.name}' exactly once, under a name no property or parameter uses: the injected scaffolding binds it or the continuation commits to it`,
         );
       }
+    }
+
+    // (5) nothing else the method lowers can take or drop those values.
+    const committed = new Set(checked.map((b) => b.name));
+    collectOutputNames(method.body, false, committed);
+    const problem = slotCaptureProblem(method, reachedMethods(program, method), committed);
+    if (problem !== undefined) {
+      throw new Error(`IR validation: stateful method '${method.name}' ${problem}`);
     }
   }
 }

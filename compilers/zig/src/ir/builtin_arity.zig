@@ -23,6 +23,14 @@ const required_fields = @import("required_fields.zig");
 
 pub const Error = error{BuiltinArityMismatch};
 
+/// F-0410: calls the compiler itself emits and no source program may spell.
+/// Kept out of `builtin_arity`, whose keys decide which names count as builtins.
+const intrinsic_arity = std.StaticStringMap([]const usize).initComptime(.{
+    .{ "__array_access", &.{2} },
+    .{ "computeStateOutput", &.{3} },
+    .{ "computeStateOutputHash", &.{2} },
+});
+
 const builtin_arity = std.StaticStringMap([]const usize).initComptime(.{
     .{ "abs", &.{1} },
     .{ "assert", &.{ 1, 2 } },
@@ -174,6 +182,11 @@ pub fn lookalike(a: []const u8, b: []const u8) bool {
     }
 }
 
+/// Whether `name` is exactly the name of a built-in function (F-0029).
+pub fn isBuiltinName(name: []const u8) bool {
+    return builtin_arity.has(name) or std.mem.eql(u8, name, "merkleRootPoseidon2KB");
+}
+
 /// F-0033: whether `name` is spelled like a built-in function, ignoring case
 /// and underscores. The builtin set is the one all seven tiers share (this
 /// table plus the variadic `merkleRootPoseidon2KB`). The comparison is loose
@@ -268,7 +281,7 @@ fn checkCall(method_name: []const u8, binding_name: []const u8, func: []const u8
         return Error.BuiltinArityMismatch;
     }
 
-    const allowed = builtin_arity.get(func) orelse return;
+    const allowed = builtin_arity.get(func) orelse intrinsic_arity.get(func) orelse return;
     for (allowed) |want| {
         if (got == want) return;
     }

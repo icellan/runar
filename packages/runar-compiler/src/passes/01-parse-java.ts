@@ -50,6 +50,7 @@ import {
   staticFieldMessage,
   JAVA_METHOD_NAMED_CONSTRUCTOR,
   JAVA_EXTRA_TOP_LEVEL_DECLARATION,
+  JAVA_ASSERT_STATEMENT,
   javaMethodWithoutBody,
   JAVA_FROM_HEX_RECEIVER,
   JAVA_GENERIC_NEW,
@@ -966,6 +967,17 @@ class JavaParser {
         this.advance();
         return null;
       default:
+        // F-0789: the Java `assert` keyword statement is not Rúnar's assertion
+        // (it used to parse as a call to the builtin `assert`). Refuse it and
+        // skip to the `;`.
+        if (t.type === 'ident' && t.value === 'assert') {
+          this.errorAt(t, JAVA_ASSERT_STATEMENT);
+          while (this.current().type !== ';' && this.current().type !== '}' && this.current().type !== 'eof') {
+            this.advance();
+          }
+          this.match(';');
+          return null;
+        }
         return this.parseExpressionOrDeclStatement(loc);
     }
   }
@@ -1904,14 +1916,20 @@ function checkBarePropertyAssignments(contract: ContractNode, errors: CompilerDi
   const report = (name: string, loc: SourceLocation | undefined) => {
     errors.push(makeDiagnostic(bareJavaPropertyAssignmentMessage(name), 'error', loc));
   };
-  const isBareProp = (e: Expression, scope: Set<string>[]): e is Extract<Expression, { kind: 'identifier' }> =>
-    e.kind === 'identifier' && props.has(e.name) && !scope.some(s => s.has(e.name));
+  // F-1388: `count[0] = ...` writes through its root, so follow the index chain.
+  const checkTarget = (target: Expression, scope: Set<string>[], loc: SourceLocation | undefined): void => {
+    let e = target;
+    while (e.kind === 'index_access') e = e.object;
+    if (e.kind !== 'identifier') return;
+    const name = e.name;
+    if (props.has(name) && !scope.some(s => s.has(name))) report(name, loc);
+  };
 
   const walkExpr = (e: Expression, scope: Set<string>[], loc: SourceLocation | undefined): void => {
     switch (e.kind) {
       case 'increment_expr':
       case 'decrement_expr':
-        if (isBareProp(e.operand, scope)) report(e.operand.name, e.sourceLocation ?? loc);
+        checkTarget(e.operand, scope, e.sourceLocation ?? loc);
         walkExpr(e.operand, scope, loc);
         return;
       case 'binary_expr': walkExpr(e.left, scope, loc); walkExpr(e.right, scope, loc); return;
@@ -1935,7 +1953,7 @@ function checkBarePropertyAssignments(contract: ContractNode, errors: CompilerDi
         scope[scope.length - 1]!.add(s.name);
         return;
       case 'assignment':
-        if (isBareProp(s.target, scope)) report(s.target.name, loc);
+        checkTarget(s.target, scope, loc);
         walkExpr(s.target, scope, loc);
         walkExpr(s.value, scope, loc);
         return;

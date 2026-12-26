@@ -41,8 +41,8 @@ use super::ast::{
     SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
 use super::diagnostic::{
-    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
-    unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
+    invalid_escape_sequence_message, lex_error, loop_variable_rebind_message, PY_FROMHEX_STRING_LITERAL, missing_initializer_message, py_import_alias_renames, PY_IMPORT_ALIAS, PY_NONE_VALUE, parameter_rebind_in_block_message, static_method_message,
+    unexpected_class_body_token_message, unexpected_token_after_class_message, declared_return_type, unknown_return_type_message, unsupported_statement_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, PY_BYTES_NON_ASCII, PY_STATEMENT_LINE_BREAK,
     UNTERMINATED_STRING_LITERAL,
 };
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
@@ -1277,10 +1277,15 @@ impl<'a> PyParser<'a> {
             }
 
             // Decorators
+            // F-0425: any decorator but these is refused, not dropped: a
+            // misspelled `@public` made the method private, so the script lost
+            // that spending path. The last two have their own refusal (N-050).
             let mut decorators: Vec<String> = Vec::new();
+            let mut unknown: Vec<Diagnostic> = Vec::new();
             let mut sighash_specs: Vec<Option<String>> = Vec::new();
             while *self.peek() == Token::At {
                 self.advance(); // '@'
+                let dec_loc = self.loc();
                 let dec_name = match self.advance() {
                     Token::Ident(name) => name,
                     other => {
@@ -1295,6 +1300,9 @@ impl<'a> PyParser<'a> {
                     let specs = self.parse_public_decorator_args();
                     sighash_specs.extend(specs);
                 }
+                if !matches!(dec_name.as_str(), "public" | "staticmethod" | "classmethod") {
+                    unknown.push(Diagnostic::error(format!("unsupported decorator @{dec_name} (expected @public)"), Some(dec_loc)));
+                }
                 decorators.push(dec_name);
                 self.skip_newlines();
             }
@@ -1303,12 +1311,17 @@ impl<'a> PyParser<'a> {
             if *self.peek() == Token::Def {
                 let method = self.parse_method_def(&decorators, &sighash_specs);
                 if method.name == "constructor" {
-                    constructor = Some(method);
+                    constructor = Some(method); // N-303: decorators on __init__ are ignored.
                 } else {
+                    self.errors.append(&mut unknown);
                     methods.push(method);
                 }
                 self.skip_newlines();
                 continue;
+            }
+            if let Some(last) = decorators.last() {
+                let loc = self.loc();
+                self.errors.push(Diagnostic::error(format!("expected 'def' after @{last} decorator"), Some(loc)));
             }
 
             // Property: name: Type
@@ -1357,29 +1370,30 @@ impl<'a> PyParser<'a> {
         })
     }
 
+    /// Skip the rest of an import line, refusing any alias on it (F-0427).
+    fn skip_imported_names(&mut self) {
+        let mut name = String::new();
+        while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
+            let text = py_token_text(self.peek());
+            if text == "as" && self.tokens.get(self.pos + 1).is_some_and(|t| py_import_alias_renames(&name, &py_token_text(t))) {
+                let loc = self.loc();
+                self.errors.push(Diagnostic::error(PY_IMPORT_ALIAS, Some(loc)));
+            }
+            name = text;
+            self.advance();
+        }
+    }
+
     fn parse_import_line(&mut self) {
         // from X import Y, Z, ...
         // or: import X
         if *self.peek() == Token::From {
             self.advance(); // 'from'
-            // consume module path
-            while *self.peek() != Token::Import
-                && *self.peek() != Token::Newline
-                && *self.peek() != Token::Eof
-            {
-                self.advance();
-            }
-            if self.match_tok(&Token::Import) {
-                // consume imported names
-                while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
-                    self.advance();
-                }
-            }
+            // consume the module path and the imported names
+            self.skip_imported_names();
         } else if *self.peek() == Token::Import {
             self.advance();
-            while *self.peek() != Token::Newline && *self.peek() != Token::Eof {
-                self.advance();
-            }
+            self.skip_imported_names();
         }
         self.skip_newlines();
     }
@@ -1618,6 +1632,10 @@ impl<'a> PyParser<'a> {
 
         let is_public = decorators.contains(&"public".to_string());
         let method_name = self.idents.declare(&raw_name, method_ast_name(&raw_name));
+        // F-0284: the class loop finds the constructor by this name.
+        if method_name == "constructor" {
+            self.errors.push(Diagnostic::error(METHOD_NAMED_CONSTRUCTOR, Some(def_loc.clone())));
+        }
 
         let sighash_type = match resolve_native_sighash(&method_name, is_public, sighash_specs) {
             Some(Ok(v)) => Some(v),
@@ -2751,7 +2769,7 @@ impl<'a> PyParser<'a> {
                         let arg_refs: Vec<&Expression> = args.iter().collect();
                         if !self.grow(&mut dt, &expr, &[]) || !self.grow(&mut dt, &expr, &arg_refs) { break; }
                         // Handle self.method(...) -> this.method(...)
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
+                        if matches!(&expr, Expression::Identifier { name, .. } if name == "self") {
                             expr = Expression::CallExpr {
                                 callee: Box::new(Expression::MemberExpr {
                                     object: Box::new(Expression::Identifier {
@@ -2775,7 +2793,7 @@ impl<'a> PyParser<'a> {
                         }
                     } else {
                         // Property access
-                        if matches!(&expr, Expression::Identifier { name, .. } if name == "this") {
+                        if matches!(&expr, Expression::Identifier { name, .. } if name == "self") {
                             expr = Expression::PropertyAccess { property: prop, source_location: None };
                             dt = DepthTracker::new();
                         } else {
@@ -2829,9 +2847,11 @@ impl<'a> PyParser<'a> {
             Token::HexStringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::StringLit(v) => Expression::ByteStringLiteral { value: v, source_location: Some(lit_loc) },
             Token::SelfKw => {
-                // self -> this
+                // F-0254: kept as `self`. The postfix loop folds `self.x` into the
+                // contract property, so a source-level `this` (an ordinary name in
+                // Python) must not share its spelling.
                 Expression::Identifier {
-                    name: "this".to_string(),
+                    name: "self".to_string(),
                     source_location: None,
                 }
             }

@@ -1,0 +1,24 @@
+{
+  "description": "F-0290 -- how a compiler writes a property's compile-time value that is not a plain mutable scalar: a readonly property, a FixedArray inside a FixedArray, an integer past 128 bits, and a ByteString whose hex digits look like a decimal number. Past 2^53 - 1 an integer is the quoted decimal with an n suffix; the ByteString stays its hex digits. properties is the JSON text of each initialValue in the ANF, in order (in the artifact's anf and in --emit-ir), and stateFields the text of each one in the artifact's stateFields, nested as the array is. The values are the literals of the source. TypeScript quotes every integer, which reads the same. Run by f0290-artifact-big-int-parity.test.ts and by the unit tests of the Go, Python and Ruby compilers.",
+  "cases": [
+    {
+      "name": "InitialValueShapes",
+      "source": "import { StatefulSmartContract, assert } from 'runar-lang';\nimport type { ByteString, FixedArray } from 'runar-lang';\n\nclass InitialValueShapes extends StatefulSmartContract {\n  readonly k: bigint = 9007199254740993n;\n  readonly wide: bigint = -340282366920938463463374607431768211457n;\n  readonly hex: ByteString = '9007199254740993';\n  readonly off: boolean = false;\n  a: bigint = -9007199254740991n;\n  xs: FixedArray<FixedArray<bigint, 2>, 2> = [[9007199254740993n, 1n], [-9007199254740993n, 9223372036854775807n]];\n\n  constructor() {\n    super();\n  }\n\n  public go(x: bigint, h: ByteString) {\n    assert(x > this.wide);\n    assert(h === this.hex);\n    assert(!this.off);\n    this.a = this.k;\n    this.xs[0][1] = this.k + x;\n  }\n}\n",
+      "properties": [
+        "\"9007199254740993n\"",
+        "\"-340282366920938463463374607431768211457n\"",
+        "\"9007199254740993\"",
+        "false",
+        "-9007199254740991",
+        "\"9007199254740993n\"",
+        "1",
+        "\"-9007199254740993n\"",
+        "\"9223372036854775807n\""
+      ],
+      "stateFields": [
+        "-9007199254740991",
+        [["\"9007199254740993n\"", "1"], ["\"-9007199254740993n\"", "\"9223372036854775807n\""]]
+      ]
+    }
+  ]
+}

@@ -9,6 +9,7 @@ from __future__ import annotations
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 from runar_compiler.frontend.diagnostic import missing_initializer_message  # F-0260
 from runar_compiler.frontend.diagnostic import PY_NONE_VALUE  # X-0014
+from runar_compiler.frontend.diagnostic import PY_IMPORT_ALIAS, py_import_alias_renames  # F-0427
 
 from runar_compiler.frontend.ast_nodes import (
     ArrayLiteralExpr,
@@ -820,6 +821,12 @@ class _PyParser:
         # Skip import statements
         while self.check_ident("from") or self.check_ident("import"):
             while not self.check(TOK_NEWLINE) and not self.check(TOK_EOF):
+                if (
+                    self.check_ident("as")
+                    and self.pos + 1 < len(self.tokens)
+                    and py_import_alias_renames(self.tokens[self.pos - 1].value, self.tokens[self.pos + 1].value)
+                ):
+                    self.add_error(f"line {self.peek().line}: {PY_IMPORT_ALIAS}")
                 self.advance()
             self.skip_newlines()
 
@@ -858,15 +865,23 @@ class _PyParser:
             if self.check(TOK_DEDENT) or self.check(TOK_EOF):
                 break
 
-            # Decorators: @public (any others make a private method). N-050: a
-            # method may carry several (`@public @staticmethod`), so read them all.
+            # Decorators: @public. N-050: a method may carry several (`@public
+            # @staticmethod`), so read them all. F-0425: any other one is
+            # refused, not dropped: a misspelled `@public` made the method
+            # private, so the script lost that spending path.
             if self.check(TOK_AT):
                 decorators: list[str] = []
+                unknown: list[Diagnostic] = []
                 sighash_specs: list[str | None] = []
                 while self.check(TOK_AT):
                     self.advance()
+                    dec_loc = self.loc()
                     dec_name = self.expect(TOK_IDENT).value
                     decorators.append(dec_name)
+                    if dec_name not in ("public", "staticmethod", "classmethod"):
+                        unknown.append(Diagnostic(
+                            message=f"unsupported decorator @{dec_name} (expected @public)",
+                            severity=Severity.ERROR, loc=dec_loc))
                     # N-093: ``@public(sighash="FLAGS")`` is the native
                     # spelling of the ``@sighash`` directive.
                     if dec_name == "public" and self.check(TOK_LPAREN):
@@ -898,6 +913,7 @@ class _PyParser:
                         # name alone; decorators on __init__ are ignored.
                         constructor = self.parse_constructor(properties)
                         continue
+                    self.errors.extend(unknown)
                     method = self.parse_method(
                         "public" if "public" in decorators else "private", sighash_specs,
                     )

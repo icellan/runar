@@ -134,8 +134,8 @@ public final class CallOptions {
      * call (TS parity: {@code options?.satoshis}). {@code null} → the
      * method's own explicit {@code this.addOutput(<sats>, ...)} (if it has
      * exactly one, with no raw output) wins, else the spent UTXO's satoshis
-     * carry forward unchanged. Ignored on terminal calls, which have no
-     * continuation.
+     * carry forward unchanged. Refused on a terminal stateful method, which
+     * has no continuation.
      */
     public final Long satoshis;
 
@@ -167,8 +167,8 @@ public final class CallOptions {
      * serialize(spec.state)}, in place of the single automatic continuation;
      * the first one is tracked as the next contract UTXO. The explicit
      * {@link #newState} / {@link #satoshis} continuation overrides do not
-     * apply. Ignored on a stateless contract and on terminal calls (as in TS);
-     * refused for a method that also emits raw outputs.
+     * apply. Ignored on a stateless contract; refused on a terminal stateful
+     * method and for a method that also emits raw outputs.
      */
     public final List<OutputSpec> outputs;
 

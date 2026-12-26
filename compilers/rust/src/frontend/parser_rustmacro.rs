@@ -9,12 +9,35 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
+use super::diagnostic::{lex_error, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, OUTSIDE_CONTRACT, RUST_OUTSIDE_FUNCTION, UNTERMINATED_BLOCK_COMMENT, UNTERMINATED_STRING_LITERAL};
 use super::sighash_directive::{lost_directive_message, resolve_native_sighash};
 use super::int_literal::{invalid_integer_literal, parse_int_literal, scan_number_end};
 use super::identifier_collision::DeclaredIdents;
 use super::input_limits::{enforce_ast_nesting, nesting_refusal, DepthTracker, NestingCounter};
 use super::parser::ParseResult;
+
+// X-0052: which impl blocks may hold contract methods. Same sentences in all
+// seven tiers.
+const NESTED_IMPL_MESSAGE: &str = "impl block inside another item (module, function or macro): a contract's impl blocks must be at the top level of the file";
+const SECOND_CONTRACT_MESSAGE: &str = "more than one contract struct in the file: a contract file holds exactly one contract struct";
+const NESTED_CONTRACT_MESSAGE: &str = "contract struct inside another item (module, function or macro): the contract struct must be at the top level of the file";
+/// F-0425: an attribute the parser does not know is refused, not dropped. A
+/// misspelled `#[readonly]` made the field mutable state, and with it the
+/// contract a stateful one; a misspelled `#[sighash(...)]` lost the sighash
+/// type.
+fn unsupported_field_attribute_message(attr: &str) -> String {
+    format!("unsupported attribute #[{attr}] on a contract field (expected readonly or embed_always)")
+}
+fn unsupported_method_attribute_message(attr: &str) -> String {
+    format!("unsupported attribute #[{attr}] on a contract method (expected sighash)")
+}
+const UNSUPPORTED_CFG_MESSAGE: &str = "conditional compilation (cfg, cfg_attr) is not supported here: only #[cfg(test)] is, and the item under it is not part of the contract";
+const RAW_STRING_MESSAGE: &str = "raw string literals (r\"...\", br\"...\", cr\"...) are not supported: write an ordinary string";
+
+/// Whether the attribute compiles its item conditionally.
+fn is_cfg_attr(attr: &str) -> bool {
+    attr.starts_with("cfg(") || attr.starts_with("cfg_attr(")
+}
 
 /// D10 — the diagnostic every tier shares. A `tx_preimage` field is the
 /// implicit preimage of a stateful contract; in a contract that resolves to
@@ -229,6 +252,13 @@ fn tokenize(source: &str, file: &str, errors: &mut Vec<Diagnostic>) -> Vec<Token
                 tokens.push(Token { typ: tok, line: l, col: c });
                 continue;
             }
+            // X-0052: a raw string has no escapes, so read as an ordinary string
+            // `r"\"` ran on and the text of the next string became code.
+            if matches!(val.as_str(), "r" | "br" | "cr")
+                && chars[pos..].iter().find(|&&x| x != '#') == Some(&'"')
+            {
+                errors.push(lex_error(RAW_STRING_MESSAGE, file, l, c - 1));
+            }
             let tok = match val.as_str() {
                 "use" => TokenType::Use,
                 "struct" => TokenType::Struct,
@@ -298,11 +328,16 @@ struct RustDslParser {
     idents: DeclaredIdents,
     /// F-213 measure (A): parse nesting.
     nest: NestingCounter,
+    /// The text of the attribute parsed last, for the exact comparison with a
+    /// known attribute and for messages: names, `::` and parentheses, cut off
+    /// with ` ...` at anything else. The compact text skips the rest, so
+    /// `#[readonly = false]` read as `#[readonly]` (F-0425).
+    attr_text: String,
 }
 
 impl RustDslParser {
     fn new(tokens: Vec<Token>, file: String) -> Self {
-        Self { tokens, pos: 0, file, errors: Vec::new(), idents: DeclaredIdents::default(), nest: NestingCounter::new() }
+        Self { tokens, pos: 0, file, errors: Vec::new(), idents: DeclaredIdents::default(), nest: NestingCounter::new(), attr_text: String::new() }
     }
 
     /// F-213: the source is too deep. Latch the refusal and treat the rest
@@ -382,16 +417,28 @@ impl RustDslParser {
         let mut ctor_loc = SourceLocation { file: self.file.clone(), line: 1, column: 1 };
         // D10: where a `tx_preimage` field was declared, if one was.
         let mut tx_preimage_loc: Option<SourceLocation> = None;
+        // X-0052: the type each impl block names, checked once the contract is known.
+        let mut impl_types: Vec<(String, SourceLocation)> = Vec::new();
+        let mut depth: i64 = 0; // open brackets of the items being skipped
+        let mut outside_function = false;
 
         while !matches!(self.current().typ, TokenType::Eof) {
             // Attribute: #[...]
             if matches!(self.current().typ, TokenType::HashBracket) {
                 let attr = self.parse_attribute();
 
-                if attr == "runar::contract"
-                    || attr == "runar::stateful_contract"
-                    || attr == "runar::unsafe_contract"
+                if self.attr_text == "runar::contract"
+                    || self.attr_text == "runar::stateful_contract"
+                    || self.attr_text == "runar::unsafe_contract"
                 {
+                    // X-0052: exactly one contract struct, at the top level.
+                    let struct_loc = self.loc();
+                    if !contract_name.is_empty() {
+                        self.errors.push(Diagnostic::error(SECOND_CONTRACT_MESSAGE, Some(struct_loc.clone())));
+                    }
+                    if depth != 0 {
+                        self.errors.push(Diagnostic::error(NESTED_CONTRACT_MESSAGE, Some(struct_loc)));
+                    }
                     if attr == "runar::stateful_contract" {
                         parent_class = "StatefulSmartContract".to_string();
                     } else if attr == "runar::unsafe_contract" {
@@ -422,7 +469,15 @@ impl RustDslParser {
                                     Some(loc),
                                 )),
                                 DirectiveAttr::Other(field_attr) => {
-                                    if field_attr == "readonly" { readonly = true; }
+                                    if self.attr_text == "readonly" {
+                                        readonly = true;
+                                    } else if is_cfg_attr(&field_attr) {
+                                        let loc = self.loc();
+                                        self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
+                                    } else {
+                                        let loc = self.loc();
+                                        self.errors.push(Diagnostic::error(unsupported_field_attribute_message(&self.attr_text), Some(loc)));
+                                    }
                                 }
                             }
                         }
@@ -475,14 +530,47 @@ impl RustDslParser {
                         None,
                     ));
                     continue;
+                } else if attr == "cfg(test)" {
+                    // X-0052: conditional compilation decides what is in the contract.
+                    self.skip_test_only_item();
+                } else if is_cfg_attr(&attr) && depth == 0 {
+                    let loc = self.loc();
+                    self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
                 } else {
                     // Unknown attribute, skip
                     continue;
                 }
             } else if matches!(self.current().typ, TokenType::Impl) {
+                let impl_loc = self.loc();
+                if depth != 0 {
+                    self.errors.push(Diagnostic::error(NESTED_IMPL_MESSAGE, Some(impl_loc)));
+                    self.advance_clone();
+                    continue;
+                }
+                if let Some(TokenType::Ident(name)) = self.tokens.get(self.pos + 1).map(|t| &t.typ) {
+                    impl_types.push((name.clone(), impl_loc));
+                }
                 let impl_methods = self.parse_impl_block();
                 methods.extend(impl_methods);
             } else {
+                match self.current().typ {
+                    TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
+                    TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
+                        if depth == 0 {
+                            let loc = self.loc();
+                            self.errors.push(Diagnostic::error(OUTSIDE_CONTRACT, Some(loc)));
+                        } else {
+                            depth -= 1;
+                        }
+                    }
+                    // F-0424: a method here is lost. `self` catches one whose `fn` is misspelled.
+                    TokenType::Fn | TokenType::Self_ if !outside_function || self.current().typ == TokenType::Fn => {
+                        outside_function = true;
+                        let loc = self.loc();
+                        self.errors.push(Diagnostic::error(RUST_OUTSIDE_FUNCTION, Some(loc)));
+                    }
+                    _ => {}
+                }
                 self.advance_clone();
             }
         }
@@ -509,6 +597,18 @@ impl RustDslParser {
         if contract_name.is_empty() {
             self.errors.push(Diagnostic::error("no Rúnar contract struct found in Rust source", None));
             return ParseResult { contract: None, errors: self.errors, source_size_err: None };
+        }
+
+        for (name, loc) in impl_types {
+            if name != contract_name {
+                self.errors.push(Diagnostic::error(
+                    format!(
+                        "impl block for '{}' is not allowed in a contract file: only the contract struct '{}' may have impl blocks; move it to another file",
+                        name, contract_name
+                    ),
+                    Some(loc),
+                ));
+            }
         }
 
         // Extract init() method as property initializers, if present.
@@ -603,9 +703,54 @@ impl RustDslParser {
         enforce_ast_nesting(ParseResult { contract: Some(contract), errors: self.errors, source_size_err: None })
     }
 
+    /// X-0052: skip the item under `#[cfg(test)]`. rustc leaves it out of the
+    /// contract, so its impl blocks and functions are not contract methods.
+    /// `const`, `static`, `use` and `type` items end at their `;`: a `}` at
+    /// depth 0 can close a block operand (`{1} + {2}`). Any other item also
+    /// ends at the `}` of its body.
+    fn skip_test_only_item(&mut self) {
+        #[derive(PartialEq)]
+        enum Item { Unknown, Const, Semi, Block }
+        let loc = self.loc();
+        let mut depth = 0;
+        let mut item = Item::Unknown;
+        while !matches!(self.current().typ, TokenType::Eof) {
+            let typ = self.current().typ.clone();
+            if depth == 0 && item == Item::Const {
+                item = match &typ {
+                    TokenType::Fn => Item::Block,
+                    TokenType::Ident(v) if matches!(v.as_str(), "unsafe" | "async" | "extern") => Item::Block,
+                    _ => Item::Semi,
+                };
+            } else if depth == 0 && item == Item::Unknown {
+                item = match &typ {
+                    TokenType::HashBracket | TokenType::LParen | TokenType::Pub => Item::Unknown,
+                    TokenType::Use => Item::Semi,
+                    TokenType::Ident(v) if v == "const" => Item::Const,
+                    TokenType::Ident(v) if v == "static" || v == "type" => Item::Semi,
+                    _ => Item::Block,
+                };
+            }
+            match typ {
+                TokenType::LParen | TokenType::LBracket | TokenType::HashBracket | TokenType::LBrace => depth += 1,
+                TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
+                    if depth == 0 {
+                        return; // the enclosing block ends
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            self.advance_clone();
+            if depth == 0 && (matches!(typ, TokenType::Semi) || matches!(typ, TokenType::RBrace) && item != Item::Semi) {
+                return;
+            }
+        }
+        self.errors.push(Diagnostic::error("unterminated #[cfg(test)] item", Some(loc)));
+    }
+
     /// Parse a bare `impl ContractName { ... }` block and return its methods.
-    /// The type name is consumed and discarded (unrelated `impl` blocks merge
-    /// the same way they did under the old `#[runar::methods]` gate). `pub fn`
+    /// The caller checks the type name (X-0052). `pub fn`
     /// marks a public spending entry point; bare `fn` is a private helper.
     fn parse_impl_block(&mut self) -> Vec<MethodNode> {
         let mut methods: Vec<MethodNode> = Vec::new();
@@ -619,6 +764,8 @@ impl RustDslParser {
             // N-093: #[sighash(FLAGS)] is the native spelling of `@sighash`;
             // #[embed_always] on a method annotates nothing and is refused.
             let mut sighash_specs: Vec<Option<String>> = Vec::new();
+            let mut unknown: Vec<Diagnostic> = Vec::new();
+            let mut test_only = false;
             while matches!(self.current().typ, TokenType::HashBracket) {
                 match self.parse_directive_attribute() {
                     DirectiveAttr::Sighash { flags, .. } => sighash_specs.push(flags),
@@ -626,15 +773,28 @@ impl RustDslParser {
                         self.errors.push(Diagnostic::error(lost_directive_message("@embedAlways"), Some(loc)));
                     }
                     DirectiveAttr::Other(method_attr) => {
-                        if method_attr == "public" {
+                        if self.attr_text == "public" {
                             self.errors.push(Diagnostic::error(
                                 "#[public] is no longer supported — use 'pub fn' for public methods",
                                 None,
                             ));
+                        } else if method_attr == "cfg(test)" {
+                            test_only = true;
+                        } else if is_cfg_attr(&method_attr) {
+                            let loc = self.loc();
+                            self.errors.push(Diagnostic::error(UNSUPPORTED_CFG_MESSAGE, Some(loc)));
+                        } else {
+                            let loc = self.loc();
+                            unknown.push(Diagnostic::error(unsupported_method_attribute_message(&self.attr_text), Some(loc)));
                         }
                     }
                 }
             }
+            if test_only {
+                self.skip_test_only_item();
+                continue;
+            }
+            self.errors.append(&mut unknown);
 
             let mut visibility = Visibility::Private;
             if matches!(self.current().typ, TokenType::Pub) {
@@ -714,9 +874,30 @@ impl RustDslParser {
         DirectiveAttr::Other(content)
     }
 
+    fn set_attr_text(&mut self, start: usize) {
+        let mut text = String::new();
+        let mut after_name = false;
+        for t in &self.tokens[start..self.pos] {
+            let name = matches!(t.typ, TokenType::Ident(_));
+            match &t.typ {
+                TokenType::Ident(n) if !after_name => text.push_str(n),
+                TokenType::ColonColon => text.push_str("::"),
+                TokenType::LParen => text.push('('),
+                TokenType::RParen => text.push(')'),
+                _ => {
+                    text.push_str(if text.is_empty() { "..." } else { " ..." });
+                    break;
+                }
+            }
+            after_name = name;
+        }
+        self.attr_text = text;
+    }
+
     fn parse_attribute(&mut self) -> String {
         // Already consumed #[
         self.advance_clone(); // skip #[
+        let start = self.pos;
         let mut attr = String::new();
         let mut depth = 1;
         while depth > 0 && !matches!(self.current().typ, TokenType::Eof) {
@@ -724,7 +905,7 @@ impl RustDslParser {
                 TokenType::LBracket => { depth += 1; self.advance_clone(); }
                 TokenType::RBracket => {
                     depth -= 1;
-                    if depth == 0 { self.advance_clone(); break; }
+                    if depth == 0 { self.set_attr_text(start); self.advance_clone(); break; }
                     self.advance_clone();
                 }
                 TokenType::Ident(name) => { attr.push_str(name); self.advance_clone(); }

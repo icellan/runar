@@ -586,6 +586,16 @@ const Parser = struct {
         return probe.next().kind == .ident;
     }
 
+    /// Whether a line break separates `current` from the last consumed token.
+    /// F-0218: TypeScript allows none before a postfix `++` / `--` or between
+    /// `return` and its value; there it ends the statement.
+    fn onNewLine(self: *const Parser) bool {
+        const start = self.prev_token_end;
+        const end = self.current.start;
+        if (start >= end or end > self.tokenizer.source.len) return false;
+        return std.mem.indexOfAny(u8, self.tokenizer.source[start..end], "\n\r") != null;
+    }
+
     fn bump(self: *Parser) Token {
         const prev = self.current;
         self.prev_token_end = prev.end;
@@ -2103,7 +2113,7 @@ const Parser = struct {
 
         const body = self.parseBlockOrStatement();
 
-        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .bound = bound, .descending = descending, .inclusive = inclusive, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .init_is_const = init_is_const, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op } };
+        return .{ .for_stmt = .{ .var_name = var_name, .init_value = init_value, .bound = bound, .descending = descending, .inclusive = inclusive, .bound_is_const = bound_is_const, .bound_oversize = bound_oversize, .bound_ident = bound_ident, .init_is_const = init_is_const, .cond_tests_iter = cond_tests_iter, .update = update, .body = body, .source_loc = loc, .cond_op = cond_op, .var_declared_const = init_is_const_decl } };
     }
 
     fn parseReturnStmt(self: *Parser) ?Statement {
@@ -2113,7 +2123,7 @@ const Parser = struct {
             _ = self.bump();
             return .{ .return_stmt = .{ .value = null, .source_loc = loc } };
         }
-        if (self.current.kind == .rbrace or self.current.kind == .eof) {
+        if (self.current.kind == .rbrace or self.current.kind == .eof or self.onNewLine()) {
             return .{ .return_stmt = .{ .value = null, .source_loc = loc } };
         }
 
@@ -2593,13 +2603,13 @@ const Parser = struct {
                     },
                     else => break,
                 }
-            } else if (self.current.kind == .plus_plus) {
+            } else if (self.current.kind == .plus_plus and !self.onNewLine()) {
                 // Postfix ++
                 _ = self.bump();
                 const inc = self.allocator.create(IncrementExpr) catch return null;
                 inc.* = .{ .operand = expr, .prefix = false };
                 expr = .{ .increment = inc };
-            } else if (self.current.kind == .minus_minus) {
+            } else if (self.current.kind == .minus_minus and !self.onNewLine()) {
                 // Postfix --
                 _ = self.bump();
                 const dec = self.allocator.create(DecrementExpr) catch return null;
@@ -2774,12 +2784,18 @@ const Parser = struct {
         var out_arity_expr: ?Expression = null;
 
         while (self.current.kind != .rbrace and self.current.kind != .eof) {
-            if (self.current.kind != .ident) {
-                _ = self.bump();
+            const key_tok = self.current;
+            if (key_tok.kind == .ident) _ = self.bump();
+            if (key_tok.kind != .ident or self.current.kind != .colon) {
+                // F-0264: any entry but a plain `name: value` is refused. A
+                // quoted or computed key used to be skipped, so its arity
+                // fell back to the default.
+                self.addErrorFmt("asm() object-literal entries must be plain property assignments (got '{s}'). Shorthand, spread, and method shorthand are not supported.", .{key_tok.text});
+                self.skipAsmEntry();
+                if (self.current.kind == .comma) _ = self.bump();
                 continue;
             }
-            const key_tok = self.bump();
-            if (self.expect(.colon) == null) break;
+            _ = self.bump(); // ':'
             const key = key_tok.text;
 
             if (std.mem.eql(u8, key, "body")) {
@@ -2916,6 +2932,28 @@ const Parser = struct {
                 .rbracket => {
                     if (depth == 0) return;
                     depth -= 1;
+                },
+                .comma => if (depth == 0) return,
+                else => {},
+            }
+            _ = self.bump();
+        }
+    }
+
+    /// F-0264: skip the rest of a refused asm() object-literal entry, up to
+    /// (not including) the `,` or `}` that ends it, balancing the brackets
+    /// inside it. Every other token is consumed, so the scan always ends.
+    fn skipAsmEntry(self: *Parser) void {
+        var depth: usize = 0;
+        while (self.current.kind != .eof) {
+            switch (self.current.kind) {
+                .lparen, .lbracket, .lbrace => depth += 1,
+                .rbrace => {
+                    if (depth == 0) return;
+                    depth -= 1;
+                },
+                .rparen, .rbracket => {
+                    if (depth > 0) depth -= 1;
                 },
                 .comma => if (depth == 0) return,
                 else => {},

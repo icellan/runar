@@ -40,7 +40,7 @@ func TestWotsKeygen_PubSeedInPK(t *testing.T) {
 }
 
 func TestWotsKeygen_DeterministicWithSeed(t *testing.T) {
-	seed := []byte("deterministic-seed-for-wots-test!")
+	seed := []byte("deterministic-seed-for-wots-test")
 	pubSeed := make([]byte, 32)
 	kp1 := WotsKeygen(seed, pubSeed)
 	kp2 := WotsKeygen(seed, pubSeed)

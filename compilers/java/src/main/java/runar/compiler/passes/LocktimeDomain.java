@@ -401,7 +401,7 @@ public final class LocktimeDomain {
     );
 
     /** True when the lowerer emits the intrinsic for this bare call, not a private helper. */
-    private static boolean lowersAsIntrinsic(String name, List<Expression> args) {
+    static boolean lowersAsIntrinsic(String name, List<Expression> args) {
         if (!LOWERER_FIRST.contains(name)) return false;
         if ("toByteString".equals(name)) return args.size() == 1 && args.get(0) instanceof ByteStringLiteral;
         if ("checkPreimage".equals(name)) return !args.isEmpty();

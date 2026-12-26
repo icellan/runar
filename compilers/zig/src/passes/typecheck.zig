@@ -16,6 +16,7 @@ const types = @import("../ir/types.zig");
 const anf_lower = @import("anf_lower.zig");
 const continuation_rules = @import("continuation_rules.zig");
 const locktime_domain = @import("locktime_domain.zig");
+const builtin_arity = @import("../ir/builtin_arity.zig");
 
 const Allocator = std.mem.Allocator;
 const ContractNode = types.ContractNode;
@@ -2410,6 +2411,19 @@ const TypeChecker = struct {
                 if (std.mem.eql(u8, call.asm_return_type, "ByteString")) return .byte_string;
             }
             return .void;
+        }
+
+        // F-0029: a bare call that lowering would hand to a private method named
+        // exactly like a built-in (same argument count, not an intrinsic
+        // lowering takes first) would replace the built-in, so refuse it. A count
+        // mismatch is refused below or by R-189 in lowering; `this.f(...)` names the
+        // own method and stays legal.
+        if (builtin_arity.isBuiltinName(name) and !locktime_domain.lowersAsIntrinsic(name, call.args)) {
+            for (self.contract.methods) |m| {
+                if (m.is_public or !std.mem.eql(u8, m.name, name) or m.params.len != call.args.len) continue;
+                self.addError("Private method '{s}' is named like a built-in function, so the call to '{s}' is ambiguous; rename the method.", .{ name, name });
+                break;
+            }
         }
 
         // Builtin function

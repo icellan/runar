@@ -531,7 +531,18 @@ module RunarCompiler
 
       # -- Top-level parsing -----------------------------------------------
 
+      def skip_use_decl
+        advance until check(TOK_SEMICOLON) || check(TOK_EOF)
+        match_tok(TOK_SEMICOLON)
+      end
+
       def parse_contract
+        # F-0424: `use` lines go inside the module.
+        while check_ident("use")
+          @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col)
+          skip_use_decl
+        end
+
         # `unsafe module Name { ... }` marks an UnsafeSmartContract -- the
         # asm-escape-hatch base class. Plain `module Name { ... }` infers
         # SmartContract / StatefulSmartContract structurally as before.
@@ -549,18 +560,10 @@ module RunarCompiler
         contract_name = name_tok.value
         expect(TOK_LBRACE)
 
-        # Skip use declarations
-        while check_ident("use")
-          advance
-          while !check(TOK_SEMICOLON) && !check(TOK_EOF)
-            advance
-          end
-          match_tok(TOK_SEMICOLON)
-        end
-
         parent_class = is_unsafe ? "UnsafeSmartContract" : "SmartContract"
         properties = []
         methods = []
+        unknown_end = nil # where the last run of unknown tokens ended
 
         while !check(TOK_RBRACE) && !check(TOK_EOF)
           # N-093: attributes before a function (`#[sighash(...)]`). Anything
@@ -582,6 +585,8 @@ module RunarCompiler
             unless saw_struct
               saw_struct = true
               ctor_loc = kind_loc
+            else
+              @errors << Frontend.lex_error(MOVE_SECOND_STRUCT, @file_name, kind_loc.line, kind_loc.column)
             end
 
             # Struct name (skip, should match module name)
@@ -654,11 +659,19 @@ module RunarCompiler
             method, has_mut_recv = parse_function_with_mut(attrs)
             parent_class = "StatefulSmartContract" if has_mut_recv && !is_unsafe
             methods << method
+          elsif check_ident("use")
+            skip_use_decl
           else
-            advance # skip unknown
+            # F-0424: one error for a run of unknown tokens.
+            if @pos != unknown_end
+              @errors << Frontend.lex_error(MOVE_UNKNOWN_ITEM, @file_name, peek.line, peek.col)
+            end
+            advance
+            unknown_end = @pos
           end
         end
         expect(TOK_RBRACE)
+        @errors << Frontend.lex_error(OUTSIDE_CONTRACT, @file_name, peek.line, peek.col) unless check(TOK_EOF)
 
         # Determine parent class from property mutability (skipped for the
         # explicit `unsafe module` spelling, which is authoritative).
@@ -840,11 +853,6 @@ module RunarCompiler
         if check_ident("public")
           advance
           visibility = "public"
-        end
-
-        # Optional "entry" or "friend"
-        if check(TOK_IDENT) && (peek.value == "entry" || peek.value == "friend")
-          advance
         end
 
         expect_ident("fun")
