@@ -3,11 +3,11 @@
   "entries": [
     {
       "path": "packages/runar-py/runar/sdk/local_signer.py",
-      "reason": "byte-neutral (F-0074, F-0226, F-0332, F-0321): the network option only picks the get_address version byte (default mainnet unchanged, signing untouched); private keys outside [1, n-1] and non-int/negative/out-of-range input indices are refused; the fallback's private raw-tx parser is replaced by the shared oppushtx._parse_raw_tx, which returns the same fields in the same shape and additionally refuses trailing bytes. Byte-identity of the signing preimage is evidenced by conformance/sdk-bip143/fixtures.json, replayed through LocalSigner's fallback backend (and its bsv backend where bsv-sdk is installed) by packages/runar-py/tests/test_bip143_interop.py; the fixture did not move because no preimage byte did",
-      "date": "2026-12-20",
-      "expires": "2027-06-18",
-      "sha256": "d51a2000f1faa99d14e7ce824b1e19a10854e30da81d21a6e1b7c21101978974",
-      "reviewer": "fix-session: wiregate (independent review: remediation/reviews/wiregate-analysis.md)"
+      "reason": "refuse-only (F-0451): the 64-hex-digit check on the private key is split out of `_parse_private_key` into `_check_private_key_hex` and now also runs before the bsv-sdk backend (which used to take whitespace via `bytes.fromhex`); a key of exactly 64 hex digits reaches the backend unchanged and no signing, sighash or address line changed, so no pinned byte can move. Evidenced by conformance/sdk-bip143/fixtures.json replayed by packages/runar-py/tests/test_bip143_interop.py, and by old-vs-new LocalSigner giving identical public key, address and signature on both backends. || PREVIOUS: byte-neutral (F-0074, F-0226, F-0332, F-0321): the network option only picks the get_address version byte (default mainnet unchanged, signing untouched); private keys outside [1, n-1] and non-int/negative/out-of-range input indices are refused; the fallback's private raw-tx parser is replaced by the shared oppushtx._parse_raw_tx, which returns the same fields in the same shape and additionally refuses trailing bytes. Byte-identity of the signing preimage is evidenced by conformance/sdk-bip143/fixtures.json, replayed through LocalSigner's fallback backend (and its bsv backend where bsv-sdk is installed) by packages/runar-py/tests/test_bip143_interop.py; the fixture did not move because no preimage byte did",
+      "date": "2026-12-26",
+      "expires": "2027-06-24",
+      "sha256": "da2205d84d7c5f69c03acad60f526fe828b31fb7f6606d4d666238fe4d775c90",
+      "reviewer": "fix-session: sdkmed (independent review: remediation/reviews/group-sdkmed.md, Fable)"
     },
     {
       "path": "packages/runar-rb/lib/runar/sdk/bip143.rb",
