@@ -163,6 +163,16 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 				if got.Sighash != want.LegacySighash {
 					t.Errorf("artifact without the field: sighash %s, want %s", got.Sighash, want.LegacySighash)
 				}
+				if strings.HasPrefix(name, "sigFirst") {
+					// The spend that worked before the field still goes out as it was.
+					old, oldP, oldS := setup(false)
+					if _, _, err := old.Call(want.Method, args, oldP, oldS, opts); err != nil {
+						t.Fatal(err)
+					}
+					if len(oldP.seen) != 1 || oldP.seen[0] != want.BroadcastTxHex {
+						t.Errorf("artifact without the field: call broadcast %v", oldP.seen)
+					}
+				}
 			}
 		})
 	}

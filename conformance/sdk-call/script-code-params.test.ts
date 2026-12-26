@@ -70,6 +70,18 @@ describe('scriptCodeParams: the cross-SDK call vector', () => {
     expect((await contract.prepareCall('spend', [sig, sig, null], options)).sigIndices).toEqual([]);
   });
 
+  it('call still spends SigThenPre with an artifact without the field', async () => {
+    const { artifact, contractUtxo } = vector.contracts.SigThenPre!;
+    const { scriptCodeParams: _dropped, ...old } = artifact as Record<string, unknown>;
+    const provider = new MockProvider('testnet');
+    provider.addContractUtxo(contractUtxo.script, contractUtxo);
+    const contract = RunarContract.fromUtxo(old as never, contractUtxo);
+    contract.connect(provider, new LocalSigner(vector.privKeyHex));
+    const options = { terminalOutputs: [{ scriptHex: `76a914${'11'.repeat(20)}88ac`, satoshis: 1_000 }] };
+    await contract.call('spend', [null, null], options);
+    expect(provider.getBroadcastedTxs()).toEqual([vector.cases.sigFirst!.broadcastTxHex]);
+  });
+
   for (const [name, c] of Object.entries(vector.cases).filter(([, c]) => !c.refused)) {
     const contractUtxo = vector.contracts[c.contract]!.contractUtxo;
     const prevouts = c.funded ? [contractUtxo, vector.fundingUtxo] : [contractUtxo];

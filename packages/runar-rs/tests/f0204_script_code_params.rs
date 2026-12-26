@@ -108,6 +108,12 @@ fn f0204_matches_the_shared_vector() {
             let (mut old, mut provider, signer) = setup(&vector, case, false);
             let prepared = old.prepare_call(method, &args, &mut provider, &signer, options.as_ref()).unwrap();
             assert_eq!(prepared.sighash, legacy, "{name}: artifact without the field");
+            if name.starts_with("sigFirst") {
+                // The spend that worked before the field still goes out as it was.
+                let (mut old, mut provider, signer) = setup(&vector, case, false);
+                old.call(method, &args, &mut provider, &signer, options.as_ref()).unwrap();
+                assert_eq!(provider.get_broadcasted_txs(), &broadcast, "{name}: call without the field");
+            }
         }
     }
 }

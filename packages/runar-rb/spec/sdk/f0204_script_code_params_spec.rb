@@ -90,6 +90,14 @@ RSpec.describe Runar::SDK::RunarContract do
           expect(old.prepare_call(want['method'], want['args'], nil, nil, options).sighash).to eq(want['legacySighash'])
         end
       end
+
+      if name.start_with?('sigFirst')
+        it 'call still works for an artifact without the field' do
+          old = setup_contract(entry, funding, with_field: false)
+          old.call(want['method'], want['args'], nil, nil, options)
+          expect(sent).to eq([want.fetch('broadcastTxHex')])
+        end
+      end
     end
   end
 

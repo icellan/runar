@@ -97,6 +97,11 @@ def test_an_artifact_without_the_field_behaves_as_before(name):
     contract, provider, signer, options, _ = _setup(want, with_field=False)
     prepared = contract.prepare_call(want['method'], want['args'], provider, signer, options)
     assert prepared.sighash == want['legacySighash']
+    if name.startswith('sigFirst'):
+        # The spend that worked before the field still goes out as it was.
+        contract, provider, signer, options, sent = _setup(want, with_field=False)
+        contract.call(want['method'], want['args'], provider, signer, options)
+        assert sent == [want['broadcastTxHex']]
 
 
 def test_signatures_passed_by_the_caller_need_no_single_digest():
