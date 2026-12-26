@@ -3,10 +3,10 @@ package compiler
 import "testing"
 
 // A source whose if arms are a property write and a call to a private method.
-// Lowering gives both arms the same temporary names, so in the method as a whole
-// the name of the call's `@this` object is also a value's. The --ir rule S4 (ir/ref_scope.go)
-// refuses that; this compiler also ran the rule on its own frontend's output and
-// refused the contract, which the other six compile.
+// Lowering gives both arms the same temporary names, so the name of the call's
+// `@this` object is also a value's in the other arm. This compiler runs the --ir
+// rules on its own frontend's output, and S4 (ir/ref_scope.go) refused the
+// contract, which the other six compile, until it looked at each arm on its own.
 //
 // Proves: the contract compiles from source. Does not prove what its script does.
 func TestSourceMethodCallObjectNameReusedInSiblingArm(t *testing.T) {
