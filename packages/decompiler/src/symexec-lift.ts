@@ -309,6 +309,11 @@ export function liftStraightLine(
   // disassembler).
   const slotsByOffset = new Map<number, number>();
   for (const slot of opts.constructorSlots ?? []) {
+    // paramIndex becomes part of a property name in the source. The artifact is
+    // untrusted JSON, so it may not be the number its type says.
+    if (!Number.isSafeInteger(slot.paramIndex) || slot.paramIndex < 0) {
+      return failOther('a constructor slot index is not a non-negative integer');
+    }
     slotsByOffset.set(slot.byteOffset, slot.paramIndex);
   }
 

@@ -17,7 +17,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { compile } from 'runar-compiler';
 import { hexToBytes } from 'runar-testing';
-import { decompile, verifyDecompilation } from '../src/index.js';
+import {
+  decompile, disassemble, liftMultiMethod, liftStraightLine, splitMethods, verifyDecompilation,
+} from '../src/index.js';
 import { loadTimeCodeError } from '../src/verify.js';
 
 const SRC = `
@@ -129,6 +131,12 @@ class Lock extends SmartContract {
       expect(res.source).not.toContain('PWNED');
       expect(res.recoveryPath).toBe('raw_script');
       expect(res.ok).toBe(true);
+
+      // Both lifters are exported and take slots without decompile() around them.
+      const constructorSlots = lock.constructorSlots!.map((slot) => ({ ...slot, paramIndex: index as any }));
+      const { methods } = splitMethods(disassemble(hexToBytes(lock.script)));
+      expect(liftStraightLine(methods[0]!.ops, { constructorSlots }).ok).toBe(false);
+      expect(liftMultiMethod(methods, { constructorSlots }).ok).toBe(false);
     });
   }
 });
