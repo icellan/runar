@@ -128,6 +128,7 @@ public final class JavaParser {
         if (loneCr != null) {
             throw new ParseException(loneCr);
         }
+        refuseUnicodeEscape(source);
         // F-213: measure (A) is recomputed over javac's tree (javac's parser
         // cannot be instrumented) BEFORE the converter recurses into it;
         // measure (B) runs on the converted contract. A StackOverflowError
@@ -140,6 +141,29 @@ public final class JavaParser {
             refuseExtraTopLevelDeclarations(classTree, filename, unit);
             return convertClass(classTree, filename, unit);
         }, ParseException::new);
+    }
+
+    /**
+     * Refuses a Unicode escape anywhere in the source, on the raw text and before
+     * javac sees it. javac turns one into its character before it looks for
+     * comments, strings or tokens, and none of the six other tiers' lexers does:
+     * an escaped line feed after {@code //} was code here and a comment there. A
+     * backslash starts one only if an even number of backslashes stands directly
+     * before it (JLS 3.3). Line is 1 + the number of {@code \n} before it; column
+     * is 1 + the UTF-8 bytes between the last {@code \n} and it.
+     */
+    private static void refuseUnicodeEscape(String source) {
+        for (int i = source.indexOf('\\'); i >= 0; i = source.indexOf('\\', i + 1)) {
+            if (source.startsWith("\\", i + 1)) {
+                i++;
+            } else if (source.startsWith("u", i + 1)) {
+                String before = source.substring(0, i);
+                long line = 1 + before.chars().filter(c -> c == '\n').count();
+                int col = before.substring(before.lastIndexOf('\n') + 1).getBytes(StandardCharsets.UTF_8).length + 1;
+                throw new ParseException("unicode escape (\\u) at line " + line + ", column " + col
+                    + " is not allowed in a .runar.java source file; write the character itself");
+            }
+        }
     }
 
     // ---------------------------------------------------------------
@@ -218,7 +242,9 @@ public final class JavaParser {
         }
         // N-407: javac takes Unicode letters into identifiers; the TS
         // reference (01-parse-java.ts) refuses every non-ASCII character
-        // outside a comment or a literal as an unexpected character.
+        // outside a comment or a literal as an unexpected character. So it does
+        // with a control character, which javac skips inside a name (NUL, DEL)
+        // or reads as the end of the file (SUB).
         List<String> nonAscii = nonAsciiOutsideLiterals(source, filename);
         if (!nonAscii.isEmpty()) {
             throw new ParseException(String.join("\n  ", nonAscii));
@@ -1532,9 +1558,9 @@ public final class JavaParser {
      * N-407: {@code file:line:col: Unexpected character '<c>'} (0-based raw
      * character column, as {@link #javacDiagnosticLocation}) for every
      * non-ASCII character outside a comment, a string or text block, or a
-     * char literal. Only reached once javac accepted the source, so those
-     * constructs are well formed. Java's backslash-u Unicode escapes are not
-     * decoded here.
+     * char literal, and every control character other than a tab or a line
+     * break. Only reached once javac accepted the source, so those constructs
+     * are well formed (up to a SUB, where javac stops reading).
      */
     private static List<String> nonAsciiOutsideLiterals(String source, String filename) {
         List<String> out = new ArrayList<>();
@@ -1576,7 +1602,7 @@ public final class JavaParser {
             if (c == '\n') {
                 line++;
                 lineStart = i + 1;
-            } else if (c >= 0x80) {
+            } else if (c >= 0x7f || (c < 0x20 && c != '\t' && c != '\r')) {
                 int cp = source.codePointAt(i);
                 out.add(filename + ":" + line + ":" + (i - lineStart) + ": Unexpected character '"
                     + new String(Character.toChars(cp)) + "'");

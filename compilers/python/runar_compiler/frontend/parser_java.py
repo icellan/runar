@@ -26,6 +26,8 @@ divergence. The parser is only ever invoked for .runar.java inputs by
 
 from __future__ import annotations
 
+import re
+
 from runar_compiler.frontend.diagnostic import declared_return_type  # D12 FE-F4
 
 from runar_compiler.frontend.ast_nodes import (
@@ -2069,6 +2071,29 @@ def _compare_to_receiver_arg(e: Expression):
 # ---------------------------------------------------------------------------
 
 
+# javac turns `\uXXXX` into its character before it looks for comments, strings
+# or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+# after `//` was code in the Java tier and a comment in the other six. Every tier
+# refuses such an escape anywhere in the source, on the raw text. A backslash
+# starts one only if an even number of backslashes stands directly before it.
+# Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+# the last `\n` and it.
+_UNICODE_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*(\\)u")
+
+
+def _unicode_escape_message(source: str) -> str | None:
+    m = _UNICODE_ESCAPE.search(source)
+    if m is None:
+        return None
+    i = m.start(1)
+    line = 1 + source.count("\n", 0, i)
+    col = len(source[source.rfind("\n", 0, i) + 1:i].encode("utf-8", "surrogatepass")) + 1
+    return (
+        f"unicode escape (\\u) at line {line}, column {col} is not allowed in a .runar.java "
+        "source file; write the character itself"
+    )
+
+
 def parse_java(source: str, file_name: str) -> ParseResult:
     """F-011: run the parser below and keep its tokenizer's diagnostics."""
     # DoS-bound size guard, enforced at every exported parser entry, not
@@ -2080,6 +2105,9 @@ def parse_java(source: str, file_name: str) -> ParseResult:
     lone_cr = lone_cr_guard_result(source)
     if lone_cr is not None:
         return lone_cr
+    escape = _unicode_escape_message(source)
+    if escape is not None:
+        return ParseResult(errors=[Diagnostic(message=escape, severity=Severity.ERROR)])
     lex: list = []
     return with_lex_errors(
         with_nesting_limit(file_name, lambda: _parse_java_tokens(source, file_name, lex)), lex

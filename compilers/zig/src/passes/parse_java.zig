@@ -87,6 +87,28 @@ pub const ParseResult = struct {
     errors: [][]const u8,
 };
 
+/// Used only when the positioned message runs out of memory.
+var unicode_escape_fallback = [_][]const u8{"unicode escape (\\u) is not allowed in a .runar.java source file; write the character itself"};
+
+/// javac turns `\uXXXX` into its character before it looks for comments, strings
+/// or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+/// after `//` was code in the Java tier and a comment in the other six. Every tier
+/// refuses such an escape anywhere in the source, on the raw text. A backslash
+/// starts one only if an even number of backslashes stands directly before it.
+/// Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+/// the last `\n` and it.
+/// Returns the offset of the first one, or null.
+fn unicodeEscape(source: []const u8) ?usize {
+    var i: usize = 0;
+    while (i + 1 < source.len) : (i += 1) {
+        if (source[i] != '\\') continue;
+        if (source[i + 1] == '\\') {
+            i += 1;
+        } else if (source[i + 1] == 'u') return i;
+    }
+    return null;
+}
+
 pub fn parseJava(allocator: Allocator, source: []const u8, file_name: []const u8) ParseResult {
     // DoS-bound size guard, enforced at every exported parser entry,
     // not just runPipeline's Pass 0. N-136.
@@ -95,6 +117,14 @@ pub fn parseJava(allocator: Allocator, source: []const u8, file_name: []const u8
     }
     // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
     if (input_limits.loneCrGuardErrors(allocator, source)) |errs| {
+        return .{ .contract = null, .errors = errs };
+    }
+    if (unicodeEscape(source)) |i| {
+        const line = 1 + std.mem.count(u8, source[0..i], "\n");
+        const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..i], '\n')) |p| p + 1 else 0;
+        const text = std.fmt.allocPrint(allocator, "unicode escape (\\u) at line {d}, column {d} is not allowed in a .runar.java source file; write the character itself", .{ line, i - line_start + 1 }) catch return .{ .contract = null, .errors = unicode_escape_fallback[0..] };
+        const errs = allocator.alloc([]const u8, 1) catch return .{ .contract = null, .errors = unicode_escape_fallback[0..] };
+        errs[0] = text;
         return .{ .contract = null, .errors = errs };
     }
     var parser = Parser.init(allocator, source, file_name);

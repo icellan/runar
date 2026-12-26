@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"bytes"
 	"fmt"
 	"math/big"
 	"strings"
@@ -42,7 +43,36 @@ func ParseJava(source []byte, fileName string) *ParseResult {
 	if res := loneCRGuardResult(source); res != nil {
 		return res
 	}
+	if msg := javaUnicodeEscapeMessage(source); msg != "" {
+		return directiveGuardResult(msg)
+	}
 	return withNestingLimit(func() *ParseResult { return parseJavaSurface(source, fileName) })
+}
+
+// javaUnicodeEscapeMessage: javac turns `\uXXXX` into its character before it looks for comments, strings
+// or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+// after `//` was code in the Java tier and a comment in the other six. Every tier
+// refuses such an escape anywhere in the source, on the raw text. A backslash
+// starts one only if an even number of backslashes stands directly before it.
+// Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+// the last `\n` and it.
+// "" when there is none.
+func javaUnicodeEscapeMessage(source []byte) string {
+	for i := 0; i+1 < len(source); i++ {
+		if source[i] != '\\' {
+			continue
+		}
+		if source[i+1] == '\\' {
+			i++
+			continue
+		}
+		if source[i+1] == 'u' {
+			line := 1 + bytes.Count(source[:i], []byte("\n"))
+			col := i - bytes.LastIndexByte(source[:i], '\n')
+			return fmt.Sprintf(`unicode escape (\u) at line %d, column %d is not allowed in a .runar.java source file; write the character itself`, line, col)
+		}
+	}
+	return ""
 }
 
 func parseJavaSurface(source []byte, fileName string) *ParseResult {

@@ -2035,6 +2035,31 @@ function syntheticConstructor(properties: PropertyNode[], file: string): MethodN
 // Public API
 // ---------------------------------------------------------------------------
 
+/**
+ * javac turns `\uXXXX` into its character before it looks for comments, strings
+ * or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+ * after `//` was code in the Java tier and a comment in the other six. Every tier
+ * refuses such an escape anywhere in the source, on the raw text. A backslash
+ * starts one only if an even number of backslashes stands directly before it.
+ * Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+ * the last `\n` and it.
+ */
+function unicodeEscapeError(source: string, file: string): CompilerDiagnostic | null {
+  for (let i = source.indexOf('\\'); i >= 0; i = source.indexOf('\\', i + 1)) {
+    if (source[i + 1] === '\\') { i++; continue; }
+    if (source[i + 1] !== 'u') continue;
+    const before = source.slice(0, i);
+    const line = before.split('\n').length;
+    const column = Buffer.byteLength(before.slice(before.lastIndexOf('\n') + 1), 'utf8');
+    return makeDiagnostic(
+      `unicode escape (\\u) at line ${line}, column ${column + 1} is not allowed in a .runar.java source file; write the character itself`,
+      'error',
+      { file, line, column },
+    );
+  }
+  return null;
+}
+
 export function parseJavaSource(source: string, fileName?: string): ParseResult {
   // R-146: this function is exported from the package index, so the
   // dispatcher's size guard has to be here too — see ./source-limits.ts.
@@ -2043,6 +2068,8 @@ export function parseJavaSource(source: string, fileName?: string): ParseResult 
   // X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
   const loneCr = loneCarriageReturnResult(source, file);
   if (loneCr) return loneCr;
+  const escape = unicodeEscapeError(source, file);
+  if (escape) return { contract: null, errors: [escape] };
   const errors: CompilerDiagnostic[] = [];
   const tokens = tokenize(source, file, errors);
   const parser = new JavaParser(tokens, file, errors);

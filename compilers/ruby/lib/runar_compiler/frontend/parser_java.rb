@@ -2136,11 +2136,32 @@ module RunarCompiler
       # X-0007: the dispatcher's lone-CR refusal, here too for the same reason.
       lone_cr = RunarCompiler::Frontend::InputLimits.lone_cr_guard_result(source)
       return lone_cr unless lone_cr.nil?
+      escape = unicode_escape_message(source)
+      return ParseResult.new(errors: [Diagnostic.new(message: escape, severity: Severity::ERROR)]) if escape
 
       lex = []
       Frontend.with_lex_errors(
         InputLimits.with_nesting_limit(file_name) { _parse_java_tokens(source, file_name, lex) }, lex
       )
+    end
+
+    # javac turns `\uXXXX` into its character before it looks for comments, strings
+    # or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+    # after `//` was code in the Java tier and a comment in the other six. Every tier
+    # refuses such an escape anywhere in the source, on the raw text. A backslash
+    # starts one only if an even number of backslashes stands directly before it.
+    # Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+    # the last `\n` and it.
+    # Nil when there is none.
+    def self.unicode_escape_message(source)
+      bytes = source.b
+      m = /(?<!\\)(?:\\\\)*(\\)u/n.match(bytes)
+      return nil if m.nil?
+
+      before = bytes[0, m.begin(1)]
+      line = 1 + before.count("\n")
+      col = before.bytesize - ((before.rindex("\n") || -1) + 1) + 1
+      "unicode escape (\\u) at line #{line}, column #{col} is not allowed in a .runar.java source file; write the character itself"
     end
 
     def self._parse_java_tokens(source, file_name, lex)

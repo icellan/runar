@@ -84,10 +84,40 @@ pub fn parse_java(source: &str, file_name: Option<&str>) -> ParseResult {
     if let Some(r) = super::parser::lone_cr_guard_result(source) {
         return r;
     }
+    if let Some(msg) = unicode_escape_message(source) {
+        return ParseResult { contract: None, errors: vec![Diagnostic::error(msg, None)], source_size_err: None };
+    }
     // F-213: the parse runs on its own stack segment, so its bounded
     // recursion fits whatever stack the caller runs on (a 2 MiB thread,
     // a debug build).
     super::input_limits::run_on_parse_stack(|| parse_java_on_parse_stack(source, file_name))
+}
+
+/// javac turns `\uXXXX` into its character before it looks for comments, strings
+/// or tokens, and no hand-written `.runar.java` lexer does. An escaped line feed
+/// after `//` was code in the Java tier and a comment in the other six. Every tier
+/// refuses such an escape anywhere in the source, on the raw text. A backslash
+/// starts one only if an even number of backslashes stands directly before it.
+/// Line is 1 + the number of `\n` before it; column is 1 + the UTF-8 bytes between
+/// the last `\n` and it.
+fn unicode_escape_message(source: &str) -> Option<String> {
+    let b = source.as_bytes();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        match (b[i], b[i + 1]) {
+            (b'\\', b'\\') => i += 1,
+            (b'\\', b'u') => {
+                let line = 1 + b[..i].iter().filter(|&&c| c == b'\n').count();
+                let col = i - b[..i].iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1) + 1;
+                return Some(format!(
+                    "unicode escape (\\u) at line {line}, column {col} is not allowed in a .runar.java source file; write the character itself"
+                ));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The body of [`parse_java`], on the parse stack segment.
@@ -3823,6 +3853,34 @@ mod tests {
         }
     }
 
+    /// javac decodes a unicode escape before it reads comments; this lexer does
+    /// not. An escape is refused at its position in the raw text; an even run of
+    /// backslashes and a capital U are left alone. The other tiers:
+    /// conformance/negatives/java-unicode-escape-parity.test.ts.
+    #[test]
+    fn unicode_escape_is_refused() {
+        for (src, line, col) in [
+            (r"\u0041", 1, 1),
+            ("a\n// é\\u000a", 2, 6),
+            (r"// \\\u000a", 1, 6),
+            (r#""\uu0022""#, 1, 2),
+            (r"// c:\users", 1, 6),
+        ] {
+            let r = parse_java(src, Some("P.runar.java"));
+            let got: Vec<&str> = r.errors.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(
+                got,
+                [format!("unicode escape (\\u) at line {line}, column {col} is not allowed in a .runar.java source file; write the character itself")],
+                "{src}"
+            );
+            assert!(r.contract.is_none());
+        }
+        for src in [r"// \\u000a", r"// \\\\u000a", r"// \U000a", r"/* \*/", r"\"] {
+            let r = parse_java(src, Some("P.runar.java"));
+            assert!(!r.errors.iter().any(|d| d.message.contains("unicode escape")), "{src}: {:?}", r.errors);
+        }
+    }
+
     /// F-0458: the string is one optional sign and ASCII digits of the radix.
     /// This tier dropped every `_` before it read the digits.
     #[test]
@@ -3843,7 +3901,6 @@ mod tests {
             r#""f_f", 16"#,
             r#""١٢""#,
             r#""１２", 16"#,
-            r#""\u0031", 36"#,
             r#""\b1", 16"#,
         ] {
             let r = f0135_parse(arg);

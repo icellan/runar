@@ -93,11 +93,6 @@ const REFUSED = [
   '"\u0661\u0662"', // Arabic-Indic 12
   '"\uff11\uff12", 16', // full-width 12
   // Escapes, as they stand in the source file.
-  '"\\u0031", 36',
-  '"\\u0031\\u0036", 36',
-  '"\\u0031\\u0036"',
-  '"\\u005a", 36',
-  '"\\u0031", 31',
   '"\\061"',
   '"\\101", 16',
   '"\\b1", 16',
@@ -106,7 +101,18 @@ const REFUSED = [
 ];
 
 /** Refused by every tier, each with its own diagnostic: not one plain literal. */
-const REFUSED_FORMS = ['"\\x41", 36', '"1" + "6"', '"""\n        16"""', '("16")'];
+const REFUSED_FORMS = [
+  '"\\x41", 36',
+  '"1" + "6"',
+  '"""\n        16"""',
+  '("16")',
+  // Refused by the source guard (java-unicode-escape-parity.test.ts).
+  '"\\u0031", 36',
+  '"\\u0031\\u0036", 36',
+  '"\\u0031\\u0036"',
+  '"\\u005a", 36',
+  '"\\u0031", 31',
+];
 
 const REFUSED_HEX = ['"\\b1"', '"\\fa"', '"\\u0061b"', '"\\101a"', '"a" + "b"', '"""\n        ab"""'];
 

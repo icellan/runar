@@ -32,7 +32,6 @@ func TestF0458_JavaBigIntegerStringIsSignAndDigits(t *testing.T) {
 		`"f_f", 16`,
 		`"١٢"`,
 		`"１２", 16`,
-		`"\u0031", 36`,
 		`"\b1", 16`,
 	} {
 		res := f0757Parse(t, args)

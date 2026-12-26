@@ -41,7 +41,6 @@ class TestF0458JavaBigIntegerDigits < Minitest::Test
     '"f_f", 16',
     "\"\u0661\u0662\"",
     "\"\uff11\uff12\", 16",
-    '"\\u0031", 36',
     '"\\b1", 16',
   ].freeze
 
