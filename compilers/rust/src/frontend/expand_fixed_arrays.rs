@@ -84,7 +84,9 @@ pub fn expand_fixed_arrays(contract: &ContractNode) -> ExpandResult {
         };
     }
 
+    ctx.in_constructor = true;
     let new_constructor = ctx.rewrite_method(&contract.constructor);
+    ctx.in_constructor = false;
     let new_methods: Vec<MethodNode> = contract
         .methods
         .iter()
@@ -196,6 +198,8 @@ struct ExpandContext<'a> {
     /// synthetic name (e.g. `Grid__0`).
     synthetic_arrays: HashMap<String, ArrayMeta>,
     temp_counter: usize,
+    /// True while the constructor body is being rewritten.
+    in_constructor: bool,
     /// Location of the statement currently being rewritten (R-137).
     ///
     /// `rewrite_index_access` and the increment-as-value refusal take no
@@ -225,6 +229,7 @@ impl<'a> ExpandContext<'a> {
             array_map: HashMap::new(),
             synthetic_arrays: HashMap::new(),
             temp_counter: 0,
+            in_constructor: false,
             current_stmt_loc: None,
             order_effect: false,
             order_read: false,
@@ -677,6 +682,23 @@ impl<'a> ExpandContext<'a> {
                 source_location: loc,
             });
             return out;
+        }
+
+        // A write to the array itself (`this.a = <array>`) names a property that no
+        // longer exists after this pass. Out of a conditional it reached codegen and
+        // was dropped, together with the continuation when it was the method's only
+        // state write. The constructor body is not compiled, so it is left alone.
+        if let Expression::PropertyAccess { property, .. } = &target {
+            if !self.in_constructor && self.array_map.contains_key(property) {
+                self.errors.push(Diagnostic::error(
+                    format!(
+                        "cannot reassign entire FixedArray property '{}' (only element writes are supported)",
+                        property
+                    ),
+                    Some(loc.clone()),
+                ));
+                return vec![stmt.clone()];
+            }
         }
 
         // Statement-form dispatch for `target = self.board[idx]`.

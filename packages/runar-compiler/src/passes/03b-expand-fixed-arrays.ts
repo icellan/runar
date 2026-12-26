@@ -133,7 +133,9 @@ export function expandFixedArrays(contract: ContractNode): ExpandFixedArraysResu
     return { contract, errors: ctx.errors };
   }
 
+  ctx.inConstructor = true;
   const newConstructor = ctx.rewriteMethod(contract.constructor);
+  ctx.inConstructor = false;
   const newMethods = contract.methods.map(m => ctx.rewriteMethod(m));
 
   if (ctx.errors.length > 0) {
@@ -235,6 +237,9 @@ class ExpandContext {
    * scalars — they are resolved during recursive rewriting.
    */
   readonly syntheticArrays: Map<string, ArrayMeta> = new Map();
+
+  /** True while the constructor body is being rewritten. */
+  inConstructor = false;
 
   /** Monotonic counter for fresh hoisted temp names. */
   private tempCounter = 0;
@@ -676,6 +681,23 @@ class ExpandContext {
           value: newValue,
         },
       ];
+    }
+
+    // A write to the array itself (`this.a = <array>`) names a property that no
+    // longer exists after this pass. Out of a conditional it reached codegen and
+    // was dropped, together with the continuation when it was the method's only
+    // state write. The constructor body is not compiled, so it is left alone.
+    if (
+      !this.inConstructor &&
+      stmt.target.kind === 'property_access' &&
+      this.arrayMap.has(stmt.target.property)
+    ) {
+      this.errors.push(makeDiagnostic(
+        `cannot reassign entire FixedArray property '${stmt.target.property}' (only element writes are supported)`,
+        'error',
+        stmt.sourceLocation,
+      ));
+      return [stmt];
     }
 
     // Statement-form dispatch for `target = this.board[i]` where target is

@@ -338,6 +338,10 @@ Indexing a `ByteString` has no defined meaning. The compilers do not yet refuse 
 - Nested literal-index chains are supported: `this.grid[0][1]` lowers
   to a direct access on `grid__0__1`. Runtime indexing on a nested
   `FixedArray` is not supported in v1 and is a compile error.
+- Only elements are writable. In a method, assigning the property as a whole
+  (`this.arr = [a, b]`, `this.arr = c ? [a, b] : [d, e]`, `this.arr =
+  this.other`) or a whole sub-array (`this.grid[0] = [a, b]`) is a compile
+  error; write each element.
 
 **Internal lowering.** The `expand-fixed-arrays` pass rewrites every
 `FixedArray` property into `N` scalar sibling properties

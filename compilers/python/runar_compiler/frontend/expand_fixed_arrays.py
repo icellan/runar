@@ -187,7 +187,9 @@ def expand_fixed_arrays(contract: ContractNode) -> ExpandFixedArraysResult:
     if ctx.errors:
         return ExpandFixedArraysResult(contract=contract, errors=ctx.errors)
 
+    ctx.in_constructor = True
     new_constructor = ctx.rewrite_method(contract.constructor)
+    ctx.in_constructor = False
     new_methods = [ctx.rewrite_method(m) for m in contract.methods]
 
     if ctx.errors:
@@ -227,6 +229,8 @@ class _ExpandContext:
     synthetic_scalars: dict[str, TypeNode] = field(default_factory=dict)
     synthetic_arrays: dict[str, _ArrayMeta] = field(default_factory=dict)
     _temp_counter: int = 0
+    # True while the constructor body is being rewritten.
+    in_constructor: bool = False
     # N-048: evaluation-order state for the statement being rewritten. A
     # computed index is hoisted to a ``const __idx_K`` in front of its whole
     # statement, which is only sound when nothing the statement evaluates
@@ -572,6 +576,22 @@ class _ExpandContext:
                     value=new_value,
                 ),
             ]
+
+        # A write to the array itself (`this.a = <array>`) names a property that no
+        # longer exists after this pass. Out of a conditional it reached codegen and
+        # was dropped, together with the continuation when it was the method's only
+        # state write. The constructor body is not compiled, so it is left alone.
+        if (
+            not self.in_constructor
+            and isinstance(stmt.target, PropertyAccessExpr)
+            and stmt.target.property in self.array_map
+        ):
+            self._add_error(
+                f"cannot reassign entire FixedArray property '{stmt.target.property}' "
+                "(only element writes are supported)",
+                stmt.source_location,
+            )
+            return [stmt]
 
         # Statement-form dispatch for `target = self.board[i]`.
         if isinstance(stmt.target, (Identifier, PropertyAccessExpr)):
