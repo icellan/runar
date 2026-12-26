@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import runar.integration.helpers.ContractCompiler;
 import runar.integration.helpers.IntegrationBase;
 import runar.integration.helpers.IntegrationWallet;
+import runar.integration.helpers.NodeRejection;
 import runar.integration.helpers.RpcProvider;
 import runar.lang.runtime.MockCrypto;
 import runar.lang.sdk.RunarArtifact;
@@ -53,6 +54,25 @@ class Blake3IntegrationTest extends IntegrationBase {
             "verifyHash", List.of(msgHex), null, provider, wallet.signer()
         );
         assertNotNull(out.txid());
+    }
+
+    @Test
+    @DisplayName("spend: the node rejects a digest one bit off and accepts the right one")
+    void wrongDigestRejected() {
+        RunarArtifact a = ContractCompiler.compileRelative(SOURCE);
+        RpcProvider provider = new RpcProvider(rpc);
+        IntegrationWallet wallet = IntegrationWallet.createFunded(rpc, 1.0);
+
+        String good = MockCrypto.blake3Hash(ByteString.fromHex(hexAscii("abc"))).toHex();
+        String bad = String.format("%02x", Integer.parseInt(good.substring(0, 2), 16) ^ 1) + good.substring(2);
+        NodeRejection.assertOnlyChangeRejected(provider, bad, good,
+            digest -> {
+                RunarContract contract = new RunarContract(a, List.of(digest));
+                contract.deploy(provider, wallet.signer(), 5_000L);
+                return contract;
+            },
+            contract -> contract.call(
+                "verifyHash", List.of(hexAscii("abc")), null, provider, wallet.signer()));
     }
 
     @Test
