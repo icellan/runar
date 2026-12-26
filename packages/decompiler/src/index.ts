@@ -110,6 +110,12 @@ export function decompile(target: Uint8Array | string, opts: DecompileOptions = 
     return decompileViaRawScript(bytes, opts);
   }
 
+  // A slot's paramIndex becomes part of a property name in the source. The
+  // artifact is untrusted JSON, so it may not be the number its type says.
+  if (opts.constructorSlots?.some(slot => !Number.isSafeInteger(slot.paramIndex) || slot.paramIndex < 0)) {
+    return decompileViaRawScript(bytes, opts);
+  }
+
   const db = opts.db ?? loadFingerprints();
   const ops = disassemble(bytes);
   const maxAttempts = opts.maxAttempts ?? 5;

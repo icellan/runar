@@ -101,6 +101,38 @@ describe('decompile() does not render code carried by artifact ANF', () => {
   }
 });
 
+// A slot's paramIndex names the recovered property (`prop0`), without any ANF.
+describe('decompile() does not render code carried by a constructor slot', () => {
+  // A ByteString slot: with another type a payload fails to re-compile anyway.
+  const lock = compile(`
+import { SmartContract, assert, ByteString, sha256 } from 'runar-lang';
+class Lock extends SmartContract {
+  readonly digest: ByteString;
+  constructor(digest: ByteString) { super(digest); this.digest = digest; }
+  public open(x: ByteString) { assert(sha256(x) === this.digest); }
+}
+`, { fileName: 'Lock.runar.ts' }).artifact!;
+  const recoverSlot = (paramIndex: any) =>
+    decompile(lock.script, {
+      constructorSlots: lock.constructorSlots!.map((slot) => ({ ...slot, paramIndex })),
+    });
+
+  it('control: a numeric index names the property', () => {
+    const res = recoverSlot(0);
+    expect(res.ok).toBe(true);
+    expect(res.source).toContain('readonly prop0');
+  });
+
+  for (const index of ['0 /* PWNED */', '0/*\nPWNED */', 'PWNED']) {
+    it(`refuses the index ${JSON.stringify(index)}`, () => {
+      const res = recoverSlot(index);
+      expect(res.source).not.toContain('PWNED');
+      expect(res.recoveryPath).toBe('raw_script');
+      expect(res.ok).toBe(true);
+    });
+  }
+});
+
 describe('verifyDecompilation refuses source that runs code when loaded', () => {
   const good = `import { SmartContract, assert } from 'runar-lang';
 export class C extends SmartContract {
