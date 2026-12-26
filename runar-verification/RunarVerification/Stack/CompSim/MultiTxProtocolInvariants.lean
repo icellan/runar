@@ -1297,7 +1297,7 @@ theorem ftPoolStep_send_of_compiled_accept
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtSendMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x41 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtSendMethod) true codePart
@@ -1371,7 +1371,7 @@ theorem ftPoolStep_transferFull_of_compiled_accept
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x41 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) true codePart
@@ -1449,7 +1449,7 @@ theorem ftPoolStep_transferSplit_of_compiled_accept
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x41 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtTransferMethod) true codePart
@@ -1543,7 +1543,7 @@ theorem ftPoolStep_merge_of_compileHexSafe_accept
       (shippedFungibleTokenContract tokenId).properties
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 65)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x41 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedFungibleTokenContract tokenId))
       (lowerStatefulMethodOf (shippedFungibleTokenContract tokenId) shippedFtMergeMethod) true codePart
@@ -1752,7 +1752,7 @@ theorem auctionBidStep_of_compiled_accept
       (shippedAuctionContract auctioneer deadline).properties
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionBidMethod) = true)
     (hFlag : pushTxFlagByte sp.flag = 67)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x43)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x43 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage ctx)))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedAuctionContract auctioneer deadline))
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionBidMethod) true codePart
@@ -1857,7 +1857,7 @@ theorem auctionLifecycle_close_after_k_bids
       (shippedAuctionContract auctioneer deadline).properties
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) = false)
     (hFlag : pushTxFlagByte spClose.flag = 65)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x41 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage closeCtx)))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedAuctionContract auctioneer deadline))
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) false codePart
@@ -1919,7 +1919,7 @@ theorem auctionLifecycle_close_at_zero_bids
       (shippedAuctionContract auctioneer deadline).properties
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) = false)
     (hFlag : pushTxFlagByte spClose.flag = 65)
-    (hEcdsa : EcdsaVerifySoundForAnyS ecdsaVerify 0x41)
+    (hEcdsa : EcdsaVerifySoundForTxHash ecdsaVerify 0x41 (ANF.Eval.Crypto.hash256 (TxContext.buildPreimage closeCtx)))
     (hTxBound : AuthBackendTxBound ecdsaVerify)
     (hEntry : StatefulEntryInv (lowerStatefulContract (shippedAuctionContract auctioneer deadline))
       (lowerStatefulMethodOf (shippedAuctionContract auctioneer deadline) shippedAuctionCloseMethod) false codePart

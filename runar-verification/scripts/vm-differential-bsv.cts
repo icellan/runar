@@ -375,6 +375,10 @@ const STRICT_V1_VECTORS: Vector[] = [
   { name: 'v1-multisig-nonmin-count-rejects', unlockHex: '', lockHex: '00000100ae', expectAccept: false },
   { name: 'v1-0notequal-size-nip-accepts', unlockHex: '', lockHex: '51928277', expectAccept: true },
   { name: 'v1-postgen-opreturn-state-accepts', unlockHex: '5553', lockHex: '93589c6a080102030405060708', expectAccept: true },
+  { name: 'v1-nonmin-push-0101-rejects', unlockHex: '', lockHex: '0101', expectAccept: false },
+  { name: 'v1-nonmin-push-4c0142-rejects', unlockHex: '', lockHex: '4c0142', expectAccept: false },
+  { name: 'v1-nonmin-push-unlock-0101-rejects', unlockHex: '0101', lockHex: '519c', expectAccept: false },
+  { name: 'v1-if-op2-bsv-accepts', unlockHex: '', lockHex: '52635168', expectAccept: true },
 ];
 
 // Write batch manifest and invoke Lean vmOracle once for nVersion=2 and once for strict nVersion=1.

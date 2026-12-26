@@ -1528,6 +1528,9 @@ jobs:
       - name: Verify translation validator self-test (Fold-OFF & Fold-ON)
         working-directory: runar-verification
         run: lake env ./.lake/build/bin/runarVerify --self-test
+      - name: Verify concrete end-to-end strict-BSV ECDSA spend witnesses
+        working-directory: runar-verification
+        run: lake env ./.lake/build/bin/runarVerify --verify-concrete-witnesses
       - name: Verify complex control-flow & Bug A/B regression suite
         working-directory: runar-verification
         run: lake env ./.lake/build/bin/controlFlowVerify

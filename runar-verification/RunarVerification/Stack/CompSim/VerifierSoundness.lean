@@ -601,6 +601,7 @@ theorem verifyStrict_cf_bsvConsensus_txBound_verifyOnly_sound
     (hex : String) (initialAnf : ANF.Eval.State) (initialStack : StackState)
     (initAbsStk : List BsvConsensusStatic.AbsSlot)
     (hPG : flags.postGenesis = true)
+    (hNoMinIf : flags.requireMinimalIf = false)
     (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
     (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
       (fullLockingScript.extract targetOff fullLockingScript.size) pushTxFlag)
@@ -634,12 +635,12 @@ theorem verifyStrict_cf_bsvConsensus_txBound_verifyOnly_sound
   have ⟨hCF, hVer⟩ := checkStrictVerifyKind_cf_gate p m hPub hKind
   exact BsvConsensusStatic.compileHexSafe_complete_cf_bsvConsensus_txBound_verifyOnly_acceptAgreesClean
     tx inputIdx fullLockingScript ecdsaVerify flags pushTxFlag targetOff p m Γ0 hex initialAnf initialStack
-    initAbsStk hPG hTxBound hPre hCompileHex hCF hVer hPub hΓ0 hInv hAlt0 hT hProps hParams hGates
+    initAbsStk hPG hNoMinIf hTxBound hPre hCompileHex hCF hVer hPub hΓ0 hInv hAlt0 hT hProps hParams hGates
     hAbsRel hCleanPrefix hStatic
 
 /-- **Wave 67 Verifier Soundness 7B (Single-Method Stateful Low-S + `OP_RETURN <stateTail>` → `runBsvConsensusBytes`, Verify-Only):**
 Discharges BOTH `BsvConsensusBytesAligned` AND `PushTxOracleConsistentFor` directly from
-`checkStrictVerifyKind = some .statefulLowS`, `AuthBackendTxBound`, `EcdsaVerifySoundForAnyS`,
+`checkStrictVerifyKind = some .statefulLowS`, `AuthBackendTxBound`, `EcdsaVerifySoundForTxHash`,
 and decidable static checks! -/
 theorem verifyStrict_statefulLowS_bsvConsensus_txBound_verifyOnly_sound
     (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (fullLockingScript : ByteArray)
@@ -650,8 +651,9 @@ theorem verifyStrict_statefulLowS_bsvConsensus_txBound_verifyOnly_sound
     (initialAnf : ANF.Eval.State) (initialStack : StackState)
     (initAbsStk : List BsvConsensusStatic.AbsSlot)
     (hPG : flags.postGenesis = true)
+    (hNoMinIf : flags.requireMinimalIf = false)
     (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
-    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag) (ANF.Eval.Crypto.hash256 realPre))
     (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
     (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
       (fullLockingScript.extract targetOff fullLockingScript.size) (pushTxFlagByte sp.flag) = some realPre)
@@ -702,7 +704,7 @@ theorem verifyStrict_statefulLowS_bsvConsensus_txBound_verifyOnly_sound
       rw [← checkCompileHexCompleteStatefulTR_eq]; exact hVerTR
     exact BsvConsensusStatic.compileHexSafe_complete_stateful_bsvConsensus_txBound_verifyOnly_acceptAgreesClean_lowS
       tx inputIdx fullLockingScript ecdsaVerify flags targetOff realPre p m Γ0 codePart stateTail hex sp
-      initialAnf initialStack initAbsStk hPG hForkId hEcdsa hTxBound hRealPre hPre hCompileHex hVer hPub
+      initialAnf initialStack initAbsStk hPG hNoMinIf hForkId hEcdsa hTxBound hRealPre hPre hCompileHex hVer hPub
       hSplit hΓ0 hEntry hGates hCodeLen hPinTop hAbsRel hCleanPrefix hStatic
   · simp [hVerTR] at hKind
 

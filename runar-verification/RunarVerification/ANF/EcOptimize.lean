@@ -384,35 +384,38 @@ def tryRewrite (rebound : List String) (b : ANFBinding) (vm : ValMap)
             some ([], .loadConst (.bytes G_BYTES), used)
           else none
   | .call "ecMul" [pointArg, scalarArg] =>
-      match resolveArg rebound vm scalarArg with
+      let scalarVal := resolveArg rebound vm scalarArg
+      -- Rule 4: ecMul(x, 0) → gate(x) + INFINITY
+      if scalarVal.any (fun sv => isConstInt sv 0) then
+        let (gate, used') := emitMulOperandGate b.name pointArg used b.sourceLoc
+        some (gate, .loadConst (.bytes INFINITY_BYTES), used')
+      -- Rule 3: ecMul(x, 1) → gate(x) + @ref:x
+      else if scalarVal.any (fun sv => isConstInt sv 1) then
+        let (gate, used') := emitMulOperandGate b.name pointArg used b.sourceLoc
+        some (gate, .loadConst (.refAlias pointArg), used')
+      -- Rule 12 (F-0094): ecMul(G, k) → ecMulGen(k). Never reads the scalar's
+      -- value and re-emits its name at this same binding, so it fires even when
+      -- the scalar is a rebound name with no resolvable value.
+      else if argIsG rebound vm pointArg then
+        some ([], .call "ecMulGen" [scalarArg], used)
+      else match scalarVal with
       | none => none
       | some sv =>
-          -- Rule 4: ecMul(x, 0) → gate(x) + INFINITY
-          if isConstInt sv 0 then
-            let (gate, used') := emitMulOperandGate b.name pointArg used b.sourceLoc
-            some (gate, .loadConst (.bytes INFINITY_BYTES), used')
-          -- Rule 3: ecMul(x, 1) → gate(x) + @ref:x
-          else if isConstInt sv 1 then
-            let (gate, used') := emitMulOperandGate b.name pointArg used b.sourceLoc
-            some (gate, .loadConst (.refAlias pointArg), used')
-          -- Rule 12: ecMul(G, k) → ecMulGen(k)
-          else if argIsG rebound vm pointArg then
-            some ([], .call "ecMulGen" [scalarArg], used)
           -- Rule 9: ecMul(ecMul(p, k1), k2) → ecMul(p, (k1 * k2) mod n)
-          else match resolveArg rebound vm pointArg with
-            | some (.call "ecMul" [innerPoint, innerScalar]) =>
-                if isStable rebound vm innerPoint then
-                  match resolveArg rebound vm innerScalar >>= getConstInt?, getConstInt? sv with
-                  | some k1, some k2 =>
-                      if fusionEliminates rebound [pointArg] vm scope true then
-                        let prod := normScalar (k1 * k2)
-                        let (kName, used') := freshName s!"{b.name}_k" used
-                        some ([⟨kName, .loadConst (.int prod), b.sourceLoc⟩],
-                          .call "ecMul" [innerPoint, kName], used')
-                      else none
-                  | _, _ => none
-                else none
-            | _ => none
+          match resolveArg rebound vm pointArg with
+          | some (.call "ecMul" [innerPoint, innerScalar]) =>
+              if isStable rebound vm innerPoint then
+                match resolveArg rebound vm innerScalar >>= getConstInt?, getConstInt? sv with
+                | some k1, some k2 =>
+                    if fusionEliminates rebound [pointArg] vm scope true then
+                      let prod := normScalar (k1 * k2)
+                      let (kName, used') := freshName s!"{b.name}_k" used
+                      some ([⟨kName, .loadConst (.int prod), b.sourceLoc⟩],
+                        .call "ecMul" [innerPoint, kName], used')
+                    else none
+                | _, _ => none
+              else none
+          | _ => none
   | .call "ecAdd" [leftArg, rightArg] =>
       -- Rule 1: ecAdd(x, O) → gate(x) + @ref:x
       if argIsInfinity rebound vm rightArg then
@@ -1474,6 +1477,29 @@ def ecMultiRuleSample : ANFProgram :=
             , ⟨"t12", .assert "t11", none⟩ ] } ] }
 
 #guard checkEcOptSafeB ecMultiRuleSample == true
+
+/-- Wave 80 (F-0094) regression: Rule 12 (`ecMul(G, k) → ecMulGen(k)`) must
+still fire and pass `checkEcOptSafeB` when `k` is a rebound name with no
+resolvable value. -/
+private def ecF0094ReboundScalarSample : ANFProgram :=
+  { contractName := "EcF0094ReboundScalarSample"
+    properties := []
+    methods :=
+      [ { name := "check"
+          params := [{ name := "a", type := .bigint }, { name := "b", type := .bigint }, { name := "exp", type := .point }]
+          isPublic := true
+          body :=
+            [ ⟨"k", .loadParam "a", none⟩
+            , ⟨"k", .loadParam "b", none⟩               -- `k` is rebound → resolveArg returns none
+            , ⟨"g", .loadConst (.bytes G_BYTES), none⟩
+            , ⟨"r", .call "ecMul" ["g", "k"], none⟩     -- Rule 12 must fire here (F-0094)
+            , ⟨"e", .loadParam "exp", none⟩
+            , ⟨"eq", .binOp "===" "r" "e" (some "bytes"), none⟩
+            , ⟨"ok", .assert "eq", none⟩ ] } ] }
+
+#guard checkEcOptSafeB ecF0094ReboundScalarSample == true
+#guard (optimizeEcProgram ecF0094ReboundScalarSample).methods[0]!.body.any fun b =>
+  b.name == "r" && match b.value with | .call "ecMulGen" ["k"] => true | _ => false
 
 end EcOptimize
 end RunarVerification.ANF

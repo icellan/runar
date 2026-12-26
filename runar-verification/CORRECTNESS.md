@@ -14,7 +14,7 @@ standalone CLI/test drivers live under `tests/`), **0 `native_decide` repository
 **0 unproved `@[implemented_by]` compiler twins** (all 33 fast-path peephole/emit/pipeline
 twins migrated to kernel-proved `@[csimp]` in Wave 52; Ratchet 4 in `scripts/check-tcb-drift.sh`
 enforces `implemented_by ≤ 2`, oracle axioms only), and **0 Lean compiler warnings** across
-all 160 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
+all 161 tracked modules (enforced by the Wave 50 CI warning ratchet in `scripts/lean-verify.sh`).
 **102/102** in-scope conformance fixtures are directly `VERIFIED` (102/102 in Fold-OFF via
 `pipelineConformance`, and 102/102 in BOTH Fold-OFF and Fold-ON via `foldParity` and
 `runarVerify --self-test` using the kernel-proved `VerifierSoundness.checkStrictVerifyKind`
@@ -555,8 +555,8 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
    - **Wave 67:** Made `authBackend` and `preimageBackend` tx-indexed via lossless `encodeTxAuthKey` /
      `decodeTxAuthKey?` with `txCtx` propagated through `ANF/Eval` and `Stack/Eval`, proved
      `AuthBackendTxBound` + multi-tx noncontradiction + unconditional `hash256_size_32_unconditional`,
-     closed `ecdsaVerifyDerAnyS_satisfies_EcdsaVerifySoundForAnyS`, and proved zero-`BsvConsensusBytesAligned`
-     signature capstones in `BsvConsensusStatic.lean`.
+     and proved zero-`BsvConsensusBytesAligned` signature capstones in `BsvConsensusStatic.lean`
+     (ECDSA soundness premise hardened in Wave 77 to satisfiable digest-scoped `EcdsaVerifySoundForTxHash`).
    - **Wave 68:** Added syntactic `HashOutputsEpilogue` discharging `hAnfCommit` for compiled stateful
      contracts, eliminated `hAnfCommit` and `PushTxOracleConsistent` from single-`SpendingTx`-bound
      capstones in `StatefulOutputCapstones.lean`, proved output serialization injectivity, and exported
@@ -576,7 +576,7 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
 9. **Multi-Tx Tx-Bound Capstones, Concrete ECDSA Spend Witnesses, `--verify-deployed`, & Multi-Language Go Pass 1–3 Bridge (Waves 71–73):**
    - **Wave 71:** Lifted all 7 shipped specs & theorems in `ShippedContractInvariants.lean`, `StatefulOutputCapstones.lean`,
      and `MultiTxProtocolInvariants.lean` off legacy single-tx `PushTxOracleConsistent` onto per-transaction
-     `encodeTxAuthKey` + `AuthBackendTxBound ecdsaVerify` + `EcdsaVerifySoundForAnyS` (exporting
+     `encodeTxAuthKey` + `AuthBackendTxBound ecdsaVerify` + `EcdsaVerifySoundForTxHash` (exporting
      `txBoundVerifySigAt` for the auctioneer `close` signature on `auctionLifecycle_close_after_k_bids` and
      `auctionLifecycle_close_at_zero_bids`). In `DeployedLockingScriptCapstone.lean`, proved the universal
      compiler-template → `sdkBuildCodeScript` bridge (`sdkApplySubstitutions_perm_eq_spliceDeployTemplate`,
@@ -584,17 +584,101 @@ The Lean verification campaign caught genuine bugs in the compiler stack:
      `hAligned`, `hClean`, `hParseCode`) in `sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone`
      via `AuthBackendTxBound` + decidable `checkBsvStaticCodeBytesVerifyOnly`.
    - **Wave 72:** Added general compressed-pubkey secp256k1 DER verification (`ecdsaVerifyDerSecp256k1`),
-     deterministic low-S signing (`signSecp256k1Der`), zero-axiom proofs (`ecdsaVerifyDerSecp256k1_anySPubKey_eq`,
-     `ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForAnyS`, `ecdsaVerifySecp256k1_sign_k1_sound`), and
-     **4 live concrete end-to-end strict-BSV ECDSA-signed spend witnesses** (`P2PKH.unlock`, `Auction.bid` `0x43`,
-     `SimpleNFT.transfer` `0x41`, `FungibleToken.transfer` `0x41` 400+600=1000 split — 4/4 positive spends
-     accepted cleanly and 8/8 tampered spends rejected under `BsvExecFlags.nVersion1` + `CLEANSTACK` +
-     `SIGHASH_FORKID`) in `ConcreteSpendWitnesses.lean` and `runarVerify --verify-concrete-witnesses`.
+     test-only deterministic `k = 1` low-S signing (`testOnlyInsecureK1SignSecp256k1Der`), zero-axiom proofs
+     (`ecdsaVerifyDerSecp256k1_anySPubKey_eq`, `ecdsaVerifyDerSecp256k1_satisfies_EcdsaVerifySoundForTxHash`,
+     `ecdsaVerifySecp256k1_sign_k1_sound`), and **4 live concrete end-to-end strict-BSV ECDSA-signed spend
+     witnesses** (expanded to 10 in Wave 75 and hardened to fee-paying wire-level `scriptSig` execution in Wave 78).
      Wired `runarVerify --verify-deployed <spec.json>` against `DeployedLockingScriptCapstone.sdkGetLockingScript`
      with live `RunarContract.getLockingScript()` ↔ Lean Vitest parity tests in `packages/runar-sdk`.
    - **Wave 73:** Cut `runarVerify --self-test` wall-clock time **10×** (from ~5 min to ~29s) via zero-allocation
      `anfProgramFoldUnchanged`, Fold-ON reuse (`foldReused=98, foldRecompiled=4`, still checking
      `checkFoldPruneSafeB` + Fold-ON theorem gate), and `Task.spawn` multi-threaded execution. Added the
      Go compiler multi-language Pass 1–3 AST → Lean `frontendVerify` bridge (`compilers/go/cmd/pass3-ast-bridge`,
-     `scripts/verify-go-frontend-ast.sh`), verifying **693/693 contracts byte-exact + zero-axiom certified
-     (0 failures)** across **all 9 surface languages** (`.runar.{go,rs,ts,py,sol,move,rb,zig,java}`).
+     `scripts/verify-go-frontend-ast.sh`), tightened in Wave 78 to **753/753 eligible contracts byte-exact +
+     zero-axiom certified (0 skipped, 0 failed)** across **all 9 surface languages**
+     (`.runar.{go,rs,ts,py,sol,move,rb,zig,java}`).
+10. **CI Wiring, Production SDK/CLI `--verify-deployed`, Kernel Point Decompression, 10 Concrete ECDSA Spend Witnesses, Active-Pin SDK Bridge & Static `badSel` Discharge (Waves 74–76):**
+    - **Wave 74:** Wired `runarVerify --verify-concrete-witnesses` into `.github/workflows/ci.yml` and
+      `./scripts/verify-go-frontend-ast.sh` (all 9 surface languages) into `.github/workflows/fuzzer-nightly.yml`.
+      Added browser-safe `buildLeanDeployedVerifySpec` in `packages/runar-sdk/src/lean-certificate.ts` and
+      `runar verify-deployed <artifact>` in `packages/runar-cli/src/commands/verify-deployed.ts` with Vitest
+      stub + live `runarVerify --verify-deployed` parity & tamper-rejection tests.
+    - **Wave 75:** Kernel-proved Tonelli–Shanks secp256k1 point decompression from first principles
+      (`ecDecompressPubKeyRaw_ecEncodeCompressed`, `ecDecompressPubKey_ecEncodeCompressed`,
+      `parseDerSigRS_signSecp256k1Der_stripFlag`, and end-to-end `ecdsaVerifyDerSecp256k1_sign_sound` via
+      `isPrimeNat_fieldP`, `fermat_little_nat`, `prime_fieldP`, and `onCurve_y_ne_zero` — 0 axioms, 0 `sorry`,
+      0 `native_decide`) in `ConcreteSpendWitnesses.lean`. Expanded live concrete end-to-end strict-BSV
+      ECDSA-signed spend witnesses from 4 → **10** shipped methods (`P2PKH.unlock`, `Auction.{bid,close}`,
+      `SimpleNFT.{transfer,burn}`, `FungibleToken.{transfer,send,merge}` including real 2-input spending tx
+      with wire-serialized companion parent tx parser, `Escrow.release`, and `CovenantVault.spend` exercising
+      dynamic mid-script `OP_CODESEPARATOR` tracking — **10/10** positive spends accepted cleanly and
+      **20/20** tampered/domain-invalid spends rejected).
+    - **Wave 76:** Extended `DeployedLockingScriptCapstone.lean` with active R-095 pin-slot SDK bridge
+      `sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit` (covering arbitrary non-empty `codePartLenSlots`
+      with size preservation) and `sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone`
+      (statically discharging `BsvConsensusBytesAligned` for BOTH valid selector `sel` AND all invalid
+      selectors `badSel` via `.minNum :: initArgsAbsStk`, leaving ZERO `BsvConsensusBytesAligned` premises).
+      Migrated the remaining legacy single-tx `PushTxOracleConsistent` capstones in
+      `ShippedCovenantInvariants.lean` (`shippedCovenantVault_compileHexSafe_bsvConsensus_txBound_implies_spec`)
+      and `StatefulCorpusInvariants.lean` (`statefulCounterDispatch_{increment,decrement}_txBound_implies_*`)
+      onto per-transaction `encodeTxAuthKey` + `AuthBackendTxBound` + `EcdsaVerifySoundForTxHash`.
+11. **External Review Remediation & Honest Boundary Calibration (Waves 77–79):**
+    - **Wave 77 (Satisfiable ECDSA Soundness Premise & Strict `--verify-deployed`):**
+      - Replaced the unsatisfiable universal `EcdsaVerifySoundForAnyS` (whose pigeonhole premises over
+        all $2^{256}$ byte arrays were provably false since `CURVE_N < 2^256`) with the satisfiable
+        digest-scoped `EcdsaVerifySoundForTxHash ecdsaVerify flag expectedHash`, zero-hypothesis exact
+        biconditionals (`ecdsaVerifyDerAnyS_anySDerSig_iff`, `ecdsaVerifyDerSecp256k1_anySDerSig_iff`),
+        explicit cryptographic assumption `Hash256NoModNCollision expectedHash` (no double-SHA256
+        collision with the $\le 3$ mod-`CURVE_N` targets of `expectedHash`), and concrete kernel-checked
+        non-vacuity witness `ecdsaVerifyDerSecp256k1_concrete_txHash_witness`.
+      - Hardened `runarVerify --verify-deployed` and `runar verify-deployed` (`tests/RunarVerify.lean`,
+        `packages/runar-cli`): separated `assemblyMatch` from `ok` and `templateVerified`, added
+        `verificationScope` (`"template-and-assembly"` vs `"assembly-only"`), rejected missing `ir`
+        unless `--allow-assembly-only` is passed explicitly, rejected out-of-range/missing constructor
+        args (never silently defaulting to `0x00`), wired `templateVerified := vr.ok && vr.certified`,
+        and emitted ONLY the exact theorem whose premises were actually verified
+        (`sdkGetLockingScript_splits_codePart_and_state` for assembly-only;
+        `{vr.theoremName} + sdkGetLockingScript_splits_codePart_and_state` for template+assembly —
+        never claiming `txBound_verifyOnly_capstone` on arbitrary scripts).
+    - **Wave 78 (Realistic Wire-Level Witnesses, BSV Flag/VM Parity, & 753/753 Strict 9-Language Go Bridge):**
+      - Hardened all 10 concrete spend witnesses in `ConcreteSpendWitnesses.lean`: enforced strictly
+        positive miner fee (`txTotalInputs tx > txTotalOutputs tx`, fixing `Auction.bid` with a 2nd
+        bidder funding input so 3,000 in → 2,500 out, plus fee-paying inputs on `SimpleNFT.transfer`
+        and `FungibleToken.transfer`), replaced hand-built stacks with wire-serialized
+        `encodeSdkUnlockingScript` `scriptSig` execution (`checkMinimalDataBytes scriptSigBytes` +
+        `runBsvConsensusBytes` from empty stack → clear `altstack` → `runBsvConsensusBytes deployedBytes`),
+        re-signed every tampered-output / underbid negative test so ONLY the targeted covenant check
+        rejects, and explicitly renamed the fixed-nonce `k = 1` helper to `testOnlyInsecureK1SignSecp256k1Der`
+        with a production-use warning.
+      - Added `requireMinimalPush` (push-opcode `SCRIPT_VERIFY_MINIMALDATA`, enabled on `BsvExecFlags.nVersion1`)
+        and optional `requireMinimalIf` (`SCRIPT_VERIFY_MINIMALIF`, enabled on `BsvExecFlags.strictAll`,
+        disabled on BSV `nVersion1`/`nVersion2` to match BSV consensus) directly in `runBsvConsensusSpannedOpsAux`
+        with kernel regression proofs (`nonMinimalPush_01_01_rejected_nVersion1`,
+        `minimalIf_52_63_51_68_rejected_strictAll`) and 4 new 3-way v1 differential vectors
+        (**196/196 v2 + 18/18 strict v1**, 0 unexpected drifts). Separated the non-NULLFAIL static
+        lifting preset (`BsvExecFlags.noNullFail` + `bsvConsensusBytesAligned_of_static_txBound_noNullFail`
+        + `bsvExecFlags_noNullFail_satisfies_hyp`) cleanly from BSV Chronicle `BsvExecFlags.nVersion2`.
+      - Hardened `compilers/go/cmd/pass3-ast-bridge/main.go` so EVERY non-zero `frontendVerify` exit
+        is a hard failure (zero silent skips) and fixed 4 multi-language AST serializer edge cases
+        (`this.addOutput` `MemberExpr`, Zig `ArrayLiteralExpr` flattening, Java bare property reads,
+        bare private method calls, and Ruby implicit-return trailing `assert`/`addOutput`), bringing
+        the 9-language corpus bridge from 693/753 (60 silent skips) to **753/753 eligible byte-exact
+        + certified (0 skipped, 0 failed)**.
+    - **Wave 79 (Cost Profile Refinement & Explicit Scope Boundaries):**
+      - Updated `ResourceProfile` in `tests/RunarVerify.lean` to count `.addOutput`/`.addRawOutput`
+        continuation outputs per public method (sizing multi-output splits like `FungibleToken.transfer`
+        accurately) and explicitly documented it as an approximate typical-spend heuristic.
+      - **Explicitly documented boundaries (no overclaiming):**
+        1. `AuthBackendTxBound ecdsaVerify` is an explicit instantiation hypothesis linking the two
+           abstract oracle axioms (`authBackend`, `preimageBackend`) to concrete `ecdsaVerify` —
+           Lean's kernel does not instantiate those axioms globally; instead `ConcreteSpendWitnesses.lean`
+           executes `ecdsaVerifyDerSecp256k1` directly inside `runBsvConsensusBytes` without invoking
+           the oracle axioms at all.
+        2. `testOnlyInsecureK1SignSecp256k1Der` uses fixed nonce `k = 1` strictly for synthetic witness
+           generation and verifier testing (never for production keys).
+        3. The shipped example contract `examples/ts/token-ft/FungibleTokenExample.runar.ts` `merge()`
+           parses the companion parent transaction's input `scriptSig` length as a single byte
+           (`sl < 253`), which matches deploy/mint or small-`scriptSig` parent transactions (as
+           verified in `MultiTxProtocolInvariants.lean` and `ConcreteSpendWitnesses.lean`), but does
+           not parse companion parents whose `scriptSig` exceeds 252 bytes (e.g. a prior `transfer`
+           or `send` spend carrying a ~3,286-byte BIP-143 preimage).

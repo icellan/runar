@@ -76,6 +76,25 @@ def valueIsMinimalNum : Value → Bool
   | .vOpaque _ => false
   | .vThis     => false
 
+/-- Check whether a stack value is a canonical `SCRIPT_VERIFY_MINIMALIF` boolean (`[]`, `[0x01]`,
+`0`, `1`, or `.vBool`). Used when `BsvExecFlags.requireMinimalIf = true`. -/
+def isMinimalIfVal : Value → Bool
+  | .vBool _ => true
+  | .vBigint 0 => true
+  | .vBigint 1 => true
+  | .vBytes bs => bs.size == 0 || (bs.size == 1 && bs.get! 0 == 0x01)
+  | _ => false
+
+/-- Check whether the leading push opcode in `bytes` violates BIP-62 `SCRIPT_VERIFY_MINIMALDATA`
+push-encoding rules (e.g. `01 01..10`, `01 81`, `4c <76`, `4d <256`, `4e <65536`). -/
+def isNonMinimalPushHead : List UInt8 → Bool
+  | 0x01 :: b :: _ => b == 0x81 || (1 ≤ b.toNat && b.toNat ≤ 16)
+  | 0x4c :: n :: _ => n.toNat ≤ 75
+  | 0x4d :: b0 :: b1 :: _ => (b0.toNat ||| (b1.toNat <<< 8)) ≤ 255
+  | 0x4e :: b0 :: b1 :: b2 :: b3 :: _ =>
+      (b0.toNat ||| (b1.toNat <<< 8) ||| (b2.toNat <<< 16) ||| (b3.toNat <<< 24)) ≤ 65535
+  | _ => false
+
 /-- Check whether a stack value is an empty dummy element (BIP-147 `NULLDUMMY`). -/
 def isNullDummyVal : Value → Bool
   | .vBytes bs => bs.size == 0
@@ -238,15 +257,18 @@ Recording spans during parsing preserves exact raw byte offsets even across non-
 headers and `OP_NOTIF` (`0x64`) branch swaps.
 Wave 66: `nonMinimalDepth` records when `OP_PICK`/`OP_ROLL` was folded from a non-minimal `.bytes`
 depth push (e.g. `02 01 00 79`) so `runBsvConsensusBytes` rejects it under `requireMinimalNum = true`
-(BSV C++ `interpreter.cpp:1006-1026`) while keeping `stripSpannedOp` identical to `Parse.parseScript`! -/
+(BSV C++ `interpreter.cpp:1006-1026`) while keeping `stripSpannedOp` identical to `Parse.parseScript`!
+Wave 78B: `nonMinimalPush` records when a push opcode violates BIP-62 `SCRIPT_VERIFY_MINIMALDATA`
+push-encoding rules (e.g. `01 01` or `4c 01 42`), checked at execution time when
+`flags.requireMinimalPush = true` (matching Bitcoin C++ `fExec`-guarded `CheckMinimalPush`). -/
 inductive SpannedOp where
-  | leaf (op : StackOp) (startOff endOff : Nat) (nonMinimalDepth : Bool := false)
+  | leaf (op : StackOp) (startOff endOff : Nat) (nonMinimalDepth : Bool := false) (nonMinimalPush : Bool := false)
   | ifOp (thn : List SpannedOp) (els : Option (List SpannedOp)) (startOff endOff : Nat)
 
 mutual
 /-- Strip raw-byte spans back to plain `StackOp`. -/
 def stripSpannedOp : SpannedOp → StackOp
-  | .leaf op _ _ _ => op
+  | .leaf op _ _ _ _ => op
   | .ifOp thn none _ _ => .ifOp (stripSpannedOps thn) none
   | .ifOp thn (some elsB) _ _ => .ifOp (stripSpannedOps thn) (some (stripSpannedOps elsB))
 
@@ -265,6 +287,7 @@ def parseStackOpSpannedFuel : Nat → Nat → List UInt8 →
   | fuel + 1, pos, bytes@(b :: rest) =>
       match Parse.parsePushVal? bytes with
       | some result =>
+          let nmPush := isNonMinimalPushHead bytes
           match result with
           | .error e => .error e
           | .ok (pv, tail) =>
@@ -272,36 +295,36 @@ def parseStackOpSpannedFuel : Nat → Nat → List UInt8 →
               | .bigint i, 0x7a :: tail' =>
                   if 0 ≤ i then
                     let endOff := pos + (bytes.length - tail'.length)
-                    .ok (.leaf (.roll i.toNat) pos endOff, endOff, tail')
+                    .ok (.leaf (.roll i.toNat) pos endOff false nmPush, endOff, tail')
                   else
                     let endOff := pos + (bytes.length - (0x7a :: tail').length)
-                    .ok (.leaf (.push (.bigint i)) pos endOff, endOff, 0x7a :: tail')
+                    .ok (.leaf (.push (.bigint i)) pos endOff false nmPush, endOff, 0x7a :: tail')
               | .bigint i, 0x79 :: tail' =>
                   if 0 ≤ i then
                     let endOff := pos + (bytes.length - tail'.length)
-                    .ok (.leaf (.pick i.toNat) pos endOff, endOff, tail')
+                    .ok (.leaf (.pick i.toNat) pos endOff false nmPush, endOff, tail')
                   else
                     let endOff := pos + (bytes.length - (0x79 :: tail').length)
-                    .ok (.leaf (.push (.bigint i)) pos endOff, endOff, 0x79 :: tail')
+                    .ok (.leaf (.push (.bigint i)) pos endOff false nmPush, endOff, 0x79 :: tail')
               | .bytes payload, 0x7a :: tail' =>
                   let depth := Parse.decodeScriptNumberL payload.toList
                   if 0 ≤ depth then
                     let endOff := pos + (bytes.length - tail'.length)
-                    .ok (.leaf (.roll depth.toNat) pos endOff (!isMinimalScriptNum payload), endOff, tail')
+                    .ok (.leaf (.roll depth.toNat) pos endOff (!isMinimalScriptNum payload) nmPush, endOff, tail')
                   else
                     let endOff := pos + (bytes.length - (0x7a :: tail').length)
-                    .ok (.leaf (.push (.bytes payload)) pos endOff, endOff, 0x7a :: tail')
+                    .ok (.leaf (.push (.bytes payload)) pos endOff false nmPush, endOff, 0x7a :: tail')
               | .bytes payload, 0x79 :: tail' =>
                   let depth := Parse.decodeScriptNumberL payload.toList
                   if 0 ≤ depth then
                     let endOff := pos + (bytes.length - tail'.length)
-                    .ok (.leaf (.pick depth.toNat) pos endOff (!isMinimalScriptNum payload), endOff, tail')
+                    .ok (.leaf (.pick depth.toNat) pos endOff (!isMinimalScriptNum payload) nmPush, endOff, tail')
                   else
                     let endOff := pos + (bytes.length - (0x79 :: tail').length)
-                    .ok (.leaf (.push (.bytes payload)) pos endOff, endOff, 0x79 :: tail')
+                    .ok (.leaf (.push (.bytes payload)) pos endOff false nmPush, endOff, 0x79 :: tail')
               | _, _ =>
                   let endOff := pos + (bytes.length - tail.length)
-                  .ok (.leaf (.push pv) pos endOff, endOff, tail)
+                  .ok (.leaf (.push pv) pos endOff false nmPush, endOff, tail)
       | none =>
           if b = 0x63 then
             match parseOpsSpannedFuel fuel (pos + 1) rest true with
@@ -378,11 +401,11 @@ mutual
 /-- Predicate asserting every `OP_CODESEPARATOR` node in a `SpannedOp` has exact byte span
 `endOff = startOff + 1` and points at byte `0xab` in `allBytes`. -/
 def spannedOpCodeSepExact (allBytes : List UInt8) : SpannedOp → Prop
-  | .leaf (.opcode name) startOff endOff _ =>
+  | .leaf (.opcode name) startOff endOff _ _ =>
       if name = "OP_CODESEPARATOR" then
         endOff = startOff + 1 ∧ allBytes[startOff]? = some 0xab
       else True
-  | .leaf _ _ _ _ => True
+  | .leaf _ _ _ _ _ => True
   | .ifOp thn none _ _ =>
       spannedOpsCodeSepExact allBytes thn
   | .ifOp thn (some elsB) _ _ =>
@@ -779,29 +802,34 @@ def runBsvConsensusSpannedOpsAux (env : BsvConsensusEnv) :
         match s.pop? with
         | none => .error (.unsupported "OP_IF: empty stack")
         | some (v, s') =>
-            match asBool? v with
-            | some true =>
-                match runBsvConsensusSpannedOpsAux env thn s' with
-                | .error e => .error e
-                | .ok (s'', env'') =>
-                    if env''.halted then .ok (s'', env'')
-                    else runBsvConsensusSpannedOpsAux env'' rest s''
-            | some false =>
-                match els with
-                | none => runBsvConsensusSpannedOpsAux env rest s'
-                | some elsB =>
-                    match runBsvConsensusSpannedOpsAux env elsB s' with
-                    | .error e => .error e
-                    | .ok (s'', env'') =>
-                        if env''.halted then .ok (s'', env'')
-                        else runBsvConsensusSpannedOpsAux env'' rest s''
-            | none => .error (.typeError "OP_IF: non-bool condition")
-  | .leaf op _ endOff nonMinDepth :: rest, s =>
+            if env.flags.requireMinimalIf && !isMinimalIfVal v then
+              .error (.typeError "MINIMALIF: non-minimal OP_IF condition")
+            else
+              match asBool? v with
+              | some true =>
+                  match runBsvConsensusSpannedOpsAux env thn s' with
+                  | .error e => .error e
+                  | .ok (s'', env'') =>
+                      if env''.halted then .ok (s'', env'')
+                      else runBsvConsensusSpannedOpsAux env'' rest s''
+              | some false =>
+                  match els with
+                  | none => runBsvConsensusSpannedOpsAux env rest s'
+                  | some elsB =>
+                      match runBsvConsensusSpannedOpsAux env elsB s' with
+                      | .error e => .error e
+                      | .ok (s'', env'') =>
+                          if env''.halted then .ok (s'', env'')
+                          else runBsvConsensusSpannedOpsAux env'' rest s''
+              | none => .error (.typeError "OP_IF: non-bool condition")
+  | .leaf op _ endOff nonMinDepth nonMinPush :: rest, s =>
       if env.halted then .ok (s, env)
       else if env.flags.postGenesis && isOpReturnOp op then
         .ok (s, { env with halted := true })
       else if env.flags.requireMinimalNum && nonMinDepth then
         .error (.typeError "MINIMALDATA: non-minimal script number")
+      else if env.flags.requireMinimalPush && nonMinPush then
+        .error (.typeError "MINIMALDATA: non-minimal pushdata")
       else
         match stepBsvConsensusNonIf env op s with
         | .error e => .error e
@@ -1022,6 +1050,35 @@ theorem opRShift_zeroByte_numEqual_rejected_bsvConsensus :
      | _ => false) = true := by
   decide +kernel
 
+/-- **Wave 78B Regression 12 (Push-Opcode `SCRIPT_VERIFY_MINIMALDATA` on `01 01` & `4c 01 42`):**
+Under `BsvExecFlags.nVersion1` (`requireMinimalPush = true`), non-minimal push opcodes `01 01`
+(should be `OP_1`) and `4c 01 42` (should be `01 42`) are REJECTED at execution time, while
+Chronicle `BsvExecFlags.nVersion2` (`requireMinimalPush = false`) accepts `01 01`! -/
+theorem nonMinimalPush_01_01_rejected_nVersion1 :
+    let envV1 : BsvConsensusEnv := { sampleConsensusEnv with flags := BsvExecFlags.nVersion1 }
+    let envV2 : BsvConsensusEnv := { sampleConsensusEnv with flags := BsvExecFlags.nVersion2 }
+    (match runBsvConsensusBytes envV1 (ByteArray.mk #[0x01, 0x01]) { stack := [], altstack := [] } with
+     | .error (.typeError "MINIMALDATA: non-minimal pushdata") => true
+     | _ => false) = true ∧
+    (match runBsvConsensusBytes envV1 (ByteArray.mk #[0x4c, 0x01, 0x42]) { stack := [], altstack := [] } with
+     | .error (.typeError "MINIMALDATA: non-minimal pushdata") => true
+     | _ => false) = true ∧
+    scriptAcceptsClean (runBsvConsensusBytes envV2 (ByteArray.mk #[0x01, 0x01]) { stack := [], altstack := [] }) = true := by
+  decide +kernel
+
+/-- **Wave 78B Regression 13 (Optional `SCRIPT_VERIFY_MINIMALIF` on `52 63 51 68`):**
+Under `BsvExecFlags.strictAll` (`requireMinimalIf = true`), `OP_2 OP_IF OP_1 OP_ENDIF`
+(`52 63 51 68`) is REJECTED with `MINIMALIF`, while BSV `nVersion1` (`requireMinimalIf = false`)
+accepts it cleanly (matching BSV consensus). -/
+theorem minimalIf_52_63_51_68_rejected_strictAll :
+    let envStrict : BsvConsensusEnv := { sampleConsensusEnv with flags := BsvExecFlags.strictAll }
+    let envV1 : BsvConsensusEnv := { sampleConsensusEnv with flags := BsvExecFlags.nVersion1 }
+    (match runBsvConsensusBytes envStrict (ByteArray.mk #[0x52, 0x63, 0x51, 0x68]) { stack := [], altstack := [] } with
+     | .error (.typeError "MINIMALIF: non-minimal OP_IF condition") => true
+     | _ => false) = true ∧
+    scriptAcceptsClean (runBsvConsensusBytes envV1 (ByteArray.mk #[0x52, 0x63, 0x51, 0x68]) { stack := [], altstack := [] }) = true := by
+  decide +kernel
+
 /-! ## Part 3: Trace-Level Consensus Alignment & Direct Equivalence Proof -/
 
 /-- Exact single-opcode alignment condition between `runBsvConsensusOpcode env op s` and
@@ -1052,6 +1109,7 @@ def BsvConsensusSpannedTraceAligned (env : BsvConsensusEnv) : List SpannedOp →
   | .ifOp thn els _ _ :: rest, s =>
       match s.pop? with
       | some (v, s') =>
+          (env.flags.requireMinimalIf = true → isMinimalIfVal v = true) ∧
           match asBool? v with
           | some true =>
               BsvConsensusSpannedTraceAligned env thn s' ∧
@@ -1068,9 +1126,10 @@ def BsvConsensusSpannedTraceAligned (env : BsvConsensusEnv) : List SpannedOp →
                   | .error _ => True
           | none => True
       | none => True
-  | .leaf op _ endOff nonMinDepth :: rest, s =>
+  | .leaf op _ endOff nonMinDepth nonMinPush :: rest, s =>
       (env.flags.postGenesis = true → op ≠ .opcode "OP_RETURN") ∧
       (env.flags.requireMinimalNum = true → nonMinDepth = false) ∧
+      (env.flags.requireMinimalPush = true → nonMinPush = false) ∧
       (match op with
        | .opcode code => OpcodeConsensusAligned env code s
        | .ifOp _ _ => False
@@ -1256,15 +1315,20 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
               | some pair =>
                   rcases pair with ⟨v, s'⟩
                   rw [hPop] at hAlign; dsimp only at hAlign
+                  obtain ⟨hMinIf, hAlign⟩ := hAlign
+                  have hMinIfGuard : (env.flags.requireMinimalIf && !isMinimalIfVal v) = false := by
+                    cases hReq : env.flags.requireMinimalIf with
+                    | false => rfl
+                    | true => simp [hMinIf hReq]
+                  simp only [hMinIfGuard, Bool.false_eq_true, ↓reduceIte]
                   cases hB : asBool? v with
-                  | none => refine ⟨by simp [hB, Except.map], fun _ _ hOk => by simp [hB] at hOk⟩
+                  | none => refine ⟨by simp [Except.map], fun _ _ hOk => by cases hOk⟩
                   | some b =>
                       rw [hB] at hAlign
                       cases b with
                       | true =>
                           dsimp only at hAlign
                           obtain ⟨hThnA, hAfterA⟩ := hAlign
-                          simp only [hB]
                           have hThnIH := ih _ hThnLt env thn s' (Nat.le_refl _) hHalted hThnA
                           cases hThnR : runBsvConsensusSpannedOpsAux env thn s' with
                           | error e =>
@@ -1283,7 +1347,6 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
                               exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hH2 hAfterA
                       | false =>
                           dsimp only at hAlign
-                          simp only [hB]
                           exact ih _ hRestLt env rest s' (Nat.le_refl _) hHalted hAlign
           | some elsB =>
               have hElsLt : sizeOf elsB < n := by
@@ -1296,15 +1359,20 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
               | some pair =>
                   rcases pair with ⟨v, s'⟩
                   rw [hPop] at hAlign; dsimp only at hAlign
+                  obtain ⟨hMinIf, hAlign⟩ := hAlign
+                  have hMinIfGuard : (env.flags.requireMinimalIf && !isMinimalIfVal v) = false := by
+                    cases hReq : env.flags.requireMinimalIf with
+                    | false => rfl
+                    | true => simp [hMinIf hReq]
+                  simp only [hMinIfGuard, Bool.false_eq_true, ↓reduceIte]
                   cases hB : asBool? v with
-                  | none => refine ⟨by simp [hB, Except.map], fun _ _ hOk => by simp [hB] at hOk⟩
+                  | none => refine ⟨by simp [Except.map], fun _ _ hOk => by cases hOk⟩
                   | some b =>
                       rw [hB] at hAlign
                       cases b with
                       | true =>
                           dsimp only at hAlign
                           obtain ⟨hThnA, hAfterA⟩ := hAlign
-                          simp only [hB]
                           have hThnIH := ih _ hThnLt env thn s' (Nat.le_refl _) hHalted hThnA
                           cases hThnR : runBsvConsensusSpannedOpsAux env thn s' with
                           | error e =>
@@ -1324,7 +1392,6 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
                       | false =>
                           dsimp only at hAlign
                           obtain ⟨hElsA, hAfterA⟩ := hAlign
-                          simp only [hB]
                           have hElsIH := ih _ hElsLt env elsB s' (Nat.le_refl _) hHalted hElsA
                           cases hElsR : runBsvConsensusSpannedOpsAux env elsB s' with
                           | error e =>
@@ -1341,11 +1408,11 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
                               simp only [hH2, Bool.false_eq_true, ↓reduceIte]
                               rw [← hElsEq]
                               exact ih _ hRestLt env'' rest s'' (Nat.le_refl _) hH2 hAfterA
-      | leaf op startOff endOff nonMinDepth =>
+      | leaf op startOff endOff nonMinDepth nonMinPush =>
           unfold runBsvConsensusSpannedOpsAux
           dsimp only [stripSpannedOps, stripSpannedOp]
           unfold BsvConsensusSpannedTraceAligned at hAlign
-          obtain ⟨hNotOpRet, hNonMin, hOp, hRest⟩ := hAlign
+          obtain ⟨hNotOpRet, hNonMin, hNonMinPush, hOp, hRest⟩ := hAlign
           have hOpRetGuard : (env.flags.postGenesis && isOpReturnOp op) = false := by
             cases hPG : env.flags.postGenesis with
             | false => rfl
@@ -1361,7 +1428,11 @@ theorem runBsvConsensusSpannedOps_eq_runOps_of_aligned (env : BsvConsensusEnv) (
             cases hReq : env.flags.requireMinimalNum with
             | false => rfl
             | true => simp [hNonMin hReq]
-          simp only [hHalted, hOpRetGuard, hMinGuard, Bool.false_eq_true, ↓reduceIte]
+          have hMinPushGuard : (env.flags.requireMinimalPush && nonMinPush) = false := by
+            cases hReq : env.flags.requireMinimalPush with
+            | false => rfl
+            | true => simp [hNonMinPush hReq]
+          simp only [hHalted, hOpRetGuard, hMinGuard, hMinPushGuard, Bool.false_eq_true, ↓reduceIte]
           cases op with
           | opcode code =>
               have hStep : stepBsvConsensusNonIf env (.opcode code) s = stepNonIf (.opcode code) s := by
@@ -1807,35 +1878,38 @@ theorem runBsvConsensusSpannedOpsAux_preserves_preimage
           · simp only [hH, Bool.false_eq_true, ↓reduceIte] at hRun
             cases hP : s.pop? with | none => simp [hP] at hRun | some p =>
             rcases p with ⟨v, s1⟩; simp only [hP] at hRun
-            cases hB : asBool? v with | none => simp [hB] at hRun | some b =>
-            simp only [hB] at hRun
-            cases b with
-            | true =>
-                cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
-                | error _ => simp [hT] at hRun
-                | ok p2 =>
-                    rcases p2 with ⟨s2, env2⟩; simp only [hT] at hRun
-                    have hPre2 := (ih _ hThnLt env thn s1 s2 env2 (Nat.le_refl _) hT).trans (pop?_preimage_bcl hP)
-                    by_cases hH2 : env2.halted = true
-                    · simp [hH2] at hRun; rcases hRun with ⟨rfl, _⟩; exact hPre2
-                    · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
-                      exact (ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hRun).trans hPre2
-            | false =>
-                cases els with
-                | none => exact (ih _ hRestLt env rest s1 s' env' (Nat.le_refl _) hRun).trans (pop?_preimage_bcl hP)
-                | some elsB =>
-                    have hElsLt : sizeOf elsB < n := by
-                      simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
-                    cases hE : runBsvConsensusSpannedOpsAux env elsB s1 with
-                    | error _ => simp [hE] at hRun
-                    | ok p2 =>
-                        rcases p2 with ⟨s2, env2⟩; simp only [hE] at hRun
-                        have hPre2 := (ih _ hElsLt env elsB s1 s2 env2 (Nat.le_refl _) hE).trans (pop?_preimage_bcl hP)
-                        by_cases hH2 : env2.halted = true
-                        · simp [hH2] at hRun; rcases hRun with ⟨rfl, _⟩; exact hPre2
-                        · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
-                          exact (ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hRun).trans hPre2
-      | leaf op _ endOff nonMinDepth =>
+            by_cases hMI : (env.flags.requireMinimalIf && !isMinimalIfVal v) = true
+            · simp [hMI] at hRun
+            · simp only [hMI, Bool.false_eq_true, ↓reduceIte] at hRun
+              cases hB : asBool? v with | none => simp [hB] at hRun | some b =>
+              simp only [hB] at hRun
+              cases b with
+              | true =>
+                  cases hT : runBsvConsensusSpannedOpsAux env thn s1 with
+                  | error _ => simp [hT] at hRun
+                  | ok p2 =>
+                      rcases p2 with ⟨s2, env2⟩; simp only [hT] at hRun
+                      have hPre2 := (ih _ hThnLt env thn s1 s2 env2 (Nat.le_refl _) hT).trans (pop?_preimage_bcl hP)
+                      by_cases hH2 : env2.halted = true
+                      · simp [hH2] at hRun; rcases hRun with ⟨rfl, _⟩; exact hPre2
+                      · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                        exact (ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hRun).trans hPre2
+              | false =>
+                  cases els with
+                  | none => exact (ih _ hRestLt env rest s1 s' env' (Nat.le_refl _) hRun).trans (pop?_preimage_bcl hP)
+                  | some elsB =>
+                      have hElsLt : sizeOf elsB < n := by
+                        simp only [List.cons.sizeOf_spec, SpannedOp.ifOp.sizeOf_spec, Option.some.sizeOf_spec] at hSz; omega
+                      cases hE : runBsvConsensusSpannedOpsAux env elsB s1 with
+                      | error _ => simp [hE] at hRun
+                      | ok p2 =>
+                          rcases p2 with ⟨s2, env2⟩; simp only [hE] at hRun
+                          have hPre2 := (ih _ hElsLt env elsB s1 s2 env2 (Nat.le_refl _) hE).trans (pop?_preimage_bcl hP)
+                          by_cases hH2 : env2.halted = true
+                          · simp [hH2] at hRun; rcases hRun with ⟨rfl, _⟩; exact hPre2
+                          · simp only [hH2, Bool.false_eq_true, ↓reduceIte] at hRun
+                            exact (ih _ hRestLt env2 rest s2 s' env' (Nat.le_refl _) hRun).trans hPre2
+      | leaf op _ endOff nonMinDepth nonMinPush =>
           unfold runBsvConsensusSpannedOpsAux at hRun
           by_cases hH : env.halted = true
           · simp [hH] at hRun; rcases hRun with ⟨rfl, _⟩; rfl
@@ -1846,12 +1920,15 @@ theorem runBsvConsensusSpannedOpsAux_preserves_preimage
               by_cases hNM : (env.flags.requireMinimalNum && nonMinDepth) = true
               · simp [hNM] at hRun
               · simp only [hNM, Bool.false_eq_true, ↓reduceIte] at hRun
-                cases hStep : stepBsvConsensusNonIf env op s with
-                | error _ => simp [hStep] at hRun
-                | ok s1 =>
-                    simp only [hStep] at hRun
-                    exact (ih _ hRestLt _ rest s1 s' env' (Nat.le_refl _) hRun).trans
-                      (stepBsvConsensusNonIf_preserves_preimage env op s s1 hStep)
+                by_cases hNMP : (env.flags.requireMinimalPush && nonMinPush) = true
+                · simp [hNMP] at hRun
+                · simp only [hNMP, Bool.false_eq_true, ↓reduceIte] at hRun
+                  cases hStep : stepBsvConsensusNonIf env op s with
+                  | error _ => simp [hStep] at hRun
+                  | ok s1 =>
+                      simp only [hStep] at hRun
+                      exact (ih _ hRestLt _ rest s1 s' env' (Nat.le_refl _) hRun).trans
+                        (stepBsvConsensusNonIf_preserves_preimage env op s s1 hStep)
 
 /-! ## Part 5: Zero-Axiom Trust-Boundary Audits (`#audit_axioms`) -/
 
@@ -1870,6 +1947,8 @@ theorem runBsvConsensusSpannedOpsAux_preserves_preimage
 #audit_axioms opNum2Bin_nonMinimalSize_rejected_bsvConsensus
 #audit_axioms opPick_nonMinimalDepth_rejected_bsvConsensus
 #audit_axioms opRShift_zeroByte_numEqual_rejected_bsvConsensus
+#audit_axioms nonMinimalPush_01_01_rejected_nVersion1
+#audit_axioms minimalIf_52_63_51_68_rejected_strictAll
 #audit_axioms runBsvConsensusSpannedOps_eq_runOps_of_aligned
 #audit_axioms runBsvConsensusBytes_eq_runParsedBytes_of_aligned
 #audit_axioms compileHexSafe_complete_cf_bsvConsensus_acceptAgreesClean

@@ -171,12 +171,15 @@ export {
   computeArtifactScriptSha256,
   createVerifiedContract,
   deployVerifiedContract,
+  buildLeanDeployedVerifySpec,
 } from './lean-certificate.js';
 export type {
   DeployedCoverageLevel,
   VerifyLeanCertificateOptions,
   LeanCertificateVerificationResult,
   DeployedLockingScriptVerificationResult,
+  LeanDeployedVerifySpec,
+  BuildLeanDeployedVerifySpecOptions,
 } from './lean-certificate.js';
 
 // R-062: deploy-time gate on builtins the compiler does not claim are sound.

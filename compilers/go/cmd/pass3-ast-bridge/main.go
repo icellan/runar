@@ -130,10 +130,23 @@ func copyMapBool(m map[string]bool) map[string]bool {
 	return out
 }
 
+func flattenAddOutputArgs(args []frontend.Expression) []frontend.Expression {
+	if len(args) == 2 {
+		if al, ok := args[1].(frontend.ArrayLiteralExpr); ok {
+			out := make([]frontend.Expression, 0, 1+len(al.Elements))
+			out = append(out, args[0])
+			out = append(out, al.Elements...)
+			return out
+		}
+	}
+	return args
+}
+
 func serializeExpr(
 	e frontend.Expression,
 	stateful bool,
 	varTypes, propTypes map[string]string,
+	methodNames map[string]bool,
 	sighashFlag *int,
 	shadowedLocals map[string]bool,
 	isPublic bool,
@@ -148,7 +161,12 @@ func serializeExpr(
 	case frontend.Identifier:
 		name := ev.Name
 		if shadowedLocals[name] {
-			name = name + "@local"
+			return map[string]any{"kind": "var", "name": name + "@local"}, nil
+		}
+		if _, inVar := varTypes[name]; !inVar {
+			if _, inProp := propTypes[name]; inProp {
+				return map[string]any{"kind": "prop", "name": name}, nil
+			}
 		}
 		return map[string]any{"kind": "var", "name": name}, nil
 	case frontend.PropertyAccessExpr:
@@ -161,11 +179,11 @@ func serializeExpr(
 		return map[string]any{"kind": "prop", "name": ev.Property}, nil
 	case frontend.BinaryExpr:
 		if ev.Op == "&&" || ev.Op == "||" {
-			leftJ, err := serializeExpr(ev.Left, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+			leftJ, err := serializeExpr(ev.Left, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 			if err != nil {
 				return nil, err
 			}
-			rightJ, err := serializeExpr(ev.Right, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+			rightJ, err := serializeExpr(ev.Right, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 			if err != nil {
 				return nil, err
 			}
@@ -181,11 +199,11 @@ func serializeExpr(
 				"elseExpr": elseExpr,
 			}, nil
 		}
-		leftJ, err := serializeExpr(ev.Left, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		leftJ, err := serializeExpr(ev.Left, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
-		rightJ, err := serializeExpr(ev.Right, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		rightJ, err := serializeExpr(ev.Right, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -215,7 +233,7 @@ func serializeExpr(
 				return map[string]any{"kind": "intLit", "value": neg.String()}, nil
 			}
 		}
-		opJ, err := serializeExpr(ev.Operand, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		opJ, err := serializeExpr(ev.Operand, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -233,15 +251,15 @@ func serializeExpr(
 		}
 		return out, nil
 	case frontend.TernaryExpr:
-		cJ, err := serializeExpr(ev.Condition, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		cJ, err := serializeExpr(ev.Condition, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
-		tJ, err := serializeExpr(ev.Consequent, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		tJ, err := serializeExpr(ev.Consequent, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
-		eJ, err := serializeExpr(ev.Alternate, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		eJ, err := serializeExpr(ev.Alternate, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -249,7 +267,7 @@ func serializeExpr(
 	case frontend.ArrayLiteralExpr:
 		elems := make([]map[string]any, 0, len(ev.Elements))
 		for _, el := range ev.Elements {
-			elJ, err := serializeExpr(el, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+			elJ, err := serializeExpr(el, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 			if err != nil {
 				return nil, err
 			}
@@ -270,7 +288,7 @@ func serializeExpr(
 				return map[string]any{"kind": "currentBlockHeight", "usePropPreimage": !isPublic}, nil
 			}
 			if stateful && id.Name == "checkPreimage" && len(ev.Args) == 1 {
-				preJ, err := serializeExpr(ev.Args[0], stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+				preJ, err := serializeExpr(ev.Args[0], stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 				if err != nil {
 					return nil, err
 				}
@@ -282,11 +300,14 @@ func serializeExpr(
 			}
 			args := make([]map[string]any, 0, len(ev.Args))
 			for _, a := range ev.Args {
-				aJ, err := serializeExpr(a, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+				aJ, err := serializeExpr(a, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 				if err != nil {
 					return nil, err
 				}
 				args = append(args, aJ)
+			}
+			if methodNames[id.Name] {
+				return map[string]any{"kind": "methodCall", "method": id.Name, "args": args}, nil
 			}
 			return map[string]any{"kind": "call", "func": id.Name, "args": args}, nil
 		}
@@ -296,7 +317,7 @@ func serializeExpr(
 			}
 			args := make([]map[string]any, 0, len(ev.Args))
 			for _, a := range ev.Args {
-				aJ, err := serializeExpr(a, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+				aJ, err := serializeExpr(a, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 				if err != nil {
 					return nil, err
 				}
@@ -311,7 +332,7 @@ func serializeExpr(
 				}
 				args := make([]map[string]any, 0, len(ev.Args))
 				for _, a := range ev.Args {
-					aJ, err := serializeExpr(a, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+					aJ, err := serializeExpr(a, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 					if err != nil {
 						return nil, err
 					}
@@ -432,6 +453,7 @@ func serializeStmts(
 	stmts []frontend.Statement,
 	stateful bool,
 	varTypes, propTypes map[string]string,
+	methodNames map[string]bool,
 	bindsOutpoint bool,
 	sighashFlag *int,
 	shadowedLocals map[string]bool,
@@ -467,7 +489,7 @@ func serializeStmts(
 							shadowedLocals[vd.Name] = true
 						}
 						varTypes[vd.Name] = "ByteString"
-						expHashJ, err := serializeExpr(ce.Args[1], stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+						expHashJ, err := serializeExpr(ce.Args[1], stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 						if err != nil {
 							return nil, err
 						}
@@ -524,11 +546,11 @@ func serializeStmts(
 								},
 							})
 						}
-						pkhJ, err := serializeExpr(ce.Args[1], stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+						pkhJ, err := serializeExpr(ce.Args[1], stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 						if err != nil {
 							return nil, err
 						}
-						amtJ, err := serializeExpr(ce.Args[2], stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+						amtJ, err := serializeExpr(ce.Args[2], stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 						if err != nil {
 							return nil, err
 						}
@@ -587,7 +609,7 @@ func serializeStmts(
 				}
 			}
 		}
-		sj, err := serializeStmt(s, stateful, varTypes, propTypes, bindsOutpoint, sighashFlag, shadowedLocals, extraParams, committedSerialisedOutputs, isPublic)
+		sj, err := serializeStmt(s, stateful, varTypes, propTypes, methodNames, bindsOutpoint, sighashFlag, shadowedLocals, extraParams, committedSerialisedOutputs, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -596,10 +618,94 @@ func serializeStmts(
 	return out, nil
 }
 
+func serializeStatefulMethodStmt(
+	methodName string,
+	callArgs []frontend.Expression,
+	varTypes, propTypes map[string]string,
+	methodNames map[string]bool,
+	bindsOutpoint bool,
+	sighashFlag *int,
+	shadowedLocals map[string]bool,
+	isPublic bool,
+) (map[string]any, bool, error) {
+	switch methodName {
+	case "addOutput":
+		flatArgs := flattenAddOutputArgs(callArgs)
+		if len(flatArgs) >= 1 {
+			satsJ, err := serializeExpr(flatArgs[0], true, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
+			if err != nil {
+				return nil, true, err
+			}
+			svs := make([]map[string]any, 0, len(flatArgs))
+			for _, a := range flatArgs[1:] {
+				aJ, err := serializeExpr(a, true, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
+				if err != nil {
+					return nil, true, err
+				}
+				svs = append(svs, aJ)
+			}
+			if bindsOutpoint {
+				preArg := map[string]any{"kind": "prop", "name": "txPreimage"}
+				if isPublic {
+					preArg = map[string]any{"kind": "var", "name": "txPreimage"}
+				}
+				svs = append(svs, map[string]any{
+					"kind": "call",
+					"func": "sha256",
+					"args": []map[string]any{{
+						"kind": "call",
+						"func": "extractOutpoint",
+						"args": []map[string]any{preArg},
+					}},
+				})
+			}
+			return map[string]any{"kind": "addOutput", "satoshis": satsJ, "stateValues": svs}, true, nil
+		}
+	case "addRawOutput":
+		if len(callArgs) == 2 {
+			satsJ, err := serializeExpr(callArgs[0], true, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
+			if err != nil {
+				return nil, true, err
+			}
+			sbJ, err := serializeExpr(callArgs[1], true, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
+			if err != nil {
+				return nil, true, err
+			}
+			return map[string]any{"kind": "addRawOutput", "satoshis": satsJ, "scriptBytes": sbJ}, true, nil
+		}
+	case "addDataOutput":
+		if len(callArgs) == 2 {
+			satsJ, err := serializeExpr(callArgs[0], true, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
+			if err != nil {
+				return nil, true, err
+			}
+			sbJ, err := serializeExpr(callArgs[1], true, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
+			if err != nil {
+				return nil, true, err
+			}
+			return map[string]any{"kind": "addDataOutput", "satoshis": satsJ, "scriptBytes": sbJ}, true, nil
+		}
+	default:
+		if methodName != "getStateScript" {
+			args := make([]map[string]any, 0, len(callArgs))
+			for _, a := range callArgs {
+				aJ, err := serializeExpr(a, true, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
+				if err != nil {
+					return nil, true, err
+				}
+				args = append(args, aJ)
+			}
+			return map[string]any{"kind": "callMethod", "method": methodName, "args": args}, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
 func serializeStmt(
 	s frontend.Statement,
 	stateful bool,
 	varTypes, propTypes map[string]string,
+	methodNames map[string]bool,
 	bindsOutpoint bool,
 	sighashFlag *int,
 	shadowedLocals map[string]bool,
@@ -609,7 +715,7 @@ func serializeStmt(
 ) (map[string]any, error) {
 	switch sv := s.(type) {
 	case frontend.VariableDeclStmt:
-		initJ, err := serializeExpr(sv.Init, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		initJ, err := serializeExpr(sv.Init, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -621,6 +727,8 @@ func serializeStmt(
 			varTypes[sv.Name] = ts
 		} else if isByteExpr(sv.Init, varTypes, propTypes) {
 			varTypes[sv.Name] = "ByteString"
+		} else {
+			varTypes[sv.Name] = "bigint"
 		}
 		declName := sv.Name
 		if _, exists := propTypes[sv.Name]; exists {
@@ -629,14 +737,22 @@ func serializeStmt(
 		}
 		return map[string]any{"kind": "varDecl", "name": declName, "init": initJ}, nil
 	case frontend.AssignmentStmt:
-		valJ, err := serializeExpr(sv.Value, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		valJ, err := serializeExpr(sv.Value, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
 		if id, ok := sv.Target.(frontend.Identifier); ok {
 			nm := id.Name
 			if shadowedLocals[nm] {
-				nm = nm + "@local"
+				return map[string]any{"kind": "assign", "name": nm + "@local", "value": valJ}, nil
+			}
+			if _, inVar := varTypes[nm]; !inVar {
+				if _, inProp := propTypes[nm]; inProp {
+					if !stateful {
+						return nil, fmt.Errorf("property mutation %q in stateless contract", nm)
+					}
+					return map[string]any{"kind": "updateProp", "name": nm, "value": valJ}, nil
+				}
 			}
 			return map[string]any{"kind": "assign", "name": nm, "value": valJ}, nil
 		}
@@ -648,7 +764,7 @@ func serializeStmt(
 		}
 		return nil, fmt.Errorf("unsupported assignment target: %T", sv.Target)
 	case frontend.IfStmt:
-		condJ, err := serializeExpr(sv.Condition, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		condJ, err := serializeExpr(sv.Condition, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -659,11 +775,11 @@ func serializeStmt(
 			thenComm = &tv
 			elseComm = &ev
 		}
-		thenJ, err := serializeStmts(sv.Then, stateful, copyMapStr(varTypes), propTypes, bindsOutpoint, sighashFlag, copyMapBool(shadowedLocals), extraParams, thenComm, isPublic)
+		thenJ, err := serializeStmts(sv.Then, stateful, copyMapStr(varTypes), propTypes, methodNames, bindsOutpoint, sighashFlag, copyMapBool(shadowedLocals), extraParams, thenComm, isPublic)
 		if err != nil {
 			return nil, err
 		}
-		elseJ, err := serializeStmts(sv.Else, stateful, copyMapStr(varTypes), propTypes, bindsOutpoint, sighashFlag, copyMapBool(shadowedLocals), extraParams, elseComm, isPublic)
+		elseJ, err := serializeStmts(sv.Else, stateful, copyMapStr(varTypes), propTypes, methodNames, bindsOutpoint, sighashFlag, copyMapBool(shadowedLocals), extraParams, elseComm, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -675,7 +791,7 @@ func serializeStmt(
 		}
 		bodyVT := copyMapStr(varTypes)
 		bodyVT[iterVar] = "bigint"
-		bodyJ, err := serializeStmts(sv.Body, stateful, bodyVT, propTypes, bindsOutpoint, sighashFlag, copyMapBool(shadowedLocals), extraParams, committedSerialisedOutputs, isPublic)
+		bodyJ, err := serializeStmts(sv.Body, stateful, bodyVT, propTypes, methodNames, bindsOutpoint, sighashFlag, copyMapBool(shadowedLocals), extraParams, committedSerialisedOutputs, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -691,7 +807,41 @@ func serializeStmt(
 		if sv.Value == nil {
 			return nil, fmt.Errorf("empty return statement unsupported")
 		}
-		valJ, err := serializeExpr(sv.Value, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		// Ruby implicit-return wraps a trailing void call (`assert(...)`, `addOutput(...)`, etc.)
+		// in a ReturnStmt; lower those directly as statements identically to Go's anf_lower.go.
+		if ce, ok := sv.Value.(frontend.CallExpr); ok {
+			if id, ok := ce.Callee.(frontend.Identifier); ok {
+				if id.Name == "assert" && len(ce.Args) == 1 {
+					cJ, err := serializeExpr(ce.Args[0], stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
+					if err != nil {
+						return nil, err
+					}
+					return map[string]any{"kind": "assert", "cond": cJ}, nil
+				}
+				if stateful && (id.Name == "addOutput" || id.Name == "addRawOutput" || id.Name == "addDataOutput") {
+					if res, handled, err := serializeStatefulMethodStmt(id.Name, ce.Args, varTypes, propTypes, methodNames, bindsOutpoint, sighashFlag, shadowedLocals, isPublic); handled {
+						return res, err
+					}
+				}
+			}
+			if stateful {
+				if pa, ok := ce.Callee.(frontend.PropertyAccessExpr); ok &&
+					(pa.Property == "addOutput" || pa.Property == "addRawOutput" || pa.Property == "addDataOutput") {
+					if res, handled, err := serializeStatefulMethodStmt(pa.Property, ce.Args, varTypes, propTypes, methodNames, bindsOutpoint, sighashFlag, shadowedLocals, isPublic); handled {
+						return res, err
+					}
+				}
+				if me, ok := ce.Callee.(frontend.MemberExpr); ok {
+					if id, ok := me.Object.(frontend.Identifier); ok && id.Name == "this" &&
+						(me.Property == "addOutput" || me.Property == "addRawOutput" || me.Property == "addDataOutput") {
+						if res, handled, err := serializeStatefulMethodStmt(me.Property, ce.Args, varTypes, propTypes, methodNames, bindsOutpoint, sighashFlag, shadowedLocals, isPublic); handled {
+							return res, err
+						}
+					}
+				}
+			}
+		}
+		valJ, err := serializeExpr(sv.Value, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -744,101 +894,34 @@ func serializeStmt(
 					}
 				}
 				if id.Name == "assert" && len(ce.Args) == 1 {
-					cJ, err := serializeExpr(ce.Args[0], stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+					cJ, err := serializeExpr(ce.Args[0], stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 					if err != nil {
 						return nil, err
 					}
 					return map[string]any{"kind": "assert", "cond": cJ}, nil
 				}
+				if stateful && (id.Name == "addOutput" || id.Name == "addRawOutput" || id.Name == "addDataOutput" || methodNames[id.Name]) {
+					if res, handled, err := serializeStatefulMethodStmt(id.Name, ce.Args, varTypes, propTypes, methodNames, bindsOutpoint, sighashFlag, shadowedLocals, isPublic); handled {
+						return res, err
+					}
+				}
 			}
 			if stateful {
 				if pa, ok := ce.Callee.(frontend.PropertyAccessExpr); ok {
-					switch pa.Property {
-					case "addOutput":
-						if len(ce.Args) >= 1 {
-							satsJ, err := serializeExpr(ce.Args[0], true, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
-							if err != nil {
-								return nil, err
-							}
-							svs := make([]map[string]any, 0, len(ce.Args))
-							for _, a := range ce.Args[1:] {
-								aJ, err := serializeExpr(a, true, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
-								if err != nil {
-									return nil, err
-								}
-								svs = append(svs, aJ)
-							}
-							if bindsOutpoint {
-								preArg := map[string]any{"kind": "prop", "name": "txPreimage"}
-								if isPublic {
-									preArg = map[string]any{"kind": "var", "name": "txPreimage"}
-								}
-								svs = append(svs, map[string]any{
-									"kind": "call",
-									"func": "sha256",
-									"args": []map[string]any{{
-										"kind": "call",
-										"func": "extractOutpoint",
-										"args": []map[string]any{preArg},
-									}},
-								})
-							}
-							return map[string]any{"kind": "addOutput", "satoshis": satsJ, "stateValues": svs}, nil
-						}
-					case "addRawOutput":
-						if len(ce.Args) == 2 {
-							satsJ, err := serializeExpr(ce.Args[0], true, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
-							if err != nil {
-								return nil, err
-							}
-							sbJ, err := serializeExpr(ce.Args[1], true, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
-							if err != nil {
-								return nil, err
-							}
-							return map[string]any{"kind": "addRawOutput", "satoshis": satsJ, "scriptBytes": sbJ}, nil
-						}
-					case "addDataOutput":
-						if len(ce.Args) == 2 {
-							satsJ, err := serializeExpr(ce.Args[0], true, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
-							if err != nil {
-								return nil, err
-							}
-							sbJ, err := serializeExpr(ce.Args[1], true, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
-							if err != nil {
-								return nil, err
-							}
-							return map[string]any{"kind": "addDataOutput", "satoshis": satsJ, "scriptBytes": sbJ}, nil
-						}
-					default:
-						if pa.Property != "getStateScript" {
-							args := make([]map[string]any, 0, len(ce.Args))
-							for _, a := range ce.Args {
-								aJ, err := serializeExpr(a, true, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
-								if err != nil {
-									return nil, err
-								}
-								args = append(args, aJ)
-							}
-							return map[string]any{"kind": "callMethod", "method": pa.Property, "args": args}, nil
-						}
+					if res, handled, err := serializeStatefulMethodStmt(pa.Property, ce.Args, varTypes, propTypes, methodNames, bindsOutpoint, sighashFlag, shadowedLocals, isPublic); handled {
+						return res, err
 					}
 				}
 				if me, ok := ce.Callee.(frontend.MemberExpr); ok {
-					if id, ok := me.Object.(frontend.Identifier); ok && id.Name == "this" && me.Property != "getStateScript" {
-						args := make([]map[string]any, 0, len(ce.Args))
-						for _, a := range ce.Args {
-							aJ, err := serializeExpr(a, true, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
-							if err != nil {
-								return nil, err
-							}
-							args = append(args, aJ)
+					if id, ok := me.Object.(frontend.Identifier); ok && id.Name == "this" {
+						if res, handled, err := serializeStatefulMethodStmt(me.Property, ce.Args, varTypes, propTypes, methodNames, bindsOutpoint, sighashFlag, shadowedLocals, isPublic); handled {
+							return res, err
 						}
-						return map[string]any{"kind": "callMethod", "method": me.Property, "args": args}, nil
 					}
 				}
 			}
 		}
-		eJ, err := serializeExpr(expr, stateful, varTypes, propTypes, sighashFlag, shadowedLocals, isPublic)
+		eJ, err := serializeExpr(expr, stateful, varTypes, propTypes, methodNames, sighashFlag, shadowedLocals, isPublic)
 		if err != nil {
 			return nil, err
 		}
@@ -969,6 +1052,10 @@ func serializeContractAST(c *frontend.ContractNode) (bool, map[string]any, error
 		propsJSON = append(propsJSON, pj)
 	}
 
+	methodNames := make(map[string]bool, len(c.Methods))
+	for _, m := range c.Methods {
+		methodNames[m.Name] = true
+	}
 	var effects frontend.SideEffectSummary
 	if isStatefulClass {
 		effects = frontend.ComputeSideEffectSummary(c)
@@ -989,7 +1076,7 @@ func serializeContractAST(c *frontend.ContractNode) (bool, map[string]any, error
 		var extras []extraParam
 		committed := false
 		isPub := m.Visibility == "public"
-		bodyStmts, err := serializeStmts(m.Body, stateful, varTypes, propTypes, bindsOutpoint, m.SighashType, map[string]bool{}, &extras, &committed, isPub)
+		bodyStmts, err := serializeStmts(m.Body, stateful, varTypes, propTypes, methodNames, bindsOutpoint, m.SighashType, map[string]bool{}, &extras, &committed, isPub)
 		if err != nil {
 			return false, nil, fmt.Errorf("method %s: %w", m.Name, err)
 		}
@@ -1103,6 +1190,7 @@ func main() {
 	conformanceDir := flag.String("conformance-dir", "", "conformance/tests directory for corpus sweep")
 	frontendVerifyBin := flag.String("frontend-verify", "", "path to Lean frontendVerify binary")
 	extsFlag := flag.String("exts", ".runar.go,.runar.rs,.runar.ts,.runar.py,.runar.sol,.runar.move,.runar.rb,.runar.zig,.runar.java", "comma-separated source extensions")
+	verboseSkips := flag.Bool("verbose-skips", false, "print every skipped pair with its exact reason")
 	flag.Parse()
 
 	if *srcFlag != "" {
@@ -1148,25 +1236,30 @@ func main() {
 	defer os.RemoveAll(tmpDir)
 
 	type extStats struct {
+		eligible int
 		passed   int
 		skipped  int
 		failed   int
+		skipByCat map[string]int
+		skips    []string
 		failures []string
 	}
 	statsByExt := make(map[string]*extStats)
 	for _, ext := range exts {
-		statsByExt[ext] = &extStats{}
+		statsByExt[ext] = &extStats{skipByCat: make(map[string]int)}
 	}
 
+	totalEligible := 0
 	totalPassed := 0
 	totalSkipped := 0
 	totalFailed := 0
+	totalSkipByCat := make(map[string]int)
 
 	type workItem struct {
 		fixture string
 		ext     string
 		srcPath string
-		expHex  string
+		hexPath string
 	}
 	var items []workItem
 
@@ -1184,11 +1277,6 @@ func main() {
 		if err != nil || hexInfo.Size() > 200000 {
 			continue
 		}
-		expHexBytes, err := os.ReadFile(hexPath)
-		if err != nil {
-			continue
-		}
-		expHex := strings.TrimSpace(string(expHexBytes))
 
 		// Discover sources via source.json or direct files in fixture directory
 		sources := make(map[string]string)
@@ -1223,13 +1311,15 @@ func main() {
 			if _, err := os.Stat(srcPath); err != nil {
 				continue
 			}
-			items = append(items, workItem{fixture: e.Name(), ext: ext, srcPath: srcPath, expHex: expHex})
+			items = append(items, workItem{fixture: e.Name(), ext: ext, srcPath: srcPath, hexPath: hexPath})
 		}
 	}
 
 	var mu sync.Mutex
 	jobs := make(chan workItem, len(items))
 	for _, it := range items {
+		statsByExt[it.ext].eligible++
+		totalEligible++
 		jobs <- it
 	}
 	close(jobs)
@@ -1249,9 +1339,18 @@ func main() {
 			for it := range jobs {
 				stateful, astBytes, err := runGoPass1To3(it.srcPath)
 				if err != nil {
+					cat := "other"
+					msg := err.Error()
+					if idx := strings.Index(msg, ":"); idx > 0 {
+						cat = msg[:idx]
+					}
 					mu.Lock()
-					statsByExt[it.ext].skipped++
+					st := statsByExt[it.ext]
+					st.skipped++
+					st.skipByCat[cat]++
+					st.skips = append(st.skips, fmt.Sprintf("%s (%s): %s", it.fixture, it.ext, msg))
 					totalSkipped++
+					totalSkipByCat[cat]++
 					mu.Unlock()
 					continue
 				}
@@ -1265,7 +1364,7 @@ func main() {
 					mu.Unlock()
 					continue
 				}
-				args := []string{"--ast-json", astPath, "--hex", it.expHex}
+				args := []string{"--ast-json", astPath, "--hex-file", it.hexPath}
 				if stateful {
 					args = append(args, "--stateful")
 				}
@@ -1275,14 +1374,13 @@ func main() {
 				st := statsByExt[it.ext]
 				if runErr != nil {
 					outStr := strings.TrimSpace(string(outBytes))
-					if strings.Contains(outStr, "BYTE MISMATCH") || strings.Contains(outStr, "mismatch") {
-						st.failed++
-						totalFailed++
-						st.failures = append(st.failures, fmt.Sprintf("%s (%s): %s", it.fixture, it.ext, outStr))
-					} else {
-						st.skipped++
-						totalSkipped++
+					if outStr == "" {
+						outStr = runErr.Error()
 					}
+					// Wave 78C: NEVER silently downgrade any frontendVerify failure/crash to a skip!
+					st.failed++
+					totalFailed++
+					st.failures = append(st.failures, fmt.Sprintf("%s (%s): frontendVerify failed (%v): %s", it.fixture, it.ext, runErr, outStr))
 				} else {
 					st.passed++
 					totalPassed++
@@ -1293,11 +1391,30 @@ func main() {
 	}
 	wg.Wait()
 
-	fmt.Printf("Go Multi-Language Pass 1–3 → Lean Verified Pass 4–6 Bridge: %d byte-exact + certified (%d skipped, %d failed)\n",
-		totalPassed, totalSkipped, totalFailed)
+	fmt.Printf("Go Multi-Language Pass 1–3 → Lean Verified Pass 4–6 Bridge: %d/%d eligible byte-exact + certified (%d Go Pass 1-3 skipped, %d failed)\n",
+		totalPassed, totalEligible, totalSkipped, totalFailed)
+	if totalSkipped > 0 {
+		cats := make([]string, 0, len(totalSkipByCat))
+		for c := range totalSkipByCat {
+			cats = append(cats, c)
+		}
+		sort.Strings(cats)
+		parts := make([]string, 0, len(cats))
+		for _, c := range cats {
+			parts = append(parts, fmt.Sprintf("%s=%d", c, totalSkipByCat[c]))
+		}
+		fmt.Printf("  Skip breakdown (Go frontend Pass 1-3 / AST serializer): %s\n", strings.Join(parts, ", "))
+	}
 	for _, ext := range exts {
 		st := statsByExt[ext]
-		fmt.Printf("  %-12s : %3d byte-exact + certified (%2d skipped, %d failed)\n", ext, st.passed, st.skipped, st.failed)
+		fmt.Printf("  %-12s : %3d/%3d byte-exact + certified (%2d skipped, %d failed)\n", ext, st.passed, st.eligible, st.skipped, st.failed)
+		if *verboseSkips {
+			sort.Strings(st.skips)
+			for _, sk := range st.skips {
+				fmt.Printf("    SKIP: %s\n", sk)
+			}
+		}
+		sort.Strings(st.failures)
 		for _, f := range st.failures {
 			fmt.Printf("    FAIL: %s\n", f)
 		}

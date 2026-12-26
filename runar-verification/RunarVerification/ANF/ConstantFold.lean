@@ -263,7 +263,10 @@ def foldValue (env : ConstEnv) : ANFValue → ANFValue × ConstEnv
       (.ifVal cond ft fe res, env')
   | .loop count body iterVar start step =>
       let rebound := boundNames body
-      let bodyEnv := env.deleteMany rebound
+      -- F-0092: the iteration variable shadows any outer binding of the same
+      -- name inside the body (stack lowering resolves a body read of it to the
+      -- per-iteration slot), so an outer constant must not fold it.
+      let bodyEnv := (env.deleteMany rebound).delete iterVar
       let (fb, _) := foldBindings bodyEnv body
       let env' := env.deleteMany rebound
       (.loop count fb iterVar start step, env')
@@ -643,6 +646,19 @@ def checkPruneProgB (p1 p2 : ANFProgram) : Bool :=
 /-- Convenience check specifically for `foldConstantsAndPrune p`. -/
 def checkFoldPruneSafeB (p : ANFProgram) : Bool :=
   checkPruneProgB (foldConstants p) (foldConstantsAndPrune p)
+
+/-- Wave 80 (F-0092) regression: outer constant `i = 99` must NOT fold a
+reference to `i` inside a loop whose `iterVar = "i"`. -/
+private def f0092IterVarShadowSample : List ANFBinding :=
+  [ ⟨"i", .loadConst (.int 99), none⟩
+  , ⟨"one", .loadConst (.int 1), none⟩
+  , ⟨"t0", .loop 2
+      [ ⟨"t1", .binOp "+" "i" "one" none, none⟩
+      , ⟨"t2", .assert "t1", none⟩ ] "i" 0 1, none⟩ ]
+
+#guard match (foldBindings ConstEnv.empty f0092IterVarShadowSample).1 with
+  | [_, _, ⟨"t0", .loop 2 (⟨"t1", .binOp "+" "i" "one" none, none⟩ :: _) "i" 0 1, none⟩] => true
+  | _ => false
 
 end ConstantFold
 end RunarVerification.ANF

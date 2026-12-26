@@ -1206,11 +1206,13 @@ def sdkPatchCodePartLenSlots
           let atN := atI.toNat
           some (out.extract 0 atN ++ le ++ out.extract (atN + 4) out.size)) spliced
 
-/-- Exact mirror of `RunarContract.buildCodeScript()` (`packages/runar-sdk/src/contract.ts:2667-2740`). -/
+/-- Exact mirror of `RunarContract.buildCodeScript()` (`packages/runar-sdk/src/contract.ts:2715-2790`,
+including F-0141: a `codePartLenSlots`-only artifact still enters the slot-patching path). -/
 def sdkBuildCodeScript
     (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
     (inscription? : Option SdkInscription) : Option ByteArray :=
-  if artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty then
+  if artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty &&
+     artifact.codePartLenSlots.isEmpty then
     some artifact.templateBytes
   else
     let ctorSubs : List (Nat × ByteArray) :=
@@ -1762,6 +1764,45 @@ private theorem parsePushVal?_none_append (x : UInt8) (rest b : List UInt8)
   rw [if_neg ‹_›]; split at h <;> try cases h
   rw [if_neg ‹_›]
 
+private theorem isNonMinimalPushHead_append_of_parsePushVal? (x : UInt8) (rest b : List UInt8)
+    (pv : PushVal) (tl : List UInt8)
+    (h : Parse.parsePushVal? (x :: rest) = some (.ok (pv, tl))) :
+    isNonMinimalPushHead (x :: (rest ++ b)) = isNonMinimalPushHead (x :: rest) := by
+  by_cases h01 : x = 0x01
+  · subst h01
+    cases rest with
+    | nil => simp [Parse.parsePushVal?, Parse.takeBytes, bind, Except.bind] at h
+    | cons _ _ => rfl
+  · by_cases h4c : x = 0x4c
+    · subst h4c
+      cases rest with
+      | nil => simp [Parse.parsePushVal?, Parse.parsePushdata1] at h
+      | cons _ _ => rfl
+    · by_cases h4d : x = 0x4d
+      · subst h4d
+        cases rest with
+        | nil => simp [Parse.parsePushVal?, Parse.parsePushdata2] at h
+        | cons _ r1 =>
+            cases r1 with
+            | nil => simp [Parse.parsePushVal?, Parse.parsePushdata2] at h
+            | cons _ _ => rfl
+      · by_cases h4e : x = 0x4e
+        · subst h4e
+          cases rest with
+          | nil => simp [Parse.parsePushVal?, Parse.parsePushdata4] at h
+          | cons _ r1 =>
+              cases r1 with
+              | nil => simp [Parse.parsePushVal?, Parse.parsePushdata4] at h
+              | cons _ r2 =>
+                  cases r2 with
+                  | nil => simp [Parse.parsePushVal?, Parse.parsePushdata4] at h
+                  | cons _ r3 =>
+                      cases r3 with
+                      | nil => simp [Parse.parsePushVal?, Parse.parsePushdata4] at h
+                      | cons _ _ => rfl
+        · unfold isNonMinimalPushHead
+          simp [h01, h4c, h4d, h4e]
+
 private theorem parseStackOpSpannedFuel_mono_append :
     ∀ (fuel fuel' : Nat) (pos : Nat) (a b : List UInt8) (sop : SpannedOp) (pos' : Nat) (tail : List UInt8),
       fuel ≤ fuel' →
@@ -1783,8 +1824,11 @@ private theorem parseStackOpSpannedFuel_mono_append :
               | ok pair =>
                   rcases pair with ⟨pv, tl⟩
                   have hPV' := parsePushVal?_append (x :: rest) b pv tl hPV
+                  have hNmEq := isNonMinimalPushHead_append_of_parsePushVal? x rest b pv tl hPV
                   simp only [List.cons_append] at hPV'
                   rw [hPV']
+                  dsimp only at h ⊢
+                  rw [hNmEq]
                   cases tl with
                   | nil =>
                       -- `tl = []`, so `tl ++ b = b` starts with `0x00` (≠ 0x79, 0x7a)!
@@ -2276,7 +2320,7 @@ private theorem parseOpsSpannedFuel_sdkBuildInscriptionEnvelope
     rw [hPV0]; dsimp only
     have hSub : (0x00 :: 0x63 :: 0x03 :: 0x6f :: 0x72 :: 0x64 :: 0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))).length -
         (0x63 :: 0x03 :: 0x6f :: 0x72 :: 0x64 :: 0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))).length = 1 := by simp
-    rw [hSub]; rfl
+    rw [hSub]; simp [isNonMinimalPushHead]
   -- Inner body inside `0x63`:
   have hIn1 : parseStackOpSpannedFuel (k + 6) (pos + 2)
       (0x03 :: 0x6f :: 0x72 :: 0x64 :: 0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))) =
@@ -2287,7 +2331,7 @@ private theorem parseOpsSpannedFuel_sdkBuildInscriptionEnvelope
     rw [hPV1]; dsimp only
     have hSub : (0x03 :: 0x6f :: 0x72 :: 0x64 :: 0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))).length -
         (0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))).length = 4 := by simp
-    rw [hSub]; simp [ordOp, Nat.add_assoc]
+    rw [hSub]; simp [ordOp, isNonMinimalPushHead, Nat.add_assoc]
   have hIn2 : parseStackOpSpannedFuel (k + 5) (pos + 6) (0x51 :: (ctPush ++ (0x00 :: (dPush ++ [0x68])))) =
       .ok (oneOp, pos + 7, ctPush ++ (0x00 :: (dPush ++ [0x68]))) := by
     unfold parseStackOpSpannedFuel
@@ -2304,7 +2348,7 @@ private theorem parseOpsSpannedFuel_sdkBuildInscriptionEnvelope
     · rename_i hC _; cases hC
     · have hSub : (0x51 :: ctB0 :: (ctRest ++ 0x00 :: (dPush ++ [0x68]))).length -
           (ctB0 :: (ctRest ++ 0x00 :: (dPush ++ [0x68]))).length = 1 := by simp
-      rw [hSub]
+      rw [hSub]; simp [oneOp, isNonMinimalPushHead]
   have hIn3 : parseStackOpSpannedFuel (k + 4) (pos + 7) (ctPush ++ (0x00 :: (dPush ++ [0x68]))) =
       .ok (sopCt, posCt, 0x00 :: (dPush ++ [0x68])) := by
     obtain ⟨pvCt, hPVCt⟩ := parsePushVal?_sdkEncodePushData ins.contentType (0x00 :: (dPush ++ [0x68])) hCt
@@ -2329,7 +2373,7 @@ private theorem parseOpsSpannedFuel_sdkBuildInscriptionEnvelope
     · rename_i hC _; cases hC
     · rename_i hC _; cases hC
     · have hSub : (0x00 :: dB0 :: (dRest ++ [0x68])).length - (dB0 :: (dRest ++ [0x68])).length = 1 := by simp
-      rw [hSub]
+      rw [hSub]; simp [zeroOp, isNonMinimalPushHead]
   have hIn5 : parseStackOpSpannedFuel (k + 2) (posCt + 1) (dPush ++ [0x68]) =
       .ok (sopD, posD, [0x68]) := by
     obtain ⟨pvD, hPVD⟩ := parsePushVal?_sdkEncodePushData ins.data [0x68] hData
@@ -2404,35 +2448,38 @@ private theorem runBsvConsensusSpannedOpsAux_append (env : BsvConsensusEnv) (sop
             | none => rfl
             | some p =>
                 rcases p with ⟨v, s'⟩; dsimp only
-                cases hB : asBool? v with
-                | none => rfl
-                | some b =>
-                    cases b with
-                    | true =>
-                        dsimp only
-                        cases hT : runBsvConsensusSpannedOpsAux env thn s' with
-                        | error e => rfl
-                        | ok rT =>
-                            rcases rT with ⟨s'', env''⟩; dsimp only
-                            by_cases hH2 : env''.halted = true
-                            · rw [if_pos hH2, if_pos hH2]; dsimp only
-                              exact (runBsvConsensusSpannedOpsAux_halted env'' sops2 s'' hH2).symm
-                            · rw [if_neg hH2, if_neg hH2]; exact ih env'' s''
-                    | false =>
-                        dsimp only
-                        cases els with
-                        | none => dsimp only; exact ih env s'
-                        | some elsB =>
-                            dsimp only
-                            cases hE : runBsvConsensusSpannedOpsAux env elsB s' with
-                            | error e => rfl
-                            | ok rE =>
-                                rcases rE with ⟨s'', env''⟩; dsimp only
-                                by_cases hH2 : env''.halted = true
-                                · rw [if_pos hH2, if_pos hH2]; dsimp only
-                                  exact (runBsvConsensusSpannedOpsAux_halted env'' sops2 s'' hH2).symm
-                                · rw [if_neg hH2, if_neg hH2]; exact ih env'' s''
-      | leaf op st en nm =>
+                by_cases hMI : (env.flags.requireMinimalIf && !isMinimalIfVal v) = true
+                · rw [if_pos hMI, if_pos hMI]
+                · rw [if_neg hMI, if_neg hMI]
+                  cases hB : asBool? v with
+                  | none => rfl
+                  | some b =>
+                      cases b with
+                      | true =>
+                          dsimp only
+                          cases hT : runBsvConsensusSpannedOpsAux env thn s' with
+                          | error e => rfl
+                          | ok rT =>
+                              rcases rT with ⟨s'', env''⟩; dsimp only
+                              by_cases hH2 : env''.halted = true
+                              · rw [if_pos hH2, if_pos hH2]; dsimp only
+                                exact (runBsvConsensusSpannedOpsAux_halted env'' sops2 s'' hH2).symm
+                              · rw [if_neg hH2, if_neg hH2]; exact ih env'' s''
+                      | false =>
+                          dsimp only
+                          cases els with
+                          | none => dsimp only; exact ih env s'
+                          | some elsB =>
+                              dsimp only
+                              cases hE : runBsvConsensusSpannedOpsAux env elsB s' with
+                              | error e => rfl
+                              | ok rE =>
+                                  rcases rE with ⟨s'', env''⟩; dsimp only
+                                  by_cases hH2 : env''.halted = true
+                                  · rw [if_pos hH2, if_pos hH2]; dsimp only
+                                    exact (runBsvConsensusSpannedOpsAux_halted env'' sops2 s'' hH2).symm
+                                  · rw [if_neg hH2, if_neg hH2]; exact ih env'' s''
+      | leaf op st en nm nmp =>
           simp only [List.cons_append]
           by_cases hCS : op = .opcode "OP_CODESEPARATOR"
           · subst hCS
@@ -2448,9 +2495,12 @@ private theorem runBsvConsensusSpannedOpsAux_append (env : BsvConsensusEnv) (sop
                 by_cases hNm : (env.flags.requireMinimalNum && nm) = true
                 · rw [if_pos hNm, if_pos hNm]
                 · rw [if_neg hNm, if_neg hNm]
-                  cases hSt : stepBsvConsensusNonIf env (.opcode "OP_CODESEPARATOR") s with
-                  | error e => rfl
-                  | ok s' => dsimp only; exact ih _ s'
+                  by_cases hNmp : (env.flags.requireMinimalPush && nmp) = true
+                  · rw [if_pos hNmp, if_pos hNmp]
+                  · rw [if_neg hNmp, if_neg hNmp]
+                    cases hSt : stepBsvConsensusNonIf env (.opcode "OP_CODESEPARATOR") s with
+                    | error e => rfl
+                    | ok s' => dsimp only; exact ih _ s'
           · rw [runBsvConsensusSpannedOpsAux, runBsvConsensusSpannedOpsAux]
             · by_cases hH : env.halted = true
               · rw [if_pos hH, if_pos hH]; dsimp only
@@ -2463,16 +2513,19 @@ private theorem runBsvConsensusSpannedOpsAux_append (env : BsvConsensusEnv) (sop
                   by_cases hNm : (env.flags.requireMinimalNum && nm) = true
                   · rw [if_pos hNm, if_pos hNm]
                   · rw [if_neg hNm, if_neg hNm]
-                    cases hSt : stepBsvConsensusNonIf env op s with
-                    | error e => rfl
-                    | ok s' => dsimp only; exact ih _ s'
+                    by_cases hNmp : (env.flags.requireMinimalPush && nmp) = true
+                    · rw [if_pos hNmp, if_pos hNmp]
+                    · rw [if_neg hNmp, if_neg hNmp]
+                      cases hSt : stepBsvConsensusNonIf env op s with
+                      | error e => rfl
+                      | ok s' => dsimp only; exact ih _ s'
             · exact hCS
             · exact hCS
 
 private theorem runBsvConsensusSpannedOpsAux_falseIf_noop
     (env : BsvConsensusEnv) (body : List SpannedOp) (p0 p1 p2 : Nat) (s : StackState) :
     runBsvConsensusSpannedOpsAux env
-      [.leaf (.push (.bigint 0)) p0 p1 false, .ifOp body none p1 p2] s = .ok (s, env) := by
+      [.leaf (.push (.bigint 0)) p0 p1 false false, .ifOp body none p1 p2] s = .ok (s, env) := by
   rw [runBsvConsensusSpannedOpsAux]
   · by_cases hH : env.halted = true
     · rw [if_pos hH]
@@ -2480,7 +2533,8 @@ private theorem runBsvConsensusSpannedOpsAux_falseIf_noop
       simp only [isOpReturnOp, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
         stepBsvConsensusNonIf, stepNonIf, StackState.push]
       rw [runBsvConsensusSpannedOpsAux]
-      simp only [hH, Bool.false_eq_true, ↓reduceIte, StackState.pop?, asBool?, runBsvConsensusSpannedOpsAux]
+      simp only [hH, isMinimalIfVal, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+        StackState.pop?, asBool?, runBsvConsensusSpannedOpsAux]
       have hDec : decide ((0 : Int) ≠ 0) = false := by decide
       rw [hDec]
   · intro h; cases h
@@ -2558,7 +2612,7 @@ theorem runBsvConsensusBytes_append_sdkInscriptionEnvelope
             have hP2 := hPos ins.data
             simp only [ByteArray.size_append, hSz1, hSz2, hSz3]; omega
           have hParseApp : parseScriptWithOffsets (codeBytes ++ envBytes) =
-              .ok (sopsC ++ [.leaf (.push (.bigint 0)) posC (posC + 1) false, .ifOp envBody none (posC + 1) endPos]) := by
+              .ok (sopsC ++ [.leaf (.push (.bigint 0)) posC (posC + 1) false false, .ifOp envBody none (posC + 1) endPos]) := by
             unfold parseScriptWithOffsets parseOpsSpanned
             rw [Parse.ByteArray.toList_append, List.length_append]
             have hFuelEq : codeBytes.toList.length + envBytes.toList.length + 1 =
@@ -3215,12 +3269,13 @@ theorem sdkBuildCodeScript_of_tree_eq_directEmit
     exact byteArray_toList_toArray directBytes
   have hBuildEq : sdkBuildCodeScript artifact encArgs inscription? = some directBytes := by
     unfold sdkBuildCodeScript
-    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty) = true
+    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty &&
+        artifact.codePartLenSlots.isEmpty) = true
     · rw [if_pos hEmpty]
       have hCtorNil : artifact.constructorSlots = [] := by
-        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1.1
       have hCsNil : artifact.codeSepIndexSlots = [] := by
-        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.2
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1.2
       have hResNil : sdkResolveCodeSepSlotValues artifact encArgs = [] := by
         unfold sdkResolveCodeSepSlotValues; rw [hCsNil]; rfl
       rw [hCtorNil, hResNil] at hSubsPerm
@@ -3275,8 +3330,9 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
     (initialAnf : ANF.Eval.State) (initialStack : StackState)
     (initAbsStk : List AbsSlot)
     (hPG : flags.postGenesis = true)
+    (hNoMinIf : flags.requireMinimalIf = false)
     (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
-    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForAnyS ecdsaVerify (pushTxFlagByte sp.flag))
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag) (ANF.Eval.Crypto.hash256 realPre))
     (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
     (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
       (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) = some realPre)
@@ -3361,7 +3417,7 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
     refine bsvConsensusBytesAligned_of_static_txBound_verifyOnly
       tx inputIdx deployedBytes ecdsaVerify flags (pushTxFlagByte sp.flag) targetOff codeBytes initAbsStk []
       { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }
-      hTxBound hPre ?_ ⟨hAbsRel, by rw [hEntry.altEmpty]; trivial⟩
+      hNoMinIf hTxBound hPre ?_ ⟨hAbsRel, by rw [hEntry.altEmpty]; trivial⟩
     intro sops hP
     rw [hP] at hR
     simp only [Bool.and_eq_true] at hR
@@ -3382,6 +3438,220 @@ theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
 #audit_axioms sdkApplySubstitutions_perm_eq_spliceDeployTemplate
 #audit_axioms sdkBuildCodeScript_of_tree_eq_directEmit
 #audit_axioms sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
+
+/-! ## Part 8 (Wave 76A): Active-Pin SDK Template Bridge & Full Static `badSel` Discharge -/
+
+/-- **Wave 76A + Wave 80 (F-0141) Theorem 1 (`sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit`):**
+Unconditional active-pin compiler-template → SDK bridge for ANY arbitrary nested `.ifOp` tree
+`ops : List StackOp` and ANY `SdkArtifact` (including `codePartLenSlots`-only artifacts with empty
+`constructorSlots` & `codeSepIndexSlots`, F-0141):
+- `sdkBuildCodeScript artifact encArgs inscription?` unconditionally equals
+  `sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)`
+  directly on the compiler-emitted `directBytes := Emit.emitOps (substituteDeployOpsIndexed ...).1`; AND
+- Whenever `sdkBuildCodeScript ... = some out`, `out.size = directBytes.size` (exact size
+  preservation across arbitrary active 4-byte R-095 pin patches)! -/
+theorem sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
+    (ops : List StackOp) (artifact : SdkArtifact)
+    (ctorArgs : Nat → PushVal) (codeSepVals : Nat → Int)
+    (inscription? : Option SdkInscription)
+    (hTemplate : artifact.templateBytes = templateBytesOfParts (opsToDeployTemplatePartsIndexed 0 ops).1)
+    (hSubsPerm : List.Perm
+      (artifact.constructorSlots.map (fun s => (s.byteOffset, Emit.encodePushVal (ctorArgs s.paramIndex))) ++
+       (sdkResolveCodeSepSlotValues artifact (fun i => Emit.encodePushVal (ctorArgs i))).map
+         (fun rs => (rs.1, Emit.encodePushBigInt (Int.ofNat rs.2))))
+      (templateSubsOfParts ctorArgs codeSepVals 0 (opsToDeployTemplatePartsIndexed 0 ops).1)) :
+    let encArgs := fun i => Emit.encodePushVal (ctorArgs i)
+    let directBytes := Emit.emitOps (substituteDeployOpsIndexed ctorArgs codeSepVals 0 ops).1
+    let subs :=
+      artifact.constructorSlots.map (fun s => (s.byteOffset, encArgs s.paramIndex)) ++
+      (sdkResolveCodeSepSlotValues artifact encArgs).map (fun rs => (rs.1, Emit.encodePushBigInt (Int.ofNat rs.2)))
+    let envelopeLen := match inscription? with
+      | none => 0
+      | some ins => (sdkBuildInscriptionEnvelope ins).size
+    sdkBuildCodeScript artifact encArgs inscription? =
+      sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen) ∧
+    (∀ out, sdkBuildCodeScript artifact encArgs inscription? = some out → out.size = directBytes.size) := by
+  dsimp only
+  let encArgs := fun i => Emit.encodePushVal (ctorArgs i)
+  let parts := (opsToDeployTemplatePartsIndexed 0 ops).1
+  let directBytes := Emit.emitOps (substituteDeployOpsIndexed ctorArgs codeSepVals 0 ops).1
+  let subs :=
+    artifact.constructorSlots.map (fun s => (s.byteOffset, encArgs s.paramIndex)) ++
+    (sdkResolveCodeSepSlotValues artifact encArgs).map (fun rs => (rs.1, Emit.encodePushBigInt (Int.ofNat rs.2)))
+  let envelopeLen := match inscription? with
+    | none => 0
+    | some ins => (sdkBuildInscriptionEnvelope ins).size
+  have hSpliceDirect : ByteArray.mk (spliceDeployTemplate parts ctorArgs codeSepVals).toArray = directBytes := by
+    rw [(spliceDeployTemplate_tree_eq_directEmit_perSlot ctorArgs codeSepVals 0 ops).2]
+    exact byteArray_toList_toArray directBytes
+  have hSplicedEq : sdkApplySubstitutions artifact.templateBytes subs = directBytes := by
+    rw [hTemplate, sdkApplySubstitutions_perm_eq_spliceDeployTemplate parts ctorArgs codeSepVals subs hSubsPerm,
+      hSpliceDirect]
+  have hEq : sdkBuildCodeScript artifact encArgs inscription? =
+      sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen) := by
+    unfold sdkBuildCodeScript
+    by_cases hEmpty : (artifact.constructorSlots.isEmpty && artifact.codeSepIndexSlots.isEmpty &&
+        artifact.codePartLenSlots.isEmpty) = true
+    · rw [if_pos hEmpty]
+      have hCtorNil : artifact.constructorSlots = [] := by
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1.1
+      have hCsNil : artifact.codeSepIndexSlots = [] := by
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.1.2
+      have hPinNil : artifact.codePartLenSlots = [] := by
+        simp only [Bool.and_eq_true, List.isEmpty_iff] at hEmpty; exact hEmpty.2
+      have hResNil : sdkResolveCodeSepSlotValues artifact encArgs = [] := by
+        unfold sdkResolveCodeSepSlotValues; rw [hCsNil]; rfl
+      have hSubsNil : subs = [] := by simp [subs, hCtorNil, hResNil]
+      have hNoOp : sdkApplySubstitutions artifact.templateBytes [] = artifact.templateBytes := rfl
+      have hPatchNil : sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen) =
+          some directBytes := by
+        unfold sdkPatchCodePartLenSlots; rw [hPinNil]; rfl
+      rw [hPatchNil, ← hNoOp, ← hSubsNil, hSplicedEq]
+    · rw [if_neg hEmpty]
+      change sdkPatchCodePartLenSlots artifact (sdkApplySubstitutions artifact.templateBytes subs) subs
+          ((sdkApplySubstitutions artifact.templateBytes subs).size + envelopeLen) =
+        sdkPatchCodePartLenSlots artifact directBytes subs (directBytes.size + envelopeLen)
+      rw [hSplicedEq]
+  refine ⟨hEq, ?_⟩
+  intro out hOut
+  rw [hEq] at hOut
+  exact sdkPatchCodePartLenSlots_preserves_size artifact directBytes out subs (directBytes.size + envelopeLen) hOut
+
+/-- **Wave 76A Theorem 2 (`sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone`):**
+Strengthens `sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone` by discharging
+`BsvConsensusBytesAligned` statically for **BOTH** the valid selector `sel` **AND** EVERY
+invalid selector `badSel : Int` (`badSel < 0 ∨ badSel ≥ numMethods`)!
+Uses `initAbsStk := .minNum :: initArgsAbsStk`: since EVERY `.vBigint badSel` satisfies
+`AbsSlot.minNum` unconditionally, invalid-selector rejection requires **ZERO `BsvConsensusBytesAligned`
+premise** (only `AbsStackRel initArgsAbsStk st.stack`, `st.altstack = []`, and tx-bound preimage)! -/
+theorem sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat)
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool) (flags : BsvExecFlags)
+    (targetOff : Nat) (realPre : ByteArray)
+    (artifact : SdkArtifact) (encodedCtorArgs : Nat → ByteArray)
+    (inscription? : Option SdkInscription) (stateTail? : Option ByteArray)
+    (deployedBytes : ByteArray)
+    (p : ANFProgram) (hex : String)
+    (sel : Nat) (hSel : sel < (p.methods.filter (·.isPublic)).length)
+    (Γ0 : List (String × ValType)) (codePart : ByteArray) (sp : StatefulBodySplit)
+    (initialAnf : ANF.Eval.State) (initialStack : StackState)
+    (initArgsAbsStk : List AbsSlot)
+    (hPG : flags.postGenesis = true)
+    (hNoMinIf : flags.requireMinimalIf = false)
+    (hForkId : (pushTxFlagByte sp.flag &&& 0x40) ≠ 0)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify (pushTxFlagByte sp.flag) (ANF.Eval.Crypto.hash256 realPre))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) = some realPre)
+    (hPre : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+      (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag))
+    (hSdk : sdkGetLockingScript artifact encodedCtorArgs inscription? stateTail? = some deployedBytes)
+    (hInsBounds : ∀ ins, inscription? = some ins → ins.contentType.size < 2 ^ 32 ∧ ins.data.size < 2 ^ 32)
+    (hTailNonEmpty : ∀ tail, stateTail? = some tail → tail.size > 0)
+    (hCompileHex : Pipeline.compileHexSafe p = .ok hex)
+    (hSdkMatchesCompiled : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      sdkBuildCodeScript artifact encodedCtorArgs inscription? = some codeBytes)
+    (hVer : checkCompileHexCompleteStatefulDispatch p = true)
+    (hSplit : splitStatefulBody ((p.methods.filter (·.isPublic))[sel]'hSel).body = some sp)
+    (hΓ0 : initialParamTypes? ((p.methods.filter (·.isPublic))[sel]'hSel).params = some Γ0)
+    (hEntry : StatefulEntryInv p ((p.methods.filter (·.isPublic))[sel]'hSel)
+      (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+      codePart Γ0 initialAnf initialStack)
+    (hGates : ParamsSatisfyGates p ((p.methods.filter (·.isPublic))[sel]'hSel) initialStack)
+    (hCodeLen : codePart.size = compileHexPinLen p)
+    (hPinTop : ∀ sm uBody uPre uBlob uPost uPreS uPostS beforePin afterPin s1 sMid,
+      (Emit.publicMethodsOf (compileHexStackOf p))[sel]? = some sm →
+      peelParamGates p ((p.methods.filter (·.isPublic))[sel]'hSel) sm.ops = some uBody →
+      splitAtRawBytes uBody = some (uPre, uBlob, uPost) →
+      structureFlatIfs uPre = some uPreS →
+      structureFlatIfs uPost = some uPostS →
+      splitFlatAtActivePin uPostS = some (beforePin, afterPin) →
+      runOps uPreS initialStack = .ok s1 →
+      runOps (pushTxLowSOps (pushTxFlagByte sp.flag)) s1 = .ok sMid →
+      PinTopIsCodePartLen beforePin codePart sMid)
+    (hArgsAbsRel : AbsStackRel initArgsAbsStk initialStack.stack)
+    (hStaticCode : ∀ codeBytes, hexToBytes hex = some codeBytes →
+      checkBsvStaticCodeBytesVerifyOnly targetOff (.minNum :: initArgsAbsStk) codeBytes = true) :
+    let env := bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags
+    ∃ codeBytes : ByteArray,
+      hexToBytes hex = some codeBytes ∧
+      checkMinimalDataBytes codeBytes.toList = true ∧
+      splitTopLevelOpReturn deployedBytes =
+        (match inscription? with | none => codeBytes | some ins => codeBytes ++ sdkBuildInscriptionEnvelope ins,
+         stateTail?) ∧
+      acceptAgreesClean
+        (ANF.Eval.evalBindingsPS p.properties
+          (methodUsesCodePart p.methods p.properties ((p.methods.filter (·.isPublic))[sel]'hSel))
+          codePart p.methods initialAnf ((p.methods.filter (·.isPublic))[sel]'hSel).body)
+        (runBsvConsensusBytes env deployedBytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack }) ∧
+      (∀ sFinal,
+        runBsvConsensusBytes env deployedBytes
+          { initialStack with stack := .vBigint (Int.ofNat sel) :: initialStack.stack } = .ok sFinal →
+        sFinal.stack.length = 1 ∧ sFinal.altstack = []) ∧
+      (∀ badSel : Int, badSel < 0 ∨ badSel ≥ Int.ofNat (p.methods.filter (·.isPublic)).length →
+        ∀ st : StackState,
+          AbsStackRel initArgsAbsStk st.stack →
+          st.altstack = [] →
+          st.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx
+            (deployedBytes.extract targetOff deployedBytes.size) (pushTxFlagByte sp.flag) →
+          scriptAcceptsClean
+            (runBsvConsensusBytes env deployedBytes { st with stack := .vBigint badSel :: st.stack }) = false) := by
+  have hMainAbsRel : AbsStackRel (.minNum :: initArgsAbsStk) (.vBigint (Int.ofNat sel) :: initialStack.stack) :=
+    ⟨rfl, hArgsAbsRel⟩
+  obtain ⟨codeBytes, hHex, hMin, hSplitEq, hAcc, hShape, hBadSelAl⟩ :=
+    sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone
+      tx inputIdx ecdsaVerify flags targetOff realPre
+      artifact encodedCtorArgs inscription? stateTail? deployedBytes
+      p hex sel hSel Γ0 codePart sp initialAnf initialStack (.minNum :: initArgsAbsStk)
+      hPG hNoMinIf hForkId hEcdsa hTxBound hRealPre hPre hSdk hInsBounds hTailNonEmpty
+      hCompileHex hSdkMatchesCompiled hVer hSplit hΓ0 hEntry hGates hCodeLen hPinTop
+      hMainAbsRel hStaticCode
+  refine ⟨codeBytes, hHex, hMin, hSplitEq, hAcc, hShape, ?_⟩
+  intro badSel hBad st hStRel hStAlt hStPre
+  have hS := hStaticCode codeBytes hHex
+  unfold checkBsvStaticCodeBytesVerifyOnly at hS
+  have hR := (Bool.and_eq_true _ _ |>.mp hS).2
+  have hBadAl : BsvConsensusBytesAligned
+      (bsvConsensusEnvOfSpendingTx tx inputIdx deployedBytes ecdsaVerify flags) codeBytes
+      { st with stack := .vBigint badSel :: st.stack } := by
+    refine bsvConsensusBytesAligned_of_static_txBound_verifyOnly
+      tx inputIdx deployedBytes ecdsaVerify flags (pushTxFlagByte sp.flag) targetOff codeBytes
+      (.minNum :: initArgsAbsStk) [] { st with stack := .vBigint badSel :: st.stack }
+      hNoMinIf hTxBound hStPre ?_ ⟨⟨rfl, hStRel⟩, by rw [hStAlt]; trivial⟩
+    intro sops hP
+    rw [hP] at hR
+    simp only [Bool.and_eq_true] at hR
+    exact ⟨hR.1.1, hR.1.2, hR.2⟩
+  exact hBadSelAl badSel hBad st hBadAl
+
+-- Wave 76A concrete `#guard` anti-vacuity witness with active R-095 `codePartLenSlots`:
+private def sampleActivePinTree : List StackOp :=
+  [ .placeholder 0 "x"
+  , .opcode "OP_CODESEPARATOR"
+  , .pushCodesepIndex
+  , .rawBytes (ByteArray.mk #[0x04, 0x00, 0x00, 0x00, 0x00, 0x81, 0x9c, 0x69])
+  , .push (.bigint 1) ]
+
+#guard templateBytesOfParts (opsToDeployTemplatePartsIndexed 0 sampleActivePinTree).1 ==
+  sampleSdkArtifact.templateBytes
+#guard sdkBuildCodeScript sampleSdkArtifact sampleEncodedArg (some sampleIns) ==
+  let directBytes := Emit.emitOps (substituteDeployOpsIndexed (fun _ => .bytes (ByteArray.mk #[0xaa, 0xbb, 0xcc])) (fun _ => 4) 0 sampleActivePinTree).1
+  let subs := [(0, sampleEncodedArg 0), (2, Emit.encodePushBigInt 4)]
+  sdkPatchCodePartLenSlots sampleSdkArtifact directBytes subs (directBytes.size + (sdkBuildInscriptionEnvelope sampleIns).size)
+
+-- Wave 80 (F-0141): codePartLenSlots-only artifact (empty ctorSlots & codeSepIndexSlots)
+private def sampleLenOnlyArtifact : SdkArtifact :=
+  { templateBytes := ByteArray.mk #[0x04, 0x00, 0x00, 0x00, 0x00, 0x81, 0x9c, 0x69, 0x51]
+  , constructorSlots := []
+  , codeSepIndexSlots := []
+  , codePartLenSlots := [⟨1⟩] }
+
+#guard sdkBuildCodeScript sampleLenOnlyArtifact (fun _ => ByteArray.empty) none ==
+  some (ByteArray.mk #[0x04, 0x09, 0x00, 0x00, 0x00, 0x81, 0x9c, 0x69, 0x51])
+
+#audit_axioms sdkBuildCodeScript_withPinSlots_eq_patchDirectEmit
+#audit_axioms sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_full_capstone
 
 end DeployedLockingScriptCapstone
 end CompSim

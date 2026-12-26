@@ -43,6 +43,7 @@ import RunarVerification.Frontend.Pass3Verify
 import RunarVerification.Frontend.StatefulPass3Verify
 import RunarVerification.Stack.CompSim.ConsensusHardening
 import RunarVerification.Stack.CompSim.StatefulConsensusHardening
+import RunarVerification.Stack.CompSim.Bip143TxDerivation
 import RunarVerification.Stack.CompSim.ProductionInvariants
 import RunarVerification.Stack.CompSim.CorpusInvariantBindings
 import RunarVerification.AxiomAuditCmd
@@ -439,29 +440,29 @@ theorem statefulCounterDispatch_invalid_selector_cleanRejects
 
 private theorem statefulCounterDispatch_precheck_extract
     (codePart pre : ByteArray) (newAmount : Int) (initProps : List (String × Value))
-    (nextStmt : SStmt) (restStmts : List SStmt)
+    (nextStmt : SStmt) (restStmts : List SStmt) (txCtx : ByteArray := ByteArray.empty)
     (hOk :
       (evalSStmts astStatefulCounterDispatch2.properties true codePart astStatefulCounterDispatch2.methods
         { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-          props := initProps, locals := [], outputs := [] }
+          props := initProps, locals := [], outputs := [], txCtx := txCtx }
         ([ .assert (.checkPreimage (.var "txPreimage") (some 67))
          , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))
          , .deserializeState (.var "txPreimage") ] ++ (nextStmt :: restStmts))).isOk = true) :
     pre.size ≥ 156 ∧
-    Crypto.checkPreimage pre = true ∧
+    Crypto.checkPreimageTx txCtx pre = true ∧
     unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧
     ∃ oldCount : Int,
       deserializeStateChecked astStatefulCounterDispatch2.properties true codePart pre =
         .ok [("count", .vBigint oldCount)] ∧
       (evalSStmts astStatefulCounterDispatch2.properties true codePart astStatefulCounterDispatch2.methods
         ({ params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-           props := initProps, locals := [], outputs := [] : SASTState }.setProp "count" (.vBigint oldCount))
+           props := initProps, locals := [], outputs := [], txCtx := txCtx : SASTState }.setProp "count" (.vBigint oldCount))
         (nextStmt :: restStmts)).isOk = true := by
   let props := astStatefulCounterDispatch2.properties
   let ms := astStatefulCounterDispatch2.methods
   let s0 : SASTState :=
     { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-      props := initProps, locals := [], outputs := [] }
+      props := initProps, locals := [], outputs := [], txCtx := txCtx }
   change (evalSStmts props true codePart ms s0
     ([ .assert (.checkPreimage (.var "txPreimage") (some 67))
      , .assert (.binOp "===" (.call "extractSigHashType" [.var "txPreimage"]) (.intLit 67))
@@ -473,12 +474,10 @@ private theorem statefulCounterDispatch_precheck_extract
   | error e => simp [hSt1, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
   | ok p1 =>
       simp only [hSt1, Bind.bind, Except.bind] at hOk
-      have hPreCheck : pre.size ≥ 156 ∧ Crypto.checkPreimage pre = true ∧ p1.2 = s0 := by
+      have hPreCheck : pre.size ≥ 156 ∧ Crypto.checkPreimageTx txCtx pre = true ∧ p1.2 = s0 := by
         simp only [evalSStmt, evalSExpr, s0, SASTState.lookupLocal, SASTState.lookupParam,
           List.find?, Option.map, String.reduceBEq, Value.asBytes?, Bind.bind, Except.bind] at hSt1
-        have hCPDef : Crypto.checkPreimageTx ByteArray.empty pre = Crypto.checkPreimage pre := rfl
-        rw [hCPDef] at hSt1
-        cases hCP : Crypto.checkPreimage pre
+        cases hCP : Crypto.checkPreimageTx txCtx pre
         · simp [hCP] at hSt1
         · simp only [hCP, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hSt1
           cases hAuth : authCodePartChecked props pre codePart with
@@ -503,7 +502,7 @@ private theorem statefulCounterDispatch_precheck_extract
       | error e => simp [hSt2, Bind.bind, Except.bind, Except.isOk, Except.toBool] at hOk
       | ok p2 =>
           simp only [hSt2, Bind.bind, Except.bind] at hOk
-          have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] =
+          have hCallSH : callBuiltinStateful? codePart "extractSigHashType" [.vBytes pre] s0.txCtx =
               .ok (some (.vBigint (unsignedSliceInt (pre.extract (pre.size - 4) pre.size)))) := by
             have hNotLt : ¬ (pre.size < 4) := by omega
             have hStarts : ("extractSigHashType" : String).startsWith "extract" = true := by decide +kernel
@@ -698,7 +697,8 @@ private theorem statefulCounterDispatch_epilogue_extract
               · exact ⟨hNewAmtGe, stateBytes, outBytes, hSerEq, hOutEq,
                   (byteArray_toList_eq_iff_sci _ _).mp (of_decide_eq_true hEqH)⟩
 
-/-- **Wave 42b Headline Theorem 5 (Stateful Counter Dispatch Selector 0 `increment` Covenant Invariant):**
+/-- **Wave 42b / Wave 76B Headline Theorem 5 (Stateful Counter Dispatch Selector 0 `increment` Covenant Invariant,
+per-transaction `PushTxOracleConsistentFor`):**
 Directly over compiled multi-method Bitcoin Script bytes under BIP-62 `CLEANSTACK` (`OP_PUSH_TX` Low-S):
 Every accepted `sel = 0` (`increment`) spend enforces `OP_PUSH_TX` (`SINGLE|FORKID`), F-024 value
 preservation, and strict monotone transition `oldCount ↦ oldCount + 1` (`oldCount + 1 > oldCount`)! -/
@@ -717,20 +717,21 @@ theorem statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone
       astStatefulCounterDispatch2.properties
       (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispIncMethod) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract astStatefulCounterDispatch2) = .ok bytes)
-    (hOracle : PushTxOracleConsistent 67)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage 67)
     (hEntry : StatefulEntryInv
       (lowerStatefulContract astStatefulCounterDispatch2)
       (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispIncMethod)
       true codePart
       [("_newAmount", .tInt), ("txPreimage", .tBytes)]
       { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-        props := [("count", .vBigint initCount)] }
+        props := [("count", .vBigint initCount)],
+        txCtx := initialStack.preimage }
       initialStack)
     (hAccept : scriptAcceptsClean
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint 0 :: initialStack.stack }) = true) :
     pre.size ≥ 156 ∧
-    Crypto.checkPreimage pre = true ∧
+    Crypto.checkPreimageTx initialStack.preimage pre = true ∧
     unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧
     newAmount ≥ decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44)) ∧
     ∃ (oldCount : Int) (stateBytes outBytes : ByteArray),
@@ -744,7 +745,8 @@ theorem statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone
   let p := lowerStatefulContract astStatefulCounterDispatch2
   let initAnf : ANF.Eval.State :=
     { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-      props := [("count", .vBigint initCount)] }
+      props := [("count", .vBigint initCount)],
+      txCtx := initialStack.preimage }
   have hSel : 0 < (p.methods.filter (·.isPublic)).length := Nat.zero_lt_two
   have hGet0 : (p.methods.filter (·.isPublic))[0]'hSel =
       lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispIncMethod := rfl
@@ -755,7 +757,7 @@ theorem statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone
   have hMain := compileSafe_compSim_statefulDispatch_cleanStack_lowS p bytes 0 hSel
     [("_newAmount", .tInt), ("txPreimage", .tBytes)] codePart sp initAnf initialStack
     hVer hComp (by rw [hGet0]; exact hSplit) (by rw [hGet0]; exact hClean) rfl
-    (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hGet0, hUsesP]; exact hEntry)
+    (by rw [hFlag]; exact hOracle) (by rw [hGet0, hUsesP]; exact hEntry)
   have hAgr := hMain.1
   unfold acceptAgreesClean at hAgr
   rw [hGet0, hUsesP] at hAgr
@@ -769,12 +771,13 @@ theorem statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone
   have hAstOk :
       (evalStatefulMethodAST astStatefulCounterDispatch2 true codePart counterDispIncMethod
         [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)]
-        [("count", .vBigint initCount)] []).isOk = true :=
+        [("count", .vBigint initCount)] [] initialStack.preimage).isOk = true :=
     hAgr.mpr hAccept
   obtain ⟨hSz156, hCP, hSH67, oldCount, hDecEq, hRest⟩ :=
-    statefulCounterDispatch_precheck_extract codePart pre newAmount [("count", .vBigint initCount)] _ _ hAstOk
+    statefulCounterDispatch_precheck_extract codePart pre newAmount [("count", .vBigint initCount)] _ _ initialStack.preimage hAstOk
   let s3 := ({ params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-               props := [("count", .vBigint initCount)], locals := [], outputs := [] : SASTState }.setProp "count" (.vBigint oldCount))
+               props := [("count", .vBigint initCount)], locals := [], outputs := [],
+               txCtx := initialStack.preimage : SASTState }.setProp "count" (.vBigint oldCount))
   have hEpEq : statefulContinuationEpilogue false [] [] false =
       [ .varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])
       , .assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt") none)
@@ -799,7 +802,64 @@ theorem statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone
       hSz156 rfl rfl rfl hPropsCanon hRest
   exact ⟨hSz156, hCP, hSH67, hAmtGe, oldCount, stateBytes, outBytes, hDecEq, hSer, hOut, hHash, by omega⟩
 
-/-- **Wave 42b Headline Theorem 6 (Stateful Counter Dispatch Selector 1 `decrement` No-Underflow Covenant Invariant):**
+/-- **Wave 76B Corollary 5' (Zero-Oracle Tx-Bound Stateful Counter `increment` Invariant):**
+Derives `PushTxOracleConsistentFor` directly from `AuthBackendTxBound ecdsaVerify` +
+`EcdsaVerifySoundForAnyS ecdsaVerify 67` + a concrete BIP-143 `SpendingTx`! -/
+theorem statefulCounterDispatch_increment_txBound_implies_monotone
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (prevScriptCode realPre : ByteArray)
+    (codePart bytes pre : ByteArray) (newAmount : Int) (sp : StatefulBodySplit)
+    (initCount : Int) (initialStack : StackState)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify 67 (ANF.Eval.Crypto.hash256 realPre))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx prevScriptCode 67 = some realPre)
+    (hPreCtx : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx prevScriptCode 67)
+    (hWF : checkSContractASTWF astStatefulCounterDispatch2 = true)
+    (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract astStatefulCounterDispatch2) = true)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispIncMethod).body = some sp)
+    (hFlag : pushTxFlagByte sp.flag = 67)
+    (hClean : checkStatefulCleanStackMethod
+      (lowerStatefulContract astStatefulCounterDispatch2)
+      (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispIncMethod) sp.flag = true)
+    (hUses : methodUsesCodePart
+      (lowerStatefulContract astStatefulCounterDispatch2).methods
+      astStatefulCounterDispatch2.properties
+      (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispIncMethod) = true)
+    (hComp : Pipeline.compileSafe (lowerStatefulContract astStatefulCounterDispatch2) = .ok bytes)
+    (hEntry : StatefulEntryInv
+      (lowerStatefulContract astStatefulCounterDispatch2)
+      (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispIncMethod)
+      true codePart
+      [("_newAmount", .tInt), ("txPreimage", .tBytes)]
+      { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
+        props := [("count", .vBigint initCount)],
+        txCtx := initialStack.preimage }
+      initialStack)
+    (hAccept : scriptAcceptsClean
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint 0 :: initialStack.stack }) = true) :
+    pre.size ≥ 156 ∧
+    Crypto.checkPreimageTx initialStack.preimage pre = true ∧
+    unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧
+    newAmount ≥ decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44)) ∧
+    ∃ (oldCount : Int) (stateBytes outBytes : ByteArray),
+      deserializeStateChecked astStatefulCounterDispatch2.properties true codePart pre =
+        .ok [("count", .vBigint oldCount)] ∧
+      serializeStatePropsChecked astStatefulCounterDispatch2.properties
+        { props := [("count", .vBigint (oldCount + 1))] } = .ok stateBytes ∧
+      computeStateOutputChecked codePart stateBytes newAmount = .ok outBytes ∧
+      Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) ∧
+      oldCount + 1 > oldCount := by
+  have hOracle : PushTxOracleConsistentFor initialStack.preimage 67 := by
+    rw [hPreCtx]
+    exact (Bip143TxDerivation.pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx prevScriptCode
+      67 realPre (by decide) hEcdsa hTxBound hRealPre).1
+  exact statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone
+    codePart bytes pre newAmount sp initCount initialStack
+    hWF hVer hSplit hFlag hClean hUses hComp hOracle hEntry hAccept
+
+/-- **Wave 42b / Wave 76B Headline Theorem 6 (Stateful Counter Dispatch Selector 1 `decrement` No-Underflow
+Covenant Invariant, per-transaction `PushTxOracleConsistentFor`):**
 Directly over compiled multi-method Bitcoin Script bytes under BIP-62 `CLEANSTACK` (`OP_PUSH_TX` Low-S):
 Every accepted `sel = 1` (`decrement`) spend enforces `OP_PUSH_TX` (`SINGLE|FORKID`), F-024 value
 preservation, **strict positivity (`oldCount > 0` — no counter underflow!)**, and committed
@@ -819,20 +879,21 @@ theorem statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_
       astStatefulCounterDispatch2.properties
       (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispDecMethod) = true)
     (hComp : Pipeline.compileSafe (lowerStatefulContract astStatefulCounterDispatch2) = .ok bytes)
-    (hOracle : PushTxOracleConsistent 67)
+    (hOracle : PushTxOracleConsistentFor initialStack.preimage 67)
     (hEntry : StatefulEntryInv
       (lowerStatefulContract astStatefulCounterDispatch2)
       (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispDecMethod)
       true codePart
       [("_newAmount", .tInt), ("txPreimage", .tBytes)]
       { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-        props := [("count", .vBigint initCount)] }
+        props := [("count", .vBigint initCount)],
+        txCtx := initialStack.preimage }
       initialStack)
     (hAccept : scriptAcceptsClean
       (Pipeline.Soundness.runParsedBytes bytes
         { initialStack with stack := .vBigint 1 :: initialStack.stack }) = true) :
     pre.size ≥ 156 ∧
-    Crypto.checkPreimage pre = true ∧
+    Crypto.checkPreimageTx initialStack.preimage pre = true ∧
     unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧
     newAmount ≥ decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44)) ∧
     ∃ (oldCount : Int) (stateBytes outBytes : ByteArray),
@@ -847,7 +908,8 @@ theorem statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_
   let p := lowerStatefulContract astStatefulCounterDispatch2
   let initAnf : ANF.Eval.State :=
     { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-      props := [("count", .vBigint initCount)] }
+      props := [("count", .vBigint initCount)],
+      txCtx := initialStack.preimage }
   have hSel : 1 < (p.methods.filter (·.isPublic)).length := Nat.one_lt_two
   have hGet1 : (p.methods.filter (·.isPublic))[1]'hSel =
       lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispDecMethod := rfl
@@ -858,7 +920,7 @@ theorem statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_
   have hMain := compileSafe_compSim_statefulDispatch_cleanStack_lowS p bytes 1 hSel
     [("_newAmount", .tInt), ("txPreimage", .tBytes)] codePart sp initAnf initialStack
     hVer hComp (by rw [hGet1]; exact hSplit) (by rw [hGet1]; exact hClean) rfl
-    (by rw [← hEntry.stkInv.txCtxEq, hFlag]; exact hOracle) (by rw [hGet1, hUsesP]; exact hEntry)
+    (by rw [hFlag]; exact hOracle) (by rw [hGet1, hUsesP]; exact hEntry)
   have hAgr := hMain.1
   unfold acceptAgreesClean at hAgr
   rw [hGet1, hUsesP] at hAgr
@@ -872,12 +934,13 @@ theorem statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_
   have hAstOk :
       (evalStatefulMethodAST astStatefulCounterDispatch2 true codePart counterDispDecMethod
         [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)]
-        [("count", .vBigint initCount)] []).isOk = true :=
+        [("count", .vBigint initCount)] [] initialStack.preimage).isOk = true :=
     hAgr.mpr hAccept
   obtain ⟨hSz156, hCP, hSH67, oldCount, hDecEq, hRest⟩ :=
-    statefulCounterDispatch_precheck_extract codePart pre newAmount [("count", .vBigint initCount)] _ _ hAstOk
+    statefulCounterDispatch_precheck_extract codePart pre newAmount [("count", .vBigint initCount)] _ _ initialStack.preimage hAstOk
   let s3 := ({ params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
-               props := [("count", .vBigint initCount)], locals := [], outputs := [] : SASTState }.setProp "count" (.vBigint oldCount))
+               props := [("count", .vBigint initCount)], locals := [], outputs := [],
+               txCtx := initialStack.preimage : SASTState }.setProp "count" (.vBigint oldCount))
   have hEpEq : statefulContinuationEpilogue false [] [] false =
       [ .varDecl "___ep_inAmt" (.call "extractAmount" [.var "txPreimage"])
       , .assert (.binOp ">=" (.var "_newAmount") (.var "___ep_inAmt") none)
@@ -922,6 +985,63 @@ theorem statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_
         statefulCounterDispatch_epilogue_extract codePart pre newAmount (oldCount - 1) s4
           hSz156 rfl rfl rfl hPropsCanon hRest
       exact ⟨hSz156, hCP, hSH67, hAmtGe, oldCount, stateBytes, outBytes, hPos, hDecEq, hSer, hOut, hHash, by omega, by omega⟩
+
+/-- **Wave 76B Corollary 6' (Zero-Oracle Tx-Bound Stateful Counter `decrement` No-Underflow Invariant):**
+Derives `PushTxOracleConsistentFor` directly from `AuthBackendTxBound ecdsaVerify` +
+`EcdsaVerifySoundForAnyS ecdsaVerify 67` + a concrete BIP-143 `SpendingTx`! -/
+theorem statefulCounterDispatch_decrement_txBound_implies_positive_and_decremented
+    (ecdsaVerify : ByteArray → ByteArray → ByteArray → Bool)
+    (tx : Bip143TxDerivation.SpendingTx) (inputIdx : Nat) (prevScriptCode realPre : ByteArray)
+    (codePart bytes pre : ByteArray) (newAmount : Int) (sp : StatefulBodySplit)
+    (initCount : Int) (initialStack : StackState)
+    (hEcdsa : Bip143TxDerivation.EcdsaVerifySoundForTxHash ecdsaVerify 67 (ANF.Eval.Crypto.hash256 realPre))
+    (hTxBound : Bip143TxDerivation.AuthBackendTxBound ecdsaVerify)
+    (hRealPre : Bip143TxDerivation.serializeBip143Preimage tx inputIdx prevScriptCode 67 = some realPre)
+    (hPreCtx : initialStack.preimage = Bip143TxDerivation.encodeTxAuthKey tx inputIdx prevScriptCode 67)
+    (hWF : checkSContractASTWF astStatefulCounterDispatch2 = true)
+    (hVer : compSimStatefulDispatchVerifiedB (lowerStatefulContract astStatefulCounterDispatch2) = true)
+    (hSplit : splitStatefulBody (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispDecMethod).body = some sp)
+    (hFlag : pushTxFlagByte sp.flag = 67)
+    (hClean : checkStatefulCleanStackMethod
+      (lowerStatefulContract astStatefulCounterDispatch2)
+      (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispDecMethod) sp.flag = true)
+    (hUses : methodUsesCodePart
+      (lowerStatefulContract astStatefulCounterDispatch2).methods
+      astStatefulCounterDispatch2.properties
+      (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispDecMethod) = true)
+    (hComp : Pipeline.compileSafe (lowerStatefulContract astStatefulCounterDispatch2) = .ok bytes)
+    (hEntry : StatefulEntryInv
+      (lowerStatefulContract astStatefulCounterDispatch2)
+      (lowerStatefulMethodOf astStatefulCounterDispatch2 counterDispDecMethod)
+      true codePart
+      [("_newAmount", .tInt), ("txPreimage", .tBytes)]
+      { params := [("_newAmount", .vBigint newAmount), ("txPreimage", .vBytes pre)],
+        props := [("count", .vBigint initCount)],
+        txCtx := initialStack.preimage }
+      initialStack)
+    (hAccept : scriptAcceptsClean
+      (Pipeline.Soundness.runParsedBytes bytes
+        { initialStack with stack := .vBigint 1 :: initialStack.stack }) = true) :
+    pre.size ≥ 156 ∧
+    Crypto.checkPreimageTx initialStack.preimage pre = true ∧
+    unsignedSliceInt (pre.extract (pre.size - 4) pre.size) = 67 ∧
+    newAmount ≥ decodeMinimalLE (pre.extract (pre.size - 52) (pre.size - 44)) ∧
+    ∃ (oldCount : Int) (stateBytes outBytes : ByteArray),
+      oldCount > 0 ∧
+      deserializeStateChecked astStatefulCounterDispatch2.properties true codePart pre =
+        .ok [("count", .vBigint oldCount)] ∧
+      serializeStatePropsChecked astStatefulCounterDispatch2.properties
+        { props := [("count", .vBigint (oldCount - 1))] } = .ok stateBytes ∧
+      computeStateOutputChecked codePart stateBytes newAmount = .ok outBytes ∧
+      Crypto.hash256 outBytes = pre.extract (pre.size - 40) (pre.size - 8) ∧
+      0 ≤ oldCount - 1 ∧ oldCount - 1 < oldCount := by
+  have hOracle : PushTxOracleConsistentFor initialStack.preimage 67 := by
+    rw [hPreCtx]
+    exact (Bip143TxDerivation.pushTxOracleConsistentFor_of_txBound ecdsaVerify tx inputIdx prevScriptCode
+      67 realPre (by decide) hEcdsa hTxBound hRealPre).1
+  exact statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_and_decremented
+    codePart bytes pre newAmount sp initCount initialStack
+    hWF hVer hSplit hFlag hClean hUses hComp hOracle hEntry hAccept
 
 -- Anti-vacuity `#guard` witnesses for `astStatefulCounterDispatch2`:
 #guard checkSContractASTWF astStatefulCounterDispatch2 == true
@@ -1007,7 +1127,9 @@ theorem hybridP256Wallet_full_pass3_cleanStack_minimalData_capstone
 #audit_axioms htlc_compiled_sel1_cleanAccept_iff_timelock_and_sender
 #audit_axioms statefulCounterDispatch_invalid_selector_cleanRejects
 #audit_axioms statefulCounterDispatch_increment_compiled_cleanAccept_implies_monotone
+#audit_axioms statefulCounterDispatch_increment_txBound_implies_monotone
 #audit_axioms statefulCounterDispatch_decrement_compiled_cleanAccept_implies_positive_and_decremented
+#audit_axioms statefulCounterDispatch_decrement_txBound_implies_positive_and_decremented
 #audit_axioms hybridP256Wallet_universal_wf
 #audit_axioms hybridP256Wallet_full_pass3_cleanStack_minimalData_capstone
 

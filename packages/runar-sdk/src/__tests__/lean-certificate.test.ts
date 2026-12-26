@@ -14,6 +14,7 @@ import {
   verifyContractInstance,
   verifyDeployedLockingScript,
   verifyLeanCertificate,
+  buildLeanDeployedVerifySpec,
 } from '../lean-certificate.js';
 
 function makeCertifiedArtifact(overrides: Partial<LeanCertificate> = {}): Pick<RunarArtifact, 'script' | 'leanCertificate'> {
@@ -311,7 +312,7 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
         constructorSlots: [{ paramIndex: 0, byteOffset: 0 }],
         codeSepIndexSlots: [{ byteOffset: 2, codeSepIndex: 1 }],
         codePartLenSlots: [{ byteOffset: 4 }],
-        stateFields: [{ name: 'count', type: 'bigint', index: 1 }],
+        stateFields: [{ name: 'count', type: 'bigint', index: 1, ctorParamIndex: 1 }],
       };
       const contract = new RunarContract(fullArtifact, ['aabbcc', 42n]);
       contract.withInscription({ contentType: 'text/plain', data: '68656c6c6f' });
@@ -321,31 +322,32 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const stateHex = deployedHex.slice(codePartHex.length + 2);
 
       const specPath = join(tmpDir, 'deployed-full.json');
-      writeFileSync(
-        specPath,
-        JSON.stringify({
-          name: 'sdk-full-deployed',
-          templateHex: fullArtifact.script,
-          deployedHex,
-          constructorSlots: fullArtifact.constructorSlots,
-          codeSepIndexSlots: fullArtifact.codeSepIndexSlots,
-          codePartLenSlots: fullArtifact.codePartLenSlots,
-          encodedConstructorArgs: ['03aabbcc'],
-          inscription: { contentType: 'text/plain', dataHex: '68656c6c6f' },
-          stateHex,
-        }),
-        'utf8',
-      );
-      const out = execFileSync(verifyBin, ['--verify-deployed', specPath, '--json'], { encoding: 'utf8' });
+      const spec = buildLeanDeployedVerifySpec(contract, ['aabbcc', 42n], { name: 'sdk-full-deployed' });
+      expect(spec.stateHex).toBe(stateHex);
+      expect(spec.encodedConstructorArgs[0]).toBe('03aabbcc');
+      writeFileSync(specPath, JSON.stringify(spec), 'utf8');
+      // Strict mode rejects missing IR while still reporting assemblyMatch=true
+      const strictRun = spawnSync(verifyBin, ['--verify-deployed', specPath, '--json'], { encoding: 'utf8' });
+      expect(strictRun.status).toBe(1);
+      const strictRes = JSON.parse(strictRun.stdout);
+      expect(strictRes.ok).toBe(false);
+      expect(strictRes.assemblyMatch).toBe(true);
+      expect(strictRes.verificationScope).toBe('assembly-only');
+      expect(strictRes.theorem).toBeNull();
+
+      // Explicit --allow-assembly-only succeeds and names the honest assembly-split theorem
+      const out = execFileSync(verifyBin, ['--verify-deployed', specPath, '--allow-assembly-only', '--json'], { encoding: 'utf8' });
       const res = JSON.parse(out);
       expect(res.ok).toBe(true);
+      expect(res.assemblyMatch).toBe(true);
+      expect(res.verificationScope).toBe('assembly-only');
       expect(res.deployedByteMatch).toBe(true);
       expect(res.codePrefixClean).toBe(true);
       expect(res.inscriptionClean).toBe(true);
       expect(res.deployedMinimalData).toBe(true);
       expect(res.stateSplitExact).toBe(true);
       expect(res.theorem).toBe(
-        'RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_bsvConsensus_txBound_verifyOnly_capstone',
+        'RunarVerification.Stack.CompSim.DeployedLockingScriptCapstone.sdkGetLockingScript_splits_codePart_and_state',
       );
 
       // Tampered deployed script must fail closed
@@ -372,6 +374,26 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const badRes = JSON.parse(badRun.stdout);
       expect(badRes.ok).toBe(false);
       expect(badRes.deployedByteMatch).toBe(false);
+
+      // Case 1b (F-0141): codePartLenSlots-only artifact (empty ctorSlots & codeSepIndexSlots)
+      const lenOnlyArtifact: RunarArtifact = {
+        ...makeFullCertifiedArtifact({ deployment: 'direct' }),
+        script: '0400000000819c6951',
+        abi: {
+          constructor: { params: [] },
+          methods: [{ name: 'unlock', params: [], isPublic: true }],
+        },
+        codePartLenSlots: [{ byteOffset: 1 }],
+      };
+      const lenOnlyContract = new RunarContract(lenOnlyArtifact, []);
+      const lenOnlySpec = buildLeanDeployedVerifySpec(lenOnlyContract, [], { name: 'sdk-f0141-len-only' });
+      expect(lenOnlySpec.deployedHex).toBe('0409000000819c6951');
+      const lenOnlyPath = join(tmpDir, 'deployed-len-only.json');
+      writeFileSync(lenOnlyPath, JSON.stringify(lenOnlySpec), 'utf8');
+      const lenOnlyOut = execFileSync(verifyBin, ['--verify-deployed', lenOnlyPath, '--allow-assembly-only', '--json'], { encoding: 'utf8' });
+      const lenOnlyRes = JSON.parse(lenOnlyOut);
+      expect(lenOnlyRes.ok).toBe(true);
+      expect(lenOnlyRes.deployedByteMatch).toBe(true);
 
       // Case 2: Real conformance P2PKH template IR + live constructor-spliced deployed script
       const p2pkhIr = JSON.parse(
@@ -409,9 +431,14 @@ describe('createVerifiedContract / deployVerifiedContract', () => {
       const p2pkhOut = execFileSync(verifyBin, ['--verify-deployed', p2pkhSpecPath, '--json'], { encoding: 'utf8' });
       const p2pkhRes = JSON.parse(p2pkhOut);
       expect(p2pkhRes.ok).toBe(true);
+      expect(p2pkhRes.assemblyMatch).toBe(true);
+      expect(p2pkhRes.verificationScope).toBe('template-and-assembly');
       expect(p2pkhRes.templateVerified).toBe(true);
       expect(p2pkhRes.deployedByteMatch).toBe(true);
       expect(p2pkhRes.deployedMinimalData).toBe(true);
+      expect(p2pkhRes.theorem).toContain('compileSafe_compSim_straightLine_acceptAgrees');
+      expect(p2pkhRes.theorem).toContain('sdkGetLockingScript_splits_codePart_and_state');
+      expect(p2pkhRes.theorem).not.toContain('txBound_verifyOnly_capstone');
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
