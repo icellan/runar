@@ -118,8 +118,8 @@ node integration/contracts/check-matrix.mjs
 | CovenantVault | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Covenant rules (SigHashPreimage) |
 | OraclePriceFeed | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Rabin signatures |
 | FunctionPatterns | Stateful | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Private methods, composition |
-| PostQuantumWallet | Stateless | Deploy + Spend | Deploy [†] | Deploy [†] | Deploy [†] | Deploy [†] | Deploy [†] | Compile + Deploy [†] | WOTS+ (19KB script) |
-| SPHINCSWallet | Stateless | Deploy + Spend | Deploy [†] | Deploy [†] | Deploy [†] | Deploy [†] | Deploy [†] | Compile + Deploy [†] | SLH-DSA (188KB script) |
+| PostQuantumWallet | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy [†] | Deploy + Spend | WOTS+ (19KB script) |
+| SPHINCSWallet | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy [†] | Deploy + Spend | SLH-DSA (188KB script) |
 | SchnorrZKP | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | EC operations, ZKP (877KB) |
 | ConvergenceProof | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | EC point arithmetic |
 | EC Isolation | Stateless | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | Deploy + Spend | ecOnCurve, ecMulGen, ecAdd, ecNegate |
@@ -131,39 +131,21 @@ script-size, script-number and transaction-size policies disabled
 locking script is larger, such as SchnorrZKP at about 877 KB, shows that the
 script is valid, not that a default-policy node or broadcaster will relay it.
 
-[†] **Go is the only tier that SPENDS the two post-quantum wallets.**
-These two rows used to read "Deploy + Spend" for TS / Rust / Python /
-Ruby / Zig as well. That was wrong, and it was wrong in the most
-dangerous direction: it claimed on-chain verification of a 19 KB WOTS+
-and a 188 KB SLH-DSA locking script from six tiers that never executed
-one. Only `integration/go/wots_test.go` (`TestWOTS_ValidSpend`) and
-`integration/go/slhdsa_test.go` build the two-pass unlocking script —
-a real ECDSA signature over the real spending input, then a real WOTS+ /
-SLH-DSA signature over those signature bytes — and broadcast it to the
-node (`AssertTxAccepted`, plus `AssertTxRejected` legs). The peer suites
-say so themselves in their own comments ("full spend requires raw tx
-construction … covered by the Go integration test"); the table simply
-did not.
+[†] **Zig deploys the two post-quantum wallets and never spends them.**
+Every other tier builds the two-pass unlocking script (a real ECDSA
+signature over the real spending input, then a real WOTS+ / SLH-DSA
+signature over those signature bytes) and broadcasts it. Each also has the
+node refuse a valid ECDSA signature the post-quantum key never authorised.
 
 **Deploying is not executing.** A deploy broadcasts a tx whose OUTPUT
 carries the locking script; the node never runs those bytes. Only a
-spend does. So for these two contracts the six non-Go rows prove the
-artifact compiles, funds, and confirms — not that the post-quantum
-verifier accepts a valid signature or rejects a forged one.
+spend does. So for these two contracts the Zig rows prove the artifact
+compiles, funds, and confirms, not that the post-quantum verifier accepts
+a valid signature or rejects a forged one.
 
-What each non-Go tier does cover: deploy + UTXO confirmation, and (Java)
-that Java's TS-format and Java-format frontends produce identical bytes,
-including the 188 KB SLH-DSA script. That compares two inputs to the Java
-compiler; it is not a comparison with the TypeScript compiler's output
-(the conformance suite covers cross-compiler agreement). Raising any of
-these rows to "Deploy + Spend" needs the raw two-pass unlocking-script
-construction in that tier's integration test, mirroring the Go tests.
-For `PostQuantumWallet` that is the only missing piece: every tier already
-has a WOTS+ signer in its SDK or test helpers. For `SPHINCSWallet`,
-TypeScript (`slhSign` in `runar-testing`), Java (`SlhDsa.keygen` /
-`SlhDsa.sign`), Ruby (`Runar::SLHDSA`), Python (`slh_keygen`, which
-requires the `slh-dsa` package) and Rust (`slh_sign`) also have signers.
-The Zig row still needs one: `runar-zig` ships SLH-DSA verification only.
+Raising the Zig rows needs that unlocking-script construction in Zig.
+`PostQuantumWallet` already has a WOTS+ signer there; `SPHINCSWallet` also
+needs one, because `runar-zig` ships SLH-DSA verification only.
 
 The fixture-level record of this is
 `conformance/witnesses/coverage-ledger.json`, where `post-quantum-wallet`

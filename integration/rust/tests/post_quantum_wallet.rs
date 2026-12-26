@@ -28,10 +28,9 @@
 //!   ~10 KB — modest because WOTS+ verification is iterative SHA-256 hashing.
 //!
 //! ## Test Approach
-//!   Deployment tests use hash commitments of test keys. Full spending tests
-//!   require raw transaction construction (two-pass signing: ECDSA first, then
-//!   WOTS over the ECDSA sig). The Go integration suite (TestWOTS_ValidSpend)
-//!   implements the complete two-pass spending flow.
+//!   Deployment tests use hash commitments of test keys. The spend test builds
+//!   the transaction by hand (two-pass signing: ECDSA first, then WOTS over the
+//!   ECDSA sig).
 //!
 //! **Gating**: all on-chain tests are gated with
 //! `#[cfg_attr(not(feature = "regtest"), ignore)]`. They require a local Bitcoin
