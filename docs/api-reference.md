@@ -69,10 +69,10 @@ runar compile contracts/P2PKH.runar.ts --output ./build --asm
 Run the project's test suite using vitest.
 
 ```bash
-runar test [options]
+runar test [pattern]
 ```
 
-Discovers and runs all `*.test.ts` files in the project. Under the hood this invokes vitest with Rúnar-appropriate configuration.
+Runs `vitest run` in the current directory. `[pattern]` is a vitest file filter: it matches any part of a test file's path and is not a glob. Without it, every test file in the project runs.
 
 ### `runar deploy`
 

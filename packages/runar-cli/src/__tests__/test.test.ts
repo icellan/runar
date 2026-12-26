@@ -34,23 +34,42 @@ describe('testCommand', () => {
     expect(typeof testCommand).toBe('function');
   });
 
-  it('error path: no tests/ directory and no pattern sets exitCode=1', async () => {
-    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const prevExitCode = process.exitCode;
-    process.exitCode = 0;
+  // F-0475: with no pattern the command passed the literal glob
+  // `tests/**/*.test.ts` to vitest, which reads it as a file-name filter and
+  // finds nothing, and it refused a project with no tests/ directory, which is
+  // what `runar init` creates.
+  // Proves: with no pattern a real vitest finds and runs a test under tests/
+  // and one under contract/, and a failing test still fails the command.
+  describe('F-0475: no pattern runs every test in the project', () => {
+    function project(rel: string, body: string): void {
+      fs.writeFileSync(path.join(tmpRoot, 'package.json'), '{"type":"module"}');
+      fs.symlinkSync(path.resolve(__dirname, '../../node_modules'), path.join(tmpRoot, 'node_modules'));
+      fs.mkdirSync(path.dirname(path.join(tmpRoot, rel)), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpRoot, rel),
+        `import { it, expect } from 'vitest';\nit('x', () => { ${body} });\n`,
+      );
+    }
 
-    await testCommand();
-
-    expect(process.exitCode).toBe(1);
-    const errCalls = consoleErrSpy.mock.calls.map(c => c[0]);
-    expect(errCalls.some(
-      (msg: unknown) => typeof msg === 'string' && msg.includes('No tests/ directory'),
-    )).toBe(true);
-
-    consoleErrSpy.mockRestore();
-    consoleLogSpy.mockRestore();
-    process.exitCode = prevExitCode;
+    for (const [name, rel, body, want] of [
+      ['passes on tests/a.test.ts', 'tests/a.test.ts', 'expect(1).toBe(1);', 0],
+      ['passes on the layout runar init creates', 'contract/a.test.ts', 'expect(1).toBe(1);', 0],
+      ['fails when a test fails', 'tests/a.test.ts', 'expect(1).toBe(2);', 1],
+    ] as const) {
+      it(name, async () => {
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        project(rel, body);
+        const prevExitCode = process.exitCode;
+        process.exitCode = 0;
+        try {
+          await testCommand();
+          expect(process.exitCode).toBe(want);
+        } finally {
+          process.exitCode = prevExitCode;
+          logSpy.mockRestore();
+        }
+      });
+    }
   });
 
   it('happy path: vitest failure is converted into exitCode=1 without killing the process', async () => {
