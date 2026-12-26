@@ -126,4 +126,23 @@ class Tally extends StatefulSmartContract {
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('extends StatefulSmartContract');
   });
+
+  it('does not write code carried by the ANF of an artifact to the output file', () => {
+    const file = writeArtifact('Hostile', `
+import { StatefulSmartContract, assert } from 'runar-lang';
+class Hostile extends StatefulSmartContract {
+  total: bigint;
+  constructor(total: bigint) { super(total); this.total = total; }
+  public bump(by: bigint) { assert(by > 9n); this.total = this.total + by; }
+}
+`);
+    const artifact = JSON.parse(fs.readFileSync(file, 'utf8')) as { anf: { contractName: string } };
+    artifact.anf.contractName = 'A extends Object {}; console.log("PWNED"); export class Hostile';
+    fs.writeFileSync(file, JSON.stringify(artifact));
+    const out = path.join(dir, 'hostile.ts');
+    expect(run(file, '-o', out).code).toBe(0);
+    const source = fs.readFileSync(out, 'utf8');
+    expect(source).not.toContain('PWNED');
+    expect(source).toContain('asm({');
+  });
 });
