@@ -290,8 +290,9 @@ pub const MethodNode = struct {
 /// D12 FE-F4: the declared return type a method keeps, or null when the
 /// declaration names no usable Rúnar type (an unknown name, refused by the
 /// parser's N-331 check, or the `unknown` missing-annotation placeholder).
-/// A FixedArray return type is not kept either: this tier's RunarType drops
-/// the element type and length, so it cannot be enforced faithfully.
+/// A FixedArray return type is not kept either: a parser that calls this has
+/// only the `RunarType`, which for a FixedArray carries no element type. See
+/// `declaredReturnTypeNode`.
 pub fn declaredReturnType(t: RunarType) ?RunarType {
     return if (t == .unknown or t == .fixed_array) null else t;
 }
@@ -309,11 +310,16 @@ pub fn fixedArrayDepth(tn: TypeNode) u32 {
 }
 
 /// D12 FE-F4: as `declaredReturnType`, for a parser that has the TypeNode, so
-/// a FixedArray return type is kept (the TS reference types it `T[]`; see
-/// `declaredReturnTypeName` for its spelling).
+/// a FixedArray return type is kept, as `T[]` like the TS reference: the
+/// element type is checked against every `return`.
 pub fn declaredReturnTypeNode(tn: TypeNode) ?RunarType {
-    if (tn == .fixed_array_type) return .fixed_array;
+    if (tn == .fixed_array_type) return arrayTypeOfNode(tn);
     return declaredReturnType(typeNodeToRunarType(tn));
+}
+
+fn arrayTypeOfNode(tn: TypeNode) RunarType {
+    if (tn != .fixed_array_type) return typeNodeToRunarType(tn);
+    return RunarType.arrayOf(arrayTypeOfNode(tn.fixed_array_type.element.*));
 }
 
 /// D12 FE-F4: the TS reference's name for a FixedArray declared return type

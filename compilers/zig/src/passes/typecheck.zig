@@ -1966,11 +1966,7 @@ const TypeChecker = struct {
                     // D12 FE-F4: the declared return type is enforced, strictly
                     // -- an unresolved value is not assignable to anything here.
                     if (self.current_method) |m| if (m.return_type) |declared| {
-                        // This tier types an empty array literal `unknown`,
-                        // where TS types `T[]`; one returned as a declared
-                        // FixedArray is not an unresolved value.
-                        const array_ok = declared == .fixed_array and expr == .array_literal;
-                        if (!array_ok and (value_type == .unknown or !isSubtype(value_type, declared))) {
+                        if (value_type == .unknown or !isSubtype(value_type, declared)) {
                             self.addErrorAt(maybe_expr_r.source_loc, DECLARED_RETURN_MISMATCH_FMT, .{
                                 m.name,
                                 tsTypeName(value_type),

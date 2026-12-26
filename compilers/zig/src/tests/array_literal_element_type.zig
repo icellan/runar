@@ -61,3 +61,35 @@ test "array literal: the correct forms are accepted" {
 test "this cannot be indexed" {
     try expectFirstError("const y = this[0];", "Cannot index a value of type '<this>'");
 }
+
+test "a declared FixedArray return keeps its element type" {
+    try expectReturnError("[this, this]", "Method 'k' returns '<this>[]', which is not assignable to its declared return type 'PubKey[]'");
+    try expectReturnError("[n, n]", "Method 'k' returns 'bigint[]', which is not assignable to its declared return type 'PubKey[]'");
+    try expectReturnError("[this.pk, this.pk]", null);
+}
+
+fn expectReturnError(comptime value: []const u8, expected: ?[]const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const source =
+        \\import { SmartContract, assert, PubKey, FixedArray } from 'runar-lang';
+        \\class P extends SmartContract {
+        \\  readonly pk: PubKey;
+        \\  constructor(pk: PubKey) { super(pk); this.pk = pk; }
+        \\  private k(n: bigint): FixedArray<PubKey, 2> { return
+    ++ " " ++ value ++
+        \\; }
+        \\  public go(x: bigint) { const p = this.k(x); assert(x === 1n); }
+        \\}
+        \\
+    ;
+    const parsed = parse_ts.parseTs(arena.allocator(), source, "P.runar.ts");
+    try std.testing.expectEqual(@as(usize, 0), parsed.errors.len);
+    const result = try typecheck.typeCheck(arena.allocator(), parsed.contract.?);
+    if (expected) |text| {
+        try std.testing.expect(result.errors.len > 0);
+        try std.testing.expect(std.mem.endsWith(u8, result.errors[0], text));
+    } else {
+        try std.testing.expectEqual(@as(usize, 0), result.errors.len);
+    }
+}

@@ -279,3 +279,52 @@ describe('an array literal local elsewhere (seven tiers)', () => {
     }, 900_000);
   }
 });
+
+// A declared `FixedArray` return carries its element type too. The Zig type
+// checker kept only "a FixedArray", so `[this, this]` returned as two public
+// keys compiled to two `OP_0` keys. `.runar.go`, `.sol` and `.move` are not
+// here: their Zig parsers drop a declared array return type. `.runar.zig`
+// cannot return an array from a helper in the Zig tier.
+const RETURNS: Record<'ts' | 'py' | 'rs', (value: (key: string) => string, use: 'key' | 'unused') => string> = {
+  ts: (value, use) => ts(
+    use === 'key' ? `const p = this.k(x); ${check}` : `const p = this.k(x); assert(x === 1n);`,
+    `  private k(n: bigint): FixedArray<PubKey, 2> { return ${value('this.pk')}; }`,
+  ).replace('PubKey, Sig }', 'PubKey, Sig, FixedArray }'),
+  py: (value, use) => SURF['py']!(
+    use === 'key' ? `p = self.k(x)\n        assert_(check_multi_sig([s1], p))` : `p = self.k(x)\n        assert_(x == 1)`,
+  ).replace('Bigint, public', 'Bigint, FixedArray, public').replace(
+    '    @public',
+    `    def k(self, n: Bigint) -> FixedArray[PubKey, 2]:\n        return ${value('self.pk')}\n\n    @public`,
+  ),
+  rs: (value, use) => SURF['rs']!(
+    use === 'key' ? `let p = self.k(x);\n        assert!(check_multi_sig([s1], p));` : `let p = self.k(x);\n        assert!(x == 1);`,
+  ).replace(
+    '    pub fn go',
+    `    fn k(&self, n: Bigint) -> [PubKey; 2] {\n        ${value('self.pk')}\n    }\n\n    pub fn go`,
+  ),
+};
+
+/** [returned array, the type the diagnostic gives it] */
+const BAD_RETURNS: [(key: string) => string, string, string][] = [
+  ['[this, this]', '<this>[]'],
+  ['[n, n]', 'bigint[]'],
+  ['[[KEY], [KEY]]', 'PubKey[][]'],
+].map(([text, got]) => [(key: string) => text!.replaceAll('KEY', key), got!, text!]);
+
+describe('element type of a declared FixedArray return (seven tiers)', () => {
+  for (const ext of ['ts', 'py', 'rs'] as const) {
+    it(`.runar.${ext}: accepts two keys, and they reach checkMultiSig`, () => {
+      expectOneScript(put(ext, RETURNS[ext]((k) => `[${k}, ${k}]`, 'key')));
+    }, 900_000);
+    for (const [value, got, name] of BAD_RETURNS) {
+      for (const use of ['key', 'unused'] as const) {
+        it(`.runar.${ext}: refuses ${name} returned as two keys (result ${use})`, () => {
+          expectRefused(
+            put(ext, RETURNS[ext](value, use)),
+            `Method 'k' returns '${got}', which is not assignable to its declared return type 'PubKey[]'`,
+          );
+        }, 900_000);
+      }
+    }
+  }
+});
