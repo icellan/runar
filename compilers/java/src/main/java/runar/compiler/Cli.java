@@ -790,6 +790,21 @@ public final class Cli {
                 appendJoined(b, entries);
                 b.append("],\n");
             }
+            // F-0204: which part of the locking script each Sig /
+            // SigHashPreimage param is checked against, omitted when empty.
+            List<ScriptCodeParams.Entry> parts =
+                ScriptCodeParams.compute(anf, emit.codeSeparatorIndices().size());
+            if (!parts.isEmpty()) {
+                List<String> entries = new ArrayList<>();
+                for (ScriptCodeParams.Entry e : parts) {
+                    entries.add("{\"method\": " + jsonString(e.method())
+                        + ", \"param\": " + jsonString(e.param())
+                        + ", \"separator\": " + e.separator() + "}");
+                }
+                b.append("  \"scriptCodeParams\": [");
+                appendJoined(b, entries);
+                b.append("],\n");
+            }
             // N-152: opcode-to-source mappings, omitted when empty (matches Go).
             // sourceFile is repo-relative POSIX, as in the --emit-source-map file.
             if (!noSourceMap && !emit.sourceMap().isEmpty()) {

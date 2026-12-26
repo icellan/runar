@@ -120,6 +120,7 @@ export type {
   TemplateDigestPiece,
   RunarArtifact,
   PqPubKeyParam,
+  ScriptCodeParam,
   LeanCertificate,
 } from './artifact.js';
 
@@ -163,3 +164,4 @@ export {
   pqPubKeyParamMessage,
 } from './pq-pubkey.js';
 export type { PqPubKeyRequirement } from './pq-pubkey.js';
+export { scriptCodeParams, SCRIPT_CODE_WHOLE, SCRIPT_CODE_UNDECIDED } from './script-code-params.js';

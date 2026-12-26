@@ -371,7 +371,7 @@ async function unlockForInput(
     skeleton, inputIndex, utxo.script, utxo.satoshis, methodIndex,
   );
 
-  // Resolve user args; sign null Sig params over the trimmed subscript.
+  // Resolve user args; sign null Sig params over the part they are checked against.
   let argsHex = '';
   for (let a = 0; a < userParams.length; a++) {
     let value = inp.args[a];
@@ -379,8 +379,8 @@ async function unlockForInput(
       if (!inp.signer) {
         throw new Error(`${label}: arg ${a} is a null Sig but no \`signer\` was provided`);
       }
-      const trimmed = inp.contract.getSubscriptForSigning(utxo.script, methodIndex);
-      value = await inp.signer.sign(skeletonHex, inputIndex, trimmed, utxo.satoshis);
+      const subscript = inp.contract.getSubscriptForSigning(utxo.script, methodIndex);
+      value = await inp.signer.sign(skeletonHex, inputIndex, subscript, utxo.satoshis);
     }
     // N-411: a zero-mutable StatefulSmartContract's txPreimage is a user
     // arg (null); it resolves to the preimage computed above.
@@ -520,7 +520,7 @@ export function buildContractUnlockSkeleton(
     methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart, isStateful,
   } = resolveUnlockMethod(input, label);
   const scriptHex = (input.utxo ?? input.contract.getUtxo())?.script ?? input.contract.getLockingScript();
-  const subscriptLen = input.contract.getSubscriptForSigning(scriptHex, methodIndex).length / 2;
+  const subscriptLen = input.contract.covenantSubscript(scriptHex, methodIndex).length / 2;
   const varintLen = subscriptLen < 0xfd ? 1 : subscriptLen <= 0xffff ? 3 : 5;
   const preimagePlaceholder = '00'.repeat(156 + varintLen + subscriptLen);
 

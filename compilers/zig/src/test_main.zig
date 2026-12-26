@@ -161,6 +161,7 @@ test {
     _ = @import("tests/n151_raw_script_spans.zig");
     _ = @import("tests/f0290_artifact_big_int.zig");
     _ = @import("tests/pq_f1_pubkey_params.zig");
+    _ = @import("tests/f0204_script_code_params.zig");
     _ = @import("passes/reserved_names.zig");
     _ = @import("tests/f039_sighash_malformed.zig");
     _ = @import("tests/n199_lost_directive.zig");

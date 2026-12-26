@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import type { RunarArtifact, ABIMethod, StateField } from 'runar-ir-schema';
-import { InputLimits, pqPubKeyParams, pqPubKeyParamError } from 'runar-ir-schema';
+import { InputLimits, pqPubKeyParams, pqPubKeyParamError, SCRIPT_CODE_UNDECIDED, SCRIPT_CODE_WHOLE } from 'runar-ir-schema';
 import { assertScriptHexUnderLimit, InvalidConstructorArgError, MalformedScriptError, WitnessValueMissingError } from './errors.js';
 import type { Provider } from './providers/provider.js';
 import { txToTransactionData } from './providers/provider.js';
@@ -1032,15 +1032,16 @@ export class RunarContract {
     // contract with ZERO mutable fields (empty stateFields) still injects
     // checkPreimage at entry, so the trim is gated on `_parentStateful`
     // (artifact.parentClass), NOT `_isStateful` (issue #44).
+    // F-0204: that is the rule for an artifact without `scriptCodeParams`.
+    // With the field, the compiler's record decides, here as in prepareCall.
     let mIdx = 0;
-    if (prepared._parentStateful) {
-      const pubMethods = this.artifact.abi.methods.filter((m) => m.isPublic);
-      if (pubMethods.length > 1) {
-        const idx = pubMethods.findIndex((m) => m.name === methodName);
-        if (idx >= 0) mIdx = idx;
-      }
+    const pubMethods = this.artifact.abi.methods.filter((m) => m.isPublic);
+    if (pubMethods.length > 1) {
+      const idx = pubMethods.findIndex((m) => m.name === methodName);
+      if (idx >= 0) mIdx = idx;
     }
     const sigSubscript = prepared._parentStateful
+      || (prepared.sigIndices.length > 0 && this.recordedSeparator(mIdx, 'Sig') !== undefined)
       ? this.getSubscriptForSigning(prepared._contractUtxo.script, mIdx)
       : prepared._contractUtxo.script;
 
@@ -1302,6 +1303,10 @@ export class RunarContract {
         }
       }
     }
+
+    // F-0204: refuse a method no single digest covers before building anything.
+    if (sigIndices.length > 0) this.recordedSeparator(methodIndex, 'Sig');
+    if (preimageIndex >= 0 || isStateful) this.recordedSeparator(methodIndex, 'SigHashPreimage');
 
     // Compute change PKH for stateful methods that need it
     let changePKHHex = '';
@@ -1641,12 +1646,11 @@ export class RunarContract {
         // dummy, so a method like FungibleToken.merge that inspects its own
         // scriptCode during off-chain state derivation sees realistic bytes
         // rather than aborting substr on an empty value.
-        // getSubscriptForSigning is the SAME call every other signing path
-        // uses to trim the codePart to the post-separator subscript.
+        // covenantSubscript trims it at the separator the preimage is built at.
         // N-189: trim the SPENT UTXO's locking script (the subscript the
         // primary input's preimage signs), not the bare codePart — BIP-143's
         // scriptCode carries the `OP_RETURN <state>` tail too.
-        const scriptCodeHex = this.getSubscriptForSigning(contractUtxo.script, methodIndex);
+        const scriptCodeHex = this.covenantSubscript(contractUtxo.script, methodIndex);
         const { state: computed, dataOutputs: anfDataOutputs, outputs: anfOutputs } = computeNewStateAndDataOutputs(
           this.artifact.anf, methodName, flatState, interpArgs,
           flatCtorArgs,
@@ -3062,11 +3066,76 @@ export class RunarContract {
    * deploy time. The symptom of using the wrong offset is NULLFAIL at
    * OP_CHECKSIG for terminal methods.
    *
+   * F-0204: an artifact with `scriptCodeParams` names the part this method's
+   * Sig params cover, and that is what this returns (it throws when they cover
+   * more than one). Without the field it trims as described above.
+   *
    * Public low-level assembly surface: multi-contract tx assembly must sign
    * each covenant input's user `Sig` over ITS artifact's codesep-trimmed
    * subscript, which `call()` only does for its own single primary input.
    */
   getSubscriptForSigning(fullScript: string, methodIndex?: number): string {
+    const separator = this.recordedSeparator(methodIndex, 'Sig');
+    if (separator === undefined) return this.subscriptByMethodIndex(fullScript, methodIndex);
+    if (separator === SCRIPT_CODE_WHOLE) return fullScript;
+    return fullScript.slice((this.separatorOffset(separator) + 1) * 2);
+  }
+
+  /**
+   * The part of `fullScript` the method's covenant preimage carries as its
+   * scriptCode. Differs from {@link getSubscriptForSigning} when a stateless
+   * method checks its signature before the preimage.
+   *
+   * @internal
+   */
+  covenantSubscript(fullScript: string, methodIndex?: number): string {
+    const separator = this.recordedSeparator(methodIndex, 'SigHashPreimage');
+    if (separator === undefined) return this.subscriptByMethodIndex(fullScript, methodIndex);
+    return fullScript.slice((this.separatorOffset(separator) + 1) * 2);
+  }
+
+  /**
+   * F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
+   * params of `type` share, or undefined when the artifact records none.
+   * Throws when they do not share one: a single digest cannot cover them.
+   */
+  private recordedSeparator(methodIndex: number | undefined, type: 'Sig' | 'SigHashPreimage'): number | undefined {
+    const entries = this.artifact.scriptCodeParams;
+    if (!entries) return undefined;
+    const methods = this.artifact.abi.methods.filter((m) => m.isPublic);
+    const method = methods[methodIndex ?? 0];
+    if (!method) return undefined;
+    const names = new Set(method.params.filter((p) => p.type === type).map((p) => p.name));
+    const separators = new Set(
+      entries.filter((e) => e.method === method.name && names.has(e.param)).map((e) => e.separator),
+    );
+    if (separators.size === 0) return undefined;
+    if (separators.size > 1 || separators.has(SCRIPT_CODE_UNDECIDED)) {
+      throw new Error(
+        `RunarContract: method '${method.name}' checks its ${type} params against more than one part of the ` +
+        `locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; ` +
+        `refusing to build the call (F-0204)`,
+      );
+    }
+    return [...separators][0];
+  }
+
+  /** Byte offset, in the deployed script, of the separator at this position in `codeSeparatorIndices`. */
+  private separatorOffset(position: number): number {
+    if (this._codeScript !== null) {
+      const real = findCodesepOffsets(this._codeScript)[position];
+      if (real !== undefined) return real;
+    } else {
+      const template = this.artifact.codeSeparatorIndices?.[position];
+      if (template !== undefined) return this.adjustCodeSepOffset(template);
+    }
+    throw new Error(
+      `RunarContract: scriptCodeParams names OP_CODESEPARATOR ${position}, which the script does not have (F-0204)`,
+    );
+  }
+
+  /** The trim for an artifact without `scriptCodeParams`: by public-method index. */
+  private subscriptByMethodIndex(fullScript: string, methodIndex?: number): string {
     if (this._codeScript !== null) {
       const realOffsets = findCodesepOffsets(this._codeScript);
       if (realOffsets.length > 0) {
@@ -3169,6 +3238,11 @@ export class RunarContract {
     hasSigParams = false,
     parentStateful = false,
   ): string {
+    // F-0204: the compiler recorded which part these Sigs cover.
+    if (hasSigParams && this.recordedSeparator(methodIndex, 'Sig') !== undefined) {
+      const sub = this.getSubscriptForSigning(utxo.script, methodIndex);
+      return computeBip143Sighash(computeOpPushTxPreimage(tx, 0, sub, utxo.satoshis, undefined, 0x41).preimageHex);
+    }
     if (!covenantPreimage) {
       if (!hasSigParams) return '';
       // F-0083: a stateless Sig method with no checkPreimage has no covenant
@@ -3196,7 +3270,11 @@ export class RunarContract {
   private resolveOpPushTxParams(methodIndex?: number): { codeSepIdx: number | undefined; sigHashType: number } {
     let codeSepIdx: number | undefined;
 
-    if (this._codeScript !== null) {
+    // F-0250: the compiler recorded which separator the preimage is checked at.
+    const recorded = this.recordedSeparator(methodIndex, 'SigHashPreimage');
+    if (recorded !== undefined) codeSepIdx = this.separatorOffset(recorded);
+
+    if (codeSepIdx === undefined && this._codeScript !== null) {
       const realOffsets = findCodesepOffsets(this._codeScript);
       if (realOffsets.length > 0) {
         const indices = this.artifact.codeSeparatorIndices;

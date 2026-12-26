@@ -1,0 +1,193 @@
+#!/usr/bin/env npx tsx
+/**
+ * F-0204 / F-0250 cross-SDK call vector: stateless methods whose signature and
+ * preimage cover different parts of the locking script, as the artifact's
+ * `scriptCodeParams` records it.
+ *
+ * Everything is fixed (key, outpoints, amounts, MockProvider's default fee
+ * rate), so every SDK given the same artifact, UTXOs and key must produce the
+ * same prepared tx, sighash and broadcast tx, or the same refusal.
+ *
+ * Acceptance oracle: MockProvider's default broadcast validation runs @bsv/sdk
+ * Spend on every input; `script-code-params.test.ts` re-checks that with Spend
+ * directly.
+ *
+ * Run: `cd conformance && npx tsx sdk-call/generate-script-code-params.ts`
+ * (`--check` re-derives and fails on drift without rewriting).
+ */
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BigNumber, ECDSA, PrivateKey } from '@bsv/sdk';
+import { compile } from '../../packages/runar-compiler/src/index.js';
+import { serializeArtifact } from '../../packages/runar-compiler/src/artifact/assembler.js';
+import { RunarContract } from '../../packages/runar-sdk/src/contract.js';
+import { MockProvider } from '../../packages/runar-sdk/src/providers/mock.js';
+import { LocalSigner } from '../../packages/runar-sdk/src/signers/local.js';
+import { buildP2PKHScript } from '../../packages/runar-sdk/src/script-utils.js';
+import { SCRIPT_CODE_SHAPES } from './script-code/shapes.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+export const SCRIPT_CODE_VECTOR_PATH = join(__dirname, 'script-code-params.json');
+
+const PRIV = '0000000000000000000000000000000000000000000000000000000000000001';
+const PAYOUT = [{ scriptHex: `76a914${'11'.repeat(20)}88ac`, satoshis: 1_000 }];
+
+interface CaseSpec {
+  contract: string;
+  method: string;
+  /** null = supplied by the SDK. */
+  args: Array<number | null>;
+  /** Without terminal outputs the call is funded and takes the SDK's change output. */
+  funded?: boolean;
+  /** The SDK must refuse both call() and prepareCall(). */
+  refused?: boolean;
+  /** Also record what prepareCall returned before the field existed. */
+  legacy?: boolean;
+}
+
+const CASES: Record<string, CaseSpec> = {
+  sigFirst: { contract: 'SigThenPre', method: 'spend', args: [null, null], legacy: true },
+  sigFirstFunded: { contract: 'SigThenPre', method: 'spend', args: [null, null], funded: true, legacy: true },
+  preimageFirst: { contract: 'PreThenSig', method: 'spend', args: [null, null], legacy: true },
+  preimageFirstFunded: { contract: 'PreThenSig', method: 'spend', args: [null, null], funded: true, legacy: true },
+  noSeparatorMethod: { contract: 'ThreeM', method: 'a', args: [7] },
+  separatorAfterPlainMethod: { contract: 'ThreeM', method: 'b', args: [null] },
+  separatorAfterPlainMethodFunded: { contract: 'ThreeM', method: 'b', args: [null], funded: true },
+  secondSeparator: { contract: 'ThreeM', method: 'c', args: [null, null] },
+  secondSeparatorFunded: { contract: 'ThreeM', method: 'c', args: [null, null], funded: true },
+  signatureOnlyMethod: { contract: 'ThreeM', method: 'd', args: [null] },
+  multiSigBefore: { contract: 'MultiSigBefore', method: 'spend', args: [null, null, null] },
+  multiSigAfter: { contract: 'MultiSigAfter', method: 'spend', args: [null, null, null] },
+  bothSides: { contract: 'Around', method: 'spend', args: [null, null, null], refused: true },
+  bothSidesFunded: { contract: 'Around', method: 'spend', args: [null, null, null], funded: true, refused: true },
+  branchOrders: { contract: 'IfOrders', method: 'spend', args: [1, null, null], refused: true },
+};
+
+export async function buildScriptCodeVector(): Promise<Record<string, unknown>> {
+  const signer = new LocalSigner(PRIV);
+  const pubKey = await signer.getPublicKey();
+  const address = await signer.getAddress();
+  const fundingUtxo = { txid: '22'.repeat(32), outputIndex: 1, satoshis: 50_000, script: buildP2PKHScript(pubKey) };
+
+  const contracts: Record<string, { artifact: Record<string, unknown>; contractUtxo: typeof fundingUtxo }> = {};
+  for (const { contract } of Object.values(CASES)) {
+    if (contracts[contract]) continue;
+    const shape = SCRIPT_CODE_SHAPES.find((s) => s.name === contract)!;
+    const r = compile(shape.source, { fileName: `${contract}.runar.ts` });
+    if (!r.artifact) throw new Error(`compile failed: ${contract}`);
+    const artifact = JSON.parse(serializeArtifact(r.artifact));
+    artifact.buildTimestamp = '1970-01-01T00:00:00.000Z';
+    delete artifact.sourceMap;
+    contracts[contract] = {
+      artifact,
+      contractUtxo: {
+        txid: (0x31 + Object.keys(contracts).length).toString(16).repeat(32), outputIndex: 0, satoshis: 5_000,
+        script: new RunarContract(r.artifact, [pubKey]).getLockingScript(),
+      },
+    };
+  }
+
+  const run = async (spec: CaseSpec) => {
+    const { artifact, contractUtxo } = contracts[spec.contract]!;
+    const connect = (a = artifact) => {
+      const provider = new MockProvider('testnet');
+      provider.addContractUtxo(contractUtxo.script, contractUtxo);
+      if (spec.funded) provider.addUtxo(address, fundingUtxo);
+      const c = RunarContract.fromUtxo(a as never, contractUtxo);
+      c.connect(provider, signer);
+      return { c, provider };
+    };
+    const args = spec.args.map((a) => (a === null ? null : BigInt(a)));
+    const options = spec.funded ? undefined : { terminalOutputs: PAYOUT };
+    const base = {
+      contract: spec.contract, method: spec.method, args: spec.args, funded: spec.funded === true,
+      ...(options ?? {}),
+    };
+
+    if (spec.refused) {
+      const refusal = async (fn: () => Promise<unknown>): Promise<string> => {
+        try { await fn(); } catch (e) { return (e as Error).message; }
+        throw new Error(`${spec.contract}.${spec.method} was not refused`);
+      };
+      const called = connect();
+      const viaCall = await refusal(() => called.c.call(spec.method, args, options));
+      if (called.provider.getBroadcastedTxs().length !== 0) throw new Error('broadcast before refusing');
+      const viaPrepare = await refusal(() => connect().c.prepareCall(spec.method, args, options));
+      if (viaCall !== viaPrepare) throw new Error(`call and prepareCall refuse differently: ${viaCall} / ${viaPrepare}`);
+      return { ...base, refused: viaCall };
+    }
+
+    const direct = connect();
+    await direct.c.call(spec.method, args, options);
+    const broadcastTxHex = direct.provider.getBroadcastedTxs()[0]!;
+
+    const external = connect();
+    const prepared = await external.c.prepareCall(spec.method, args, options);
+    const out: Record<string, unknown> = { ...base, preparedTxHex: prepared.tx.toHex(), broadcastTxHex };
+    const signatures: Record<number, string> = {};
+    if (prepared.sigIndices.length > 0) {
+      out.sighash = prepared.sighash;
+      const key = PrivateKey.fromString(PRIV, 'hex');
+      out.signature = `${ECDSA.sign(new BigNumber(prepared.sighash, 16), key, true).toDER('hex') as string}41`;
+      for (const i of prepared.sigIndices) signatures[i] = out.signature as string;
+    }
+    await external.c.finalizeCall(prepared, signatures);
+    if (external.provider.getBroadcastedTxs()[0] !== broadcastTxHex) {
+      throw new Error('finalizeCall and call built different transactions');
+    }
+    if (spec.legacy) {
+      const { scriptCodeParams: _, ...old } = artifact;
+      out.legacySighash = (await connect(old).c.prepareCall(spec.method, args, options)).sighash;
+    }
+    return out;
+  };
+
+  const cases: Record<string, unknown> = {};
+  for (const [name, spec] of Object.entries(CASES)) cases[name] = await run(spec);
+
+  return {
+    vector_version: 1,
+    notes:
+      'F-0204 / F-0250 cross-SDK vector: the artifact field scriptCodeParams says which part of the locking script ' +
+      'each Sig and SigHashPreimage param is checked against. For each case load the artifact of ' +
+      '`contracts[case.contract]`, build the contract from its contractUtxo, connect a provider and the privKeyHex ' +
+      'signer, register fundingUtxo for the signer address when `funded`, and call `method` with `args` (null = ' +
+      'supplied by the SDK) and `terminalOutputs`, if present. Assert the prepared tx hex and sighash, and the ' +
+      'broadcast tx hex of call() and of prepareCall() + finalizeCall() with `signature` for every null Sig. With ' +
+      '`refused`, both call() and prepareCall() must fail with that text and broadcast nothing. `legacySighash` is ' +
+      'what prepareCall returned before the field existed, and must still return for the artifact without it (the ' +
+      'Zig SDK never did: it uses the whole script). Generated by conformance/sdk-call/generate-script-code-params.ts ' +
+      '(MockProvider Spend-validated every input). `shapes` lists the contracts of script-code/shapes.ts with the ' +
+      'compact JSON text every compiler must record for the field (null = no field). Replayed through @bsv/sdk Spend by ' +
+      'conformance/sdk-call/script-code-params.test.ts.',
+    privKeyHex: PRIV,
+    pubKeyHex: pubKey,
+    fundingUtxo,
+    contracts,
+    cases,
+    shapes: SCRIPT_CODE_SHAPES.map(({ name, source, expected }) => ({
+      name,
+      source,
+      scriptCodeParams: expected && JSON.stringify(expected.map(([method, param, separator]) => ({ method, param, separator }))),
+    })),
+  };
+}
+
+async function main(): Promise<void> {
+  const want = JSON.stringify(await buildScriptCodeVector(), null, 2) + '\n';
+  if (process.argv.includes('--check')) {
+    if (readFileSync(SCRIPT_CODE_VECTOR_PATH, 'utf8') !== want) {
+      console.error(`drift: ${SCRIPT_CODE_VECTOR_PATH} differs from a fresh derivation`);
+      process.exit(1);
+    }
+    console.log('script-code-params vector up to date');
+    return;
+  }
+  writeFileSync(SCRIPT_CODE_VECTOR_PATH, want);
+  console.log(`wrote ${SCRIPT_CODE_VECTOR_PATH}`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void main();
+}

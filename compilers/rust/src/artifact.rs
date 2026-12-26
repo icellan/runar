@@ -8,6 +8,7 @@ use crate::codegen::emit::{
     CodePartLenSlot, CodeSepIndexSlot, ConstructorSlot, RawScriptSpan, SourceMapping,
 };
 use crate::ir::{ANFProgram, ANFProperty, ANFSyntheticArrayLevel};
+use crate::script_code_params::{script_code_params, ScriptCodeParam};
 
 // ---------------------------------------------------------------------------
 // ABI types
@@ -242,6 +243,10 @@ pub struct RunarArtifact {
     /// public key, with the exact byte length each needs. Omitted when empty.
     #[serde(rename = "pqPubKeyParams", skip_serializing_if = "Vec::is_empty", default)]
     pub pq_pub_key_params: Vec<PqPubKeyParam>,
+    /// F-0204: which part of the locking script each Sig / SigHashPreimage
+    /// param is checked against. Absent when empty.
+    #[serde(rename = "scriptCodeParams", skip_serializing_if = "Vec::is_empty", default)]
+    pub script_code_params: Vec<ScriptCodeParam>,
     #[serde(rename = "buildTimestamp")]
     pub build_timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -448,6 +453,7 @@ pub fn assemble_artifact(
     } else {
         None
     };
+    let script_code_params = script_code_params(program, code_separator_indices.len());
     let cs_indices = if code_separator_indices.is_empty() {
         None
     } else {
@@ -509,6 +515,7 @@ pub fn assemble_artifact(
         code_separator_indices: cs_indices,
         raw_script_spans,
         pq_pub_key_params,
+        script_code_params,
         build_timestamp: now,
         anf,
         lean_certificate: None,

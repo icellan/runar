@@ -13,6 +13,7 @@ const types = @import("../ir/types.zig");
 const ir_json = @import("../ir/json.zig");
 const opcodes = @import("opcodes.zig");
 const stack_lower = @import("../passes/stack_lower.zig");
+const script_code_params = @import("script_code_params.zig");
 const sighash_directive = @import("../frontend/sighash_directive.zig");
 const stateful_scaffold = @import("../ir/stateful_scaffold.zig");
 const Opcode = opcodes.Opcode;
@@ -1034,6 +1035,26 @@ pub fn emitArtifactStamped(
                 try w.writeAll(",\"scheme\":");
                 try writeJsonString(w, e.scheme);
                 try w.print(",\"length\":{d}}}", .{e.length});
+            }
+            try w.writeAll("]");
+        }
+    }
+
+    // scriptCodeParams — F-0204: which part of the locking script each Sig /
+    // SigHashPreimage param is checked against, omitted when empty.
+    {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const parts = try script_code_params.scriptCodeParams(arena.allocator(), anf_program, ctx.code_separator_indices.items.len);
+        if (parts.len > 0) {
+            try w.writeAll(",\"scriptCodeParams\":[");
+            for (parts, 0..) |e, i| {
+                if (i > 0) try w.writeByte(',');
+                try w.writeAll("{\"method\":");
+                try writeJsonString(w, e.method);
+                try w.writeAll(",\"param\":");
+                try writeJsonString(w, e.param);
+                try w.print(",\"separator\":{d}}}", .{e.separator});
             }
             try w.writeAll("]");
         }

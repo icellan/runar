@@ -9,6 +9,7 @@ pub mod codegen;
 pub mod frontend;
 pub mod ir;
 pub mod refusal;
+pub mod script_code_params;
 mod stateful_scaffold;
 
 use artifact::{assemble_artifact, RunarArtifact};

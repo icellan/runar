@@ -14,6 +14,7 @@ require_relative "ir/method_call_targets"
 require_relative "frontend/sighash_directive"
 require_relative "frontend/binding_variant_directive"
 require_relative "frontend/embed_always_dce"
+require_relative "script_code_params"
 
 module RunarCompiler
   # -------------------------------------------------------------------------
@@ -91,6 +92,7 @@ module RunarCompiler
     :code_separator_indices,
     :raw_script_spans,
     :pq_pub_key_params,
+    :script_code_params,
     :build_timestamp,
     :anf,
     :lean_certificate,
@@ -114,6 +116,7 @@ module RunarCompiler
       code_separator_indices: nil,
       raw_script_spans: nil,
       pq_pub_key_params: nil,
+      script_code_params: nil,
       build_timestamp: "",
       anf: nil,
       lean_certificate: nil
@@ -1411,6 +1414,8 @@ module RunarCompiler
     )
     pq = _pq_pub_key_params(program, constructor_params.map(&:name))
     art.pq_pub_key_params = pq unless pq.empty?
+    code_parts = ScriptCodeParams.compute(program, (cs_indices || []).length)
+    art.script_code_params = code_parts unless code_parts.empty?
 
     # Always include ANF IR for stateful contracts -- the SDK uses it
     # to auto-compute state transitions without requiring manual newState.
@@ -1551,6 +1556,8 @@ module RunarCompiler
     end
 
     d["pqPubKeyParams"] = artifact.pq_pub_key_params.map(&:dup) if artifact.pq_pub_key_params && !artifact.pq_pub_key_params.empty?
+
+    d["scriptCodeParams"] = artifact.script_code_params.map(&:dup) if artifact.script_code_params && !artifact.script_code_params.empty?
 
     d["buildTimestamp"] = artifact.build_timestamp
 

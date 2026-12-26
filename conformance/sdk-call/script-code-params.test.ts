@@ -1,0 +1,85 @@
+/**
+ * F-0204 / F-0250: the compilers record, per Sig and SigHashPreimage param,
+ * which part of the locking script it is checked against
+ * (`scriptCodeParams`), and the SDKs sign that part.
+ *
+ * Proves: `script-code-params.json` is what the TS SDK derives today; @bsv/sdk
+ * Spend accepts every input of every recorded tx, refuses the contract input
+ * after an output changed, and refuses the signature an artifact without the
+ * field led to for the signature-first shape.
+ *
+ * Does not prove: that the other six SDKs reproduce the vector (each has its
+ * own replay test), that the other six compilers record the field
+ * (script-code-params-compilers.test.ts), nor acceptance by a node.
+ */
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { BigNumber, ECDSA, LockingScript, PrivateKey, Transaction, UnlockingScript } from '@bsv/sdk';
+import { NullFailSpend } from '../../packages/runar-sdk/src/nullfail-spend.js';
+import { buildScriptCodeVector, SCRIPT_CODE_VECTOR_PATH } from './generate-script-code-params.js';
+
+interface U { txid: string; outputIndex: number; satoshis: number; script: string }
+interface Case {
+  contract: string; funded: boolean; refused?: string;
+  sighash?: string; legacySighash?: string; signature?: string; broadcastTxHex: string;
+}
+const vector: { privKeyHex: string; fundingUtxo: U; contracts: Record<string, { contractUtxo: U }>; cases: Record<string, Case> } =
+  JSON.parse(readFileSync(SCRIPT_CODE_VECTOR_PATH, 'utf8'));
+
+function spendInput(tx: Transaction, prevouts: U[], i: number, unlock?: string): boolean {
+  const input = tx.inputs[i]!;
+  const spend = new NullFailSpend({
+    sourceTXID: input.sourceTXID!,
+    sourceOutputIndex: input.sourceOutputIndex,
+    sourceSatoshis: prevouts[i]!.satoshis,
+    lockingScript: LockingScript.fromHex(prevouts[i]!.script),
+    transactionVersion: tx.version,
+    otherInputs: tx.inputs.flatMap((inp, idx) => (idx === i ? [] : [{
+      inputIndex: idx, sourceOutputIndex: inp.sourceOutputIndex, sourceTXID: inp.sourceTXID!, sequence: inp.sequence,
+      unlockingScript: undefined as never, sourceSatoshis: prevouts[idx]!.satoshis,
+      lockingScript: LockingScript.fromHex(prevouts[idx]!.script),
+    }])),
+    outputs: tx.outputs.map((o) => ({ lockingScript: o.lockingScript, satoshis: o.satoshis })),
+    unlockingScript: unlock === undefined ? input.unlockingScript! : UnlockingScript.fromHex(unlock),
+    inputIndex: i, inputSequence: input.sequence!, lockTime: tx.lockTime,
+  });
+  try {
+    return spend.validate();
+  } catch (e) {
+    if (e instanceof Error && /^Script evaluation error:/.test(e.message)) return false;
+    throw e;
+  }
+}
+
+describe('scriptCodeParams: the cross-SDK call vector', () => {
+  it('matches a fresh TS SDK derivation', async () => {
+    expect(JSON.parse(JSON.stringify(await buildScriptCodeVector()))).toEqual(vector);
+  });
+
+  for (const [name, c] of Object.entries(vector.cases).filter(([, c]) => !c.refused)) {
+    const contractUtxo = vector.contracts[c.contract]!.contractUtxo;
+    const prevouts = c.funded ? [contractUtxo, vector.fundingUtxo] : [contractUtxo];
+
+    it(`${name}: Spend accepts every input, bound to these outputs`, () => {
+      const tx = Transaction.fromHex(c.broadcastTxHex);
+      expect(tx.inputs).toHaveLength(prevouts.length);
+      for (let i = 0; i < prevouts.length; i++) expect(spendInput(tx, prevouts, i)).toBe(true);
+      if (name === 'noSeparatorMethod') return; // it checks nothing about the tx
+      const tampered = Transaction.fromHex(c.broadcastTxHex);
+      tampered.outputs[0]!.satoshis = tampered.outputs[0]!.satoshis! - 1;
+      expect(spendInput(tampered, prevouts, 0)).toBe(false);
+    });
+
+    if (c.legacySighash !== undefined && c.legacySighash !== c.sighash) {
+      it(`${name}: Spend refuses the signature over the digest used before the field`, () => {
+        const tx = Transaction.fromHex(c.broadcastTxHex);
+        const key = PrivateKey.fromString(vector.privKeyHex, 'hex');
+        const old = `${ECDSA.sign(new BigNumber(c.legacySighash!, 16), key, true).toDER('hex') as string}41`;
+        const unlock = tx.inputs[0]!.unlockingScript!.toHex();
+        const push = (s: string) => (s.length / 2).toString(16) + s;
+        expect(unlock.startsWith(push(c.signature!))).toBe(true);
+        expect(spendInput(tx, prevouts, 0, push(old) + unlock.slice(push(c.signature!).length))).toBe(false);
+      });
+    }
+  }
+});

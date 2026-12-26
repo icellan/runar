@@ -15,6 +15,7 @@ from typing import Any
 
 from runar_compiler.ir.types import ANFProgram, bigint_json_value, initial_value_to_json
 from runar_compiler.frontend.sighash_directive import SIGHASH_DEFAULT as _SIGHASH_DEFAULT
+from runar_compiler.script_code_params import script_code_params as _script_code_params
 # F-213: every source entry point runs with recursion headroom for a
 # MAX_SOURCE_NESTING-deep program (see input_limits.COMPILE_RECURSION_LIMIT).
 from runar_compiler.frontend.input_limits import recursion_headroom
@@ -147,6 +148,9 @@ class Artifact:
     # PQ-F1: constructor params passed directly as a post-quantum verifier's
     # public key: [{"index", "name", "scheme", "length"}]. None when empty.
     pq_pub_key_params: list | None = None
+    # F-0204: which part of the locking script each Sig / SigHashPreimage param
+    # is checked against: [{"method", "param", "separator"}]. None when empty.
+    script_code_params: list | None = None
     # Lean 4 proof certificate attached by `--verify-lean` / `--verify-lean-direct`.
     lean_certificate: dict | None = None
 
@@ -1250,6 +1254,7 @@ def _assemble_artifact(
         build_timestamp=_build_timestamp(),
         raw_script_spans=raw_script_spans if raw_script_spans else None,
         pq_pub_key_params=_pq_pub_key_params(program, [p.name for p in constructor_params]) or None,
+        script_code_params=_script_code_params(program, len(cs_indices or [])) or None,
     )
 
     # Always include ANF IR for stateful contracts — the SDK uses it
@@ -1374,6 +1379,8 @@ def artifact_to_json(artifact: Artifact) -> str:
         ]
     if artifact.pq_pub_key_params:
         d["pqPubKeyParams"] = [dict(e) for e in artifact.pq_pub_key_params]
+    if artifact.script_code_params:
+        d["scriptCodeParams"] = [dict(e) for e in artifact.script_code_params]
     d["buildTimestamp"] = artifact.build_timestamp
     if artifact.anf is not None:
         d["anf"] = _serialize_anf_program(artifact.anf)

@@ -104,6 +104,11 @@
       "items": { "$ref": "#/$defs/PqPubKeyParam" },
       "description": "PQ-F1: constructor params passed directly as a post-quantum verifier's public key, with the exact byte length it needs; sorted by (index, scheme); absent when empty"
     },
+    "scriptCodeParams": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ScriptCodeParam" },
+      "description": "F-0204 / F-0250: the part of the locking script each Sig / SigHashPreimage param is checked against, in method then param order; absent when empty"
+    },
     "leanCertificate": {
       "$ref": "#/$defs/LeanCertificate",
       "description": "Proof-carrying Lean 4 translation-validation certificate attached by `runar compile --verify-lean`"
@@ -131,6 +136,20 @@
         "compilerAxioms": { "type": "integer", "minimum": 0 },
         "nativeDecideInTCB": { "type": "boolean" },
         "scriptSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "ScriptCodeParam": {
+      "type": "object",
+      "required": ["method", "param", "separator"],
+      "additionalProperties": false,
+      "properties": {
+        "method": { "type": "string", "minLength": 1 },
+        "param": { "type": "string", "minLength": 1 },
+        "separator": {
+          "type": "integer",
+          "minimum": -2,
+          "description": "Position in codeSeparatorIndices of the OP_CODESEPARATOR in force at the check; -1: the whole script; -2: checked against more than one part, so an SDK must refuse to sign"
+        }
       }
     },
     "PqPubKeyParam": {
