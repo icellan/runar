@@ -4,10 +4,10 @@
 //! Mirrors `integration/go/p256_wallet_test.go` and the SPHINCSWallet pattern.
 //! The P256Wallet contract requires both an ECDSA secp256k1 signature
 //! (commit-to-tx via OP_CHECKSIG) and a P-256 signature over the ECDSA sig
-//! bytes — full spend tests would need a two-pass signing flow, so this
-//! suite covers compile + script-size + deploy.
+//! bytes; the spend test signs in those two passes.
 
 use crate::helpers::*;
+use runar_lang::prelude::{p256_keygen, p256_sign};
 use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
 use sha2::{Digest, Sha256};
 use ripemd::Ripemd160;
@@ -74,4 +74,15 @@ fn test_p256_wallet_deploy() {
         .expect("P-256 wallet deploy failed");
     assert!(!deploy_txid.is_empty());
     assert_eq!(deploy_txid.len(), 64);
+}
+
+/// A valid ECDSA signature the P-256 key never authorised is refused by the node;
+/// the honest pair is accepted.
+#[test]
+#[cfg_attr(not(feature = "regtest"), ignore)]
+fn test_p256_wallet_spend_accepted_unauthorised_ecdsa_rejected() {
+    skip_if_no_node();
+
+    let kp = p256_keygen();
+    assert_only_change_rejected_hybrid(SOURCE_PATH, &kp.pk_compressed, |msg| p256_sign(msg, &kp));
 }

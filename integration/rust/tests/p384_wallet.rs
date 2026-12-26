@@ -3,10 +3,10 @@
 //!
 //! Mirrors the P-256 pattern (`p256_wallet.rs`). The P384Wallet contract
 //! requires both an ECDSA secp256k1 signature and a P-384 signature over
-//! the ECDSA sig bytes; full spend tests need a two-pass flow, so this
-//! suite covers compile + script-size + deploy.
+//! the ECDSA sig bytes; the spend test signs in those two passes.
 
 use crate::helpers::*;
+use runar_lang::prelude::{p384_keygen, p384_sign};
 use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
 use sha2::{Digest, Sha256};
 use ripemd::Ripemd160;
@@ -74,4 +74,15 @@ fn test_p384_wallet_deploy() {
         .expect("P-384 wallet deploy failed");
     assert!(!deploy_txid.is_empty());
     assert_eq!(deploy_txid.len(), 64);
+}
+
+/// A valid ECDSA signature the P-384 key never authorised is refused by the node;
+/// the honest pair is accepted.
+#[test]
+#[cfg_attr(not(feature = "regtest"), ignore)]
+fn test_p384_wallet_spend_accepted_unauthorised_ecdsa_rejected() {
+    skip_if_no_node();
+
+    let kp = p384_keygen();
+    assert_only_change_rejected_hybrid(SOURCE_PATH, &kp.pk_compressed, |msg| p384_sign(msg, &kp));
 }

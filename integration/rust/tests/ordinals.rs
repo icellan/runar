@@ -6,6 +6,7 @@
 //! the integration coverage focuses on:
 //!   - Compile success
 //!   - Deploy succeeds on regtest under the `regtest` feature
+//!   - BSV-20/21: the owner can unlock, a stranger cannot
 //!
 //! Mirrors `integration/ts/{bsv20-token,bsv21-token,ordinal-nft}.test.ts`.
 
@@ -121,4 +122,36 @@ fn test_ordinal_nft_deploy() {
         .expect("OrdinalNFT deploy failed");
     assert!(!deploy_txid.is_empty());
     assert_eq!(deploy_txid.len(), 64);
+}
+
+/// A stranger's unlock of a `source_path` token is refused by the node
+/// (hash160(pubKey) differs); the owner's unlock of the same UTXO is accepted.
+fn assert_only_owner_unlocks(source_path: &str) {
+    let mut provider = create_provider();
+    let (owner, owner_wallet) = create_funded_wallet(&mut provider);
+    let (stranger, _) = create_funded_wallet(&mut provider);
+
+    let mut contract =
+        RunarContract::new(compile_contract(source_path), vec![SdkValue::Bytes(owner_wallet.pub_key_hash)]);
+    contract
+        .deploy(&mut provider, &*owner, &DeployOptions { satoshis: 5_000, ..Default::default() })
+        .expect("token deploy failed");
+
+    assert_only_change_rejected(&mut provider, &stranger, &owner, |provider, signer| {
+        contract.call("unlock", &[SdkValue::Auto, SdkValue::Auto], provider, &**signer, None)
+    });
+}
+
+#[test]
+#[cfg_attr(not(feature = "regtest"), ignore)]
+fn test_bsv20_token_owner_unlocks_stranger_rejected() {
+    skip_if_no_node();
+    assert_only_owner_unlocks("examples/ts/bsv20-token/BSV20Token.runar.ts");
+}
+
+#[test]
+#[cfg_attr(not(feature = "regtest"), ignore)]
+fn test_bsv21_token_owner_unlocks_stranger_rejected() {
+    skip_if_no_node();
+    assert_only_owner_unlocks("examples/ts/bsv21-token/BSV21Token.runar.ts");
 }

@@ -34,10 +34,9 @@
 //!   verifications and Merkle tree path checks.
 //!
 //! ## Test Approach
-//!   Deployment tests use hash commitments of test keys. Full spending tests
-//!   require raw transaction construction (two-pass signing: ECDSA first, then
-//!   SLH-DSA over the ECDSA sig). The Go integration suite (TestSLHDSA_ValidSpend)
-//!   implements the complete two-pass spending flow.
+//!   Deployment tests use hash commitments of test keys. The spend test builds
+//!   the transaction by hand (two-pass signing: ECDSA first, then SLH-DSA over
+//!   the ECDSA sig).
 //!
 //! **Gating**: all on-chain tests are gated with
 //! `#[cfg_attr(not(feature = "regtest"), ignore)]`. They require a local Bitcoin
@@ -46,6 +45,7 @@
 //! Tests without the gate (pure compile/script-size checks) run by default.
 
 use crate::helpers::*;
+use runar_lang::slh_dsa::{slh_keygen, slh_sign, SLH_SHA2_128S};
 use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
 use sha2::{Digest, Sha256};
 use ripemd::Ripemd160;
@@ -177,4 +177,15 @@ fn test_sphincs_wallet_deploy_and_verify_utxo() {
 
     // Contract is deployed with correct hash commitments
     assert!(contract.get_utxo().is_some(), "expected UTXO after deploy");
+}
+
+/// A valid ECDSA signature the SLH-DSA key never authorised is refused by the node;
+/// the honest pair is accepted.
+#[test]
+#[cfg_attr(not(feature = "regtest"), ignore)]
+fn test_sphincs_wallet_spend_accepted_unauthorised_ecdsa_rejected() {
+    skip_if_no_node();
+
+    let kp = slh_keygen(&SLH_SHA2_128S, None);
+    assert_only_change_rejected_hybrid("examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts", &kp.pk, |msg| slh_sign(&SLH_SHA2_128S, msg, &kp.sk));
 }

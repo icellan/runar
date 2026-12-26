@@ -40,7 +40,7 @@
 //! Tests without the gate (pure compile/script-size checks) run by default.
 
 use crate::helpers::*;
-use crate::helpers::crypto::{wots_keygen, wots_pub_key_hex};
+use crate::helpers::crypto::{wots_keygen, wots_pub_key_hex, wots_sign};
 use runar_lang::sdk::{DeployOptions, RunarContract, SdkValue};
 use sha2::{Digest, Sha256};
 use ripemd::Ripemd160;
@@ -189,4 +189,19 @@ fn test_post_quantum_wallet_deploy_and_verify_utxo() {
 
     // Contract is deployed with correct hash commitments
     assert!(contract.get_utxo().is_some(), "expected UTXO after deploy");
+}
+
+/// A valid ECDSA signature the WOTS+ key never authorised is refused by the node;
+/// the honest pair is accepted.
+#[test]
+#[cfg_attr(not(feature = "regtest"), ignore)]
+fn test_post_quantum_wallet_spend_accepted_unauthorised_ecdsa_rejected() {
+    skip_if_no_node();
+
+    let mut seed = vec![0u8; 32];
+    seed[0] = 0x42;
+    let mut pub_seed = vec![0u8; 32];
+    pub_seed[0] = 0x01;
+    let kp = wots_keygen(&seed, &pub_seed);
+    assert_only_change_rejected_hybrid("examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts", &kp.pk, |msg| wots_sign(msg, &kp.sk, &kp.pub_seed));
 }

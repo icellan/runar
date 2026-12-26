@@ -2,8 +2,8 @@
 pub mod crypto;
 
 use runar_lang::sdk::{
-    extract_state_from_script, ExternalSigner, LocalSigner, Provider, RPCProvider, RunarArtifact,
-    SdkValue, Signer, TransactionData, Utxo,
+    extract_state_from_script, DeployOptions, ExternalSigner, LocalSigner, Provider, RPCProvider,
+    RunarArtifact, RunarContract, SdkValue, Signer, TransactionData, Utxo,
 };
 use std::collections::HashMap;
 use bsv::transaction::Transaction as BsvTransaction;
@@ -693,7 +693,7 @@ fn decode_chunked(input: &str) -> Result<String, String> {
     Ok(result)
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
@@ -741,6 +741,74 @@ mod regtest_guard_tests {
         let err = check_regtest_chain(&json!({"blocks": 5})).unwrap_err();
         assert!(err.contains("SAFETY"), "{}", err);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Hybrid wallets
+// ---------------------------------------------------------------------------
+
+/// Deploy a hybrid wallet, then prove on the node that the second signature is
+/// what guards it.
+///
+/// The hybrid wallets (P256Wallet, P384Wallet, PostQuantumWallet,
+/// SPHINCSWallet) lock to `(hash160(ecdsaPubKey), hash160(second_pk))` and need
+/// a second signature, made by `sign`, over the ECDSA signature bytes.
+/// `contract.call()` cannot drive that: it only produces the ECDSA signature
+/// after the other arguments are fixed. So the spend is built by hand: one input
+/// (the contract UTXO), one P2PKH output, unlocked by
+/// `<secondSig> <second_pk> <ecdsaSig> <ecdsaPubKey>`.
+///
+/// The refused spend is the attack the contracts stop: a valid ECDSA signature
+/// the second key's holder never authorised. The second signature is genuine but
+/// covers other bytes, so only the second verifier can refuse it. The honest
+/// spend of the same UTXO must then be accepted.
+pub fn assert_only_change_rejected_hybrid(
+    source_path: &str,
+    second_pk: &[u8],
+    sign: impl Fn(&[u8]) -> Vec<u8>,
+) {
+    use runar_lang::sdk::state::encode_push_data;
+    const SATOSHIS: i64 = 50_000;
+
+    let mut provider = create_provider();
+    let (signer, wallet) = create_funded_wallet(&mut provider);
+    let second_pk_hash = hex_encode(&Ripemd160::digest(Sha256::digest(second_pk)));
+    let mut contract = RunarContract::new(
+        compile_contract(source_path),
+        vec![SdkValue::Bytes(wallet.pub_key_hash.clone()), SdkValue::Bytes(second_pk_hash)],
+    );
+    contract
+        .deploy(&mut provider, &*signer, &DeployOptions { satoshis: SATOSHIS, ..Default::default() })
+        .expect("hybrid wallet deploy failed");
+    let utxo = contract.get_utxo().expect("UTXO after deploy").clone();
+
+    let mut prev_txid = hex_decode(&utxo.txid).expect("txid hex");
+    prev_txid.reverse();
+    let unsigned = format!(
+        "0100000001{}{}00ffffffff01{}1976a914{}88ac00000000",
+        hex_encode(&prev_txid),
+        hex_encode(&utxo.output_index.to_le_bytes()),
+        hex_encode(&(SATOSHIS - 1_000).to_le_bytes()),
+        wallet.pub_key_hash,
+    );
+    // The unlocking script is not part of the BIP-143 preimage, so this
+    // signature stays valid whatever is pushed next to it.
+    let ecdsa_sig_hex = signer
+        .sign(&unsigned, 0, &utxo.script, utxo.satoshis, None)
+        .expect("ECDSA sign");
+    let ecdsa_sig = hex_decode(&ecdsa_sig_hex).expect("signature hex");
+    let mut other = ecdsa_sig.clone();
+    other[0] ^= 0xff;
+
+    assert_only_change_rejected(&mut provider, other, ecdsa_sig, |provider, message| {
+        let unlock: String = [&hex_encode(&sign(&message)), &hex_encode(second_pk), &ecdsa_sig_hex, &wallet.pub_key_hex]
+            .iter()
+            .map(|h| encode_push_data(h))
+            .collect();
+        let mut tx = BsvTransaction::from_hex(&unsigned).expect("spend tx hex");
+        tx.inputs[0].unlocking_script = Some(bsv::script::UnlockingScript::from_hex(&unlock).expect("unlock hex"));
+        provider.broadcast(&tx)
+    });
 }
 
 // Node-free: the classification and the rejection check run in every test
