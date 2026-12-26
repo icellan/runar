@@ -21,7 +21,7 @@ import { decompile, verifyDecompilation } from '../src/index.js';
 import { loadTimeCodeError } from '../src/verify.js';
 
 const SRC = `
-import { StatefulSmartContract, assert, ByteString } from 'runar-lang';
+import { StatefulSmartContract, assert, abs, ByteString } from 'runar-lang';
 class Tally extends StatefulSmartContract {
   total: bigint;
   tag: ByteString;
@@ -29,6 +29,7 @@ class Tally extends StatefulSmartContract {
   public bump(by: bigint) {
     assert(by > 7n);
     assert(-by < 0n);
+    assert(abs(by) > 1n);
     assert(this.tag !== 'aabb');
     this.total = this.total + by;
   }
@@ -75,6 +76,9 @@ const PAYLOADS: Array<[string, (anf: Anf) => void]> = [
   ['updated property', (a) => { values(a, 'update_prop')[0].name = 'total /* PWNED */'; }],
   ['binary operator', (a) => { gt(a).op = '/* PWNED */ >'; }],
   ['unary operator', (a) => { values(a, 'unary_op')[0].op = '/* PWNED */ -'; }],
+  ['called function name', (a) => {
+    values(a, 'call').find((v) => v.func === 'abs').func = 'abs /* PWNED */';
+  }],
   ['string constant', (a) => { tag(a).value = "aabb' /* PWNED */ + '"; }],
   ['object constant', (a) => { tag(a).value = ["'aabb' /* PWNED */"]; }],
   ['operand reference', (a) => { gt(a).right = '7n /* PWNED */'; }],
