@@ -1692,7 +1692,7 @@ function preScanArity(ops: Op[]): PreScanOk | LiftFailure {
   // OP_IF; after that, we conservatively take the MAX depth contribution
   // of THEN vs ELSE for arity computation. This is sound for stack-balanced
   // Rúnar IF emissions where both branches end at equal heights.
-  return preScanRange(ops, 0, ops.length, 0);
+  return preScanRange(ops, 0, ops.length, 0, 0);
 }
 
 function preScanRange(
@@ -1700,6 +1700,7 @@ function preScanRange(
   start: number,
   end: number,
   initialDepth: number,
+  ifDepth: number,
 ): PreScanOk | LiftFailure {
   let depth = initialDepth;
   let min = initialDepth;
@@ -1717,6 +1718,11 @@ function preScanRange(
     }
 
     if (op.byte === 0x63 /* OP_IF */ || op.byte === 0x64 /* OP_NOTIF */) {
+      // F-0479: this recursion runs before walkRange's, so it needs the same
+      // cap; without it a deeply nested script overflows the call stack.
+      if (ifDepth >= MAX_IF_NESTING) {
+        return failUnhandled(op.name, `nesting deeper than ${MAX_IF_NESTING}`);
+      }
       // Both OP_IF and OP_NOTIF consume one stack item (the condition) and
       // bracket-match the same OP_ELSE / OP_ENDIF structure. The difference
       // (which branch runs) only matters at lift time, not for arity.
@@ -1727,12 +1733,12 @@ function preScanRange(
       const block = findIfBracket(ops, i + 1, end);
       if (!block.ok) return block;
       // Pre-scan THEN.
-      const thenRes = preScanRange(ops, i + 1, block.elseIdx ?? block.endIdx, depth);
+      const thenRes = preScanRange(ops, i + 1, block.elseIdx ?? block.endIdx, depth, ifDepth + 1);
       if (!thenRes.ok) return thenRes;
       let combinedMinDelta = thenRes.paramCount; // params required from outside
       // Pre-scan ELSE (or empty body).
       if (block.elseIdx !== undefined) {
-        const elseRes = preScanRange(ops, block.elseIdx + 1, block.endIdx, depth);
+        const elseRes = preScanRange(ops, block.elseIdx + 1, block.endIdx, depth, ifDepth + 1);
         if (!elseRes.ok) return elseRes;
         if (elseRes.paramCount > combinedMinDelta) combinedMinDelta = elseRes.paramCount;
       }
