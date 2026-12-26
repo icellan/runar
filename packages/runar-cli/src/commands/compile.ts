@@ -313,33 +313,37 @@ function jsonWithBigInt(value: unknown): string {
   );
 }
 
-// GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-// goldens stay stable across worktree paths and developer machines. Walk up
-// from the source file looking for pnpm-workspace.yaml (the canonical repo
-// root marker); fall back to the basename if no marker is found. Strings
-// that aren't absolute paths (e.g. already-basename "Counter.runar.ts") are
-// returned unchanged.
-function repoRelativeFileName(absSourcePath: string): string {
-  if (!path.isAbsolute(absSourcePath)) return absSourcePath;
-  // One compile asks for the same path once per opcode.
-  if (lastRelative?.from !== absSourcePath) {
-    lastRelative = { from: absSourcePath, to: computeRepoRelative(absSourcePath) };
-  }
-  return lastRelative.to;
-}
-let lastRelative: { from: string; to: string } | null = null;
-
-function computeRepoRelative(absSourcePath: string): string {
-  let dir = path.dirname(absSourcePath);
-  while (true) {
+/**
+ * The name an artifact or IR gives its source file: POSIX, never absolute, and
+ * never climbing out of the project, so it is the same on every machine
+ * (GAP-011, F-0445). Relative to the nearest directory above the source with a
+ * pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+ * either: the path as typed when it is relative and stays below the working
+ * directory, else the file name.
+ */
+function sourceFileName(typed: string): string {
+  const abs = path.resolve(typed);
+  let project: string | null = null;
+  for (let dir = path.dirname(abs); ; dir = path.dirname(dir)) {
     if (fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) {
-      return path.relative(dir, absSourcePath).split(path.sep).join('/');
+      project = dir;
+      break;
     }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
+    if (project === null && ['package.json', '.git'].some(m => fs.existsSync(path.join(dir, m)))) project = dir;
+    if (dir === path.dirname(dir)) break;
   }
-  return path.basename(absSourcePath);
+  const typedPath = path.normalize(typed);
+  let name = path.basename(abs);
+  if (project !== null) name = path.relative(project, abs);
+  else if (!path.isAbsolute(typed) && typedPath.split(path.sep)[0] !== '..') name = typedPath;
+  return name.split(path.sep).join('/');
+}
+
+/** The name of each source compiled in this run, by the absolute path the compiler is given. */
+const sourceNames = new Map<string, string>();
+
+function repoRelativeFileName(p: string): string {
+  return sourceNames.get(p) ?? (path.isAbsolute(p) ? sourceFileName(p) : p);
 }
 
 /**
@@ -618,6 +622,7 @@ export async function compileCommand(
 
   for (const filePath of files) {
     const resolvedPath = path.resolve(process.cwd(), filePath);
+    sourceNames.set(resolvedPath, sourceFileName(filePath));
     const baseName = path.basename(resolvedPath, path.extname(resolvedPath));
 
     if (!options.hex && !options.parseOnly) {

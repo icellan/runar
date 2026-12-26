@@ -13,6 +13,7 @@
 
 require "optparse"
 require "json"
+require "pathname"
 require "set"
 
 require_relative "compiler"
@@ -61,44 +62,64 @@ module RunarCompiler
 
     module_function
 
-    # GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-    # goldens stay stable across worktree paths and developer machines. Walk
-    # up from the source file looking for pnpm-workspace.yaml (the canonical
-    # repo root marker); fall back to the basename if no marker is found.
-    # Strings that aren't absolute paths are returned unchanged.
-    def repo_relative_file_name(src_path)
-      return src_path unless src_path.is_a?(String) && File.absolute_path(src_path) == src_path
-      d = File.dirname(src_path)
+    # The name an artifact or IR gives its source file: POSIX, never absolute, and
+    # never climbing out of the project, so it is the same on every machine
+    # (GAP-011, F-0445). Relative to the nearest directory above the source with a
+    # pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+    # either: the path as typed when it is relative and stays below the working
+    # directory, else the file name.
+    def source_file_name(typed)
+      abs = File.absolute_path(typed)
+      project = nil
+      dir = File.dirname(abs)
       loop do
-        if File.exist?(File.join(d, "pnpm-workspace.yaml"))
-          rel = src_path.sub(/\A#{Regexp.escape(d)}#{Regexp.escape(File::SEPARATOR)}?/, "")
-          return rel.tr(File::SEPARATOR, "/")
+        if File.exist?(File.join(dir, "pnpm-workspace.yaml"))
+          project = dir
+          break
         end
-        parent = File.dirname(d)
-        break if parent == d
-        d = parent
+        project ||= dir if %w[package.json .git].any? { |m| File.exist?(File.join(dir, m)) }
+        parent = File.dirname(dir)
+        break if parent == dir
+
+        dir = parent
       end
-      File.basename(src_path)
+      if project.nil? && !absolute_path?(typed) && Pathname.new(typed).cleanpath.each_filename.first != ".."
+        project = Dir.pwd
+      end
+      project.nil? ? File.basename(abs) : Pathname.new(abs).relative_path_from(Pathname.new(project)).to_s
     end
 
-    # Give every source path in the artifact, in the source map and in the
-    # ANF's source locations, its repo-relative form. An absolute one names the
-    # machine the contract was compiled on (F-0445).
-    def rewrite_source_paths(artifact)
-      relative = Hash.new { |seen, path| seen[path] = repo_relative_file_name(path) }
-      artifact.source_map&.each { |m| m.source_file = relative[m.source_file] }
+    def absolute_path?(path)
+      Pathname.new(path).absolute?
+    end
+
+    # Maps a source path the compiler recorded to its source_file_name. +source+
+    # is the --source argument, or nil for --ir: a relative path from an IR
+    # already is a name.
+    def source_renamer(source)
+      Hash.new { |seen, p| seen[p] = p == source || absolute_path?(p) ? source_file_name(p) : p }
+    end
+
+    # Gives every source location in the ANF its source_file_name.
+    def rename_ir_sources(program, rename)
       walk = lambda do |bindings|
         bindings&.each do |b|
           unless b.source_loc.nil?
             b.source_loc = b.source_loc.dup
-            b.source_loc.file = relative[b.source_loc.file]
+            b.source_loc.file = rename[b.source_loc.file]
           end
           walk.call(b.value.then)
           walk.call(b.value.else_)
           walk.call(b.value.body)
         end
       end
-      artifact.anf&.methods&.each { |m| walk.call(m.body) }
+      program&.methods&.each { |m| walk.call(m.body) }
+    end
+
+    # Does the same for the whole artifact, source map included.
+    def rename_artifact_sources(artifact, rename)
+      artifact.source_map&.each { |m| m.source_file = rename[m.source_file] }
+      rename_ir_sources(artifact.anf, rename)
     end
 
     def run(argv = ARGV)
@@ -257,6 +278,7 @@ module RunarCompiler
         end
 
         # Serialize the ANFProgram to camelCase JSON (matching Go/TS output)
+        rename_ir_sources(program, source_renamer(options[:source]))
         ir_json = JSON.pretty_generate(_anf_to_camel_dict(program), max_nesting: false)
         puts ir_json
         unless options[:emit_source_map]
@@ -289,6 +311,7 @@ module RunarCompiler
           exit 1
         end
 
+        rename_ir_sources(program, source_renamer(options[:source]))
         require "fileutils"
         ir_dir = File.dirname(options[:emit_ir_to])
         FileUtils.mkdir_p(ir_dir) unless ir_dir.empty?
@@ -324,7 +347,7 @@ module RunarCompiler
 
       # N-445: --no-source-map drops the sourceMap key from the artifact.
       artifact.source_map = nil if options[:no_source_map]
-      rewrite_source_paths(artifact)
+      rename_artifact_sources(artifact, source_renamer(options[:source]))
 
       if options[:verify_lean] || options[:verify_lean_direct]
         require "digest"

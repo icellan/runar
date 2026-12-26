@@ -12,8 +12,10 @@ import (
 // in sourceMap and in the ANF's sourceLoc. Only the --emit-source-map file was
 // made repo-relative.
 //
-// Proves: the directory of a source outside the repository appears nowhere in
-// the artifact, and a source inside it is named by its repo-relative path.
+// Proves: the source's directory appears nowhere in the artifact or the
+// --emit-ir output, and the source is named relative to the nearest
+// pnpm-workspace.yaml, else the nearest package.json or .git, else as typed
+// when that stays below the working directory, else by its file name.
 func TestArtifactCarriesNoAbsoluteSourcePath(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "runar-compiler-go")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
@@ -28,26 +30,53 @@ func TestArtifactCarriesNoAbsoluteSourcePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outside := filepath.Join(t.TempDir(), "Counter.runar.ts")
-	if err := os.WriteFile(outside, source, 0o644); err != nil {
-		t.Fatal(err)
+	tmp := t.TempDir()
+	write := func(name string, content []byte) string {
+		p := filepath.Join(tmp, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
+	write("npm/package.json", nil)
+	write("git/.git/HEAD", nil)
+	write("bare/artifacts/x", nil)
+	const inDir = "contracts/Counter.runar.ts"
+	npm := write("npm/"+inDir, source)
+	git := write("git/"+inDir, source)
+	bare := write("bare/"+inDir, source)
 
-	for _, tc := range []struct{ path, want string }{
-		{outside, "Counter.runar.ts"},
-		{inRepo, rel},
+	for _, tc := range []struct{ cwd, path, want string }{
+		{"npm", inRepo, rel},
+		{"npm", npm, inDir},
+		{"npm", inDir, inDir},
+		{"npm/contracts", "Counter.runar.ts", inDir},
+		{"npm", git, inDir},
+		{"bare", bare, "Counter.runar.ts"},
+		{"bare", "./" + inDir, inDir},
+		{"bare/artifacts", "../" + inDir, "Counter.runar.ts"},
 	} {
-		out, err := exec.Command(bin, "--source", tc.path).Output()
-		if err != nil {
-			t.Fatalf("compile %s: %v", tc.path, err)
-		}
-		artifact := string(out)
-		if strings.Contains(artifact, filepath.Dir(tc.path)) {
-			t.Errorf("artifact names the directory %s", filepath.Dir(tc.path))
-		}
-		for _, field := range []string{`"sourceFile": "`, `"file": "`} {
-			if !strings.Contains(artifact, field+tc.want+`"`) {
-				t.Errorf("artifact has no %s%s\"", field, tc.want)
+		for _, mode := range [][]string{nil, {"--emit-ir"}} {
+			cmd := exec.Command(bin, append([]string{"--source", tc.path}, mode...)...)
+			cmd.Dir = filepath.Join(tmp, tc.cwd)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("compile %s: %v", tc.path, err)
+			}
+			if strings.Contains(string(out), tmp) || strings.Contains(string(out), filepath.Dir(inRepo)) {
+				t.Errorf("%s in %s %v: the output names the source's directory", tc.path, tc.cwd, mode)
+			}
+			fields := []string{`"file": "`}
+			if mode == nil {
+				fields = append(fields, `"sourceFile": "`)
+			}
+			for _, field := range fields {
+				if !strings.Contains(string(out), field+tc.want+`"`) {
+					t.Errorf("%s in %s %v: no %s%s\"", tc.path, tc.cwd, mode, field, tc.want)
+				}
 			}
 		}
 	}

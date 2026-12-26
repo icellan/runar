@@ -3,7 +3,8 @@
 //! made repo-relative.
 //!
 //! Proves: compiling an absolute path inside the repository writes an artifact
-//! that names the repo-relative path and never the directory above it.
+//! that names the repo-relative path and never the directory above it, and a
+//! relative path is named the same way.
 //!
 //! The binary is resolved via `RUNAR_ZIG_BIN`, falling back to
 //! `zig-out/bin/runar-zig` relative to CWD (`compilers/zig`).
@@ -26,6 +27,12 @@ test "the artifact carries no absolute source path" {
     const source = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ root, rel });
     defer allocator.free(source);
 
+    // `source`, and the same file relative to this directory.
+    try expectNamed(allocator, io, root, source);
+    try expectNamed(allocator, io, root, "../../" ++ rel);
+}
+
+fn expectNamed(allocator: std.mem.Allocator, io: std.Io, root: []const u8, source: []const u8) !void {
     const result = try std.process.run(allocator, io, .{
         .argv = &.{ resolveZigBinary(), "--source", source },
         .stdout_limit = .limited(10 * 1024 * 1024),

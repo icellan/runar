@@ -5,33 +5,72 @@
 //!   --source <path> Compile from .runar.ts source to Bitcoin Script (full pipeline)
 
 use clap::Parser;
-use std::path::{Path, PathBuf};
+use runar_compiler_rust::ir::{ANFBinding, ANFProgram, ANFValue};
+use std::path::{Component, Path, PathBuf};
 use std::process;
 
 mod debug_subcommand;
 
-/// GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-/// goldens stay stable across worktree paths and developer machines. Walk
-/// up from the source file looking for pnpm-workspace.yaml (the canonical
-/// repo root marker); fall back to the basename if no marker is found.
-fn repo_relative_file_name(src_path: &Path) -> String {
-    if !src_path.is_absolute() {
-        return src_path.to_string_lossy().into_owned();
-    }
-    let mut dir = src_path.parent();
-    while let Some(d) = dir {
-        if d.join("pnpm-workspace.yaml").exists() {
-            if let Ok(rel) = src_path.strip_prefix(d) {
-                return rel.to_string_lossy().replace('\\', "/");
+/// The name an artifact or IR gives its source file: POSIX, never absolute, and
+/// never climbing out of the project, so it is the same on every machine
+/// (GAP-011, F-0445). Relative to the nearest directory above the source with a
+/// pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+/// either: the path as typed when it is relative and stays below the working
+/// directory, else the file name.
+fn source_file_name(typed: &Path) -> String {
+    let mut abs = PathBuf::new();
+    for part in std::env::current_dir().unwrap_or_default().join(typed).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                abs.pop();
             }
-            break;
+            _ => abs.push(part),
         }
-        dir = d.parent();
     }
-    src_path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    let ancestors = || abs.ancestors().skip(1);
+    let project = ancestors()
+        .find(|d| d.join("pnpm-workspace.yaml").exists())
+        .or_else(|| ancestors().find(|d| d.join("package.json").exists() || d.join(".git").exists()));
+
+    let mut below = PathBuf::new();
+    let mut stays_below = !typed.is_absolute();
+    for part in typed.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => stays_below &= below.pop(),
+            _ => below.push(part),
+        }
+    }
+    let name = match project.and_then(|d| abs.strip_prefix(d).ok()) {
+        Some(rel) => rel,
+        None if stays_below => &below,
+        None => Path::new(abs.file_name().unwrap_or_default()),
+    };
+    name.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+/// Give every source location in the ANF the name `name`. The library only sees
+/// the file name of the source, so the path has to come from `--source`.
+fn rename_ir_sources(program: &mut ANFProgram, name: &str) {
+    fn walk(bindings: &mut [ANFBinding], name: &str) {
+        for b in bindings {
+            if let Some(loc) = &mut b.source_loc {
+                loc.file = name.to_string();
+            }
+            match &mut b.value {
+                ANFValue::If { then, else_branch, .. } => {
+                    walk(then, name);
+                    walk(else_branch, name);
+                }
+                ANFValue::Loop { body, .. } => walk(body, name),
+                _ => {}
+            }
+        }
+    }
+    for m in &mut program.methods {
+        walk(&mut m.body, name);
+    }
 }
 
 /// Rúnar Compiler (Rust implementation)
@@ -325,7 +364,8 @@ fn main() {
             }
         };
         match runar_compiler_rust::compile_source_to_ir_collecting_warnings(source_path, &opts) {
-            Ok((program, warnings)) => {
+            Ok((mut program, warnings)) => {
+                rename_ir_sources(&mut program, &source_file_name(source_path));
                 match serde_json::to_string_pretty(&program) {
                     Ok(json) => println!("{}", json),
                     Err(e) => {
@@ -365,23 +405,26 @@ fn main() {
             }
         };
         match runar_compiler_rust::compile_source_to_ir_with_options(source_path, &opts) {
-            Ok(program) => match serde_json::to_string_pretty(&program) {
-                Ok(json) => {
-                    if let Some(parent) = ir_path.parent() {
-                        if !parent.as_os_str().is_empty() {
-                            let _ = std::fs::create_dir_all(parent);
+            Ok(mut program) => {
+                rename_ir_sources(&mut program, &source_file_name(source_path));
+                match serde_json::to_string_pretty(&program) {
+                    Ok(json) => {
+                        if let Some(parent) = ir_path.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                        }
+                        if let Err(e) = std::fs::write(ir_path, format!("{}\n", json)) {
+                            eprintln!("Error writing IR: {}", e);
+                            process::exit(1);
                         }
                     }
-                    if let Err(e) = std::fs::write(ir_path, format!("{}\n", json)) {
-                        eprintln!("Error writing IR: {}", e);
+                    Err(e) => {
+                        eprintln!("JSON serialization error: {}", e);
                         process::exit(1);
                     }
                 }
-                Err(e) => {
-                    eprintln!("JSON serialization error: {}", e);
-                    process::exit(1);
-                }
-            },
+            }
             Err(e) => {
                 eprintln!("Compilation error: {}", e);
                 process::exit(1);
@@ -430,13 +473,13 @@ fn main() {
         artifact.source_map = None;
     }
 
-    // GAP-011: sourceFile is repo-relative POSIX, in the artifact as in the
-    // --emit-source-map file. The parser only sees the file name, so the path
-    // comes from --source.
-    if let (Some(source), Some(sm)) = (&args.source, artifact.source_map.as_mut()) {
-        let name = repo_relative_file_name(source);
-        for m in sm.mappings.iter_mut() {
+    if let Some(source) = &args.source {
+        let name = source_file_name(source);
+        for m in artifact.source_map.iter_mut().flat_map(|sm| &mut sm.mappings) {
             m.source_file = name.clone();
+        }
+        if let Some(anf) = &mut artifact.anf {
+            rename_ir_sources(anf, &name);
         }
     }
 

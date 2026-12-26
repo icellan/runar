@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import runar.compiler.canonical.Jcs;
 import runar.compiler.frontend.ParserDispatch;
 import runar.compiler.ir.anf.AnfBinding;
@@ -263,7 +264,7 @@ public final class Cli {
         // Pass 4.5:  general ANF cleanup (always on, matches Python pipeline).
         PassLocation.clear();
         try {
-            anf = optimizeAnf(anf, parsed.disableConstantFolding);
+            anf = withSourceNames(optimizeAnf(anf, parsed.disableConstantFolding), Cli::sourceFileName);
         } catch (RuntimeException e) {
             err.println("runar-java: "
                 + PassLocation.formatAt("anf-optimize error: " + e.getMessage(), PassLocation.take()));
@@ -339,53 +340,62 @@ public final class Cli {
      * created on demand. Returns 0 on success, non-zero on failure.
      */
     /**
-     * GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-     * goldens stay stable across worktree paths and developer machines. Walks
-     * up from the source file looking for {@code pnpm-workspace.yaml} (the
-     * canonical repo root marker); falls back to the basename if no marker is
-     * found. Strings that aren't absolute paths are returned unchanged.
+     * The name an artifact or IR gives its source file: POSIX, never absolute, and
+     * never climbing out of the project, so it is the same on every machine
+     * (GAP-011, F-0445). Relative to the nearest directory above the source with a
+     * pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+     * either: the path as typed when it is relative and stays below the working
+     * directory, else the file name.
      */
-    static String repoRelativeFileName(String srcPath) {
-        if (srcPath == null || srcPath.isEmpty()) return srcPath;
-        Path p = Path.of(srcPath);
-        if (!p.isAbsolute()) return srcPath;
-        Path dir = p.getParent();
-        while (dir != null) {
+    static String sourceFileName(String typed) {
+        Path path = Path.of(typed);
+        Path abs = path.toAbsolutePath().normalize();
+        Path project = null;
+        for (Path dir = abs.getParent(); dir != null; dir = dir.getParent()) {
             if (Files.exists(dir.resolve("pnpm-workspace.yaml"))) {
-                String rel = dir.relativize(p).toString();
-                return rel.replace(java.io.File.separatorChar, '/');
+                project = dir;
+                break;
             }
-            dir = dir.getParent();
+            if (project == null && (Files.exists(dir.resolve("package.json")) || Files.exists(dir.resolve(".git")))) {
+                project = dir;
+            }
         }
-        return p.getFileName() == null ? srcPath : p.getFileName().toString();
+        Path name = abs.getFileName();
+        if (project != null) name = project.relativize(abs);
+        else if (!path.isAbsolute() && !path.normalize().startsWith("..")) name = path.normalize();
+        return name.toString().replace(java.io.File.separatorChar, '/');
     }
 
-    /**
-     * {@code anf} with the file of every source location made repo-relative. An
-     * absolute path names the machine the contract was compiled on (F-0445).
-     */
-    private static AnfProgram withRepoRelativePaths(AnfProgram anf) {
+    /** The name of a source path found in an IR. A relative one already is a name. */
+    static String repoRelativeFileName(String srcPath) {
+        if (srcPath == null || srcPath.isEmpty() || !Path.of(srcPath).isAbsolute()) return srcPath;
+        return sourceFileName(srcPath);
+    }
+
+    /** {@code anf} with {@code name} applied to the file of every source location. */
+    private static AnfProgram withSourceNames(AnfProgram anf, UnaryOperator<String> name) {
         Map<String, String> seen = new HashMap<>();
+        UnaryOperator<String> cached = file -> seen.computeIfAbsent(file, name);
         List<AnfMethod> methods = new ArrayList<>();
-        for (AnfMethod m : anf.methods()) methods.add(m.withBody(withRepoRelativePaths(m.body(), seen)));
+        for (AnfMethod m : anf.methods()) methods.add(m.withBody(withSourceNames(m.body(), cached)));
         return anf.withMethods(methods);
     }
 
-    private static List<AnfBinding> withRepoRelativePaths(List<AnfBinding> body, Map<String, String> seen) {
+    private static List<AnfBinding> withSourceNames(List<AnfBinding> body, UnaryOperator<String> name) {
         if (body == null) return null;
         List<AnfBinding> out = new ArrayList<>(body.size());
         for (AnfBinding b : body) {
             AnfValue v = b.value();
             if (v instanceof If i) {
-                v = new If(i.cond(), withRepoRelativePaths(i.thenBranch(), seen),
-                    withRepoRelativePaths(i.elseBranch(), seen), i.results());
+                v = new If(i.cond(), withSourceNames(i.thenBranch(), name),
+                    withSourceNames(i.elseBranch(), name), i.results());
             } else if (v instanceof Loop l) {
-                v = new Loop(l.count(), withRepoRelativePaths(l.body(), seen), l.iterVar(), l.start(), l.step());
+                v = new Loop(l.count(), withSourceNames(l.body(), name), l.iterVar(), l.start(), l.step());
             }
             SourceLocation loc = b.sourceLoc();
             if (loc != null) {
                 loc = new SourceLocation(
-                    seen.computeIfAbsent(loc.file(), Cli::repoRelativeFileName), loc.line(), loc.column());
+                    name.apply(loc.file()), loc.line(), loc.column());
             }
             out.add(new AnfBinding(b.name(), v, loc));
         }
@@ -798,7 +808,7 @@ public final class Cli {
             // Stateful artifacts always carry the ANF so the SDK can auto-compute
             // state transitions without a hand-written newState (matches Go).
             if (isStateful) {
-                b.append(",\n  \"anf\": ").append(Jcs.stringify(withRepoRelativePaths(anf)));
+                b.append(",\n  \"anf\": ").append(Jcs.stringify(withSourceNames(anf, Cli::repoRelativeFileName)));
             }
             if (verifyLean) {
                 String certJson = LeanVerifier.verify(anf, emit.scriptHex(), disableConstantFolding, verifyLeanDirect);
@@ -1052,7 +1062,7 @@ public final class Cli {
             if (terminalError != null) {
                 throw new RuntimeException(terminalError);
             }
-            anf = optimizeAnf(anf, req.disableConstantFolding);
+            anf = withSourceNames(optimizeAnf(anf, req.disableConstantFolding), Cli::sourceFileName);
 
             String irJson = req.emitIr || (!req.hex && !req.emitIr) ? Jcs.stringify(anf) : "";
             String hexStr = "";

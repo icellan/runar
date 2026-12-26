@@ -611,53 +611,58 @@ fn compileFromSource(allocator: std.mem.Allocator, io: std.Io, path: []const u8,
     std.debug.print("Compiled: {s}\n", .{path});
 }
 
-/// GAP-011: source-map sourceFile values must be repo-relative (POSIX) so
-/// goldens stay stable across worktree paths and developer machines. Walk
-/// up from `src_path` looking for pnpm-workspace.yaml (the canonical repo
-/// root marker); fall back to the basename if no marker is found. Returns
-/// allocator-owned bytes.
-///
-/// Only handles absolute paths — relative paths are returned unchanged
-/// (the runner always invokes the compiler with an absolute --source).
-fn repoRelativeFileName(allocator: std.mem.Allocator, io: std.Io, src_path: []const u8) ![]u8 {
-    if (!std.fs.path.isAbsolute(src_path)) {
-        return try allocator.dupe(u8, src_path);
-    }
+/// The name an artifact or IR gives its source file: POSIX, never absolute, and
+/// never climbing out of the project, so it is the same on every machine
+/// (GAP-011, F-0445). Relative to the nearest directory above the source with a
+/// pnpm-workspace.yaml, else the nearest with a package.json or .git. Without
+/// either: the path as typed when it is relative and stays below the working
+/// directory, else the file name. Returns allocator-owned bytes.
+fn sourceFileName(allocator: std.mem.Allocator, io: std.Io, typed: []const u8) ![]u8 {
+    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(cwd);
+    const abs = try std.fs.path.resolve(allocator, &.{ cwd, typed });
+    defer allocator.free(abs);
 
-    var dir_opt: ?[]const u8 = std.fs.path.dirname(src_path);
-    while (dir_opt) |dir| {
-        const marker = try std.fs.path.join(allocator, &.{ dir, "pnpm-workspace.yaml" });
-        defer allocator.free(marker);
-        const exists = blk: {
-            const f = std.Io.Dir.cwd().openFile(io, marker, .{}) catch break :blk false;
-            f.close(io);
-            break :blk true;
-        };
-        if (exists) {
-            // dir is the repo root — strip it from src_path plus the leading sep.
-            if (src_path.len > dir.len + 1 and std.mem.startsWith(u8, src_path, dir) and src_path[dir.len] == std.fs.path.sep) {
-                const rel = src_path[dir.len + 1 ..];
-                // Normalize to POSIX separators.
-                const out = try allocator.dupe(u8, rel);
-                for (out) |*c| {
-                    if (c.* == std.fs.path.sep_windows) c.* = '/';
-                }
-                return out;
-            }
+    var project: ?[]const u8 = null;
+    var dir_opt: ?[]const u8 = std.fs.path.dirname(abs);
+    while (dir_opt) |dir| : (dir_opt = std.fs.path.dirname(dir)) {
+        if (try hasEntry(allocator, io, dir, "pnpm-workspace.yaml")) {
+            project = dir;
             break;
         }
-        dir_opt = std.fs.path.dirname(dir);
+        if (project == null and (try hasEntry(allocator, io, dir, "package.json") or try hasEntry(allocator, io, dir, ".git"))) {
+            project = dir;
+        }
     }
-    return try allocator.dupe(u8, std.fs.path.basename(src_path));
+    // Without a project, a relative path that stays below `cwd` keeps its
+    // directories: resolved, it is `cwd` plus the path as typed.
+    if (project == null and !std.fs.path.isAbsolute(typed)) project = cwd;
+
+    var name: []const u8 = std.fs.path.basename(abs);
+    if (project) |dir| {
+        const prefix = std.mem.trimEnd(u8, dir, std.fs.path.sep_str);
+        if (std.mem.startsWith(u8, abs, prefix) and abs.len > prefix.len + 1 and std.fs.path.isSep(abs[prefix.len])) {
+            name = abs[prefix.len + 1 ..];
+        }
+    }
+    const out = try allocator.dupe(u8, name);
+    std.mem.replaceScalar(u8, out, std.fs.path.sep, '/');
+    return out;
+}
+
+fn hasEntry(allocator: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8) !bool {
+    const entry = try std.fs.path.join(allocator, &.{ dir, name });
+    defer allocator.free(entry);
+    _ = std.Io.Dir.cwd().statFile(io, entry, .{}) catch return false;
+    return true;
 }
 
 /// Rewrite every source path in the emitted artifact, in the source map and in
-/// the ANF's source locations, to its repo-relative form. An absolute one names
-/// the machine the contract was compiled on (F-0445). All of them are
+/// the ANF's source locations, to its `sourceFileName` (F-0445). All of them are
 /// `src_path`, and a JSON string cannot hold an unescaped quote, so a string
 /// replace is sound. Returns allocator-owned bytes.
 fn relativizeSourcePaths(allocator: std.mem.Allocator, io: std.Io, artifact_json: []const u8, src_path: []const u8) ![]u8 {
-    const rel_name = try repoRelativeFileName(allocator, io, src_path);
+    const rel_name = try sourceFileName(allocator, io, src_path);
     defer allocator.free(rel_name);
     var out = try allocator.dupe(u8, artifact_json);
     for ([_][]const u8{ "\"sourceFile\":", "\"sourceLoc\":{\"file\":" }) |key| {
