@@ -229,8 +229,9 @@ export interface PqPubKeyParam {
  * checkMultiSig / checkPreimage that reads a public method's param covers.
  * `separator` is the position in `codeSeparatorIndices` of the
  * OP_CODESEPARATOR in force there, -1 for the whole script (no separator ran
- * yet), or -2 when the param is checked against more than one part. Key order
- * (method, param, separator) is identical in all seven compilers.
+ * yet), or -2 when every path checks the param against more than one part. A
+ * method whose part depends on the path taken has no entry. Key order (method,
+ * param, separator) is identical in all seven compilers.
  */
 export interface ScriptCodeParam {
   method: string;

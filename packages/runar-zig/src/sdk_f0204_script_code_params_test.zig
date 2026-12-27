@@ -7,9 +7,10 @@
 //! What this proves: Zig builds the same prepared tx, sighash and broadcast tx as
 //! TS, through call() and through prepareCall() + finalizeCall(); refuses with the
 //! same text, broadcasting nothing, when no single digest covers the params,
-//! unless the caller passes the signatures; and an artifact without the field
-//! still signs a stateless method over the whole script. What it does not prove:
-//! acceptance by a node.
+//! unless the caller passes the signatures; and an artifact without the field,
+//! or a method whose script part depends on the branch taken, still signs a
+//! stateless method over the whole script. What it does not prove: acceptance by
+//! a node.
 
 const std = @import("std");
 const types = @import("sdk_types.zig");
@@ -88,14 +89,18 @@ test "F-0204: every case of the shared vector" {
     );
     const vector = (try std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{})).object;
     const cases = vector.get("cases").?.object;
-    try std.testing.expectEqual(@as(usize, 15), cases.count());
+    try std.testing.expectEqual(@as(usize, 25), cases.count());
 
     for (cases.keys(), cases.values()) |name, value| {
         const case = value.object;
         const method = case.get("method").?.string;
         var args: std.ArrayListUnmanaged(types.StateValue) = .empty;
         for (case.get("args").?.array.items) |arg| {
-            try args.append(arena, if (arg == .null) AUTO else .{ .int = arg.integer });
+            try args.append(arena, switch (arg) {
+                .null => AUTO,
+                .string => |hex| .{ .bytes = hex },
+                else => .{ .int = arg.integer },
+            });
         }
         var options: ?types.CallOptions = null;
         if (case.get("terminalOutputs")) |list| {
@@ -117,11 +122,15 @@ test "F-0204: every case of the shared vector" {
         defer r.deinit();
 
         if (case.get("refused")) |text| {
+            const refusal: anyerror = if (std.mem.startsWith(u8, name, "bothSides"))
+                error.NoSingleScriptCode
+            else
+                error.CodeSeparatorNotFound;
             errors_mod.last_script_code_len = 0;
-            try std.testing.expectError(error.NoSingleScriptCode, direct.contract.call(method, args.items, direct.prov.provider(), direct.signer.signer(), options));
+            try std.testing.expectError(refusal, direct.contract.call(method, args.items, direct.prov.provider(), direct.signer.signer(), options));
             try std.testing.expectEqualStrings(text.string, errors_mod.lastScriptCodeMessage());
             errors_mod.last_script_code_len = 0;
-            try std.testing.expectError(error.NoSingleScriptCode, r.contract.prepareCall(method, args.items, r.prov.provider(), r.signer.signer(), options));
+            try std.testing.expectError(refusal, r.contract.prepareCall(method, args.items, r.prov.provider(), r.signer.signer(), options));
             try std.testing.expectEqualStrings(text.string, errors_mod.lastScriptCodeMessage());
             try std.testing.expectEqual(@as(usize, 0), direct.prov.getBroadcastedTxs().len);
             if (std.mem.eql(u8, name, "bothSides")) {
@@ -135,16 +144,24 @@ test "F-0204: every case of the shared vector" {
         }
 
         const want_tx = case.get("broadcastTxHex").?.string;
+        // A branch-dependent method: Zig signs the whole script on both paths.
+        const accepted = if (case.get("accepted")) |part| part.string else null;
+        const returned = if (accepted != null) case.get("wholeScript").?.object else case;
+        const right = if (accepted) |part| case.get(part).?.object else case;
         gpa.free(try direct.contract.call(method, args.items, direct.prov.provider(), direct.signer.signer(), options));
-        try direct.expectBroadcast(want_tx);
+        if (accepted == null or std.mem.eql(u8, accepted.?, "wholeScript")) {
+            try direct.expectBroadcast(want_tx);
+        } else {
+            try std.testing.expect(std.mem.indexOf(u8, direct.prov.getBroadcastedTxs()[0], returned.get("signature").?.string) != null);
+        }
 
         var prepared = try r.contract.prepareCall(method, args.items, r.prov.provider(), r.signer.signer(), options);
         defer prepared.deinit(gpa);
         try std.testing.expectEqualStrings(case.get("preparedTxHex").?.string, prepared.tx_hex);
         var signatures: std.ArrayListUnmanaged([]const u8) = .empty;
         for (prepared.sighashes) |sighash| {
-            try std.testing.expectEqualStrings(case.get("sighash").?.string, sighash);
-            try signatures.append(arena, case.get("signature").?.string);
+            try std.testing.expectEqualStrings(returned.get("sighash").?.string, sighash);
+            try signatures.append(arena, right.get("signature").?.string);
         }
         gpa.free(try r.contract.finalizeCall(&prepared, signatures.items, r.prov.provider()));
         try r.expectBroadcast(want_tx);

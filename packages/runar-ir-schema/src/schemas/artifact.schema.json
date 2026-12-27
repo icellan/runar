@@ -148,7 +148,7 @@
         "separator": {
           "type": "integer",
           "minimum": -2,
-          "description": "Position in codeSeparatorIndices of the OP_CODESEPARATOR in force at the check; -1: the whole script; -2: checked against more than one part, so an SDK must refuse to sign"
+          "description": "Position in codeSeparatorIndices of the OP_CODESEPARATOR in force at the check; -1: the whole script; -2: every path checks it against more than one part, so an SDK must refuse to sign. A method whose part depends on the path taken has no entry"
         }
       }
     },

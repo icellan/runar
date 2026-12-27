@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1293,12 +1294,16 @@ func (c *RunarContract) prepareCallInner(
 
 	// F-0204: refuse a method no single digest covers before building anything.
 	if len(sigIndices) > 0 {
-		if _, _, sepErr := c.recordedSeparator(methodIndex, "Sig"); sepErr != nil {
+		if _, _, sepErr := c.recordedSeparator(methodIndex, "Sig", sigIndices); sepErr != nil {
 			return nil, sepErr
 		}
 	}
 	if needsOpPushTx {
-		if _, _, sepErr := c.recordedSeparator(methodIndex, "SigHashPreimage"); sepErr != nil {
+		position, recorded, sepErr := c.recordedSeparator(methodIndex, "SigHashPreimage", nil)
+		if recorded {
+			_, sepErr = c.separatorOffset(position)
+		}
+		if sepErr != nil {
 			return nil, sepErr
 		}
 	}
@@ -1929,7 +1934,7 @@ func (c *RunarContract) prepareCallInner(
 
 	finalPreimage := ""
 	codeSepIdx := c.getCodeSepIndex(methodIndex)
-	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(methodIndex, codeSepIdx, parentStateful, len(sigIndices) > 0)
+	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(methodIndex, codeSepIdx, parentStateful, sigIndices)
 	if sepErr != nil {
 		return nil, sepErr
 	}
@@ -3251,15 +3256,17 @@ func (c *RunarContract) resolvedCodeSepSlotValues() []struct {
 // recordedSeparator (F-0204 / F-0250) returns the ScriptCodeParams separator
 // that all of the method's params of paramType share; ok is false when the
 // artifact records none. An error when they do not share one: a single digest
-// cannot cover them.
-func (c *RunarContract) recordedSeparator(methodIndex int, paramType string) (separator int, ok bool, err error) {
+// cannot cover them. slots, when not nil, limits this to the params at these arg
+// indices (the params the SDK supplies itself come after the user's, so an arg
+// index is a param index).
+func (c *RunarContract) recordedSeparator(methodIndex int, paramType string, slots []int) (separator int, ok bool, err error) {
 	public := c.getPublicMethods()
 	if methodIndex < 0 || methodIndex >= len(public) {
 		return 0, false, nil
 	}
 	method := public[methodIndex]
-	for _, p := range method.Params {
-		if p.Type != paramType {
+	for i, p := range method.Params {
+		if p.Type != paramType || (slots != nil && !slices.Contains(slots, i)) {
 			continue
 		}
 		for _, e := range c.Artifact.ScriptCodeParams {
@@ -3279,11 +3286,8 @@ func (c *RunarContract) recordedSeparator(methodIndex int, paramType string) (se
 }
 
 // separatorOffset returns the byte offset, in the deployed script, of the
-// separator at this position in CodeSeparatorIndices; -1 (whole script) as is.
+// separator at this position in CodeSeparatorIndices.
 func (c *RunarContract) separatorOffset(position int) (int, error) {
-	if position == -1 {
-		return -1, nil
-	}
 	if c.codeScript != "" {
 		if real := findCodesepOffsets(c.codeScript); position >= 0 && position < len(real) {
 			return real[position], nil
@@ -3298,13 +3302,16 @@ func (c *RunarContract) separatorOffset(position int) (int, error) {
 // method's user Sigs cover (-1 = the whole script), for Call and PrepareCall
 // alike. When the artifact does not record it, Call's rule from before
 // ScriptCodeParams applies and recorded is false. Without a Sig to sign
-// (signs false: the caller passed every signature) the record is not consulted.
-func (c *RunarContract) userSigSeparator(methodIndex, codeSepIdx int, parentStateful, signs bool) (sepIdx int, recorded bool, err error) {
+// (no sigIndices: the caller passed every signature) the record is not consulted.
+func (c *RunarContract) userSigSeparator(methodIndex, codeSepIdx int, parentStateful bool, sigIndices []int) (sepIdx int, recorded bool, err error) {
 	position := -1
-	if signs {
-		if position, recorded, err = c.recordedSeparator(methodIndex, "Sig"); err != nil {
+	if len(sigIndices) > 0 {
+		if position, recorded, err = c.recordedSeparator(methodIndex, "Sig", sigIndices); err != nil {
 			return -1, false, err
 		}
+	}
+	if recorded && position == -1 {
+		return -1, true, nil
 	}
 	if recorded {
 		sepIdx, err = c.separatorOffset(position)
@@ -3336,8 +3343,9 @@ func (c *RunarContract) userSigSeparator(methodIndex, codeSepIdx int, parentStat
 // Falls back to the legacy template-adjusted offset for synthetic / unit-test
 // paths that have no codeScript available.
 func (c *RunarContract) getCodeSepIndex(methodIndex int) int {
-	// Call and PrepareCall have already refused a method with no single part.
-	if position, ok, err := c.recordedSeparator(methodIndex, "SigHashPreimage"); err == nil && ok {
+	// Call and PrepareCall have already refused a method with no single part, and
+	// a separator the script does not have.
+	if position, ok, err := c.recordedSeparator(methodIndex, "SigHashPreimage", nil); err == nil && ok {
 		if offset, offErr := c.separatorOffset(position); offErr == nil {
 			return offset
 		}
@@ -3688,7 +3696,7 @@ func (c *RunarContract) prepareCallTerminal(
 
 	termMethodIndex := c.findMethodIndex(methodName)
 	termCodeSepIdx := c.getCodeSepIndex(termMethodIndex)
-	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(termMethodIndex, termCodeSepIdx, parentStateful, len(sigIndices) > 0)
+	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(termMethodIndex, termCodeSepIdx, parentStateful, sigIndices)
 	if sepErr != nil {
 		return nil, sepErr
 	}

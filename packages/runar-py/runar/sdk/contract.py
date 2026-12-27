@@ -1043,13 +1043,13 @@ class RunarContract:
         # F-0204: refuse a method no single digest covers before building anything.
         method_index = self._find_method_index(method_name)
         if sig_indices:
-            self._recorded_separator(method_index, 'Sig')
+            self._recorded_separator(method_index, 'Sig', sig_indices)
         if needs_op_push_tx:
             self._recorded_separator(method_index, 'SigHashPreimage')
 
         # Compute code separator index for this method
         code_sep_idx = self._get_code_sep_index(method_index)
-        recorded_sig_sep = self._recorded_sig_separator(method_index) if sig_indices else None
+        recorded_sig_sep = self._recorded_sig_separator(method_index, sig_indices)
         # The part an extra contract input's Sigs cover.
         extra_sig_sep_idx = code_sep_idx if recorded_sig_sep is None else recorded_sig_sep
 
@@ -2498,9 +2498,7 @@ class RunarContract:
         final_preimage = ''
 
         term_code_sep_idx = self._get_code_sep_index(self._find_method_index(method_name))
-        recorded_sig_sep = (
-            self._recorded_sig_separator(self._find_method_index(method_name)) if sig_indices else None
-        )
+        recorded_sig_sep = self._recorded_sig_separator(self._find_method_index(method_name), sig_indices)
         # Issue #123: terminal preimages also honour the declared @sighash mode.
         term_sig_hash_type = self._method_sig_hash_type(method_name)
 
@@ -2693,16 +2691,23 @@ class RunarContract:
             result.append((slot.byte_offset, slot.code_sep_index + shift))
         return result
 
-    def _recorded_separator(self, method_index: int, param_type: str) -> int | None:
+    def _recorded_separator(
+        self, method_index: int, param_type: str, slots: list[int] | None = None,
+    ) -> int | None:
         """F-0204 / F-0250: the ``script_code_params`` separator that all of the
         method's params of ``param_type`` share, or None when the artifact
         records none. Raises when they do not share one: a single digest cannot
-        cover them."""
+        cover them. ``slots`` limits this to the params at these arg indices (the
+        params the SDK supplies itself come after the user's, so an arg index is a
+        param index)."""
         public = self._get_public_methods()
         if not self.artifact.script_code_params or not 0 <= method_index < len(public):
             return None
         method = public[method_index]
-        names = {p.name for p in method.params if p.type == param_type}
+        names = {
+            p.name for i, p in enumerate(method.params)
+            if p.type == param_type and (slots is None or i in slots)
+        }
         separators = {
             e['separator'] for e in self.artifact.script_code_params
             if e['method'] == method.name and e['param'] in names
@@ -2719,9 +2724,7 @@ class RunarContract:
 
     def _separator_offset(self, position: int) -> int:
         """Byte offset, in the deployed script, of the separator at this position
-        in ``code_separator_indices``; -1 (the whole script) as is."""
-        if position == -1:
-            return -1
+        in ``code_separator_indices``."""
         if self._code_script:
             offsets = _find_codesep_offsets(self._code_script)
             if 0 <= position < len(offsets):
@@ -2732,11 +2735,14 @@ class RunarContract:
             f"RunarContract: scriptCodeParams names OP_CODESEPARATOR {position}, which the script does not have (F-0204)"
         )
 
-    def _recorded_sig_separator(self, method_index: int) -> int | None:
-        """The separator offset whose following script part the method's user Sigs
-        cover (-1 = the whole script), or None when the artifact records none."""
-        position = self._recorded_separator(method_index, 'Sig')
-        return None if position is None else self._separator_offset(position)
+    def _recorded_sig_separator(self, method_index: int, sig_indices: list[int]) -> int | None:
+        """The separator offset whose following script part the user Sigs at
+        ``sig_indices`` cover (-1 = the whole script), or None when the artifact
+        records none or there is no Sig to sign."""
+        if not sig_indices:
+            return None
+        position = self._recorded_separator(method_index, 'Sig', sig_indices)
+        return position if position is None or position == -1 else self._separator_offset(position)
 
     def _get_code_sep_index(self, method_index: int) -> int:
         """Get the byte offset of the OP_CODESEPARATOR the method's covenant

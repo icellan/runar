@@ -22,6 +22,9 @@ func (p *f0204Provider) Broadcast(tx *transaction.Transaction) (string, error) {
 	return p.MockProvider.Broadcast(tx)
 }
 
+// f0204Part is the digest and signature over one part of the locking script.
+type f0204Part struct{ Sighash, Signature string }
+
 // F-0204 / F-0250: the artifact's ScriptCodeParams says which part of the
 // locking script each Sig and SigHashPreimage param is checked against.
 //
@@ -30,8 +33,9 @@ func (p *f0204Provider) Broadcast(tx *transaction.Transaction) (string, error) {
 //
 // Proves: Go builds the same prepared tx, sighash and broadcast tx as TS,
 // through Call and through PrepareCall + FinalizeCall; refuses with the same
-// text, broadcasting nothing, when no single digest covers the params; and
-// still returns the old sighash for an artifact without the field.
+// text, broadcasting nothing, when no single digest covers the params; still
+// returns the old sighash for an artifact without the field; and behaves as
+// before the field for a method whose script part depends on the branch taken.
 //
 // go-sdk v1.2.21's interpreter treats an OP_CODESEPARATOR at byte 0 as absent
 // (thread.subScript tests lastCodeSep > 0), so the MockProvider refuses the
@@ -45,8 +49,12 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 	}
 	type vectorCase struct {
 		f0262Case
-		Refused       string `json:"refused"`
-		LegacySighash string `json:"legacySighash"`
+		Args           []interface{} `json:"args"`
+		Refused        string        `json:"refused"`
+		LegacySighash  string        `json:"legacySighash"`
+		Accepted       string        `json:"accepted"`
+		WholeScript    f0204Part     `json:"wholeScript"`
+		AfterSeparator f0204Part     `json:"afterSeparator"`
 	}
 	var v struct {
 		f0262Vector
@@ -55,8 +63,8 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Cases) != 15 {
-		t.Fatalf("want 15 cases, got %d", len(v.Cases))
+	if len(v.Cases) != 25 {
+		t.Fatalf("want 25 cases, got %d", len(v.Cases))
 	}
 	for name, want := range v.Cases {
 		t.Run(name, func(t *testing.T) {
@@ -87,11 +95,10 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 			}
 			var args []interface{}
 			for _, a := range want.Args {
-				if a == nil {
-					args = append(args, nil)
-				} else {
-					args = append(args, big.NewInt(int64(*a)))
+				if n, ok := a.(float64); ok {
+					a = big.NewInt(int64(n))
 				}
+				args = append(args, a)
 			}
 			var opts *CallOptions
 			for _, o := range want.TerminalOutputs {
@@ -127,6 +134,24 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 			if prepErr != nil {
 				t.Fatal(prepErr)
 			}
+			if want.Accepted != "" {
+				// Call signs the whole script, PrepareCall the part after the separator.
+				if want.Accepted == "wholeScript" {
+					if callErr != nil || len(p.seen) != 1 || p.seen[0] != want.BroadcastTxHex {
+						t.Errorf("Call: %v, broadcast %v, want %s", callErr, p.seen, want.BroadcastTxHex)
+					}
+				} else if callErr == nil {
+					t.Error("Call: the script accepted a signature over the whole script")
+				}
+				if prepared.Sighash != want.AfterSeparator.Sighash {
+					t.Errorf("sighash %s, want %s", prepared.Sighash, want.AfterSeparator.Sighash)
+				}
+				right := want.WholeScript
+				if want.Accepted == "afterSeparator" {
+					right = want.AfterSeparator
+				}
+				want.Sighash, want.Signature = prepared.Sighash, right.Signature
+			}
 			separatorAtZero := strings.HasPrefix(v.Contracts[want.Contract].ContractUtxo.Script, "ab")
 			broadcast := func(via string, p *f0204Provider, err error) {
 				if separatorAtZero {
@@ -140,7 +165,9 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 					t.Errorf("%s: broadcast tx differs from the vector:\n got %v\nwant %s", via, got, want.BroadcastTxHex)
 				}
 			}
-			broadcast("Call", p, callErr)
+			if want.Accepted == "" {
+				broadcast("Call", p, callErr)
+			}
 			if prepared.TxHex != want.PreparedTxHex {
 				t.Errorf("prepared tx differs from the vector:\n got %s\nwant %s", prepared.TxHex, want.PreparedTxHex)
 			}

@@ -23,8 +23,10 @@ pub struct ScriptCodeParam {
 
 /// No OP_CODESEPARATOR ran before the check.
 const WHOLE: i64 = -1;
-/// Checked against more than one part of the script.
+/// Checked against more than one part of the script, whatever path a spend takes.
 const UNDECIDED: i64 = -2;
+/// In a `Taint`: on another path the value holds none of these params.
+const MAYBE: &str = "?";
 
 type Taint = BTreeSet<String>;
 type Env = HashMap<String, Taint>;
@@ -33,10 +35,34 @@ fn of(env: &Env, name: &str) -> Taint {
     env.get(name).cloned().unwrap_or_default()
 }
 
-fn merge(env: &mut Env, other: Env) {
-    for (k, t) in other {
-        env.entry(k).or_default().extend(t);
+/// What a value holds after two paths meet.
+fn join(a: &Taint, b: &Taint) -> Taint {
+    let mut out: Taint = a.union(b).cloned().collect();
+    if a.is_empty() != b.is_empty() {
+        out.insert(MAYBE.to_string());
     }
+    out
+}
+
+fn merge(env: &mut Env, other: &Env) {
+    for k in other.keys() {
+        env.entry(k.clone()).or_default();
+    }
+    for (k, t) in env.iter_mut() {
+        *t = join(t, &of(other, k));
+    }
+}
+
+fn last_of(body: &[ANFBinding], env: &Env) -> Taint {
+    body.last().map(|b| of(env, &b.name)).unwrap_or_default()
+}
+
+/// A check that every path so far has made: of a param of this type, or of this
+/// param, at this separator.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Check {
+    Type(String, i64),
+    Param(String, i64),
 }
 
 struct Walk<'a> {
@@ -49,6 +75,8 @@ struct Walk<'a> {
     prologue: bool,
     sites: HashMap<String, BTreeSet<i64>>,
     preimages: Vec<Taint>,
+    type_of: HashMap<String, String>,
+    must: BTreeSet<Check>,
 }
 
 impl<'a> Walk<'a> {
@@ -90,6 +118,25 @@ impl<'a> Walk<'a> {
         for p in params {
             self.sites.entry(p.clone()).or_default().insert(state);
         }
+        if params.contains(MAYBE) || state == UNDECIDED {
+            return;
+        }
+        for p in params {
+            self.must.insert(Check::Type(self.type_of[p].clone(), state));
+            if params.len() == 1 {
+                self.must.insert(Check::Param(p.clone(), state));
+            }
+        }
+    }
+
+    /// Whether every path checks this type at two parts.
+    fn type_conflicts(&self, name: &str) -> bool {
+        self.must.iter().filter(|c| matches!(c, Check::Type(n, _) if n == name)).count() > 1
+    }
+
+    /// Whether every path checks this param at two parts.
+    fn param_conflicts(&self, name: &str) -> bool {
+        self.must.iter().filter(|c| matches!(c, Check::Param(n, _) if n == name)).count() > 1
     }
 
     /// Walks one body; returns the separator in force after it.
@@ -141,19 +188,18 @@ impl<'a> Walk<'a> {
                             inner.insert(format!("param {}", p.name), of(env, a));
                         }
                         state = self.walk(&h.body, &mut inner, state);
-                        if let Some(last) = h.body.last() {
-                            out = of(&inner, &last.name);
-                        }
+                        out = last_of(&h.body, &inner);
                     }
                 }
                 ANFValue::If { then, else_branch, .. } => {
                     let mut else_env = env.clone();
+                    let before_must = self.must.clone();
                     let then_state = self.walk(then, env, state);
+                    let after_then = std::mem::replace(&mut self.must, before_must);
                     let else_state = self.walk(else_branch, &mut else_env, state);
-                    merge(env, else_env);
-                    for last in [then.last(), else_branch.last()].into_iter().flatten() {
-                        out.extend(of(env, &last.name));
-                    }
+                    self.must.retain(|c| after_then.contains(c));
+                    out = join(&last_of(then, env), &last_of(else_branch, &else_env));
+                    merge(env, &else_env);
                     state = if then_state == else_state { then_state } else { UNDECIDED };
                 }
                 ANFValue::Loop { count, body, .. } => {
@@ -167,7 +213,7 @@ impl<'a> Walk<'a> {
                         loop {
                             let before = env.clone();
                             self.walk(body, env, state);
-                            merge(env, before);
+                            merge(env, &before);
                             let total: usize = env.values().map(BTreeSet::len).sum();
                             if size == Some(total) {
                                 break;
@@ -192,6 +238,8 @@ impl<'a> Walk<'a> {
             }
             self.sites.clear();
             self.preimages.clear();
+            self.must.clear();
+            self.type_of = m.params.iter().map(|p| (p.name.clone(), p.param_type.clone())).collect();
             let mut env: Env = m
                 .params
                 .iter()
@@ -202,16 +250,27 @@ impl<'a> Walk<'a> {
             if self.preimages.iter().any(|t| t.len() != 1 || !t.iter().all(is_preimage)) {
                 continue;
             }
+            let mut parts_of = [("Sig", BTreeSet::new()), ("SigHashPreimage", BTreeSet::new())];
+            let mut own = Vec::new();
+            let mut branch_dependent = false;
             for p in &m.params {
-                if p.param_type != "Sig" && p.param_type != "SigHashPreimage" {
-                    continue;
-                }
+                let Some((_, parts)) = parts_of.iter_mut().find(|(t, _)| *t == p.param_type) else { continue };
                 let Some(seen) = self.sites.get(&p.name) else { continue };
                 let separator = match seen.first() {
                     Some(only) if seen.len() == 1 => *only,
                     _ => UNDECIDED,
                 };
-                entries.push(ScriptCodeParam { method: m.name.clone(), param: p.name.clone(), separator });
+                if seen.contains(&UNDECIDED) || (seen.len() > 1 && !self.param_conflicts(&p.name)) {
+                    branch_dependent = true;
+                }
+                parts.insert(separator);
+                own.push(ScriptCodeParam { method: m.name.clone(), param: p.name.clone(), separator });
+            }
+            if parts_of.iter().any(|(t, parts)| parts.len() > 1 && !self.type_conflicts(t)) {
+                branch_dependent = true;
+            }
+            if !branch_dependent {
+                entries.append(&mut own);
             }
         }
         entries
@@ -233,6 +292,8 @@ pub fn script_code_params(program: &ANFProgram, code_separator_count: usize) -> 
         prologue: false,
         sites: HashMap::new(),
         preimages: Vec::new(),
+        type_of: HashMap::new(),
+        must: BTreeSet::new(),
     };
     for m in &program.methods {
         w.has_check(&m.body);

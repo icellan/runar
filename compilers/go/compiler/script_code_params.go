@@ -22,8 +22,11 @@ type ScriptCodeParam struct {
 const (
 	// scriptCodeWhole: no OP_CODESEPARATOR ran before the check.
 	scriptCodeWhole = -1
-	// scriptCodeUndecided: checked against more than one part of the script.
+	// scriptCodeUndecided: checked against more than one part of the script,
+	// whatever path a spend takes.
 	scriptCodeUndecided = -2
+	// maybeParam, in a nameSet: on another path the value holds none of these params.
+	maybeParam = "?"
 )
 
 type nameSet map[string]bool
@@ -42,6 +45,14 @@ func (s nameSet) union(o nameSet) nameSet {
 	return out
 }
 
+// join is what a value holds after two paths meet.
+func (s nameSet) join(o nameSet) nameSet {
+	if (len(s) == 0) == (len(o) == 0) {
+		return s.union(o)
+	}
+	return s.union(o).union(nameSet{maybeParam: true})
+}
+
 type scriptCodeWalk struct {
 	helpers      map[string]*ir.ANFMethod
 	scanMemo     map[string]bool
@@ -50,6 +61,15 @@ type scriptCodeWalk struct {
 	prologue     bool // one separator at the start of the script serves every method
 	sites        map[string]map[int]bool
 	preimages    []nameSet
+	typeOf       map[string]string
+	must         map[scriptCodeCheck]bool // the checks every path so far has made
+}
+
+// scriptCodeCheck: a param of type typ, or the param itself (typ ""), was
+// checked at a separator.
+type scriptCodeCheck struct {
+	typ, param string
+	state      int
 }
 
 // hasCheck reports whether a body (helpers included) contains a
@@ -93,11 +113,38 @@ func (w *scriptCodeWalk) check(params nameSet, state int) {
 		}
 		w.sites[p][state] = true
 	}
+	if params[maybeParam] || state == scriptCodeUndecided {
+		return
+	}
+	for p := range params {
+		w.must[scriptCodeCheck{typ: w.typeOf[p], state: state}] = true
+		if len(params) == 1 {
+			w.must[scriptCodeCheck{param: p, state: state}] = true
+		}
+	}
 }
 
-func copyEnv(env map[string]nameSet) map[string]nameSet {
-	out := make(map[string]nameSet, len(env))
-	for k, v := range env {
+// conflicts reports whether every path checks this param, or this type, at two parts.
+func (w *scriptCodeWalk) conflicts(typ, param string) bool {
+	n := 0
+	for c := range w.must {
+		if c.typ == typ && c.param == param {
+			n++
+		}
+	}
+	return n > 1
+}
+
+func lastOf(body []ir.ANFBinding, env map[string]nameSet) nameSet {
+	if len(body) == 0 {
+		return nil
+	}
+	return env[body[len(body)-1].Name]
+}
+
+func copyMap[K comparable, V any](m map[K]V) map[K]V {
+	out := make(map[K]V, len(m))
+	for k, v := range m {
 		out[k] = v
 	}
 	return out
@@ -153,24 +200,27 @@ func (w *scriptCodeWalk) walk(body []ir.ANFBinding, env map[string]nameSet, stat
 				}
 			}
 			state = w.walk(h.Body, inner, state)
-			if n := len(h.Body); n > 0 {
-				out = inner[h.Body[n-1].Name]
-			}
+			out = lastOf(h.Body, inner)
 		case "if":
-			thenEnv, elseEnv := copyEnv(env), copyEnv(env)
+			thenEnv, elseEnv := copyMap(env), copyMap(env)
+			before := w.must
+			w.must = copyMap(before)
 			thenState := w.walk(v.Then, thenEnv, state)
+			afterThen := w.must
+			w.must = copyMap(before)
 			elseState := w.walk(v.Else, elseEnv, state)
-			for k, t := range thenEnv {
-				env[k] = t.union(elseEnv[k])
-			}
-			for k, t := range elseEnv {
-				env[k] = env[k].union(t)
-			}
-			for _, arm := range [][]ir.ANFBinding{v.Then, v.Else} {
-				if n := len(arm); n > 0 {
-					out = out.union(env[arm[n-1].Name])
+			for c := range w.must {
+				if !afterThen[c] {
+					delete(w.must, c)
 				}
 			}
+			for k := range thenEnv {
+				env[k] = thenEnv[k].join(elseEnv[k])
+			}
+			for k := range elseEnv {
+				env[k] = thenEnv[k].join(elseEnv[k])
+			}
+			out = lastOf(v.Then, thenEnv).join(lastOf(v.Else, elseEnv))
 			state = thenState
 			if thenState != elseState {
 				state = scriptCodeUndecided
@@ -183,10 +233,10 @@ func (w *scriptCodeWalk) walk(body []ir.ANFBinding, env map[string]nameSet, stat
 			} else if v.Count > 0 {
 				// No separator inside: repeat only until the aliases settle.
 				for size := -1; ; {
-					before := copyEnv(env)
+					before := copyMap(env)
 					w.walk(v.Body, env, state)
 					for k, t := range before {
-						env[k] = env[k].union(t)
+						env[k] = env[k].join(t)
 					}
 					total := 0
 					for _, t := range env {
@@ -213,11 +263,11 @@ func (w *scriptCodeWalk) run(program *ir.ANFProgram) []ScriptCodeParam {
 			continue
 		}
 		w.sites, w.preimages = map[string]map[int]bool{}, nil
+		w.typeOf, w.must = map[string]string{}, map[scriptCodeCheck]bool{}
 		env := map[string]nameSet{}
-		typeOf := map[string]string{}
 		for _, p := range m.Params {
 			env["param "+p.Name] = nameSet{p.Name: true}
-			typeOf[p.Name] = p.Type
+			w.typeOf[p.Name] = p.Type
 		}
 		start := scriptCodeWhole
 		if w.prologue {
@@ -228,16 +278,19 @@ func (w *scriptCodeWalk) run(program *ir.ANFProgram) []ScriptCodeParam {
 		for _, t := range w.preimages {
 			ok := len(t) == 1
 			for p := range t {
-				ok = ok && typeOf[p] == "SigHashPreimage"
+				ok = ok && w.typeOf[p] == "SigHashPreimage"
 			}
 			supplied = supplied && ok
 		}
 		if !supplied {
 			continue
 		}
+		partsOf := map[string]map[int]bool{"Sig": {}, "SigHashPreimage": {}}
+		var own []ScriptCodeParam
+		branchDependent := false
 		for _, p := range m.Params {
 			seen := w.sites[p.Name]
-			if len(seen) == 0 || (p.Type != "Sig" && p.Type != "SigHashPreimage") {
+			if len(seen) == 0 || partsOf[p.Type] == nil {
 				continue
 			}
 			sep := scriptCodeUndecided
@@ -245,8 +298,22 @@ func (w *scriptCodeWalk) run(program *ir.ANFProgram) []ScriptCodeParam {
 				for s := range seen {
 					sep = s
 				}
+			} else if !w.conflicts("", p.Name) {
+				branchDependent = true
 			}
-			entries = append(entries, ScriptCodeParam{Method: m.Name, Param: p.Name, Separator: sep})
+			if seen[scriptCodeUndecided] {
+				branchDependent = true
+			}
+			partsOf[p.Type][sep] = true
+			own = append(own, ScriptCodeParam{Method: m.Name, Param: p.Name, Separator: sep})
+		}
+		for typ, parts := range partsOf {
+			if len(parts) > 1 && !w.conflicts(typ, "") {
+				branchDependent = true
+			}
+		}
+		if !branchDependent {
+			entries = append(entries, own...)
 		}
 	}
 	return entries

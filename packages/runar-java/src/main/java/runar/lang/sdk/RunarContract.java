@@ -2458,13 +2458,16 @@ public final class RunarContract {
      * F-0204 / F-0250: the {@code scriptCodeParams} separator that all of the
      * method's params of {@code paramType} share, or {@code null} when the
      * artifact records none. Throws when they do not share one: a single digest
-     * cannot cover them.
+     * cannot cover them. {@code slots}, when not null, limits this to the params
+     * at these arg indices (the params the SDK supplies itself come after the
+     * user's, so an arg index is a param index).
      */
-    private Integer recordedSeparator(RunarArtifact.ABIMethod m, String paramType) {
+    private Integer recordedSeparator(RunarArtifact.ABIMethod m, String paramType, List<Integer> slots) {
         if (artifact.scriptCodeParams() == null) return null;
         java.util.Set<String> names = new java.util.HashSet<>();
-        for (RunarArtifact.ABIParam p : m.params()) {
-            if (paramType.equals(p.type())) names.add(p.name());
+        for (int i = 0; i < m.params().size(); i++) {
+            RunarArtifact.ABIParam p = m.params().get(i);
+            if (paramType.equals(p.type()) && (slots == null || slots.contains(i))) names.add(p.name());
         }
         java.util.Set<Integer> separators = new java.util.HashSet<>();
         for (RunarArtifact.ScriptCodeParam e : artifact.scriptCodeParams()) {
@@ -2482,16 +2485,15 @@ public final class RunarContract {
 
     /** Refuses a call no single digest covers, before anything is built (F-0204). */
     private void refuseUnsignable(RunarArtifact.ABIMethod m, List<Integer> sigIndices, boolean needsOpPushTx) {
-        if (!sigIndices.isEmpty()) recordedSeparator(m, "Sig");
-        if (needsOpPushTx) recordedSeparator(m, "SigHashPreimage");
+        if (!sigIndices.isEmpty()) recordedSeparator(m, "Sig", sigIndices);
+        if (needsOpPushTx) recordedSeparator(m, "SigHashPreimage", null);
     }
 
     /**
      * Byte offset, in the live script, of the separator at this position in
-     * {@code codeSeparatorIndices}; -1 (the whole script) as is.
+     * {@code codeSeparatorIndices}.
      */
     private int separatorOffset(int position) {
-        if (position == -1) return -1;
         if (currentUtxo != null && currentUtxo.scriptHex() != null) {
             List<Integer> realOffsets = findCodesepOffsets(codeScriptForCodesepScan());
             if (position >= 0 && position < realOffsets.size()) return realOffsets.get(position);
@@ -2512,10 +2514,9 @@ public final class RunarContract {
     private String userSigSubscript(
         RunarArtifact.ABIMethod m, List<Integer> sigIndices, String scriptHex, String legacySubscript
     ) {
-        Integer position = sigIndices.isEmpty() ? null : recordedSeparator(m, "Sig");
+        Integer position = sigIndices.isEmpty() ? null : recordedSeparator(m, "Sig", sigIndices);
         if (position == null) return legacySubscript;
-        int offset = separatorOffset(position);
-        return offset >= 0 ? subscriptAfterCodeSep(scriptHex, offset) : scriptHex;
+        return position == -1 ? scriptHex : subscriptAfterCodeSep(scriptHex, separatorOffset(position));
     }
 
     /**
@@ -2545,7 +2546,7 @@ public final class RunarContract {
         int publicIndex = 0;
         for (RunarArtifact.ABIMethod m : artifact.abi().methods()) {
             if (!m.isPublic() || publicIndex++ != methodIndex) continue;
-            Integer recorded = recordedSeparator(m, "SigHashPreimage");
+            Integer recorded = recordedSeparator(m, "SigHashPreimage", null);
             if (recorded != null) return separatorOffset(recorded);
             break;
         }

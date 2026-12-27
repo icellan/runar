@@ -11,13 +11,18 @@ import type { ScriptCodeParam } from './artifact.js';
 
 /** `separator` value: no OP_CODESEPARATOR ran before the check. */
 export const SCRIPT_CODE_WHOLE = -1;
-/** `separator` value: checked against more than one part of the script. */
+/** `separator` value: checked against more than one part of the script, whatever path a spend takes. */
 export const SCRIPT_CODE_UNDECIDED = -2;
 
 type Taint = ReadonlySet<string>;
 type Env = Map<string, Taint>;
 const NONE: Taint = new Set();
+/** In a Taint: on another path the value holds none of these params. */
+const MAYBE = '?';
 const union = (a: Taint, b: Taint): Taint => (b.size === 0 ? a : a.size === 0 ? b : new Set([...a, ...b]));
+/** What a value holds after two paths meet. */
+const join = (a: Taint, b: Taint): Taint =>
+  a.size === 0 && b.size === 0 ? a : union(union(a, b), a.size === 0 || b.size === 0 ? new Set([MAYBE]) : NONE);
 
 /**
  * One entry per Sig / SigHashPreimage param of a public method that reaches a
@@ -28,7 +33,11 @@ const union = (a: Taint, b: Taint): Taint => (b.size === 0 ? a : a.size === 0 ? 
  * artifact that predates it) when the script has no separator, when a
  * raw_script holds the byte 0xab, and for a StatefulSmartContract whose entries
  * all equal what the lookup by method index gives. A method whose checkPreimage
- * argument is not one SigHashPreimage param gets no entries.
+ * argument is not one SigHashPreimage param gets no entries, and neither does a
+ * method whose part depends on the branch a spend takes: an SDK cannot see the
+ * branch, so it must not refuse what one of its spends can satisfy. Params with
+ * different parts, or one with SCRIPT_CODE_UNDECIDED, are recorded only when
+ * every path needs both.
  */
 export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): ScriptCodeParam[] {
   if (codeSeparatorCount === 0) return [];
@@ -60,6 +69,11 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
   let prologue = false;
   let sites = new Map<string, Set<number>>();
   let preimages: Taint[] = [];
+  let typeOf = new Map<string, string>();
+  /** `<param or type> <separator>` for each check that every path so far has made. */
+  let must = new Set<string>();
+
+  const lastOf = (body: ANFBinding[], env: Env): Taint => env.get(body[body.length - 1]?.name ?? '') ?? NONE;
 
   /** Walks one body; returns the separator in force after it. */
   const walk = (body: ANFBinding[], env: Env, at: number): number => {
@@ -67,6 +81,9 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
     const of = (ref: string): Taint => env.get(ref) ?? NONE;
     const check = (t: Taint) => {
       for (const p of t) sites.set(p, (sites.get(p) ?? new Set()).add(state));
+      if (t.has(MAYBE) || state === SCRIPT_CODE_UNDECIDED) return;
+      for (const p of t) must.add(`${typeOf.get(p)} ${state}`);
+      if (t.size === 1) must.add(`param ${[...t][0]} ${state}`);
     };
     for (const b of body) {
       const v = b.value;
@@ -105,22 +122,23 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
           const inner: Env = new Map();
           helper.params.forEach((p, i) => inner.set(`param ${p.name}`, v.args[i] === undefined ? NONE : of(v.args[i]!)));
           state = walk(helper.body, inner, state);
-          const last = helper.body[helper.body.length - 1];
-          if (last) out = inner.get(last.name) ?? NONE;
+          out = lastOf(helper.body, inner);
           break;
         }
         case 'if': {
           const thenEnv: Env = new Map(env);
           const elseEnv: Env = new Map(env);
+          const before = must;
+          must = new Set(before);
           const thenState = walk(v.then, thenEnv, state);
+          const afterThen = must;
+          must = new Set(before);
           const elseState = walk(v.else, elseEnv, state);
+          must = new Set([...must].filter((k) => afterThen.has(k)));
           for (const k of new Set([...thenEnv.keys(), ...elseEnv.keys()])) {
-            env.set(k, union(thenEnv.get(k) ?? NONE, elseEnv.get(k) ?? NONE));
+            env.set(k, join(thenEnv.get(k) ?? NONE, elseEnv.get(k) ?? NONE));
           }
-          for (const arm of [v.then, v.else]) {
-            const last = arm[arm.length - 1];
-            if (last) out = union(out, of(last.name));
-          }
+          out = join(lastOf(v.then, thenEnv), lastOf(v.else, elseEnv));
           state = thenState === elseState ? thenState : SCRIPT_CODE_UNDECIDED;
           break;
         }
@@ -133,7 +151,7 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
               const before: Env = new Map(env);
               walk(v.body, env, state);
               let total = 0;
-              for (const [k, t] of before) env.set(k, union(env.get(k) ?? NONE, t));
+              for (const [k, t] of before) env.set(k, join(env.get(k) ?? NONE, t));
               for (const t of env.values()) total += t.size;
               if (total === size) break;
               size = total;
@@ -155,15 +173,29 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
       if (!m.isPublic || m.name === 'constructor') continue;
       sites = new Map();
       preimages = [];
+      must = new Set();
+      typeOf = new Map(m.params.map((p) => [p.name, p.type]));
       const env: Env = new Map(m.params.map((p) => [`param ${p.name}`, new Set([p.name])]));
       walk(m.body, env, prologue ? 0 : SCRIPT_CODE_WHOLE);
-      const typeOf = new Map(m.params.map((p) => [p.name, p.type]));
       if (preimages.some((t) => t.size !== 1 || typeOf.get([...t][0]!) !== 'SigHashPreimage')) continue;
+      // Does every path check this param, or this type, at two parts?
+      const conflicts = (key: string) => [...must].filter((k) => k.startsWith(`${key} `)).length > 1;
+      const partsOf = new Map<string, Set<number>>([['Sig', new Set()], ['SigHashPreimage', new Set()]]);
+      const own: ScriptCodeParam[] = [];
+      let branchDependent = false;
       for (const p of m.params) {
         const seen = sites.get(p.name);
-        if (!seen || (p.type !== 'Sig' && p.type !== 'SigHashPreimage')) continue;
-        entries.push({ method: m.name, param: p.name, separator: seen.size === 1 ? [...seen][0]! : SCRIPT_CODE_UNDECIDED });
+        const parts = partsOf.get(p.type);
+        if (!seen || !parts) continue;
+        let separator = SCRIPT_CODE_UNDECIDED;
+        if (seen.size === 1) separator = [...seen][0]!;
+        else if (!conflicts(`param ${p.name}`)) branchDependent = true;
+        if (seen.has(SCRIPT_CODE_UNDECIDED)) branchDependent = true;
+        parts.add(separator);
+        own.push({ method: m.name, param: p.name, separator });
       }
+      for (const [type, parts] of partsOf) if (parts.size > 1 && !conflicts(type)) branchDependent = true;
+      if (!branchDependent) entries.push(...own);
     }
     return entries;
   };

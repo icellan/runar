@@ -1041,8 +1041,8 @@ export class RunarContract {
       if (idx >= 0) mIdx = idx;
     }
     const sigSubscript = prepared._parentStateful
-      || (prepared.sigIndices.length > 0 && this.recordedSeparator(mIdx, 'Sig') !== undefined)
-      ? this.getSubscriptForSigning(prepared._contractUtxo.script, mIdx)
+      || (prepared.sigIndices.length > 0 && this.recordedSeparator(mIdx, 'Sig', prepared.sigIndices) !== undefined)
+      ? this.getSubscriptForSigning(prepared._contractUtxo.script, mIdx, prepared.sigIndices)
       : prepared._contractUtxo.script;
 
     const signatures: Record<number, string> = {};
@@ -1305,7 +1305,7 @@ export class RunarContract {
     }
 
     // F-0204: refuse a method no single digest covers before building anything.
-    if (sigIndices.length > 0) this.recordedSeparator(methodIndex, 'Sig');
+    if (sigIndices.length > 0) this.recordedSeparator(methodIndex, 'Sig', sigIndices);
     if (preimageIndex >= 0 || isStateful) this.recordedSeparator(methodIndex, 'SigHashPreimage');
 
     // Compute change PKH for stateful methods that need it
@@ -1513,7 +1513,7 @@ export class RunarContract {
       // Compute sighash from preimage (C19: the true BIP-143 digest external
       // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
       const sighash = this.userSigDigest(
-        finalPreimage, termTx, contractUtxo, methodIndex, sigIndices.length > 0, parentStateful,
+        finalPreimage, termTx, contractUtxo, methodIndex, sigIndices, parentStateful,
       );
 
       return {
@@ -2089,9 +2089,10 @@ export class RunarContract {
         // Only sign Sig params for extra inputs, not the primary
         if (inputIdx > 0) {
           // Stateful: user checkSig is AFTER OP_CODESEPARATOR — use trimmed script.
-          const trimmedSubscript = this.getSubscriptForSigning(subscript, methodIndex);
+          const slots = extraSigIndices[inputIdx - 1] ?? sigIndices;
+          const trimmedSubscript = this.getSubscriptForSigning(subscript, methodIndex, slots);
           const currentHex = currentTx.toHex();
-          for (const idx of extraSigIndices[inputIdx - 1] ?? sigIndices) {
+          for (const idx of slots) {
             inputArgs[idx] = await signer.sign(currentHex, inputIdx, trimmedSubscript, sats);
           }
         }
@@ -2268,8 +2269,9 @@ export class RunarContract {
             currentTx, i + 1, mu.script, mu.satoshis, methodIndex,
           );
           const currentHex = currentTx.toHex();
-          const sigSubscript = this.getSubscriptForSigning(mu.script, sigMethodIndex);
-          for (const idx of extraSigIndices[i] ?? sigIndices) {
+          const slots = extraSigIndices[i] ?? sigIndices;
+          const sigSubscript = this.getSubscriptForSigning(mu.script, sigMethodIndex, slots);
+          for (const idx of slots) {
             inputArgs[idx] = await signer.sign(currentHex, i + 1, sigSubscript, mu.satoshis);
           }
           for (const idx of extraPrevoutsIndices[i] ?? []) {
@@ -2365,7 +2367,7 @@ export class RunarContract {
     // Compute sighash from preimage (C19: the true BIP-143 digest external
     // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
     const sighash = this.userSigDigest(
-      finalPreimage, tx, contractUtxo, methodIndex, sigIndices.length > 0, parentStateful,
+      finalPreimage, tx, contractUtxo, methodIndex, sigIndices, parentStateful,
     );
 
     return {
@@ -3068,14 +3070,15 @@ export class RunarContract {
    *
    * F-0204: an artifact with `scriptCodeParams` names the part this method's
    * Sig params cover, and that is what this returns (it throws when they cover
-   * more than one). Without the field it trims as described above.
+   * more than one). `sigIndices` limits that to the args being signed (none
+   * given = all of them). Without a record it trims as described above.
    *
    * Public low-level assembly surface: multi-contract tx assembly must sign
    * each covenant input's user `Sig` over ITS artifact's codesep-trimmed
    * subscript, which `call()` only does for its own single primary input.
    */
-  getSubscriptForSigning(fullScript: string, methodIndex?: number): string {
-    const separator = this.recordedSeparator(methodIndex, 'Sig');
+  getSubscriptForSigning(fullScript: string, methodIndex?: number, sigIndices?: readonly number[]): string {
+    const separator = this.recordedSeparator(methodIndex, 'Sig', sigIndices);
     if (separator === undefined) return this.subscriptByMethodIndex(fullScript, methodIndex);
     if (separator === SCRIPT_CODE_WHOLE) return fullScript;
     return fullScript.slice((this.separatorOffset(separator) + 1) * 2);
@@ -3098,14 +3101,18 @@ export class RunarContract {
    * F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
    * params of `type` share, or undefined when the artifact records none.
    * Throws when they do not share one: a single digest cannot cover them.
+   * `slots` limits this to the params at these arg indices (the params the SDK
+   * supplies itself come after the user's, so an arg index is a param index).
    */
-  private recordedSeparator(methodIndex: number | undefined, type: 'Sig' | 'SigHashPreimage'): number | undefined {
+  private recordedSeparator(
+    methodIndex: number | undefined, type: 'Sig' | 'SigHashPreimage', slots?: readonly number[],
+  ): number | undefined {
     const entries = this.artifact.scriptCodeParams;
     if (!entries) return undefined;
     const methods = this.artifact.abi.methods.filter((m) => m.isPublic);
     const method = methods[methodIndex ?? 0];
     if (!method) return undefined;
-    const names = new Set(method.params.filter((p) => p.type === type).map((p) => p.name));
+    const names = new Set(method.params.filter((p, i) => p.type === type && (slots?.includes(i) ?? true)).map((p) => p.name));
     const separators = new Set(
       entries.filter((e) => e.method === method.name && names.has(e.param)).map((e) => e.separator),
     );
@@ -3235,16 +3242,16 @@ export class RunarContract {
     tx: BsvTransaction,
     utxo: UTXO,
     methodIndex: number,
-    hasSigParams = false,
+    sigIndices: readonly number[] = [],
     parentStateful = false,
   ): string {
     // F-0204: the compiler recorded which part these Sigs cover.
-    if (hasSigParams && this.recordedSeparator(methodIndex, 'Sig') !== undefined) {
-      const sub = this.getSubscriptForSigning(utxo.script, methodIndex);
+    if (sigIndices.length > 0 && this.recordedSeparator(methodIndex, 'Sig', sigIndices) !== undefined) {
+      const sub = this.getSubscriptForSigning(utxo.script, methodIndex, sigIndices);
       return computeBip143Sighash(computeOpPushTxPreimage(tx, 0, sub, utxo.satoshis, undefined, 0x41).preimageHex);
     }
     if (!covenantPreimage) {
-      if (!hasSigParams) return '';
+      if (sigIndices.length === 0) return '';
       // F-0083: a stateless Sig method with no checkPreimage has no covenant
       // preimage, but its user Sigs still need a digest to sign: BIP-143
       // ALL|FORKID of input 0 over the same subscript call() signs with

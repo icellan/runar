@@ -8,8 +8,10 @@ module RunarCompiler
   class ScriptCodeParams
     # No OP_CODESEPARATOR ran before the check.
     WHOLE = -1
-    # Checked against more than one part of the script.
+    # Checked against more than one part of the script, whatever path a spend takes.
     UNDECIDED = -2
+    # In a value's param set: on another path the value holds none of these params.
+    MAYBE = "?"
 
     NONE = [].freeze
 
@@ -91,6 +93,25 @@ module RunarCompiler
 
     def record(params, state)
       params.each { |p| @sites[p] = (@sites[p] || []) | [state] }
+      return if params.include?(MAYBE) || state == UNDECIDED
+
+      @must |= params.map { |p| [:type, @type_of[p], state] }
+      @must |= [[:param, params[0], state]] if params.length == 1
+    end
+
+    # Whether every path checks this param, or this type, at two parts.
+    def conflicts?(kind, name)
+      @must.count { |k, n, _| k == kind && n == name } > 1
+    end
+
+    # What a value holds after two paths meet.
+    def join(one, other)
+      one.empty? == other.empty? ? one | other : one | other | [MAYBE]
+    end
+
+    def last_of(body, env)
+      last = (body || []).last
+      last ? env.fetch(last.name, NONE) : NONE
     end
 
     def const_str(value)
@@ -135,19 +156,21 @@ module RunarCompiler
             inner = {}
             helper.params.each_with_index { |p, i| inner["param #{p.name}"] = env.fetch(args[i], NONE) }
             state = walk(helper.body, inner, state)
-            last = (helper.body || []).last
-            out = inner.fetch(last.name, NONE) if last
+            out = last_of(helper.body, inner)
           end
         when "if"
           then_env = env.dup
           else_env = env.dup
+          before_must = @must
           then_state = walk(v.then, then_env, state)
+          after_then = @must
+          @must = before_must
           else_state = walk(v.else_, else_env, state)
-          env.replace(then_env.merge(else_env) { |_, a, c| a | c })
-          [v.then, v.else_].each do |arm|
-            last = (arm || []).last
-            out |= env.fetch(last.name, NONE) if last
+          @must &= after_then
+          (then_env.keys | else_env.keys).each do |k|
+            env[k] = join(then_env.fetch(k, NONE), else_env.fetch(k, NONE))
           end
+          out = join(last_of(v.then, then_env), last_of(v.else_, else_env))
           state = then_state == else_state ? then_state : UNDECIDED
         when "loop"
           count = v.count || 0
@@ -159,7 +182,7 @@ module RunarCompiler
             loop do
               before = env.dup
               walk(v.body, env, state)
-              before.each { |k, t| env[k] = env.fetch(k, NONE) | t }
+              before.each { |k, t| env[k] = join(env.fetch(k, NONE), t) }
               total = env.values.sum(&:length)
               break if total == size
 
@@ -178,19 +201,26 @@ module RunarCompiler
       public_methods_of_program.each do |m|
         @sites = {}
         @preimages = []
+        @must = []
+        @type_of = m.params.to_h { |p| [p.name, p.type] }
         env = m.params.to_h { |p| ["param #{p.name}", [p.name]] }
         walk(m.body, env, @prologue ? 0 : WHOLE)
-        type_of = m.params.to_h { |p| [p.name, p.type] }
-        next unless @preimages.all? { |t| t.length == 1 && type_of[t[0]] == "SigHashPreimage" }
+        next unless @preimages.all? { |t| t.length == 1 && @type_of[t[0]] == "SigHashPreimage" }
 
+        parts_of = { "Sig" => [], "SigHashPreimage" => [] }
+        own = []
+        branch_dependent = false
         m.params.each do |p|
           seen = @sites[p.name]
-          next if seen.nil? || !%w[Sig SigHashPreimage].include?(p.type)
+          next if seen.nil? || !parts_of.key?(p.type)
 
-          entries << {
-            "method" => m.name, "param" => p.name, "separator" => seen.length == 1 ? seen[0] : UNDECIDED,
-          }
+          separator = seen.length == 1 ? seen[0] : UNDECIDED
+          branch_dependent ||= seen.include?(UNDECIDED) || (seen.length > 1 && !conflicts?(:param, p.name))
+          parts_of[p.type] |= [separator]
+          own << { "method" => m.name, "param" => p.name, "separator" => separator }
         end
+        branch_dependent ||= parts_of.any? { |type, parts| parts.length > 1 && !conflicts?(:type, type) }
+        entries.concat(own) unless branch_dependent
       end
       entries
     end

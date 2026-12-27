@@ -1148,10 +1148,11 @@ impl RunarContract {
 
         // F-0204: refuse a method no single digest covers before building anything.
         if !sig_indices.is_empty() {
-            self.recorded_separator(self.find_method_index(method_name), "Sig")?;
+            self.recorded_separator(self.find_method_index(method_name), "Sig", Some(&sig_indices))?;
         }
         if needs_op_push_tx {
-            self.recorded_separator(self.find_method_index(method_name), "SigHashPreimage")?;
+            let recorded = self.recorded_separator(self.find_method_index(method_name), "SigHashPreimage", None)?;
+            recorded.map(|p| self.separator_offset(p)).transpose()?;
         }
 
         // Compute method selector (needed for both terminal and non-terminal)
@@ -3408,14 +3409,24 @@ impl RunarContract {
     /// F-0204 / F-0250: the `script_code_params` separator that all of the
     /// method's params of `param_type` share; `None` when the artifact records
     /// none. An error when they do not share one: a single digest cannot cover
-    /// them.
-    fn recorded_separator(&self, method_index: usize, param_type: &str) -> Result<Option<i64>, String> {
+    /// them. `slots` limits this to the params at these arg indices (the params
+    /// the SDK supplies itself come after the user's, so an arg index is a param
+    /// index).
+    fn recorded_separator(
+        &self,
+        method_index: usize,
+        param_type: &str,
+        slots: Option<&[usize]>,
+    ) -> Result<Option<i64>, String> {
         let Some(entries) = &self.artifact.script_code_params else { return Ok(None) };
         let Some(method) = self.artifact.abi.methods.iter().filter(|m| m.is_public).nth(method_index) else {
             return Ok(None);
         };
         let mut separator = None;
-        for p in method.params.iter().filter(|p| p.param_type == param_type) {
+        for (i, p) in method.params.iter().enumerate() {
+            if p.param_type != param_type || slots.is_some_and(|s| !s.contains(&i)) {
+                continue;
+            }
             for e in entries.iter().filter(|e| e.method == method.name && e.param == p.name) {
                 if e.separator == -2 || separator.is_some_and(|s| s != e.separator) {
                     return Err(format!(
@@ -3432,11 +3443,8 @@ impl RunarContract {
     }
 
     /// Byte offset, in the deployed script, of the separator at this position
-    /// in `code_separator_indices`; -1 (the whole script) as is.
+    /// in `code_separator_indices`.
     fn separator_offset(&self, position: i64) -> Result<i64, String> {
-        if position == -1 {
-            return Ok(-1);
-        }
         let offset = usize::try_from(position).ok().and_then(|i| match &self.code_script {
             Some(code_script) => find_codesep_offsets(code_script).get(i).copied(),
             None => {
@@ -3458,7 +3466,10 @@ impl RunarContract {
         if sig_indices.is_empty() {
             return Ok(None);
         }
-        self.recorded_separator(method_index, "Sig")?.map(|p| self.separator_offset(p)).transpose()
+        match self.recorded_separator(method_index, "Sig", Some(sig_indices))? {
+            Some(position) if position != -1 => self.separator_offset(position).map(Some),
+            whole_or_none => Ok(whole_or_none),
+        }
     }
 
     /// Get the byte offset of the `OP_CODESEPARATOR` the method's covenant
@@ -3483,8 +3494,9 @@ impl RunarContract {
     /// Falls back to the legacy template-adjusted offset for synthetic /
     /// unit-test paths that have no `code_script` available.
     fn get_code_sep_index(&self, method_index: usize) -> i64 {
-        // `prepare_call` has already refused a method with no single part.
-        if let Ok(Some(position)) = self.recorded_separator(method_index, "SigHashPreimage") {
+        // `prepare_call` has already refused a method with no single part, and a
+        // separator the script does not have.
+        if let Ok(Some(position)) = self.recorded_separator(method_index, "SigHashPreimage", None) {
             if let Ok(offset) = self.separator_offset(position) {
                 return offset;
             }

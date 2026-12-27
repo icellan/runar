@@ -33,8 +33,10 @@ import runar.compiler.ir.anf.UnaryOp;
 final class ScriptCodeParams {
     /** No OP_CODESEPARATOR ran before the check. */
     private static final int WHOLE = -1;
-    /** Checked against more than one part of the script. */
+    /** Checked against more than one part of the script, whatever path a spend takes. */
     private static final int UNDECIDED = -2;
+    /** In a value's param set: on another path the value holds none of these params. */
+    private static final String MAYBE = "?";
 
     /**
      * Which part of the locking script the Sig or SigHashPreimage param {@code
@@ -55,6 +57,13 @@ final class ScriptCodeParams {
     private boolean prologue;
     private Map<String, Set<Integer>> sites = new HashMap<>();
     private List<Set<String>> preimages = new ArrayList<>();
+
+    private Map<String, String> typeOf = new LinkedHashMap<>();
+    /** The checks every path so far has made. */
+    private Set<Check> must = new HashSet<>();
+
+    /** A param of type {@code type}, or the param itself ({@code type} null), checked at a separator. */
+    private record Check(String type, String param, int state) {}
 
     private ScriptCodeParams(AnfProgram program) {
         this.program = program;
@@ -98,7 +107,14 @@ final class ScriptCodeParams {
     }
 
     private static void merge(Map<String, Set<String>> env, Map<String, Set<String>> other) {
-        other.forEach((k, t) -> env.merge(k, t, ScriptCodeParams::union));
+        Set<String> names = new HashSet<>(env.keySet());
+        names.addAll(other.keySet());
+        for (String k : names) env.put(k, join(of(env, k), of(other, k)));
+    }
+
+    /** What a value holds after two paths meet. */
+    private static Set<String> join(Set<String> a, Set<String> b) {
+        return a.isEmpty() == b.isEmpty() ? union(a, b) : union(union(a, b), Set.of(MAYBE));
     }
 
     private static Set<String> union(Set<String> a, Set<String> b) {
@@ -140,6 +156,18 @@ final class ScriptCodeParams {
 
     private void check(Set<String> params, int state) {
         for (String p : params) sites.computeIfAbsent(p, k -> new HashSet<>()).add(state);
+        if (params.contains(MAYBE) || state == UNDECIDED) return;
+        for (String p : params) {
+            must.add(new Check(typeOf.get(p), null, state));
+            if (params.size() == 1) must.add(new Check(null, p, state));
+        }
+    }
+
+    /** Whether every path checks this param, or this type, at two parts. */
+    private boolean conflicts(String type, String param) {
+        return must.stream()
+            .filter(c -> java.util.Objects.equals(c.type(), type) && java.util.Objects.equals(c.param(), param))
+            .count() > 1;
     }
 
     /** Walks one body; returns the separator in force after it. */
@@ -184,10 +212,15 @@ final class ScriptCodeParams {
                 }
             } else if (v instanceof If i) {
                 Map<String, Set<String>> elseEnv = new HashMap<>(env);
+                Set<Check> before = must;
+                must = new HashSet<>(before);
                 int thenState = walk(i.thenBranch(), env, state);
+                Set<Check> afterThen = must;
+                must = new HashSet<>(before);
                 int elseState = walk(i.elseBranch(), elseEnv, state);
+                must.retainAll(afterThen);
+                out = join(lastOf(i.thenBranch(), env), lastOf(i.elseBranch(), elseEnv));
                 merge(env, elseEnv);
-                out = union(lastOf(i.thenBranch(), env), lastOf(i.elseBranch(), env));
                 state = thenState == elseState ? thenState : UNDECIDED;
             } else if (v instanceof Loop l) {
                 if (hasCheck(l.body())) {
@@ -222,7 +255,8 @@ final class ScriptCodeParams {
             sites = new HashMap<>();
             preimages = new ArrayList<>();
             Map<String, Set<String>> env = new HashMap<>();
-            Map<String, String> typeOf = new LinkedHashMap<>();
+            typeOf = new LinkedHashMap<>();
+            must = new HashSet<>();
             for (AnfParam p : m.params()) {
                 env.put("param " + p.name(), Set.of(p.name()));
                 typeOf.put(p.name(), p.type());
@@ -233,11 +267,22 @@ final class ScriptCodeParams {
                 supplied &= t.size() == 1 && "SigHashPreimage".equals(typeOf.get(t.iterator().next()));
             }
             if (!supplied) continue;
-            typeOf.forEach((name, type) -> {
-                Set<Integer> seen = sites.get(name);
-                if (seen == null || !("Sig".equals(type) || "SigHashPreimage".equals(type))) return;
-                entries.add(new Entry(m.name(), name, seen.size() == 1 ? seen.iterator().next() : UNDECIDED));
-            });
+            Map<String, Set<Integer>> partsOf = Map.of("Sig", new HashSet<>(), "SigHashPreimage", new HashSet<>());
+            List<Entry> own = new ArrayList<>();
+            boolean branchDependent = false;
+            for (var param : typeOf.entrySet()) {
+                Set<Integer> seen = sites.get(param.getKey());
+                if (seen == null || !partsOf.containsKey(param.getValue())) continue;
+                int separator = seen.size() == 1 ? seen.iterator().next() : UNDECIDED;
+                branchDependent |= seen.contains(UNDECIDED)
+                    || (seen.size() > 1 && !conflicts(null, param.getKey()));
+                partsOf.get(param.getValue()).add(separator);
+                own.add(new Entry(m.name(), param.getKey(), separator));
+            }
+            for (var parts : partsOf.entrySet()) {
+                branchDependent |= parts.getValue().size() > 1 && !conflicts(parts.getKey(), null);
+            }
+            if (!branchDependent) entries.addAll(own);
         }
         return entries;
     }

@@ -6,9 +6,10 @@ SDKs and stamped by the TS SDK; @bsv/sdk Spend accepts every input.
 
 Proves: Python builds the same prepared tx, sighash and broadcast tx as TS,
 through call() and through prepare_call() + finalize_call(); refuses with the
-same text, broadcasting nothing, when no single digest covers the params; and
-still returns the old sighash for an artifact without the field. Does not prove:
-acceptance by a node.
+same text, broadcasting nothing, when no single digest covers the params; still
+returns the old sighash for an artifact without the field; and behaves as before
+the field for a method whose script part depends on the branch taken. Does not
+prove: acceptance by a node.
 """
 
 from __future__ import annotations
@@ -60,11 +61,11 @@ def _cases(key):
     return [n for n, c in VECTOR['cases'].items() if key(c)]
 
 
-def test_the_vector_holds_fifteen_cases():
-    assert len(VECTOR['cases']) == 15
+def test_the_vector_holds_twenty_five_cases():
+    assert len(VECTOR['cases']) == 25
 
 
-@pytest.mark.parametrize('name', _cases(lambda c: 'refused' not in c))
+@pytest.mark.parametrize('name', _cases(lambda c: 'refused' not in c and 'accepted' not in c))
 def test_call_and_finalize_match_the_shared_vector(name):
     want = VECTOR['cases'][name]
     contract, provider, signer, options, sent = _setup(want)
@@ -80,8 +81,26 @@ def test_call_and_finalize_match_the_shared_vector(name):
     assert sent == [want['broadcastTxHex']]
 
 
+@pytest.mark.parametrize('name', _cases(lambda c: 'accepted' in c))
+def test_a_branch_dependent_method_behaves_as_before(name):
+    want = VECTOR['cases'][name]
+    contract, provider, signer, options, sent = _setup(want)
+    contract.call(want['method'], want['args'], provider, signer, options)
+    # call() signs the whole script: right for one arm, refused by the script for the other.
+    assert (sent == [want['broadcastTxHex']]) == (want['accepted'] == 'wholeScript')
+    assert want['wholeScript']['signature'] in sent[0]
+
+    contract, provider, signer, options, sent = _setup(want)
+    prepared = contract.prepare_call(want['method'], want['args'], provider, signer, options)
+    assert prepared.tx_hex == want['preparedTxHex']
+    assert prepared.sighash == want['afterSeparator']['sighash']
+    right = want[want['accepted']]['signature']
+    contract.finalize_call(prepared, {i: right for i in prepared.sig_indices}, provider)
+    assert sent == [want['broadcastTxHex']]
+
+
 @pytest.mark.parametrize('name', _cases(lambda c: 'refused' in c))
-def test_a_method_needing_two_digests_is_refused(name):
+def test_a_call_no_single_digest_covers_is_refused(name):
     want = VECTOR['cases'][name]
     for via in ('call', 'prepare_call'):
         contract, provider, signer, options, sent = _setup(want)

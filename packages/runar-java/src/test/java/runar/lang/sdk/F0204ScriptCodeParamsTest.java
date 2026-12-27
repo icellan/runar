@@ -23,8 +23,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>Proves: Java builds the same prepared tx, sighash and broadcast tx as TS,
  * through call and through prepareCall + finalizeCall; refuses with the same
  * text, broadcasting nothing, when no single digest covers the params, unless
- * the caller passes the signatures; and still returns the old sighash for an
- * artifact without the field. Does not prove acceptance by a node.
+ * the caller passes the signatures; still returns the old sighash for an
+ * artifact without the field; and behaves as before the field for a method whose
+ * script part depends on the branch taken. Does not prove acceptance by a node.
  */
 class F0204ScriptCodeParamsTest {
 
@@ -63,7 +64,7 @@ class F0204ScriptCodeParamsTest {
         contract = RunarContract.fromUtxo(RunarArtifact.fromJson(JsonWriter.write(artifact)), spent);
         method = (String) want.get("method");
         for (Object a : (List<?>) want.get("args")) {
-            args.add(a == null ? null : BigInteger.valueOf(((Number) a).longValue()));
+            args.add(a instanceof Number n ? (Object) BigInteger.valueOf(n.longValue()) : a);
         }
         if (want.get("terminalOutputs") != null) {
             List<CallOptions.TerminalOutput> outputs = new ArrayList<>();
@@ -81,14 +82,15 @@ class F0204ScriptCodeParamsTest {
     }
 
     @Test
-    void theVectorHoldsFifteenCases() throws Exception {
-        assertEquals(15, Json.asObject(vector().get("cases")).size());
+    void theVectorHoldsTwentyFiveCases() throws Exception {
+        assertEquals(25, Json.asObject(vector().get("cases")).size());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"sigFirst", "sigFirstFunded", "preimageFirst", "preimageFirstFunded", "noSeparatorMethod",
         "separatorAfterPlainMethod", "separatorAfterPlainMethodFunded", "secondSeparator", "secondSeparatorFunded",
-        "signatureOnlyMethod", "multiSigBefore", "multiSigAfter"})
+        "signatureOnlyMethod", "multiSigBefore", "multiSigAfter", "branchPreimage", "besideBranchMethod",
+        "bothSidesOneSupplied"})
     void callAndFinalizeMatchTheSharedVector(String name) throws Exception {
         load(name, true);
         PreparedCall p = prepare();
@@ -109,9 +111,35 @@ class F0204ScriptCodeParamsTest {
         assertEquals(List.of((String) want.get("broadcastTxHex")), direct.provider.getBroadcastedTxs());
     }
 
+    /** Java signs the part after the separator on both paths, call() included; the other SDKs' call() does not. */
     @ParameterizedTest
-    @ValueSource(strings = {"bothSides", "bothSidesFunded", "branchOrders"})
-    void aMethodNeedingTwoDigestsIsRefused(String name) throws Exception {
+    @ValueSource(strings = {"branchOrders", "branchPreimageSig", "branchSigBefore", "branchSigAfter",
+        "branchOneNullSig", "branchOneArm"})
+    void aBranchDependentMethodBehavesAsBefore(String name) throws Exception {
+        load(name, true);
+        Map<String, Object> part = Json.asObject(want.get("afterSeparator"));
+        PreparedCall p = prepare();
+        assertEquals(want.get("preparedTxHex"), p.txHex());
+        String sig = (String) Json.asObject(want.get((String) want.get("accepted"))).get("signature");
+        List<byte[]> sigs = new ArrayList<>();
+        for (byte[] sighash : p.sighashes()) {
+            assertEquals(part.get("sighash"), ScriptUtils.bytesToHex(sighash));
+            sigs.add(ScriptUtils.hexToBytes(sig.substring(0, sig.length() - 2)));
+        }
+        contract.finalizeCall(p, sigs, provider);
+        assertEquals(List.of((String) want.get("broadcastTxHex")), provider.getBroadcastedTxs());
+
+        F0204ScriptCodeParamsTest direct = new F0204ScriptCodeParamsTest();
+        direct.load(name, true);
+        direct.contract.callWithOptions(direct.method, direct.args, direct.options, direct.provider, direct.signer);
+        String sent = direct.provider.getBroadcastedTxs().get(0);
+        assertEquals("afterSeparator".equals(want.get("accepted")), sent.equals(want.get("broadcastTxHex")));
+        assertTrue(sent.contains((String) part.get("signature")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bothSides", "bothSidesFunded", "missingSeparator", "preimageWithoutSeparator"})
+    void aCallNoSingleDigestCoversIsRefused(String name) throws Exception {
         load(name, true);
         assertEquals(want.get("refused"),
             assertThrows(IllegalArgumentException.class, this::prepare).getMessage());

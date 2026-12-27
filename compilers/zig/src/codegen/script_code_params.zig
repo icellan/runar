@@ -15,8 +15,10 @@ pub const ScriptCodeParam = struct { method: []const u8, param: []const u8, sepa
 
 /// No OP_CODESEPARATOR ran before the check.
 const whole: i64 = -1;
-/// Checked against more than one part of the script.
+/// Checked against more than one part of the script, whatever path a spend takes.
 const undecided: i64 = -2;
+/// In a Taint: on another path the value holds none of these params.
+const maybe: []const u8 = "?";
 
 const Taint = []const []const u8;
 const Error = error{OutOfMemory};
@@ -36,8 +38,12 @@ const Env = struct {
     }
 
     fn merge(self: *Env, a: std.mem.Allocator, other: *const Env) Error!void {
+        var own = self.refs.iterator();
+        while (own.next()) |e| e.value_ptr.* = try join(a, e.value_ptr.*, other.of(e.key_ptr.*));
         var it = other.refs.iterator();
-        while (it.next()) |e| try self.refs.put(a, e.key_ptr.*, try unite(a, self.of(e.key_ptr.*), e.value_ptr.*));
+        while (it.next()) |e| {
+            if (!self.refs.contains(e.key_ptr.*)) try self.refs.put(a, e.key_ptr.*, try join(a, &.{}, e.value_ptr.*));
+        }
     }
 
     fn size(self: *const Env) usize {
@@ -60,7 +66,29 @@ fn unite(a: std.mem.Allocator, x: Taint, y: Taint) Error!Taint {
     return out.items;
 }
 
+/// What a value holds after two paths meet.
+fn join(a: std.mem.Allocator, x: Taint, y: Taint) Error!Taint {
+    const both = try unite(a, x, y);
+    return if ((x.len == 0) == (y.len == 0)) both else unite(a, both, &.{maybe});
+}
+
 const Site = struct { param: []const u8, state: i64 };
+
+/// A check of a param of type `name`, or of the param `name` itself, at a separator.
+const Check = struct {
+    kind: enum { of_type, of_param },
+    name: []const u8,
+    state: i64,
+
+    fn eql(x: Check, y: Check) bool {
+        return x.kind == y.kind and x.state == y.state and std.mem.eql(u8, x.name, y.name);
+    }
+};
+
+fn made(checks: []const Check, c: Check) bool {
+    for (checks) |m| if (m.eql(c)) return true;
+    return false;
+}
 
 const Walk = struct {
     /// Arena: everything here is freed at once by the caller.
@@ -73,6 +101,9 @@ const Walk = struct {
     prologue: bool = false,
     sites: std.ArrayListUnmanaged(Site) = .empty,
     preimages: std.ArrayListUnmanaged(Taint) = .empty,
+    method: types.ANFMethod = undefined,
+    /// The checks every path so far has made.
+    must: []const Check = &.{},
 
     fn helper(self: *const Walk, name: []const u8) ?types.ANFMethod {
         for (self.program.methods) |m| {
@@ -112,6 +143,28 @@ const Walk = struct {
 
     fn check(self: *Walk, params: Taint, state: i64) Error!void {
         for (params) |p| try self.sites.append(self.a, .{ .param = p, .state = state });
+        if (contains(params, maybe) or state == undecided) return;
+        for (params) |p| {
+            try self.note(.{ .kind = .of_type, .name = typeName(self.method, p), .state = state });
+            if (params.len == 1) try self.note(.{ .kind = .of_param, .name = p, .state = state });
+        }
+    }
+
+    fn note(self: *Walk, c: Check) Error!void {
+        if (made(self.must, c)) return;
+        const grown = try self.a.alloc(Check, self.must.len + 1);
+        @memcpy(grown[0..self.must.len], self.must);
+        grown[self.must.len] = c;
+        self.must = grown;
+    }
+
+    /// Whether every path checks this param, or this type, at two parts.
+    fn conflicts(self: *const Walk, of_type: bool, name: []const u8) bool {
+        var n: usize = 0;
+        for (self.must) |c| {
+            if ((c.kind == .of_type) == of_type and std.mem.eql(u8, c.name, name)) n += 1;
+        }
+        return n > 1;
     }
 
     fn lastOf(body: []const types.ANFBinding, env: *const Env) Taint {
@@ -160,10 +213,16 @@ const Walk = struct {
                 },
                 .@"if" => |iff| {
                     var else_env = try env.clone(self.a);
+                    const before_must = self.must;
                     const then_state = try self.walk(iff.then, env, state);
+                    const after_then = self.must;
+                    self.must = before_must;
                     const else_state = try self.walk(iff.@"else", &else_env, state);
+                    var both: std.ArrayListUnmanaged(Check) = .empty;
+                    for (self.must) |c| if (made(after_then, c)) try both.append(self.a, c);
+                    self.must = both.items;
+                    out = try join(self.a, lastOf(iff.then, env), lastOf(iff.@"else", &else_env));
                     try env.merge(self.a, &else_env);
-                    out = try unite(self.a, lastOf(iff.then, env), lastOf(iff.@"else", env));
                     state = if (then_state == else_state) then_state else undecided;
                 },
                 .loop => |lp| if (self.hasCheck(lp.body)) {
@@ -194,6 +253,8 @@ const Walk = struct {
             if (!isEntryPoint(m)) continue;
             self.sites.clearRetainingCapacity();
             self.preimages.clearRetainingCapacity();
+            self.method = m;
+            self.must = &.{};
             var env = Env{};
             for (m.params) |p| {
                 const own = try self.a.alloc([]const u8, 1);
@@ -205,16 +266,30 @@ const Walk = struct {
                 if (t.len != 1 or !isTyped(m, t[0], "SigHashPreimage")) break false;
             } else true;
             if (!supplied) continue;
+            const own_start = out.items.len;
+            var branch_dependent = false;
+            // The first part seen per type, and whether another one was.
+            var part_of = [2]?i64{ null, null };
+            var several = [2]bool{ false, false };
             for (m.params) |p| {
-                if (!isTyped(m, p.name, "Sig") and !isTyped(m, p.name, "SigHashPreimage")) continue;
+                const kind: usize = if (isTyped(m, p.name, "Sig")) 0 else if (isTyped(m, p.name, "SigHashPreimage")) 1 else continue;
                 var separator: ?i64 = null;
+                var sees_undecided = false;
                 for (self.sites.items) |s| {
                     if (!std.mem.eql(u8, s.param, p.name)) continue;
+                    if (s.state == undecided) sees_undecided = true;
                     separator = if (separator == null or separator.? == s.state) s.state else undecided;
-                    if (separator.? == undecided) break;
                 }
-                if (separator) |sep| try out.append(self.a, .{ .method = m.name, .param = p.name, .separator = sep });
+                const sep = separator orelse continue;
+                if (sees_undecided or (sep == undecided and !self.conflicts(false, p.name))) branch_dependent = true;
+                if (part_of[kind] != null and part_of[kind].? != sep) several[kind] = true;
+                part_of[kind] = sep;
+                try out.append(self.a, .{ .method = m.name, .param = p.name, .separator = sep });
             }
+            for ([_][]const u8{ "Sig", "SigHashPreimage" }, several) |type_name, differs| {
+                if (differs and !self.conflicts(true, type_name)) branch_dependent = true;
+            }
+            if (branch_dependent) out.shrinkRetainingCapacity(own_start);
         }
     }
 };
@@ -223,14 +298,15 @@ fn isEntryPoint(m: types.ANFMethod) bool {
     return m.is_public and !std.mem.eql(u8, m.name, "constructor");
 }
 
-fn isTyped(m: types.ANFMethod, param: []const u8, type_name: []const u8) bool {
+fn typeName(m: types.ANFMethod, param: []const u8) []const u8 {
     for (m.params) |p| {
-        if (std.mem.eql(u8, p.name, param)) {
-            const actual = if (p.type_name.len > 0) p.type_name else types.runarTypeToString(p.type_info);
-            return std.mem.eql(u8, actual, type_name);
-        }
+        if (std.mem.eql(u8, p.name, param)) return if (p.type_name.len > 0) p.type_name else types.runarTypeToString(p.type_info);
     }
-    return false;
+    return "";
+}
+
+fn isTyped(m: types.ANFMethod, param: []const u8, type_name: []const u8) bool {
+    return std.mem.eql(u8, typeName(m, param), type_name);
 }
 
 /// `scriptCodeParams` for a program whose script holds `code_separator_count`

@@ -6,7 +6,8 @@
  * Proves: `script-code-params.json` is what the TS SDK derives today; @bsv/sdk
  * Spend accepts every input of every recorded tx, refuses the contract input
  * after an output changed, and refuses the signature an artifact without the
- * field led to for the signature-first shape.
+ * field led to for the signature-first shape. For a method whose script part
+ * depends on the branch taken, the TS SDK behaves as it did before the field.
  *
  * Does not prove: that the other six SDKs reproduce the vector (each has its
  * own replay test), that the other six compilers record the field
@@ -25,7 +26,10 @@ interface U { txid: string; outputIndex: number; satoshis: number; script: strin
 interface Case {
   contract: string; funded: boolean; refused?: string;
   sighash?: string; legacySighash?: string; signature?: string; broadcastTxHex: string;
+  method: string; args: Array<number | string | null>; terminalOutputs?: Array<{ scriptHex: string; satoshis: number }>;
+  accepted?: 'wholeScript' | 'afterSeparator'; wholeScript?: Part; afterSeparator?: Part;
 }
+interface Part { sighash: string; signature: string }
 const vector: { privKeyHex: string; fundingUtxo: U; contracts: Record<string, { artifact: unknown; contractUtxo: U }>; cases: Record<string, Case> } =
   JSON.parse(readFileSync(SCRIPT_CODE_VECTOR_PATH, 'utf8'));
 
@@ -95,6 +99,37 @@ describe('scriptCodeParams: the cross-SDK call vector', () => {
       tampered.outputs[0]!.satoshis = tampered.outputs[0]!.satoshis! - 1;
       expect(spendInput(tampered, prevouts, 0)).toBe(false);
     });
+
+    if (c.accepted) {
+      const push = (s: string) => (s.length / 2).toString(16) + s;
+      const [right, wrong] = c.accepted === 'wholeScript'
+        ? [c.wholeScript!, c.afterSeparator!] : [c.afterSeparator!, c.wholeScript!];
+      const connect = () => {
+        const provider = new MockProvider('testnet');
+        provider.addContractUtxo(contractUtxo.script, contractUtxo);
+        const contract = RunarContract.fromUtxo(vector.contracts[c.contract]!.artifact as never, contractUtxo);
+        contract.connect(provider, new LocalSigner(vector.privKeyHex));
+        return { contract, provider };
+      };
+      const args = c.args.map((a) => (typeof a === 'number' ? BigInt(a) : a));
+      const options = { terminalOutputs: c.terminalOutputs! };
+
+      it(`${name}: Spend refuses the signature over the other part`, () => {
+        const tx = Transaction.fromHex(c.broadcastTxHex);
+        const unlock = tx.inputs[0]!.unlockingScript!.toHex();
+        expect(unlock).toContain(push(right.signature));
+        expect(spendInput(tx, prevouts, 0, unlock.replaceAll(push(right.signature), push(wrong.signature)))).toBe(false);
+      });
+
+      it(`${name}: call signs the whole script, prepareCall the part after the separator, as before the field`, async () => {
+        const direct = connect();
+        const called = direct.contract.call(c.method, args, options);
+        if (c.accepted === 'wholeScript') await called;
+        else await expect(called).rejects.toThrow(/[Ss]cript/);
+        expect(direct.provider.getBroadcastedTxs()).toEqual(c.accepted === 'wholeScript' ? [c.broadcastTxHex] : []);
+        expect((await connect().contract.prepareCall(c.method, args, options)).sighash).toBe(c.afterSeparator!.sighash);
+      });
+    }
 
     if (c.legacySighash !== undefined && c.legacySighash !== c.sighash) {
       it(`${name}: Spend refuses the signature over the digest used before the field`, () => {

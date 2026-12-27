@@ -13,8 +13,9 @@ require 'json'
 # Proves: Ruby builds the same prepared tx, sighash and broadcast tx as TS,
 # through call and through prepare_call + finalize_call; refuses with the same
 # text, broadcasting nothing, when no single digest covers the params, unless
-# the caller passes the signatures; and still returns the old sighash for an
-# artifact without the field.
+# the caller passes the signatures; still returns the old sighash for an
+# artifact without the field; and behaves as before the field for a method whose
+# script part depends on the branch taken.
 # Does not prove: acceptance by a node.
 RSpec.describe Runar::SDK::RunarContract do
   vector = JSON.parse(File.read(File.expand_path('../../../../conformance/sdk-call/script-code-params.json', __dir__)))
@@ -43,8 +44,8 @@ RSpec.describe Runar::SDK::RunarContract do
     contract
   end
 
-  it 'F-0204: the vector holds fifteen cases' do
-    expect(vector['cases'].length).to eq(15)
+  it 'F-0204: the vector holds twenty-five cases' do
+    expect(vector['cases'].length).to eq(25)
   end
 
   vector['cases'].each do |name, want|
@@ -67,6 +68,25 @@ RSpec.describe Runar::SDK::RunarContract do
               .to raise_error(ArgumentError) { |e| expect(e.message).to eq(want['refused']) }
             expect(sent).to be_empty
           end
+        end
+        next
+      end
+
+      if want['accepted']
+        # call signs the whole script: right for one arm, refused by the script for the other.
+        it 'call signs the whole script, as before the field' do
+          contract.call(want['method'], want['args'], nil, nil, options)
+          expect(sent == [want.fetch('broadcastTxHex')]).to eq(want['accepted'] == 'wholeScript')
+          expect(sent.first).to include(want.dig('wholeScript', 'signature'))
+        end
+
+        it 'prepare_call returns the digest of the part after the separator, as before the field' do
+          prepared = contract.prepare_call(want['method'], want['args'], nil, nil, options)
+          expect(prepared.tx_hex).to eq(want.fetch('preparedTxHex'))
+          expect(prepared.sighash).to eq(want.dig('afterSeparator', 'sighash'))
+          right = want.dig(want['accepted'], 'signature')
+          contract.finalize_call(prepared, prepared.sig_indices.to_h { |i| [i, right] })
+          expect(sent).to eq([want.fetch('broadcastTxHex')])
         end
         next
       end

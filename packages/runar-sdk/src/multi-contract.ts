@@ -372,14 +372,15 @@ async function unlockForInput(
   );
 
   // Resolve user args; sign null Sig params over the part they are checked against.
+  const sigIndices = userParams.flatMap((p, a) => (p.type === 'Sig' && inp.args[a] === null ? [a] : []));
   let argsHex = '';
   for (let a = 0; a < userParams.length; a++) {
     let value = inp.args[a];
-    if (userParams[a]!.type === 'Sig' && value === null) {
+    if (sigIndices.includes(a)) {
       if (!inp.signer) {
         throw new Error(`${label}: arg ${a} is a null Sig but no \`signer\` was provided`);
       }
-      const subscript = inp.contract.getSubscriptForSigning(utxo.script, methodIndex);
+      const subscript = inp.contract.getSubscriptForSigning(utxo.script, methodIndex, sigIndices);
       value = await inp.signer.sign(skeletonHex, inputIndex, subscript, utxo.satoshis);
     }
     // N-411: a zero-mutable StatefulSmartContract's txPreimage is a user

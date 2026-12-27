@@ -1,11 +1,12 @@
 /**
  * F-0204 / F-0250: contracts whose signatures and preimages cover different
  * parts of the locking script, with the `scriptCodeParams` every compiler must
- * record for them. `null` = the field is absent.
+ * record for them. `null` = the field is absent. A method whose part depends on
+ * the branch taken gets no entries, so an SDK treats it as before the field.
  *
  * The expected values are written by hand from the statement order: `separator`
  * counts the checkPreimage calls written before the check, -1 is the whole
- * script, -2 is "more than one part".
+ * script, -2 is "more than one part on every path".
  */
 export interface ScriptCodeShape {
   name: string;
@@ -62,14 +63,73 @@ export const SCRIPT_CODE_SHAPES: ScriptCodeShape[] = [
     expected: [['spend', 's1', 0], ['spend', 's2', 0], ['spend', 'pre', 0]],
   },
   {
-    // Each arm checks both, in opposite orders: no single digest for sig, and
-    // the preimage's separator depends on the arm taken.
+    // Each arm checks both, in opposite orders: every spend needs one digest,
+    // but which one depends on the arm.
     name: 'IfOrders',
     source: contract('IfOrders', `  public spend(x: bigint, ${S}) {
     if (x === 1n) { assert(checkSig(sig, this.owner)); assert(checkPreimage(pre)); }
     else { assert(checkPreimage(pre)); assert(checkSig(sig, this.owner)); }
   }`),
-    expected: [['spend', 'sig', -2], ['spend', 'pre', -2]],
+    expected: null,
+  },
+  {
+    name: 'IfBothPre',
+    source: contract('IfBothPre', `  public spend(x: bigint, pre: SigHashPreimage) {
+    if (x === 1n) { assert(checkPreimage(pre)); } else { assert(checkPreimage(pre)); assert(x === 2n); }
+  }`),
+    expected: null,
+  },
+  {
+    name: 'IfBothPreSig',
+    source: contract('IfBothPreSig', `  public spend(x: bigint, ${S}) {
+    if (x === 1n) { assert(checkPreimage(pre)); assert(checkSig(sig, this.owner)); }
+    else { assert(checkPreimage(pre)); assert(checkSig(sig, this.owner)); assert(x === 2n); }
+  }`),
+    expected: null,
+  },
+  {
+    // Each param has one part, but which signature is checked depends on the
+    // arm. The method without a branch is still recorded.
+    name: 'IfSigArms',
+    source: contract('IfSigArms', `  public spend(x: bigint, s1: Sig, s2: Sig, pre: SigHashPreimage) {
+    if (x === 1n) { assert(checkSig(s1, this.owner)); }
+    assert(checkPreimage(pre));
+    if (x === 1n) { assert(x > 0n); } else { assert(checkSig(s2, this.owner)); }
+  }
+  public plain(${S}) { assert(checkSig(sig, this.owner)); assert(checkPreimage(pre)); }`),
+    expected: [['plain', 'sig', -1], ['plain', 'pre', 1]],
+  },
+  {
+    // One arm needs two digests, the other needs one.
+    name: 'IfOneArm',
+    source: contract('IfOneArm', `  public spend(x: bigint, s1: Sig, s2: Sig, pre: SigHashPreimage) {
+    if (x === 1n) { assert(checkSig(s1, this.owner)); }
+    assert(checkPreimage(pre));
+    assert(checkSig(s2, this.owner));
+  }`),
+    expected: null,
+  },
+  {
+    // Whatever the arm, a spend checks one signature on each side.
+    name: 'ArmsThenAfter',
+    source: contract('ArmsThenAfter', `  public spend(x: bigint, s1: Sig, s2: Sig, s3: Sig, pre: SigHashPreimage) {
+    if (x === 1n) { assert(checkSig(s1, this.owner)); } else { assert(checkSig(s2, this.owner)); }
+    assert(checkPreimage(pre));
+    assert(checkSig(s3, this.owner));
+  }`),
+    expected: [['spend', 's1', -1], ['spend', 's2', -1], ['spend', 's3', 0], ['spend', 'pre', 0]],
+  },
+  {
+    // The same with one check of a signature picked by the branch.
+    name: 'PickThenAfter',
+    source: contract('PickThenAfter', `  public spend(x: bigint, s1: Sig, s2: Sig, s3: Sig, pre: SigHashPreimage) {
+    let s = s1;
+    if (x === 1n) { s = s2; }
+    assert(checkSig(s, this.owner));
+    assert(checkPreimage(pre));
+    assert(checkSig(s3, this.owner));
+  }`),
+    expected: [['spend', 's1', -1], ['spend', 's2', -1], ['spend', 's3', 0], ['spend', 'pre', 0]],
   },
   {
     name: 'IfSameSide',

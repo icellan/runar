@@ -7,8 +7,9 @@
 //! Proves: Rust builds the same prepared tx, sighash and broadcast tx as TS,
 //! through `call` and through `prepare_call` + `finalize_call`; refuses with the
 //! same text, broadcasting nothing, when no single digest covers the params;
-//! and still returns the old sighash for an artifact without the field. Does
-//! not prove: acceptance by a node.
+//! still returns the old sighash for an artifact without the field; and behaves
+//! as before the field for a method whose script part depends on the branch
+//! taken. Does not prove: acceptance by a node.
 
 use std::collections::HashMap;
 
@@ -50,14 +51,18 @@ fn f0204_matches_the_shared_vector() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/sdk-call/script-code-params.json");
     let vector: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = vector["cases"].as_object().unwrap();
-    assert_eq!(cases.len(), 15);
+    assert_eq!(cases.len(), 25);
     for (name, case) in cases {
         let method = case["method"].as_str().unwrap();
         let args: Vec<SdkValue> = case["args"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|a| a.as_i64().map_or(SdkValue::Auto, SdkValue::Int))
+            .map(|a| match a {
+                Value::Null => SdkValue::Auto,
+                Value::String(hex) => SdkValue::Bytes(hex.clone()),
+                _ => SdkValue::Int(a.as_i64().unwrap()),
+            })
             .collect();
         let options = case["terminalOutputs"].as_array().map(|outs| CallOptions {
             terminal_outputs: Some(
@@ -91,15 +96,28 @@ fn f0204_matches_the_shared_vector() {
             continue;
         }
         let broadcast = [text(&case["broadcastTxHex"])];
+        // A branch-dependent method: `call` signs the whole script and
+        // `prepare_call` returns the digest of the part after the separator.
+        let accepted = case["accepted"].as_str();
         called.unwrap_or_else(|e| panic!("{name}: call: {e}"));
-        assert_eq!(provider.get_broadcasted_txs(), &broadcast, "{name}: call");
+        let sent = provider.get_broadcasted_txs();
+        if accepted == Some("afterSeparator") {
+            // The MockProvider reports these inputs as unvalidatable, so a
+            // signature the script refuses shows only in the bytes.
+            assert_ne!(sent, &broadcast, "{name}: call");
+            assert!(sent[0].contains(&text(&case["wholeScript"]["signature"])), "{name}: call");
+        } else {
+            assert_eq!(sent, &broadcast, "{name}: call");
+        }
 
         let prepared = prepared.unwrap_or_else(|e| panic!("{name}: prepare_call: {e}"));
         assert_eq!(prepared.tx_hex, text(&case["preparedTxHex"]), "{name}");
         let mut signatures = HashMap::new();
         for &i in &prepared.sig_indices {
-            assert_eq!(prepared.sighash, text(&case["sighash"]), "{name}");
-            signatures.insert(i, text(&case["signature"]));
+            let returned = if accepted.is_some() { &case["afterSeparator"] } else { case };
+            assert_eq!(prepared.sighash, text(&returned["sighash"]), "{name}");
+            let right = accepted.map_or(case, |part| &case[part]);
+            signatures.insert(i, text(&right["signature"]));
         }
         c2.finalize_call(&prepared, &signatures, &mut provider2).unwrap();
         assert_eq!(provider2.get_broadcasted_txs(), &broadcast, "{name}: finalize_call");

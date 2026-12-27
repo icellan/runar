@@ -962,7 +962,8 @@ const callTxs = (c: any): unknown[] => [c.preparedTxHex, c.sighash, c.broadcastT
 const SCRIPT_CODE_PARAMS_CASES = [
   'sigFirst', 'sigFirstFunded', 'preimageFirst', 'preimageFirstFunded', 'noSeparatorMethod',
   'separatorAfterPlainMethod', 'separatorAfterPlainMethodFunded', 'secondSeparator', 'secondSeparatorFunded',
-  'signatureOnlyMethod', 'multiSigBefore', 'multiSigAfter',
+  'signatureOnlyMethod', 'multiSigBefore', 'multiSigAfter', 'branchOrders', 'branchPreimage', 'branchPreimageSig',
+  'branchSigBefore', 'branchSigAfter', 'branchOneNullSig', 'branchOneArm', 'besideBranchMethod', 'bothSidesOneSupplied',
 ];
 
 /** The recorded bytes of each vector that also carries sources or artifacts. */

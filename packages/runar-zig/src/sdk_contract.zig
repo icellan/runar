@@ -4755,12 +4755,20 @@ pub const RunarContract = struct {
     /// F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
     /// params of `param_type` share, or null when the artifact records none.
     /// Refused when they do not share one: a single digest cannot cover them.
-    fn recordedSeparator(self: *const RunarContract, method: *const types.ABIMethod, param_type: []const u8) ContractError!?i32 {
+    /// `slots` limits this to the params at these arg indices (the params the SDK
+    /// supplies itself come after the user's, so an arg index is a param index).
+    fn recordedSeparator(
+        self: *const RunarContract,
+        method: *const types.ABIMethod,
+        param_type: []const u8,
+        slots: ?[]const usize,
+    ) ContractError!?i32 {
         const entries = self.artifact.script_code_params orelse return null;
         var found: ?i32 = null;
         for (entries) |e| {
             if (!std.mem.eql(u8, e.method, method.name)) continue;
-            for (method.params) |p| {
+            for (method.params, 0..) |p, i| {
+                if (slots) |wanted| if (std.mem.indexOfScalar(usize, wanted, i) == null) continue;
                 if (!std.mem.eql(u8, p.type_name, param_type) or !std.mem.eql(u8, p.name, e.param)) continue;
                 if (e.separator == -2 or (found != null and found.? != e.separator)) {
                     errors_mod.recordNoSingleScriptCode(method.name, param_type);
@@ -4779,14 +4787,13 @@ pub const RunarContract = struct {
         sig_indices: []const usize,
         needs_preimage: bool,
     ) ContractError!void {
-        if (sig_indices.len > 0) _ = try self.recordedSeparator(method, "Sig");
-        if (needs_preimage) _ = try self.recordedSeparator(method, "SigHashPreimage");
+        if (sig_indices.len > 0) _ = try self.recordedSeparator(method, "Sig", sig_indices);
+        if (needs_preimage) _ = try self.recordedSeparator(method, "SigHashPreimage", null);
     }
 
     /// Byte offset, in the deployed script, of the separator at this position in
-    /// `code_separator_indices`; null (the whole script) for -1.
-    fn separatorOffset(self: *const RunarContract, position: i32) !?i32 {
-        if (position == -1) return null;
+    /// `code_separator_indices`.
+    fn separatorOffset(self: *const RunarContract, position: i32) !i32 {
         if (std.math.cast(usize, position)) |i| {
             if (self.code_script) |cs| {
                 const real_offsets = try findCodesepOffsets(self.allocator, cs);
@@ -4811,7 +4818,8 @@ pub const RunarContract = struct {
         legacy_subscript: []const u8,
     ) ![]const u8 {
         if (sig_indices.len == 0) return legacy_subscript;
-        const position = (try self.recordedSeparator(method, "Sig")) orelse return legacy_subscript;
+        const position = (try self.recordedSeparator(method, "Sig", sig_indices)) orelse return legacy_subscript;
+        if (position == -1) return script;
         return scriptAfterCodeSep(script, try self.separatorOffset(position));
     }
 
@@ -4826,7 +4834,7 @@ pub const RunarContract = struct {
         for (self.artifact.abi.methods) |*m| {
             if (!m.is_public) continue;
             if (public_index == method_index) {
-                if (try self.recordedSeparator(m, "SigHashPreimage")) |position| return self.separatorOffset(position);
+                if (try self.recordedSeparator(m, "SigHashPreimage", null)) |position| return try self.separatorOffset(position);
                 break;
             }
             public_index += 1;

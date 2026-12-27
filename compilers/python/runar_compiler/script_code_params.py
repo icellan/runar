@@ -11,8 +11,10 @@ from runar_compiler.ir.types import ANFBinding, ANFMethod, ANFProgram
 
 #: No OP_CODESEPARATOR ran before the check.
 WHOLE = -1
-#: Checked against more than one part of the script.
+#: Checked against more than one part of the script, whatever path a spend takes.
 UNDECIDED = -2
+#: In a value's param set: on another path the value holds none of these params.
+MAYBE = "?"
 
 _NONE: frozenset[str] = frozenset()
 
@@ -21,6 +23,15 @@ def _const_str(v) -> str | None:
     if v.const_string is not None:
         return v.const_string
     return v.raw_value if isinstance(v.raw_value, str) else None
+
+
+def _join(a: frozenset[str], b: frozenset[str]) -> frozenset[str]:
+    """What a value holds after two paths meet."""
+    return a | b if bool(a) == bool(b) else a | b | {MAYBE}
+
+
+def _last_of(body: list[ANFBinding] | None, env: dict[str, frozenset[str]]) -> frozenset[str]:
+    return env.get(body[-1].name, _NONE) if body else _NONE
 
 
 class _Walk:
@@ -35,6 +46,9 @@ class _Walk:
         self.prologue = False  # one separator at the start serves every method
         self.sites: dict[str, set[int]] = {}
         self.preimages: list[frozenset[str]] = []
+        self.type_of: dict[str, str] = {}
+        #: (kind, param or type, separator) of each check every path so far has made.
+        self.must: set[tuple[str, str, int]] = set()
 
     def has_check(self, body: list[ANFBinding] | None) -> bool:
         """Whether a body (helpers included) contains a check_preimage; also
@@ -63,6 +77,15 @@ class _Walk:
     def check(self, params: frozenset[str], state: int) -> None:
         for p in params:
             self.sites.setdefault(p, set()).add(state)
+        if MAYBE in params or state == UNDECIDED:
+            return
+        self.must |= {("type", self.type_of[p], state) for p in params}
+        if len(params) == 1:
+            self.must |= {("param", p, state) for p in params}
+
+    def conflicts(self, kind: str, name: str) -> bool:
+        """Whether every path checks this param, or this type, at two parts."""
+        return sum(1 for k, n, _ in self.must if (k, n) == (kind, name)) > 1
 
     def walk(self, body: list[ANFBinding] | None, env: dict[str, frozenset[str]], state: int) -> int:
         """Walks one body; returns the separator in force after it."""
@@ -102,17 +125,19 @@ class _Walk:
                     for p, a in zip(helper.params, v.args or [])
                 }
                 state = self.walk(helper.body, inner, state)
-                if helper.body:
-                    out = inner.get(helper.body[-1].name, _NONE)
+                out = _last_of(helper.body, inner)
             elif v.kind == "if":
                 then_env, else_env = dict(env), dict(env)
+                before_must = self.must
+                self.must = set(before_must)
                 then_state = self.walk(v.then, then_env, state)
+                after_then = self.must
+                self.must = set(before_must)
                 else_state = self.walk(v.else_, else_env, state)
                 for k in then_env.keys() | else_env.keys():
-                    env[k] = then_env.get(k, _NONE) | else_env.get(k, _NONE)
-                for arm in (v.then, v.else_):
-                    if arm:
-                        out = out | env.get(arm[-1].name, _NONE)
+                    env[k] = _join(then_env.get(k, _NONE), else_env.get(k, _NONE))
+                self.must &= after_then
+                out = _join(_last_of(v.then, then_env), _last_of(v.else_, else_env))
                 state = then_state if then_state == else_state else UNDECIDED
             elif v.kind == "loop":
                 count = v.count or 0
@@ -126,7 +151,7 @@ class _Walk:
                         before = dict(env)
                         self.walk(v.body, env, state)
                         for k, t in before.items():
-                            env[k] = env.get(k, _NONE) | t
+                            env[k] = _join(env.get(k, _NONE), t)
                         total = sum(len(t) for t in env.values())
                         if total == size:
                             break
@@ -140,21 +165,29 @@ class _Walk:
         for m in self.program.methods:
             if not m.is_public or m.name == "constructor":
                 continue
-            self.sites, self.preimages = {}, []
+            self.sites, self.preimages, self.must = {}, [], set()
+            self.type_of = {p.name: p.type for p in m.params}
             env = {f"param {p.name}": frozenset([p.name]) for p in m.params}
             self.walk(m.body, env, 0 if self.prologue else WHOLE)
             preimage_params = {p.name for p in m.params if p.type == "SigHashPreimage"}
             if any(len(t) != 1 or not t <= preimage_params for t in self.preimages):
                 continue
+            parts_of: dict[str, set[int]] = {"Sig": set(), "SigHashPreimage": set()}
+            own: list[dict] = []
+            branch_dependent = False
             for p in m.params:
                 seen = self.sites.get(p.name)
-                if not seen or p.type not in ("Sig", "SigHashPreimage"):
+                if not seen or p.type not in parts_of:
                     continue
-                entries.append({
-                    "method": m.name,
-                    "param": p.name,
-                    "separator": next(iter(seen)) if len(seen) == 1 else UNDECIDED,
-                })
+                separator = next(iter(seen)) if len(seen) == 1 else UNDECIDED
+                if UNDECIDED in seen or (len(seen) > 1 and not self.conflicts("param", p.name)):
+                    branch_dependent = True
+                parts_of[p.type].add(separator)
+                own.append({"method": m.name, "param": p.name, "separator": separator})
+            if any(len(parts) > 1 and not self.conflicts("type", t) for t, parts in parts_of.items()):
+                branch_dependent = True
+            if not branch_dependent:
+                entries.extend(own)
         return entries
 
 

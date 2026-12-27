@@ -534,7 +534,7 @@ module Runar
         needs_op_push_tx    = preimage_index >= 0 || is_stateful
         method_selector_hex = compute_method_selector(method_name, is_stateful)
         # F-0204: refuse a method no single digest covers before building anything.
-        recorded_separator(method_name, 'Sig') unless sig_indices.empty?
+        recorded_separator(method_name, 'Sig', sig_indices) unless sig_indices.empty?
         recorded_separator(method_name, 'SigHashPreimage') if needs_op_push_tx
         code_sep_idx        = get_code_sep_index(find_method_index(method_name))
 
@@ -2920,13 +2920,17 @@ module Runar
       # F-0204 / F-0250: the script_code_params separator that all of the
       # method's params of +param_type+ share, or nil when the artifact records
       # none. Raises when they do not share one: a single digest cannot cover
-      # them.
-      def recorded_separator(method_name, param_type)
+      # them. +slots+ limits this to the params at these arg indices (the params
+      # the SDK supplies itself come after the user's, so an arg index is a param
+      # index).
+      def recorded_separator(method_name, param_type, slots = nil)
         entries = @artifact.script_code_params
         method  = find_method(method_name)
         return nil if entries.nil? || method.nil?
 
-        names      = method.params.select { |p| p.type == param_type }.map(&:name)
+        names      = method.params.each_with_index
+                            .select { |p, i| p.type == param_type && (slots.nil? || slots.include?(i)) }
+                            .map { |p, _| p.name }
         separators = entries.select { |e| e['method'] == method_name && names.include?(e['param']) }
                             .map { |e| e['separator'] }.uniq
         return nil if separators.empty?
@@ -2941,10 +2945,8 @@ module Runar
       end
 
       # Byte offset, in the deployed script, of the separator at this position in
-      # code_separator_indices; -1 (the whole script) as is.
+      # code_separator_indices.
       def separator_offset(position)
-        return -1 if position == -1
-
         if position >= 0
           if @code_script.nil? || @code_script.empty?
             template = @artifact.code_separator_indices.to_a[position]
@@ -2964,8 +2966,8 @@ module Runar
       def recorded_sig_separator(method_name, sig_indices)
         return nil if sig_indices.empty?
 
-        position = recorded_separator(method_name, 'Sig')
-        position && separator_offset(position)
+        position = recorded_separator(method_name, 'Sig', sig_indices)
+        position.nil? || position == -1 ? position : separator_offset(position)
       end
 
       # Get the byte offset of the OP_CODESEPARATOR the method's covenant
