@@ -18,7 +18,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BigNumber, ECDSA, Hash, PrivateKey, Utils } from '@bsv/sdk';
+import { BigNumber, ECDSA, Hash, PrivateKey, Transaction, Utils } from '@bsv/sdk';
 import { compile } from '../../packages/runar-compiler/src/index.js';
 import { serializeArtifact } from '../../packages/runar-compiler/src/artifact/assembler.js';
 import { RunarContract, findCodesepOffsets } from '../../packages/runar-sdk/src/contract.js';
@@ -186,7 +186,7 @@ export async function buildScriptCodeVector(): Promise<Record<string, unknown>> 
       sighash: Utils.toHex(Hash.hash256(Utils.toArray(
         computeOpPushTxPreimage(tx, 0, script, contractUtxo.satoshis, undefined, 0x41).preimageHex, 'hex',
       ))),
-      signature: await signer.sign(tx.toHex(), 0, script, contractUtxo.satoshis),
+      signature: await signer.sign((tx as Transaction).toHex(), 0, script, contractUtxo.satoshis),
     });
 
     if (spec.perSig) {
