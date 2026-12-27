@@ -552,6 +552,13 @@ function parseMethods(
   const result: MethodNode[] = [];
 
   for (const method of cls.getMethods()) {
+    // As for properties. `'super'` hid from the rule on that name, and a bare
+    // super(...) dropped the method's asserts.
+    const nameKind = method.getNameNode().getKind();
+    if (nameKind !== SyntaxKind.Identifier && nameKind !== SyntaxKind.PrivateIdentifier) {
+      errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(method, file)));
+      continue;
+    }
     result.push(parseMethod(method, file, errors));
   }
 

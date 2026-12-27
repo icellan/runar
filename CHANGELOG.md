@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing, so a private helper named `super` was never run and an `assert` in it was dropped from the script without
   a message. Declaring a method of that name is now an error; rename it. A contract that called such a helper as
   `super(x)` has a locking script without the helper's checks: check outputs already locked by it.
+- **TS:** a method name that is not an identifier (`'super'`, `['super']`, `5`) is a parse error in `.runar.ts`, as it
+  was in the other six tiers. The TS compiler accepted it: a bare `super(x)` skipped the checks of a helper named
+  `'super'`, and a `public` one became a spending path.
 
 ### Compilers (all seven tiers): `checkMultiSig` checks the keys the source says
 

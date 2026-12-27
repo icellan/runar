@@ -37,6 +37,11 @@ const SENTENCE =
   "a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " +
   'the method, so the checks in it would be dropped. Rename the method';
 
+/** The Rust tier's TypeScript parser says it in its own words. */
+const NOT_AN_IDENTIFIER =
+  'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
+const RUST_NOT_AN_IDENTIFIER = 'Method must have an identifier name';
+
 let dir = '';
 let n = 0;
 beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'method-super-')); });
@@ -58,8 +63,9 @@ class P extends SmartContract {
  * `ownWords`: some tiers refuse the source earlier, with another sentence. Six
  * tiers read the `.runar.zig` constructor's `super` as a call to the method, the
  * Rust tier's Ruby parser and most Java parsers take the name for a keyword.
+ * `sentence`: the one expected instead of SENTENCE.
  */
-const CASES: { name: string; ext: string; ownWords?: boolean; text: string }[] = [
+const CASES: { name: string; ext: string; ownWords?: boolean; sentence?: string; text: string }[] = [
   { name: 'private, called bare', ext: 'ts', text: ts('private super(n: bigint) { assert(n > 5n); }', 'super(x);') },
   { name: 'private, called through this', ext: 'ts', text: ts('private super(n: bigint) { assert(n > 5n); }', 'this.super(x);') },
   { name: 'private, not called', ext: 'ts', text: ts('private super(n: bigint) { assert(n > 5n); }', '') },
@@ -67,6 +73,16 @@ const CASES: { name: string; ext: string; ownWords?: boolean; text: string }[] =
   { name: 'private with a built-in, called bare', ext: 'ts', text: ts('private super(n: bigint): bigint { return abs(n); }', 'super(x);') },
   { name: 'private with a built-in, called through this', ext: 'ts', text: ts('private super(n: bigint): bigint { return abs(n); }', 'assert(this.super(x) > 5n);') },
   { name: 'public', ext: 'ts', text: ts('public super(n: bigint) { assert(n > 5n); }', '') },
+  // A method name must be an identifier. The TS tier took the other spellings
+  // under their source text, quotes included, and dropped the assert.
+  ...["'super'", '"super"', "['super']", '[`super`]'].map((name) => ({
+    name: `private ${name}, called bare`,
+    ext: 'ts',
+    sentence: NOT_AN_IDENTIFIER,
+    text: ts(`private ${name}(n: bigint) { assert(n > 5n); }`, 'super(x);'),
+  })),
+  // It became a spending path of its own in the TS tier.
+  { name: "public 'super'", ext: 'ts', sentence: NOT_AN_IDENTIFIER, text: ts("public 'super'(n: bigint) { assert(n > 5n); }", '') },
   {
     name: 'private helper',
     ext: 'sol',
@@ -283,7 +299,8 @@ describe("a method named 'super' (seven tiers)", () => {
       const verdicts = Object.fromEntries(TIERS.map((t) => {
         const r = judge(t, file);
         if (r.verdict !== 'rejected') return [t.id, 'ACCEPTED'];
-        return [t.id, c.ownWords || flat(r.diag).includes(SENTENCE) ? 'refused' : `other diagnostic: ${r.diag.slice(-300)}`];
+        const sentence = c.sentence === NOT_AN_IDENTIFIER && t.id === 'rust' ? RUST_NOT_AN_IDENTIFIER : c.sentence ?? SENTENCE;
+        return [t.id, c.ownWords || flat(r.diag).includes(sentence) ? 'refused' : `other diagnostic: ${r.diag.slice(-300)}`];
       }));
       expect(verdicts).toEqual(all('refused'));
     }, 900_000);

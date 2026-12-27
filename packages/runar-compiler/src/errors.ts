@@ -222,7 +222,7 @@ export function staticFieldMessage(name: string): string {
 }
 
 /**
- * F-0176: a .runar.ts property whose name is not an identifier (a quoted,
+ * F-0176: a .runar.ts property or method whose name is not an identifier (a quoted,
  * numeric or computed name). The TS and Go tiers used to take `'count'` for a
  * second state field (TS) or drop it (Go); the other five refused it, each in
  * its own words. Shared wording, all seven tiers.
