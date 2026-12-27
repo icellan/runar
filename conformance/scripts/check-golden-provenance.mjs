@@ -209,6 +209,10 @@ const VALID_REVIEW_STATUS = new Set(['reviewed']);
 // patterns make that marking BLOCKING instead of decorative.
 const UNREVIEWED_REVIEWER_RE = /^unreviewed\s*:/i;
 const UNREVIEWED_STATUS = 'unreviewed';
+// `"review-status": "reviewed"` beside a `reviewer` that says the review is still to
+// come ("independent review pending") claims both; three entries did in 2026-12.
+const REVIEW_OUTSTANDING_RE =
+  /\bunreviewed\b|\bnot (yet )?(been )?reviewed\b|\breview\b[^;.]{0,40}\b(pending|outstanding)\b|\b(pending|outstanding|awaiting)\b[^;.]{0,40}\breview\b/i;
 
 const ALLOWLIST_REL = 'conformance/golden-provenance-allowlist.json';
 
@@ -299,6 +303,12 @@ function entryProblems(entry) {
         'NOBODY has checked this golden, so it cannot be the independent justification for it. ' +
         'Review the bytes, name the oracle you actually ran in "reason", and replace "reviewer" ' +
         'with a real sign-off plus "review-status": "reviewed"',
+    );
+  } else if (REVIEW_OUTSTANDING_RE.test(entry.reviewer)) {
+    problems.push(
+      `"reviewer" says that the review is outstanding ("${entry.reviewer.trim()}") — ` +
+        'an entry is a record of a review that happened. Name the review, or drop the entry so ' +
+        'the golden fails the gate honestly',
     );
   }
   const status = entry['review-status'];
@@ -780,6 +790,32 @@ function selfTest() {
     record('b1-status-typo) unrecognised review-status value', true,
       r.unjustified.length > 0 || r.badEntries.length > 0,
       r.badEntries.map((b) => b.problems[0].split(' (')[0]).join(','));
+  }
+
+  // (b1-review-pending) `reviewed`, but the `reviewer` text says that the review has
+  //   not happened → REJECT.
+  for (const reviewer of [
+    'fix-session: demo; independent review pending',
+    'gh:somebody (pending review)',
+    'fix-session: demo; review by X still outstanding',
+    'fix-session: demo; awaiting independent review',
+    'fix-session: demo; not yet reviewed',
+    'gh:somebody, unreviewed',
+  ]) {
+    writeAllowlist([
+      {
+        path: goldenRel,
+        sha256: goldenHash,
+        'verified-against': 'differential-oracle',
+        reason: 'demo: bytes re-derived and confirmed by the differential oracle',
+        reviewer,
+        'review-status': 'reviewed',
+      },
+    ]);
+    const r = checkProvenance({ changedFiles: [goldenRel], root: tmp });
+    record(`b1-review-pending) review-status "reviewed", reviewer "${reviewer}"`, true,
+      r.unjustified.length > 0 || r.badEntries.length > 0,
+      r.badEntries.map((b) => b.problems[0].split(' —')[0]).join(','));
   }
 
   // (b1-reviewed) the same entry, actually signed off → PASS.
