@@ -1044,11 +1044,14 @@ class RunarContract:
         method_index = self._find_method_index(method_name)
         if sig_indices:
             self._recorded_separator(method_index, 'Sig', sig_indices)
-        if needs_op_push_tx:
-            self._recorded_separator(method_index, 'SigHashPreimage')
 
-        # Compute code separator index for this method
-        code_sep_idx = self._get_code_sep_index(method_index)
+        # Compute code separator index for this method. A preimage the caller
+        # supplied needs no lookup. A contract with state fields takes none from
+        # the caller: the SDK supplies them all.
+        preimage_slots = None if is_stateful else [
+            i for i, p in enumerate(user_params) if p.type == 'SigHashPreimage' and args[i] is None
+        ]
+        code_sep_idx = self._get_code_sep_index(method_index, preimage_slots)
         recorded_sig_sep = self._recorded_sig_separator(method_index, sig_indices)
         # The part an extra contract input's Sigs cover.
         extra_sig_sep_idx = code_sep_idx if recorded_sig_sep is None else recorded_sig_sep
@@ -1085,7 +1088,7 @@ class RunarContract:
                 method_name, resolved_args, signer, opts,
                 is_stateful, parent_stateful, needs_op_push_tx, method_needs_change,
                 method_uses_code_part,
-                sig_indices, prevouts_indices, preimage_index,
+                sig_indices, prevouts_indices, preimage_index, preimage_slots,
                 method_selector_hex, change_pkh_hex, contract_utxo, witness_hex,
             )
 
@@ -1238,7 +1241,7 @@ class RunarContract:
                 # -- BIP-143's scriptCode carries the `OP_RETURN <state>` tail.
                 utxo_script_hex = contract_utxo.script
                 method_index = self._find_method_index(method_name)
-                code_sep_idx = self._get_code_sep_index(method_index)
+                code_sep_idx = self._get_code_sep_index(method_index, preimage_slots)
                 script_code_body = (
                     utxo_script_hex[(code_sep_idx + 1) * 2:] if code_sep_idx >= 0 else utxo_script_hex
                 )
@@ -2396,6 +2399,7 @@ class RunarContract:
         sig_indices: list[int],
         prevouts_indices: list[int],
         preimage_index: int,
+        preimage_slots: list[int] | None,
         method_selector_hex: str,
         change_pkh_hex: str,
         contract_utxo: Utxo,
@@ -2497,7 +2501,7 @@ class RunarContract:
         term_tx = build_terminal_tx(term_unlock_script)
         final_preimage = ''
 
-        term_code_sep_idx = self._get_code_sep_index(self._find_method_index(method_name))
+        term_code_sep_idx = self._get_code_sep_index(self._find_method_index(method_name), preimage_slots)
         recorded_sig_sep = self._recorded_sig_separator(self._find_method_index(method_name), sig_indices)
         # Issue #123: terminal preimages also honour the declared @sighash mode.
         term_sig_hash_type = self._method_sig_hash_type(method_name)
@@ -2744,14 +2748,14 @@ class RunarContract:
         position = self._recorded_separator(method_index, 'Sig', sig_indices)
         return position if position is None or position == -1 else self._separator_offset(position)
 
-    def _get_code_sep_index(self, method_index: int) -> int:
+    def _get_code_sep_index(self, method_index: int, preimage_slots: list[int] | None = None) -> int:
         """Get the byte offset of the OP_CODESEPARATOR the method's covenant
         preimage starts after, or -1 if none.
 
         F-0250: the artifact's ``script_code_params`` names it. The lookup by
         method index below is for artifacts without that field:
         ``code_separator_indices`` has one entry per emitted separator, not one
-        per method.
+        per method. ``preimage_slots``: see ``_recorded_separator``.
 
         When ``_code_script`` is set (the contract is loaded from chain, or the
         deploy script has already been built from real constructor args), walk
@@ -2767,7 +2771,7 @@ class RunarContract:
         Falls back to the legacy template-adjusted offset for synthetic /
         unit-test paths that have no ``_code_script`` available.
         """
-        recorded = self._recorded_separator(method_index, 'SigHashPreimage')
+        recorded = self._recorded_separator(method_index, 'SigHashPreimage', preimage_slots)
         if recorded is not None:
             return self._separator_offset(recorded)
         if self._code_script:

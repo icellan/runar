@@ -739,6 +739,13 @@ The fields a signing UI reads on `PreparedCall`:
 | `sighashes` | one 32-byte BIP-143 digest per `Sig` placeholder, hex (64 characters) |
 | `sig_indices` | for each entry of `sighashes`, the index of the matching `Sig` among the method's user-visible arguments |
 
+The digest covers the part of the locking script the method checks the `Sig`
+against, which the compiler records in the artifact's `scriptCodeParams`. A call
+whose SDK-signed `Sig` params are checked against more than one part is refused
+before anything is built. When the part depends on which branch runs, the
+compiler records nothing for the method, and the SDK behaves as it does for an
+artifact without the field: a stateless method is signed over the whole script.
+
 The remaining fields are opaque state `finalizeCall` consumes. Call
 `prepared.deinit(allocator)` when done.
 
@@ -1510,6 +1517,8 @@ pub const ContractError = error{
     // `_changePKH` or `_changeAmount` param; no SDK builds a valid spend of it
     StatelessChangeParamsUnsupported,
     SingleContinuationMergeUnsupported,
+    NoSingleScriptCode, // no single digest covers the params the SDK signs; text in lastScriptCodeMessage()
+    CodeSeparatorNotFound, // scriptCodeParams names a separator the script does not have; same text
     ChangeAddressMismatch,
     LateArgIndexOutOfRange,
     LateArgSigSlot,
@@ -2230,7 +2239,7 @@ failure modes without a catch-all.
 |-----------|--------|----------|
 | `ProviderError` | [src/sdk_provider.zig](src/sdk_provider.zig) | `NotFound`, `BroadcastFailed`, `NetworkError`, `OutOfMemory` |
 | `SignerError` | [src/sdk_signer.zig](src/sdk_signer.zig) | `InvalidKey`, `SigningFailed`, `OutOfMemory`, `InvalidEncoding`, `InvalidLength`, `InvalidTransaction` |
-| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `StatelessChangeParamsUnsupported`, `SingleContinuationMergeUnsupported`, `ChangeAddressMismatch`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported`, `TerminalContinuationOptionsUnsupported` |
+| `ContractError` | [src/sdk_contract.zig](src/sdk_contract.zig) | `NotDeployed`, `UnseedableStateField`, `MethodNotFound`, `ArgCountMismatch`, `InvalidConstructorArg`, `InvalidMethodArg`, `NoProviderOrSigner`, `DeployFailed`, `CallFailed`, `OutOfMemory`, `InsufficientFunds`, `SignatureCountMismatch`, `RawOutputLayoutUnsupported`, `TerminalAdditionalContractInputsUnsupported`, `AdditionalContractInputsUnsupported`, `StatelessChangeParamsUnsupported`, `SingleContinuationMergeUnsupported`, `NoSingleScriptCode`, `CodeSeparatorNotFound`, `ChangeAddressMismatch`, `LateArgIndexOutOfRange`, `LateArgSigSlot`, `LateArgNotByteString`, `LateArgNotHex`, `LateArgNoPlaceholder`, `LateArgLengthMismatch`, `LateArgDuplicateIndex`, `PrepareCallExtraOutputsUnsupported`, `TerminalContinuationOptionsUnsupported` |
 | `OpPushTxError` | [src/sdk_oppushtx.zig](src/sdk_oppushtx.zig) | `InvalidKey`, `InvalidTransaction`, `SigningFailed`, `InvalidEncoding`, `OutOfMemory` |
 | `WalletError` | [src/sdk_wallet.zig](src/sdk_wallet.zig) | `WalletUnavailable`, `ActionFailed`, `SigningFailed`, `KeyDerivationFailed`, `InsufficientFunds`, `OutOfMemory`, `InvalidOutpoint` |
 | `DeployError` | [src/sdk_deploy.zig](src/sdk_deploy.zig) | `InsufficientFunds`, `NoUtxos`, `InvalidScript`, `OutOfMemory`, `BuildFailed` |

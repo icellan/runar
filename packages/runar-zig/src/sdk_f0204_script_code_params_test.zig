@@ -89,7 +89,7 @@ test "F-0204: every case of the shared vector" {
     );
     const vector = (try std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{})).object;
     const cases = vector.get("cases").?.object;
-    try std.testing.expectEqual(@as(usize, 25), cases.count());
+    try std.testing.expectEqual(@as(usize, 30), cases.count());
 
     for (cases.keys(), cases.values()) |name, value| {
         const case = value.object;
@@ -121,8 +121,15 @@ test "F-0204: every case of the shared vector" {
         try r.init(arena, vector, case, true);
         defer r.deinit();
 
-        if (case.get("refused")) |text| {
-            const refusal: anyerror = if (std.mem.startsWith(u8, name, "bothSides"))
+        // Zig supplies every preimage param itself, whatever the caller passed.
+        const refused = if (std.mem.eql(u8, name, "missingSeparatorPreimageSupplied"))
+            cases.get("missingSeparator").?.object.get("refused")
+        else if (std.mem.eql(u8, case.get("contract").?.string, "TwoPreimages"))
+            cases.get("bothPreimagesNull").?.object.get("refused")
+        else
+            case.get("refused");
+        if (refused) |text| {
+            const refusal: anyerror = if (std.mem.indexOf(u8, text.string, "more than one part") != null)
                 error.NoSingleScriptCode
             else
                 error.CodeSeparatorNotFound;

@@ -535,8 +535,12 @@ module Runar
         method_selector_hex = compute_method_selector(method_name, is_stateful)
         # F-0204: refuse a method no single digest covers before building anything.
         recorded_separator(method_name, 'Sig', sig_indices) unless sig_indices.empty?
-        recorded_separator(method_name, 'SigHashPreimage') if needs_op_push_tx
-        code_sep_idx        = get_code_sep_index(find_method_index(method_name))
+        # A preimage the caller supplied needs no lookup. A contract with state
+        # fields takes none from the caller: the SDK supplies them all.
+        preimage_slots = unless is_stateful
+                           user_params.each_index.select { |i| user_params[i].type == 'SigHashPreimage' && args[i].nil? }
+                         end
+        code_sep_idx        = get_code_sep_index(find_method_index(method_name), preimage_slots)
 
         change_pkh_hex = compute_change_pkh(signer, is_stateful, method_needs_change, opts)
 
@@ -598,7 +602,7 @@ module Runar
           # primary input's preimage signs), not the bare codePart --
           # BIP-143's scriptCode carries the +OP_RETURN <state>+ tail too.
           utxo_script_hex = contract_utxo.script
-          code_sep_idx = get_code_sep_index(find_method_index(method_name))
+          code_sep_idx = get_code_sep_index(find_method_index(method_name), preimage_slots)
           script_code_body = code_sep_idx >= 0 ? utxo_script_hex[(code_sep_idx + 1) * 2..] : utxo_script_hex
           # D12 D2: the real outpoint / nLockTime / input-0 nSequence of the
           # transaction this call builds, instead of the historical dummies
@@ -2989,9 +2993,9 @@ module Runar
       #
       # Falls back to the legacy template-adjusted offset for synthetic /
       # unit-test paths that have no @code_script available.
-      def get_code_sep_index(method_index)
+      def get_code_sep_index(method_index, preimage_slots = nil)
         method   = get_public_methods[method_index]
-        recorded = method && recorded_separator(method.name, 'SigHashPreimage')
+        recorded = method && recorded_separator(method.name, 'SigHashPreimage', preimage_slots)
         return separator_offset(recorded) if recorded
 
         unless @code_script.nil? || @code_script.empty?

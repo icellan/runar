@@ -61,8 +61,8 @@ def _cases(key):
     return [n for n, c in VECTOR['cases'].items() if key(c)]
 
 
-def test_the_vector_holds_twenty_five_cases():
-    assert len(VECTOR['cases']) == 25
+def test_the_vector_holds_thirty_cases():
+    assert len(VECTOR['cases']) == 30
 
 
 @pytest.mark.parametrize('name', _cases(lambda c: 'refused' not in c and 'accepted' not in c))

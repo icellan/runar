@@ -185,6 +185,11 @@ export const SCRIPT_CODE_SHAPES: ScriptCodeShape[] = [
     expected: [['twice', 'sig', 1], ['twice', 'txPreimage', -2], ['once', 'sig', 2], ['once', 'txPreimage', 2]],
   },
   {
+    name: 'TwoPreimages',
+    source: contract('TwoPreimages', '  public spend(a: SigHashPreimage, b: SigHashPreimage) { assert(checkPreimage(a)); assert(checkPreimage(b)); }'),
+    expected: [['spend', 'a', 0], ['spend', 'b', 1]],
+  },
+  {
     name: 'LoopBefore',
     source: contract('LoopBefore', `  public spend(${S}) {
     let n = 0n;

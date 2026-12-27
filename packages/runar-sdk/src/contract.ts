@@ -1306,7 +1306,11 @@ export class RunarContract {
 
     // F-0204: refuse a method no single digest covers before building anything.
     if (sigIndices.length > 0) this.recordedSeparator(methodIndex, 'Sig', sigIndices);
-    if (preimageIndex >= 0 || isStateful) this.recordedSeparator(methodIndex, 'SigHashPreimage');
+    // A preimage the caller supplied needs no lookup. A contract with state
+    // fields takes none from the caller: the SDK supplies them all.
+    const preimageSlots = isStateful ? undefined
+      : userParams.flatMap((p, i) => (p.type === 'SigHashPreimage' && args[i] === null ? [i] : []));
+    this.recordedSeparator(methodIndex, 'SigHashPreimage', preimageSlots);
 
     // Compute change PKH for stateful methods that need it
     let changePKHHex = '';
@@ -1406,7 +1410,7 @@ export class RunarContract {
         const buildUnlock = (tx: BsvTransaction): { unlock: string; preimage: string } => {
           // N-253: preimage only -- the stateful unlock carries no OP_PUSH_TX signature.
           const { preimageHex: preimage } = this.computeOpPushTxPreimageWithCodeSep(
-            tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+            tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
           );
           let argsHex = '';
           for (const arg of resolvedArgs) argsHex += encodeArg(arg);
@@ -1436,7 +1440,7 @@ export class RunarContract {
         // N-433: preimage only -- buildStatefulPrefix ignores the signature.
         if (needsOpPushTx) {
           const { preimageHex } = this.computeOpPushTxPreimageWithCodeSep(
-            termTx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+            termTx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
           );
           resolvedArgs[preimageIndex] = preimageHex;
         }
@@ -1447,7 +1451,7 @@ export class RunarContract {
           termTx.inputs[0]!.unlockingScript = UnlockingScript.fromHex(realUnlock);
           invalidateTxCache(termTx);
           const { preimageHex: finalPre } = this.computeOpPushTxPreimageWithCodeSep(
-            termTx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+            termTx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
           );
           resolvedArgs[preimageIndex] = finalPre;
           finalPreimage = finalPre;
@@ -1513,7 +1517,7 @@ export class RunarContract {
       // Compute sighash from preimage (C19: the true BIP-143 digest external
       // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
       const sighash = this.userSigDigest(
-        finalPreimage, termTx, contractUtxo, methodIndex, sigIndices, parentStateful,
+        finalPreimage, termTx, contractUtxo, methodIndex, sigIndices, parentStateful, preimageSlots,
       );
 
       return {
@@ -1650,7 +1654,7 @@ export class RunarContract {
         // N-189: trim the SPENT UTXO's locking script (the subscript the
         // primary input's preimage signs), not the bare codePart — BIP-143's
         // scriptCode carries the `OP_RETURN <state>` tail too.
-        const scriptCodeHex = this.covenantSubscript(contractUtxo.script, methodIndex);
+        const scriptCodeHex = this.covenantSubscript(contractUtxo.script, methodIndex, preimageSlots);
         const { state: computed, dataOutputs: anfDataOutputs, outputs: anfOutputs } = computeNewStateAndDataOutputs(
           this.artifact.anf, methodName, flatState, interpArgs,
           flatCtorArgs,
@@ -2082,7 +2086,7 @@ export class RunarContract {
       ): Promise<{ unlock: string; preimage: string }> => {
         // N-253: preimage only -- the stateful unlock carries no OP_PUSH_TX signature.
         const { preimageHex: preimage } = this.computeOpPushTxPreimageWithCodeSep(
-          currentTx, inputIdx, subscript, sats, methodIndex,
+          currentTx, inputIdx, subscript, sats, methodIndex, preimageSlots,
         );
         const baseArgs = argsOverride ?? resolvedArgs;
         const inputArgs = [...baseArgs];
@@ -2232,7 +2236,7 @@ export class RunarContract {
       // N-433: preimage only -- buildStatefulPrefix ignores the signature.
       if (needsOpPushTx) {
         const { preimageHex } = this.computeOpPushTxPreimageWithCodeSep(
-          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
         );
         resolvedArgs[preimageIndex] = preimageHex;
       }
@@ -2243,7 +2247,7 @@ export class RunarContract {
         tx.inputs[0]!.unlockingScript = UnlockingScript.fromHex(realUnlockingScript);
         invalidateTxCache(tx);
         const { preimageHex: finalPre } = this.computeOpPushTxPreimageWithCodeSep(
-          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
         );
         resolvedArgs[preimageIndex] = finalPre;
         finalPreimage = finalPre;
@@ -2266,7 +2270,7 @@ export class RunarContract {
           const mu = extraContractUtxos[i]!;
           const inputArgs = [...(resolvedPerInputArgs?.[i] ?? resolvedArgs)];
           const { preimageHex: extraPre } = this.computeOpPushTxPreimageWithCodeSep(
-            currentTx, i + 1, mu.script, mu.satoshis, methodIndex,
+            currentTx, i + 1, mu.script, mu.satoshis, methodIndex, preimageSlots,
           );
           const currentHex = currentTx.toHex();
           const slots = extraSigIndices[i] ?? sigIndices;
@@ -2343,7 +2347,7 @@ export class RunarContract {
         tx.inputs[0]!.unlockingScript = UnlockingScript.fromHex(realUnlockingScript);
         invalidateTxCache(tx);
         const { preimageHex: rebuiltPre } = this.computeOpPushTxPreimageWithCodeSep(
-          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex,
+          tx, 0, contractUtxo.script, contractUtxo.satoshis, methodIndex, preimageSlots,
         );
         resolvedArgs[preimageIndex] = rebuiltPre;
         finalPreimage = rebuiltPre;
@@ -2367,7 +2371,7 @@ export class RunarContract {
     // Compute sighash from preimage (C19: the true BIP-143 digest external
     // signers must ECDSA-sign — hash256(preimage), not sha256(preimage)).
     const sighash = this.userSigDigest(
-      finalPreimage, tx, contractUtxo, methodIndex, sigIndices, parentStateful,
+      finalPreimage, tx, contractUtxo, methodIndex, sigIndices, parentStateful, preimageSlots,
     );
 
     return {
@@ -3091,8 +3095,8 @@ export class RunarContract {
    *
    * @internal
    */
-  covenantSubscript(fullScript: string, methodIndex?: number): string {
-    const separator = this.recordedSeparator(methodIndex, 'SigHashPreimage');
+  covenantSubscript(fullScript: string, methodIndex?: number, preimageSlots?: readonly number[]): string {
+    const separator = this.recordedSeparator(methodIndex, 'SigHashPreimage', preimageSlots);
     if (separator === undefined) return this.subscriptByMethodIndex(fullScript, methodIndex);
     return fullScript.slice((this.separatorOffset(separator) + 1) * 2);
   }
@@ -3199,8 +3203,9 @@ export class RunarContract {
     subscript: string,
     satoshis: number,
     methodIndex?: number,
+    preimageSlots?: readonly number[],
   ): { sigHex: string; preimageHex: string } {
-    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex);
+    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex, preimageSlots);
     return computeOpPushTx(
       tx, inputIndex, subscript, satoshis,
       codeSepIdx,
@@ -3220,8 +3225,9 @@ export class RunarContract {
     subscript: string,
     satoshis: number,
     methodIndex?: number,
+    preimageSlots?: readonly number[],
   ): { preimageHex: string } {
-    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex);
+    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex, preimageSlots);
     return computeOpPushTxPreimage(
       tx, inputIndex, subscript, satoshis,
       codeSepIdx,
@@ -3244,6 +3250,7 @@ export class RunarContract {
     methodIndex: number,
     sigIndices: readonly number[] = [],
     parentStateful = false,
+    preimageSlots?: readonly number[],
   ): string {
     // F-0204: the compiler recorded which part these Sigs cover.
     if (sigIndices.length > 0 && this.recordedSeparator(methodIndex, 'Sig', sigIndices) !== undefined) {
@@ -3268,17 +3275,17 @@ export class RunarContract {
       const sub = parentStateful ? this.getSubscriptForSigning(utxo.script, methodIndex) : utxo.script;
       return computeBip143Sighash(computeOpPushTxPreimage(tx, 0, sub, utxo.satoshis, undefined, 0x41).preimageHex);
     }
-    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex);
+    const { codeSepIdx, sigHashType } = this.resolveOpPushTxParams(methodIndex, preimageSlots);
     if (sigHashType === 0x41) return computeBip143Sighash(covenantPreimage);
     const { preimageHex } = computeOpPushTxPreimage(tx, 0, utxo.script, utxo.satoshis, codeSepIdx, 0x41);
     return computeBip143Sighash(preimageHex);
   }
 
-  private resolveOpPushTxParams(methodIndex?: number): { codeSepIdx: number | undefined; sigHashType: number } {
+  private resolveOpPushTxParams(methodIndex?: number, preimageSlots?: readonly number[]): { codeSepIdx: number | undefined; sigHashType: number } {
     let codeSepIdx: number | undefined;
 
     // F-0250: the compiler recorded which separator the preimage is checked at.
-    const recorded = this.recordedSeparator(methodIndex, 'SigHashPreimage');
+    const recorded = this.recordedSeparator(methodIndex, 'SigHashPreimage', preimageSlots);
     if (recorded !== undefined) codeSepIdx = this.separatorOffset(recorded);
 
     if (codeSepIdx === undefined && this._codeScript !== null) {

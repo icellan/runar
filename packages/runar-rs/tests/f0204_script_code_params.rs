@@ -51,7 +51,7 @@ fn f0204_matches_the_shared_vector() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/sdk-call/script-code-params.json");
     let vector: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = vector["cases"].as_object().unwrap();
-    assert_eq!(cases.len(), 25);
+    assert_eq!(cases.len(), 30);
     for (name, case) in cases {
         let method = case["method"].as_str().unwrap();
         let args: Vec<SdkValue> = case["args"]

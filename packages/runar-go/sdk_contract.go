@@ -1293,13 +1293,24 @@ func (c *RunarContract) prepareCallInner(
 	}
 
 	// F-0204: refuse a method no single digest covers before building anything.
+	// A preimage the caller supplied needs no lookup. A contract with state fields
+	// takes none from the caller: the SDK supplies them all.
+	var preimageSlots []int
+	if !isStateful {
+		preimageSlots = []int{}
+		for i, param := range userParams {
+			if param.Type == "SigHashPreimage" && args[i] == nil {
+				preimageSlots = append(preimageSlots, i)
+			}
+		}
+	}
 	if len(sigIndices) > 0 {
 		if _, _, sepErr := c.recordedSeparator(methodIndex, "Sig", sigIndices); sepErr != nil {
 			return nil, sepErr
 		}
 	}
-	if needsOpPushTx {
-		position, recorded, sepErr := c.recordedSeparator(methodIndex, "SigHashPreimage", nil)
+	{
+		position, recorded, sepErr := c.recordedSeparator(methodIndex, "SigHashPreimage", preimageSlots)
 		if recorded {
 			_, sepErr = c.separatorOffset(position)
 		}
@@ -1360,7 +1371,7 @@ func (c *RunarContract) prepareCallInner(
 		return c.prepareCallTerminal(
 			methodName, resolvedArgs, signer, options,
 			isStateful, parentStateful, needsOpPushTx, methodNeedsChange, methodUsesCodePart,
-			sigIndices, prevoutsIndices, preimageIndex,
+			sigIndices, prevoutsIndices, preimageIndex, preimageSlots,
 			methodSelectorHex, changePKHHex, contractUtxo, witnessHex,
 		)
 	}
@@ -1451,7 +1462,7 @@ func (c *RunarContract) prepareCallInner(
 		// primary input's preimage signs), not the bare codePart — BIP-143's
 		// scriptCode carries the `OP_RETURN <state>` tail too.
 		scriptCodeBody := contractUtxo.Script
-		if codeSepIdx := c.getCodeSepIndex(methodIndex); codeSepIdx >= 0 {
+		if codeSepIdx := c.codeSepIndexFor(methodIndex, preimageSlots); codeSepIdx >= 0 {
 			scriptCodeBody = contractUtxo.Script[(codeSepIdx+1)*2:]
 		}
 		mockPreimage := MockPreimageAmount{
@@ -1933,7 +1944,7 @@ func (c *RunarContract) prepareCallInner(
 	}
 
 	finalPreimage := ""
-	codeSepIdx := c.getCodeSepIndex(methodIndex)
+	codeSepIdx := c.codeSepIndexFor(methodIndex, preimageSlots)
 	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(methodIndex, codeSepIdx, parentStateful, sigIndices)
 	if sepErr != nil {
 		return nil, sepErr
@@ -3343,9 +3354,15 @@ func (c *RunarContract) userSigSeparator(methodIndex, codeSepIdx int, parentStat
 // Falls back to the legacy template-adjusted offset for synthetic / unit-test
 // paths that have no codeScript available.
 func (c *RunarContract) getCodeSepIndex(methodIndex int) int {
+	return c.codeSepIndexFor(methodIndex, nil)
+}
+
+// codeSepIndexFor is getCodeSepIndex for the preimage params at preimageSlots
+// (see recordedSeparator).
+func (c *RunarContract) codeSepIndexFor(methodIndex int, preimageSlots []int) int {
 	// Call and PrepareCall have already refused a method with no single part, and
 	// a separator the script does not have.
-	if position, ok, err := c.recordedSeparator(methodIndex, "SigHashPreimage", nil); err == nil && ok {
+	if position, ok, err := c.recordedSeparator(methodIndex, "SigHashPreimage", preimageSlots); err == nil && ok {
 		if offset, offErr := c.separatorOffset(position); offErr == nil {
 			return offset
 		}
@@ -3589,6 +3606,7 @@ func (c *RunarContract) prepareCallTerminal(
 	sigIndices []int,
 	prevoutsIndices []int,
 	preimageIndex int,
+	preimageSlots []int,
 	methodSelectorHex string,
 	changePKHHex string,
 	contractUtxo UTXO,
@@ -3695,7 +3713,7 @@ func (c *RunarContract) prepareCallTerminal(
 	finalPreimage := ""
 
 	termMethodIndex := c.findMethodIndex(methodName)
-	termCodeSepIdx := c.getCodeSepIndex(termMethodIndex)
+	termCodeSepIdx := c.codeSepIndexFor(termMethodIndex, preimageSlots)
 	sigSepIdx, sigRecorded, sepErr := c.userSigSeparator(termMethodIndex, termCodeSepIdx, parentStateful, sigIndices)
 	if sepErr != nil {
 		return nil, sepErr

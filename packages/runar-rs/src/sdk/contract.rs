@@ -1150,10 +1150,15 @@ impl RunarContract {
         if !sig_indices.is_empty() {
             self.recorded_separator(self.find_method_index(method_name), "Sig", Some(&sig_indices))?;
         }
-        if needs_op_push_tx {
-            let recorded = self.recorded_separator(self.find_method_index(method_name), "SigHashPreimage", None)?;
-            recorded.map(|p| self.separator_offset(p)).transpose()?;
-        }
+        // A preimage the caller supplied needs no lookup. A contract with state
+        // fields takes none from the caller: the SDK supplies them all.
+        let null_preimages: Vec<usize> = (0..args.len())
+            .filter(|&i| user_params[i].param_type == "SigHashPreimage" && matches!(args[i], SdkValue::Auto))
+            .collect();
+        let preimage_slots = if is_stateful { None } else { Some(null_preimages.as_slice()) };
+        let recorded =
+            self.recorded_separator(self.find_method_index(method_name), "SigHashPreimage", preimage_slots)?;
+        recorded.map(|p| self.separator_offset(p)).transpose()?;
 
         // Compute method selector (needed for both terminal and non-terminal)
         let mut method_selector_hex = String::new();
@@ -1220,7 +1225,7 @@ impl RunarContract {
                 method_name, &mut resolved_args, signer,
                 options, terminal_outputs, &current_utxo,
                 is_stateful, parent_stateful, needs_op_push_tx, method_needs_change, method_uses_code_part,
-                &sig_indices, &prevouts_indices, preimage_index,
+                &sig_indices, &prevouts_indices, preimage_index, preimage_slots,
                 &method_selector_hex, &change_pkh_hex, &witness_hex,
             );
         }
@@ -1367,7 +1372,7 @@ impl RunarContract {
                 // — BIP-143's scriptCode carries the `OP_RETURN <state>` tail.
                 let utxo_script_hex = current_utxo.script.as_str();
                 let method_index = self.find_method_index(method_name);
-                let code_sep_idx = self.get_code_sep_index(method_index);
+                let code_sep_idx = self.get_code_sep_index(method_index, preimage_slots);
                 let script_code_body = if code_sep_idx >= 0 {
                     &utxo_script_hex[(code_sep_idx as usize + 1) * 2..]
                 } else {
@@ -1882,7 +1887,7 @@ impl RunarContract {
         let mut final_preimage = String::new();
 
         let method_index = self.find_method_index(method_name);
-        let code_sep_idx = self.get_code_sep_index(method_index);
+        let code_sep_idx = self.get_code_sep_index(method_index, preimage_slots);
         let recorded_sig_sep = self.recorded_sig_separator(method_index, &sig_indices)?;
         // The part an extra contract input's Sigs cover.
         let extra_sig_sep_idx = recorded_sig_sep.unwrap_or(code_sep_idx);
@@ -2626,6 +2631,7 @@ impl RunarContract {
         sig_indices: &[usize],
         _prevouts_indices: &[usize],
         preimage_index: Option<usize>,
+        preimage_slots: Option<&[usize]>,
         method_selector_hex: &str,
         change_pkh_hex: &str,
         witness_hex: &str,
@@ -2647,7 +2653,7 @@ impl RunarContract {
             ));
         }
 
-        let term_code_sep_idx = self.get_code_sep_index(self.find_method_index(method_name));
+        let term_code_sep_idx = self.get_code_sep_index(self.find_method_index(method_name), preimage_slots);
         let recorded_sig_sep = self.recorded_sig_separator(self.find_method_index(method_name), sig_indices)?;
         // Issue #123: terminal calls build the preimage under the method's mode.
         let term_sig_hash_type = self.get_sig_hash_type(self.find_method_index(method_name));
@@ -3493,10 +3499,12 @@ impl RunarContract {
     ///
     /// Falls back to the legacy template-adjusted offset for synthetic /
     /// unit-test paths that have no `code_script` available.
-    fn get_code_sep_index(&self, method_index: usize) -> i64 {
+    ///
+    /// `preimage_slots`: see [`Self::recorded_separator`].
+    fn get_code_sep_index(&self, method_index: usize, preimage_slots: Option<&[usize]>) -> i64 {
         // `prepare_call` has already refused a method with no single part, and a
         // separator the script does not have.
-        if let Ok(Some(position)) = self.recorded_separator(method_index, "SigHashPreimage", None) {
+        if let Ok(Some(position)) = self.recorded_separator(method_index, "SigHashPreimage", preimage_slots) {
             if let Ok(offset) = self.separator_offset(position) {
                 return offset;
             }
@@ -6368,10 +6376,10 @@ mod tests {
         placeholder.code_script = Some("51ab52ab".to_string());
 
         // Byte-walked offsets: method 0 -> 1, method 1 -> 3, independent of args.
-        assert_eq!(real.get_code_sep_index(0), 1);
-        assert_eq!(real.get_code_sep_index(1), 3);
-        assert_eq!(placeholder.get_code_sep_index(0), real.get_code_sep_index(0));
-        assert_eq!(placeholder.get_code_sep_index(1), real.get_code_sep_index(1));
+        assert_eq!(real.get_code_sep_index(0, None), 1);
+        assert_eq!(real.get_code_sep_index(1, None), 3);
+        assert_eq!(placeholder.get_code_sep_index(0, None), real.get_code_sep_index(0, None));
+        assert_eq!(placeholder.get_code_sep_index(1, None), real.get_code_sep_index(1, None));
     }
 
     // -----------------------------------------------------------------------
@@ -6545,7 +6553,7 @@ mod tests {
             )
         };
         let contract = RunarContract::new(artifact, vec![SdkValue::Int(1000)]);
-        let _ = contract.get_code_sep_index(0);
+        let _ = contract.get_code_sep_index(0, None);
     }
 
     /// N-075: the multi-output continuation path (`CallOptions.outputs`) built

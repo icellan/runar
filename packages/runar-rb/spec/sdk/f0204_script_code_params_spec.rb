@@ -44,8 +44,8 @@ RSpec.describe Runar::SDK::RunarContract do
     contract
   end
 
-  it 'F-0204: the vector holds twenty-five cases' do
-    expect(vector['cases'].length).to eq(25)
+  it 'F-0204: the vector holds thirty cases' do
+    expect(vector['cases'].length).to eq(30)
   end
 
   vector['cases'].each do |name, want|

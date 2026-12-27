@@ -82,15 +82,15 @@ class F0204ScriptCodeParamsTest {
     }
 
     @Test
-    void theVectorHoldsTwentyFiveCases() throws Exception {
-        assertEquals(25, Json.asObject(vector().get("cases")).size());
+    void theVectorHoldsThirtyCases() throws Exception {
+        assertEquals(30, Json.asObject(vector().get("cases")).size());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"sigFirst", "sigFirstFunded", "preimageFirst", "preimageFirstFunded", "noSeparatorMethod",
         "separatorAfterPlainMethod", "separatorAfterPlainMethodFunded", "secondSeparator", "secondSeparatorFunded",
         "signatureOnlyMethod", "multiSigBefore", "multiSigAfter", "branchPreimage", "besideBranchMethod",
-        "bothSidesOneSupplied"})
+        "bothSidesOneSupplied", "bothPreimagesSupplied", "missingSeparatorPreimageSupplied"})
     void callAndFinalizeMatchTheSharedVector(String name) throws Exception {
         load(name, true);
         PreparedCall p = prepare();
@@ -138,12 +138,27 @@ class F0204ScriptCodeParamsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"bothSides", "bothSidesFunded", "missingSeparator", "preimageWithoutSeparator"})
+    @ValueSource(strings = {"bothSides", "bothSidesFunded", "missingSeparator", "preimageWithoutSeparator",
+        "bothPreimagesNull"})
     void aCallNoSingleDigestCoversIsRefused(String name) throws Exception {
         load(name, true);
         assertEquals(want.get("refused"),
             assertThrows(IllegalArgumentException.class, this::prepare).getMessage());
         assertEquals(want.get("refused"), assertThrows(IllegalArgumentException.class,
+            () -> contract.callWithOptions(method, args, options, provider, signer)).getMessage());
+        assertEquals(List.of(), provider.getBroadcastedTxs());
+    }
+
+    /** Java replaces every preimage param of a stateless method once it supplies one, so it cannot keep the caller's. */
+    @ParameterizedTest
+    @ValueSource(strings = {"firstPreimageSupplied", "secondPreimageSupplied"})
+    void onePreimageOfTwoIsRefused(String name) throws Exception {
+        F0204ScriptCodeParamsTest bothNull = new F0204ScriptCodeParamsTest();
+        bothNull.load("bothPreimagesNull", true);
+        Object text = bothNull.want.get("refused");
+        load(name, true);
+        assertEquals(text, assertThrows(IllegalArgumentException.class, this::prepare).getMessage());
+        assertEquals(text, assertThrows(IllegalArgumentException.class,
             () -> contract.callWithOptions(method, args, options, provider, signer)).getMessage());
         assertEquals(List.of(), provider.getBroadcastedTxs());
     }

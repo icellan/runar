@@ -343,6 +343,14 @@ function checkDeclaredChange(
   return lastIsChangeToPKH;
 }
 
+/** Arg indices of the preimages the SDK supplies; undefined = all of them. */
+function nullPreimages(
+  inp: MultiContractCallInput, userParams: ReadonlyArray<{ type: string }>, isStateful: boolean,
+): number[] | undefined {
+  if (isStateful) return undefined;
+  return userParams.flatMap((p, a) => (p.type === 'SigHashPreimage' && inp.args[a] === null ? [a] : []));
+}
+
 async function unlockForInput(
   skeleton: BsvTransaction,
   inputIndex: number,
@@ -368,7 +376,7 @@ async function unlockForInput(
   // signature is derived on-chain from the preimage, so only the preimage is
   // pushed (buildStatefulPrefix pushes no signature).
   const { preimageHex } = inp.contract.computeOpPushTxPreimageWithCodeSep(
-    skeleton, inputIndex, utxo.script, utxo.satoshis, methodIndex,
+    skeleton, inputIndex, utxo.script, utxo.satoshis, methodIndex, nullPreimages(inp, userParams, isStateful),
   );
 
   // Resolve user args; sign null Sig params over the part they are checked against.
@@ -521,7 +529,8 @@ export function buildContractUnlockSkeleton(
     methodNeedsChange, methodNeedsNewAmount, methodUsesCodePart, isStateful,
   } = resolveUnlockMethod(input, label);
   const scriptHex = (input.utxo ?? input.contract.getUtxo())?.script ?? input.contract.getLockingScript();
-  const subscriptLen = input.contract.covenantSubscript(scriptHex, methodIndex).length / 2;
+  const subscriptLen = input.contract
+    .covenantSubscript(scriptHex, methodIndex, nullPreimages(input, userParams, isStateful)).length / 2;
   const varintLen = subscriptLen < 0xfd ? 1 : subscriptLen <= 0xffff ? 3 : 5;
   const preimagePlaceholder = '00'.repeat(156 + varintLen + subscriptLen);
 

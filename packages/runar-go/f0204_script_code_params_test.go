@@ -63,8 +63,8 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Cases) != 25 {
-		t.Fatalf("want 25 cases, got %d", len(v.Cases))
+	if len(v.Cases) != 30 {
+		t.Fatalf("want 30 cases, got %d", len(v.Cases))
 	}
 	for name, want := range v.Cases {
 		t.Run(name, func(t *testing.T) {
