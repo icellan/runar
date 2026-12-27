@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - other `#name` members, `static { }` blocks, index signatures and `accessor` fields;
   - a method without a body. Overload signatures are such methods; remove them;
   - decorators on the class or a member;
-  - a non-public `get`/`set` accessor or a `static` property that contains a call. Without a call it is still ignored.
+  - a non-public `get`/`set` accessor or a `static` property that may hold a check: a call, `new` or `throw`. Without
+    one it is still ignored in the TS and Go tiers. The five others also refuse some code that holds none, such as a
+    division or a template (Python, Ruby, Java, Zig), or a function that is not called (Rust).
 
 ### Compilers (all seven tiers): `checkMultiSig` checks the keys the source says
 

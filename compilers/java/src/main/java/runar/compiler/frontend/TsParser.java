@@ -207,12 +207,19 @@ public final class TsParser {
         final String value;
         final int line;
         final int col;
+        /** Whether this is a backtick literal. */
+        final boolean template;
 
         Token(int kind, String value, int line, int col) {
+            this(kind, value, line, col, false);
+        }
+
+        Token(int kind, String value, int line, int col, boolean template) {
             this.kind = kind;
             this.value = value;
             this.line = line;
             this.col = col;
+            this.template = template;
         }
     }
 
@@ -384,7 +391,7 @@ public final class TsParser {
                 } else {
                     lex.add(LexDiag.at(filename, tickLine, startCol, LexDiag.UNTERMINATED_STRING_LITERAL));
                 }
-                tokens.add(new Token(TOK_STRING, val, line, startCol));
+                tokens.add(new Token(TOK_STRING, val, line, startCol, true));
                 continue;
             }
 
@@ -1052,7 +1059,7 @@ public final class TsParser {
                 }
                 int start = pos;
                 skipAccessorRest(location, accessorName);
-                if (!visibility.equals("public") && containsCall(start)) {
+                if (!visibility.equals("public") && mayHoldCheck(start)) {
                     addError(LexDiag.at(fileName, location.line(), location.column(),
                         LexDiag.callInIgnoredMember("accessor '" + accessorName + "'")));
                 }
@@ -1107,7 +1114,7 @@ public final class TsParser {
                     initializer = parseExpression();
                 }
 
-                if (isStatic && containsCall(start)) {
+                if (isStatic && mayHoldCheck(start)) {
                     addError(LexDiag.at(fileName, location.line(), location.column(),
                         LexDiag.callInIgnoredMember("static property '" + memberName + "'")));
                 }
@@ -1280,15 +1287,38 @@ public final class TsParser {
             }
         }
 
-        /** Whether the tokens from {@code start} to the current one contain a call: {@code (} after a name, {@code )} or {@code ]}. */
-        boolean containsCall(int start) {
-            Set<String> keywords = Set.of("if", "for", "while", "switch", "catch", "return", "typeof", "void");
-            for (int i = start; i + 1 < pos; i++) {
-                Token t = tokens.get(i);
-                if (tokens.get(i + 1).kind == TOK_LPAREN && (t.kind == TOK_RPAREN || t.kind == TOK_RBRACKET
-                        || (t.kind == TOK_IDENT && !keywords.contains(t.value)))) {
+        /** The tokens after which a {@code (} groups or belongs to a statement. */
+        private static final Set<Integer> BEFORE_GROUPING = Set.of(
+            TOK_LPAREN, TOK_LBRACE, TOK_LBRACKET, TOK_SEMICOLON, TOK_COMMA, TOK_COLON, TOK_QUESTION, TOK_ARROW,
+            TOK_ASSIGN, TOK_PLUSEQ, TOK_MINUSEQ, TOK_STAREQ, TOK_PERCENTEQ,
+            TOK_EQEQ, TOK_NOTEQ, TOK_EQEQEQ, TOK_NOTEQEQ, TOK_LT, TOK_LTEQ, TOK_GTEQ, TOK_LSHIFT, TOK_PLUS,
+            TOK_MINUS, TOK_STAR, TOK_PERCENT, TOK_TILDE, TOK_AMP, TOK_PIPE, TOK_CARET, TOK_AMPAMP, TOK_PIPEPIPE);
+        private static final Set<String> BEFORE_GROUPING_WORDS =
+            Set.of("if", "for", "while", "switch", "catch", "return", "typeof", "void");
+
+        /**
+         * Whether the tokens from {@code start} to the current one are not provably
+         * free of a call, {@code new} and {@code throw}: only a {@code (} after a
+         * token no callee ends with passes. A template or a regular expression (any
+         * {@code /}) can hide a call.
+         */
+        boolean mayHoldCheck(int start) {
+            boolean grouping = true;
+            boolean typeArgs = false;
+            boolean afterDot = false;
+            for (Token t : tokens.subList(start, Math.max(start, Math.min(pos, tokens.size())))) {
+                String word = t.kind == TOK_IDENT && !afterDot ? t.value : "";
+                if ((t.kind == TOK_LPAREN && !grouping) || t.kind == TOK_SLASH || t.kind == TOK_SLASHEQ
+                        || word.equals("new") || word.equals("throw") || t.template) {
                     return true;
                 }
+                if (t.kind == TOK_GT || t.kind == TOK_RSHIFT) {
+                    grouping = !typeArgs; // `f<T>(`
+                } else if (t.kind != TOK_BANG) { // `f!(` calls, `= !(` does not
+                    grouping = BEFORE_GROUPING.contains(t.kind) || BEFORE_GROUPING_WORDS.contains(word);
+                }
+                typeArgs |= t.kind == TOK_LT || t.kind == TOK_LSHIFT;
+                afterDot = t.kind == TOK_DOT;
             }
             return false;
         }

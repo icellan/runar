@@ -405,10 +405,10 @@ pub fn char_index_positions(chars: &[char], starts: &[usize]) -> Vec<(usize, usi
 }
 
 /// Refusal of a get/set accessor or a static property of a .runar.ts contract
-/// that contains a call, and so could hold a check: it is ignored. `what`:
+/// that may hold a check (a call, throw or new): it is ignored. `what`:
 /// "accessor 'n'" or "static property 'n'". Shared wording, all seven tiers.
 pub fn call_in_ignored_member_message(what: &str) -> String {
-    format!("{} contains a call, but it is not part of the contract and never runs: a check in it would be dropped. Declare a method instead", what)
+    format!("{} may hold a check (a call, throw or new), but it is not part of the contract and never runs: the check would be dropped. Declare a method instead", what)
 }
 
 /// Refusal of a .runar.ts method declaration without `{ ... }`.

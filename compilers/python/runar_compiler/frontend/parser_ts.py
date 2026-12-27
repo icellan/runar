@@ -473,6 +473,15 @@ _TS_KEYWORD_TYPES = frozenset((
 # F-0037: type operators that precede a type inside a type argument list.
 _TS_TYPE_PREFIX_OPERATORS = frozenset(("typeof", "keyof", "readonly", "unique", "infer"))
 
+# The tokens after which a `(` groups or belongs to a statement (_may_hold_check).
+_BEFORE_GROUPING = frozenset((
+    TOK_LPAREN, TOK_LBRACE, TOK_LBRACKET, TOK_SEMICOLON, TOK_COMMA, TOK_COLON, TOK_QUESTION, TOK_ARROW,
+    TOK_ASSIGN, TOK_PLUSEQ, TOK_MINUSEQ, TOK_STAREQ, TOK_PERCENTEQ,
+    TOK_EQEQ, TOK_NOTEQ, TOK_EQEQEQ, TOK_NOTEQEQ, TOK_LT, TOK_LTEQ, TOK_GTEQ, TOK_LSHIFT,
+    TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_PERCENT, TOK_TILDE, TOK_AMP, TOK_PIPE, TOK_CARET, TOK_AMPAMP, TOK_PIPEPIPE,
+))
+_BEFORE_GROUPING_WORDS = frozenset(("if", "for", "while", "switch", "catch", "return", "typeof", "void"))
+
 _UNSUPPORTED_STATEMENT_KEYWORDS = {
     "while": "WhileStatement",
     "do": "DoStatement",
@@ -871,7 +880,7 @@ class _TsParser:
                     severity=Severity.ERROR, loc=location))
             start = self.pos
             self._skip_accessor_rest(location, accessor_name)
-            if visibility != "public" and self._contains_call(start):
+            if visibility != "public" and self._may_hold_check(start):
                 self.errors.append(Diagnostic(
                     message=call_in_ignored_member_message(f"accessor '{accessor_name}'"),
                     severity=Severity.ERROR, loc=location))
@@ -928,7 +937,7 @@ class _TsParser:
                 self.advance()  # consume '='
                 initializer = self._parse_expression()
 
-            if is_static and self._contains_call(start):
+            if is_static and self._may_hold_check(start):
                 self.errors.append(Diagnostic(
                     message=call_in_ignored_member_message(f"static property '{member_name}'"),
                     severity=Severity.ERROR, loc=location))
@@ -988,16 +997,24 @@ class _TsParser:
         self._skip_to_next_member()
         return None
 
-    def _contains_call(self, start: int) -> bool:
-        """Whether the tokens from ``start`` to the current one contain a call: ``(``
-        after a name, ``)`` or ``]``."""
-        return any(
-            self.tokens[i + 1].kind == TOK_LPAREN and (
-                tok.kind in (TOK_RPAREN, TOK_RBRACKET)
-                or (tok.kind == TOK_IDENT
-                    and tok.value not in ("if", "for", "while", "switch", "catch", "return", "typeof", "void")))
-            for i, tok in enumerate(self.tokens[start:max(start, self.pos - 1)], start)
-        )
+    def _may_hold_check(self, start: int) -> bool:
+        """Whether the tokens from ``start`` to the current one are not provably free
+        of a call, ``new`` and ``throw``: only a ``(`` after a token no callee ends
+        with passes. A template or a regular expression (any ``/``) can hide a call."""
+        grouping, type_args, after_dot = True, False, False
+        for tok in self.tokens[start:self.pos]:
+            word = tok.value if tok.kind == TOK_IDENT and not after_dot else ""
+            if (tok.kind == TOK_LPAREN and not grouping) or tok.kind in (TOK_SLASH, TOK_SLASHEQ) \
+                    or word in ("new", "throw") \
+                    or (tok.kind == TOK_STRING and self.source[tok.offset] == "`"):
+                return True
+            if tok.kind in (TOK_GT, TOK_RSHIFT):
+                grouping = not type_args  # `f<T>(`
+            elif tok.kind != TOK_BANG:  # `f!(` calls, `= !(` does not
+                grouping = tok.kind in _BEFORE_GROUPING or word in _BEFORE_GROUPING_WORDS
+            type_args = type_args or tok.kind in (TOK_LT, TOK_LSHIFT)
+            after_dot = tok.kind == TOK_DOT
+        return False
 
     def _skip_balanced(self) -> None:
         """Skip one bracket group of a get/set accessor; the current token is

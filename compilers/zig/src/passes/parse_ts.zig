@@ -901,7 +901,7 @@ const Parser = struct {
             if (is_public) self.addErrorFmt(lex_diag.PUBLIC_ACCESSOR_FMT, .{accessor_name});
             const start = self.current.start;
             self.skipAccessorRest(accessor_name);
-            if (!is_public and self.containsCall(start)) self.addErrorFmt(lex_diag.CALL_IN_IGNORED_MEMBER_FMT, .{ "accessor", accessor_name });
+            if (!is_public and self.mayHoldCheck(start)) self.addErrorFmt(lex_diag.CALL_IN_IGNORED_MEMBER_FMT, .{ "accessor", accessor_name });
             return .none;
         }
 
@@ -955,7 +955,7 @@ const Parser = struct {
                 _ = self.bump();
                 initializer = self.parseExpression();
             }
-            if (is_static and self.containsCall(start)) self.addErrorFmt(lex_diag.CALL_IN_IGNORED_MEMBER_FMT, .{ "static property", member_name });
+            if (is_static and self.mayHoldCheck(start)) self.addErrorFmt(lex_diag.CALL_IN_IGNORED_MEMBER_FMT, .{ "static property", member_name });
             self.skipSemicolons();
 
             // Not a method: keep the pre-N-050 handling of a static member
@@ -1074,19 +1074,41 @@ const Parser = struct {
         };
     }
 
-    /// Whether the source from `start` to the end of the previous token contains a
-    /// call: `(` after a name, `)` or `]`.
-    fn containsCall(self: *const Parser, start: usize) bool {
+    /// Whether the source from `start` to the end of the previous token is not
+    /// provably free of a call, `new` and `throw`: only a `(` after a token no
+    /// callee ends with passes. A template or a regular expression (any `/`) can
+    /// hide a call.
+    fn mayHoldCheck(self: *const Parser, start: usize) bool {
         if (start >= self.prev_token_end) return false;
         var tokens = Tokenizer.init(self.tokenizer.source[start..self.prev_token_end]);
-        var callable = false;
+        var grouping = true;
+        var type_args = false;
+        var after_dot = false;
         while (true) {
             const tok = tokens.next();
-            if (tok.kind == .eof) return false;
-            if (callable and tok.kind == .lparen) return true;
-            callable = tok.kind == .rparen or tok.kind == .rbracket or tok.kind == .ident and for ([_][]const u8{ "if", "for", "while", "switch", "catch", "return", "typeof", "void" }) |word| {
-                if (std.mem.eql(u8, tok.text, word)) break false;
-            } else true;
+            const word = if (tok.kind == .ident and !after_dot) tok.text else "";
+            switch (tok.kind) {
+                .eof => return false,
+                .lparen => if (!grouping) return true,
+                .slash, .slash_eq => return true,
+                .string_literal => if (tokens.source[tok.start] == '`') return true,
+                else => if (std.mem.eql(u8, word, "new") or std.mem.eql(u8, word, "throw")) return true,
+            }
+            grouping = switch (tok.kind) {
+                .bang => grouping, // `f!(` calls, `= !(` does not
+                .gt, .rshift => !type_args, // `f<T>(`
+                // zig fmt: off
+                .lparen, .lbrace, .lbracket, .semicolon, .comma, .colon, .question, .arrow,
+                .assign, .plus_eq, .minus_eq, .star_eq, .percent_eq,
+                .eqeq, .bang_eq, .eqeqeq, .bang_eqeq, .lt, .lt_eq, .gt_eq, .lshift,
+                .plus, .minus, .star, .percent, .tilde, .ampersand, .pipe, .caret, .amp_amp, .pipe_pipe => true,
+                // zig fmt: on
+                else => for ([_][]const u8{ "if", "for", "while", "switch", "catch", "return", "typeof", "void" }) |w| {
+                    if (std.mem.eql(u8, word, w)) break true;
+                } else false,
+            };
+            type_args = type_args or tok.kind == .lt or tok.kind == .lshift;
+            after_dot = tok.kind == .dot;
         }
     }
 

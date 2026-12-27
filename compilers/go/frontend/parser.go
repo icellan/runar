@@ -891,7 +891,7 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 					p.errors = append(p.errors, Diagnostic{Message: PublicAccessorMsg(name), Severity: SeverityError, Loc: &loc})
 				} else if name == "" {
 					refuse(member, NonIdentifierMemberNameMsg)
-				} else if containsCall(member) {
+				} else if mayHoldCheck(member) {
 					refuse(member, CallInIgnoredMemberMsg("accessor '"+name+"'"))
 				}
 				continue
@@ -941,20 +941,18 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 	}
 }
 
-// containsCall reports whether node is or contains a call.
-func containsCall(node *sitter.Node) bool {
-	work := []*sitter.Node{node}
-	for len(work) > 0 {
-		next := work[len(work)-1]
-		work = work[:len(work)-1]
-		if next.Type() == "call_expression" {
-			return true
+// mayHoldCheck reports whether node is or contains a call (a tagged template is
+// one), `new` or `throw`.
+func mayHoldCheck(node *sitter.Node) bool {
+	found := false
+	tsWalk(node, func(n *sitter.Node) bool {
+		switch n.Type() {
+		case "call_expression", "new_expression", "throw_statement":
+			found = true
 		}
-		for i := 0; i < int(next.ChildCount()); i++ {
-			work = append(work, next.Child(i))
-		}
-	}
-	return false
+		return !found
+	})
+	return found
 }
 
 // accessorKind returns "get" or "set" for a get/set accessor
@@ -1041,7 +1039,7 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 	// class; `this.x` does not read it). Dropped after its type is checked,
 	// as the TS reference does.
 	if isStatic {
-		if containsCall(node) {
+		if mayHoldCheck(node) {
 			loc := p.loc(node)
 			p.errors = append(p.errors, Diagnostic{Message: CallInIgnoredMemberMsg("static property '" + nameStr + "'"), Severity: SeverityError, Loc: &loc})
 		}

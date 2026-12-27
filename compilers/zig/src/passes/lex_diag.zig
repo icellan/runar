@@ -122,9 +122,9 @@ pub const MEMBER_IN_ACCESSOR_FMT = "'{s}' inside a get/set accessor starts a cla
 /// Shared wording with the six other tiers.
 pub const NON_IDENTIFIER_MEMBER_NAME = "a class member name must be an identifier: quoted, numeric and computed member names are not supported";
 
-/// A get/set accessor or a static property of a .runar.ts contract that contains a
-/// call, and so could hold a check: it is ignored. Shared wording, all seven tiers.
-pub const CALL_IN_IGNORED_MEMBER_FMT = "{s} '{s}' contains a call, but it is not part of the contract and never runs: a check in it would be dropped. Declare a method instead";
+/// A get/set accessor or a static property of a .runar.ts contract that may hold
+/// a check (a call, throw or new): it is ignored. Shared wording, all seven tiers.
+pub const CALL_IN_IGNORED_MEMBER_FMT = "{s} '{s}' may hold a check (a call, throw or new), but it is not part of the contract and never runs: the check would be dropped. Declare a method instead";
 
 /// F-0193: a .runar.ts class member of no shape the hand-written parser reads
 /// (a property, a method or the constructor).

@@ -393,7 +393,7 @@ fn parse_ts_surface(source: &str, file: &str) -> ParseResult {
     // Extract methods
     let methods = parse_methods(class, file, &mut errors, &comments, &cm);
 
-    report_dropped_members(class, &fm, source, file, &mut errors, &cm);
+    report_dropped_members(class, file, &mut errors, &cm);
 
     // N-199 (R75): a directive in the class body that no member reads.
     report_lost_directives(class, source, fm.start_pos, &comments, file, &mut errors);
@@ -733,34 +733,92 @@ fn parse_methods(
     result
 }
 
+/// Whether an ignored get/set accessor holds no check: only the node kinds listed
+/// here and in the two functions below, none of which calls anything or throws.
+/// Any other kind may hold one. Types do not run and are not read.
+fn is_check_free_accessor(f: &swc::Function) -> bool {
+    f.params.iter().all(|p| p.decorators.is_empty() && matches!(p.pat, Pat::Ident(_)))
+        && f.body.as_ref().is_none_or(|b| b.stmts.iter().all(is_check_free_stmt))
+}
+
+fn is_check_free_vars(v: &VarDecl) -> bool {
+    v.decls.iter().all(|d| matches!(d.name, Pat::Ident(_)) && d.init.as_ref().is_none_or(|e| is_check_free(e)))
+}
+
+fn is_check_free_stmt(s: &Stmt) -> bool {
+    match s {
+        Stmt::Empty(_) => true,
+        Stmt::Block(b) => b.stmts.iter().all(is_check_free_stmt),
+        Stmt::Expr(e) => is_check_free(&e.expr),
+        Stmt::Return(r) => r.arg.as_ref().is_none_or(|e| is_check_free(e)),
+        Stmt::Decl(Decl::Var(v)) => is_check_free_vars(v),
+        Stmt::If(i) => {
+            is_check_free(&i.test) && is_check_free_stmt(&i.cons) && i.alt.as_ref().is_none_or(|a| is_check_free_stmt(a))
+        }
+        Stmt::For(f) => {
+            (match &f.init {
+                None => true,
+                Some(VarDeclOrExpr::VarDecl(v)) => is_check_free_vars(v),
+                Some(VarDeclOrExpr::Expr(e)) => is_check_free(e),
+            }) && f.test.as_ref().is_none_or(|e| is_check_free(e))
+                && f.update.as_ref().is_none_or(|e| is_check_free(e))
+                && is_check_free_stmt(&f.body)
+        }
+        _ => false,
+    }
+}
+
+fn is_check_free(e: &Expr) -> bool {
+    let member = |m: &SwcMemberExpr| {
+        is_check_free(&m.obj)
+            && match &m.prop {
+                MemberProp::Computed(c) => is_check_free(&c.expr),
+                _ => true,
+            }
+    };
+    match e {
+        Expr::This(_) | Expr::Ident(_) => true,
+        Expr::Lit(l) => !matches!(l, Lit::Regex(_) | Lit::JSXText(_)),
+        Expr::Paren(p) => is_check_free(&p.expr),
+        Expr::Unary(u) => is_check_free(&u.arg),
+        Expr::Update(u) => is_check_free(&u.arg),
+        Expr::Bin(b) => is_check_free(&b.left) && is_check_free(&b.right),
+        Expr::Cond(c) => is_check_free(&c.test) && is_check_free(&c.cons) && is_check_free(&c.alt),
+        Expr::Member(m) => member(m),
+        Expr::Assign(a) => {
+            is_check_free(&a.right)
+                && match &a.left {
+                    AssignTarget::Simple(SimpleAssignTarget::Ident(_)) => true,
+                    AssignTarget::Simple(SimpleAssignTarget::Member(m)) => member(m),
+                    _ => false,
+                }
+        }
+        Expr::Array(a) => a.elems.iter().flatten().all(|el| is_check_free(&el.expr)),
+        Expr::Object(o) => o.props.iter().all(|p| match p {
+            PropOrSpread::Prop(p) => match &**p {
+                Prop::Shorthand(_) => true,
+                Prop::KeyValue(kv) => !matches!(kv.key, PropName::Computed(_)) && is_check_free(&kv.value),
+                _ => false,
+            },
+            PropOrSpread::Spread(_) => false,
+        }),
+        Expr::Tpl(t) => t.exprs.iter().all(|e| is_check_free(e)),
+        Expr::TsAs(t) => is_check_free(&t.expr),
+        Expr::TsNonNull(t) => is_check_free(&t.expr),
+        _ => false,
+    }
+}
+
 /// Refuse every class member that `parse_properties`, `parse_constructor` and
 /// `parse_methods` leave out and that could hold a check or state.
 /// `#super(n) { assert(n > 5n); }` with a bare super(x) compiled without the
 /// assert. The match has no `_` arm, so a new swc member kind does not compile.
 fn report_dropped_members(
     class: &Class,
-    fm: &Lrc<swc_common::SourceFile>,
-    source: &str,
     file: &str,
     errors: &mut Vec<Diagnostic>,
     cm: &SourceMap,
 ) {
-    // Whether the tokens in lo..hi contain a call: `(` after a name, `)` or `]`.
-    let mut tokens: Option<Vec<TokenAndSpan>> = None;
-    let mut contains_call = |lo: BytePos, hi: BytePos| {
-        let tokens = tokens.get_or_insert_with(|| ts_tokens(fm));
-        let first = tokens.partition_point(|t| t.span.lo < lo);
-        let mut callable = false;
-        for t in tokens[first..].iter().take_while(|t| t.span.lo < hi) {
-            if callable && matches!(t.token, SwcToken::LParen) {
-                return true;
-            }
-            let text = &source[(t.span.lo.0 - fm.start_pos.0) as usize..(t.span.hi.0 - fm.start_pos.0) as usize];
-            callable = text.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$' | ')' | ']'))
-                && !matches!(text, "if" | "for" | "while" | "switch" | "catch" | "return" | "typeof" | "void");
-        }
-        false
-    };
     for member in &class.body {
         let message = match member {
             ClassMember::Constructor(_) | ClassMember::Empty(_) => continue,
@@ -769,7 +827,7 @@ fn report_dropped_members(
             ClassMember::TsIndexSignature(_) => unsupported_class_member_message("index signature"),
             ClassMember::AutoAccessor(_) => unsupported_class_member_message("accessor field"),
             ClassMember::ClassProp(p) => match (&p.key, &p.value) {
-                (PropName::Ident(name), Some(v)) if p.is_static && contains_call(v.span().lo, v.span().hi) => {
+                (PropName::Ident(name), Some(v)) if p.is_static && !is_check_free(v) => {
                     call_in_ignored_member_message(&format!("static property '{}'", name.sym))
                 }
                 _ => continue,
@@ -782,7 +840,7 @@ fn report_dropped_members(
                     method_without_body_message(&name.sym)
                 }
                 _ if m.kind == MethodKind::Method || m.accessibility == Some(Accessibility::Public) => continue,
-                PropName::Ident(name) if contains_call(name.span.hi, m.span().hi) => {
+                PropName::Ident(name) if !is_check_free_accessor(&m.function) => {
                     call_in_ignored_member_message(&format!("accessor '{}'", name.sym))
                 }
                 PropName::Ident(_) => continue,

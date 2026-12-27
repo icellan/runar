@@ -281,12 +281,12 @@ final class LexDiag {
 
     /**
      * A get/set accessor or a static property of a .runar.ts contract that
-     * contains a call, and so could hold a check: it is ignored. {@code what}:
+     * may hold a check (a call, throw or new): it is ignored. {@code what}:
      * "accessor 'n'" or "static property 'n'". Shared wording, all seven tiers.
      */
     static String callInIgnoredMember(String what) {
-        return what + " contains a call, but it is not part of the contract and never runs: "
-            + "a check in it would be dropped. Declare a method instead";
+        return what + " may hold a check (a call, throw or new), but it is not part of the contract and never runs: "
+            + "the check would be dropped. Declare a method instead";
     }
 
     /**

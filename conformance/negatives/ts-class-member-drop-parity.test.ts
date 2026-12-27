@@ -19,6 +19,11 @@ import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
  * sentence a row names; and the sources in ACCEPTED compile to one script, the
  * same in every tier and the same as without the member.
  *
+ * The four hand-written parsers (Python, Zig, Ruby, Java) keep no tree of an
+ * ignored member, and Rust reads its tree against a list of call-free nodes. They
+ * refuse what they cannot prove free of a check, so they also refuse some call-free
+ * code that TS and Go ignore: UNPROVEN. No tier may compile it to another script.
+ *
  * What it does NOT prove: anything about the eight other surfaces. A get/set
  * accessor and a static property without a call are still ignored
  * (f0193-ts-class-member-skip-parity.test.ts, f0176-duplicate-declaration-parity
@@ -52,7 +57,8 @@ ${head} {
 
 const NAME = 'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
 const never = (what: string) =>
-  `${what} contains a call, but it is not part of the contract and never runs: a check in it would be dropped. ` +
+  `${what} may hold a check (a call, throw or new), but it is not part of the contract and never runs: ` +
+  'the check would be dropped. ' +
   'Declare a method instead';
 
 /** `want`: the sentence, and the tiers that give it. The others refuse the source in their own words. */
@@ -99,6 +105,20 @@ const REFUSED: { name: string; member: string; call?: string; head?: string; wan
     member: `private chk(n: bigint) { assert(n > 5n); } set k(n: bigint) { ${call}; }`,
     want: [never("accessor 'k'"), Object.keys(all(0))] as [string, string[]],
   })),
+  // Calls and checks that are not `name(`, `)(` or `](`.
+  ...[
+    'assert!(n > 5n);', 'assert<boolean>(n > 5n);', 'assert<Array<Array<boolean>>>(n > 5n);',
+    'this.catch(n);', 'this.if(n);', 'this.return(n);', 'const s = `${assert(n > 5n)}`;', 'assert`${n > 5n}`;',
+    'const r = /"/; this.chk(n); const s = /"/;', 'const r = /[/*]/;\n this.chk(n);\n const s = /[*/]/;',
+    'if (n <= 5n) { throw n; }', 'const q = new this.chk(n);', 'const q = new this.chk;',
+  ].map((body) => ({
+    name: `setter with ${body.replace(/\n/g, '')}`,
+    member: `private chk(n: bigint) { assert(n > 5n); } private set k(n: bigint) { ${body} }`,
+    want: [never("accessor 'k'"), Object.keys(all(0))] as [string, string[]],
+  })),
+  ...['assert!(false)', 'assert<boolean>(false)', '`${assert(false)}`', 'this.catch(false)', 'new assert(false)'].map((value) => ({
+    name: `static property = ${value}`, member: `static readonly n: boolean = ${value};`,
+  })),
   { name: 'static property with a call', member: 'static readonly n: boolean = assert(false);', want: [never("static property 'n'"), Object.keys(all(0))] },
 ];
 
@@ -108,6 +128,18 @@ const ACCEPTED: Record<string, string> = {
   'getter without a body': 'get n(): bigint;',
   'static property without a call': 'static readonly n: bigint = (5n + 1n) * 2n;',
   'a lone semicolon': ';',
+  'setter with grouping parentheses only':
+    'set k(v: bigint) { const a = !(v > (5n)); for (let i = (0n); i < 2n; i++) { } if (!(a) && (v !== 1n)) { return; } }',
+};
+
+/** Free of a check. A tier ignores the member or refuses it. */
+const UNPROVEN: Record<string, string> = {
+  'template without a call': 'get s(): bigint { const s = `a${this.h}`; return 1n; }',
+  'division': 'get s(): bigint { return (this.h + 1n) / 2n; }',
+  'regular expression': 'get s(): bigint { const r = /a/; return 1n; }',
+  '`<` before `> (`': 'get s(): boolean { return this.h < 9n && this.h > (5n); }',
+  'function that is not called': 'get s(): bigint { const f = (a: bigint) => a; return 1n; }',
+  'static value with a division': 'static readonly n: bigint = (5n + 1n) / 2n;',
 };
 
 describe('.runar.ts class members that a parser does not convert (seven tiers)', () => {
@@ -133,6 +165,15 @@ describe('.runar.ts class members that a parser does not convert (seven tiers)',
       const file = src(member);
       const without = compileHex(TIERS.find((t) => t.id === 'ts')!, src(''));
       expect(Object.fromEntries(TIERS.map((t) => [t.id, compileHex(t, file)]))).toEqual(all(without));
+    }, 900_000);
+  }
+
+  for (const [name, member] of Object.entries(UNPROVEN)) {
+    it(`ignored or refused: ${name}`, () => {
+      const file = src(member);
+      const without = compileHex(TIERS.find((t) => t.id === 'ts')!, src(''));
+      expect(Object.fromEntries(TIERS.map((t) =>
+        [t.id, judge(t, file).verdict === 'rejected' ? without : compileHex(t, file)]))).toEqual(all(without));
     }, 900_000);
   }
 });

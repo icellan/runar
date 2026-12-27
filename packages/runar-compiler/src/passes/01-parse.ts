@@ -484,7 +484,7 @@ function parseProperties(
     // the class, and `this.x` does not read it). It is dropped after its type
     // and initializer are checked, as the six other tiers do.
     if (prop.isStatic()) {
-      if (initExpr && (initExpr.isKind(SyntaxKind.CallExpression) || initExpr.getFirstDescendantByKind(SyntaxKind.CallExpression))) {
+      if (initExpr && mayHoldCheck(initExpr)) {
         errors.push(makeDiagnostic(callInIgnoredMemberMessage(`static property '${name}'`), 'error', locFromNode(prop, file)));
       }
       continue;
@@ -576,7 +576,7 @@ function parseMethods(
       errors.push(makeDiagnostic(publicAccessorMessage(accessor.getName()), 'error', locFromNode(accessor, file)));
     } else if (accessor.getNameNode().getKind() !== SyntaxKind.Identifier) {
       errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(accessor, file)));
-    } else if (accessor.getFirstDescendantByKind(SyntaxKind.CallExpression)) {
+    } else if (mayHoldCheck(accessor)) {
       errors.push(makeDiagnostic(callInIgnoredMemberMessage(`accessor '${accessor.getName()}'`), 'error', locFromNode(accessor, file)));
     }
   }
@@ -767,6 +767,13 @@ function reportLostDirectives(cls: ClassDeclaration, file: string, errors: Compi
   for (const { pos, directive } of lost) {
     errors.push(makeDiagnostic(lostDirectiveMessage(directive), 'error', locFromPos(text, pos, file)));
   }
+}
+
+/** Whether `node` is or contains a call, `new`, tagged template or `throw`. */
+function mayHoldCheck(node: Node): boolean {
+  return [node, ...node.getDescendants()].some((n) =>
+    n.isKind(SyntaxKind.CallExpression) || n.isKind(SyntaxKind.NewExpression) ||
+    n.isKind(SyntaxKind.TaggedTemplateExpression) || n.isKind(SyntaxKind.ThrowStatement));
 }
 
 /**

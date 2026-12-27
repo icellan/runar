@@ -247,12 +247,12 @@ export function publicAccessorMessage(name: string): string {
 
 /**
  * A get/set accessor or a static property of a .runar.ts contract is ignored, so
- * one that contains a call, and so could hold a check, is refused. `private set
+ * one that may hold a check (a call, throw or new) is refused. `private set
  * super(n) { assert(n > 5n); }` with a bare super(x) compiled without the assert.
  * `what`: "accessor 'n'" or "static property 'n'". Shared wording, all seven tiers.
  */
 export function callInIgnoredMemberMessage(what: string): string {
-  return `${what} contains a call, but it is not part of the contract and never runs: a check in it would be dropped. Declare a method instead`;
+  return `${what} may hold a check (a call, throw or new), but it is not part of the contract and never runs: the check would be dropped. Declare a method instead`;
 }
 
 /** A .runar.ts method declaration without `{ ... }` (an overload, an abstract method). */
