@@ -7139,6 +7139,9 @@ def _refuse_returned_arrays(program: ANFProgram, private_methods: dict[str, ANFM
             if value.kind == "if":
                 work.append((method, value.then, dict(results)))
                 work.append((method, value.else_, dict(results)))
+                helper = _helper_array_at_end(value, returning)
+                if helper is not None:
+                    results[b.name] = helper
             elif value.kind == "loop":
                 work.append((method, value.body, dict(results)))
             elif value.kind == "method_call":
@@ -7147,6 +7150,18 @@ def _refuse_returned_arrays(program: ANFProgram, private_methods: dict[str, ANFM
                 if value.method in private_methods and value.method not in seen:
                     seen.add(value.method)
                     work.append((value.method, private_methods[value.method].body, {}))
+
+
+def _helper_array_at_end(value: ANFValue, returning: set[str]) -> str | None:
+    """The private method whose array is the value of an arm of ``value``, as in ``c ? this.mk() : [a, b]``."""
+    work = [value]
+    while work:
+        value = work.pop()
+        if value.kind == "method_call" and value.method in returning:
+            return value.method
+        if value.kind == "if":
+            work.extend(arm[-1].value for arm in (value.else_, value.then) if arm)
+    return None
 
 
 def _ends_in_array(body: list[ANFBinding], returning: set[str]) -> bool:

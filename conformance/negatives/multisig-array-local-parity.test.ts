@@ -231,6 +231,13 @@ const ROWS: Row[] = [
     members: 'private mk(a: PubKey, b: PubKey) { assert(a !== b); return [a, b]; }',
     want: () => [12],
   },
+  {
+    // Also at the end of an arm.
+    id: 'HelperResultIgnoredInArm',
+    body: `let k = [p1, p2]; if (x > 5n) { k = [p2, p3]; this.mk(p3, p4); } else { this.mk(p3, p4); } ${C}`,
+    members: 'private mk(a: PubKey, b: PubKey) { assert(a !== b); return [a, b]; }',
+    want: (x) => x > 5n ? [23] : [12],
+  },
 ];
 
 /** What every tier emitted before the fix, fold OFF. */
@@ -342,6 +349,24 @@ const REFUSED: { id: string; body: string; members?: string; message?: string }[
     id: 'HelperResultUnread',
     body: 'const k = this.mk(); assert(x > 0n); assert(checkMultiSig([s1, s2], [p1, p2]));',
     members: 'private mk() { return [1n, 2n]; }',
+    message: RETURNED('m', 'mk'),
+  },
+  // A ternary with an arm that is a helper's array.
+  ...Object.entries({
+    HelperResultThenArm: 'x > 5n ? this.mk(p3, p4) : [p1, p2]',
+    HelperResultElseArm: 'x > 5n ? [p1, p2] : this.mk(p3, p4)',
+    HelperResultBothArms: 'x > 5n ? this.mk(p3, p4) : this.mk(p1, p2)',
+    HelperResultNestedArm: 'x > 5n ? (x > 9n ? [p1, p3] : this.mk(p3, p4)) : [p1, p2]',
+  }).map(([id, value]) => ({
+    id,
+    body: `const k = ${value}; ${C}`,
+    members: 'private mk(a: PubKey, b: PubKey) { return [a, b]; }',
+    message: RETURNED('m', 'mk'),
+  })),
+  {
+    id: 'HelperResultArmDirect',
+    body: 'assert(checkMultiSig([s1, s2], x > 5n ? this.mk(p3, p4) : [p1, p2]));',
+    members: 'private mk(a: PubKey, b: PubKey) { return [a, b]; }',
     message: RETURNED('m', 'mk'),
   },
   { id: 'TernaryDecl', body: `const k = x > 5n ? [p3, p4] : [p1, p2]; ${C}` },

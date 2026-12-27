@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Using the array a private method returns (`const k = this.keys(); checkMultiSig([s1], k)`) is refused with one
   message. It compiled only when a temporary of the caller had the name of an array in the helper. When that was
   another array than the returned one, its owners could spend and the intended ones could not. Build the array in
-  the method that uses it. A call that ignores the result still compiles to the same script.
+  the method that uses it. That includes a ternary with such a call as an arm (`c ? this.keys() : [a, b]`). A call that
+  ignores the result still compiles to the same script.
 - **Zig:** an array literal written inside an `if` arm can use a local that was read before the `if`, as in the
   other tiers.
 

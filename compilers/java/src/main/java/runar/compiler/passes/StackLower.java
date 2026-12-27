@@ -1419,6 +1419,8 @@ public final class StackLower {
                 if (v instanceof If i) {
                     work.add(new Work(next.method(), i.thenBranch(), new HashMap<>(results)));
                     work.add(new Work(next.method(), i.elseBranch(), new HashMap<>(results)));
+                    String helper = helperArrayAtEnd(v, returning);
+                    if (helper != null) results.put(b.name(), helper);
                 } else if (v instanceof Loop l) {
                     work.add(new Work(next.method(), l.body(), new HashMap<>(results)));
                 } else if (v instanceof MethodCall mc) {
@@ -1430,6 +1432,20 @@ public final class StackLower {
                 }
             }
         }
+    }
+
+    /** The private method whose array is the value of an arm of {@code value}, as in {@code c ? this.mk() : [a, b]}, or null. */
+    private static String helperArrayAtEnd(AnfValue value, Set<String> returning) {
+        List<AnfValue> work = new ArrayList<>(List.of(value));
+        while (!work.isEmpty()) {
+            AnfValue next = work.remove(work.size() - 1);
+            if (next instanceof MethodCall mc && returning.contains(mc.method())) return mc.method();
+            if (!(next instanceof If i)) continue;
+            for (List<AnfBinding> arm : List.of(i.elseBranch(), i.thenBranch())) {
+                if (!arm.isEmpty()) work.add(arm.get(arm.size() - 1).value());
+            }
+        }
+        return null;
     }
 
     /** Binding {@code i} of {@code body}, which is an arm of the binding at {@code up}. */

@@ -8558,6 +8558,9 @@ fn refuse_returned_arrays(program: &ANFProgram, private_methods: &HashMap<String
                 ANFValue::If { then, else_branch, .. } => {
                     work.push((method, then, results.clone()));
                     work.push((method, else_branch, results.clone()));
+                    if let Some(helper) = helper_array_at_end(&b.value, &returning) {
+                        results.insert(b.name.clone(), helper);
+                    }
                 }
                 ANFValue::Loop { body, .. } => work.push((method, body, results.clone())),
                 ANFValue::MethodCall { method: callee, .. } => {
@@ -8575,6 +8578,22 @@ fn refuse_returned_arrays(program: &ANFProgram, private_methods: &HashMap<String
         }
     }
     Ok(())
+}
+
+/// The private method whose array is the value of an arm of `value`, as in
+/// `c ? this.mk() : [a, b]`.
+fn helper_array_at_end<'a>(value: &'a ANFValue, returning: &HashSet<&str>) -> Option<&'a str> {
+    let mut work = vec![value];
+    while let Some(next) = work.pop() {
+        match next {
+            ANFValue::MethodCall { method, .. } if returning.contains(method.as_str()) => return Some(method),
+            ANFValue::If { then, else_branch, .. } => {
+                work.extend([else_branch, then].into_iter().filter_map(|arm| arm.last()).map(|b| &b.value));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether the last binding of `body` can be an array; `returning` are the

@@ -7247,6 +7247,9 @@ func refuseReturnedArrays(program *ir.ANFProgram, privateMethods map[string]*ir.
 			switch value.Kind {
 			case "if":
 				work = append(work, item{next.method, value.Then, maps.Clone(results)}, item{next.method, value.Else, maps.Clone(results)})
+				if helper := helperArrayAtEnd(value, returning); helper != "" {
+					results[name] = helper
+				}
 			case "loop":
 				work = append(work, item{next.method, value.Body, maps.Clone(results)})
 			case "method_call":
@@ -7260,6 +7263,28 @@ func refuseReturnedArrays(program *ir.ANFProgram, privateMethods map[string]*ir.
 			}
 		}
 	}
+}
+
+// helperArrayAtEnd returns the private method whose array is the value of an arm
+// of value, as in `c ? this.mk() : [a, b]`, or "".
+func helperArrayAtEnd(value *ir.ANFValue, returning map[string]bool) string {
+	work := []*ir.ANFValue{value}
+	for len(work) > 0 {
+		next := work[len(work)-1]
+		work = work[:len(work)-1]
+		if next.Kind == "method_call" && returning[next.Method] {
+			return next.Method
+		}
+		if next.Kind != "if" {
+			continue
+		}
+		for _, arm := range [][]ir.ANFBinding{next.Else, next.Then} {
+			if len(arm) > 0 {
+				work = append(work, &arm[len(arm)-1].Value)
+			}
+		}
+	}
+	return ""
 }
 
 // endsInArray reports whether the last binding of body can be an array;

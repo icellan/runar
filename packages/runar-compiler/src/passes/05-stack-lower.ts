@@ -7485,14 +7485,6 @@ function hexToBytes(hex: string): Uint8Array {
 export const bakedPropPushOrigin = new WeakMap<StackOp, string>();
 
 /**
- * Lower an ANF program to Stack IR.
- *
- * For each method, parameters are assumed to already be on the stack
- * (pushed by the Bitcoin VM from the scriptSig). The lowering tracks
- * named temporaries via a stack map and emits PICK/ROLL to materialise
- * values as needed.
- */
-/**
  * Refuse a method that uses the array a private method returned.
  *
  * An array has no stack slot: only the body that builds it knows the names of its
@@ -7535,6 +7527,8 @@ function refuseReturnedArrays(program: ANFProgram, privateMethods: ReadonlyMap<s
       results.delete(name);
       if (value.kind === 'if') {
         work.push({ method, body: value.then, outer: new Map(results) }, { method, body: value.else, outer: new Map(results) });
+        const helper = helperArrayAtEnd(value, returning);
+        if (helper !== undefined) results.set(name, helper);
       } else if (value.kind === 'loop') {
         work.push({ method, body: value.body, outer: new Map(results) });
       } else if (value.kind === 'method_call') {
@@ -7547,6 +7541,19 @@ function refuseReturnedArrays(program: ANFProgram, privateMethods: ReadonlyMap<s
       }
     }
   }
+}
+
+/** The private method whose array is the value of an arm of `value`, as in `c ? this.mk() : [a, b]`. */
+function helperArrayAtEnd(value: ANFValue, returning: ReadonlySet<string>): string | undefined {
+  const work = [value];
+  for (let next = work.pop(); next; next = work.pop()) {
+    if (next.kind === 'method_call' && returning.has(next.method)) return next.method;
+    if (next.kind !== 'if') continue;
+    for (const arm of [next.else, next.then]) {
+      if (arm.length > 0) work.push(arm[arm.length - 1]!.value);
+    }
+  }
+  return undefined;
 }
 
 /** Whether the last binding of `body` can be an array; `returning` are the methods that return one. */
@@ -7578,6 +7585,14 @@ function endsInArray(body: readonly ANFBinding[], returning: ReadonlySet<string>
   return false;
 }
 
+/**
+ * Lower an ANF program to Stack IR.
+ *
+ * For each method, parameters are assumed to already be on the stack
+ * (pushed by the Bitcoin VM from the scriptSig). The lowering tracks
+ * named temporaries via a stack map and emits PICK/ROLL to materialise
+ * values as needed.
+ */
 export function lowerToStack(program: ANFProgram): StackProgram {
   const methods: StackMethod[] = [];
   const privateMethods = new Map<string, ANFMethod>();

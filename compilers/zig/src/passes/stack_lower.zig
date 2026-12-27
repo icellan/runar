@@ -8038,15 +8038,6 @@ fn isSpendMethod(method: types.ANFMethod) bool {
     return method.is_public and !std.mem.eql(u8, method.name, "constructor");
 }
 
-/// Lower an ANF program to Stack IR.
-///
-/// Each public method is lowered into its own StackMethod. The multi-method
-/// dispatch table is added at emit time (in emit.zig), matching the TS
-/// reference compiler's pipeline. This keeps the dispatch-table opcodes
-/// outside the peephole optimization window so that `OP_DUP, OP_0,
-/// OP_NUMEQUAL, OP_IF, OP_DROP` dispatch entries are not folded into
-/// `OP_DUP, OP_NOT, OP_IF, OP_DROP` (which is semantically equivalent
-/// but byte-divergent from the canonical TS output).
 /// Refuse a method that uses the array a private method returned.
 ///
 /// An array has no stack slot: only the body that builds it knows the names of its
@@ -8105,6 +8096,7 @@ fn refuseReturnedArrays(allocator: Allocator, program: types.ANFProgram) !void {
                 .@"if" => |ie| {
                     try work.append(a, .{ .method = next.method, .body = ie.then, .results = try results.clone(a) });
                     try work.append(a, .{ .method = next.method, .body = ie.@"else", .results = try results.clone(a) });
+                    if (try helperArrayAtEnd(a, b.value, &returning)) |helper| try results.put(a, b.name, helper);
                 },
                 .loop => |lp| try work.append(a, .{ .method = next.method, .body = lp.body, .results = try results.clone(a) }),
                 .method_call => |mc| {
@@ -8117,6 +8109,21 @@ fn refuseReturnedArrays(allocator: Allocator, program: types.ANFProgram) !void {
             }
         }
     }
+}
+
+/// The private method whose array is the value of an arm of `value`, as in
+/// `c ? this.mk() : [a, b]`. `a` is an arena.
+fn helperArrayAtEnd(a: Allocator, value: types.ANFValue, returning: *const NameSet) Allocator.Error!?[]const u8 {
+    var work: std.ArrayListUnmanaged(types.ANFValue) = .empty;
+    try work.append(a, value);
+    while (work.pop()) |next| switch (next) {
+        .method_call => |mc| if (returning.contains(mc.method)) return mc.method,
+        .@"if" => |ie| for ([_][]const types.ANFBinding{ ie.@"else", ie.then }) |arm| {
+            if (arm.len > 0) try work.append(a, arm[arm.len - 1].value);
+        },
+        else => {},
+    };
+    return null;
 }
 
 /// Whether the last binding of `body` can be an array; `returning` are the
@@ -8177,6 +8184,15 @@ pub fn returnedArrayDiag() []const u8 {
     return returned_array_buf[0..returned_array_len];
 }
 
+/// Lower an ANF program to Stack IR.
+///
+/// Each public method is lowered into its own StackMethod. The multi-method
+/// dispatch table is added at emit time (in emit.zig), matching the TS
+/// reference compiler's pipeline. This keeps the dispatch-table opcodes
+/// outside the peephole optimization window so that `OP_DUP, OP_0,
+/// OP_NUMEQUAL, OP_IF, OP_DROP` dispatch entries are not folded into
+/// `OP_DUP, OP_NOT, OP_IF, OP_DROP` (which is semantically equivalent
+/// but byte-divergent from the canonical TS output).
 pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgram {
     try refuseReturnedArrays(allocator, program);
 

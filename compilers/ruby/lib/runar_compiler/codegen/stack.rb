@@ -6558,6 +6558,8 @@ module RunarCompiler::Codegen
         case value.kind
         when "if"
           work.push([method, value.then, results.dup], [method, value.else_, results.dup])
+          helper = _helper_array_at_end(value, returning)
+          results[b.name] = helper if helper
         when "loop"
           work.push([method, value.body, results.dup])
         when "method_call"
@@ -6570,6 +6572,22 @@ module RunarCompiler::Codegen
     end
   end
   private_class_method :_refuse_returned_arrays
+
+  # The private method whose array is the value of an arm of +value+, as in
+  # <tt>c ? this.mk() : [a, b]</tt>.
+  # @api private
+  def self._helper_array_at_end(value, returning)
+    work = [value]
+    until work.empty?
+      value = work.pop
+      return value.method if value.kind == "method_call" && returning.include?(value.method)
+      next unless value.kind == "if"
+
+      [value.else_, value.then].each { |arm| work.push(arm.last.value) unless arm.nil? || arm.empty? }
+    end
+    nil
+  end
+  private_class_method :_helper_array_at_end
 
   # Whether the last binding of +body+ can be an array; +returning+ are the
   # methods that return one.
