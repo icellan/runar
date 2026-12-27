@@ -154,6 +154,17 @@ export const SCRIPT_CODE_SHAPES: ScriptCodeShape[] = [
     paths: [['spend', ['s3', 's4']]],
   },
   {
+    // With s3 supplied by the caller, one path needs one digest: the whole script's.
+    name: 'BeforeThenArms',
+    source: contract('BeforeThenArms', `  public spend(x: bigint, s1: Sig, s2: Sig, s3: Sig, pre: SigHashPreimage) {
+    assert(checkSig(s1, this.owner));
+    assert(checkPreimage(pre));
+    if (x === 1n) { assert(checkSig(s2, this.owner)); } else { assert(checkSig(s3, this.owner)); }
+  }`),
+    expected: [['spend', 's1', -1], ['spend', 's2', 0], ['spend', 's3', 0], ['spend', 'pre', 0]],
+    paths: [['spend', ['s1', 's2']], ['spend', ['s1', 's3']]],
+  },
+  {
     // checkMultiSig checks all of its signatures on the same path.
     name: 'MultiSigThenAfter',
     source: contract('MultiSigThenAfter', `  public spend(s1: Sig, s2: Sig, s3: Sig, pre: SigHashPreimage) {

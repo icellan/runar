@@ -83,8 +83,8 @@ class F0204ScriptCodeParamsTest {
     }
 
     @Test
-    void theVectorHolds38Cases() throws Exception {
-        assertEquals(38, Json.asObject(vector().get("cases")).size());
+    void theVectorHolds39Cases() throws Exception {
+        assertEquals(39, Json.asObject(vector().get("cases")).size());
     }
 
     @ParameterizedTest
@@ -92,7 +92,7 @@ class F0204ScriptCodeParamsTest {
         "separatorAfterPlainMethod", "separatorAfterPlainMethodFunded", "secondSeparator", "secondSeparatorFunded",
         "signatureOnlyMethod", "multiSigBefore", "multiSigAfter", "branchPreimage", "besideBranchMethod",
         "bothSidesOneSupplied", "bothPreimagesSupplied", "missingSeparatorPreimageSupplied",
-        "armsFirst", "armsSecond", "armBeforeSupplied", "otherArmBeforeSupplied", "unknownPaths"})
+        "armsFirst", "armsSecond", "armBeforeSupplied", "otherArmBeforeSupplied", "unknownPaths", "onePartOnly"})
     void callAndFinalizeMatchTheSharedVector(String name) throws Exception {
         load(name, true);
         PreparedCall p = prepare();

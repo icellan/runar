@@ -965,7 +965,7 @@ const SCRIPT_CODE_PARAMS_CASES = [
   'signatureOnlyMethod', 'multiSigBefore', 'multiSigAfter', 'branchOrders', 'branchPreimage', 'branchPreimageSig',
   'branchSigBefore', 'branchSigAfter', 'branchOneNullSig', 'branchOneArm', 'besideBranchMethod', 'bothSidesOneSupplied',
   'firstPreimageSupplied', 'secondPreimageSupplied', 'bothPreimagesSupplied', 'missingSeparatorPreimageSupplied',
-  'armsFirst', 'armsSecond', 'armBeforeSupplied', 'otherArmBeforeSupplied', 'unknownPaths',
+  'armsFirst', 'armsSecond', 'armBeforeSupplied', 'otherArmBeforeSupplied', 'unknownPaths', 'onePartOnly',
 ];
 
 /** The recorded bytes of each vector that also carries sources or artifacts. */

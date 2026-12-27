@@ -3268,8 +3268,9 @@ func (c *RunarContract) resolvedCodeSepSlotValues() []struct {
 // that all of the method's params of paramType share; ok is false when the
 // artifact records none. When they do not share one: an error if a single digest
 // cannot cover them, which for Sigs means that every path in ScriptCodePaths
-// checks two parts; otherwise the part depends on the branch, which the SDK
-// cannot see, and ok is false. slots, when not nil, limits this to the params at these arg
+// checks two parts. Otherwise a spend takes one of the other paths: separator is
+// the part they share, or ok is false when it depends on the branch, which the
+// SDK cannot see. slots, when not nil, limits this to the params at these arg
 // indices (the params the SDK supplies itself come after the user's, so an arg
 // index is a param index).
 func (c *RunarContract) recordedSeparator(methodIndex int, paramType string, slots []int) (separator int, ok bool, err error) {
@@ -3298,10 +3299,23 @@ func (c *RunarContract) recordedSeparator(methodIndex int, paramType string, slo
 		return separator, ok, nil
 	}
 	if paramType == "Sig" && !undecided {
+		spendable, same := false, true
 		for _, path := range c.Artifact.ScriptCodePaths {
-			if path.Method == method.Name && oneScriptPart(path.Params, parts) {
-				return 0, false, nil
+			if path.Method != method.Name {
+				continue
 			}
+			part, found, one := oneScriptPart(path.Params, parts)
+			if !one {
+				continue
+			}
+			same = same && (!spendable || (found == ok && part == separator))
+			separator, ok, spendable = part, found, true
+		}
+		if spendable && !same {
+			return 0, false, nil
+		}
+		if spendable {
+			return separator, ok, nil
 		}
 	}
 	return 0, false, fmt.Errorf(
@@ -3310,15 +3324,18 @@ func (c *RunarContract) recordedSeparator(methodIndex int, paramType string, slo
 			"refusing to build the call (F-0204)", method.Name, paramType)
 }
 
-// oneScriptPart reports whether the params found in parts all cover the same part.
-func oneScriptPart(params []string, parts map[string]int) bool {
-	seen := map[int]bool{}
+// oneScriptPart returns the part that the params found in parts cover. found is
+// false when none is in parts, one is false when they cover different parts.
+func oneScriptPart(params []string, parts map[string]int) (part int, found, one bool) {
 	for _, p := range params {
-		if part, ok := parts[p]; ok {
-			seen[part] = true
+		if at, ok := parts[p]; ok {
+			if found && at != part {
+				return 0, false, false
+			}
+			part, found = at, true
 		}
 	}
-	return len(seen) <= 1
+	return part, found, true
 }
 
 // separatorOffset returns the byte offset, in the deployed script, of the

@@ -2453,8 +2453,9 @@ public final class RunarContract {
      * method's params of {@code paramType} share, or {@code null} when the
      * artifact records none. When they do not share one: throws if a single
      * digest cannot cover them, which for Sigs means that every path in {@code
-     * scriptCodePaths} checks two parts; otherwise the part depends on the
-     * branch, which the SDK cannot see, and the result is {@code null}.
+     * scriptCodePaths} checks two parts. Otherwise a spend takes one of the
+     * other paths: the result is the part they share, or {@code null} when it
+     * depends on the branch, which the SDK cannot see.
      * {@code slots}, when not null, limits this to the params at these arg
      * indices (the params the SDK supplies itself come after the user's, so an
      * arg index is a param index).
@@ -2474,11 +2475,13 @@ public final class RunarContract {
         if (separators.isEmpty()) return null;
         if (separators.size() > 1 || separators.contains(-2)) {
             if ("Sig".equals(paramType) && !separators.contains(-2) && artifact.scriptCodePaths() != null) {
-                for (RunarArtifact.ScriptCodePath path : artifact.scriptCodePaths()) {
-                    if (path.method().equals(m.name())
-                        && path.params().stream().filter(parts::containsKey).map(parts::get).distinct().count() <= 1) {
-                        return null;
-                    }
+                List<List<Integer>> single = artifact.scriptCodePaths().stream()
+                    .filter(path -> path.method().equals(m.name()))
+                    .map(path -> path.params().stream().filter(parts::containsKey).map(parts::get).distinct().toList())
+                    .filter(needed -> needed.size() <= 1)
+                    .distinct().toList();
+                if (!single.isEmpty()) {
+                    return single.size() == 1 && !single.get(0).isEmpty() ? single.get(0).get(0) : null;
                 }
             }
             throw new IllegalArgumentException(

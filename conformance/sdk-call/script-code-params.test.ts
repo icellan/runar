@@ -9,8 +9,9 @@
  * field led to for the signature-first shape. For a method whose script part
  * depends on the branch taken, the TS SDK behaves as it did before the field.
  * With Sigs in exclusive arms, some of them supplied by the caller, call()
- * signs each Sig over its own part and prepareCall() returns the digest it
- * returned before the field.
+ * signs each Sig over its own part, and so does a multi-contract call.
+ * prepareCall() returns the digest of the one part that can work, or the digest it
+ * returned before the field when the branch decides.
  *
  * Does not prove: that the other six SDKs reproduce the vector (each has its
  * own replay test), that the other six compilers record the field
@@ -20,6 +21,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { BigNumber, ECDSA, LockingScript, PrivateKey, Transaction, UnlockingScript } from '@bsv/sdk';
 import { RunarContract } from '../../packages/runar-sdk/src/contract.js';
+import { assembleMultiContractCall } from '../../packages/runar-sdk/src/multi-contract.js';
 import { MockProvider } from '../../packages/runar-sdk/src/providers/mock.js';
 import { LocalSigner } from '../../packages/runar-sdk/src/signers/local.js';
 import { NullFailSpend } from '../../packages/runar-sdk/src/nullfail-spend.js';
@@ -90,6 +92,19 @@ describe('scriptCodeParams: the cross-SDK call vector', () => {
     expect(provider.getBroadcastedTxs()).toEqual([vector.cases.sigFirst!.broadcastTxHex]);
   });
 
+  it('a multi-contract call signs each Sig over its own part', async () => {
+    const { artifact, contractUtxo } = vector.contracts.ArmsThenAfter!;
+    const second = { ...contractUtxo, txid: 'ab'.repeat(32) };
+    const inputs = [contractUtxo, second].map((utxo) => ({
+      contract: RunarContract.fromUtxo(artifact as never, utxo), method: 'spend', utxo,
+      // x = 2 takes the arm of s2, so the caller's s1 is not checked.
+      args: [2n, `30${'00'.repeat(71)}`, null, null, null], signer: new LocalSigner(vector.privKeyHex),
+    }));
+    const { txHex } = await assembleMultiContractCall(inputs, [{ satoshis: 9_000, script: '51' }], { dryRun: false });
+    const tx = Transaction.fromHex(txHex);
+    for (const i of [0, 1]) expect(spendInput(tx, [contractUtxo, second], i)).toBe(true);
+  });
+
   it('refuses different parts when the artifact lists no paths', async () => {
     const c = vector.cases.armsFirst!;
     const { artifact, contractUtxo } = vector.contracts.FourSigs!;
@@ -156,7 +171,8 @@ describe('scriptCodeParams: the cross-SDK call vector', () => {
     }
 
     if (c.perSig) {
-      it(`${name}: prepareCall returns the digest it returned without the fields`, async () => {
+      const known = name === 'onePartOnly';
+      it(`${name}: prepareCall returns the digest it returned without the fields${known ? ', which was wrong here' : ''}`, async () => {
         const { scriptCodeParams: _p, scriptCodePaths: _q, ...old } = vector.contracts[c.contract]!.artifact as Record<string, unknown>;
         const provider = new MockProvider('testnet');
         provider.addContractUtxo(contractUtxo.script, contractUtxo);
@@ -164,7 +180,10 @@ describe('scriptCodeParams: the cross-SDK call vector', () => {
         contract.connect(provider, new LocalSigner(vector.privKeyHex));
         const args = c.args.map((a) => (typeof a === 'number' ? BigInt(a) : a));
         const prepared = await contract.prepareCall(c.method, args, { terminalOutputs: c.terminalOutputs! });
-        expect(prepared.sighash).toBe(c.sighash);
+        if (known) {
+          expect(prepared.sighash).not.toBe(c.sighash);
+          expect(c.perSig!.find((p) => p.arg === 1)!.sighash).toBe(c.sighash);
+        } else expect(prepared.sighash).toBe(c.sighash);
         expect(prepared.sigIndices).toEqual(c.perSig!.map((p) => p.arg));
         // The two parts both occur, or the case would not test the choice.
         expect(new Set(c.perSig!.map((p) => p.sighash)).size).toBe(2);

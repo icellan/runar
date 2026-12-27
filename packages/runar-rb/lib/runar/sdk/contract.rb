@@ -2914,10 +2914,11 @@ module Runar
       # method's params of +param_type+ share, or nil when the artifact records
       # none. When they do not share one: raises if a single digest cannot cover
       # them, which for Sigs means that every path in script_code_paths checks two
-      # parts; otherwise the part depends on the branch, which the SDK cannot see,
-      # and the result is nil. +slots+ limits this to the params at these arg indices (the params
-      # the SDK supplies itself come after the user's, so an arg index is a param
-      # index).
+      # parts. Otherwise a spend takes one of the other paths: the result is the
+      # part they share, or nil when it depends on the branch, which the SDK
+      # cannot see. +slots+ limits this to the params at these arg indices (the
+      # params the SDK supplies itself come after the user's, so an arg index is a
+      # param index).
       def recorded_separator(method_name, param_type, slots = nil)
         entries = @artifact.script_code_params
         method  = find_method(method_name)
@@ -2932,9 +2933,13 @@ module Runar
         return nil if separators.empty?
 
         if separators.length > 1 || separators.first == -2
-          paths = @artifact.script_code_paths.to_a.select { |path| path['method'] == method_name }
-          return nil if param_type == 'Sig' && !separators.include?(-2) &&
-                        paths.any? { |path| parts.values_at(*path['params']).compact.uniq.length <= 1 }
+          single = @artifact.script_code_paths.to_a
+                            .select { |path| path['method'] == method_name }
+                            .map { |path| parts.values_at(*path['params']).compact.uniq }
+                            .select { |needed| needed.length <= 1 }.uniq
+          if param_type == 'Sig' && !separators.include?(-2) && !single.empty?
+            return single.length == 1 ? single.first.first : nil
+          end
 
           raise ArgumentError,
                 "RunarContract: method '#{method_name}' checks its #{param_type} params against more than one part of the " \

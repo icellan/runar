@@ -3400,8 +3400,9 @@ impl RunarContract {
     /// method's params of `param_type` share; `None` when the artifact records
     /// none. When they do not share one: an error if a single digest cannot
     /// cover them, which for Sigs means that every path in `script_code_paths`
-    /// checks two parts; otherwise the part depends on the branch, which the SDK
-    /// cannot see, and the result is `None`. `slots` limits this to the params
+    /// checks two parts. Otherwise a spend takes one of the other paths: the
+    /// result is the part they share, or `None` when it depends on the branch,
+    /// which the SDK cannot see. `slots` limits this to the params
     /// at these arg indices (the params the SDK supplies itself come after the
     /// user's, so an arg index is a param index).
     fn recorded_separator(
@@ -3428,12 +3429,14 @@ impl RunarContract {
             return Ok(separators.into_iter().next());
         }
         if param_type == "Sig" && !separators.contains(&-2) {
-            let one_part = |params: &[String]| {
-                params.iter().filter_map(|p| parts.get(p.as_str())).collect::<HashSet<_>>().len() <= 1
+            let needed = |params: &[String]| -> HashSet<i64> {
+                params.iter().filter_map(|p| parts.get(p.as_str()).copied()).collect()
             };
-            let mut paths = self.artifact.script_code_paths.iter().flatten().filter(|p| p.method == method.name);
-            if paths.any(|p| one_part(&p.params)) {
-                return Ok(None);
+            let paths = self.artifact.script_code_paths.iter().flatten().filter(|p| p.method == method.name);
+            let single: Vec<HashSet<i64>> = paths.map(|p| needed(&p.params)).filter(|n| n.len() <= 1).collect();
+            if let Some(first) = single.first() {
+                let same = single.iter().all(|n| n == first);
+                return Ok(if same { first.iter().next().copied() } else { None });
             }
         }
         Err(format!(

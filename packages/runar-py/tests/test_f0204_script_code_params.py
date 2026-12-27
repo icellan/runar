@@ -62,8 +62,8 @@ def _cases(key):
     return [n for n, c in VECTOR['cases'].items() if key(c)]
 
 
-def test_the_vector_holds_38_cases():
-    assert len(VECTOR['cases']) == 38
+def test_the_vector_holds_39_cases():
+    assert len(VECTOR['cases']) == 39
 
 
 def _signatures(want, prepared):

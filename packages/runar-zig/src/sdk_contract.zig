@@ -4749,9 +4749,9 @@ pub const RunarContract = struct {
     /// F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
     /// params of `param_type` share, or null when the artifact records none.
     /// When they do not share one: refused if a single digest cannot cover them,
-    /// which for Sigs means that every path in `scriptCodePaths` checks two parts;
-    /// otherwise the part depends on the branch, which the SDK cannot see, and the
-    /// result is null. `slots` limits this to the params at these arg indices (the
+    /// which for Sigs means that every path in `scriptCodePaths` checks two parts.
+    /// Otherwise a spend takes one of the other paths: the result is the part they
+    /// share, or null when it depends on the branch, which the SDK cannot see. `slots` limits this to the params at these arg indices (the
     /// params the SDK supplies itself come after the user's, so an arg index is a
     /// param index).
     fn recordedSeparator(
@@ -4776,21 +4776,30 @@ pub const RunarContract = struct {
         }
         if (!differ and !undecided) return found;
         if (!undecided and std.mem.eql(u8, param_type, "Sig")) {
+            var spendable = false;
+            var same = true;
+            var shared: ?i32 = null;
             for (self.artifact.script_code_paths orelse &.{}) |path| {
-                if (std.mem.eql(u8, path.method, method.name) and onePart(entries, method, slots, path)) return null;
+                if (!std.mem.eql(u8, path.method, method.name)) continue;
+                const part = onePart(entries, method, slots, path) catch continue;
+                if (spendable and part != shared) same = false;
+                shared = part;
+                spendable = true;
             }
+            if (spendable) return if (same) shared else null;
         }
         errors_mod.recordNoSingleScriptCode(method.name, param_type);
         return ContractError.NoSingleScriptCode;
     }
 
-    /// Whether the params of `path` at the arg indices `slots` all cover one part.
+    /// The part that the params of `path` at the arg indices `slots` cover, null
+    /// when it lists none of them.
     fn onePart(
         entries: []const types.ScriptCodeParam,
         method: *const types.ABIMethod,
         slots: ?[]const usize,
         path: types.ScriptCodePath,
-    ) bool {
+    ) error{DifferentParts}!?i32 {
         var part: ?i32 = null;
         for (path.params) |name| {
             const at = for (method.params, 0..) |p, i| {
@@ -4799,11 +4808,11 @@ pub const RunarContract = struct {
             if (slots) |wanted| if (std.mem.indexOfScalar(usize, wanted, at) == null) continue;
             for (entries) |e| {
                 if (!std.mem.eql(u8, e.method, method.name) or !std.mem.eql(u8, e.param, name)) continue;
-                if (part != null and part.? != e.separator) return false;
+                if (part != null and part.? != e.separator) return error.DifferentParts;
                 part = e.separator;
             }
         }
-        return true;
+        return part;
     }
 
     /// Refuses a call no single digest covers, before anything is built (F-0204).

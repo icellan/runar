@@ -390,7 +390,8 @@ prepared = contract.prepare_call(
 # signs that part. A call is refused before anything is built when every path
 # through the method checks two SDK-signed Sigs against different parts. When only
 # some paths do (signatures in different branches, some of them passed by the
-# caller), call signs each Sig over its own part, and `sighash` stays the digest
+# caller), call signs each Sig over its own part, and `sighash` covers the part
+# that the remaining paths need. When those need different parts, it is the digest
 # over the part after the OP_CODESEPARATOR, because one value cannot serve both
 # and the SDK does not know the branch. When the part depends on which branch
 # runs, the compiler records nothing for the method, and the SDK behaves as it does

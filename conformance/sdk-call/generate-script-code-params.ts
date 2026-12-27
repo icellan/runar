@@ -61,6 +61,8 @@ interface CaseSpec {
    * of the parts: call() signs each Sig over its own part.
    */
   perSig?: boolean;
+  /** With `perSig`: every path that needs one digest needs this part, so prepareCall() must return it. */
+  known?: number;
 }
 
 const CASES: Record<string, CaseSpec> = {
@@ -102,6 +104,7 @@ const CASES: Record<string, CaseSpec> = {
   noArmBeforeSupplied: { contract: 'ArmsThenAfter', method: 'spend', args: [1, null, null, null, null], refused: true },
   multiSigOneSupplied: { contract: 'MultiSigThenAfter', method: 'spend', args: [null, UNCHECKED_SIG, null, null], refused: true },
   unknownPaths: { contract: 'ManyArms', method: 'spend', args: [3, ...Array.from({ length: 16 }, () => null)], perSig: true },
+  onePartOnly: { contract: 'BeforeThenArms', method: 'spend', args: [2, null, null, SIG_AFTER, null], perSig: true, known: -1 },
 };
 
 /** Artifacts no compiler writes: SigThenPre with this separator recorded for its preimage. */
@@ -207,6 +210,10 @@ export async function buildScriptCodeVector(): Promise<Record<string, unknown>> 
       if (provider.getBroadcastedTxs()[0] !== broadcastTxHex) {
         throw new Error('finalizeCall and call built different transactions');
       }
+      if (spec.known !== undefined
+        && prepared.sighash !== perSig.find((p) => parts[p.arg - 1]![2] === spec.known)!.sighash) {
+        throw new Error(`${spec.contract}.${spec.method}: prepareCall did not return the one digest that can work`);
+      }
       return { ...base, preparedTxHex, broadcastTxHex, sighash: prepared.sighash, perSig };
     }
 
@@ -271,7 +278,8 @@ export async function buildScriptCodeVector(): Promise<Record<string, unknown>> 
       'tx carries the signature of the accepted part. With `perSig`, the null Sigs cover different parts but ' +
       '`scriptCodePaths` lists a path that needs only one of them: call() must sign each Sig over its own part and ' +
       'broadcast that tx, prepareCall() + finalizeCall() with the listed signatures must broadcast the same tx, and ' +
-      'prepareCall() returns `sighash` (the digest it returned before the field existed), or, in the Java and Zig ' +
+      'prepareCall() returns `sighash` (the only part such a path needs, or, when they need different parts or none, ' +
+      'the digest it returned before the field existed), or, in the Java and Zig ' +
       'SDKs, the listed sighash of each Sig. A preimage arg given as bytes is the caller\'s own: an SDK looks up ' +
       'only the preimages it supplies. The Java and Zig SDKs replace every preimage param of a stateless method once ' +
       'they supply one (Zig always), so with two such params they refuse instead. `legacySighash` is ' +

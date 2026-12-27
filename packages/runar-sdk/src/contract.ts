@@ -3078,8 +3078,9 @@ export class RunarContract {
    * F-0204: an artifact with `scriptCodeParams` names the part this method's
    * Sig params cover, and that is what this returns. `sigIndices` limits that
    * to the args being signed (none given = all of them). When those cover
-   * different parts it throws if no spend can do with one digest, and trims as
-   * for an artifact without the field otherwise. Pass `sigIndex` for the part
+   * different parts it throws if no spend can do with one digest, returns the
+   * part if only one can work, and trims as for an artifact without the field
+   * otherwise. Pass `sigIndex` for the part
    * of that one Sig.
    *
    * Public low-level assembly surface: multi-contract tx assembly must sign
@@ -3111,8 +3112,9 @@ export class RunarContract {
    * F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
    * params of `type` share, or undefined when the artifact records none.
    * When they do not share one, throws if a single digest cannot cover them:
-   * for Sigs, if every path in `scriptCodePaths` checks two parts. Otherwise
-   * the part depends on the branch, which the SDK cannot see: undefined.
+   * for Sigs, if every path in `scriptCodePaths` checks two parts. Otherwise a
+   * spend takes one of the other paths: the part they share, or undefined when
+   * it depends on the branch, which the SDK cannot see.
    * `slots` limits this to the params at these arg indices (the params the SDK
    * supplies itself come after the user's, so an arg index is a param index).
    */
@@ -3132,10 +3134,12 @@ export class RunarContract {
     if (separators.size === 0) return undefined;
     if (separators.size > 1 || separators.has(SCRIPT_CODE_UNDECIDED)) {
       const paths = this.artifact.scriptCodePaths?.filter((p) => p.method === method.name) ?? [];
-      const oneDigest = (params: string[]): boolean =>
-        new Set(params.filter((p) => parts.has(p)).map((p) => parts.get(p))).size <= 1;
-      if (type === 'Sig' && !separators.has(SCRIPT_CODE_UNDECIDED) && paths.some((p) => oneDigest(p.params))) {
-        return undefined;
+      const single = paths
+        .map((path) => new Set(path.params.filter((p) => parts.has(p)).map((p) => parts.get(p))))
+        .filter((needed) => needed.size <= 1);
+      if (type === 'Sig' && !separators.has(SCRIPT_CODE_UNDECIDED) && single.length > 0) {
+        const answers = new Set(single.map((needed) => [...needed][0]));
+        return answers.size === 1 ? [...answers][0] : undefined;
       }
       throw new Error(
         `RunarContract: method '${method.name}' checks its ${type} params against more than one part of the ` +

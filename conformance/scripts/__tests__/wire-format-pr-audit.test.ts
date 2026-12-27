@@ -1140,7 +1140,7 @@ describe('wire-format-pr-audit — F-0125: a pin only evidences the wire familie
     'signatureOnlyMethod', 'multiSigBefore', 'multiSigAfter', 'branchOrders', 'branchPreimage', 'branchPreimageSig',
     'branchSigBefore', 'branchSigAfter', 'branchOneNullSig', 'branchOneArm', 'besideBranchMethod', 'bothSidesOneSupplied',
     'firstPreimageSupplied', 'secondPreimageSupplied', 'bothPreimagesSupplied', 'missingSeparatorPreimageSupplied',
-    'armsFirst', 'armsSecond', 'armBeforeSupplied', 'otherArmBeforeSupplied', 'unknownPaths',
+    'armsFirst', 'armsSecond', 'armBeforeSupplied', 'otherArmBeforeSupplied', 'unknownPaths', 'onePartOnly',
   ];
   const scriptCodeCase = { preparedTxHex: 'aa', broadcastTxHex: 'cc' };
   const scriptCodeVector = (moved: Record<string, unknown> = {}, over: object = {}) =>

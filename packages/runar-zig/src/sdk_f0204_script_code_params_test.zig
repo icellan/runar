@@ -90,7 +90,7 @@ test "F-0204: every case of the shared vector" {
     );
     const vector = (try std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{})).object;
     const cases = vector.get("cases").?.object;
-    try std.testing.expectEqual(@as(usize, 38), cases.count());
+    try std.testing.expectEqual(@as(usize, 39), cases.count());
 
     for (cases.keys(), cases.values()) |name, value| {
         const case = value.object;

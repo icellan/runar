@@ -2691,10 +2691,11 @@ class RunarContract:
         method's params of ``param_type`` share, or None when the artifact
         records none. When they do not share one: raises if a single digest cannot
         cover them, which for Sigs means that every path in ``script_code_paths``
-        checks two parts; otherwise the part depends on the branch, which the SDK
-        cannot see, and the result is None. ``slots`` limits this to the params at these arg indices (the
-        params the SDK supplies itself come after the user's, so an arg index is a
-        param index)."""
+        checks two parts. Otherwise a spend takes one of the other paths: the
+        result is the part they share, or None when it depends on the branch,
+        which the SDK cannot see. ``slots`` limits this to the params at these arg
+        indices (the params the SDK supplies itself come after the user's, so an
+        arg index is a param index)."""
         public = self._get_public_methods()
         if not self.artifact.script_code_params or not 0 <= method_index < len(public):
             return None
@@ -2711,12 +2712,14 @@ class RunarContract:
         if not separators:
             return None
         if len(separators) > 1 or -2 in separators:
-            if param_type == 'Sig' and -2 not in separators and any(
-                len({parts[p] for p in path['params'] if p in parts}) <= 1
+            needed = [
+                {parts[p] for p in path['params'] if p in parts}
                 for path in self.artifact.script_code_paths or []
                 if path['method'] == method.name
-            ):
-                return None
+            ]
+            single = [n for n in needed if len(n) <= 1]
+            if param_type == 'Sig' and -2 not in separators and single:
+                return next(iter(single[0]), None) if all(n == single[0] for n in single) else None
             raise ValueError(
                 f"RunarContract: method '{method.name}' checks its {param_type} params against more than one part of the "
                 f"locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; "
