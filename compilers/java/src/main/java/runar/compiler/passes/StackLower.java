@@ -2,8 +2,10 @@ package runar.compiler.passes;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1342,6 +1344,7 @@ public final class StackLower {
 
     public static StackProgram run(AnfProgram program) {
         Map<String, AnfMethod> privateMethods = privateMethodMap(program);
+        refuseReturnedArrays(program, privateMethods);
 
         // R-010: the single script-level OP_CODESEPARATOR is a CONTRACT-level
         // decision, keyed on `_codePart` — not on "this method verifies a
@@ -1366,6 +1369,97 @@ public final class StackLower {
         pinCodePartLength(out, program.properties());
 
         return new StackProgram(program.contractName(), out);
+    }
+
+    /**
+     * Refuse a method that uses the array a private method returned.
+     *
+     * An array has no stack slot: only the body that builds it knows the names of its
+     * elements. Such a call used to reach checkMultiSig when a temporary of the caller
+     * happened to have the name of an array in the helper, which could be another array
+     * than the returned one: the wrong keys could sign. A call whose result is ignored
+     * is legal.
+     */
+    private static void refuseReturnedArrays(AnfProgram program, Map<String, AnfMethod> privateMethods) {
+        // The private methods whose last binding is an array. Repeated until it
+        // stops growing, for a method that returns the result of another one.
+        Set<String> returning = new HashSet<>();
+        for (int size = -1; size != returning.size();) {
+            size = returning.size();
+            for (Map.Entry<String, AnfMethod> e : privateMethods.entrySet()) {
+                if (!returning.contains(e.getKey()) && endsInArray(e.getValue().body(), returning)) returning.add(e.getKey());
+            }
+        }
+        if (returning.isEmpty()) return;
+
+        // N-264: explicit work lists, here and in endsInArray, not recursion.
+        // `results` is binding -> the private method whose array it is.
+        record Work(String method, List<AnfBinding> body, Map<String, String> results) {}
+        List<Work> work = new ArrayList<>();
+        for (int i = program.methods().size() - 1; i >= 0; i--) {
+            AnfMethod m = program.methods().get(i);
+            if (m.isPublic() && !"constructor".equals(m.name())) work.add(new Work(m.name(), m.body(), new HashMap<>()));
+        }
+        Set<String> seen = new HashSet<>();
+        while (!work.isEmpty()) {
+            Work next = work.remove(work.size() - 1);
+            Map<String, String> results = next.results();
+            for (AnfBinding b : next.body()) {
+                AnfValue v = b.value();
+                if (!results.isEmpty()) {
+                    for (String ref : collectRefs(v)) {
+                        if (results.containsKey(ref)) {
+                            throw new RuntimeException("method '" + next.method() + "' uses the array that private method '"
+                                + results.get(ref) + "' returns, but the elements of a returned array are not known at "
+                                + "compile time: build the array in the method that uses it");
+                        }
+                    }
+                }
+                results.remove(b.name());
+                if (v instanceof If i) {
+                    work.add(new Work(next.method(), i.thenBranch(), new HashMap<>(results)));
+                    work.add(new Work(next.method(), i.elseBranch(), new HashMap<>(results)));
+                } else if (v instanceof Loop l) {
+                    work.add(new Work(next.method(), l.body(), new HashMap<>(results)));
+                } else if (v instanceof MethodCall mc) {
+                    if (returning.contains(mc.method())) results.put(b.name(), mc.method());
+                    AnfMethod callee = privateMethods.get(mc.method());
+                    if (callee != null && seen.add(mc.method())) {
+                        work.add(new Work(mc.method(), callee.body(), new HashMap<>()));
+                    }
+                }
+            }
+        }
+    }
+
+    /** Binding {@code i} of {@code body}, which is an arm of the binding at {@code up}. */
+    private record BindingPosition(List<AnfBinding> body, int i, BindingPosition up) {}
+
+    /** Whether the last binding of {@code body} can be an array; {@code returning} are the methods that return one. */
+    private static boolean endsInArray(List<AnfBinding> body, Set<String> returning) {
+        List<BindingPosition> work = new ArrayList<>();
+        work.add(new BindingPosition(body, body.size() - 1, null));
+        Set<AnfBinding> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (!work.isEmpty()) {
+            BindingPosition at = work.remove(work.size() - 1);
+            if (at.i() < 0 || !seen.add(at.body().get(at.i()))) continue;
+            AnfValue v = at.body().get(at.i()).value();
+            if (v instanceof ArrayLiteral || (v instanceof MethodCall mc && returning.contains(mc.method()))) return true;
+            if (v instanceof If i) {
+                work.add(new BindingPosition(i.thenBranch(), i.thenBranch().size() - 1, at));
+                work.add(new BindingPosition(i.elseBranch(), i.elseBranch().size() - 1, at));
+                continue;
+            }
+            String target = refTarget(v);
+            for (BindingPosition scope = target == null ? null : at; scope != null; scope = scope.up()) {
+                int j = scope.i() - 1;
+                while (j >= 0 && !target.equals(scope.body().get(j).name())) j--;
+                if (j < 0) continue;
+                work.add(new BindingPosition(scope.body(), j, scope.up()));
+                break;
+            }
+        }
+        return false;
     }
 
     /**

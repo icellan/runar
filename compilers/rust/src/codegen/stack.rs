@@ -8506,6 +8506,123 @@ pub fn lower_to_stack(program: &ANFProgram) -> Result<Vec<StackMethod>, crate::r
     )
 }
 
+/// Refuse a method that uses the array a private method returned.
+///
+/// An array has no stack slot: only the body that builds it knows the names of its
+/// elements. Such a call used to reach checkMultiSig when a temporary of the caller
+/// happened to have the name of an array in the helper, which could be another array
+/// than the returned one: the wrong keys could sign. A call whose result is ignored
+/// is legal.
+fn refuse_returned_arrays(program: &ANFProgram, private_methods: &HashMap<String, ANFMethod>) -> Result<(), String> {
+    // The private methods whose last binding is an array. Repeated until it
+    // stops growing, for a method that returns the result of another one.
+    let mut returning: HashSet<&str> = HashSet::new();
+    loop {
+        let size = returning.len();
+        for (name, method) in private_methods {
+            if !returning.contains(name.as_str()) && ends_in_array(&method.body, &returning) {
+                returning.insert(name);
+            }
+        }
+        if returning.len() == size {
+            break;
+        }
+    }
+    if returning.is_empty() {
+        return Ok(());
+    }
+
+    // N-264: explicit work lists, here and in `ends_in_array`, not recursion.
+    // The map is binding -> the private method whose array it is.
+    let mut work: Vec<(&str, &[ANFBinding], HashMap<String, &str>)> = program
+        .methods
+        .iter()
+        .rev()
+        .filter(|m| m.is_public && m.name != "constructor")
+        .map(|m| (m.name.as_str(), m.body.as_slice(), HashMap::new()))
+        .collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    while let Some((method, body, mut results)) = work.pop() {
+        for b in body {
+            if !results.is_empty() {
+                if let Some(helper) = collect_refs(&b.value).iter().find_map(|r| results.get(r)) {
+                    return Err(format!(
+                        "method '{}' uses the array that private method '{}' returns, but the elements of a \
+                         returned array are not known at compile time: build the array in the method that uses it",
+                        method, helper
+                    ));
+                }
+            }
+            results.remove(&b.name);
+            match &b.value {
+                ANFValue::If { then, else_branch, .. } => {
+                    work.push((method, then, results.clone()));
+                    work.push((method, else_branch, results.clone()));
+                }
+                ANFValue::Loop { body, .. } => work.push((method, body, results.clone())),
+                ANFValue::MethodCall { method: callee, .. } => {
+                    if returning.contains(callee.as_str()) {
+                        results.insert(b.name.clone(), callee);
+                    }
+                    if let Some(m) = private_methods.get(callee) {
+                        if seen.insert(callee) {
+                            work.push((callee, &m.body, HashMap::new()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the last binding of `body` can be an array; `returning` are the
+/// methods that return one.
+fn ends_in_array(body: &[ANFBinding], returning: &HashSet<&str>) -> bool {
+    /// The first `end` bindings of `body`, which is an arm of the last one of
+    /// the scope at index `up`.
+    struct Scope<'a> {
+        body: &'a [ANFBinding],
+        end: usize,
+        up: Option<usize>,
+    }
+    let mut scopes = vec![Scope { body, end: body.len(), up: None }];
+    let mut work = vec![0usize];
+    let mut seen: HashSet<*const ANFBinding> = HashSet::new();
+    while let Some(at) = work.pop() {
+        let Scope { body, end, .. } = scopes[at];
+        if end == 0 || !seen.insert(&body[end - 1]) {
+            continue;
+        }
+        match &body[end - 1].value {
+            ANFValue::ArrayLiteral { .. } => return true,
+            ANFValue::MethodCall { method, .. } if returning.contains(method.as_str()) => return true,
+            ANFValue::If { then, else_branch, .. } => {
+                for arm in [then, else_branch] {
+                    work.push(scopes.len());
+                    scopes.push(Scope { body: arm, end: arm.len(), up: Some(at) });
+                }
+            }
+            value @ ANFValue::LoadConst { .. } => {
+                let Some(target) = ref_target(value) else { continue };
+                let mut scope = Some(at);
+                while let Some(s) = scope {
+                    let Scope { body, end, up } = scopes[s];
+                    if let Some(i) = body[..end - 1].iter().rposition(|b| b.name == target) {
+                        work.push(scopes.len());
+                        scopes.push(Scope { body, end: i + 1, up });
+                        break;
+                    }
+                    scope = up;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn lower_to_stack_inner(program: &ANFProgram) -> Result<Vec<StackMethod>, String> {
     // Build map of private methods for inlining
     let mut private_methods: HashMap<String, ANFMethod> = HashMap::new();
@@ -8514,6 +8631,7 @@ fn lower_to_stack_inner(program: &ANFProgram) -> Result<Vec<StackMethod>, String
             private_methods.insert(method.name.clone(), method.clone());
         }
     }
+    refuse_returned_arrays(program, &private_methods)?;
 
     let mut methods = Vec::new();
 

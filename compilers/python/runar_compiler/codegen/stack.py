@@ -7096,6 +7096,89 @@ def lower_to_stack(program: ANFProgram) -> list[StackMethod]:
         raise RuntimeError(f"stack lowering: {e}") from e
 
 
+def _refuse_returned_arrays(program: ANFProgram, private_methods: dict[str, ANFMethod]) -> None:
+    """Refuse a method that uses the array a private method returned.
+
+    An array has no stack slot: only the body that builds it knows the names of its
+    elements. Such a call used to reach checkMultiSig when a temporary of the caller
+    happened to have the name of an array in the helper, which could be another array
+    than the returned one: the wrong keys could sign. A call whose result is ignored
+    is legal.
+    """
+    # The private methods whose last binding is an array. Repeated until it stops
+    # growing, for a method that returns the result of another one.
+    returning: set[str] = set()
+    size = -1
+    while size != len(returning):
+        size = len(returning)
+        for name, m in private_methods.items():
+            if name not in returning and _ends_in_array(m.body, returning):
+                returning.add(name)
+    if not returning:
+        return
+
+    # N-264: explicit work lists, here and in _ends_in_array, not recursion.
+    # The dict is binding -> the private method whose array it is.
+    work: list[tuple[str, list[ANFBinding], dict[str, str]]] = [
+        (m.name, m.body, {}) for m in reversed(program.methods) if m.is_public and m.name != "constructor"
+    ]
+    seen: set[str] = set()
+    while work:
+        method, body, results = work.pop()
+        for b in body:
+            value = b.value
+            if results:
+                for ref in collect_refs(value):
+                    if ref in results:
+                        raise RuntimeError(
+                            f"method '{method}' uses the array that private method '{results[ref]}' returns, but the "
+                            "elements of a returned array are not known at compile time: build the array in the "
+                            "method that uses it"
+                        )
+            results.pop(b.name, None)
+            if value.kind == "if":
+                work.append((method, value.then, dict(results)))
+                work.append((method, value.else_, dict(results)))
+            elif value.kind == "loop":
+                work.append((method, value.body, dict(results)))
+            elif value.kind == "method_call":
+                if value.method in returning:
+                    results[b.name] = value.method
+                if value.method in private_methods and value.method not in seen:
+                    seen.add(value.method)
+                    work.append((value.method, private_methods[value.method].body, {}))
+
+
+def _ends_in_array(body: list[ANFBinding], returning: set[str]) -> bool:
+    """Whether the last binding of ``body`` can be an array; ``returning`` are the methods that return one."""
+    # (body, i, up): binding ``i`` of ``body``, which is an arm of the binding at ``up``.
+    work: list[tuple] = [(body, len(body) - 1, None)]
+    seen: set[int] = set()
+    while work:
+        at = work.pop()
+        stmts, i, _ = at
+        if i < 0 or id(stmts[i]) in seen:
+            continue
+        seen.add(id(stmts[i]))
+        value = stmts[i].value
+        if value.kind == "array_literal" or (value.kind == "method_call" and value.method in returning):
+            return True
+        if value.kind == "if":
+            work.append((value.then, len(value.then) - 1, at))
+            work.append((value.else_, len(value.else_) - 1, at))
+            continue
+        target = _ref_target(value)
+        scope = at if target is not None else None
+        while scope is not None:
+            stmts, i, up = scope
+            j = next((j for j in range(i - 1, -1, -1) if stmts[j].name == target), None)
+            if j is not None:
+                work.append((stmts, j, up))
+                break
+            scope = up
+    return False
+
+
 def _lower_to_stack_inner(program: ANFProgram) -> list[StackMethod]:
     """Inner implementation of lower_to_stack (unwrapped)."""
     # Build map of private methods for inlining
@@ -7103,6 +7186,7 @@ def _lower_to_stack_inner(program: ANFProgram) -> list[StackMethod]:
     for m in program.methods:
         if not m.is_public and m.name != "constructor":
             private_methods[m.name] = m
+    _refuse_returned_arrays(program, private_methods)
 
     methods: list[StackMethod] = []
 

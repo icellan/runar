@@ -304,6 +304,11 @@ const RETURNS: Record<'ts' | 'py' | 'rs', (value: (key: string) => string, use: 
   ),
 };
 
+/** Stack lowering's refusal of a method that uses the array a helper returned. */
+const returnedArray = (method: string, helper: string) =>
+  `method '${method}' uses the array that private method '${helper}' returns, but the elements of a returned array ` +
+  'are not known at compile time: build the array in the method that uses it';
+
 /** [returned array, the type the diagnostic gives it] */
 const BAD_RETURNS: [(key: string) => string, string, string][] = [
   ['[this, this]', '<this>[]'],
@@ -313,8 +318,10 @@ const BAD_RETURNS: [(key: string) => string, string, string][] = [
 
 describe('element type of a declared FixedArray return (seven tiers)', () => {
   for (const ext of ['ts', 'py', 'rs'] as const) {
-    it(`.runar.${ext}: accepts two keys, and they reach checkMultiSig`, () => {
-      expectOneScript(put(ext, RETURNS[ext]((k) => `[${k}, ${k}]`, 'key')));
+    // Reaching stack lowering shows that the type check passed. A returned array
+    // cannot be read there: see multisig-array-local-parity.test.ts.
+    it(`.runar.${ext}: type-checks two keys`, () => {
+      expectRefused(put(ext, RETURNS[ext]((k) => `[${k}, ${k}]`, 'key')), returnedArray('go', 'k'));
     }, 900_000);
     for (const [value, got, name] of BAD_RETURNS) {
       for (const use of ['key', 'unused'] as const) {
@@ -445,13 +452,13 @@ describe('several empty locals feeding each other (seven tiers)', () => {
 
   // Stack lowering cannot place these two; reaching it shows the type check
   // passed.
-  const LOWERING: [string, string, string?][] = [
-    ['a ternary between them', `let p = []; let q = x > 0n ? p : p; let r = []; q = [x]; p = [x]; ${keys}`],
-    ['a helper result between them', `let p = []; let q = this.e(); let r = []; q = [x]; p = [x]; ${keys}`, '  private e() { return []; }'],
+  const LOWERING: [string, string, string, string?][] = [
+    ['a ternary between them', `let p = []; let q = x > 0n ? p : p; let r = []; q = [x]; p = [x]; ${keys}`, 'is not on the stack'],
+    ['a helper result between them', `let p = []; let q = this.e(); let r = []; q = [x]; p = [x]; ${keys}`, returnedArray('go', 'e'), '  private e() { return []; }'],
   ];
-  for (const [name, body, helpers] of LOWERING) {
+  for (const [name, body, text, helpers] of LOWERING) {
     it(`type-checks: ${name}`, () => {
-      expectRefused(put('ts', ts(body, helpers)), 'is not on the stack');
+      expectRefused(put('ts', ts(body, helpers)), text);
     }, 900_000);
   }
 });

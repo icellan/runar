@@ -34,9 +34,12 @@ import { isCiEnv } from '../env.js';
  * wrong ones. Shapes that cannot be lowered are refused by every tier, and so is
  * an ANF file (`--ir`) in the old form.
  *
- * What it does NOT prove: anything about an array returned by a helper, or
- * chosen by a ternary outside an assignment to an existing local. Those are
- * refused, as before. `.runar.sol` and `.runar.java` have no syntax for an array
+ * An array returned by a private helper is refused (`RETURNED`). Before, the
+ * caller found its elements only when a temporary of the caller had the name of
+ * an array in the helper, which could be another array than the returned one.
+ *
+ * What it does NOT prove: anything about an array chosen by a ternary outside an
+ * assignment to an existing local. That is refused, as before. `.runar.sol` and `.runar.java` have no syntax for an array
  * local, so they have no surface row.
  *
  * Locally the Zig rows fail until compilers/zig/zig-out/bin/runar-zig is rebuilt
@@ -221,6 +224,13 @@ const ROWS: Row[] = [
     body: `const r = p2; assert(r !== p1); if (x > 5n) { assert(checkMultiSig([s1, s2], [p1, r])); } else { assert(checkMultiSig([s1, s2], [r, p1])); }`,
     want: (x) => x > 5n ? [12] : [21],
   },
+  {
+    // The call is legal when its result is ignored.
+    id: 'HelperResultIgnored',
+    body: `const k = [p1, p2]; this.mk(p3, p4); assert(x > 0n); ${C}`,
+    members: 'private mk(a: PubKey, b: PubKey) { assert(a !== b); return [a, b]; }',
+    want: () => [12],
+  },
 ];
 
 /** What every tier emitted before the fix, fold OFF. */
@@ -241,6 +251,10 @@ const LENGTHS = (n: number, m: number) =>
   `Array local 'k' has ${n} element(s) before a conditional or loop that assigns it ${m}: ` +
   'the number of elements must be the same on every path';
 
+const RETURNED = (method: string, helper: string) =>
+  `method '${method}' uses the array that private method '${helper}' returns, but the elements of a returned array ` +
+  'are not known at compile time: build the array in the method that uses it';
+
 const REFUSED: { id: string; body: string; members?: string; message?: string }[] = [
   { id: 'LenIf', body: `let k = [p1, p2]; if (x > 5n) { k = [p3, p4, p1]; } ${C}`, message: LENGTHS(2, 3) },
   { id: 'LenTernary', body: `let k = [p1, p2]; k = x > 5n ? [p3, p4, p1] : [p2, p3]; ${C}`, message: LENGTHS(2, 3) },
@@ -258,6 +272,70 @@ const REFUSED: { id: string; body: string; members?: string; message?: string }[
     id: 'HelperResult',
     body: `const k = this.mk(p3, p4); assert(x > 0n); ${C}`,
     members: 'private mk(a: PubKey, b: PubKey) { return [a, b]; }',
+    message: RETURNED('m', 'mk'),
+  },
+  {
+    // Compiled before, because the names matched. See the pinned script below.
+    id: 'HelperResultMatchingTemp',
+    body: `const k = this.mk(p3); assert(x > 0n); ${C}`,
+    members: 'private mk(a: PubKey) { return [a, a]; }',
+    message: RETURNED('m', 'mk'),
+  },
+  {
+    id: 'HelperResultDirect',
+    body: 'assert(checkMultiSig([s1, s2], this.mk(p3, p4)));',
+    members: 'private mk(a: PubKey, b: PubKey) { return [a, b]; }',
+    message: RETURNED('m', 'mk'),
+  },
+  {
+    id: 'HelperResultSigs',
+    body: 'assert(checkMultiSig(this.mk(s1, s2), [p1, p2]));',
+    members: 'private mk(a: Sig, b: Sig) { return [a, b]; }',
+    message: RETURNED('m', 'mk'),
+  },
+  {
+    id: 'HelperResultLocal',
+    body: `const k = this.mk(p3, p4); ${C}`,
+    members: 'private mk(a: PubKey, b: PubKey) { const u = [a, a]; assert(a !== b); const r = [a, b]; return r; }',
+    message: RETURNED('m', 'mk'),
+  },
+  {
+    id: 'HelperResultBranch',
+    body: `const k = this.mk(p3, p4, x); ${C}`,
+    members: 'private mk(a: PubKey, b: PubKey, x: bigint) { if (x > 5n) { return [a, b]; } else { return [b, a]; } }',
+    message: RETURNED('m', 'mk'),
+  },
+  {
+    id: 'HelperResultTernary',
+    body: `const k = this.mk(p3, p4, x); ${C}`,
+    members: 'private mk(a: PubKey, b: PubKey, x: bigint) { return x > 5n ? [a, b] : [b, a]; }',
+    message: RETURNED('m', 'mk'),
+  },
+  {
+    id: 'HelperResultNested',
+    body: `const k = this.outer(p3, p4); ${C}`,
+    members: 'private mk(a: PubKey, b: PubKey) { return [a, b]; } private outer(a: PubKey, b: PubKey) { return this.mk(a, b); }',
+    message: RETURNED('m', 'outer'),
+  },
+  {
+    id: 'HelperResultInHelper',
+    body: 'assert(this.check(s1, s2, p3, p4));',
+    members:
+      'private mk(a: PubKey, b: PubKey) { return [a, b]; } ' +
+      'private check(s1: Sig, s2: Sig, a: PubKey, b: PubKey): boolean { return checkMultiSig([s1, s2], this.mk(a, b)); }',
+    message: RETURNED('check', 'mk'),
+  },
+  {
+    id: 'HelperResultInLoop',
+    body: `let ok = false; for (let i = 0n; i < 2n; i++) { if (x > i) { const k = this.mk(p3, p4); ok = x > 1n; } } assert(ok); assert(checkMultiSig([s1, s2], [p1, p2]));`,
+    members: 'private mk(a: PubKey, b: PubKey) { return [a, b]; }',
+    message: RETURNED('m', 'mk'),
+  },
+  {
+    id: 'HelperResultUnread',
+    body: 'const k = this.mk(); assert(x > 0n); assert(checkMultiSig([s1, s2], [p1, p2]));',
+    members: 'private mk() { return [1n, 2n]; }',
+    message: RETURNED('m', 'mk'),
   },
   { id: 'TernaryDecl', body: `const k = x > 5n ? [p3, p4] : [p1, p2]; ${C}` },
   { id: 'TernaryArg', body: 'assert(checkMultiSig([s1, s2], x > 5n ? [p3, p4] : [p1, p2]));' },
@@ -376,27 +454,31 @@ const sign = (digest: string, privKey: string): string => {
   return Buffer.from(new TransactionSignature(s.r, s.s, SCOPE).toChecksigFormat()).toString('hex');
 };
 
-/** The ordered signer pairs `script` accepts for `m(s1, s2, p1, p2, p3, p4, x)`. */
-function signers(script: string, x: bigint): number[] {
+/** Whether `script` accepts each unlocking script built from the four owners' signatures. */
+function accepts(script: string, unlocking: (sigs: string[]) => string[]): boolean[] {
   const lockingScript = LockingScript.fromHex(script);
   const tx = { ...CONSENSUS_SPEND_CONTEXT, otherInputs: [], outputs: [] };
   const preimage = TransactionSignature.formatBytes({ ...tx, subscript: lockingScript, scope: SCOPE });
   const digest = Buffer.from(Hash.hash256(Array.from(preimage))).toString('hex');
   const sigs = KEYS.map((k) => sign(digest, k.privKey));
-  const args = KEYS.map((k) => push(k.pubKey)).join('') + (0x50 + Number(x)).toString(16);
-  const accepted: number[] = [];
-  for (let a = 0; a < 4; a++) {
-    for (let b = 0; b < 4; b++) {
-      const unlockingScript = UnlockingScript.fromHex(push(sigs[a]!) + push(sigs[b]!) + args);
-      try {
-        if (newConsensusSpend({ ...tx, lockingScript, unlockingScript }).validate()) accepted.push((a + 1) * 10 + b + 1);
-      } catch (e) {
-        // Only a failed script is a rejection; anything else is a broken test.
-        if (!(e instanceof Error && e.message.startsWith('Script evaluation error:'))) throw e;
-      }
+  return unlocking(sigs).map((hex) => {
+    try {
+      return newConsensusSpend({ ...tx, lockingScript, unlockingScript: UnlockingScript.fromHex(hex) }).validate();
+    } catch (e) {
+      // Only a failed script is a rejection; anything else is a broken test.
+      if (!(e instanceof Error && e.message.startsWith('Script evaluation error:'))) throw e;
+      return false;
     }
-  }
-  return accepted;
+  });
+}
+
+/** The ordered signer pairs `script` accepts for `m(s1, s2, p1, p2, p3, p4, x)`. */
+function signers(script: string, x: bigint): number[] {
+  const args = KEYS.map((k) => push(k.pubKey)).join('') + (0x50 + Number(x)).toString(16);
+  const pairs = [1, 2, 3, 4].flatMap((a) => [1, 2, 3, 4].map((b) => a * 10 + b));
+  const verdicts = accepts(script, (sigs) =>
+    pairs.map((p) => push(sigs[Math.floor(p / 10) - 1]!) + push(sigs[(p % 10) - 1]!) + args));
+  return pairs.filter((_, i) => verdicts[i]);
 }
 
 const reference = (src: string, fileName: string, fold: boolean): string => {
@@ -483,6 +565,16 @@ describe('the scripts emitted before the fix', () => {
     expect(signers(BEFORE.SigIf!, 9n)).toEqual([12]);
     // keys [p1, p2], but the first one was p2.
     expect(signers(BEFORE.ScopeLeakScalar!, 9n)).toEqual([22]);
+  }, 120_000);
+
+  it('accepted the owners of another array of a helper than the one it returned', () => {
+    // What Go, Python and Ruby emitted for `const k = this.mk(x);
+    // assert(checkMultiSig([s1], k));` with the keys p1..p4 as properties and
+    //   private mk(n: bigint): FixedArray<PubKey, 2> { const u = [this.p3, this.p4]; return [this.p1, this.p2]; }
+    // The four leading pushes are the slots of p3, p4, p1 and p2.
+    const slots = [2, 3, 0, 1].map((i) => push(KEYS[i]!.pubKey)).join('');
+    const script = `${slots}557a007c51567a567a52ae777777`;
+    expect(accepts(script, (sigs) => sigs.map((s) => `${push(s)}59`))).toEqual([false, false, true, true]);
   }, 120_000);
 
   for (const id of Object.keys(BEFORE)) {

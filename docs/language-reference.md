@@ -567,7 +567,7 @@ helper as an `if`/`else`, or as guards at its top level. The full rule is in
 | Function | Signature | Opcode(s) |
 |----------|-----------|-----------|
 | `checkSig` | `(sig: Sig, pk: PubKey) => boolean` | `OP_CHECKSIG` |
-| `checkMultiSig` | `(sigs: Sig[], pks: PubKey[]) => boolean` | `OP_CHECKMULTISIG`. The arrays may be locals and may be reassigned in an `if`, a ternary or a loop, but every path must leave the same number of elements: the count is fixed at compile time. |
+| `checkMultiSig` | `(sigs: Sig[], pks: PubKey[]) => boolean` | `OP_CHECKMULTISIG`. The arrays may be locals and may be reassigned in an `if`, a ternary or a loop, but every path must leave the same number of elements: the count is fixed at compile time. An array returned by a private method cannot be used: build it in the method that calls `checkMultiSig`. |
 | `hash256` | `(data: ByteString) => Sha256` | `OP_HASH256` (double SHA-256) |
 | `hash160` | `(data: ByteString) => Ripemd160` | `OP_HASH160` (SHA-256 then RIPEMD-160) |
 | `sha256` | `(data: ByteString) => Sha256` | `OP_SHA256` |

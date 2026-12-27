@@ -621,6 +621,8 @@ pub fn runPipeline(
         // F-0815: likewise the stack-depth refusal's sentence.
         const msg = if (err == error.MethodCallTarget)
             stack_lower.methodCallTargetDiag()
+        else if (err == error.ReturnedArrayUsed)
+            stack_lower.returnedArrayDiag()
         else if (err == error.MaxStackDepthExceeded)
             stack_lower.stackDepthDiag()
         else

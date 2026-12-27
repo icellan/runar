@@ -6519,6 +6519,96 @@ module RunarCompiler::Codegen
           e.backtrace
   end
 
+  # Refuse a method that uses the array a private method returned.
+  #
+  # An array has no stack slot: only the body that builds it knows the names of its
+  # elements. Such a call used to reach checkMultiSig when a temporary of the caller
+  # happened to have the name of an array in the helper, which could be another array
+  # than the returned one: the wrong keys could sign. A call whose result is ignored
+  # is legal.
+  # @api private
+  def self._refuse_returned_arrays(program, private_methods)
+    # The private methods whose last binding is an array. Repeated until it stops
+    # growing, for a method that returns the result of another one.
+    returning = Set.new
+    size = -1
+    while size != returning.size
+      size = returning.size
+      private_methods.each do |name, m|
+        returning.add(name) if !returning.include?(name) && _ends_in_array?(m.body || [], returning)
+      end
+    end
+    return if returning.empty?
+
+    # N-264: explicit work lists, here and in _ends_in_array?, not recursion.
+    # The hash is binding => the private method whose array it is.
+    work = program.methods.reverse.select { |m| m.is_public && m.name != "constructor" }
+                  .map { |m| [m.name, m.body, {}] }
+    seen = Set.new
+    until work.empty?
+      method, body, results = work.pop
+      (body || []).each do |b|
+        value = b.value
+        used = results.empty? ? nil : collect_refs(value).find { |ref| results.key?(ref) }
+        if used
+          raise "method '#{method}' uses the array that private method '#{results[used]}' returns, but the elements " \
+                "of a returned array are not known at compile time: build the array in the method that uses it"
+        end
+        results.delete(b.name)
+        case value.kind
+        when "if"
+          work.push([method, value.then, results.dup], [method, value.else_, results.dup])
+        when "loop"
+          work.push([method, value.body, results.dup])
+        when "method_call"
+          results[b.name] = value.method if returning.include?(value.method)
+          if private_methods.key?(value.method) && seen.add?(value.method)
+            work.push([value.method, private_methods[value.method].body, {}])
+          end
+        end
+      end
+    end
+  end
+  private_class_method :_refuse_returned_arrays
+
+  # Whether the last binding of +body+ can be an array; +returning+ are the
+  # methods that return one.
+  # @api private
+  def self._ends_in_array?(body, returning)
+    # [body, i, up]: binding +i+ of +body+, which is an arm of the binding at +up+.
+    work = [[body, body.length - 1, nil]]
+    seen = Set.new.compare_by_identity
+    until work.empty?
+      at = work.pop
+      stmts, i, = at
+      next if i.negative? || !seen.add?(stmts[i])
+
+      value = stmts[i].value
+      case value.kind
+      when "array_literal"
+        return true
+      when "method_call"
+        return true if returning.include?(value.method)
+      when "if"
+        [value.then || [], value.else_ || []].each { |arm| work.push([arm, arm.length - 1, at]) }
+      when "load_const"
+        target = ref_target(value)
+        scope = target && at
+        while scope
+          stmts, i, up = scope
+          j = (i - 1).downto(0).find { |k| stmts[k].name == target }
+          if j
+            work.push([stmts, j, up])
+            break
+          end
+          scope = up
+        end
+      end
+    end
+    false
+  end
+  private_class_method :_ends_in_array?
+
   # @api private
   def self._lower_to_stack_inner(program)
     # Build map of private methods for inlining
@@ -6526,6 +6616,7 @@ module RunarCompiler::Codegen
     program.methods.each do |m|
       private_methods[m.name] = m if !m.is_public && m.name != "constructor"
     end
+    _refuse_returned_arrays(program, private_methods)
 
     methods = []
 

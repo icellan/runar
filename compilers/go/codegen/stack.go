@@ -6,6 +6,7 @@ package codegen
 import (
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"sort"
@@ -7189,6 +7190,123 @@ func computeUsesCodePart(method *ir.ANFMethod, properties []ir.ANFProperty, priv
 		methodReadsVarLenStateRec(method.Body, readsNeedCodePart, privateMethods, map[string]bool{})
 }
 
+// refuseReturnedArrays refuses a method that uses the array a private method returned.
+//
+// An array has no stack slot: only the body that builds it knows the names of its
+// elements. Such a call used to reach checkMultiSig when a temporary of the caller
+// happened to have the name of an array in the helper, which could be another array
+// than the returned one: the wrong keys could sign. A call whose result is ignored
+// is legal.
+func refuseReturnedArrays(program *ir.ANFProgram, privateMethods map[string]*ir.ANFMethod) {
+	// The private methods whose last binding is an array. Repeated until it
+	// stops growing, for a method that returns the result of another one.
+	returning := map[string]bool{}
+	for size := -1; size != len(returning); {
+		size = len(returning)
+		for name, m := range privateMethods {
+			if !returning[name] && endsInArray(m.Body, returning) {
+				returning[name] = true
+			}
+		}
+	}
+	if len(returning) == 0 {
+		return
+	}
+
+	// N-264: explicit work lists, here and in endsInArray, not recursion.
+	type item struct {
+		method string
+		body   []ir.ANFBinding
+		outer  map[string]string
+	}
+	var work []item
+	for i := len(program.Methods) - 1; i >= 0; i-- {
+		if m := &program.Methods[i]; m.IsPublic && m.Name != "constructor" {
+			work = append(work, item{m.Name, m.Body, nil})
+		}
+	}
+	seen := map[string]bool{}
+	for len(work) > 0 {
+		next := work[len(work)-1]
+		work = work[:len(work)-1]
+		results := maps.Clone(next.outer) // binding -> the private method whose array it is
+		if results == nil {
+			results = map[string]string{}
+		}
+		for i := range next.body {
+			name, value := next.body[i].Name, &next.body[i].Value
+			if len(results) > 0 {
+				for _, ref := range collectRefs(value) {
+					if helper, ok := results[ref]; ok {
+						panic(fmt.Sprintf("method '%s' uses the array that private method '%s' returns, but the elements of a "+
+							"returned array are not known at compile time: build the array in the method that uses it", next.method, helper))
+					}
+				}
+			}
+			delete(results, name)
+			switch value.Kind {
+			case "if":
+				work = append(work, item{next.method, value.Then, maps.Clone(results)}, item{next.method, value.Else, maps.Clone(results)})
+			case "loop":
+				work = append(work, item{next.method, value.Body, maps.Clone(results)})
+			case "method_call":
+				if returning[value.Method] {
+					results[name] = value.Method
+				}
+				if callee := privateMethods[value.Method]; callee != nil && !seen[value.Method] {
+					seen[value.Method] = true
+					work = append(work, item{value.Method, callee.Body, nil})
+				}
+			}
+		}
+	}
+}
+
+// endsInArray reports whether the last binding of body can be an array;
+// returning are the methods that return one.
+func endsInArray(body []ir.ANFBinding, returning map[string]bool) bool {
+	// Binding i of body, which is an arm of the binding at up.
+	type position struct {
+		body []ir.ANFBinding
+		i    int
+		up   *position
+	}
+	work := []*position{{body, len(body) - 1, nil}}
+	seen := map[*ir.ANFBinding]bool{}
+	for len(work) > 0 {
+		at := work[len(work)-1]
+		work = work[:len(work)-1]
+		if at.i < 0 || seen[&at.body[at.i]] {
+			continue
+		}
+		seen[&at.body[at.i]] = true
+		value := &at.body[at.i].Value
+		switch value.Kind {
+		case "array_literal":
+			return true
+		case "method_call":
+			if returning[value.Method] {
+				return true
+			}
+		case "if":
+			work = append(work, &position{value.Then, len(value.Then) - 1, at}, &position{value.Else, len(value.Else) - 1, at})
+		case "load_const":
+			target, isRef := refTarget(value)
+			for scope := at; isRef && scope != nil; scope = scope.up {
+				i := scope.i - 1
+				for i >= 0 && scope.body[i].Name != target {
+					i--
+				}
+				if i >= 0 {
+					work = append(work, &position{scope.body, i, scope.up})
+					break
+				}
+			}
+		}
+	}
+	return false
+}
+
 func LowerToStack(program *ir.ANFProgram, opts ...LowerToStackOptions) (result []StackMethod, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -7209,6 +7327,7 @@ func LowerToStack(program *ir.ANFProgram, opts ...LowerToStackOptions) (result [
 			privateMethods[m.Name] = m
 		}
 	}
+	refuseReturnedArrays(program, privateMethods)
 
 	var methods []StackMethod
 

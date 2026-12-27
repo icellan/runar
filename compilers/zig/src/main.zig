@@ -298,6 +298,10 @@ fn printIrError(err: anyerror) void {
         std.debug.print("error: {s}\n", .{stack_lower.methodCallTargetDiag()});
         return;
     }
+    if (err == error.ReturnedArrayUsed) {
+        std.debug.print("error: {s}\n", .{stack_lower.returnedArrayDiag()});
+        return;
+    }
     if (err == error.MaxStackDepthExceeded) {
         std.debug.print("error: {s}\n", .{stack_lower.stackDepthDiag()});
         return;

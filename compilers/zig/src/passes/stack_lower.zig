@@ -321,6 +321,9 @@ const LowerError = error{
     /// to fall through to the builtin of that name, skipping every IR rule
     /// keyed on kind `call`. The sentence is in `methodCallTargetDiag()`.
     MethodCallTarget,
+    /// A method uses the array a private method returned. The sentence is in
+    /// `returnedArrayDiag()`.
+    ReturnedArrayUsed,
     /// F-0815: a method's maximum stack depth exceeds MAX_STACK_DEPTH
     /// (spec/stack-ir.md: the compiler MUST verify it never exceeds 800). The
     /// sentence is in `stackDepthDiag()`.
@@ -8044,7 +8047,139 @@ fn isSpendMethod(method: types.ANFMethod) bool {
 /// OP_NUMEQUAL, OP_IF, OP_DROP` dispatch entries are not folded into
 /// `OP_DUP, OP_NOT, OP_IF, OP_DROP` (which is semantically equivalent
 /// but byte-divergent from the canonical TS output).
+/// Refuse a method that uses the array a private method returned.
+///
+/// An array has no stack slot: only the body that builds it knows the names of its
+/// elements. Such a call used to reach checkMultiSig when a temporary of the caller
+/// happened to have the name of an array in the helper, which could be another array
+/// than the returned one: the wrong keys could sign. A call whose result is ignored
+/// is legal.
+fn refuseReturnedArrays(allocator: Allocator, program: types.ANFProgram) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The private methods whose last binding is an array. Repeated until it
+    // stops growing, for a method that returns the result of another one.
+    var returning: NameSet = .empty;
+    while (true) {
+        const size = returning.count();
+        for (program.methods) |m| {
+            if (m.is_public or std.mem.eql(u8, m.name, "constructor") or returning.contains(m.name)) continue;
+            if (try endsInArray(a, methodBindings(m), &returning)) try returning.put(a, m.name, {});
+        }
+        if (returning.count() == size) break;
+    }
+    if (returning.count() == 0) return;
+
+    // N-264: explicit work lists, here and in endsInArray, not recursion.
+    const Work = struct {
+        method: []const u8,
+        body: []const types.ANFBinding,
+        /// Binding -> the private method whose array it is.
+        results: std.StringHashMapUnmanaged([]const u8),
+    };
+    var work: std.ArrayListUnmanaged(Work) = .empty;
+    var i = program.methods.len;
+    while (i > 0) {
+        i -= 1;
+        const m = program.methods[i];
+        if (isSpendMethod(m)) try work.append(a, .{ .method = m.name, .body = methodBindings(m), .results = .empty });
+    }
+    var seen: NameSet = .empty;
+    while (work.pop()) |next| {
+        var results = next.results;
+        for (next.body) |b| {
+            if (results.count() > 0) {
+                var refs: NameSet = .empty;
+                try LowerCtx.collectValueRefs(a, b.value, &refs);
+                var it = refs.keyIterator();
+                while (it.next()) |ref| {
+                    const helper = results.get(ref.*) orelse continue;
+                    setReturnedArrayDiag(next.method, helper);
+                    return LowerError.ReturnedArrayUsed;
+                }
+            }
+            _ = results.remove(b.name);
+            switch (b.value) {
+                .@"if" => |ie| {
+                    try work.append(a, .{ .method = next.method, .body = ie.then, .results = try results.clone(a) });
+                    try work.append(a, .{ .method = next.method, .body = ie.@"else", .results = try results.clone(a) });
+                },
+                .loop => |lp| try work.append(a, .{ .method = next.method, .body = lp.body, .results = try results.clone(a) }),
+                .method_call => |mc| {
+                    if (returning.contains(mc.method)) try results.put(a, b.name, mc.method);
+                    const callee = findPrivateMethod(program.methods, mc.method) orelse continue;
+                    if ((try seen.getOrPut(a, callee.name)).found_existing) continue;
+                    try work.append(a, .{ .method = callee.name, .body = methodBindings(callee), .results = .empty });
+                },
+                else => {},
+            }
+        }
+    }
+}
+
+/// Whether the last binding of `body` can be an array; `returning` are the
+/// methods that return one. `a` is an arena.
+fn endsInArray(a: Allocator, body: []const types.ANFBinding, returning: *const NameSet) Allocator.Error!bool {
+    // The bindings of a body up to one of them; the body is an arm of the last
+    // binding of `up`.
+    const Position = struct { body: []const types.ANFBinding, up: ?*const @This() };
+    var work: std.ArrayListUnmanaged(Position) = .empty;
+    try work.append(a, .{ .body = body, .up = null });
+    var seen: std.AutoHashMapUnmanaged(*const types.ANFBinding, void) = .empty;
+    while (work.pop()) |popped| {
+        if (popped.body.len == 0) continue;
+        const last = &popped.body[popped.body.len - 1];
+        if ((try seen.getOrPut(a, last)).found_existing) continue;
+        switch (last.value) {
+            .array_literal => return true,
+            .method_call => |mc| if (returning.contains(mc.method)) return true,
+            .@"if" => |ie| {
+                const at = try a.create(Position);
+                at.* = popped;
+                try work.append(a, .{ .body = ie.then, .up = at });
+                try work.append(a, .{ .body = ie.@"else", .up = at });
+            },
+            .load_const => {
+                const target = LowerCtx.refTarget(last.value) orelse continue;
+                var scope: ?*const Position = &popped;
+                search: while (scope) |s| : (scope = s.up) {
+                    var end = s.body.len - 1;
+                    while (end > 0) : (end -= 1) {
+                        if (!std.mem.eql(u8, s.body[end - 1].name, target)) continue;
+                        try work.append(a, .{ .body = s.body[0..end], .up = s.up });
+                        break :search;
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
+threadlocal var returned_array_buf: [1024]u8 = undefined;
+threadlocal var returned_array_len: usize = 0;
+
+fn setReturnedArrayDiag(method: []const u8, helper: []const u8) void {
+    const msg = std.fmt.bufPrint(&returned_array_buf, "method '{s}' uses the array that private method '{s}' returns, " ++
+        "but the elements of a returned array are not known at compile time: build the array in the method that uses it", .{ method, helper }) catch {
+        returned_array_len = 0;
+        return;
+    };
+    returned_array_len = msg.len;
+}
+
+/// The sentence recorded by the last `ReturnedArrayUsed` refusal on this thread.
+pub fn returnedArrayDiag() []const u8 {
+    if (returned_array_len == 0) return "a method uses the array that a private method returns";
+    return returned_array_buf[0..returned_array_len];
+}
+
 pub fn lower(allocator: Allocator, program: types.ANFProgram) !types.StackProgram {
+    try refuseReturnedArrays(allocator, program);
+
     var methods = std.ArrayListUnmanaged(types.StackMethod).empty;
     defer methods.deinit(allocator);
     var owned_push_data = std.ArrayListUnmanaged([]u8).empty;

@@ -7492,6 +7492,92 @@ export const bakedPropPushOrigin = new WeakMap<StackOp, string>();
  * named temporaries via a stack map and emits PICK/ROLL to materialise
  * values as needed.
  */
+/**
+ * Refuse a method that uses the array a private method returned.
+ *
+ * An array has no stack slot: only the body that builds it knows the names of its
+ * elements. Such a call used to reach checkMultiSig when a temporary of the caller
+ * happened to have the name of an array in the helper, which could be another array
+ * than the returned one: the wrong keys could sign. A call whose result is ignored
+ * is legal.
+ */
+function refuseReturnedArrays(program: ANFProgram, privateMethods: ReadonlyMap<string, ANFMethod>): void {
+  // The private methods whose last binding is an array. Repeated until it stops
+  // growing, for a method that returns the result of another one.
+  const returning = new Set<string>();
+  for (let size = -1; size !== returning.size;) {
+    size = returning.size;
+    for (const [name, method] of privateMethods) {
+      if (!returning.has(name) && endsInArray(method.body, returning)) returning.add(name);
+    }
+  }
+  if (returning.size === 0) return;
+
+  // N-264: explicit work lists, here and in endsInArray, not recursion.
+  type Work = { method: string; body: readonly ANFBinding[]; outer: ReadonlyMap<string, string> };
+  const work: Work[] = program.methods
+    .filter((m) => m.isPublic && m.name !== 'constructor')
+    .reverse()
+    .map((m) => ({ method: m.name, body: m.body, outer: new Map() }));
+  const seen = new Set<string>();
+  for (let next = work.pop(); next; next = work.pop()) {
+    const { method, body, outer } = next;
+    const results = new Map(outer); // binding -> the private method whose array it is
+    for (const { name, value } of body) {
+      const helper = results.size === 0 ? undefined
+        : collectRefs(value).map((r) => results.get(r)).find((h) => h !== undefined);
+      if (helper !== undefined) {
+        throw new Error(
+          `method '${method}' uses the array that private method '${helper}' returns, but the elements of a ` +
+          `returned array are not known at compile time: build the array in the method that uses it`,
+        );
+      }
+      results.delete(name);
+      if (value.kind === 'if') {
+        work.push({ method, body: value.then, outer: new Map(results) }, { method, body: value.else, outer: new Map(results) });
+      } else if (value.kind === 'loop') {
+        work.push({ method, body: value.body, outer: new Map(results) });
+      } else if (value.kind === 'method_call') {
+        if (returning.has(value.method)) results.set(name, value.method);
+        const callee = privateMethods.get(value.method);
+        if (callee && !seen.has(value.method)) {
+          seen.add(value.method);
+          work.push({ method: value.method, body: callee.body, outer: new Map() });
+        }
+      }
+    }
+  }
+}
+
+/** Whether the last binding of `body` can be an array; `returning` are the methods that return one. */
+function endsInArray(body: readonly ANFBinding[], returning: ReadonlySet<string>): boolean {
+  /** Binding `i` of `body`, which is an arm of the binding at `up`. */
+  type At = { body: readonly ANFBinding[]; i: number; up: At | null };
+  const work: At[] = [{ body, i: body.length - 1, up: null }];
+  const seen = new Set<ANFBinding>();
+  for (let at = work.pop(); at; at = work.pop()) {
+    const binding = at.body[at.i];
+    if (!binding || seen.has(binding)) continue;
+    seen.add(binding);
+    const { value } = binding;
+    if (value.kind === 'array_literal') return true;
+    if (value.kind === 'method_call' && returning.has(value.method)) return true;
+    if (value.kind === 'if') {
+      work.push({ body: value.then, i: value.then.length - 1, up: at }, { body: value.else, i: value.else.length - 1, up: at });
+    } else if (value.kind === 'load_const' && typeof value.value === 'string' && value.value.startsWith('@ref:')) {
+      const target = value.value.slice(5);
+      for (let scope: At | null = at; scope; scope = scope.up) {
+        let i = scope.i - 1;
+        while (i >= 0 && scope.body[i]!.name !== target) i--;
+        if (i < 0) continue;
+        work.push({ body: scope.body, i, up: scope.up });
+        break;
+      }
+    }
+  }
+  return false;
+}
+
 export function lowerToStack(program: ANFProgram): StackProgram {
   const methods: StackMethod[] = [];
   const privateMethods = new Map<string, ANFMethod>();
@@ -7501,6 +7587,7 @@ export function lowerToStack(program: ANFProgram): StackProgram {
       privateMethods.set(method.name, method);
     }
   }
+  refuseReturnedArrays(program, privateMethods);
 
   // R-010 / CL-BUG-091: OP_CODESEPARATOR placement is a CONTRACT-level
   // decision, taken before any method is lowered.
