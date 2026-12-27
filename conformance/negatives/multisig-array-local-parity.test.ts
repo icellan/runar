@@ -242,6 +242,8 @@ const BEFORE: Record<string, string> = {
     '547a547a547a537a00a069557a557a007b7b52547a557a52ae7777',
   SigIf:
     '567956797b55a063567a577a7767577a75567a750068567a567a00557a557a52557a557a52ae777777',
+  EmptyStart:
+    '52798201219d75788201219d757b00547954797b7551567a567a7b75557a00a069577a577a007b7b52547a557a52ae77777777',
   ScopeLeakScalar:
     '54798201219d7552798201219d75788201219d75537900547a547a7b75557a547a00a069567a567a567a00537a537a52587a557a52ae77' +
     '7777',
@@ -251,6 +253,10 @@ const LENGTHS = (n: number, m: number) =>
   `Array local 'k' has ${n} element(s) before a conditional or loop that assigns it ${m}: ` +
   'the number of elements must be the same on every path';
 
+/** `k` is `[p3, p2]` after two laps, and empty after one. */
+const EMPTY_START =
+  `let j = []; let k = []; let q = p3; for (let i = 0n; i < 2n; i++) { k = j; j = [q, p2]; q = p4; } assert(x > 0n); ${C}`;
+
 const RETURNED = (method: string, helper: string) =>
   `method '${method}' uses the array that private method '${helper}' returns, but the elements of a returned array ` +
   'are not known at compile time: build the array in the method that uses it';
@@ -258,6 +264,7 @@ const RETURNED = (method: string, helper: string) =>
 const REFUSED: { id: string; body: string; members?: string; message?: string }[] = [
   { id: 'LenIf', body: `let k = [p1, p2]; if (x > 5n) { k = [p3, p4, p1]; } ${C}`, message: LENGTHS(2, 3) },
   { id: 'LenTernary', body: `let k = [p1, p2]; k = x > 5n ? [p3, p4, p1] : [p2, p3]; ${C}`, message: LENGTHS(2, 3) },
+  { id: 'EmptyStart', body: EMPTY_START, message: LENGTHS(0, 2).replace("'k'", "'j'") },
   { id: 'LenElse', body: `let k = [p1]; if (x > 5n) { k = [p3]; } else { k = [p1, p2]; } ${C}`, message: LENGTHS(1, 2) },
   {
     id: 'HelperResultInIf',
@@ -563,6 +570,8 @@ describe('the scripts emitted before the fix', () => {
     expect(signers(BEFORE.ElemMutate!, 9n)).toEqual([32]);
     // s = [s2, s1] for x > 5, but the unswapped order was checked.
     expect(signers(BEFORE.SigIf!, 9n)).toEqual([12]);
+    // k = [p3, p2], but p4 could spend instead of p3. Refused now.
+    expect(signers(BEFORE.EmptyStart!, 9n)).toEqual([42]);
     // keys [p1, p2], but the first one was p2.
     expect(signers(BEFORE.ScopeLeakScalar!, 9n)).toEqual([22]);
   }, 120_000);
@@ -577,9 +586,9 @@ describe('the scripts emitted before the fix', () => {
     expect(accepts(script, (sigs) => sigs.map((s) => `${push(s)}59`))).toEqual([false, false, true, true]);
   }, 120_000);
 
-  for (const id of Object.keys(BEFORE)) {
+  for (const row of ROWS.filter((r) => r.id in BEFORE)) {
+    const { id } = row;
     it(`${id} compiles to another script now`, () => {
-      const row = ROWS.find((r) => r.id === id)!;
       expect(reference(source(id, row.body), `${id}.runar.ts`, false)).not.toBe(BEFORE[id]);
     });
   }

@@ -397,8 +397,20 @@ describe('a loop that reads an empty local before assigning it (seven tiers)', (
     }, 900_000);
   }
 
-  it('accepts: the same copy of a key', () => {
-    expectOneScript(put('ts', ts(`let p = []; let q = []; ${loop('q = p; p = [this.pk];')} ${checkQ}`)));
+  it('accepts: the same copy of a key, with locals that start with a key', () => {
+    expectOneScript(put('ts', ts(`let p = [this.pk]; let q = [this.pk]; ${loop('q = p; p = [this.pk];')} ${checkQ}`)));
+  }, 900_000);
+
+  // `q` holds no key after the first lap and one after the second. The number of
+  // elements is fixed at compile time, so ANF lowering refuses the assignment
+  // (multisig-array-local-parity.test.ts, `EmptyStart`). That it gets there shows
+  // that the type check passed.
+  it('type-checks: the same copy of a key, with locals that start empty', () => {
+    expectRefused(
+      put('ts', ts(`let p = []; let q = []; ${loop('q = p; p = [this.pk];')} ${checkQ}`)),
+      "Array local 'p' has 0 element(s) before a conditional or loop that assigns it 1: the number of elements must be " +
+        'the same on every path',
+    );
   }, 900_000);
 });
 
