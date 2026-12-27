@@ -1,0 +1,138 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildSourceTiers, compileHex, judge } from './tier-harness.js';
+
+/**
+ * A `.runar.ts` class member that a tier's parser does not convert is refused if
+ * it could hold a check or state. Each kind below was dropped without a message
+ * by at least one tier:
+ *
+ *     #super(n: bigint) { assert(n > 5n); }
+ *     public go(x: bigint) { super(x); assert(x === this.h); }
+ *
+ * compiled in the Rust tier to the script without the `n > 5n` check, and the
+ * same contract with `private set super(n: bigint) { ... }` in all seven.
+ *
+ * What this proves: all seven tiers refuse every source in REFUSED, and give the
+ * sentence a row names; and the sources in ACCEPTED compile to one script, the
+ * same in every tier and the same as without the member.
+ *
+ * What it does NOT prove: anything about the eight other surfaces. A get/set
+ * accessor and a static property without a call are still ignored
+ * (f0193-ts-class-member-skip-parity.test.ts, f0176-duplicate-declaration-parity
+ * .test.ts): they hold no check, and a contract that reads one is refused.
+ *
+ * The Zig rows need compilers/zig/zig-out/bin/runar-zig built from this source
+ * (CI pins Zig 0.16.0).
+ */
+
+const TIERS = buildSourceTiers();
+const all = <T>(v: T) => Object.fromEntries(TIERS.map((t) => [t.id, v]));
+const flat = (s: string) => s.replace(/\s+/g, ' ');
+
+let dir = '';
+let n = 0;
+beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'ts-member-')); });
+afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
+
+const src = (member: string, call = '', head = 'class P extends SmartContract') => {
+  const file = join(mkdtempSync(join(dir, `c${n++}-`)), 'P.runar.ts');
+  writeFileSync(file, `import { SmartContract, assert } from 'runar-lang';
+${head} {
+  readonly h: bigint;
+  constructor(h: bigint) { super(h); this.h = h; }
+  ${member}
+  public go(x: bigint) { ${call} assert(x === this.h); }
+}
+`);
+  return file;
+};
+
+const NAME = 'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
+const never = (what: string) =>
+  `${what} contains a call, but it is not part of the contract and never runs: a check in it would be dropped. ` +
+  'Declare a method instead';
+
+/** `want`: the sentence, and the tiers that give it. The others refuse the source in their own words. */
+const REFUSED: { name: string; member: string; call?: string; head?: string; want?: [string, string[]] }[] = [
+  { name: '#super, called as super(x)', member: '#super(n: bigint) { assert(n > 5n); }', call: 'super(x);', want: [NAME, ['go', 'rust']] },
+  { name: '#name method', member: '#chk(n: bigint) { assert(n > 5n); }', want: [NAME, ['go', 'rust']] },
+  { name: 'static #name method', member: 'static #chk(n: bigint) { assert(n > 5n); }', want: [NAME, ['go', 'rust']] },
+  { name: '#name property', member: 'readonly #n: bigint = 5n;', want: [NAME, ['go', 'rust']] },
+  { name: 'static #name property', member: 'static readonly #n: bigint = 5n;', want: [NAME, ['ts', 'go', 'rust']] },
+  { name: '#name getter', member: 'get #n(): bigint { return 1n; }', want: [NAME, ['ts', 'go', 'rust']] },
+  { name: 'quoted getter', member: "get 'n'(): bigint { return 1n; }", want: [NAME, ['ts', 'go', 'rust']] },
+  { name: 'computed getter', member: "get ['n'](): bigint { return 1n; }", want: [NAME, ['ts', 'go', 'rust']] },
+  {
+    name: 'static block',
+    member: 'static { assert(false); }',
+    want: ['unsupported class member: static initializer block. A contract class holds only properties, a constructor and methods', ['ts', 'go', 'rust']],
+  },
+  {
+    name: 'index signature',
+    member: '[k: string]: any;',
+    want: ['unsupported class member: index signature. A contract class holds only properties, a constructor and methods', ['ts', 'go', 'rust']],
+  },
+  { name: 'accessor field', member: 'accessor n: bigint = 5n;' },
+  { name: 'accessor #name field', member: 'accessor #n: bigint = 5n;' },
+  { name: 'public method without a body', member: 'public chk(n: bigint): void;', want: ["method 'chk' has no body", ['ts', 'go', 'rust']] },
+  { name: 'private method without a body', member: 'private chk(n: bigint): void;', call: 'this.chk(x);', want: ["method 'chk' has no body", ['ts', 'go', 'rust']] },
+  { name: 'abstract method', member: 'abstract chk(n: bigint): void;', head: 'abstract class P extends SmartContract', want: ["method 'chk' has no body", ['ts', 'rust']] },
+  { name: 'decorator on a method', member: '@guard(assert(false)) private chk(n: bigint) { assert(n > 5n); }', call: 'this.chk(x);' },
+  { name: 'decorator on its own line', member: '@guard\n  private chk(n: bigint) { assert(n > 5n); }', call: 'this.chk(x);' },
+  { name: 'decorator on a property', member: '@guard() readonly n: bigint = 5n;' },
+  { name: 'decorator on a getter', member: '@guard() get n(): bigint { return 1n; }' },
+  { name: 'decorator on the class', member: '', head: '@guard(5n) class P extends SmartContract' },
+  { name: 'decorator on an exported class', member: '', head: '@guard(5n)\nexport class P extends SmartContract' },
+  { name: 'setter super, called as super(x)', member: 'private set super(n: bigint) { assert(n > 5n); }', call: 'super(x);', want: [never("accessor 'super'"), Object.keys(all(0))] },
+  { name: 'getter with an assert', member: 'get n(): bigint { assert(this.h > 5n); return 1n; }', want: [never("accessor 'n'"), Object.keys(all(0))] },
+  { name: 'static getter with an assert', member: 'static get n(): bigint { assert(false); return 1n; }', want: [never("accessor 'n'"), Object.keys(all(0))] },
+  {
+    name: 'setter that calls a helper',
+    member: 'private chk(n: bigint) { assert(n > 5n); } set k(n: bigint) { if (n > 1n) { this.chk(n); } }',
+    want: [never("accessor 'k'"), Object.keys(all(0))],
+  },
+  ...['(this.chk)(n)', "this['chk'](n)"].map((call) => ({
+    name: `setter with ${call}`,
+    member: `private chk(n: bigint) { assert(n > 5n); } set k(n: bigint) { ${call}; }`,
+    want: [never("accessor 'k'"), Object.keys(all(0))] as [string, string[]],
+  })),
+  { name: 'static property with a call', member: 'static readonly n: boolean = assert(false);', want: [never("static property 'n'"), Object.keys(all(0))] },
+];
+
+const ACCEPTED: Record<string, string> = {
+  'getter without a call': 'get n(): bigint { if (this.h > (5n)) { return (1n); } return 2n; }',
+  'setter without a call': 'private set n(v: bigint) { }',
+  'getter without a body': 'get n(): bigint;',
+  'static property without a call': 'static readonly n: bigint = (5n + 1n) * 2n;',
+  'a lone semicolon': ';',
+};
+
+describe('.runar.ts class members that a parser does not convert (seven tiers)', () => {
+  it('has all seven tiers', () => {
+    expect(TIERS.filter((t) => t.cmd === null).map((t) => t.id)).toEqual([]);
+  });
+
+  for (const c of REFUSED) {
+    it(`refused: ${c.name}`, () => {
+      const file = src(c.member, c.call, c.head);
+      const verdicts = Object.fromEntries(TIERS.map((t) => {
+        const r = judge(t, file);
+        if (r.verdict !== 'rejected') return [t.id, 'ACCEPTED'];
+        const named = !c.want?.[1].includes(t.id) || flat(r.diag).includes(c.want[0]);
+        return [t.id, named ? 'refused' : `other diagnostic: ${r.diag.slice(-300)}`];
+      }));
+      expect(verdicts).toEqual(all('refused'));
+    }, 900_000);
+  }
+
+  for (const [name, member] of Object.entries(ACCEPTED)) {
+    it(`ignored: ${name}`, () => {
+      const file = src(member);
+      const without = compileHex(TIERS.find((t) => t.id === 'ts')!, src(''));
+      expect(Object.fromEntries(TIERS.map((t) => [t.id, compileHex(t, file)]))).toEqual(all(without));
+    }, 900_000);
+  }
+});

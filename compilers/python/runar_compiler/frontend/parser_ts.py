@@ -35,6 +35,7 @@ from runar_compiler.frontend.diagnostic import (  # F-011
     member_in_accessor_message,
     unsupported_member_message,
     NON_IDENTIFIER_MEMBER_NAME,
+    call_in_ignored_member_message,
     with_lex_errors,
 )
 from runar_compiler.frontend.diagnostic import Diagnostic, Severity
@@ -868,7 +869,12 @@ class _TsParser:
                 self.errors.append(Diagnostic(
                     message=public_accessor_message(accessor_name),
                     severity=Severity.ERROR, loc=location))
+            start = self.pos
             self._skip_accessor_rest(location, accessor_name)
+            if visibility != "public" and self._contains_call(start):
+                self.errors.append(Diagnostic(
+                    message=call_in_ignored_member_message(f"accessor '{accessor_name}'"),
+                    severity=Severity.ERROR, loc=location))
             return None
 
         # name followed by ( means method
@@ -917,10 +923,15 @@ class _TsParser:
 
             # Parse optional initializer: = value
             initializer = None
+            start = self.pos
             if self.check(TOK_ASSIGN):
                 self.advance()  # consume '='
                 initializer = self._parse_expression()
 
+            if is_static and self._contains_call(start):
+                self.errors.append(Diagnostic(
+                    message=call_in_ignored_member_message(f"static property '{member_name}'"),
+                    severity=Severity.ERROR, loc=location))
             self.skip_semicolons()
 
             if is_static:
@@ -976,6 +987,17 @@ class _TsParser:
             severity=Severity.ERROR, loc=location))
         self._skip_to_next_member()
         return None
+
+    def _contains_call(self, start: int) -> bool:
+        """Whether the tokens from ``start`` to the current one contain a call: ``(``
+        after a name, ``)`` or ``]``."""
+        return any(
+            self.tokens[i + 1].kind == TOK_LPAREN and (
+                tok.kind in (TOK_RPAREN, TOK_RBRACKET)
+                or (tok.kind == TOK_IDENT
+                    and tok.value not in ("if", "for", "while", "switch", "catch", "return", "typeof", "void")))
+            for i, tok in enumerate(self.tokens[start:max(start, self.pos - 1)], start)
+        )
 
     def _skip_balanced(self) -> None:
         """Skip one bracket group of a get/set accessor; the current token is

@@ -390,6 +390,17 @@ NON_IDENTIFIER_MEMBER_NAME = (
 )
 
 
+def call_in_ignored_member_message(what: str) -> str:
+    """Refusal of a get/set accessor or a static property of a .runar.ts
+    contract that contains a call, and so could hold a check: it is ignored.
+    ``what``: "accessor 'n'" or "static property 'n'". Shared wording, all seven
+    tiers."""
+    return (
+        f"{what} contains a call, but it is not part of the contract and never runs: "
+        "a check in it would be dropped. Declare a method instead"
+    )
+
+
 def unsupported_member_message(name: str) -> str:
     """F-0193's refusal of a .runar.ts class member of no shape the
     hand-written parser reads (a property, a method or the constructor)."""

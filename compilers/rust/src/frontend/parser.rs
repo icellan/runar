@@ -24,7 +24,7 @@ use super::ast::{
     BinaryOp, ContractNode, Expression, MethodNode, ParamNode, PrimitiveTypeName,
     PropertyNode, SourceLocation, Statement, TypeNode, UnaryOp, Visibility,
 };
-use super::diagnostic::{lex_error, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, OPTIONAL_CHAINING};
+use super::diagnostic::{call_in_ignored_member_message, lex_error, method_without_body_message, unsupported_class_member_message, NON_IDENTIFIER_MEMBER_NAME, public_accessor_message, static_method_message, declared_return_type, unknown_return_type_message, Diagnostic, METHOD_NAMED_CONSTRUCTOR, OPTIONAL_CHAINING};
 use super::int_literal::{invalid_integer_literal, parse_int_literal};
 use super::sighash_directive::lost_directive_message;
 
@@ -393,6 +393,8 @@ fn parse_ts_surface(source: &str, file: &str) -> ParseResult {
     // Extract methods
     let methods = parse_methods(class, file, &mut errors, &comments, &cm);
 
+    report_dropped_members(class, &fm, source, file, &mut errors, &cm);
+
     // N-199 (R75): a directive in the class body that no member reads.
     report_lost_directives(class, source, fm.start_pos, &comments, file, &mut errors);
 
@@ -471,7 +473,7 @@ fn parse_properties(
                     // F-0176: one sentence for a quoted, numeric or computed
                     // property name, shared by all seven tiers.
                     errors.push(Diagnostic::error(
-                        "a class member name must be an identifier: quoted, numeric and computed member names are not supported",
+                        NON_IDENTIFIER_MEMBER_NAME,
                         Some(real_loc(cm, file, prop.span().lo)),
                     ));
                     continue;
@@ -659,7 +661,7 @@ fn parse_methods(
             let name = match &method.key {
                 PropName::Ident(ident) => ident.sym.to_string(),
                 _ => {
-                    errors.push(Diagnostic::error("Method must have an identifier name", None));
+                    errors.push(Diagnostic::error(NON_IDENTIFIER_MEMBER_NAME, Some(real_loc(cm, file, method.span().lo))));
                     continue;
                 }
             };
@@ -729,6 +731,66 @@ fn parse_methods(
     }
 
     result
+}
+
+/// Refuse every class member that `parse_properties`, `parse_constructor` and
+/// `parse_methods` leave out and that could hold a check or state.
+/// `#super(n) { assert(n > 5n); }` with a bare super(x) compiled without the
+/// assert. The match has no `_` arm, so a new swc member kind does not compile.
+fn report_dropped_members(
+    class: &Class,
+    fm: &Lrc<swc_common::SourceFile>,
+    source: &str,
+    file: &str,
+    errors: &mut Vec<Diagnostic>,
+    cm: &SourceMap,
+) {
+    // Whether the tokens in lo..hi contain a call: `(` after a name, `)` or `]`.
+    let mut tokens: Option<Vec<TokenAndSpan>> = None;
+    let mut contains_call = |lo: BytePos, hi: BytePos| {
+        let tokens = tokens.get_or_insert_with(|| ts_tokens(fm));
+        let first = tokens.partition_point(|t| t.span.lo < lo);
+        let mut callable = false;
+        for t in tokens[first..].iter().take_while(|t| t.span.lo < hi) {
+            if callable && matches!(t.token, SwcToken::LParen) {
+                return true;
+            }
+            let text = &source[(t.span.lo.0 - fm.start_pos.0) as usize..(t.span.hi.0 - fm.start_pos.0) as usize];
+            callable = text.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$' | ')' | ']'))
+                && !matches!(text, "if" | "for" | "while" | "switch" | "catch" | "return" | "typeof" | "void");
+        }
+        false
+    };
+    for member in &class.body {
+        let message = match member {
+            ClassMember::Constructor(_) | ClassMember::Empty(_) => continue,
+            ClassMember::PrivateMethod(_) | ClassMember::PrivateProp(_) => NON_IDENTIFIER_MEMBER_NAME.to_string(),
+            ClassMember::StaticBlock(_) => unsupported_class_member_message("static initializer block"),
+            ClassMember::TsIndexSignature(_) => unsupported_class_member_message("index signature"),
+            ClassMember::AutoAccessor(_) => unsupported_class_member_message("accessor field"),
+            ClassMember::ClassProp(p) => match (&p.key, &p.value) {
+                (PropName::Ident(name), Some(v)) if p.is_static && contains_call(v.span().lo, v.span().hi) => {
+                    call_in_ignored_member_message(&format!("static property '{}'", name.sym))
+                }
+                _ => continue,
+            },
+            ClassMember::Method(m) => match &m.key {
+                PropName::Ident(name) if m.kind == MethodKind::Method => {
+                    if m.function.body.is_some() {
+                        continue;
+                    }
+                    method_without_body_message(&name.sym)
+                }
+                _ if m.kind == MethodKind::Method || m.accessibility == Some(Accessibility::Public) => continue,
+                PropName::Ident(name) if contains_call(name.span.hi, m.span().hi) => {
+                    call_in_ignored_member_message(&format!("accessor '{}'", name.sym))
+                }
+                PropName::Ident(_) => continue,
+                _ => NON_IDENTIFIER_MEMBER_NAME.to_string(),
+            },
+        };
+        errors.push(Diagnostic::error(message, Some(real_loc(cm, file, member.span().lo))));
+    }
 }
 
 // ---------------------------------------------------------------------------

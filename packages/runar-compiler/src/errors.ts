@@ -246,6 +246,25 @@ export function publicAccessorMessage(name: string): string {
 }
 
 /**
+ * A get/set accessor or a static property of a .runar.ts contract is ignored, so
+ * one that contains a call, and so could hold a check, is refused. `private set
+ * super(n) { assert(n > 5n); }` with a bare super(x) compiled without the assert.
+ * `what`: "accessor 'n'" or "static property 'n'". Shared wording, all seven tiers.
+ */
+export function callInIgnoredMemberMessage(what: string): string {
+  return `${what} contains a call, but it is not part of the contract and never runs: a check in it would be dropped. Declare a method instead`;
+}
+
+/** A .runar.ts method declaration without `{ ... }` (an overload, an abstract method). */
+export function methodWithoutBodyMessage(name: string): string {
+  return `method '${name}' has no body, so nothing would be compiled for it`;
+}
+
+/** A decorator on a .runar.ts contract class or member. */
+export const DECORATOR_NOT_SUPPORTED =
+  'decorators are not supported in a contract: a check in one would be dropped';
+
+/**
  * F-0035: `.runar.py` and `.runar.rb` have no declaration keyword, so a plain
  * `name = expr` whose name is not yet a local of the method DECLARES one. When
  * the name is a parameter and the statement sits in an if branch or a loop

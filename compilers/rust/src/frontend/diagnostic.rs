@@ -403,3 +403,25 @@ pub fn char_index_positions(chars: &[char], starts: &[usize]) -> Vec<(usize, usi
         })
         .collect()
 }
+
+/// Refusal of a get/set accessor or a static property of a .runar.ts contract
+/// that contains a call, and so could hold a check: it is ignored. `what`:
+/// "accessor 'n'" or "static property 'n'". Shared wording, all seven tiers.
+pub fn call_in_ignored_member_message(what: &str) -> String {
+    format!("{} contains a call, but it is not part of the contract and never runs: a check in it would be dropped. Declare a method instead", what)
+}
+
+/// Refusal of a .runar.ts method declaration without `{ ... }`.
+pub fn method_without_body_message(name: &str) -> String {
+    format!("method '{}' has no body, so nothing would be compiled for it", name)
+}
+
+/// F-0176: shared wording, all seven tiers.
+pub const NON_IDENTIFIER_MEMBER_NAME: &str =
+    "a class member name must be an identifier: quoted, numeric and computed member names are not supported";
+
+/// F-0269's refusal of a .runar.ts class member the contract AST has no place
+/// for (the TS reference's unsupportedClassMemberMessage).
+pub fn unsupported_class_member_message(kind: &str) -> String {
+    format!("unsupported class member: {}. A contract class holds only properties, a constructor and methods", kind)
+}

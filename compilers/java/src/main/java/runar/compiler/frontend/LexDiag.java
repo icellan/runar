@@ -280,6 +280,16 @@ final class LexDiag {
         "a class member name must be an identifier: quoted, numeric and computed member names are not supported";
 
     /**
+     * A get/set accessor or a static property of a .runar.ts contract that
+     * contains a call, and so could hold a check: it is ignored. {@code what}:
+     * "accessor 'n'" or "static property 'n'". Shared wording, all seven tiers.
+     */
+    static String callInIgnoredMember(String what) {
+        return what + " contains a call, but it is not part of the contract and never runs: "
+            + "a check in it would be dropped. Declare a method instead";
+    }
+
+    /**
      * F-0193: a .runar.ts class member of no shape the hand-written parser
      * reads (a property, a method or the constructor).
      */

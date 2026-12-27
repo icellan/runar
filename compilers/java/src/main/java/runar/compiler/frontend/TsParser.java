@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import runar.compiler.passes.SighashDirective;
 import runar.compiler.ir.ast.ArrayLiteralExpr;
@@ -1049,7 +1050,12 @@ public final class TsParser {
                     addError(LexDiag.at(fileName, location.line(), location.column(),
                         LexDiag.publicAccessor(accessorName)));
                 }
+                int start = pos;
                 skipAccessorRest(location, accessorName);
+                if (!visibility.equals("public") && containsCall(start)) {
+                    addError(LexDiag.at(fileName, location.line(), location.column(),
+                        LexDiag.callInIgnoredMember("accessor '" + accessorName + "'")));
+                }
                 return null;
             }
 
@@ -1095,11 +1101,16 @@ public final class TsParser {
                 TypeNode typeNode = parseType();
 
                 Expression initializer = null;
+                int start = pos;
                 if (check(TOK_ASSIGN)) {
                     advance();
                     initializer = parseExpression();
                 }
 
+                if (isStatic && containsCall(start)) {
+                    addError(LexDiag.at(fileName, location.line(), location.column(),
+                        LexDiag.callInIgnoredMember("static property '" + memberName + "'")));
+                }
                 skipSemicolons();
                 if (isStatic) {
                     // Not a method: keep the pre-N-050 handling of a static
@@ -1267,6 +1278,19 @@ public final class TsParser {
                 addError(LexDiag.at(fileName, location.line(), location.column(), LexDiag.unsupportedMember(name)));
                 skipToNextMember();
             }
+        }
+
+        /** Whether the tokens from {@code start} to the current one contain a call: {@code (} after a name, {@code )} or {@code ]}. */
+        boolean containsCall(int start) {
+            Set<String> keywords = Set.of("if", "for", "while", "switch", "catch", "return", "typeof", "void");
+            for (int i = start; i + 1 < pos; i++) {
+                Token t = tokens.get(i);
+                if (tokens.get(i + 1).kind == TOK_LPAREN && (t.kind == TOK_RPAREN || t.kind == TOK_RBRACKET
+                        || (t.kind == TOK_IDENT && !keywords.contains(t.value)))) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         void skipToNextMember() {

@@ -309,6 +309,28 @@ func PublicAccessorMsg(name string) string {
 		"and never a spending entry point; declare a public method instead"
 }
 
+// CallInIgnoredMemberMsg refuses a get/set accessor or a static property of a
+// .runar.ts contract that contains a call, and so could hold a check: it is
+// ignored. what is "accessor 'n'" or "static property 'n'". Shared wording, all
+// seven tiers.
+func CallInIgnoredMemberMsg(what string) string {
+	return what + " contains a call, but it is not part of the contract and never runs: a check in it would be dropped. Declare a method instead"
+}
+
+// MethodWithoutBodyMsg refuses a .runar.ts method declaration without `{ ... }`.
+func MethodWithoutBodyMsg(name string) string {
+	return "method '" + name + "' has no body, so nothing would be compiled for it"
+}
+
+// DecoratorMsg refuses a decorator on a .runar.ts contract class or member.
+const DecoratorMsg = "decorators are not supported in a contract: a check in one would be dropped"
+
+// UnsupportedClassMemberMsg is F-0269's refusal of a .runar.ts class member the
+// contract AST has no place for (the TS reference's unsupportedClassMemberMessage).
+func UnsupportedClassMemberMsg(kind string) string {
+	return "unsupported class member: " + kind + ". A contract class holds only properties, a constructor and methods"
+}
+
 // UnknownReturnTypeDiagnostic is N-331's refusal of a method whose RETURN-type
 // annotation names a type that is not a Rúnar type (the TS reference's
 // checkReturnType). The AST keeps no return type, so every surface parser calls

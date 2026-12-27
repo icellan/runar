@@ -47,7 +47,7 @@ import type {
   ReturnStatement,
 } from '../ir/index.js';
 import type { CompilerDiagnostic } from '../errors.js';
-import { checkReturnType, declaredReturnType, makeDiagnostic, missingInitializerMessage, METHOD_NAMED_CONSTRUCTOR, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, unsupportedClassMemberMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
+import { callInIgnoredMemberMessage, checkReturnType, declaredReturnType, DECORATOR_NOT_SUPPORTED, makeDiagnostic, missingInitializerMessage, METHOD_NAMED_CONSTRUCTOR, methodWithoutBodyMessage, NON_IDENTIFIER_MEMBER_NAME, OPTIONAL_CHAINING, publicAccessorMessage, staticMethodMessage, TS_SYNTAX_ERROR_PREFIX, unsupportedClassMemberMessage, UNTERMINATED_STRING_LITERAL } from '../errors.js';
 import { invalidIntegerLiteral, isNumberContinue, parseIntLiteral } from './int-literal.js';
 import { InputLimits, CanonicalJsonError } from 'runar-ir-schema';
 import { parseSolSource } from './01-parse-sol.js';
@@ -446,9 +446,10 @@ function parseProperties(
 
   for (const prop of cls.getProperties()) {
     // F-0176: a quoted, numeric or computed name is refused. `'count'`
-    // became a second state field next to `count`.
+    // became a second state field next to `count`. The type check refuses a
+    // `#name` (F-0987), which a static property does not reach.
     const nameKind = prop.getNameNode().getKind();
-    if (nameKind !== SyntaxKind.Identifier && nameKind !== SyntaxKind.PrivateIdentifier) {
+    if (nameKind !== SyntaxKind.Identifier && (nameKind !== SyntaxKind.PrivateIdentifier || prop.isStatic())) {
       errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(prop, file)));
       continue;
     }
@@ -482,7 +483,12 @@ function parseProperties(
     // F-0176: a `static` property is not a contract property (it lives on
     // the class, and `this.x` does not read it). It is dropped after its type
     // and initializer are checked, as the six other tiers do.
-    if (prop.isStatic()) continue;
+    if (prop.isStatic()) {
+      if (initExpr && (initExpr.isKind(SyntaxKind.CallExpression) || initExpr.getFirstDescendantByKind(SyntaxKind.CallExpression))) {
+        errors.push(makeDiagnostic(callInIgnoredMemberMessage(`static property '${name}'`), 'error', locFromNode(prop, file)));
+      }
+      continue;
+    }
 
     result.push({
       kind: 'property',
@@ -568,6 +574,10 @@ function parseMethods(
   for (const accessor of [...cls.getGetAccessors(), ...cls.getSetAccessors()]) {
     if (accessor.hasModifier(SyntaxKind.PublicKeyword)) {
       errors.push(makeDiagnostic(publicAccessorMessage(accessor.getName()), 'error', locFromNode(accessor, file)));
+    } else if (accessor.getNameNode().getKind() !== SyntaxKind.Identifier) {
+      errors.push(makeDiagnostic(NON_IDENTIFIER_MEMBER_NAME, 'error', locFromNode(accessor, file)));
+    } else if (accessor.getFirstDescendantByKind(SyntaxKind.CallExpression)) {
+      errors.push(makeDiagnostic(callInIgnoredMemberMessage(`accessor '${accessor.getName()}'`), 'error', locFromNode(accessor, file)));
     }
   }
 
@@ -762,12 +772,21 @@ function reportLostDirectives(cls: ClassDeclaration, file: string, errors: Compi
 /**
  * F-0269: refuse every member kind the contract AST has no place for (a
  * `static { }` block, an index signature), so no code is dropped in silence.
+ * Likewise a method without a body, which `getMethods` leaves out, and a decorator.
  * Default-deny over the raw member list. Accessors are handled by
  * `parseMethods` (F-0255); a lone `;` is not a member.
  */
 function reportUnsupportedMembers(cls: ClassDeclaration, file: string, errors: CompilerDiagnostic[]): void {
   const sf = cls.getSourceFile();
+  const refuse = (message: string, node: ts.Node) =>
+    errors.push(makeDiagnostic(message, 'error', locFromPos(sf.getFullText(), node.getStart(sf.compilerNode), file)));
+  for (const node of [cls.compilerNode, ...cls.compilerNode.members]) {
+    if (ts.canHaveDecorators(node) && ts.getDecorators(node)?.length) refuse(DECORATOR_NOT_SUPPORTED, node);
+  }
   for (const member of cls.compilerNode.members) {
+    if (ts.isMethodDeclaration(member) && !member.body) {
+      refuse(methodWithoutBodyMessage(member.name.getText(sf.compilerNode)), member);
+    }
     if (
       ts.isPropertyDeclaration(member) || ts.isConstructorDeclaration(member) ||
       ts.isMethodDeclaration(member) || ts.isAccessor(member) || ts.isSemicolonClassElement(member)
@@ -775,11 +794,7 @@ function reportUnsupportedMembers(cls: ClassDeclaration, file: string, errors: C
     const kind = ts.isClassStaticBlockDeclaration(member) ? 'static initializer block'
       : ts.isIndexSignatureDeclaration(member) ? 'index signature'
       : ts.SyntaxKind[member.kind]!;
-    errors.push(makeDiagnostic(
-      unsupportedClassMemberMessage(kind),
-      'error',
-      locFromPos(sf.getFullText(), member.getStart(sf.compilerNode), file),
-    ));
+    refuse(unsupportedClassMemberMessage(kind), member);
   }
 }
 

@@ -823,7 +823,12 @@ module RunarCompiler
             @errors << Diagnostic.new(message: Frontend.public_accessor_message(accessor_name),
                                       severity: Severity::ERROR, loc: location)
           end
+          start = @pos
           skip_accessor_rest(location, accessor_name)
+          if visibility != "public" && contains_call?(start)
+            @errors << Diagnostic.new(message: Frontend.call_in_ignored_member_message("accessor '#{accessor_name}'"),
+                                      severity: Severity::ERROR, loc: location)
+          end
           return nil
         end
 
@@ -873,11 +878,16 @@ module RunarCompiler
 
           # Parse optional initializer: = value
           initializer = nil
+          start = @pos
           if check(TOK_ASSIGN)
             advance # consume '='
             initializer = parse_expression
           end
 
+          if is_static && contains_call?(start)
+            @errors << Diagnostic.new(message: Frontend.call_in_ignored_member_message("static property '#{member_name}'"),
+                                      severity: Severity::ERROR, loc: location)
+          end
           skip_semicolons
 
           # Not a method: keep the pre-N-050 handling of a static member
@@ -935,6 +945,16 @@ module RunarCompiler
                                   severity: Severity::ERROR, loc: location)
         skip_to_next_member
         nil
+      end
+
+      # Whether the tokens from +start+ to the current one contain a call: <tt>(</tt>
+      # after a name, <tt>)</tt> or <tt>]</tt>.
+      def contains_call?(start)
+        @tokens[start...@pos].each_cons(2).any? do |tok, following|
+          following.kind == TOK_LPAREN &&
+            ([TOK_RPAREN, TOK_RBRACKET].include?(tok.kind) ||
+             (tok.kind == TOK_IDENT && !%w[if for while switch catch return typeof void].include?(tok.value)))
+        end
       end
 
       # Skip one bracket group of a get/set accessor; the current token is its

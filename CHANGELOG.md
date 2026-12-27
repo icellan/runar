@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **TS:** a method name that is not an identifier (`'super'`, `['super']`, `5`) is a parse error in `.runar.ts`, as it
   was in the other six tiers. The TS compiler accepted it: a bare `super(x)` skipped the checks of a helper named
   `'super'`, and a `public` one became a spending path.
+- **`.runar.ts`, all tiers:** a class member that a parser left out without a message is refused if it could hold a
+  check or state. With a bare `super(x)`, `#super(n) { assert(n > 5n); }` compiled without the assert in the Rust tier,
+  and `private set super(n) { assert(n > 5n); }` in all seven. Also refused, where a tier dropped them:
+  - other `#name` members, `static { }` blocks, index signatures and `accessor` fields;
+  - a method without a body. Overload signatures are such methods; remove them;
+  - decorators on the class or a member;
+  - a non-public `get`/`set` accessor or a `static` property that contains a call. Without a call it is still ignored.
 
 ### Compilers (all seven tiers): `checkMultiSig` checks the keys the source says
 

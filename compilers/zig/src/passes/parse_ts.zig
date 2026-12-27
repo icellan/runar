@@ -423,8 +423,6 @@ const Tokenizer = struct {
                 _ = self.advance();
                 break :blk .{ .kind = .pipe_pipe, .text = self.source[start..self.pos], .line = sl, .col = sc };
             } else .{ .kind = .pipe, .text = t, .line = sl, .col = sc },
-            // `@` is a decorator, which the parser skips (N-214 leaves it).
-            '@' => .{ .kind = .ident, .text = t, .line = sl, .col = sc },
             else => self.unexpectedChar(start, sl, sc),
         };
     }
@@ -853,22 +851,6 @@ const Parser = struct {
         // is located (the TS reference reports the method declaration's start).
         const member_first_tok = self.current;
 
-        // Skip TypeScript decorators: @prop(), @method(), etc.
-        while (self.current.kind == .ident and self.current.text.len == 1 and self.current.text[0] == '@') {
-            _ = self.bump(); // consume '@'
-            if (self.current.kind == .ident) _ = self.bump(); // consume decorator name
-            // consume optional parenthesized arguments: (...)
-            if (self.current.kind == .lparen) {
-                _ = self.bump(); // consume '('
-                var paren_depth: u32 = 1;
-                while (paren_depth > 0 and self.current.kind != .eof) {
-                    if (self.current.kind == .lparen) paren_depth += 1;
-                    if (self.current.kind == .rparen) paren_depth -= 1;
-                    _ = self.bump();
-                }
-            }
-        }
-
         // Collect modifiers: public, private, protected, readonly
         var is_public = false;
         var is_readonly = false;
@@ -917,7 +899,9 @@ const Parser = struct {
             _ = self.bump();
             const accessor_name = self.bump().text;
             if (is_public) self.addErrorFmt(lex_diag.PUBLIC_ACCESSOR_FMT, .{accessor_name});
+            const start = self.current.start;
             self.skipAccessorRest(accessor_name);
+            if (!is_public and self.containsCall(start)) self.addErrorFmt(lex_diag.CALL_IN_IGNORED_MEMBER_FMT, .{ "accessor", accessor_name });
             return .none;
         }
 
@@ -966,10 +950,12 @@ const Parser = struct {
 
             // Optional initializer: = value
             var initializer: ?Expression = null;
+            const start = self.current.start;
             if (self.current.kind == .assign) {
                 _ = self.bump();
                 initializer = self.parseExpression();
             }
+            if (is_static and self.containsCall(start)) self.addErrorFmt(lex_diag.CALL_IN_IGNORED_MEMBER_FMT, .{ "static property", member_name });
             self.skipSemicolons();
 
             // Not a method: keep the pre-N-050 handling of a static member
@@ -1086,6 +1072,22 @@ const Parser = struct {
             .rparen, .rbracket, .gt, .rshift, .rbrace, .string_literal, .number => true,
             else => false,
         };
+    }
+
+    /// Whether the source from `start` to the end of the previous token contains a
+    /// call: `(` after a name, `)` or `]`.
+    fn containsCall(self: *const Parser, start: usize) bool {
+        if (start >= self.prev_token_end) return false;
+        var tokens = Tokenizer.init(self.tokenizer.source[start..self.prev_token_end]);
+        var callable = false;
+        while (true) {
+            const tok = tokens.next();
+            if (tok.kind == .eof) return false;
+            if (callable and tok.kind == .lparen) return true;
+            callable = tok.kind == .rparen or tok.kind == .rbracket or tok.kind == .ident and for ([_][]const u8{ "if", "for", "while", "switch", "catch", "return", "typeof", "void" }) |word| {
+                if (std.mem.eql(u8, tok.text, word)) break false;
+            } else true;
+        }
     }
 
     /// Skip one bracket group of a get/set accessor; the current token is its

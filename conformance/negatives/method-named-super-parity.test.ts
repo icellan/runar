@@ -22,6 +22,8 @@ import { buildSourceTiers, judge } from './tier-harness.js';
  * also shows that the constructor walk no longer enters the method, except where
  * a row says `ownWords`.
  *
+ * `#super` and accessors named `super`: ts-class-member-drop-parity.test.ts.
+ *
  * What it does NOT prove: `super(...)` in a method of a contract that declares no
  * method `super` still compiles to nothing. It drops no check.
  *
@@ -37,10 +39,8 @@ const SENTENCE =
   "a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " +
   'the method, so the checks in it would be dropped. Rename the method';
 
-/** The Rust tier's TypeScript parser says it in its own words. */
 const NOT_AN_IDENTIFIER =
   'a class member name must be an identifier: quoted, numeric and computed member names are not supported';
-const RUST_NOT_AN_IDENTIFIER = 'Method must have an identifier name';
 
 let dir = '';
 let n = 0;
@@ -299,8 +299,7 @@ describe("a method named 'super' (seven tiers)", () => {
       const verdicts = Object.fromEntries(TIERS.map((t) => {
         const r = judge(t, file);
         if (r.verdict !== 'rejected') return [t.id, 'ACCEPTED'];
-        const sentence = c.sentence === NOT_AN_IDENTIFIER && t.id === 'rust' ? RUST_NOT_AN_IDENTIFIER : c.sentence ?? SENTENCE;
-        return [t.id, c.ownWords || flat(r.diag).includes(sentence) ? 'refused' : `other diagnostic: ${r.diag.slice(-300)}`];
+        return [t.id, c.ownWords || flat(r.diag).includes(c.sentence ?? SENTENCE) ? 'refused' : `other diagnostic: ${r.diag.slice(-300)}`];
       }));
       expect(verdicts).toEqual(all('refused'));
     }, 900_000);

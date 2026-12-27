@@ -839,9 +839,39 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 	var methods []MethodNode
 	var methodSpans, propSpans [][2]uint32
 
+	refuse := func(at *sitter.Node, message string) {
+		loc := p.loc(at)
+		p.errors = append(p.errors, Diagnostic{Message: message, Severity: SeverityError, Loc: &loc})
+	}
+	for _, n := range []*sitter.Node{node, node.Parent()} {
+		// `@d class P` and `@d export class P`.
+		if n != nil && (n == node || n.Type() == "export_statement") {
+			if d := p.findChildByType(n, "decorator"); d != nil {
+				refuse(d, DecoratorMsg)
+			}
+		}
+	}
+
 	for i := 0; i < int(body.ChildCount()); i++ {
 		member := body.Child(i)
+		if d := p.findChildByType(member, "decorator"); d != nil {
+			refuse(d, DecoratorMsg)
+		}
 		switch member.Type() {
+		case "{", "}", ";", ",", "comment":
+		case "decorator":
+			refuse(member, DecoratorMsg)
+		case "class_static_block":
+			refuse(member, UnsupportedClassMemberMsg("static initializer block"))
+		case "index_signature":
+			refuse(member, UnsupportedClassMemberMsg("index signature"))
+		case "method_signature", "abstract_method_signature":
+			// An accessor or a constructor without a body holds nothing.
+			if name := p.getMethodName(member); accessorKind(member) == "" && name != "constructor" {
+				refuse(member, MethodWithoutBodyMsg(name))
+			}
+		default:
+			refuse(member, UnsupportedClassMemberMsg(member.Type()))
 		case "public_field_definition":
 			propSpans = append(propSpans, memberCommentSpans(member)...)
 			prop := p.parseProperty(member)
@@ -859,6 +889,10 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 				if hasPublicModifier(p, member) {
 					loc := p.loc(member)
 					p.errors = append(p.errors, Diagnostic{Message: PublicAccessorMsg(name), Severity: SeverityError, Loc: &loc})
+				} else if name == "" {
+					refuse(member, NonIdentifierMemberNameMsg)
+				} else if containsCall(member) {
+					refuse(member, CallInIgnoredMemberMsg("accessor '"+name+"'"))
 				}
 				continue
 			}
@@ -907,6 +941,22 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 	}
 }
 
+// containsCall reports whether node is or contains a call.
+func containsCall(node *sitter.Node) bool {
+	work := []*sitter.Node{node}
+	for len(work) > 0 {
+		next := work[len(work)-1]
+		work = work[:len(work)-1]
+		if next.Type() == "call_expression" {
+			return true
+		}
+		for i := 0; i < int(next.ChildCount()); i++ {
+			work = append(work, next.Child(i))
+		}
+	}
+	return false
+}
+
 // accessorKind returns "get" or "set" for a get/set accessor
 // method_definition, and "" for any other method.
 func accessorKind(member *sitter.Node) string {
@@ -951,6 +1001,9 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 			isStatic = true
 		case "property_identifier":
 			nameStr = p.nodeText(child)
+		case "private_property_identifier":
+			// `#n` was dropped the same way.
+			nonIdentName = true
 		case "string", "number", "computed_property_name":
 			// F-0176: a quoted, numeric or computed name. It used to leave
 			// nameStr empty, so the property was dropped without a word
@@ -988,6 +1041,10 @@ func (p *parseContext) parseProperty(node *sitter.Node) *PropertyNode {
 	// class; `this.x` does not read it). Dropped after its type is checked,
 	// as the TS reference does.
 	if isStatic {
+		if containsCall(node) {
+			loc := p.loc(node)
+			p.errors = append(p.errors, Diagnostic{Message: CallInIgnoredMemberMsg("static property '" + nameStr + "'"), Severity: SeverityError, Loc: &loc})
+		}
 		return nil
 	}
 
