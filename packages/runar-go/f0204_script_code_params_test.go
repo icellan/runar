@@ -25,6 +25,12 @@ func (p *f0204Provider) Broadcast(tx *transaction.Transaction) (string, error) {
 // f0204Part is the digest and signature over one part of the locking script.
 type f0204Part struct{ Sighash, Signature string }
 
+// f0204Sig is the digest and signature for the Sig at one arg index.
+type f0204Sig struct {
+	f0204Part
+	Arg int
+}
+
 // F-0204 / F-0250: the artifact's ScriptCodeParams says which part of the
 // locking script each Sig and SigHashPreimage param is checked against.
 //
@@ -36,6 +42,8 @@ type f0204Part struct{ Sighash, Signature string }
 // text, broadcasting nothing, when no single digest covers the params; still
 // returns the old sighash for an artifact without the field; and behaves as
 // before the field for a method whose script part depends on the branch taken.
+// With Sigs on exclusive paths that cover different parts, Call signs each over
+// its own part and PrepareCall returns the digest from before the field.
 //
 // go-sdk v1.2.21's interpreter treats an OP_CODESEPARATOR at byte 0 as absent
 // (thread.subScript tests lastCodeSep > 0), so the MockProvider refuses the
@@ -55,6 +63,7 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 		Accepted       string        `json:"accepted"`
 		WholeScript    f0204Part     `json:"wholeScript"`
 		AfterSeparator f0204Part     `json:"afterSeparator"`
+		PerSig         []f0204Sig    `json:"perSig"`
 	}
 	var v struct {
 		f0262Vector
@@ -63,8 +72,8 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Cases) != 30 {
-		t.Fatalf("want 30 cases, got %d", len(v.Cases))
+	if len(v.Cases) != 38 {
+		t.Fatalf("want 38 cases, got %d", len(v.Cases))
 	}
 	for name, want := range v.Cases {
 		t.Run(name, func(t *testing.T) {
@@ -79,7 +88,7 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 				}
 				entry := v.Contracts[want.Contract]
 				if !withField {
-					entry.Artifact.ScriptCodeParams = nil
+					entry.Artifact.ScriptCodeParams, entry.Artifact.ScriptCodePaths = nil, nil
 				}
 				utxo := entry.ContractUtxo
 				provider := &f0204Provider{MockProvider: NewMockProvider("testnet")}
@@ -177,6 +186,12 @@ func TestF0204_MatchesSharedVector(t *testing.T) {
 			signatures := map[int]string{}
 			for _, i := range prepared.SigIndices {
 				signatures[i] = want.Signature
+			}
+			for _, p := range want.PerSig {
+				signatures[p.Arg] = p.Signature
+			}
+			if len(want.PerSig) > 0 && len(want.PerSig) != len(prepared.SigIndices) {
+				t.Errorf("signed args %v, want %v", prepared.SigIndices, want.PerSig)
 			}
 			_, _, finalErr := prep.FinalizeCall(prepared, signatures, prepP)
 			broadcast("FinalizeCall", prepP, finalErr)

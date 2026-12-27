@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/icellan/runar/compilers/go/ir"
@@ -18,6 +19,18 @@ type ScriptCodeParam struct {
 	Param     string `json:"param"`
 	Separator int    `json:"separator"`
 }
+
+// ScriptCodePath is one entry of the artifact's `scriptCodePaths` (F-0204): Sig
+// params of public method Method that one path through it checks together.
+// Empty Params: nothing is known. Field order is part of the cross-tier wire
+// format.
+type ScriptCodePath struct {
+	Method string   `json:"method"`
+	Params []string `json:"params"`
+}
+
+// maxCodePaths: with more paths than this, one empty path is recorded.
+const maxCodePaths = 64
 
 const (
 	// scriptCodeWhole: no OP_CODESEPARATOR ran before the check.
@@ -63,6 +76,10 @@ type scriptCodeWalk struct {
 	preimages    []nameSet
 	typeOf       map[string]string
 	must         map[scriptCodeCheck]bool // the checks every path so far has made
+
+	sigs         []string // the method's Sig params
+	paths        [][]int  // Sig params checked together, as ascending positions in sigs
+	pathsUnknown bool     // there were more than maxCodePaths
 }
 
 // scriptCodeCheck: a param of type typ, or the param itself (typ ""), was
@@ -124,6 +141,51 @@ func (w *scriptCodeWalk) check(params nameSet, state int) {
 	}
 }
 
+// setPaths keeps the distinct paths that do not hold all params of another one.
+func (w *scriptCodeWalk) setPaths(next [][]int) {
+	var distinct, least [][]int
+	for _, p := range next {
+		if !slices.ContainsFunc(distinct, func(q []int) bool { return slices.Equal(p, q) }) {
+			distinct = append(distinct, p)
+		}
+	}
+	for i, p := range distinct {
+		covers := false
+		for j, q := range distinct {
+			covers = covers || i != j && !slices.ContainsFunc(q, func(s int) bool { return !slices.Contains(p, s) })
+		}
+		if !covers {
+			least = append(least, p)
+		}
+	}
+	w.pathsUnknown = w.pathsUnknown || len(least) > maxCodePaths
+	w.paths = least
+	if w.pathsUnknown {
+		w.paths = [][]int{{}}
+	}
+}
+
+// extendPaths records a signature check that reads one of the params.
+func (w *scriptCodeWalk) extendPaths(params nameSet) {
+	if len(params) == 0 || w.pathsUnknown {
+		return
+	}
+	var next [][]int
+	for _, path := range w.paths {
+		for p := range params {
+			i := slices.Index(w.sigs, p)
+			if i < 0 || slices.Contains(path, i) {
+				next = append(next, path)
+				continue
+			}
+			longer := append(slices.Clone(path), i)
+			slices.Sort(longer)
+			next = append(next, longer)
+		}
+	}
+	w.setPaths(next)
+}
+
 // conflicts reports whether every path checks this param, or this type, at two parts.
 func (w *scriptCodeWalk) conflicts(typ, param string) bool {
 	n := 0
@@ -152,6 +214,8 @@ func copyMap[K comparable, V any](m map[K]V) map[K]V {
 
 // walk follows one body and returns the separator in force after it.
 func (w *scriptCodeWalk) walk(body []ir.ANFBinding, env map[string]nameSet, state int) int {
+	// Array literals of this body, element by element: checkMultiSig checks them all.
+	elements := map[string][]nameSet{}
 	for _, b := range body {
 		v := b.Value
 		var out nameSet
@@ -166,6 +230,7 @@ func (w *scriptCodeWalk) walk(body []ir.ANFBinding, env map[string]nameSet, stat
 		case "array_literal":
 			for _, e := range v.Elements {
 				out = out.union(env[e])
+				elements[b.Name] = append(elements[b.Name], env[e])
 			}
 		case "bin_op":
 			out = env[v.Left].union(env[v.Right])
@@ -175,6 +240,13 @@ func (w *scriptCodeWalk) walk(body []ir.ANFBinding, env map[string]nameSet, stat
 			if v.Func == "checkSig" || v.Func == "checkMultiSig" {
 				if len(v.Args) > 0 {
 					w.check(env[v.Args[0]], state)
+					if parts, ok := elements[v.Args[0]]; ok {
+						for _, t := range parts {
+							w.extendPaths(t)
+						}
+					} else {
+						w.extendPaths(env[v.Args[0]])
+					}
 				}
 			} else {
 				for _, a := range v.Args {
@@ -203,10 +275,11 @@ func (w *scriptCodeWalk) walk(body []ir.ANFBinding, env map[string]nameSet, stat
 			out = lastOf(h.Body, inner)
 		case "if":
 			thenEnv, elseEnv := copyMap(env), copyMap(env)
-			before := w.must
+			before, pathsBefore := w.must, w.paths
 			w.must = copyMap(before)
 			thenState := w.walk(v.Then, thenEnv, state)
-			afterThen := w.must
+			afterThen, thenPaths := w.must, w.paths
+			w.paths = pathsBefore
 			w.must = copyMap(before)
 			elseState := w.walk(v.Else, elseEnv, state)
 			for c := range w.must {
@@ -214,6 +287,7 @@ func (w *scriptCodeWalk) walk(body []ir.ANFBinding, env map[string]nameSet, stat
 					delete(w.must, c)
 				}
 			}
+			w.setPaths(slices.Concat(thenPaths, w.paths))
 			for k := range thenEnv {
 				env[k] = thenEnv[k].join(elseEnv[k])
 			}
@@ -254,9 +328,10 @@ func (w *scriptCodeWalk) walk(body []ir.ANFBinding, env map[string]nameSet, stat
 	return state
 }
 
-func (w *scriptCodeWalk) run(program *ir.ANFProgram) []ScriptCodeParam {
+func (w *scriptCodeWalk) run(program *ir.ANFProgram) ([]ScriptCodeParam, []ScriptCodePath) {
 	w.emitted = 0
 	var entries []ScriptCodeParam
+	var together []ScriptCodePath
 	for i := range program.Methods {
 		m := &program.Methods[i]
 		if !m.IsPublic || m.Name == "constructor" {
@@ -264,10 +339,14 @@ func (w *scriptCodeWalk) run(program *ir.ANFProgram) []ScriptCodeParam {
 		}
 		w.sites, w.preimages = map[string]map[int]bool{}, nil
 		w.typeOf, w.must = map[string]string{}, map[scriptCodeCheck]bool{}
+		w.sigs, w.paths, w.pathsUnknown = nil, [][]int{{}}, false
 		env := map[string]nameSet{}
 		for _, p := range m.Params {
 			env["param "+p.Name] = nameSet{p.Name: true}
 			w.typeOf[p.Name] = p.Type
+			if p.Type == "Sig" {
+				w.sigs = append(w.sigs, p.Name)
+			}
 		}
 		start := scriptCodeWhole
 		if w.prologue {
@@ -312,19 +391,31 @@ func (w *scriptCodeWalk) run(program *ir.ANFProgram) []ScriptCodeParam {
 				branchDependent = true
 			}
 		}
-		if !branchDependent {
-			entries = append(entries, own...)
+		if branchDependent {
+			continue
+		}
+		entries = append(entries, own...)
+		if len(partsOf["Sig"]) > 1 {
+			sorted := slices.Clone(w.paths)
+			slices.SortFunc(sorted, slices.Compare[[]int])
+			for _, path := range sorted {
+				names := []string{}
+				for _, i := range path {
+					names = append(names, w.sigs[i])
+				}
+				together = append(together, ScriptCodePath{Method: m.Name, Params: names})
+			}
 		}
 	}
-	return entries
+	return entries, together
 }
 
-// scriptCodeParams computes `scriptCodeParams` from the final ANF, exactly as
+// scriptCodeParams computes `scriptCodeParams` and `scriptCodePaths` from the final ANF, exactly as
 // the TS reference (packages/runar-ir-schema/src/script-code-params.ts, which
 // documents the rules) does.
-func scriptCodeParams(program *ir.ANFProgram, codeSeparatorCount int) []ScriptCodeParam {
+func scriptCodeParams(program *ir.ANFProgram, codeSeparatorCount int) ([]ScriptCodeParam, []ScriptCodePath) {
 	if codeSeparatorCount == 0 {
-		return nil
+		return nil, nil
 	}
 	w := &scriptCodeWalk{helpers: map[string]*ir.ANFMethod{}, scanMemo: map[string]bool{}}
 	var public []string
@@ -343,16 +434,16 @@ func scriptCodeParams(program *ir.ANFProgram, codeSeparatorCount int) []ScriptCo
 		w.hasCheck(program.Methods[i].Body)
 	}
 	if w.rawSeparator {
-		return nil
+		return nil, nil
 	}
 	stateful := program.ParentClass == "StatefulSmartContract"
-	entries := w.run(program)
+	entries, together := w.run(program)
 	if w.emitted != codeSeparatorCount {
 		if !stateful || codeSeparatorCount != 1 {
-			return nil
+			return nil, nil
 		}
 		w.prologue = true
-		entries = w.run(program)
+		entries, together = w.run(program)
 	}
 	if stateful {
 		legacy := map[string]int{}
@@ -369,8 +460,8 @@ func scriptCodeParams(program *ir.ANFProgram, codeSeparatorCount int) []ScriptCo
 			same = same && e.Separator == legacy[e.Method]
 		}
 		if same {
-			return nil
+			return nil, nil
 		}
 	}
-	return entries
+	return entries, together
 }

@@ -121,6 +121,7 @@ export type {
   RunarArtifact,
   PqPubKeyParam,
   ScriptCodeParam,
+  ScriptCodePath,
   LeanCertificate,
 } from './artifact.js';
 

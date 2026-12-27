@@ -792,16 +792,28 @@ public final class Cli {
             }
             // F-0204: which part of the locking script each Sig /
             // SigHashPreimage param is checked against, omitted when empty.
-            List<ScriptCodeParams.Entry> parts =
+            ScriptCodeParams.Result scriptCode =
                 ScriptCodeParams.compute(anf, emit.codeSeparatorIndices().size());
-            if (!parts.isEmpty()) {
+            if (!scriptCode.params().isEmpty()) {
                 List<String> entries = new ArrayList<>();
-                for (ScriptCodeParams.Entry e : parts) {
+                for (ScriptCodeParams.Entry e : scriptCode.params()) {
                     entries.add("{\"method\": " + jsonString(e.method())
                         + ", \"param\": " + jsonString(e.param())
                         + ", \"separator\": " + e.separator() + "}");
                 }
                 b.append("  \"scriptCodeParams\": [");
+                appendJoined(b, entries);
+                b.append("],\n");
+            }
+            // F-0204: which Sig params one path checks together, omitted when empty.
+            if (!scriptCode.paths().isEmpty()) {
+                List<String> entries = new ArrayList<>();
+                for (ScriptCodeParams.Path p : scriptCode.paths()) {
+                    List<String> names = p.params().stream().map(Cli::jsonString).toList();
+                    entries.add("{\"method\": " + jsonString(p.method())
+                        + ", \"params\": [" + String.join(", ", names) + "]}");
+                }
+                b.append("  \"scriptCodePaths\": [");
                 appendJoined(b, entries);
                 b.append("],\n");
             }

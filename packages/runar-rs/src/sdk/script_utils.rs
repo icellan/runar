@@ -626,6 +626,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         }
     }
@@ -730,6 +731,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         let result = extract_constructor_args(&artifact, "51").unwrap();
@@ -965,6 +967,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         assert!(matches_artifact(&artifact, "5151").unwrap());
@@ -1015,6 +1018,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         // Script with code + OP_RETURN + state data
@@ -1202,6 +1206,7 @@ mod n074_script_number_width {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         }
     }

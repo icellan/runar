@@ -387,8 +387,12 @@ prepared = contract.prepare_call(
 # Sig is checked against the same part of the locking script. A stateless method
 # that calls check_sig before check_preimage checks it against the whole script:
 # the compiler records the part in the artifact's `scriptCodeParams` and the SDK
-# signs that part. A call whose SDK-signed Sigs are checked against more than one
-# part is refused before anything is built. When the part depends on which branch
+# signs that part. A call is refused before anything is built when every path
+# through the method checks two SDK-signed Sigs against different parts. When only
+# some paths do (signatures in different branches, some of them passed by the
+# caller), call signs each Sig over its own part, and `sighash` stays the digest
+# over the part after the OP_CODESEPARATOR, because one value cannot serve both
+# and the SDK does not know the branch. When the part depends on which branch
 # runs, the compiler records nothing for the method, and the SDK behaves as it does
 # for an artifact without the field. An artifact without the field (compiled before
 # it existed) behaves as before, so recompile it if a spend is rejected. A

@@ -224,6 +224,10 @@ pub const PqPubKeyParam = struct { index: usize, name: []const u8, scheme: []con
 /// digest covers the param).
 pub const ScriptCodeParam = struct { method: []const u8, param: []const u8, separator: i32 };
 
+/// One `scriptCodePaths` entry (F-0204): Sig params that one path through `method`
+/// checks together. No `params`: not known.
+pub const ScriptCodePath = struct { method: []const u8, params: []const []const u8 };
+
 /// Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
 pub const LeanCertificate = struct {
     theorem: []const u8 = &.{},
@@ -276,6 +280,9 @@ pub const RunarArtifact = struct {
     /// the artifact predates the field (`call` and `prepareCall` then infer it
     /// as before).
     script_code_params: ?[]ScriptCodeParam = null,
+    /// F-0204: for a method whose Sig params cover different parts, the Sig
+    /// params that one path checks together.
+    script_code_paths: ?[]ScriptCodePath = null,
     lean_certificate: ?LeanCertificate = null,
 
     pub fn isStateful(self: *const RunarArtifact) bool {
@@ -326,6 +333,14 @@ pub const RunarArtifact = struct {
                 a.free(e.param);
             }
             a.free(params);
+        }
+        if (self.script_code_paths) |paths| {
+            for (paths) |e| {
+                a.free(e.method);
+                for (e.params) |p| a.free(p);
+                a.free(e.params);
+            }
+            a.free(paths);
         }
         if (self.lean_certificate) |*lc| lc.deinit(a);
         self.* = .{ .allocator = a };
@@ -497,6 +512,45 @@ pub const RunarArtifact = struct {
                     n += 1;
                 }
                 artifact.script_code_params = entries;
+            }
+        }
+
+        // F-0204: which Sig params one path checks together.
+        if (root.get("scriptCodePaths")) |sp_val| {
+            if (sp_val == .array) {
+                const items = sp_val.array.items;
+                var entries = try allocator.alloc(ScriptCodePath, items.len);
+                var n: usize = 0;
+                errdefer {
+                    for (entries[0..n]) |e| {
+                        allocator.free(e.method);
+                        for (e.params) |p| allocator.free(p);
+                        allocator.free(e.params);
+                    }
+                    allocator.free(entries);
+                }
+                for (items) |item| {
+                    if (item != .object) return error.InvalidArtifact;
+                    const mt = item.object.get("method") orelse return error.InvalidArtifact;
+                    const ps = item.object.get("params") orelse return error.InvalidArtifact;
+                    if (mt != .string or ps != .array) return error.InvalidArtifact;
+                    const method = try allocator.dupe(u8, mt.string);
+                    errdefer allocator.free(method);
+                    const names = try allocator.alloc([]const u8, ps.array.items.len);
+                    var k: usize = 0;
+                    errdefer {
+                        for (names[0..k]) |p| allocator.free(p);
+                        allocator.free(names);
+                    }
+                    for (ps.array.items) |p| {
+                        if (p != .string) return error.InvalidArtifact;
+                        names[k] = try allocator.dupe(u8, p.string);
+                        k += 1;
+                    }
+                    entries[n] = .{ .method = method, .params = names };
+                    n += 1;
+                }
+                artifact.script_code_paths = entries;
             }
         }
 

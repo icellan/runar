@@ -305,6 +305,9 @@ type RunarArtifact struct {
 	// and SigHashPreimage param is checked against. Absent in artifacts written
 	// before the field existed; Call and PrepareCall then infer it as before.
 	ScriptCodeParams []ScriptCodeParam `json:"scriptCodeParams,omitempty"`
+	// ScriptCodePaths (F-0204) lists, for a method whose Sig params cover
+	// different parts, the Sig params that one path checks together.
+	ScriptCodePaths []ScriptCodePath `json:"scriptCodePaths,omitempty"`
 
 	// LeanCertificate records the zero-compiler-axiom Lean 4 soundness theorem
 	// that certified byte-for-byte script parity and semantics preservation.
@@ -328,6 +331,13 @@ type PqPubKeyParam struct {
 	Name   string `json:"name"`
 	Scheme string `json:"scheme"`
 	Length int    `json:"length"`
+}
+
+// ScriptCodePath is one entry of RunarArtifact.ScriptCodePaths. Empty Params:
+// which Sigs are checked together is not known.
+type ScriptCodePath struct {
+	Method string   `json:"method"`
+	Params []string `json:"params"`
 }
 
 // ScriptCodeParam is one entry of RunarArtifact.ScriptCodeParams: Separator is

@@ -8,7 +8,7 @@ use crate::codegen::emit::{
     CodePartLenSlot, CodeSepIndexSlot, ConstructorSlot, RawScriptSpan, SourceMapping,
 };
 use crate::ir::{ANFProgram, ANFProperty, ANFSyntheticArrayLevel};
-use crate::script_code_params::{script_code_params, ScriptCodeParam};
+use crate::script_code_params::{script_code_params, ScriptCodeParam, ScriptCodePath};
 
 // ---------------------------------------------------------------------------
 // ABI types
@@ -247,6 +247,10 @@ pub struct RunarArtifact {
     /// param is checked against. Absent when empty.
     #[serde(rename = "scriptCodeParams", skip_serializing_if = "Vec::is_empty", default)]
     pub script_code_params: Vec<ScriptCodeParam>,
+    /// F-0204: which Sig params of a method one path checks together, for the
+    /// methods whose Sig params cover different parts. Absent when empty.
+    #[serde(rename = "scriptCodePaths", skip_serializing_if = "Vec::is_empty", default)]
+    pub script_code_paths: Vec<ScriptCodePath>,
     #[serde(rename = "buildTimestamp")]
     pub build_timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -453,7 +457,7 @@ pub fn assemble_artifact(
     } else {
         None
     };
-    let script_code_params = script_code_params(program, code_separator_indices.len());
+    let (script_code_params, script_code_paths) = script_code_params(program, code_separator_indices.len());
     let cs_indices = if code_separator_indices.is_empty() {
         None
     } else {
@@ -516,6 +520,7 @@ pub fn assemble_artifact(
         raw_script_spans,
         pq_pub_key_params,
         script_code_params,
+        script_code_paths,
         build_timestamp: now,
         anf,
         lean_certificate: None,

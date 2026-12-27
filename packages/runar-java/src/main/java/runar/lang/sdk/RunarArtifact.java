@@ -63,6 +63,11 @@ public record RunarArtifact(
      */
     List<ScriptCodeParam> scriptCodeParams,
     /**
+     * F-0204: for a method whose Sig params cover different parts, the Sig
+     * params that one path checks together. {@code null} when absent.
+     */
+    List<ScriptCodePath> scriptCodePaths,
+    /**
      * Lean 4 proof certificate attached by {@code runarVerify} / {@code --verify-lean}.
      */
     LeanCertificate leanCertificate
@@ -99,6 +104,9 @@ public record RunarArtifact(
      */
     public record ScriptCodeParam(String method, String param, int separator) {}
 
+    /** One {@code scriptCodePaths} entry; no {@code params}: which Sigs are checked together is not known. */
+    public record ScriptCodePath(String method, List<String> params) {}
+
     /** Backwards-compatible constructor without {@code scriptCodeParams} (F-0204); defaults to absent. */
     public RunarArtifact(
         String version,
@@ -124,7 +132,7 @@ public record RunarArtifact(
             version, compilerVersion, contractName, parentClass, abi, scriptHex, asm,
             buildTimestamp, stateFields, constructorSlots, codeSepIndexSlots,
             codeSeparatorIndex, codeSeparatorIndices, anf, unsoundPrimitives, codePartLenSlots,
-            pqPubKeyParams, null, leanCertificate
+            pqPubKeyParams, null, null, leanCertificate
         );
     }
 
@@ -185,6 +193,7 @@ public record RunarArtifact(
     public RunarArtifact {
         pqPubKeyParams = pqPubKeyParams == null ? null : Collections.unmodifiableList(pqPubKeyParams);
         scriptCodeParams = scriptCodeParams == null ? null : Collections.unmodifiableList(scriptCodeParams);
+        scriptCodePaths = scriptCodePaths == null ? null : Collections.unmodifiableList(scriptCodePaths);
         unsoundPrimitives = unsoundPrimitives == null
             ? List.of() : Collections.unmodifiableList(unsoundPrimitives);
         codePartLenSlots = codePartLenSlots == null
@@ -407,6 +416,18 @@ public record RunarArtifact(
             }
         }
 
+        // F-0204: which Sig params one path checks together.
+        List<ScriptCodePath> scriptCodePaths = null;
+        if (m.get("scriptCodePaths") instanceof List<?> spl) {
+            scriptCodePaths = new ArrayList<>();
+            for (Object o : spl) {
+                Map<String, Object> e = Json.asObject(o);
+                List<String> params = new ArrayList<>();
+                if (e.get("params") instanceof List<?> names) for (Object n : names) params.add(Json.asString(n));
+                scriptCodePaths.add(new ScriptCodePath(Json.asString(e.get("method")), params));
+            }
+        }
+
         LeanCertificate leanCert = null;
         if (m.get("leanCertificate") instanceof Map<?, ?> rawCert) {
             leanCert = LeanCertificate.fromMap(Json.asObject(rawCert));
@@ -431,6 +452,7 @@ public record RunarArtifact(
             cpls,
             pq,
             scriptCode,
+            scriptCodePaths,
             leanCert
         );
     }

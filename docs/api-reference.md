@@ -763,6 +763,7 @@ The compiled contract artifact. See `spec/artifact-format.md` for the full schem
 - `codeSeparatorIndex?: number` -- byte offset of the last `OP_CODESEPARATOR` in the script (present for stateful contracts)
 - `codeSeparatorIndices?: number[]` -- byte offset of every emitted `OP_CODESEPARATOR`, in script order (not one per method)
 - `scriptCodeParams?: { method: string; param: string; separator: number }[]` -- which part of the script each `Sig` / `SigHashPreimage` param of a method is checked against; absent on older artifacts, for which the SDK behaves as before
+- `scriptCodePaths?: { method: string; params: string[] }[]` -- for a method whose `Sig` params are checked against different parts, the `Sig` params that one path checks together; the SDK refuses a call only when every one of them needs two digests
 
 ---
 

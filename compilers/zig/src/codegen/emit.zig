@@ -1045,16 +1045,32 @@ pub fn emitArtifactStamped(
     {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
-        const parts = try script_code_params.scriptCodeParams(arena.allocator(), anf_program, ctx.code_separator_indices.items.len);
-        if (parts.len > 0) {
+        const script_code = try script_code_params.scriptCodeParams(arena.allocator(), anf_program, ctx.code_separator_indices.items.len);
+        if (script_code.params.len > 0) {
             try w.writeAll(",\"scriptCodeParams\":[");
-            for (parts, 0..) |e, i| {
+            for (script_code.params, 0..) |e, i| {
                 if (i > 0) try w.writeByte(',');
                 try w.writeAll("{\"method\":");
                 try writeJsonString(w, e.method);
                 try w.writeAll(",\"param\":");
                 try writeJsonString(w, e.param);
                 try w.print(",\"separator\":{d}}}", .{e.separator});
+            }
+            try w.writeAll("]");
+        }
+        // scriptCodePaths: which Sig params one path checks together.
+        if (script_code.paths.len > 0) {
+            try w.writeAll(",\"scriptCodePaths\":[");
+            for (script_code.paths, 0..) |e, i| {
+                if (i > 0) try w.writeByte(',');
+                try w.writeAll("{\"method\":");
+                try writeJsonString(w, e.method);
+                try w.writeAll(",\"params\":[");
+                for (e.params, 0..) |p, k| {
+                    if (k > 0) try w.writeByte(',');
+                    try writeJsonString(w, p);
+                }
+                try w.writeAll("]}");
             }
             try w.writeAll("]");
         }

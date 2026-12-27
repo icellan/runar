@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 module RunarCompiler
-  # F-0204 / F-0250: the artifact's `scriptCodeParams`, computed from the final
-  # ANF exactly as the TS reference
+  # F-0204 / F-0250: the artifact's `scriptCodeParams` and `scriptCodePaths`,
+  # computed from the final ANF exactly as the TS reference
   # (packages/runar-ir-schema/src/script-code-params.ts, which documents the
   # rules) does.
   class ScriptCodeParams
@@ -12,13 +12,16 @@ module RunarCompiler
     UNDECIDED = -2
     # In a value's param set: on another path the value holds none of these params.
     MAYBE = "?"
+    # More paths than this: record one empty path, which says that nothing is known.
+    MAX_PATHS = 64
 
     NONE = [].freeze
 
     # @param code_separator_count [Integer] OP_CODESEPARATORs in the script
-    # @return [Array<Hash>] empty = the artifact leaves the field out
+    # @return [Array(Array<Hash>, Array<Hash>)] params and paths; empty = the
+    #   artifact leaves the field out
     def self.compute(program, code_separator_count)
-      return [] if code_separator_count.zero?
+      return [[], []] if code_separator_count.zero?
 
       new(program).compute(code_separator_count)
     end
@@ -35,15 +38,15 @@ module RunarCompiler
 
     def compute(count)
       @program.methods.each { |m| check?(m.body) }
-      return [] if @raw_separator
+      return [[], []] if @raw_separator
 
       stateful = @program.parent_class == "StatefulSmartContract"
-      entries = run
+      entries, together = run
       if @emitted != count
-        return [] if !stateful || count != 1
+        return [[], []] if !stateful || count != 1
 
         @prologue = true
-        entries = run
+        entries, together = run
       end
       if stateful
         names = public_methods_of_program.map(&:name)
@@ -51,9 +54,9 @@ module RunarCompiler
           i = names.index(method)
           i < count ? i : 0
         end
-        return [] if entries.all? { |e| e["separator"] == legacy.call(e["method"]) }
+        return [[], []] if entries.all? { |e| e["separator"] == legacy.call(e["method"]) }
       end
-      entries
+      [entries, together]
     end
 
     private
@@ -99,6 +102,23 @@ module RunarCompiler
       @must |= [[:param, params[0], state]] if params.length == 1
     end
 
+    # Keeps the paths that do not hold all params of another one. A path is a
+    # sorted array of positions in @sigs.
+    def set_paths(paths)
+      paths = paths.uniq
+      @paths = paths.reject { |p| paths.any? { |q| q != p && (q - p).empty? } }
+      @paths_unknown ||= @paths.length > MAX_PATHS
+      @paths = [[]] if @paths_unknown
+    end
+
+    # A signature check that reads one of `params`.
+    def extend_paths(params)
+      return if params.empty? || @paths_unknown
+
+      read = params.map { |p| [@sigs.index(p)].compact }
+      set_paths(@paths.flat_map { |path| read.map { |one| (path | one).sort } })
+    end
+
     # Whether every path checks this param, or this type, at two parts.
     def conflicts?(kind, name)
       @must.count { |k, n, _| k == kind && n == name } > 1
@@ -121,6 +141,8 @@ module RunarCompiler
 
     # Walks one body; returns the separator in force after it.
     def walk(body, env, state)
+      # Array literals of this body, element by element: checkMultiSig checks them all.
+      elements = {}
       (body || []).each do |b|
         v = b.value
         out = NONE
@@ -131,7 +153,8 @@ module RunarCompiler
         when "load_param"
           out = env.fetch("param #{v.name}", NONE)
         when "array_literal"
-          (v.elements || []).each { |e| out |= env.fetch(e, NONE) }
+          elements[b.name] = (v.elements || []).map { |e| env.fetch(e, NONE) }
+          out = elements[b.name].reduce(NONE, :|)
         when "bin_op"
           out = env.fetch(v.left, NONE) | env.fetch(v.right, NONE)
         when "unary_op"
@@ -139,7 +162,10 @@ module RunarCompiler
         when "call"
           args = v.args || []
           if %w[checkSig checkMultiSig].include?(v.func)
-            record(env.fetch(args[0], NONE), state) unless args.empty?
+            unless args.empty?
+              record(env.fetch(args[0], NONE), state)
+              elements.fetch(args[0], [env.fetch(args[0], NONE)]).each { |t| extend_paths(t) }
+            end
           else
             args.each { |a| out |= env.fetch(a, NONE) }
           end
@@ -162,11 +188,15 @@ module RunarCompiler
           then_env = env.dup
           else_env = env.dup
           before_must = @must
+          before_paths = @paths
           then_state = walk(v.then, then_env, state)
           after_then = @must
+          then_paths = @paths
+          @paths = before_paths
           @must = before_must
           else_state = walk(v.else_, else_env, state)
           @must &= after_then
+          set_paths(then_paths + @paths)
           (then_env.keys | else_env.keys).each do |k|
             env[k] = join(then_env.fetch(k, NONE), else_env.fetch(k, NONE))
           end
@@ -198,10 +228,14 @@ module RunarCompiler
     def run
       @emitted = 0
       entries = []
+      together = []
       public_methods_of_program.each do |m|
         @sites = {}
         @preimages = []
         @must = []
+        @sigs = m.params.select { |p| p.type == "Sig" }.map(&:name)
+        @paths = [[]]
+        @paths_unknown = false
         @type_of = m.params.to_h { |p| [p.name, p.type] }
         env = m.params.to_h { |p| ["param #{p.name}", [p.name]] }
         walk(m.body, env, @prologue ? 0 : WHOLE)
@@ -220,9 +254,16 @@ module RunarCompiler
           own << { "method" => m.name, "param" => p.name, "separator" => separator }
         end
         branch_dependent ||= parts_of.any? { |type, parts| parts.length > 1 && !conflicts?(:type, type) }
-        entries.concat(own) unless branch_dependent
+        next if branch_dependent
+
+        entries.concat(own)
+        next unless parts_of["Sig"].length > 1
+
+        @paths.sort.each do |path|
+          together << { "method" => m.name, "params" => path.map { |i| @sigs[i] } }
+        end
       end
-      entries
+      [entries, together]
     end
   end
 end

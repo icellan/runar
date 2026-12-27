@@ -1,13 +1,13 @@
 /**
- * F-0204 / F-0250: the artifact's `scriptCodeParams`, computed from the final
- * ANF. Identical in all seven compilers.
+ * F-0204 / F-0250: the artifact's `scriptCodeParams` and `scriptCodePaths`,
+ * computed from the final ANF. Identical in all seven compilers.
  *
  * A BIP-143 digest covers the script after the last OP_CODESEPARATOR executed
  * before the OP_CHECKSIG. `checkPreimage` emits one, so which part a signature
  * covers depends on the statement order, which only the compiler sees.
  */
 import type { ANFBinding, ANFMethod, ANFProgram } from './anf-ir.js';
-import type { ScriptCodeParam } from './artifact.js';
+import type { ScriptCodeParam, ScriptCodePath } from './artifact.js';
 
 /** `separator` value: no OP_CODESEPARATOR ran before the check. */
 export const SCRIPT_CODE_WHOLE = -1;
@@ -24,8 +24,23 @@ const union = (a: Taint, b: Taint): Taint => (b.size === 0 ? a : a.size === 0 ? 
 const join = (a: Taint, b: Taint): Taint =>
   a.size === 0 && b.size === 0 ? a : union(union(a, b), a.size === 0 || b.size === 0 ? new Set([MAYBE]) : NONE);
 
+/** Sig params checked together on one path, as ascending positions among the method's Sig params. */
+type Path = readonly number[];
+/** More paths than this: record one empty path, which says that nothing is known. */
+const MAX_PATHS = 64;
+/** Drops duplicates and each path that holds all params of another one. */
+const settle = (paths: Path[]): Path[] => {
+  const distinct = [...new Map(paths.map((p) => [p.join(), p])).values()];
+  const least = distinct.filter((p) => !distinct.some((q) => q !== p && q.every((i) => p.includes(i))));
+  return least;
+};
+const comparePaths = (a: Path, b: Path): number => {
+  const i = a.findIndex((x, k) => x !== b[k]);
+  return (a[i] ?? 0) - (b[i] ?? 0);
+};
+
 /**
- * One entry per Sig / SigHashPreimage param of a public method that reaches a
+ * `params`: one entry per Sig / SigHashPreimage param of a public method that reaches a
  * checkSig / checkMultiSig / checkPreimage, in method then param order.
  *
  * Follows local aliases, branch results, array literals, private helpers and
@@ -38,9 +53,17 @@ const join = (a: Taint, b: Taint): Taint =>
  * branch, so it must not refuse what one of its spends can satisfy. Params with
  * different parts, or one with SCRIPT_CODE_UNDECIDED, are recorded only when
  * every path needs both.
+ *
+ * `paths`: for a recorded method whose Sig params have different parts, the
+ * sets of Sig params that one path checks together, without those that contain
+ * a smaller one. Conditions are not compared, so a listed path may be one that
+ * no spend takes; a check of one of several params gives a path for each.
  */
-export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): ScriptCodeParam[] {
-  if (codeSeparatorCount === 0) return [];
+export function scriptCodeParams(
+  anf: ANFProgram, codeSeparatorCount: number,
+): { params: ScriptCodeParam[]; paths: ScriptCodePath[] } {
+  const none = { params: [], paths: [] };
+  if (codeSeparatorCount === 0) return none;
   const helpers = new Map<string, ANFMethod>();
   for (const m of anf.methods) if (!m.isPublic && m.name !== 'constructor') helpers.set(m.name, m);
 
@@ -72,12 +95,31 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
   let typeOf = new Map<string, string>();
   /** `<param or type> <separator>` for each check that every path so far has made. */
   let must = new Set<string>();
+  let sigs: string[] = [];
+  let paths: Path[] = [];
+  let pathsUnknown = false;
+
+  const setPaths = (next: Path[]) => {
+    paths = settle(next);
+    if (paths.length > MAX_PATHS) pathsUnknown = true;
+    if (pathsUnknown) paths = [[]];
+  };
+  /** A signature check that reads one of the params in `t`. */
+  const extendPaths = (t: Taint) => {
+    if (t.size === 0 || pathsUnknown) return;
+    const read = [...t].map((p) => sigs.indexOf(p));
+    setPaths(paths.flatMap((path) => read.map(
+      (i) => (i < 0 || path.includes(i) ? path : [...path, i].sort((a, b) => a - b)),
+    )));
+  };
 
   const lastOf = (body: ANFBinding[], env: Env): Taint => env.get(body[body.length - 1]?.name ?? '') ?? NONE;
 
   /** Walks one body; returns the separator in force after it. */
   const walk = (body: ANFBinding[], env: Env, at: number): number => {
     let state = at;
+    /** Array literals of this body, element by element: checkMultiSig checks them all. */
+    const elements = new Map<string, Taint[]>();
     const of = (ref: string): Taint => env.get(ref) ?? NONE;
     const check = (t: Taint) => {
       for (const p of t) sites.set(p, (sites.get(p) ?? new Set()).add(state));
@@ -97,6 +139,7 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
           break;
         case 'array_literal':
           for (const e of v.elements) out = union(out, of(e));
+          elements.set(b.name, v.elements.map(of));
           break;
         case 'bin_op':
           out = union(of(v.left), of(v.right));
@@ -106,7 +149,10 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
           break;
         case 'call':
           if (v.func === 'checkSig' || v.func === 'checkMultiSig') {
-            if (v.args[0] !== undefined) check(of(v.args[0]));
+            if (v.args[0] !== undefined) {
+              check(of(v.args[0]));
+              for (const t of elements.get(v.args[0]) ?? [of(v.args[0])]) extendPaths(t);
+            }
           } else {
             for (const a of v.args) out = union(out, of(a));
           }
@@ -129,12 +175,16 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
           const thenEnv: Env = new Map(env);
           const elseEnv: Env = new Map(env);
           const before = must;
+          const pathsBefore = paths;
           must = new Set(before);
           const thenState = walk(v.then, thenEnv, state);
           const afterThen = must;
+          const thenPaths = paths;
           must = new Set(before);
+          paths = pathsBefore;
           const elseState = walk(v.else, elseEnv, state);
           must = new Set([...must].filter((k) => afterThen.has(k)));
+          setPaths([...thenPaths, ...paths]);
           for (const k of new Set([...thenEnv.keys(), ...elseEnv.keys()])) {
             env.set(k, join(thenEnv.get(k) ?? NONE, elseEnv.get(k) ?? NONE));
           }
@@ -166,14 +216,18 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
     return state;
   };
 
-  const run = (): ScriptCodeParam[] => {
+  const run = (): { params: ScriptCodeParam[]; paths: ScriptCodePath[] } => {
     emitted = 0;
     const entries: ScriptCodeParam[] = [];
+    const together: ScriptCodePath[] = [];
     for (const m of anf.methods) {
       if (!m.isPublic || m.name === 'constructor') continue;
       sites = new Map();
       preimages = [];
       must = new Set();
+      sigs = m.params.filter((p) => p.type === 'Sig').map((p) => p.name);
+      paths = [[]];
+      pathsUnknown = false;
       typeOf = new Map(m.params.map((p) => [p.name, p.type]));
       const env: Env = new Map(m.params.map((p) => [`param ${p.name}`, new Set([p.name])]));
       walk(m.body, env, prologue ? 0 : SCRIPT_CODE_WHOLE);
@@ -195,20 +249,24 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
         own.push({ method: m.name, param: p.name, separator });
       }
       for (const [type, parts] of partsOf) if (parts.size > 1 && !conflicts(type)) branchDependent = true;
-      if (!branchDependent) entries.push(...own);
+      if (branchDependent) continue;
+      entries.push(...own);
+      if (partsOf.get('Sig')!.size > 1) {
+        for (const path of [...paths].sort(comparePaths)) together.push({ method: m.name, params: path.map((i) => sigs[i]!) });
+      }
     }
-    return entries;
+    return { params: entries, paths: together };
   };
 
   for (const m of anf.methods) hasCheck(m.body);
-  if (rawSeparator) return [];
+  if (rawSeparator) return none;
   const stateful = anf.parentClass === 'StatefulSmartContract';
-  let entries = run();
+  let result = run();
   if (emitted !== codeSeparatorCount) {
     // One separator at the start of the script serves every method.
-    if (!stateful || codeSeparatorCount !== 1) return [];
+    if (!stateful || codeSeparatorCount !== 1) return none;
     prologue = true;
-    entries = run();
+    result = run();
   }
   if (stateful) {
     const names = anf.methods.filter((m) => m.isPublic && m.name !== 'constructor').map((m) => m.name);
@@ -216,7 +274,7 @@ export function scriptCodeParams(anf: ANFProgram, codeSeparatorCount: number): S
       const i = names.indexOf(method);
       return i < codeSeparatorCount ? i : 0;
     };
-    if (entries.every((e) => e.separator === legacy(e.method))) return [];
+    if (result.params.every((e) => e.separator === legacy(e.method))) return none;
   }
-  return entries;
+  return result;
 }

@@ -253,6 +253,10 @@ pub struct RunarArtifact {
     /// existed; `call` and `prepare_call` then infer it as before.
     #[serde(default)]
     pub script_code_params: Option<Vec<ScriptCodeParam>>,
+    /// F-0204: for a method whose Sig params cover different parts, the Sig
+    /// params that one path checks together.
+    #[serde(default)]
+    pub script_code_paths: Option<Vec<ScriptCodePath>>,
     /// Lean 4 proof certificate attached by `runarVerify` / `--verify-lean`.
     #[serde(default)]
     pub lean_certificate: Option<LeanCertificate>,
@@ -281,6 +285,14 @@ pub struct ScriptCodeParam {
     pub method: String,
     pub param: String,
     pub separator: i64,
+}
+
+/// One entry of `RunarArtifact::script_code_paths`. Empty `params`: which Sigs
+/// are checked together is not known.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct ScriptCodePath {
+    pub method: String,
+    pub params: Vec<String>,
 }
 
 /// One entry of `RunarArtifact::pq_pub_key_params` (PQ-F1): `index` is the

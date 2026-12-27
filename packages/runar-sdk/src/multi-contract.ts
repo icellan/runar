@@ -388,7 +388,7 @@ async function unlockForInput(
       if (!inp.signer) {
         throw new Error(`${label}: arg ${a} is a null Sig but no \`signer\` was provided`);
       }
-      const subscript = inp.contract.getSubscriptForSigning(utxo.script, methodIndex, sigIndices);
+      const subscript = inp.contract.getSubscriptForSigning(utxo.script, methodIndex, sigIndices, a);
       value = await inp.signer.sign(skeletonHex, inputIndex, subscript, utxo.satoshis);
     }
     // N-411: a zero-mutable StatefulSmartContract's txPreimage is a user

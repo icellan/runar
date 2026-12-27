@@ -151,6 +151,7 @@ class Artifact:
     # F-0204: which part of the locking script each Sig / SigHashPreimage param
     # is checked against: [{"method", "param", "separator"}]. None when empty.
     script_code_params: list | None = None
+    script_code_paths: list | None = None
     # Lean 4 proof certificate attached by `--verify-lean` / `--verify-lean-direct`.
     lean_certificate: dict | None = None
 
@@ -1254,8 +1255,10 @@ def _assemble_artifact(
         build_timestamp=_build_timestamp(),
         raw_script_spans=raw_script_spans if raw_script_spans else None,
         pq_pub_key_params=_pq_pub_key_params(program, [p.name for p in constructor_params]) or None,
-        script_code_params=_script_code_params(program, len(cs_indices or [])) or None,
     )
+    code_params, code_paths = _script_code_params(program, len(cs_indices or []))
+    art.script_code_params = code_params or None
+    art.script_code_paths = code_paths or None
 
     # Always include ANF IR for stateful contracts — the SDK uses it
     # to auto-compute state transitions without requiring manual newState.
@@ -1381,6 +1384,8 @@ def artifact_to_json(artifact: Artifact) -> str:
         d["pqPubKeyParams"] = [dict(e) for e in artifact.pq_pub_key_params]
     if artifact.script_code_params:
         d["scriptCodeParams"] = [dict(e) for e in artifact.script_code_params]
+    if artifact.script_code_paths:
+        d["scriptCodePaths"] = [dict(e) for e in artifact.script_code_paths]
     d["buildTimestamp"] = artifact.build_timestamp
     if artifact.anf is not None:
         d["anf"] = _serialize_anf_program(artifact.anf)

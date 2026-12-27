@@ -131,7 +131,8 @@ module Runar
                   :script, :asm, :state_fields, :constructor_slots,
                   :code_sep_index_slots, :code_part_len_slots,
                   :build_timestamp, :code_separator_index, :code_separator_indices,
-                  :anf, :unsound_primitives, :pq_pub_key_params, :script_code_params, :lean_certificate
+                  :anf, :unsound_primitives, :pq_pub_key_params, :script_code_params,
+                  :script_code_paths, :lean_certificate
 
       def initialize(
         version: '',
@@ -168,6 +169,10 @@ module Runar
         # nil when the artifact predates the field (call and prepare_call then
         # infer it as before).
         script_code_params: nil,
+        # F-0204: for a method whose Sig params cover different parts, the Sig
+        # params that one path checks together ({'method','params'} hashes; no
+        # params: not known).
+        script_code_paths: nil,
         lean_certificate: nil
       )
         @version                = version
@@ -188,6 +193,7 @@ module Runar
         @unsound_primitives     = Array(unsound_primitives)
         @pq_pub_key_params      = pq_pub_key_params
         @script_code_params     = script_code_params
+        @script_code_paths      = script_code_paths
         @lean_certificate       = lean_certificate
       end
 
@@ -279,6 +285,7 @@ module Runar
           unsound_primitives:     Array(hash['unsoundPrimitives']),
           pq_pub_key_params:      hash['pqPubKeyParams']&.map(&:dup),
           script_code_params:     hash['scriptCodeParams']&.map(&:dup),
+          script_code_paths:      hash['scriptCodePaths']&.map(&:dup),
           lean_certificate:       LeanCertificate.from_hash(hash['leanCertificate'])
         )
       end

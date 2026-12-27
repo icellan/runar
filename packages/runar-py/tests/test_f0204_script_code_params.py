@@ -8,8 +8,9 @@ Proves: Python builds the same prepared tx, sighash and broadcast tx as TS,
 through call() and through prepare_call() + finalize_call(); refuses with the
 same text, broadcasting nothing, when no single digest covers the params; still
 returns the old sighash for an artifact without the field; and behaves as before
-the field for a method whose script part depends on the branch taken. Does not
-prove: acceptance by a node.
+the field for a method whose script part depends on the branch taken. With Sigs
+on exclusive paths that cover different parts, call() signs each over its own
+part and prepare_call() returns the digest from before the field. Does not prove: acceptance by a node.
 """
 
 from __future__ import annotations
@@ -61,8 +62,16 @@ def _cases(key):
     return [n for n, c in VECTOR['cases'].items() if key(c)]
 
 
-def test_the_vector_holds_thirty_cases():
-    assert len(VECTOR['cases']) == 30
+def test_the_vector_holds_38_cases():
+    assert len(VECTOR['cases']) == 38
+
+
+def _signatures(want, prepared):
+    """The vector's signature for each arg the SDK left open."""
+    if 'perSig' in want:
+        assert prepared.sig_indices == [p['arg'] for p in want['perSig']]
+        return {p['arg']: p['signature'] for p in want['perSig']}
+    return {i: want['signature'] for i in prepared.sig_indices}
 
 
 @pytest.mark.parametrize('name', _cases(lambda c: 'refused' not in c and 'accepted' not in c))
@@ -77,7 +86,7 @@ def test_call_and_finalize_match_the_shared_vector(name):
     assert prepared.tx_hex == want['preparedTxHex']
     if prepared.sig_indices:
         assert prepared.sighash == want['sighash']
-    contract.finalize_call(prepared, {i: want['signature'] for i in prepared.sig_indices}, provider)
+    contract.finalize_call(prepared, _signatures(want, prepared), provider)
     assert sent == [want['broadcastTxHex']]
 
 

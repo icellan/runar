@@ -25,7 +25,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * text, broadcasting nothing, when no single digest covers the params, unless
  * the caller passes the signatures; still returns the old sighash for an
  * artifact without the field; and behaves as before the field for a method whose
- * script part depends on the branch taken. Does not prove acceptance by a node.
+ * script part depends on the branch taken. With Sigs on exclusive paths that
+ * cover different parts, both ways give each Sig its own part. Does not prove acceptance by a node.
  */
 class F0204ScriptCodeParamsTest {
 
@@ -82,23 +83,28 @@ class F0204ScriptCodeParamsTest {
     }
 
     @Test
-    void theVectorHoldsThirtyCases() throws Exception {
-        assertEquals(30, Json.asObject(vector().get("cases")).size());
+    void theVectorHolds38Cases() throws Exception {
+        assertEquals(38, Json.asObject(vector().get("cases")).size());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"sigFirst", "sigFirstFunded", "preimageFirst", "preimageFirstFunded", "noSeparatorMethod",
         "separatorAfterPlainMethod", "separatorAfterPlainMethodFunded", "secondSeparator", "secondSeparatorFunded",
         "signatureOnlyMethod", "multiSigBefore", "multiSigAfter", "branchPreimage", "besideBranchMethod",
-        "bothSidesOneSupplied", "bothPreimagesSupplied", "missingSeparatorPreimageSupplied"})
+        "bothSidesOneSupplied", "bothPreimagesSupplied", "missingSeparatorPreimageSupplied",
+        "armsFirst", "armsSecond", "armBeforeSupplied", "otherArmBeforeSupplied", "unknownPaths"})
     void callAndFinalizeMatchTheSharedVector(String name) throws Exception {
         load(name, true);
         PreparedCall p = prepare();
         assertEquals(want.get("preparedTxHex"), p.txHex());
         List<byte[]> sigs = new ArrayList<>();
+        List<?> perSig = (List<?>) want.get("perSig");
+        if (perSig != null) assertEquals(perSig.size(), p.sighashes().size());
         for (byte[] sighash : p.sighashes()) {
-            assertEquals(want.get("sighash"), ScriptUtils.bytesToHex(sighash));
-            String sig = (String) want.get("signature");
+            // Sigs that cover different parts have a sighash each.
+            Map<String, Object> own = perSig == null ? want : Json.asObject(perSig.get(sigs.size()));
+            assertEquals(own.get("sighash"), ScriptUtils.bytesToHex(sighash));
+            String sig = (String) own.get("signature");
             // finalizeCall takes the bare DER signature and appends the sighash byte.
             sigs.add(ScriptUtils.hexToBytes(sig.substring(0, sig.length() - 2)));
         }
@@ -139,7 +145,7 @@ class F0204ScriptCodeParamsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"bothSides", "bothSidesFunded", "missingSeparator", "preimageWithoutSeparator",
-        "bothPreimagesNull"})
+        "bothPreimagesNull", "armsAllNull", "noArmBeforeSupplied", "multiSigOneSupplied"})
     void aCallNoSingleDigestCoversIsRefused(String name) throws Exception {
         load(name, true);
         assertEquals(want.get("refused"),

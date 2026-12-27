@@ -240,6 +240,20 @@ export interface ScriptCodeParam {
 }
 
 /**
+ * F-0204: Sig params of a public method that one path through it checks
+ * together. Listed only for a method with `scriptCodeParams` entries whose Sig
+ * params cover different parts of the script, without the sets that contain a
+ * smaller one. When every listed path holds two Sigs an SDK signs that cover
+ * different parts, no digest satisfies a spend and the SDK refuses. No `params`:
+ * nothing is known. Key order (method, params) is identical in all seven
+ * compilers.
+ */
+export interface ScriptCodePath {
+  method: string;
+  params: string[];
+}
+
+/**
  * Proof-carrying compilation certificate attached by `runar compile --verify-lean`.
  */
 export interface LeanCertificate {
@@ -348,6 +362,13 @@ export interface RunarArtifact {
    * before the field existed.
    */
   scriptCodeParams?: ScriptCodeParam[];
+
+  /**
+   * F-0204: which Sig params of a method one path checks together, for the
+   * methods whose Sig params cover different parts. In method order, then by
+   * the params' positions. Absent when there is no such method.
+   */
+  scriptCodePaths?: ScriptCodePath[];
 
   /**
    * Proof-carrying Lean 4 translation-validation certificate attached when
@@ -1069,8 +1090,11 @@ export function assembleArtifact(
 
   // F-0204 / F-0250: which script part each Sig / SigHashPreimage param covers.
   const scriptCode = scriptCodeParams(anfProgram, options?.codeSeparatorIndices?.length ?? 0);
-  if (scriptCode.length > 0) {
-    artifact.scriptCodeParams = scriptCode;
+  if (scriptCode.params.length > 0) {
+    artifact.scriptCodeParams = scriptCode.params;
+  }
+  if (scriptCode.paths.length > 0) {
+    artifact.scriptCodePaths = scriptCode.paths;
   }
 
   return artifact;

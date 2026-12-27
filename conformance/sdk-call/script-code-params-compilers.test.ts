@@ -1,5 +1,6 @@
 /**
- * F-0204 / F-0250: the artifact field `scriptCodeParams`, all seven compilers.
+ * F-0204 / F-0250: the artifact fields `scriptCodeParams` and
+ * `scriptCodePaths`, all seven compilers.
  *
  * Proves: for every shape of `script-code/shapes.ts` the TS compiler records
  * the hand-written expectation, and each other compiler built on this machine
@@ -18,13 +19,14 @@ import { ALL_TIER_IDS, buildSourceTiers, type Tier } from '../negatives/tier-har
 import { SCRIPT_CODE_SHAPES } from './script-code/shapes.js';
 
 type Entry = { method: string; param: string; separator: number };
+type Path = { method: string; params: string[] };
 
 const OUT = mkdtempSync(join(tmpdir(), 'script-code-'));
 afterAll(() => rmSync(OUT, { recursive: true, force: true }));
 
 const TIERS = buildSourceTiers().filter((t) => t.id !== 'ts');
 
-function compileArtifact(tier: Tier, src: string): { script: string; scriptCodeParams?: Entry[] } {
+function compileArtifact(tier: Tier, src: string): { script: string; scriptCodeParams?: Entry[]; scriptCodePaths?: Path[] } {
   const out = join(OUT, `${tier.id}.json`);
   const args = tier.id === 'zig' ? ['compile', src]
     : tier.id === 'java' ? ['--source', src, '--emit-artifact', out]
@@ -49,6 +51,7 @@ describe('F-0204: scriptCodeParams in all seven compilers', () => {
       expect(ts.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       const got = ts.artifact!.scriptCodeParams;
       expect(got?.map((e) => [e.method, e.param, e.separator]) ?? null).toEqual(shape.expected);
+      expect(ts.artifact!.scriptCodePaths?.map((e) => [e.method, e.params])).toEqual(shape.paths);
     });
     for (const tier of TIERS.filter((t) => t.cmd !== null)) {
       it(`${tier.id}: ${shape.name}`, () => {
@@ -57,6 +60,7 @@ describe('F-0204: scriptCodeParams in all seven compilers', () => {
         const got = compileArtifact(tier, src);
         expect(got.script).toBe(ts.artifact!.script);
         expect(JSON.stringify(got.scriptCodeParams)).toBe(JSON.stringify(ts.artifact!.scriptCodeParams));
+        expect(JSON.stringify(got.scriptCodePaths)).toBe(JSON.stringify(ts.artifact!.scriptCodePaths));
       }, 180_000);
     }
   }

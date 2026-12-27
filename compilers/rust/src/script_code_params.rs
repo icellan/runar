@@ -1,5 +1,5 @@
-//! F-0204 / F-0250: the artifact's `scriptCodeParams`, computed from the final
-//! ANF exactly as the TS reference
+//! F-0204 / F-0250: the artifact's `scriptCodeParams` and `scriptCodePaths`,
+//! computed from the final ANF exactly as the TS reference
 //! (packages/runar-ir-schema/src/script-code-params.ts, which documents the
 //! rules) does.
 
@@ -21,6 +21,18 @@ pub struct ScriptCodeParam {
     pub separator: i64,
 }
 
+/// One entry of the artifact's `scriptCodePaths`: Sig params of public method
+/// `method` that one path through it checks together. Empty `params`: nothing
+/// is known. Field order is part of the cross-tier wire format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptCodePath {
+    pub method: String,
+    pub params: Vec<String>,
+}
+
+/// More paths than this: record one empty path.
+const MAX_PATHS: usize = 64;
+
 /// No OP_CODESEPARATOR ran before the check.
 const WHOLE: i64 = -1;
 /// Checked against more than one part of the script, whatever path a spend takes.
@@ -30,6 +42,8 @@ const MAYBE: &str = "?";
 
 type Taint = BTreeSet<String>;
 type Env = HashMap<String, Taint>;
+/// Sig params checked together, as positions among the method's Sig params.
+type Paths = BTreeSet<BTreeSet<usize>>;
 
 fn of(env: &Env, name: &str) -> Taint {
     env.get(name).cloned().unwrap_or_default()
@@ -77,6 +91,11 @@ struct Walk<'a> {
     preimages: Vec<Taint>,
     type_of: HashMap<String, String>,
     must: BTreeSet<Check>,
+    /// The method's Sig params.
+    sigs: Vec<String>,
+    paths: Paths,
+    /// There were more than `MAX_PATHS`.
+    paths_unknown: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -129,6 +148,31 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Keeps the paths that do not hold all params of another one.
+    fn set_paths(&mut self, next: Paths) {
+        self.paths = next.iter().filter(|p| !next.iter().any(|q| q != *p && q.is_subset(p))).cloned().collect();
+        self.paths_unknown |= self.paths.len() > MAX_PATHS;
+        if self.paths_unknown {
+            self.paths = Paths::from([BTreeSet::new()]);
+        }
+    }
+
+    /// A signature check that reads one of `params`.
+    fn extend_paths(&mut self, params: &Taint) {
+        if params.is_empty() || self.paths_unknown {
+            return;
+        }
+        let mut next = Paths::new();
+        for path in &self.paths {
+            for p in params {
+                let mut longer = path.clone();
+                longer.extend(self.sigs.iter().position(|s| s == p));
+                next.insert(longer);
+            }
+        }
+        self.set_paths(next);
+    }
+
     /// Whether every path checks this type at two parts.
     fn type_conflicts(&self, name: &str) -> bool {
         self.must.iter().filter(|c| matches!(c, Check::Type(n, _) if n == name)).count() > 1
@@ -141,6 +185,8 @@ impl<'a> Walk<'a> {
 
     /// Walks one body; returns the separator in force after it.
     fn walk(&mut self, body: &'a [ANFBinding], env: &mut Env, mut state: i64) -> i64 {
+        // Array literals of this body, element by element: checkMultiSig checks them all.
+        let mut elements_of: HashMap<&str, Vec<Taint>> = HashMap::new();
         for b in body {
             let mut out = Taint::new();
             match &b.value {
@@ -154,6 +200,7 @@ impl<'a> Walk<'a> {
                     for e in elements {
                         out.extend(of(env, e));
                     }
+                    elements_of.insert(&b.name, elements.iter().map(|e| of(env, e)).collect());
                 }
                 ANFValue::BinOp { left, right, .. } => {
                     out = of(env, left);
@@ -165,6 +212,10 @@ impl<'a> Walk<'a> {
                         if let Some(a) = args.first() {
                             let t = of(env, a);
                             self.check(&t, state);
+                            match elements_of.get(a.as_str()) {
+                                Some(parts) => parts.iter().for_each(|t| self.extend_paths(t)),
+                                None => self.extend_paths(&t),
+                            }
                         }
                     } else {
                         for a in args {
@@ -194,10 +245,14 @@ impl<'a> Walk<'a> {
                 ANFValue::If { then, else_branch, .. } => {
                     let mut else_env = env.clone();
                     let before_must = self.must.clone();
+                    let before_paths = self.paths.clone();
                     let then_state = self.walk(then, env, state);
                     let after_then = std::mem::replace(&mut self.must, before_must);
+                    let mut both = std::mem::replace(&mut self.paths, before_paths);
                     let else_state = self.walk(else_branch, &mut else_env, state);
                     self.must.retain(|c| after_then.contains(c));
+                    both.append(&mut self.paths);
+                    self.set_paths(both);
                     out = join(&last_of(then, env), &last_of(else_branch, &else_env));
                     merge(env, &else_env);
                     state = if then_state == else_state { then_state } else { UNDECIDED };
@@ -229,9 +284,10 @@ impl<'a> Walk<'a> {
         state
     }
 
-    fn run(&mut self, program: &'a ANFProgram) -> Vec<ScriptCodeParam> {
+    fn run(&mut self, program: &'a ANFProgram) -> (Vec<ScriptCodeParam>, Vec<ScriptCodePath>) {
         self.emitted = 0;
         let mut entries = Vec::new();
+        let mut together = Vec::new();
         for m in &program.methods {
             if !m.is_public || m.name == "constructor" {
                 continue;
@@ -239,6 +295,9 @@ impl<'a> Walk<'a> {
             self.sites.clear();
             self.preimages.clear();
             self.must.clear();
+            self.sigs = m.params.iter().filter(|p| p.param_type == "Sig").map(|p| p.name.clone()).collect();
+            self.paths = Paths::from([BTreeSet::new()]);
+            self.paths_unknown = false;
             self.type_of = m.params.iter().map(|p| (p.name.clone(), p.param_type.clone())).collect();
             let mut env: Env = m
                 .params
@@ -269,19 +328,31 @@ impl<'a> Walk<'a> {
             if parts_of.iter().any(|(t, parts)| parts.len() > 1 && !self.type_conflicts(t)) {
                 branch_dependent = true;
             }
-            if !branch_dependent {
-                entries.append(&mut own);
+            if branch_dependent {
+                continue;
+            }
+            entries.append(&mut own);
+            if parts_of[0].1.len() > 1 {
+                for path in &self.paths {
+                    let params = path.iter().map(|i| self.sigs[*i].clone()).collect();
+                    together.push(ScriptCodePath { method: m.name.clone(), params });
+                }
             }
         }
-        entries
+        (entries, together)
     }
 }
 
-/// `scriptCodeParams` for a program whose script holds `code_separator_count`
-/// OP_CODESEPARATORs. Empty = the artifact leaves the field out.
-pub fn script_code_params(program: &ANFProgram, code_separator_count: usize) -> Vec<ScriptCodeParam> {
+/// `scriptCodeParams` and `scriptCodePaths` for a program whose script holds
+/// `code_separator_count` OP_CODESEPARATORs. Empty = the artifact leaves the
+/// field out.
+pub fn script_code_params(
+    program: &ANFProgram,
+    code_separator_count: usize,
+) -> (Vec<ScriptCodeParam>, Vec<ScriptCodePath>) {
+    let none = (Vec::new(), Vec::new());
     if code_separator_count == 0 {
-        return Vec::new();
+        return none;
     }
     let methods = || program.methods.iter().filter(|m| m.name != "constructor");
     let mut w = Walk {
@@ -294,30 +365,33 @@ pub fn script_code_params(program: &ANFProgram, code_separator_count: usize) -> 
         preimages: Vec::new(),
         type_of: HashMap::new(),
         must: BTreeSet::new(),
+        sigs: Vec::new(),
+        paths: Paths::new(),
+        paths_unknown: false,
     };
     for m in &program.methods {
         w.has_check(&m.body);
     }
     if w.raw_separator {
-        return Vec::new();
+        return none;
     }
     let stateful = program.parent_class == "StatefulSmartContract";
-    let mut entries = w.run(program);
+    let mut result = w.run(program);
     if w.emitted != code_separator_count as i64 {
         if !stateful || code_separator_count != 1 {
-            return Vec::new();
+            return none;
         }
         w.prologue = true;
-        entries = w.run(program);
+        result = w.run(program);
     }
     if stateful {
         let legacy = |method: &str| {
             let i = methods().filter(|m| m.is_public).position(|m| m.name == method).unwrap_or(0);
             if i < code_separator_count { i as i64 } else { 0 }
         };
-        if entries.iter().all(|e| e.separator == legacy(&e.method)) {
-            return Vec::new();
+        if result.0.iter().all(|e| e.separator == legacy(&e.method)) {
+            return none;
         }
     }
-    entries
+    result
 }

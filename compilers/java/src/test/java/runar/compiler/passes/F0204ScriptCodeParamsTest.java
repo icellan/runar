@@ -23,8 +23,8 @@ import runar.compiler.Cli;
  * F-0204 / F-0250: the {@code --emit-artifact} JSON records which part of the
  * locking script each Sig and SigHashPreimage param is checked against.
  *
- * <p>Proves: the exact {@code scriptCodeParams} text (key order included, after
- * stripping whitespace), or its absence, for every contract in the {@code
+ * <p>Proves: the exact {@code scriptCodeParams} and {@code scriptCodePaths}
+ * text (key order included, after stripping whitespace), or their absence, for every contract in the {@code
  * shapes} list of {@code conformance/sdk-call/script-code-params.json}, whose
  * expectations are written by hand. Does NOT prove what an SDK does with it.
  */
@@ -41,9 +41,13 @@ class F0204ScriptCodeParamsTest {
         for (Object s : (List<Object>) vector.get("shapes")) {
             Map<String, Object> shape = (Map<String, Object>) s;
             tests.add(DynamicTest.dynamicTest((String) shape.get("name"), () -> {
-                Matcher m = Pattern.compile("\"scriptCodeParams\"\\s*:\\s*(\\[[^\\]]*])")
-                    .matcher(artifact((String) shape.get("source")));
-                assertEquals(shape.get("scriptCodeParams"), m.find() ? m.group(1).replaceAll("\\s", "") : null);
+                String artifact = artifact((String) shape.get("source")).replaceAll("\\s", "");
+                Map<String, String> ends = Map.of("scriptCodeParams", "}]", "scriptCodePaths", "]}]");
+                ends.forEach((field, end) -> {
+                    Matcher m = Pattern.compile("\"" + field + "\":(\\[.*?" + Pattern.quote(end) + ")")
+                        .matcher(artifact);
+                    assertEquals(shape.get(field), m.find() ? m.group(1) : null, field);
+                });
             }));
         }
         assertFalse(tests.isEmpty());

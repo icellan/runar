@@ -9,7 +9,9 @@
 //! same text, broadcasting nothing, when no single digest covers the params;
 //! still returns the old sighash for an artifact without the field; and behaves
 //! as before the field for a method whose script part depends on the branch
-//! taken. Does not prove: acceptance by a node.
+//! taken. With Sigs on exclusive paths that cover different parts, `call` signs
+//! each over its own part and `prepare_call` returns the digest from before the
+//! field. Does not prove: acceptance by a node.
 
 use std::collections::HashMap;
 
@@ -51,7 +53,7 @@ fn f0204_matches_the_shared_vector() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/sdk-call/script-code-params.json");
     let vector: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = vector["cases"].as_object().unwrap();
-    assert_eq!(cases.len(), 30);
+    assert_eq!(cases.len(), 38);
     for (name, case) in cases {
         let method = case["method"].as_str().unwrap();
         let args: Vec<SdkValue> = case["args"]
@@ -117,7 +119,8 @@ fn f0204_matches_the_shared_vector() {
             let returned = if accepted.is_some() { &case["afterSeparator"] } else { case };
             assert_eq!(prepared.sighash, text(&returned["sighash"]), "{name}");
             let right = accepted.map_or(case, |part| &case[part]);
-            signatures.insert(i, text(&right["signature"]));
+            let own = case["perSig"].as_array().map(|sigs| sigs.iter().find(|s| s["arg"] == i).unwrap());
+            signatures.insert(i, text(&own.unwrap_or(right)["signature"]));
         }
         c2.finalize_call(&prepared, &signatures, &mut provider2).unwrap();
         assert_eq!(provider2.get_broadcasted_txs(), &broadcast, "{name}: finalize_call");

@@ -638,8 +638,9 @@ exposes only the surface an external signer needs:
   `Sig` placeholder.
   The digest covers the part of the locking script the method checks the
   `Sig` against, which the compiler records in the artifact's
-  `scriptCodeParams`. A call whose SDK-signed `Sig` params are checked against
-  more than one part is refused before anything is built. When the part depends
+  `scriptCodeParams`, so digests differ when the `Sig` params cover different
+  parts. A call is refused before anything is built when every path through the
+  method checks two SDK-signed `Sig` params against different parts. When the part depends
   on which branch runs, the compiler records nothing for the method, and the SDK
   behaves as it does for an artifact without the field. An artifact without the field
   (compiled before it existed) behaves as it did before, so recompile it if a

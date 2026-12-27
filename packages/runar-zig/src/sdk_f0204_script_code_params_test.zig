@@ -9,8 +9,9 @@
 //! same text, broadcasting nothing, when no single digest covers the params,
 //! unless the caller passes the signatures; and an artifact without the field,
 //! or a method whose script part depends on the branch taken, still signs a
-//! stateless method over the whole script. What it does not prove: acceptance by
-//! a node.
+//! stateless method over the whole script. With Sigs on exclusive paths that
+//! cover different parts, both ways give each Sig its own part. What it does not
+//! prove: acceptance by a node.
 
 const std = @import("std");
 const types = @import("sdk_types.zig");
@@ -89,7 +90,7 @@ test "F-0204: every case of the shared vector" {
     );
     const vector = (try std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{})).object;
     const cases = vector.get("cases").?.object;
-    try std.testing.expectEqual(@as(usize, 30), cases.count());
+    try std.testing.expectEqual(@as(usize, 38), cases.count());
 
     for (cases.keys(), cases.values()) |name, value| {
         const case = value.object;
@@ -167,8 +168,10 @@ test "F-0204: every case of the shared vector" {
         try std.testing.expectEqualStrings(case.get("preparedTxHex").?.string, prepared.tx_hex);
         var signatures: std.ArrayListUnmanaged([]const u8) = .empty;
         for (prepared.sighashes) |sighash| {
-            try std.testing.expectEqualStrings(returned.get("sighash").?.string, sighash);
-            try signatures.append(arena, right.get("signature").?.string);
+            // Sigs that cover different parts have a sighash each.
+            const own = if (case.get("perSig")) |sigs| sigs.array.items[signatures.items.len].object else null;
+            try std.testing.expectEqualStrings((own orelse returned).get("sighash").?.string, sighash);
+            try signatures.append(arena, (own orelse right).get("signature").?.string);
         }
         gpa.free(try r.contract.finalizeCall(&prepared, signatures.items, r.prov.provider()));
         try r.expectBroadcast(want_tx);

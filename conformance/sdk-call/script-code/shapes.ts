@@ -7,11 +7,16 @@
  * The expected values are written by hand from the statement order: `separator`
  * counts the checkPreimage calls written before the check, -1 is the whole
  * script, -2 is "more than one part on every path".
+ *
+ * `paths` is the expected `scriptCodePaths` (absent = no field): for a method
+ * whose signatures cover different parts, the Sig params checked together,
+ * smallest sets only.
  */
 export interface ScriptCodeShape {
   name: string;
   source: string;
   expected: Array<[method: string, param: string, separator: number]> | null;
+  paths?: Array<[method: string, params: string[]]>;
 }
 
 const contract = (name: string, body: string, base = 'SmartContract', extra = ''): string =>
@@ -41,6 +46,7 @@ export const SCRIPT_CODE_SHAPES: ScriptCodeShape[] = [
     name: 'Around',
     source: contract('Around', `  public spend(sig: Sig, sig2: Sig, pre: SigHashPreimage) { assert(checkSig(sig, this.owner)); assert(checkPreimage(pre)); assert(checkSig(sig2, this.owner)); }`),
     expected: [['spend', 'sig', -1], ['spend', 'sig2', 0], ['spend', 'pre', 0]],
+    paths: [['spend', ['sig', 'sig2']]],
   },
   {
     // F-0250: the first public method has no separator, so the position of a
@@ -118,6 +124,7 @@ export const SCRIPT_CODE_SHAPES: ScriptCodeShape[] = [
     assert(checkSig(s3, this.owner));
   }`),
     expected: [['spend', 's1', -1], ['spend', 's2', -1], ['spend', 's3', 0], ['spend', 'pre', 0]],
+    paths: [['spend', ['s1', 's3']], ['spend', ['s2', 's3']]],
   },
   {
     // The same with one check of a signature picked by the branch.
@@ -130,6 +137,47 @@ export const SCRIPT_CODE_SHAPES: ScriptCodeShape[] = [
     assert(checkSig(s3, this.owner));
   }`),
     expected: [['spend', 's1', -1], ['spend', 's2', -1], ['spend', 's3', 0], ['spend', 'pre', 0]],
+    paths: [['spend', ['s1', 's3']], ['spend', ['s2', 's3']]],
+  },
+  {
+    // Exclusive arms on both sides of the separator, and one signature on each
+    // side that every spend checks.
+    name: 'FourSigs',
+    source: contract('FourSigs', `  public spend(x: bigint, s1: Sig, s2: Sig, s3: Sig, s4: Sig, pre: SigHashPreimage) {
+    if (x === 1n) { assert(checkSig(s1, this.owner)); }
+    assert(checkSig(s3, this.owner));
+    assert(checkPreimage(pre));
+    if (x === 1n) { assert(x > 0n); } else { assert(checkSig(s2, this.owner)); }
+    assert(checkSig(s4, this.owner));
+  }`),
+    expected: [['spend', 's1', -1], ['spend', 's2', 0], ['spend', 's3', -1], ['spend', 's4', 0], ['spend', 'pre', 0]],
+    paths: [['spend', ['s3', 's4']]],
+  },
+  {
+    // checkMultiSig checks all of its signatures on the same path.
+    name: 'MultiSigThenAfter',
+    source: contract('MultiSigThenAfter', `  public spend(s1: Sig, s2: Sig, s3: Sig, pre: SigHashPreimage) {
+    assert(checkMultiSig([s1, s2], [this.owner, this.owner]));
+    assert(checkPreimage(pre));
+    assert(checkSig(s3, this.owner));
+  }`),
+    expected: [['spend', 's1', -1], ['spend', 's2', -1], ['spend', 's3', 0], ['spend', 'pre', 0]],
+    paths: [['spend', ['s1', 's2', 's3']]],
+  },
+  {
+    // 128 paths, more than the compilers list: the one path without a param
+    // says that nothing is known.
+    name: 'ManyArms',
+    source: contract('ManyArms', `  public spend(x: bigint, ${Array.from({ length: 15 }, (_, i) => `s${i}: Sig`).join(', ')}, pre: SigHashPreimage) {
+${Array.from({ length: 7 }, (_, i) => `    if (x > ${i}n) { assert(checkSig(s${2 * i}, this.owner)); } else { assert(checkSig(s${2 * i + 1}, this.owner)); }`).join('\n')}
+    assert(checkPreimage(pre));
+    assert(checkSig(s14, this.owner));
+  }`),
+    expected: [
+      ...Array.from({ length: 14 }, (_, i): [string, string, number] => ['spend', `s${i}`, -1]),
+      ['spend', 's14', 0], ['spend', 'pre', 0],
+    ],
+    paths: [['spend', []]],
   },
   {
     name: 'IfSameSide',

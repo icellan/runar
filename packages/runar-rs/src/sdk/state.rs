@@ -1345,6 +1345,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         let result = extract_state_from_script(&artifact, "76a988ac").expect("refused a well-formed script");
@@ -1373,6 +1374,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         let result = extract_state_from_script(&artifact, "51").expect("refused a well-formed script");
@@ -1402,6 +1404,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         // Script with no 0x6a anywhere
@@ -1440,6 +1443,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -1484,6 +1488,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -1521,6 +1526,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 

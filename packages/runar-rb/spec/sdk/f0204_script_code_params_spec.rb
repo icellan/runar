@@ -15,7 +15,9 @@ require 'json'
 # text, broadcasting nothing, when no single digest covers the params, unless
 # the caller passes the signatures; still returns the old sighash for an
 # artifact without the field; and behaves as before the field for a method whose
-# script part depends on the branch taken.
+# script part depends on the branch taken. With Sigs on exclusive paths that
+# cover different parts, call signs each over its own part and prepare_call
+# returns the digest from before the field.
 # Does not prove: acceptance by a node.
 RSpec.describe Runar::SDK::RunarContract do
   vector = JSON.parse(File.read(File.expand_path('../../../../conformance/sdk-call/script-code-params.json', __dir__)))
@@ -44,8 +46,8 @@ RSpec.describe Runar::SDK::RunarContract do
     contract
   end
 
-  it 'F-0204: the vector holds thirty cases' do
-    expect(vector['cases'].length).to eq(30)
+  it 'F-0204: the vector holds 38 cases' do
+    expect(vector['cases'].length).to eq(38)
   end
 
   vector['cases'].each do |name, want|
@@ -100,7 +102,10 @@ RSpec.describe Runar::SDK::RunarContract do
         prepared = contract.prepare_call(want['method'], want['args'], nil, nil, options)
         expect(prepared.tx_hex).to eq(want.fetch('preparedTxHex'))
         expect(prepared.sighash).to eq(want.fetch('sighash')) unless prepared.sig_indices.empty?
-        contract.finalize_call(prepared, prepared.sig_indices.to_h { |i| [i, want.fetch('signature')] })
+        signatures = want['perSig']&.to_h { |p| [p['arg'], p['signature']] } ||
+                     prepared.sig_indices.to_h { |i| [i, want.fetch('signature')] }
+        expect(signatures.keys).to eq(prepared.sig_indices)
+        contract.finalize_call(prepared, signatures)
         expect(sent).to eq([want.fetch('broadcastTxHex')])
       end
 

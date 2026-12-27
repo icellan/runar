@@ -190,6 +190,10 @@ class RunarArtifact:
     # single digest covers the param). None when the artifact predates the field
     # (call and prepare_call then infer it as before).
     script_code_params: list[dict] | None = None
+    # F-0204: for a method whose Sig params cover different parts, the Sig params
+    # that one path checks together ({'method', 'params'} dicts; no params: not
+    # known).
+    script_code_paths: list[dict] | None = None
     lean_certificate: LeanCertificate | None = None
 
     @staticmethod
@@ -266,6 +270,9 @@ class RunarArtifact:
             ),
             script_code_params=(
                 [dict(e) for e in d['scriptCodeParams']] if d.get('scriptCodeParams') is not None else None
+            ),
+            script_code_paths=(
+                [dict(e) for e in d['scriptCodePaths']] if d.get('scriptCodePaths') is not None else None
             ),
             lean_certificate=(
                 LeanCertificate.from_dict(d['leanCertificate'])

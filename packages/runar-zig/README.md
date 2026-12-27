@@ -740,9 +740,10 @@ The fields a signing UI reads on `PreparedCall`:
 | `sig_indices` | for each entry of `sighashes`, the index of the matching `Sig` among the method's user-visible arguments |
 
 The digest covers the part of the locking script the method checks the `Sig`
-against, which the compiler records in the artifact's `scriptCodeParams`. A call
-whose SDK-signed `Sig` params are checked against more than one part is refused
-before anything is built. When the part depends on which branch runs, the
+against, which the compiler records in the artifact's `scriptCodeParams`, so
+digests differ when the `Sig` params cover different parts. A call is refused
+before anything is built when every path through the method checks two SDK-signed
+`Sig` params against different parts. When the part depends on which branch runs, the
 compiler records nothing for the method, and the SDK behaves as it does for an
 artifact without the field: a stateless method is signed over the whole script.
 

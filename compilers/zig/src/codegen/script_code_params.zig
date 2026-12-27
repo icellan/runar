@@ -1,5 +1,5 @@
-//! F-0204 / F-0250: the artifact's `scriptCodeParams`, computed from the final
-//! ANF exactly as the TS reference
+//! F-0204 / F-0250: the artifact's `scriptCodeParams` and `scriptCodePaths`,
+//! computed from the final ANF exactly as the TS reference
 //! (packages/runar-ir-schema/src/script-code-params.ts, which documents the
 //! rules) does.
 
@@ -12,6 +12,21 @@ const stack_lower = @import("../passes/stack_lower.zig");
 /// in `codeSeparatorIndices` of the last OP_CODESEPARATOR executed before the
 /// check, `whole` or `undecided`.
 pub const ScriptCodeParam = struct { method: []const u8, param: []const u8, separator: i64 };
+
+/// Sig params of public method `method` that one path through it checks
+/// together. No `params`: nothing is known.
+pub const ScriptCodePath = struct { method: []const u8, params: []const []const u8 };
+
+/// What the artifact records; an empty slice = the artifact leaves the field out.
+pub const Result = struct {
+    params: []const ScriptCodeParam = &.{},
+    paths: []const ScriptCodePath = &.{},
+};
+
+/// Sig params checked together, as ascending positions among the method's Sig params.
+const Path = []const usize;
+/// More paths than this: record one empty path.
+const max_paths: usize = 64;
 
 /// No OP_CODESEPARATOR ran before the check.
 const whole: i64 = -1;
@@ -104,6 +119,9 @@ const Walk = struct {
     method: types.ANFMethod = undefined,
     /// The checks every path so far has made.
     must: []const Check = &.{},
+    paths: []const Path = &.{&.{}},
+    /// There were more than `max_paths`.
+    paths_unknown: bool = false,
 
     fn helper(self: *const Walk, name: []const u8) ?types.ANFMethod {
         for (self.program.methods) |m| {
@@ -150,6 +168,45 @@ const Walk = struct {
         }
     }
 
+    /// Keeps the distinct paths that do not hold all params of another one.
+    fn setPaths(self: *Walk, next: []const Path) Error!void {
+        var least: std.ArrayListUnmanaged(Path) = .empty;
+        for (next, 0..) |p, i| {
+            const covers = for (next, 0..) |q, j| {
+                if (i == j or !holds(p, q)) continue;
+                // Of two equal paths, the first one stays.
+                if (q.len < p.len or j < i) break true;
+            } else false;
+            if (!covers) try least.append(self.a, p);
+        }
+        if (least.items.len > max_paths) self.paths_unknown = true;
+        self.paths = if (self.paths_unknown) &.{&.{}} else least.items;
+    }
+
+    /// A signature check that reads one of `params`.
+    fn extendPaths(self: *Walk, params: Taint) Error!void {
+        if (params.len == 0 or self.paths_unknown) return;
+        var next: std.ArrayListUnmanaged(Path) = .empty;
+        for (self.paths) |path| {
+            for (params) |p| {
+                const i = sigPosition(self.method, p) orelse {
+                    try next.append(self.a, path);
+                    continue;
+                };
+                if (std.mem.indexOfScalar(usize, path, i) != null) {
+                    try next.append(self.a, path);
+                    continue;
+                }
+                const longer = try self.a.alloc(usize, path.len + 1);
+                @memcpy(longer[0..path.len], path);
+                longer[path.len] = i;
+                std.mem.sort(usize, longer, {}, std.sort.asc(usize));
+                try next.append(self.a, longer);
+            }
+        }
+        try self.setPaths(next.items);
+    }
+
     fn note(self: *Walk, c: Check) Error!void {
         if (made(self.must, c)) return;
         const grown = try self.a.alloc(Check, self.must.len + 1);
@@ -174,6 +231,8 @@ const Walk = struct {
     /// Walks one body; returns the separator in force after it.
     fn walk(self: *Walk, body: []const types.ANFBinding, env: *Env, at: i64) Error!i64 {
         var state = at;
+        // Array literals of this body, element by element: checkMultiSig checks them all.
+        var elements: std.StringHashMapUnmanaged([]const Taint) = .empty;
         for (body) |b| {
             var out: Taint = &.{};
             switch (b.value) {
@@ -184,13 +243,22 @@ const Walk = struct {
                     else => {},
                 },
                 .load_param => |lp| out = env.params.get(lp.name) orelse &.{},
-                .array_literal => |al| for (al.elements) |e| {
-                    out = try unite(self.a, out, env.of(e));
+                .array_literal => |al| {
+                    const parts = try self.a.alloc(Taint, al.elements.len);
+                    for (al.elements, parts) |e, *part| {
+                        part.* = env.of(e);
+                        out = try unite(self.a, out, part.*);
+                    }
+                    try elements.put(self.a, b.name, parts);
                 },
                 .bin_op => |o| out = try unite(self.a, env.of(o.left), env.of(o.right)),
                 .unary_op => |o| out = env.of(o.operand),
                 .call => |c| if (std.mem.eql(u8, c.func, "checkSig") or std.mem.eql(u8, c.func, "checkMultiSig")) {
-                    if (c.args.len > 0) try self.check(env.of(c.args[0]), state);
+                    if (c.args.len > 0) {
+                        const read = env.of(c.args[0]);
+                        try self.check(read, state);
+                        for (elements.get(c.args[0]) orelse &.{read}) |t| try self.extendPaths(t);
+                    }
                 } else for (c.args) |arg| {
                     out = try unite(self.a, out, env.of(arg));
                 },
@@ -214,13 +282,17 @@ const Walk = struct {
                 .@"if" => |iff| {
                     var else_env = try env.clone(self.a);
                     const before_must = self.must;
+                    const before_paths = self.paths;
                     const then_state = try self.walk(iff.then, env, state);
                     const after_then = self.must;
                     self.must = before_must;
+                    const then_paths = self.paths;
+                    self.paths = before_paths;
                     const else_state = try self.walk(iff.@"else", &else_env, state);
                     var both: std.ArrayListUnmanaged(Check) = .empty;
                     for (self.must) |c| if (made(after_then, c)) try both.append(self.a, c);
                     self.must = both.items;
+                    try self.setPaths(try std.mem.concat(self.a, Path, &.{ then_paths, self.paths }));
                     out = try join(self.a, lastOf(iff.then, env), lastOf(iff.@"else", &else_env));
                     try env.merge(self.a, &else_env);
                     state = if (then_state == else_state) then_state else undecided;
@@ -246,15 +318,18 @@ const Walk = struct {
         return state;
     }
 
-    fn run(self: *Walk, out: *std.ArrayListUnmanaged(ScriptCodeParam)) Error!void {
+    fn run(self: *Walk) Error!Result {
         self.emitted = 0;
-        out.clearRetainingCapacity();
+        var out: std.ArrayListUnmanaged(ScriptCodeParam) = .empty;
+        var together: std.ArrayListUnmanaged(ScriptCodePath) = .empty;
         for (self.program.methods) |m| {
             if (!isEntryPoint(m)) continue;
             self.sites.clearRetainingCapacity();
             self.preimages.clearRetainingCapacity();
             self.method = m;
             self.must = &.{};
+            self.paths = &.{&.{}};
+            self.paths_unknown = false;
             var env = Env{};
             for (m.params) |p| {
                 const own = try self.a.alloc([]const u8, 1);
@@ -289,10 +364,50 @@ const Walk = struct {
             for ([_][]const u8{ "Sig", "SigHashPreimage" }, several) |type_name, differs| {
                 if (differs and !self.conflicts(true, type_name)) branch_dependent = true;
             }
-            if (branch_dependent) out.shrinkRetainingCapacity(own_start);
+            if (branch_dependent) {
+                out.shrinkRetainingCapacity(own_start);
+                continue;
+            }
+            if (!several[0]) continue;
+            const sorted = try self.a.dupe(Path, self.paths);
+            std.mem.sort(Path, sorted, {}, pathBefore);
+            for (sorted) |path| {
+                const names = try self.a.alloc([]const u8, path.len);
+                for (path, names) |at, *name| {
+                    var i: usize = 0;
+                    for (m.params) |p| {
+                        if (!isTyped(m, p.name, "Sig")) continue;
+                        if (i == at) name.* = p.name;
+                        i += 1;
+                    }
+                }
+                try together.append(self.a, .{ .method = m.name, .params = names });
+            }
         }
+        return .{ .params = out.items, .paths = together.items };
     }
 };
+
+/// Whether path `p` has every param of path `q`.
+fn holds(p: Path, q: Path) bool {
+    for (q) |i| if (std.mem.indexOfScalar(usize, p, i) == null) return false;
+    return true;
+}
+
+fn pathBefore(_: void, x: Path, y: Path) bool {
+    return std.mem.order(usize, x, y) == .lt;
+}
+
+/// The position of `param` among the method's Sig params, or null for another param.
+fn sigPosition(m: types.ANFMethod, param: []const u8) ?usize {
+    var i: usize = 0;
+    for (m.params) |p| {
+        if (!isTyped(m, p.name, "Sig")) continue;
+        if (std.mem.eql(u8, p.name, param)) return i;
+        i += 1;
+    }
+    return null;
+}
 
 fn isEntryPoint(m: types.ANFMethod) bool {
     return m.is_public and !std.mem.eql(u8, m.name, "constructor");
@@ -309,29 +424,28 @@ fn isTyped(m: types.ANFMethod, param: []const u8, type_name: []const u8) bool {
     return std.mem.eql(u8, typeName(m, param), type_name);
 }
 
-/// `scriptCodeParams` for a program whose script holds `code_separator_count`
-/// OP_CODESEPARATORs. Empty = the artifact leaves the field out. The result
-/// lives in `arena` (names borrow from the program).
-pub fn scriptCodeParams(arena: std.mem.Allocator, program: types.ANFProgram, code_separator_count: usize) Error![]const ScriptCodeParam {
-    if (code_separator_count == 0) return &.{};
+/// `scriptCodeParams` and `scriptCodePaths` for a program whose script holds
+/// `code_separator_count` OP_CODESEPARATORs. The result lives in `arena` (names
+/// borrow from the program).
+pub fn scriptCodeParams(arena: std.mem.Allocator, program: types.ANFProgram, code_separator_count: usize) Error!Result {
+    if (code_separator_count == 0) return .{};
     var w = Walk{ .a = arena, .program = program };
     for (program.methods) |m| _ = w.hasCheck(stack_lower.methodBindings(m));
-    if (w.raw_separator) return &.{};
+    if (w.raw_separator) return .{};
     const stateful = program.parent_class == .stateful_smart_contract;
-    var entries: std.ArrayListUnmanaged(ScriptCodeParam) = .empty;
-    try w.run(&entries);
+    var result = try w.run();
     if (w.emitted != @as(i64, @intCast(code_separator_count))) {
-        if (!stateful or code_separator_count != 1) return &.{};
+        if (!stateful or code_separator_count != 1) return .{};
         w.prologue = true;
-        try w.run(&entries);
+        result = try w.run();
     }
     if (stateful) {
-        const same = for (entries.items) |e| {
+        const same = for (result.params) |e| {
             if (e.separator != legacySeparator(program, e.method, code_separator_count)) break false;
         } else true;
-        if (same) return &.{};
+        if (same) return .{};
     }
-    return entries.items;
+    return result;
 }
 
 /// The separator an SDK picks by the method's position when the field is absent.

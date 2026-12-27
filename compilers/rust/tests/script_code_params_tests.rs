@@ -1,8 +1,8 @@
 //! F-0204 / F-0250: the artifact records which part of the locking script each
 //! Sig and SigHashPreimage param is checked against.
 //!
-//! Proves: the exact JSON text of `scriptCodeParams` (key order included), or
-//! its absence, for every contract in the `shapes` list of
+//! Proves: the exact JSON text of `scriptCodeParams` and `scriptCodePaths` (key
+//! order included), or their absence, for every contract in the `shapes` list of
 //! conformance/sdk-call/script-code-params.json, whose expectations are written
 //! by hand.
 //! Does not prove: what an SDK does with the field.
@@ -21,7 +21,11 @@ fn f0204_script_code_params() {
         // Serialize the artifact itself (not via serde_json::Value, which sorts
         // keys) so the key order the CLI writes is what is checked.
         let text = serde_json::to_string(&art).unwrap();
-        let got = text.split_once("\"scriptCodeParams\":").map(|(_, rest)| &rest[..=rest.find(']').unwrap()]);
-        assert_eq!(got, s["scriptCodeParams"].as_str(), "{name}");
+        for (field, end) in [("scriptCodeParams", "}]"), ("scriptCodePaths", "]}]")] {
+            let got = text
+                .split_once(&format!("\"{field}\":"))
+                .map(|(_, rest)| &rest[..rest.find(end).unwrap() + end.len()]);
+            assert_eq!(got, s[field].as_str(), "{name} {field}");
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! Main RunarContract runtime wrapper for deploying and interacting with
 //! compiled Rúnar contracts on BSV.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use sha2::{Sha256, Digest};
 use bsv::transaction::Transaction as BsvTransaction;
 use bsv::transaction::beef::Beef;
@@ -908,15 +908,11 @@ impl RunarContract {
             // is gated on `parent_stateful` (artifact parent_class), NOT
             // `is_stateful` (issue #44).
             // F-0204: that is the rule for an artifact without
-            // `script_code_params`; with the field, `sig_sep_idx` is what the
-            // compiler recorded.
-            let mut subscript = contract_utxo.script.clone();
-            if prepared.sig_sep_idx >= 0 {
-                let trim_pos = ((prepared.sig_sep_idx as usize) + 1) * 2;
-                if trim_pos <= subscript.len() {
-                    subscript = subscript[trim_pos..].to_string();
-                }
-            }
+            // `script_code_params`; with the field, each Sig gets the part the
+            // compiler recorded for it.
+            let subscript = self.sig_subscript(
+                &contract_utxo.script, self.find_method_index(method_name), idx, prepared.sig_sep_idx,
+            )?;
             let sig = signer.sign(
                 &prepared.tx_hex, 0,
                 &subscript, contract_utxo.satoshis, None,
@@ -1921,14 +1917,8 @@ impl RunarContract {
                 // Only sign Sig params for extra inputs, not the primary
                 if input_idx > 0 {
                     // In stateful contracts, user checkSig is AFTER OP_CODESEPARATOR — trim.
-                    let mut sig_subscript = subscript.to_string();
-                    if extra_sig_sep_idx >= 0 {
-                        let trim_pos = ((extra_sig_sep_idx as usize) + 1) * 2;
-                        if trim_pos <= sig_subscript.len() {
-                            sig_subscript = sig_subscript[trim_pos..].to_string();
-                        }
-                    }
                     for &idx in sig_indices {
+                        let sig_subscript = self.sig_subscript(subscript, method_index, idx, extra_sig_sep_idx)?;
                         let real_sig = signer.sign(tx, input_idx, &sig_subscript, sats, None)?;
                         resolved_args[idx] = SdkValue::Bytes(real_sig);
                     }
@@ -2142,14 +2132,8 @@ impl RunarContract {
                     let extra_pre = compute_op_push_tx_preimage_with_code_sep_sighash(
                         tx, i + 1, &mu.script, mu.satoshis, code_sep_idx, sig_hash_type,
                     )?;
-                    let mut sig_subscript = mu.script.clone();
-                    if extra_sig_sep_idx >= 0 {
-                        let trim_pos = ((extra_sig_sep_idx as usize) + 1) * 2;
-                        if trim_pos <= sig_subscript.len() {
-                            sig_subscript = sig_subscript[trim_pos..].to_string();
-                        }
-                    }
                     for &idx in &sig_indices {
+                        let sig_subscript = self.sig_subscript(&mu.script, method_index, idx, extra_sig_sep_idx)?;
                         input_args[idx] = SdkValue::Bytes(signer.sign(tx, i + 1, &sig_subscript, mu.satoshis, None)?);
                     }
                     if let Some(idx) = preimage_index {
@@ -3414,10 +3398,12 @@ impl RunarContract {
 
     /// F-0204 / F-0250: the `script_code_params` separator that all of the
     /// method's params of `param_type` share; `None` when the artifact records
-    /// none. An error when they do not share one: a single digest cannot cover
-    /// them. `slots` limits this to the params at these arg indices (the params
-    /// the SDK supplies itself come after the user's, so an arg index is a param
-    /// index).
+    /// none. When they do not share one: an error if a single digest cannot
+    /// cover them, which for Sigs means that every path in `script_code_paths`
+    /// checks two parts; otherwise the part depends on the branch, which the SDK
+    /// cannot see, and the result is `None`. `slots` limits this to the params
+    /// at these arg indices (the params the SDK supplies itself come after the
+    /// user's, so an arg index is a param index).
     fn recorded_separator(
         &self,
         method_index: usize,
@@ -3428,24 +3414,43 @@ impl RunarContract {
         let Some(method) = self.artifact.abi.methods.iter().filter(|m| m.is_public).nth(method_index) else {
             return Ok(None);
         };
-        let mut separator = None;
+        let mut parts: HashMap<&str, i64> = HashMap::new();
         for (i, p) in method.params.iter().enumerate() {
             if p.param_type != param_type || slots.is_some_and(|s| !s.contains(&i)) {
                 continue;
             }
             for e in entries.iter().filter(|e| e.method == method.name && e.param == p.name) {
-                if e.separator == -2 || separator.is_some_and(|s| s != e.separator) {
-                    return Err(format!(
-                        "RunarContract: method '{}' checks its {} params against more than one part of the \
-                         locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; \
-                         refusing to build the call (F-0204)",
-                        method.name, param_type
-                    ));
-                }
-                separator = Some(e.separator);
+                parts.insert(&p.name, e.separator);
             }
         }
-        Ok(separator)
+        let separators: HashSet<i64> = parts.values().copied().collect();
+        if separators.len() < 2 && !separators.contains(&-2) {
+            return Ok(separators.into_iter().next());
+        }
+        if param_type == "Sig" && !separators.contains(&-2) {
+            let one_part = |params: &[String]| {
+                params.iter().filter_map(|p| parts.get(p.as_str())).collect::<HashSet<_>>().len() <= 1
+            };
+            let mut paths = self.artifact.script_code_paths.iter().flatten().filter(|p| p.method == method.name);
+            if paths.any(|p| one_part(&p.params)) {
+                return Ok(None);
+            }
+        }
+        Err(format!(
+            "RunarContract: method '{}' checks its {} params against more than one part of the \
+             locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; \
+             refusing to build the call (F-0204)",
+            method.name, param_type
+        ))
+    }
+
+    /// The part of `script` that the Sig at arg index `sig_index` covers: the
+    /// one recorded for it, else what follows the separator at `fallback`
+    /// (-1 = the whole script).
+    fn sig_subscript(&self, script: &str, method_index: usize, sig_index: usize, fallback: i64) -> Result<String, String> {
+        let sep_idx = self.recorded_sig_separator(method_index, &[sig_index])?.unwrap_or(fallback);
+        let start = usize::try_from(sep_idx).map_or(0, |i| (i + 1) * 2);
+        Ok(script.get(start..).unwrap_or(script).to_string())
     }
 
     /// Byte offset, in the deployed script, of the separator at this position
@@ -4399,6 +4404,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         }
     }
@@ -4496,6 +4502,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         RunarContract::new(artifact, vec![]);
@@ -4542,6 +4549,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -4587,6 +4595,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -4641,6 +4650,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -4683,6 +4693,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -4717,6 +4728,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5458,6 +5470,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5542,6 +5555,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5592,6 +5606,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5829,6 +5844,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5864,6 +5880,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5899,6 +5916,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5934,6 +5952,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 
@@ -5994,6 +6013,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         }
     }
@@ -6135,6 +6155,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
         // Deployed script bakes tag = 42 at the slot (push 1 byte 0x2a).
@@ -6367,6 +6388,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: None,
         };
 

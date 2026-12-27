@@ -168,6 +168,7 @@ type Artifact struct {
 	RawScriptSpans       []RawScriptSpan    `json:"rawScriptSpans,omitempty"`
 	PqPubKeyParams       []PqPubKeyParam    `json:"pqPubKeyParams,omitempty"`   // PQ-F1
 	ScriptCodeParams     []ScriptCodeParam  `json:"scriptCodeParams,omitempty"` // F-0204
+	ScriptCodePaths      []ScriptCodePath   `json:"scriptCodePaths,omitempty"`  // F-0204
 	BuildTimestamp       string             `json:"buildTimestamp"`
 	ANF                  *ir.ANFProgram     `json:"anf,omitempty"`
 	SourceMapData        *SourceMap         `json:"sourceMap,omitempty"`
@@ -609,7 +610,7 @@ func assembleArtifact(program *ir.ANFProgram, scriptHex, scriptAsm string, const
 		ctorNames[i] = p.Name
 	}
 	artifact.PqPubKeyParams = pqPubKeyParams(program, ctorNames)
-	artifact.ScriptCodeParams = scriptCodeParams(program, len(codeSeparatorIndices))
+	artifact.ScriptCodeParams, artifact.ScriptCodePaths = scriptCodeParams(program, len(codeSeparatorIndices))
 
 	// Always include ANF IR for stateful contracts — the SDK uses it
 	// to auto-compute state transitions without requiring manual newState.

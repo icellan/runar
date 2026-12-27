@@ -1,12 +1,14 @@
 package runar.compiler;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import runar.compiler.ir.anf.AnfBinding;
 import runar.compiler.ir.anf.AnfMethod;
 import runar.compiler.ir.anf.AnfParam;
@@ -25,8 +27,8 @@ import runar.compiler.ir.anf.RawScript;
 import runar.compiler.ir.anf.UnaryOp;
 
 /**
- * F-0204 / F-0250: the artifact's {@code scriptCodeParams}, computed from the
- * final ANF exactly as the TS reference
+ * F-0204 / F-0250: the artifact's {@code scriptCodeParams} and {@code
+ * scriptCodePaths}, computed from the final ANF exactly as the TS reference
  * ({@code packages/runar-ir-schema/src/script-code-params.ts}, which documents
  * the rules) does.
  */
@@ -47,6 +49,21 @@ final class ScriptCodeParams {
      */
     record Entry(String method, String param, int separator) {}
 
+    /**
+     * Sig params of public method {@code method} that one path through it
+     * checks together. No {@code params}: nothing is known. Field order is the
+     * wire key order.
+     */
+    record Path(String method, List<String> params) {}
+
+    /** What the artifact records; an empty list = the artifact leaves the field out. */
+    record Result(List<Entry> params, List<Path> paths) {
+        private static final Result NONE = new Result(List.of(), List.of());
+    }
+
+    /** More paths than this: record one empty path. */
+    private static final int MAX_PATHS = 64;
+
     private final AnfProgram program;
     private final Map<String, AnfMethod> helpers = new HashMap<>();
     private final Map<String, Boolean> scanMemo = new HashMap<>();
@@ -62,6 +79,13 @@ final class ScriptCodeParams {
     /** The checks every path so far has made. */
     private Set<Check> must = new HashSet<>();
 
+    /** The method's Sig params. */
+    private List<String> sigs = new ArrayList<>();
+    /** Sig params checked together, as ascending positions in {@link #sigs}. */
+    private Set<TreeSet<Integer>> paths = new HashSet<>();
+    /** There were more than {@link #MAX_PATHS}. */
+    private boolean pathsUnknown;
+
     /** A param of type {@code type}, or the param itself ({@code type} null), checked at a separator. */
     private record Check(String type, String param, int state) {}
 
@@ -72,30 +96,29 @@ final class ScriptCodeParams {
         }
     }
 
-    /** Empty = the artifact leaves the field out. */
-    static List<Entry> compute(AnfProgram program, int codeSeparatorCount) {
-        if (codeSeparatorCount == 0) return List.of();
+    static Result compute(AnfProgram program, int codeSeparatorCount) {
+        if (codeSeparatorCount == 0) return Result.NONE;
         ScriptCodeParams w = new ScriptCodeParams(program);
         for (AnfMethod m : program.methods()) w.hasCheck(m.body());
-        if (w.rawSeparator) return List.of();
+        if (w.rawSeparator) return Result.NONE;
         boolean stateful = "StatefulSmartContract".equals(program.parentClass());
-        List<Entry> entries = w.run();
+        Result result = w.run();
         if (w.emitted != codeSeparatorCount) {
-            if (!stateful || codeSeparatorCount != 1) return List.of();
+            if (!stateful || codeSeparatorCount != 1) return Result.NONE;
             w.prologue = true;
-            entries = w.run();
+            result = w.run();
         }
         if (stateful) {
             List<String> names = new ArrayList<>();
             for (AnfMethod m : program.methods()) if (isEntryPoint(m)) names.add(m.name());
             boolean same = true;
-            for (Entry e : entries) {
+            for (Entry e : result.params()) {
                 int i = names.indexOf(e.method());
                 same &= e.separator() == (i < codeSeparatorCount ? i : 0);
             }
-            if (same) return List.of();
+            if (same) return Result.NONE;
         }
-        return entries;
+        return result;
     }
 
     private static boolean isEntryPoint(AnfMethod m) {
@@ -163,6 +186,30 @@ final class ScriptCodeParams {
         }
     }
 
+    /** Keeps the paths that do not hold all params of another one. */
+    private void setPaths(Set<TreeSet<Integer>> next) {
+        paths = new HashSet<>();
+        for (TreeSet<Integer> p : next) {
+            if (next.stream().noneMatch(q -> !q.equals(p) && p.containsAll(q))) paths.add(p);
+        }
+        pathsUnknown |= paths.size() > MAX_PATHS;
+        if (pathsUnknown) paths = Set.of(new TreeSet<>());
+    }
+
+    /** A signature check that reads one of {@code params}. */
+    private void extendPaths(Set<String> params) {
+        if (params.isEmpty() || pathsUnknown) return;
+        Set<TreeSet<Integer>> next = new HashSet<>();
+        for (TreeSet<Integer> path : paths) {
+            for (String p : params) {
+                TreeSet<Integer> longer = new TreeSet<>(path);
+                if (sigs.contains(p)) longer.add(sigs.indexOf(p));
+                next.add(longer);
+            }
+        }
+        setPaths(next);
+    }
+
     /** Whether every path checks this param, or this type, at two parts. */
     private boolean conflicts(String type, String param) {
         return must.stream()
@@ -174,6 +221,8 @@ final class ScriptCodeParams {
     private int walk(List<AnfBinding> body, Map<String, Set<String>> env, int at) {
         int state = at;
         if (body == null) return state;
+        // Array literals of this body, element by element: checkMultiSig checks them all.
+        Map<String, List<Set<String>>> elements = new HashMap<>();
         for (AnfBinding b : body) {
             var v = b.value();
             Set<String> out = Set.of();
@@ -184,7 +233,11 @@ final class ScriptCodeParams {
             } else if (v instanceof LoadParam lp) {
                 out = of(env, "param " + lp.name());
             } else if (v instanceof ArrayLiteral a) {
-                for (String e : a.elements()) out = union(out, of(env, e));
+                elements.put(b.name(), new ArrayList<>());
+                for (String e : a.elements()) {
+                    out = union(out, of(env, e));
+                    elements.get(b.name()).add(of(env, e));
+                }
             } else if (v instanceof BinOp o) {
                 out = union(of(env, o.left()), of(env, o.right()));
             } else if (v instanceof UnaryOp o) {
@@ -192,7 +245,11 @@ final class ScriptCodeParams {
             } else if (v instanceof Call c) {
                 List<String> args = c.args() == null ? List.of() : c.args();
                 if (c.func().equals("checkSig") || c.func().equals("checkMultiSig")) {
-                    if (!args.isEmpty()) check(of(env, args.get(0)), state);
+                    if (!args.isEmpty()) {
+                        Set<String> read = of(env, args.get(0));
+                        check(read, state);
+                        elements.getOrDefault(args.get(0), List.of(read)).forEach(this::extendPaths);
+                    }
                 } else {
                     for (String a : args) out = union(out, of(env, a));
                 }
@@ -213,12 +270,17 @@ final class ScriptCodeParams {
             } else if (v instanceof If i) {
                 Map<String, Set<String>> elseEnv = new HashMap<>(env);
                 Set<Check> before = must;
+                Set<TreeSet<Integer>> pathsBefore = paths;
                 must = new HashSet<>(before);
                 int thenState = walk(i.thenBranch(), env, state);
                 Set<Check> afterThen = must;
+                Set<TreeSet<Integer>> bothPaths = new HashSet<>(paths);
+                paths = pathsBefore;
                 must = new HashSet<>(before);
                 int elseState = walk(i.elseBranch(), elseEnv, state);
                 must.retainAll(afterThen);
+                bothPaths.addAll(paths);
+                setPaths(bothPaths);
                 out = join(lastOf(i.thenBranch(), env), lastOf(i.elseBranch(), elseEnv));
                 merge(env, elseEnv);
                 state = thenState == elseState ? thenState : UNDECIDED;
@@ -247,9 +309,10 @@ final class ScriptCodeParams {
         return body == null || body.isEmpty() ? Set.of() : of(env, body.get(body.size() - 1).name());
     }
 
-    private List<Entry> run() {
+    private Result run() {
         emitted = 0;
         List<Entry> entries = new ArrayList<>();
+        List<Path> together = new ArrayList<>();
         for (AnfMethod m : program.methods()) {
             if (!isEntryPoint(m)) continue;
             sites = new HashMap<>();
@@ -257,7 +320,11 @@ final class ScriptCodeParams {
             Map<String, Set<String>> env = new HashMap<>();
             typeOf = new LinkedHashMap<>();
             must = new HashSet<>();
+            sigs = new ArrayList<>();
+            paths = Set.of(new TreeSet<>());
+            pathsUnknown = false;
             for (AnfParam p : m.params()) {
+                if (p.type().equals("Sig")) sigs.add(p.name());
                 env.put("param " + p.name(), Set.of(p.name()));
                 typeOf.put(p.name(), p.type());
             }
@@ -282,8 +349,14 @@ final class ScriptCodeParams {
             for (var parts : partsOf.entrySet()) {
                 branchDependent |= parts.getValue().size() > 1 && !conflicts(parts.getKey(), null);
             }
-            if (!branchDependent) entries.addAll(own);
+            if (branchDependent) continue;
+            entries.addAll(own);
+            if (partsOf.get("Sig").size() < 2) continue;
+            paths.stream()
+                .map(p -> p.stream().mapToInt(Integer::intValue).toArray())
+                .sorted(Arrays::compare)
+                .forEach(p -> together.add(new Path(m.name(), Arrays.stream(p).mapToObj(sigs::get).toList())));
         }
-        return entries;
+        return new Result(entries, together);
     }
 }

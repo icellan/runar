@@ -34,6 +34,9 @@ export const SCRIPT_CODE_VECTOR_PATH = join(__dirname, 'script-code-params.json'
 const PRIV = '0000000000000000000000000000000000000000000000000000000000000001';
 /** A signature by the caller that the path taken never checks. */
 const UNCHECKED_SIG = `30${'00'.repeat(71)}`;
+/** Stand-ins for a signature the caller makes itself, over the tx the call builds. */
+const SIG_WHOLE = 'sig over the whole script';
+const SIG_AFTER = 'sig after the separator';
 const PAYOUT = [{ scriptHex: `76a914${'11'.repeat(20)}88ac`, satoshis: 1_000 }];
 
 interface CaseSpec {
@@ -53,6 +56,11 @@ interface CaseSpec {
    * one of the two parts. This is the part the script accepts for these args.
    */
   accepted?: 'wholeScript' | 'afterSeparator';
+  /**
+   * The Sigs the SDK signs cover different parts, but one path needs only one
+   * of the parts: call() signs each Sig over its own part.
+   */
+  perSig?: boolean;
 }
 
 const CASES: Record<string, CaseSpec> = {
@@ -86,6 +94,14 @@ const CASES: Record<string, CaseSpec> = {
   missingSeparatorPreimageSupplied: { contract: 'SigThenPreMissing', method: 'spend', args: [null, 'preimage at 0'] },
   missingSeparator: { contract: 'SigThenPreMissing', method: 'spend', args: [null, null], refused: true },
   preimageWithoutSeparator: { contract: 'SigThenPreWhole', method: 'spend', args: [null, null], refused: true },
+  armsFirst: { contract: 'FourSigs', method: 'spend', args: [1, null, null, SIG_WHOLE, SIG_AFTER, null], perSig: true },
+  armsSecond: { contract: 'FourSigs', method: 'spend', args: [2, null, null, SIG_WHOLE, SIG_AFTER, null], perSig: true },
+  armsAllNull: { contract: 'FourSigs', method: 'spend', args: [1, null, null, null, null, null], refused: true },
+  armBeforeSupplied: { contract: 'ArmsThenAfter', method: 'spend', args: [1, SIG_WHOLE, null, null, null], perSig: true },
+  otherArmBeforeSupplied: { contract: 'ArmsThenAfter', method: 'spend', args: [2, null, SIG_WHOLE, null, null], perSig: true },
+  noArmBeforeSupplied: { contract: 'ArmsThenAfter', method: 'spend', args: [1, null, null, null, null], refused: true },
+  multiSigOneSupplied: { contract: 'MultiSigThenAfter', method: 'spend', args: [null, UNCHECKED_SIG, null, null], refused: true },
+  unknownPaths: { contract: 'ManyArms', method: 'spend', args: [3, ...Array.from({ length: 16 }, () => null)], perSig: true },
 };
 
 /** Artifacts no compiler writes: SigThenPre with this separator recorded for its preimage. */
@@ -141,7 +157,8 @@ export async function buildScriptCodeVector(): Promise<Record<string, unknown>> 
       const part = (k: number) => contractUtxo.script.slice((offsets[k]! + 1) * 2);
       args = await Promise.all(args.map(async (a) => {
         if (!isStandIn(a)) return a;
-        if (a === 'sig after the separator') return signer.sign(tx.toHex(), 0, part(0), contractUtxo.satoshis);
+        if (a === SIG_WHOLE) return signer.sign(tx.toHex(), 0, contractUtxo.script, contractUtxo.satoshis);
+        if (a === SIG_AFTER) return signer.sign(tx.toHex(), 0, part(0), contractUtxo.satoshis);
         const at = Number((a as string).slice('preimage at '.length));
         return computeOpPushTxPreimage(tx, 0, part(at), contractUtxo.satoshis, undefined, 0x41).preimageHex;
       }));
@@ -165,16 +182,39 @@ export async function buildScriptCodeVector(): Promise<Record<string, unknown>> 
       return { ...base, refused: viaCall };
     }
 
+    const digestOver = async (tx: Parameters<typeof computeOpPushTxPreimage>[0], script: string) => ({
+      sighash: Utils.toHex(Hash.hash256(Utils.toArray(
+        computeOpPushTxPreimage(tx, 0, script, contractUtxo.satoshis, undefined, 0x41).preimageHex, 'hex',
+      ))),
+      signature: await signer.sign(tx.toHex(), 0, script, contractUtxo.satoshis),
+    });
+
+    if (spec.perSig) {
+      const direct = connect();
+      await direct.c.call(spec.method, args, options);
+      const broadcastTxHex = direct.provider.getBroadcastedTxs()[0]!;
+      const { c, provider } = connect();
+      const prepared = await c.prepareCall(spec.method, args, options);
+      const preparedTxHex = prepared.tx.toHex(); // finalizeCall changes the tx
+      // From the hand-written shape, not from what the SDK read.
+      const parts = SCRIPT_CODE_SHAPES.find((s) => s.name === spec.contract)!.expected!;
+      const perSig: Array<{ arg: number; sighash: string; signature: string }> = [];
+      for (const arg of prepared.sigIndices) {
+        const script = parts[arg - 1]![2] === -1 ? contractUtxo.script : c.covenantSubscript(contractUtxo.script, 0);
+        perSig.push({ arg, ...(await digestOver(prepared.tx, script)) });
+      }
+      await c.finalizeCall(prepared, Object.fromEntries(perSig.map((p) => [p.arg, p.signature])));
+      if (provider.getBroadcastedTxs()[0] !== broadcastTxHex) {
+        throw new Error('finalizeCall and call built different transactions');
+      }
+      return { ...base, preparedTxHex, broadcastTxHex, sighash: prepared.sighash, perSig };
+    }
+
     if (spec.accepted) {
       const { c, provider } = connect();
       const prepared = await c.prepareCall(spec.method, args, options);
       const txHex = prepared.tx.toHex();
-      const part = async (script: string) => ({
-        sighash: Utils.toHex(Hash.hash256(Utils.toArray(
-          computeOpPushTxPreimage(prepared.tx, 0, script, contractUtxo.satoshis, undefined, 0x41).preimageHex, 'hex',
-        ))),
-        signature: await signer.sign(txHex, 0, script, contractUtxo.satoshis),
-      });
+      const part = (script: string) => digestOver(prepared.tx, script);
       const parts = {
         wholeScript: await part(contractUtxo.script),
         afterSeparator: await part(c.covenantSubscript(contractUtxo.script, 0)),
@@ -228,23 +268,28 @@ export async function buildScriptCodeVector(): Promise<Record<string, unknown>> 
       'part a signature needs depends on the branch taken, so the artifact records nothing for the method and the SDK ' +
       'must behave as before the field: prepareCall() returns the sighash of the part that SDK uses (afterSeparator; ' +
       'Zig wholeScript) and call() signs the part it uses (wholeScript; Java afterSeparator). The recorded broadcast ' +
-      'tx carries the signature of the accepted part. A preimage arg given as bytes is the caller\'s own: an SDK looks up ' +
+      'tx carries the signature of the accepted part. With `perSig`, the null Sigs cover different parts but ' +
+      '`scriptCodePaths` lists a path that needs only one of them: call() must sign each Sig over its own part and ' +
+      'broadcast that tx, prepareCall() + finalizeCall() with the listed signatures must broadcast the same tx, and ' +
+      'prepareCall() returns `sighash` (the digest it returned before the field existed), or, in the Java and Zig ' +
+      'SDKs, the listed sighash of each Sig. A preimage arg given as bytes is the caller\'s own: an SDK looks up ' +
       'only the preimages it supplies. The Java and Zig SDKs replace every preimage param of a stateless method once ' +
       'they supply one (Zig always), so with two such params they refuse instead. `legacySighash` is ' +
       'what prepareCall returned before the field existed, and must still return for the artifact without it (the ' +
       'Zig SDK never did: it uses the whole script). Generated by conformance/sdk-call/generate-script-code-params.ts ' +
       '(MockProvider Spend-validated every input). `shapes` lists the contracts of script-code/shapes.ts with the ' +
-      'compact JSON text every compiler must record for the field (null = no field). Replayed through @bsv/sdk Spend by ' +
+      'compact JSON text every compiler must record for each field (null = no field). Replayed through @bsv/sdk Spend by ' +
       'conformance/sdk-call/script-code-params.test.ts.',
     privKeyHex: PRIV,
     pubKeyHex: pubKey,
     fundingUtxo,
     contracts,
     cases,
-    shapes: SCRIPT_CODE_SHAPES.map(({ name, source, expected }) => ({
+    shapes: SCRIPT_CODE_SHAPES.map(({ name, source, expected, paths }) => ({
       name,
       source,
       scriptCodeParams: expected && JSON.stringify(expected.map(([method, param, separator]) => ({ method, param, separator }))),
+      scriptCodePaths: paths ? JSON.stringify(paths.map(([method, params]) => ({ method, params }))) : null,
     })),
   };
 }

@@ -1,4 +1,4 @@
-"""F-0204 / F-0250: the artifact's ``scriptCodeParams``.
+"""F-0204 / F-0250: the artifact's ``scriptCodeParams`` and ``scriptCodePaths``.
 
 Computed from the final ANF exactly as the TS reference
 (packages/runar-ir-schema/src/script-code-params.ts, which documents the rules)
@@ -15,6 +15,8 @@ WHOLE = -1
 UNDECIDED = -2
 #: In a value's param set: on another path the value holds none of these params.
 MAYBE = "?"
+#: More paths than this: record one empty path, which says that nothing is known.
+MAX_PATHS = 64
 
 _NONE: frozenset[str] = frozenset()
 
@@ -49,6 +51,10 @@ class _Walk:
         self.type_of: dict[str, str] = {}
         #: (kind, param or type, separator) of each check every path so far has made.
         self.must: set[tuple[str, str, int]] = set()
+        self.sigs: list[str] = []  # the method's Sig params
+        #: Sig params checked together, as positions in ``sigs``.
+        self.paths: set[frozenset[int]] = {frozenset()}
+        self.paths_unknown = False  # there were more than MAX_PATHS
 
     def has_check(self, body: list[ANFBinding] | None) -> bool:
         """Whether a body (helpers included) contains a check_preimage; also
@@ -83,12 +89,28 @@ class _Walk:
         if len(params) == 1:
             self.must |= {("param", p, state) for p in params}
 
+    def set_paths(self, paths: set[frozenset[int]]) -> None:
+        """Keeps the paths that do not hold all params of another one."""
+        self.paths = {p for p in paths if not any(q < p for q in paths)}
+        self.paths_unknown = self.paths_unknown or len(self.paths) > MAX_PATHS
+        if self.paths_unknown:
+            self.paths = {frozenset()}
+
+    def extend_paths(self, params: frozenset[str]) -> None:
+        """A signature check that reads one of ``params``."""
+        if not params or self.paths_unknown:
+            return
+        read = [{self.sigs.index(p)} if p in self.sigs else set() for p in params]
+        self.set_paths({path | one for path in self.paths for one in read})
+
     def conflicts(self, kind: str, name: str) -> bool:
         """Whether every path checks this param, or this type, at two parts."""
         return sum(1 for k, n, _ in self.must if (k, n) == (kind, name)) > 1
 
     def walk(self, body: list[ANFBinding] | None, env: dict[str, frozenset[str]], state: int) -> int:
         """Walks one body; returns the separator in force after it."""
+        # Array literals of this body, element by element: checkMultiSig checks them all.
+        elements: dict[str, list[frozenset[str]]] = {}
         for b in body or []:
             v = b.value
             out = _NONE
@@ -99,7 +121,8 @@ class _Walk:
             elif v.kind == "load_param":
                 out = env.get(f"param {v.name}", _NONE)
             elif v.kind == "array_literal":
-                out = _NONE.union(*(env.get(e, _NONE) for e in v.elements or []))
+                elements[b.name] = [env.get(e, _NONE) for e in v.elements or []]
+                out = _NONE.union(*elements[b.name])
             elif v.kind == "bin_op":
                 out = env.get(v.left, _NONE) | env.get(v.right, _NONE)
             elif v.kind == "unary_op":
@@ -109,6 +132,8 @@ class _Walk:
                 if v.func in ("checkSig", "checkMultiSig"):
                     if args:
                         self.check(env.get(args[0], _NONE), state)
+                        for t in elements.get(args[0], [env.get(args[0], _NONE)]):
+                            self.extend_paths(t)
                 else:
                     out = _NONE.union(*(env.get(a, _NONE) for a in args))
             elif v.kind == "check_preimage":
@@ -128,15 +153,17 @@ class _Walk:
                 out = _last_of(helper.body, inner)
             elif v.kind == "if":
                 then_env, else_env = dict(env), dict(env)
-                before_must = self.must
+                before_must, before_paths = self.must, self.paths
                 self.must = set(before_must)
                 then_state = self.walk(v.then, then_env, state)
-                after_then = self.must
+                after_then, then_paths = self.must, self.paths
+                self.paths = before_paths
                 self.must = set(before_must)
                 else_state = self.walk(v.else_, else_env, state)
                 for k in then_env.keys() | else_env.keys():
                     env[k] = _join(then_env.get(k, _NONE), else_env.get(k, _NONE))
                 self.must &= after_then
+                self.set_paths(then_paths | self.paths)
                 out = _join(_last_of(v.then, then_env), _last_of(v.else_, else_env))
                 state = then_state if then_state == else_state else UNDECIDED
             elif v.kind == "loop":
@@ -159,13 +186,16 @@ class _Walk:
             env[b.name] = out
         return state
 
-    def run(self) -> list[dict]:
+    def run(self) -> tuple[list[dict], list[dict]]:
         self.emitted = 0
         entries: list[dict] = []
+        together: list[dict] = []
         for m in self.program.methods:
             if not m.is_public or m.name == "constructor":
                 continue
             self.sites, self.preimages, self.must = {}, [], set()
+            self.sigs = [p.name for p in m.params if p.type == "Sig"]
+            self.paths, self.paths_unknown = {frozenset()}, False
             self.type_of = {p.name: p.type for p in m.params}
             env = {f"param {p.name}": frozenset([p.name]) for p in m.params}
             self.walk(m.body, env, 0 if self.prologue else WHOLE)
@@ -186,28 +216,35 @@ class _Walk:
                 own.append({"method": m.name, "param": p.name, "separator": separator})
             if any(len(parts) > 1 and not self.conflicts("type", t) for t, parts in parts_of.items()):
                 branch_dependent = True
-            if not branch_dependent:
-                entries.extend(own)
-        return entries
+            if branch_dependent:
+                continue
+            entries.extend(own)
+            if len(parts_of["Sig"]) > 1:
+                together.extend(
+                    {"method": m.name, "params": [self.sigs[i] for i in path]}
+                    for path in sorted(sorted(p) for p in self.paths)
+                )
+        return entries, together
 
 
-def script_code_params(program: ANFProgram, code_separator_count: int) -> list[dict]:
-    """``scriptCodeParams`` for a program whose script holds
-    ``code_separator_count`` OP_CODESEPARATORs. Empty = the field is left out."""
+def script_code_params(program: ANFProgram, code_separator_count: int) -> tuple[list[dict], list[dict]]:
+    """``scriptCodeParams`` and ``scriptCodePaths`` for a program whose script
+    holds ``code_separator_count`` OP_CODESEPARATORs. Empty = the field is left
+    out."""
     if code_separator_count == 0:
-        return []
+        return [], []
     w = _Walk(program)
     for m in program.methods:
         w.has_check(m.body)
     if w.raw_separator:
-        return []
+        return [], []
     stateful = program.parent_class == "StatefulSmartContract"
-    entries = w.run()
+    entries, together = w.run()
     if w.emitted != code_separator_count:
         if not stateful or code_separator_count != 1:
-            return []
+            return [], []
         w.prologue = True
-        entries = w.run()
+        entries, together = w.run()
     if stateful:
         names = [m.name for m in program.methods if m.is_public and m.name != "constructor"]
 
@@ -216,5 +253,5 @@ def script_code_params(program: ANFProgram, code_separator_count: int) -> list[d
             return i if i < code_separator_count else 0
 
         if all(e["separator"] == legacy(e["method"]) for e in entries):
-            return []
-    return entries
+            return [], []
+    return entries, together

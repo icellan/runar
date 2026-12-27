@@ -800,16 +800,13 @@ class RunarContract:
             # still injects checkPreimage at entry, so the trim is gated on
             # parent_stateful (artifact parent_class), NOT is_stateful (issue #44).
             # F-0204: that is the rule for an artifact without
-            # script_code_params; with the field, sig_sep_idx is what the
-            # compiler recorded.
-            subscript = prepared.contract_utxo.script
-            if prepared.sig_sep_idx >= 0:
-                trim_pos = (prepared.sig_sep_idx + 1) * 2
-                if trim_pos <= len(subscript):
-                    subscript = subscript[trim_pos:]
+            # script_code_params; with the field, each Sig gets the part the
+            # compiler recorded for it.
             signatures[idx] = signer.sign(
                 prepared.tx_hex, 0,
-                subscript,
+                self._sig_subscript(
+                    prepared.contract_utxo.script, self._find_method_index(method_name), idx, prepared.sig_sep_idx,
+                ),
                 prepared.contract_utxo.satoshis,
             )
         return self.finalize_call(prepared, signatures, provider)
@@ -1652,12 +1649,8 @@ class RunarContract:
                 input_args = list(base_args)
                 # Only sign Sig params for extra inputs, not the primary
                 if input_idx > 0:
-                    sig_subscript = subscript
-                    if extra_sig_sep_idx >= 0:
-                        trim_pos = (extra_sig_sep_idx + 1) * 2
-                        if trim_pos <= len(subscript):
-                            sig_subscript = subscript[trim_pos:]
                     for idx in sig_indices:
+                        sig_subscript = self._sig_subscript(subscript, method_index, idx, extra_sig_sep_idx)
                         input_args[idx] = signer.sign(tx, input_idx, sig_subscript, sats)
                 # Resolve ByteString prevouts
                 if pi:
@@ -1815,12 +1808,8 @@ class RunarContract:
                     extra_pre = compute_op_push_tx_preimage(
                         tx, i + 1, mu.script, mu.satoshis, code_sep_idx, method_sig_hash_type,
                     )
-                    sig_subscript = mu.script
-                    if extra_sig_sep_idx >= 0:
-                        trim_pos = (extra_sig_sep_idx + 1) * 2
-                        if trim_pos <= len(mu.script):
-                            sig_subscript = mu.script[trim_pos:]
                     for idx in sig_indices:
+                        sig_subscript = self._sig_subscript(mu.script, method_index, idx, extra_sig_sep_idx)
                         input_args[idx] = signer.sign(tx, i + 1, sig_subscript, mu.satoshis)
                     input_args[preimage_index] = extra_pre
                     return self._build_stateful_prefix('', False) + \
@@ -2700,8 +2689,10 @@ class RunarContract:
     ) -> int | None:
         """F-0204 / F-0250: the ``script_code_params`` separator that all of the
         method's params of ``param_type`` share, or None when the artifact
-        records none. Raises when they do not share one: a single digest cannot
-        cover them. ``slots`` limits this to the params at these arg indices (the
+        records none. When they do not share one: raises if a single digest cannot
+        cover them, which for Sigs means that every path in ``script_code_paths``
+        checks two parts; otherwise the part depends on the branch, which the SDK
+        cannot see, and the result is None. ``slots`` limits this to the params at these arg indices (the
         params the SDK supplies itself come after the user's, so an arg index is a
         param index)."""
         public = self._get_public_methods()
@@ -2712,13 +2703,20 @@ class RunarContract:
             p.name for i, p in enumerate(method.params)
             if p.type == param_type and (slots is None or i in slots)
         }
-        separators = {
-            e['separator'] for e in self.artifact.script_code_params
+        parts = {
+            e['param']: e['separator'] for e in self.artifact.script_code_params
             if e['method'] == method.name and e['param'] in names
         }
+        separators = set(parts.values())
         if not separators:
             return None
         if len(separators) > 1 or -2 in separators:
+            if param_type == 'Sig' and -2 not in separators and any(
+                len({parts[p] for p in path['params'] if p in parts}) <= 1
+                for path in self.artifact.script_code_paths or []
+                if path['method'] == method.name
+            ):
+                return None
             raise ValueError(
                 f"RunarContract: method '{method.name}' checks its {param_type} params against more than one part of the "
                 f"locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; "
@@ -2747,6 +2745,14 @@ class RunarContract:
             return None
         position = self._recorded_separator(method_index, 'Sig', sig_indices)
         return position if position is None or position == -1 else self._separator_offset(position)
+
+    def _sig_subscript(self, script: str, method_index: int, sig_index: int, fallback: int) -> str:
+        """The part of ``script`` that the Sig at arg index ``sig_index`` covers:
+        the one recorded for it, else what follows the separator at ``fallback``
+        (-1 = the whole script)."""
+        own = self._recorded_sig_separator(method_index, [sig_index])
+        start = ((fallback if own is None else own) + 1) * 2
+        return script[start:] if start <= len(script) else script
 
     def _get_code_sep_index(self, method_index: int, preimage_slots: list[int] | None = None) -> int:
         """Get the byte offset of the OP_CODESEPARATOR the method's covenant

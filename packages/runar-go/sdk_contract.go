@@ -993,10 +993,10 @@ func (c *RunarContract) Call(
 		// checkPreimage at entry, so the trim is gated on parentStateful
 		// (artifact ParentClass), NOT isStateful (issue #44).
 		// F-0204: that is the rule for an artifact without ScriptCodeParams;
-		// with the field, sigSepIdx is what the compiler recorded.
-		subscript := prepared.contractUtxo.Script
-		if prepared.sigSepIdx >= 0 {
-			subscript = subscript[(prepared.sigSepIdx+1)*2:]
+		// with the field, each Sig gets the part the compiler recorded for it.
+		subscript, partErr := c.sigSubscript(prepared.contractUtxo.Script, c.findMethodIndex(methodName), idx, prepared.sigSepIdx)
+		if partErr != nil {
+			return "", nil, partErr
 		}
 		sig, sigErr := signer.Sign(prepared.TxHex, 0, subscript, prepared.contractUtxo.Satoshis, nil)
 		if sigErr != nil {
@@ -1984,11 +1984,11 @@ func (c *RunarContract) prepareCallInner(
 			// Only sign Sig params for extra inputs, not the primary
 			if inputIdx > 0 {
 				// In stateful contracts, user checkSig is AFTER OP_CODESEPARATOR — trim.
-				sigSubscript := subscript
-				if extraSigSepIdx >= 0 {
-					sigSubscript = subscript[(extraSigSepIdx+1)*2:]
-				}
 				for _, idx := range sigIndices {
+					sigSubscript, partErr := c.sigSubscript(subscript, methodIndex, idx, extraSigSepIdx)
+					if partErr != nil {
+						return "", "", partErr
+					}
 					realSig, sigErr := signer.Sign(tx, inputIdx, sigSubscript, sats, nil)
 					if sigErr != nil {
 						return "", "", fmt.Errorf("auto-signing Sig param %d for input %d: %w", idx, inputIdx, sigErr)
@@ -2194,11 +2194,11 @@ func (c *RunarContract) prepareCallInner(
 				if ptxErr != nil {
 					return "", fmt.Errorf("OP_PUSH_TX for input %d: %w", i+1, ptxErr)
 				}
-				sigSubscript := mu.Script
-				if extraSigSepIdx >= 0 {
-					sigSubscript = mu.Script[(extraSigSepIdx+1)*2:]
-				}
 				for _, idx := range sigIndices {
+					sigSubscript, partErr := c.sigSubscript(mu.Script, methodIndex, idx, extraSigSepIdx)
+					if partErr != nil {
+						return "", partErr
+					}
 					realSig, sigErr := signer.Sign(txHex, i+1, sigSubscript, mu.Satoshis, nil)
 					if sigErr != nil {
 						return "", fmt.Errorf("auto-signing Sig param %d for input %d: %w", idx, i+1, sigErr)
@@ -3266,8 +3266,10 @@ func (c *RunarContract) resolvedCodeSepSlotValues() []struct {
 
 // recordedSeparator (F-0204 / F-0250) returns the ScriptCodeParams separator
 // that all of the method's params of paramType share; ok is false when the
-// artifact records none. An error when they do not share one: a single digest
-// cannot cover them. slots, when not nil, limits this to the params at these arg
+// artifact records none. When they do not share one: an error if a single digest
+// cannot cover them, which for Sigs means that every path in ScriptCodePaths
+// checks two parts; otherwise the part depends on the branch, which the SDK
+// cannot see, and ok is false. slots, when not nil, limits this to the params at these arg
 // indices (the params the SDK supplies itself come after the user's, so an arg
 // index is a param index).
 func (c *RunarContract) recordedSeparator(methodIndex int, paramType string, slots []int) (separator int, ok bool, err error) {
@@ -3276,6 +3278,8 @@ func (c *RunarContract) recordedSeparator(methodIndex int, paramType string, slo
 		return 0, false, nil
 	}
 	method := public[methodIndex]
+	parts := map[string]int{}
+	differ, undecided := false, false
 	for i, p := range method.Params {
 		if p.Type != paramType || (slots != nil && !slices.Contains(slots, i)) {
 			continue
@@ -3284,16 +3288,37 @@ func (c *RunarContract) recordedSeparator(methodIndex int, paramType string, slo
 			if e.Method != method.Name || e.Param != p.Name {
 				continue
 			}
-			if e.Separator == -2 || (ok && e.Separator != separator) {
-				return 0, false, fmt.Errorf(
-					"RunarContract: method '%s' checks its %s params against more than one part of the "+
-						"locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; "+
-						"refusing to build the call (F-0204)", method.Name, paramType)
-			}
+			undecided = undecided || e.Separator == -2
+			differ = differ || (ok && e.Separator != separator)
+			parts[p.Name] = e.Separator
 			separator, ok = e.Separator, true
 		}
 	}
-	return separator, ok, nil
+	if !differ && !undecided {
+		return separator, ok, nil
+	}
+	if paramType == "Sig" && !undecided {
+		for _, path := range c.Artifact.ScriptCodePaths {
+			if path.Method == method.Name && oneScriptPart(path.Params, parts) {
+				return 0, false, nil
+			}
+		}
+	}
+	return 0, false, fmt.Errorf(
+		"RunarContract: method '%s' checks its %s params against more than one part of the "+
+			"locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; "+
+			"refusing to build the call (F-0204)", method.Name, paramType)
+}
+
+// oneScriptPart reports whether the params found in parts all cover the same part.
+func oneScriptPart(params []string, parts map[string]int) bool {
+	seen := map[int]bool{}
+	for _, p := range params {
+		if part, ok := parts[p]; ok {
+			seen[part] = true
+		}
+	}
+	return len(seen) <= 1
 }
 
 // separatorOffset returns the byte offset, in the deployed script, of the
@@ -3332,6 +3357,23 @@ func (c *RunarContract) userSigSeparator(methodIndex, codeSepIdx int, parentStat
 		return codeSepIdx, false, nil
 	}
 	return -1, false, nil
+}
+
+// sigSubscript returns the part of script that the Sig at arg index sigIndex
+// covers: the one recorded for it, else what follows the separator at fallback
+// (-1 = the whole script).
+func (c *RunarContract) sigSubscript(script string, methodIndex, sigIndex, fallback int) (string, error) {
+	sepIdx, recorded, err := c.userSigSeparator(methodIndex, fallback, true, []int{sigIndex})
+	if err != nil {
+		return "", err
+	}
+	if !recorded {
+		sepIdx = fallback
+	}
+	if sepIdx < 0 {
+		return script, nil
+	}
+	return script[(sepIdx+1)*2:], nil
 }
 
 // getCodeSepIndex returns the byte offset of the OP_CODESEPARATOR the method's

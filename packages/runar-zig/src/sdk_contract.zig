@@ -1931,7 +1931,7 @@ pub const RunarContract = struct {
 
             // Now sign the contract input's Sig params
             for (sig_indices.items) |idx| {
-                const sig_subscript = try self.userSigSubscript(method, sig_indices.items, contract_utxo.script, contract_utxo.script);
+                const sig_subscript = try self.userSigSubscript(method, sig_indices.items, idx, contract_utxo.script, contract_utxo.script);
                 const real_sig = try sign.sign(self.allocator, signed_tx, 0, sig_subscript, contract_utxo.satoshis, null);
                 defer self.allocator.free(real_sig);
                 // F-0021: allocate the replacement BEFORE releasing the old value; a
@@ -2256,15 +2256,15 @@ pub const RunarContract = struct {
         if (sig_indices.items.len > 0) {
             // F-0204: without scriptCodeParams a stateless contract's own
             // checkSig is signed over the whole script.
-            var sig_subscript = contract_utxo.script;
+            var legacy_subscript = contract_utxo.script;
             if (if (parent_stateful) code_sep_idx else null) |cs| {
                 const hex_offset: usize = @intCast((@as(usize, @intCast(cs)) + 1) * 2);
-                if (hex_offset <= sig_subscript.len) {
-                    sig_subscript = sig_subscript[hex_offset..];
+                if (hex_offset <= legacy_subscript.len) {
+                    legacy_subscript = legacy_subscript[hex_offset..];
                 }
             }
-            sig_subscript = try self.userSigSubscript(method, sig_indices.items, contract_utxo.script, sig_subscript);
             for (sig_indices.items) |idx| {
+                const sig_subscript = try self.userSigSubscript(method, sig_indices.items, idx, contract_utxo.script, legacy_subscript);
                 const real_sig = try sign.sign(self.allocator, signed_tx, 0, sig_subscript, contract_utxo.satoshis, null);
                 resolved_args[idx].deinit(self.allocator);
                 resolved_args[idx] = .{ .bytes = real_sig };
@@ -2647,8 +2647,8 @@ pub const RunarContract = struct {
         // ---- Compute BIP-143 sighash for input 0 ------------------------
         // BIP-143 is invariant under scriptSig contents (it hashes the
         // *subscript* — the locking script of the input being signed —
-        // not the unlocking script). Every Sig placeholder in the same
-        // input therefore needs the same sighash, so we compute it once.
+        // not the unlocking script). The sighashes differ only when the Sigs
+        // cover different parts of the script (F-0204).
         var sighashes = try self.allocator.alloc([]const u8, sig_idx_list.items.len);
         var sighashes_filled: usize = 0;
         errdefer {
@@ -2657,17 +2657,13 @@ pub const RunarContract = struct {
             if (sighashes.len > 0) self.allocator.free(sighashes);
         }
 
-        if (sig_idx_list.items.len > 0) {
-            const sh_hex = try computeBip143Sighash(
+        for (sig_idx_list.items, 0..) |idx, i| {
+            sighashes[i] = try computeBip143Sighash(
                 self.allocator, signed_tx, 0,
-                try self.userSigSubscript(abi_method, sig_idx_list.items, contract_utxo.script, contract_utxo.script),
+                try self.userSigSubscript(abi_method, sig_idx_list.items, idx, contract_utxo.script, contract_utxo.script),
                 contract_utxo.satoshis,
             );
-            defer self.allocator.free(sh_hex);
-            for (sighashes, 0..) |_, i| {
-                sighashes[i] = try self.allocator.dupe(u8, sh_hex);
-                sighashes_filled = i + 1;
-            }
+            sighashes_filled = i + 1;
         }
 
         const sig_indices_owned = try self.allocator.dupe(usize, sig_idx_list.items);
@@ -3201,12 +3197,11 @@ pub const RunarContract = struct {
         // Subscript honours the OP_CODESEPARATOR boundary: only the bytes
         // after the separator participate in the sighash.
         // F-0204: without scriptCodeParams, not for a stateless contract.
-        var sig_subscript: []const u8 = contract_utxo.script;
+        var legacy_subscript: []const u8 = contract_utxo.script;
         if (code_sep_idx >= 0 and self.artifact.parentStateful()) {
             const hex_offset: usize = @intCast((@as(usize, @intCast(code_sep_idx)) + 1) * 2);
-            if (hex_offset <= sig_subscript.len) sig_subscript = sig_subscript[hex_offset..];
+            if (hex_offset <= legacy_subscript.len) legacy_subscript = legacy_subscript[hex_offset..];
         }
-        sig_subscript = try self.userSigSubscript(abi_method, sig_idx_list.items, contract_utxo.script, sig_subscript);
 
         var sighashes = try self.allocator.alloc([]const u8, sig_idx_list.items.len);
         var sighashes_filled: usize = 0;
@@ -3216,15 +3211,13 @@ pub const RunarContract = struct {
             if (sighashes.len > 0) self.allocator.free(sighashes);
         }
 
-        if (sig_idx_list.items.len > 0) {
-            const sh_hex = try computeBip143Sighash(
-                self.allocator, signed_tx, 0, sig_subscript, contract_utxo.satoshis,
+        for (sig_idx_list.items, 0..) |idx, i| {
+            sighashes[i] = try computeBip143Sighash(
+                self.allocator, signed_tx, 0,
+                try self.userSigSubscript(abi_method, sig_idx_list.items, idx, contract_utxo.script, legacy_subscript),
+                contract_utxo.satoshis,
             );
-            defer self.allocator.free(sh_hex);
-            for (sighashes, 0..) |_, i| {
-                sighashes[i] = try self.allocator.dupe(u8, sh_hex);
-                sighashes_filled = i + 1;
-            }
+            sighashes_filled = i + 1;
         }
 
         // Take ownership of opaque plumbing the finalize step needs.
@@ -3633,12 +3626,11 @@ pub const RunarContract = struct {
         change_amount: i64,
     ) ![]u8 {
         const inp_idx = 1 + ei;
-        var sig_subscript = xu.script;
+        var legacy_subscript = xu.script;
         if (ctx.code_sep_idx) |cs| {
             const off: usize = @intCast((@as(usize, @intCast(cs)) + 1) * 2);
-            if (off <= sig_subscript.len) sig_subscript = sig_subscript[off..];
+            if (off <= legacy_subscript.len) legacy_subscript = legacy_subscript[off..];
         }
-        sig_subscript = try self.userSigSubscript(ctx.abi_method, ctx.sig_indices, xu.script, sig_subscript);
         // Per-input args: copy primary resolved_args (real prevouts already
         // substituted on the final pass), sign the auto-signed Sig slots for
         // this input, then apply any per-input overrides.
@@ -3653,6 +3645,7 @@ pub const RunarContract = struct {
             n_init += 1;
         }
         for (ctx.sig_indices) |idx| {
+            const sig_subscript = try self.userSigSubscript(ctx.abi_method, ctx.sig_indices, idx, xu.script, legacy_subscript);
             const real_sig = try ctx.sign.sign(self.allocator, signed_tx, inp_idx, sig_subscript, xu.satoshis, null);
             per_input_args[idx].deinit(self.allocator);
             per_input_args[idx] = .{ .bytes = real_sig };
@@ -3674,6 +3667,7 @@ pub const RunarContract = struct {
                         if (ov == .int and ov.int == 0) {
                             const ptype = ctx.user_params[oi].type_name;
                             if (std.mem.eql(u8, ptype, "Sig")) {
+                                const sig_subscript = try self.userSigSubscript(ctx.abi_method, ctx.sig_indices, oi, xu.script, legacy_subscript);
                                 const real_sig = try ctx.sign.sign(self.allocator, signed_tx, inp_idx, sig_subscript, xu.satoshis, null);
                                 per_input_args[oi].deinit(self.allocator);
                                 per_input_args[oi] = .{ .bytes = real_sig };
@@ -4754,9 +4748,12 @@ pub const RunarContract = struct {
 
     /// F-0204 / F-0250: the `scriptCodeParams` separator that all of the method's
     /// params of `param_type` share, or null when the artifact records none.
-    /// Refused when they do not share one: a single digest cannot cover them.
-    /// `slots` limits this to the params at these arg indices (the params the SDK
-    /// supplies itself come after the user's, so an arg index is a param index).
+    /// When they do not share one: refused if a single digest cannot cover them,
+    /// which for Sigs means that every path in `scriptCodePaths` checks two parts;
+    /// otherwise the part depends on the branch, which the SDK cannot see, and the
+    /// result is null. `slots` limits this to the params at these arg indices (the
+    /// params the SDK supplies itself come after the user's, so an arg index is a
+    /// param index).
     fn recordedSeparator(
         self: *const RunarContract,
         method: *const types.ABIMethod,
@@ -4765,19 +4762,48 @@ pub const RunarContract = struct {
     ) ContractError!?i32 {
         const entries = self.artifact.script_code_params orelse return null;
         var found: ?i32 = null;
+        var differ = false;
+        var undecided = false;
         for (entries) |e| {
             if (!std.mem.eql(u8, e.method, method.name)) continue;
             for (method.params, 0..) |p, i| {
                 if (slots) |wanted| if (std.mem.indexOfScalar(usize, wanted, i) == null) continue;
                 if (!std.mem.eql(u8, p.type_name, param_type) or !std.mem.eql(u8, p.name, e.param)) continue;
-                if (e.separator == -2 or (found != null and found.? != e.separator)) {
-                    errors_mod.recordNoSingleScriptCode(method.name, param_type);
-                    return ContractError.NoSingleScriptCode;
-                }
+                if (e.separator == -2) undecided = true;
+                if (found != null and found.? != e.separator) differ = true;
                 found = e.separator;
             }
         }
-        return found;
+        if (!differ and !undecided) return found;
+        if (!undecided and std.mem.eql(u8, param_type, "Sig")) {
+            for (self.artifact.script_code_paths orelse &.{}) |path| {
+                if (std.mem.eql(u8, path.method, method.name) and onePart(entries, method, slots, path)) return null;
+            }
+        }
+        errors_mod.recordNoSingleScriptCode(method.name, param_type);
+        return ContractError.NoSingleScriptCode;
+    }
+
+    /// Whether the params of `path` at the arg indices `slots` all cover one part.
+    fn onePart(
+        entries: []const types.ScriptCodeParam,
+        method: *const types.ABIMethod,
+        slots: ?[]const usize,
+        path: types.ScriptCodePath,
+    ) bool {
+        var part: ?i32 = null;
+        for (path.params) |name| {
+            const at = for (method.params, 0..) |p, i| {
+                if (std.mem.eql(u8, p.name, name)) break i;
+            } else continue;
+            if (slots) |wanted| if (std.mem.indexOfScalar(usize, wanted, at) == null) continue;
+            for (entries) |e| {
+                if (!std.mem.eql(u8, e.method, method.name) or !std.mem.eql(u8, e.param, name)) continue;
+                if (part != null and part.? != e.separator) return false;
+                part = e.separator;
+            }
+        }
+        return true;
     }
 
     /// Refuses a call no single digest covers, before anything is built (F-0204).
@@ -4807,18 +4833,20 @@ pub const RunarContract = struct {
         return ContractError.CodeSeparatorNotFound;
     }
 
-    /// The part of `script` the user Sigs at `sig_indices` cover: the one the
-    /// compiler recorded, else `legacy_subscript` (an artifact without
+    /// The part of `script` the user Sig at arg index `sig_index` covers: the one
+    /// the compiler recorded for it, else the one recorded for all of
+    /// `sig_indices`, else `legacy_subscript` (an artifact without
     /// `scriptCodeParams`). Borrows from its arguments.
     fn userSigSubscript(
         self: *const RunarContract,
         method: *const types.ABIMethod,
         sig_indices: []const usize,
+        sig_index: usize,
         script: []const u8,
         legacy_subscript: []const u8,
     ) ![]const u8 {
-        if (sig_indices.len == 0) return legacy_subscript;
-        const position = (try self.recordedSeparator(method, "Sig", sig_indices)) orelse return legacy_subscript;
+        const position = (try self.recordedSeparator(method, "Sig", &.{sig_index})) orelse
+            (try self.recordedSeparator(method, "Sig", sig_indices)) orelse return legacy_subscript;
         if (position == -1) return script;
         return scriptAfterCodeSep(script, try self.separatorOffset(position));
     }

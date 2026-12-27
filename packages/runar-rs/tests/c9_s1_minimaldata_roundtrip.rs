@@ -137,6 +137,7 @@ fn ctor_bytestring_artifact() -> RunarArtifact {
         unsound_primitives: None,
         pq_pub_key_params: None,
         script_code_params: None,
+        script_code_paths: None,
             lean_certificate: None,
     }
 }

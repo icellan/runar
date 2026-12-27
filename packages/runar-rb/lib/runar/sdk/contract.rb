@@ -368,16 +368,11 @@ module Runar
           # checkPreimage at entry, so the trim is gated on parent_stateful
           # (artifact parent_class), NOT is_stateful (issue #44).
           # F-0204: that is the rule for an artifact without
-          # script_code_params; with the field, sig_sep_idx is what the compiler
-          # recorded.
-          subscript = prepared.contract_utxo.script
-          if prepared.sig_sep_idx >= 0
-            trim_pos  = (prepared.sig_sep_idx + 1) * 2
-            subscript = subscript[trim_pos..] if trim_pos <= subscript.length
-          end
+          # script_code_params; with the field, each Sig gets the part the
+          # compiler recorded for it.
           signatures[idx] = signer.sign(
             prepared.tx_hex, 0,
-            subscript,
+            sig_subscript(prepared.contract_utxo.script, method_name, idx, prepared.sig_sep_idx),
             prepared.contract_utxo.satoshis
           )
         end
@@ -2390,13 +2385,11 @@ module Runar
                 tx, i + 1, mu.script, mu.satoshis, code_sep_idx,
                 resolve_sighash_type(method_name)
               )
-              sig_subscript = mu.script
               sig_sep_idx = recorded_sig_separator(method_name, sig_indices) || code_sep_idx
-              if sig_sep_idx >= 0
-                trim_pos = (sig_sep_idx + 1) * 2
-                sig_subscript = mu.script[trim_pos..] if trim_pos <= mu.script.length
+              sig_indices.each do |idx|
+                part = sig_subscript(mu.script, method_name, idx, sig_sep_idx)
+                args_for[idx] = signer.sign(tx, i + 1, part, mu.satoshis)
               end
-              sig_indices.each { |idx| args_for[idx] = signer.sign(tx, i + 1, sig_subscript, mu.satoshis) }
               args_for[preimage_index] = extra_pre
               build_stateful_prefix('', false) + build_unlocking_script(method_name, args_for, intent_witness_hex)
             end
@@ -2547,16 +2540,12 @@ module Runar
           # Sign Sig params for extra contract inputs using the signer.
           # Use subscript trimmed at OP_CODESEPARATOR, as the script verifies
           # user checkSig after the separator.
-          sig_subscript = extra_utxo.script
           sig_sep_idx = recorded_sig_separator(method_name, sig_indices) || code_sep_idx
-          if sig_sep_idx >= 0
-            trim_pos = (sig_sep_idx + 1) * 2
-            sig_subscript = extra_utxo.script[trim_pos..] if trim_pos <= extra_utxo.script.length
-          end
           # N-296: every auto-sign Sig slot is signed for THIS input, even when
           # the per-input args carry an explicit value there (TS reference).
           sig_indices.each do |idx|
-            args_for[idx] = signer.sign(signed_tx, i + 1, sig_subscript, extra_utxo.satoshis)
+            part = sig_subscript(extra_utxo.script, method_name, idx, sig_sep_idx)
+            args_for[idx] = signer.sign(signed_tx, i + 1, part, extra_utxo.satoshis)
           end
 
           extra_unlock, = build_stateful_unlock(
@@ -2923,8 +2912,10 @@ module Runar
 
       # F-0204 / F-0250: the script_code_params separator that all of the
       # method's params of +param_type+ share, or nil when the artifact records
-      # none. Raises when they do not share one: a single digest cannot cover
-      # them. +slots+ limits this to the params at these arg indices (the params
+      # none. When they do not share one: raises if a single digest cannot cover
+      # them, which for Sigs means that every path in script_code_paths checks two
+      # parts; otherwise the part depends on the branch, which the SDK cannot see,
+      # and the result is nil. +slots+ limits this to the params at these arg indices (the params
       # the SDK supplies itself come after the user's, so an arg index is a param
       # index).
       def recorded_separator(method_name, param_type, slots = nil)
@@ -2935,11 +2926,16 @@ module Runar
         names      = method.params.each_with_index
                             .select { |p, i| p.type == param_type && (slots.nil? || slots.include?(i)) }
                             .map { |p, _| p.name }
-        separators = entries.select { |e| e['method'] == method_name && names.include?(e['param']) }
-                            .map { |e| e['separator'] }.uniq
+        parts      = entries.select { |e| e['method'] == method_name && names.include?(e['param']) }
+                            .to_h { |e| [e['param'], e['separator']] }
+        separators = parts.values.uniq
         return nil if separators.empty?
 
         if separators.length > 1 || separators.first == -2
+          paths = @artifact.script_code_paths.to_a.select { |path| path['method'] == method_name }
+          return nil if param_type == 'Sig' && !separators.include?(-2) &&
+                        paths.any? { |path| parts.values_at(*path['params']).compact.uniq.length <= 1 }
+
           raise ArgumentError,
                 "RunarContract: method '#{method_name}' checks its #{param_type} params against more than one part of the " \
                 'locking script (before and after an OP_CODESEPARATOR), so no single digest covers them; ' \
@@ -2972,6 +2968,14 @@ module Runar
 
         position = recorded_separator(method_name, 'Sig', sig_indices)
         position.nil? || position == -1 ? position : separator_offset(position)
+      end
+
+      # The part of +script+ that the Sig at arg index +sig_index+ covers: the one
+      # recorded for it, else what follows the separator at +fallback+ (-1 = the
+      # whole script).
+      def sig_subscript(script, method_name, sig_index, fallback)
+        start = ((recorded_sig_separator(method_name, [sig_index]) || fallback) + 1) * 2
+        start <= script.length ? script[start..] : script
       end
 
       # Get the byte offset of the OP_CODESEPARATOR the method's covenant

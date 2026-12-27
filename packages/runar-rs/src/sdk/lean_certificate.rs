@@ -365,6 +365,7 @@ mod tests {
                 unsound_primitives: None,
                 pq_pub_key_params: None,
                 script_code_params: None,
+                script_code_paths: None,
                 lean_certificate: cert,
             };
             let o = &vec["options"];
@@ -418,6 +419,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: Some(cert.clone()),
         };
         let mut exact_opts = VerifyLeanCertificateOptions::default();
@@ -460,6 +462,7 @@ mod tests {
             unsound_primitives: None,
             pq_pub_key_params: None,
             script_code_params: None,
+            script_code_paths: None,
             lean_certificate: Some(LeanCertificate {
                 script_sha256: Some(st_sha),
                 ..cert

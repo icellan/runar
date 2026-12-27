@@ -93,6 +93,7 @@ module RunarCompiler
     :raw_script_spans,
     :pq_pub_key_params,
     :script_code_params,
+    :script_code_paths,
     :build_timestamp,
     :anf,
     :lean_certificate,
@@ -117,6 +118,7 @@ module RunarCompiler
       raw_script_spans: nil,
       pq_pub_key_params: nil,
       script_code_params: nil,
+      script_code_paths: nil,
       build_timestamp: "",
       anf: nil,
       lean_certificate: nil
@@ -1414,8 +1416,9 @@ module RunarCompiler
     )
     pq = _pq_pub_key_params(program, constructor_params.map(&:name))
     art.pq_pub_key_params = pq unless pq.empty?
-    code_parts = ScriptCodeParams.compute(program, (cs_indices || []).length)
+    code_parts, code_paths = ScriptCodeParams.compute(program, (cs_indices || []).length)
     art.script_code_params = code_parts unless code_parts.empty?
+    art.script_code_paths = code_paths unless code_paths.empty?
 
     # Always include ANF IR for stateful contracts -- the SDK uses it
     # to auto-compute state transitions without requiring manual newState.
@@ -1558,6 +1561,7 @@ module RunarCompiler
     d["pqPubKeyParams"] = artifact.pq_pub_key_params.map(&:dup) if artifact.pq_pub_key_params && !artifact.pq_pub_key_params.empty?
 
     d["scriptCodeParams"] = artifact.script_code_params.map(&:dup) if artifact.script_code_params && !artifact.script_code_params.empty?
+    d["scriptCodePaths"] = artifact.script_code_paths.map(&:dup) if artifact.script_code_paths && !artifact.script_code_paths.empty?
 
     d["buildTimestamp"] = artifact.build_timestamp
 

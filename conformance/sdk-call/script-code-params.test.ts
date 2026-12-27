@@ -8,6 +8,9 @@
  * after an output changed, and refuses the signature an artifact without the
  * field led to for the signature-first shape. For a method whose script part
  * depends on the branch taken, the TS SDK behaves as it did before the field.
+ * With Sigs in exclusive arms, some of them supplied by the caller, call()
+ * signs each Sig over its own part and prepareCall() returns the digest it
+ * returned before the field.
  *
  * Does not prove: that the other six SDKs reproduce the vector (each has its
  * own replay test), that the other six compilers record the field
@@ -28,6 +31,7 @@ interface Case {
   sighash?: string; legacySighash?: string; signature?: string; broadcastTxHex: string;
   method: string; args: Array<number | string | null>; terminalOutputs?: Array<{ scriptHex: string; satoshis: number }>;
   accepted?: 'wholeScript' | 'afterSeparator'; wholeScript?: Part; afterSeparator?: Part;
+  perSig?: Array<Part & { arg: number }>;
 }
 interface Part { sighash: string; signature: string }
 const vector: { privKeyHex: string; fundingUtxo: U; contracts: Record<string, { artifact: unknown; contractUtxo: U }>; cases: Record<string, Case> } =
@@ -86,6 +90,26 @@ describe('scriptCodeParams: the cross-SDK call vector', () => {
     expect(provider.getBroadcastedTxs()).toEqual([vector.cases.sigFirst!.broadcastTxHex]);
   });
 
+  it('refuses different parts when the artifact lists no paths', async () => {
+    const c = vector.cases.armsFirst!;
+    const { artifact, contractUtxo } = vector.contracts.FourSigs!;
+    const { scriptCodePaths: _dropped, ...noPaths } = artifact as Record<string, unknown>;
+    const contract = RunarContract.fromUtxo(noPaths as never, contractUtxo);
+    contract.connect(new MockProvider('testnet'), new LocalSigner(vector.privKeyHex));
+    const args = c.args.map((a) => (typeof a === 'number' ? BigInt(a) : a));
+    await expect(contract.prepareCall('spend', args, { terminalOutputs: c.terminalOutputs! })).rejects.toThrow(vector.cases.armsAllNull!.refused!);
+  });
+
+  it('getSubscriptForSigning: the part of one Sig, or the trim from before the field for all of them', () => {
+    const { artifact, contractUtxo } = vector.contracts.ArmsThenAfter!;
+    const contract = RunarContract.fromUtxo(artifact as never, contractUtxo);
+    const after = contract.covenantSubscript(contractUtxo.script, 0);
+    expect(contract.getSubscriptForSigning(contractUtxo.script, 0, [2, 3])).toBe(after);
+    expect(contract.getSubscriptForSigning(contractUtxo.script, 0, [2, 3], 2)).toBe(contractUtxo.script);
+    expect(contract.getSubscriptForSigning(contractUtxo.script, 0, [2, 3], 3)).toBe(after);
+    expect(() => contract.getSubscriptForSigning(contractUtxo.script, 0)).toThrow(/F-0204/);
+  });
+
   for (const [name, c] of Object.entries(vector.cases).filter(([, c]) => !c.refused)) {
     const contractUtxo = vector.contracts[c.contract]!.contractUtxo;
     const prevouts = c.funded ? [contractUtxo, vector.fundingUtxo] : [contractUtxo];
@@ -128,6 +152,22 @@ describe('scriptCodeParams: the cross-SDK call vector', () => {
         else await expect(called).rejects.toThrow(/[Ss]cript/);
         expect(direct.provider.getBroadcastedTxs()).toEqual(c.accepted === 'wholeScript' ? [c.broadcastTxHex] : []);
         expect((await connect().contract.prepareCall(c.method, args, options)).sighash).toBe(c.afterSeparator!.sighash);
+      });
+    }
+
+    if (c.perSig) {
+      it(`${name}: prepareCall returns the digest it returned without the fields`, async () => {
+        const { scriptCodeParams: _p, scriptCodePaths: _q, ...old } = vector.contracts[c.contract]!.artifact as Record<string, unknown>;
+        const provider = new MockProvider('testnet');
+        provider.addContractUtxo(contractUtxo.script, contractUtxo);
+        const contract = RunarContract.fromUtxo(old as never, contractUtxo);
+        contract.connect(provider, new LocalSigner(vector.privKeyHex));
+        const args = c.args.map((a) => (typeof a === 'number' ? BigInt(a) : a));
+        const prepared = await contract.prepareCall(c.method, args, { terminalOutputs: c.terminalOutputs! });
+        expect(prepared.sighash).toBe(c.sighash);
+        expect(prepared.sigIndices).toEqual(c.perSig!.map((p) => p.arg));
+        // The two parts both occur, or the case would not test the choice.
+        expect(new Set(c.perSig!.map((p) => p.sighash)).size).toBe(2);
       });
     }
 
