@@ -1754,6 +1754,13 @@ const TypeChecker = struct {
         {
             self.addError(locktime_domain.LOCKTIME_DOMAIN_FMT, .{method.name});
         }
+        // A bare super(...) is the base-constructor call in every lowerer, so a
+        // method of that name never ran and its assert was dropped. Refused here,
+        // not in the validator, so that D26 above is still reported with it.
+        if (std.mem.eql(u8, method.name, "super")) {
+            self.addError("a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " ++
+                "the method, so the checks in it would be dropped. Rename the method", .{});
+        }
         // currentBlockHeight() pins itself below 500000000, so a timestamp-
         // domain lower bound on it can never pass (locktime_domain.zig).
         if (locktime_domain.comparesCurrentBlockHeightToTimestamp(method)) {

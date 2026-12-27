@@ -175,7 +175,8 @@ const Finder = struct {
             },
             .unary_op => |u| try self.expr(u.operand, loc),
             .call => |c| {
-                try self.called(c.callee, loc);
+                // A bare super(...) runs no method of the contract.
+                if (!std.mem.eql(u8, c.callee, "super")) try self.called(c.callee, loc);
                 try self.builtinCall(c.callee, loc);
                 if (std.mem.eql(u8, c.callee, "assert")) try self.asserted(loc);
                 for (c.args) |a| try self.expr(a, loc);

@@ -146,7 +146,8 @@ class _Finder:
                 else c.property if isinstance(c, (PropertyAccessExpr, MemberExpr))
                 else None
             )
-            if name in self.methods:
+            # A bare super(...) runs no method of the contract.
+            if name in self.methods and not (name == "super" and isinstance(c, Identifier)):
                 self.calls.append((name, self.call_loc or loc))
             builtin = name not in ("super", "assert") if isinstance(c, Identifier) else name == "getStateScript"
             if builtin and name not in self.methods:

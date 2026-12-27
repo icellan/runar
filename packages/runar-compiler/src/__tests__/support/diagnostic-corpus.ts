@@ -643,6 +643,14 @@ end
     ),
   },
   {
+    // The seven-tier gate for this rule is
+    // conformance/negatives/method-named-super-parity.test.ts.
+    target: "a method cannot be named 'super'",
+    name: 'method-named-super',
+    source: stateless(`    super(x);
+    assert(x === this.a);`, { extra: '  private super(n: bigint) { assert(n > 5n); }' }),
+  },
+  {
     // F-0176. The seven-tier gate for this rule (and the next) is
     // conformance/negatives/f0176-duplicate-declaration-parity.test.ts.
     target: "property '*' is already declared in this contract",

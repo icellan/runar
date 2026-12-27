@@ -1226,6 +1226,15 @@ module RunarCompiler
            LocktimeDomain.unpinned_gate?(@contract, method)
           add_error(LocktimeDomain.locktime_domain_message(method.name))
         end
+        # A bare super(...) is the base-constructor call in every lowerer, so a
+        # method of that name never ran and its assert was dropped. Refused here,
+        # not in the validator, so that D26 above is still reported with it.
+        if method.name == "super"
+          add_error(
+            "a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " \
+            "the method, so the checks in it would be dropped. Rename the method"
+          )
+        end
         # currentBlockHeight() pins itself below 500000000, so a timestamp-
         # domain lower bound on it can never pass (locktime_domain.rb).
         if LocktimeDomain.compares_current_block_height_to_timestamp?(method)

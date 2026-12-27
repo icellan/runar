@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (all seven tiers): a method cannot be named `super`
+
+- **TS, Go, Rust, Python, Zig, Ruby, Java:** a bare `super(x)` in a method is the base-constructor call and emits
+  nothing, so a private helper named `super` was never run and an `assert` in it was dropped from the script without
+  a message. Declaring a method of that name is now an error; rename it. A contract that called such a helper as
+  `super(x)` has a locking script without the helper's checks: check outputs already locked by it.
+
 ### Compilers (all seven tiers): `checkMultiSig` checks the keys the source says
 
 - **TS, Go, Rust, Python, Zig, Ruby, Java:** a key or signature array held in a local could be read with the wrong

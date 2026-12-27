@@ -931,6 +931,13 @@ public final class Typecheck {
                 && LocktimeDomain.hasUnpinnedLocktimeGate(contract, m)) {
                 errors.add(format(LocktimeDomain.locktimeDomainMessage(m.name()), m.sourceLocation()));
             }
+            // A bare super(...) is the base-constructor call in every lowerer, so a
+            // method of that name never ran and its assert was dropped. Refused here,
+            // not in the validator, so that D26 above is still reported with it.
+            if ("super".equals(m.name())) {
+                errors.add(format("a method cannot be named 'super': a bare super(...) call means the base constructor and would never run "
+                    + "the method, so the checks in it would be dropped. Rename the method", m.sourceLocation()));
+            }
             // currentBlockHeight() pins itself below 500000000, so a timestamp-
             // domain lower bound on it can never pass (LocktimeDomain).
             if (LocktimeDomain.comparesCurrentBlockHeightToTimestamp(m)) {

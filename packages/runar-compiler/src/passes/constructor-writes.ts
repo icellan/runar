@@ -88,7 +88,8 @@ export function findIgnoredConstructorWrites(contract: ContractNode): IgnoredCon
         const c = e.callee;
         const name = c.kind === 'identifier' ? c.name
           : c.kind === 'property_access' || c.kind === 'member_expr' ? c.property : null;
-        if (name !== null && methods.has(name)) calls.push({ name, loc: callLoc ?? loc });
+        const baseCall = c.kind === 'identifier' && c.name === 'super'; // runs no method of the contract
+        if (name !== null && !baseCall && methods.has(name)) calls.push({ name, loc: callLoc ?? loc });
         if (name !== null && c.kind !== 'identifier' && OUTPUT_INTRINSICS.has(name)) {
           out.push({ kind: 'output', name, loc: callLoc ?? loc });
         }

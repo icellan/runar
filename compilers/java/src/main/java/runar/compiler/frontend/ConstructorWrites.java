@@ -168,7 +168,9 @@ public final class ConstructorWrites {
                 : c.callee() instanceof PropertyAccessExpr pa ? pa.property()
                 : c.callee() instanceof MemberExpr m ? m.property()
                 : null;
-            if (methods.containsKey(name)) calls.add(new Call(name, callLoc != null ? callLoc : loc));
+            // A bare super(...) runs no method of the contract.
+            boolean baseCall = c.callee() instanceof Identifier && "super".equals(name);
+            if (!baseCall && methods.containsKey(name)) calls.add(new Call(name, callLoc != null ? callLoc : loc));
             boolean builtin = c.callee() instanceof Identifier
                 ? !Set.of("super", "assert", "assertThat").contains(name)
                 : "getStateScript".equals(name);

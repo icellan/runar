@@ -162,7 +162,9 @@ impl<'a> Finder<'a> {
                 | Expression::PropertyAccess { property: name, .. }
                 | Expression::MemberExpr { property: name, .. } = callee.as_ref()
                 {
-                    if let Some((&method, _)) = self.methods.get_key_value(name.as_str()) {
+                    // A bare super(...) runs no method of the contract.
+                    let base_call = matches!(callee.as_ref(), Expression::Identifier { name, .. } if name == "super");
+                    if let (false, Some((&method, _))) = (base_call, self.methods.get_key_value(name.as_str())) {
                         self.calls.push((method, self.at(loc)));
                     }
                 }

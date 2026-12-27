@@ -143,7 +143,8 @@ module RunarCompiler
         when CallExpr
           case e.callee
           when Identifier
-            call(e.callee.name, loc)
+            # A bare super(...) runs no method of the contract.
+            call(e.callee.name, loc) unless e.callee.name == "super"
             builtin_call(e.callee.name, loc)
             assertion(loc) if e.callee.name == "assert"
           when PropertyAccessExpr, MemberExpr

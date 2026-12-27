@@ -175,10 +175,11 @@ func (f *ctorWriteFinder) expr(expr Expression, names map[string]bool, loc Sourc
 		case MemberExpr:
 			name = c.Property
 		}
-		if _, ok := f.methods[name]; ok {
+		_, bare := e.Callee.(Identifier)
+		// A bare super(...) runs no method of the contract.
+		if _, ok := f.methods[name]; ok && !(bare && name == "super") {
 			f.calls = append(f.calls, ctorMethodCall{name, f.at(loc)})
 		}
-		_, bare := e.Callee.(Identifier)
 		_, own := f.methods[name]
 		builtin := name == "getStateScript"
 		if bare {

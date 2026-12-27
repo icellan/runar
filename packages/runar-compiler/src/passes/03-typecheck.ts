@@ -1325,6 +1325,18 @@ class TypeChecker {
       ));
     }
 
+    // A bare super(...) is the base-constructor call in every lowerer, so a
+    // method of that name never ran and its assert was dropped. Refused here and
+    // not in pass 2, so that D26 above is still reported with it.
+    if (method.name === 'super') {
+      this.errors.push(makeDiagnostic(
+        "a method cannot be named 'super': a bare super(...) call means the base constructor and would never run " +
+          'the method, so the checks in it would be dropped. Rename the method',
+        'error',
+        method.sourceLocation,
+      ));
+    }
+
     // currentBlockHeight() pins itself below 500000000, so a timestamp-domain
     // lower bound on it can never pass (locktime-domain.ts). Same text as
     // currentBlockHeightTimestampMessage, spelled out for the R-101 extractor.
