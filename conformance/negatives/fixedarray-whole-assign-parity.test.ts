@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Transaction } from '@bsv/sdk';
 import { compile } from 'runar-compiler';
 import { RunarContract, MockProvider, LocalSigner, buildP2PKHScript } from 'runar-sdk';
-import type { RunarArtifact } from 'runar-ir-schema';
+import type { RunarArtifact } from '../../packages/runar-ir-schema/src/index.js';
 import {
   testKey,
   validateContractInput,
