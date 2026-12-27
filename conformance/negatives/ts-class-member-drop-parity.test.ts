@@ -61,8 +61,10 @@ const never = (what: string) =>
   'the check would be dropped. ' +
   'Declare a method instead';
 
+const DECORATOR = 'decorators are not supported in a contract: a check in one would be dropped';
+
 /** `want`: the sentence, and the tiers that give it. The others refuse the source in their own words. */
-const REFUSED: { name: string; member: string; call?: string; head?: string; want?: [string, string[]] }[] = [
+const REFUSED: { name: string; member: string; call?: string; head?: string; file?: string; want?: [string, string[]] }[] = [
   { name: '#super, called as super(x)', member: '#super(n: bigint) { assert(n > 5n); }', call: 'super(x);', want: [NAME, ['go', 'rust']] },
   { name: '#name method', member: '#chk(n: bigint) { assert(n > 5n); }', want: [NAME, ['go', 'rust']] },
   { name: 'static #name method', member: 'static #chk(n: bigint) { assert(n > 5n); }', want: [NAME, ['go', 'rust']] },
@@ -119,6 +121,23 @@ const REFUSED: { name: string; member: string; call?: string; head?: string; wan
   ...['assert!(false)', 'assert<boolean>(false)', '`${assert(false)}`', 'this.catch(false)', 'new assert(false)'].map((value) => ({
     name: `static property = ${value}`, member: `static readonly n: boolean = ${value};`,
   })),
+  ...['@guard(assert(false)) ', '@guard\n  ', '@guard public '].map((d) => ({
+    name: `decorator on the constructor: ${d.trim()}`,
+    file: `import { SmartContract, assert } from 'runar-lang';
+class P extends SmartContract {
+  readonly h: bigint;
+  ${d}constructor(h: bigint) { super(h); this.h = h; }
+  public go(x: bigint) { assert(x === this.h); }
+}
+`,
+    member: '',
+    want: [DECORATOR, ['ts', 'go']] as [string, string[]],
+  })),
+  { name: 'decorator on a method parameter', member: 'private chk(@guard(assert(false)) n: bigint) { assert(n > 5n); }', call: 'this.chk(x);' },
+  { name: 'decorator on a setter parameter', member: 'set k(@guard n: bigint) { }' },
+  { name: 'decorator on a static block', member: '@guard static { }' },
+  { name: 'decorator on an index signature', member: '@guard [k: string]: any;' },
+  { name: 'decorator after a modifier', member: 'public @guard chk(n: bigint) { assert(n > 5n); }' },
   { name: 'static property with a call', member: 'static readonly n: boolean = assert(false);', want: [never("static property 'n'"), Object.keys(all(0))] },
 ];
 
@@ -150,6 +169,7 @@ describe('.runar.ts class members that a parser does not convert (seven tiers)',
   for (const c of REFUSED) {
     it(`refused: ${c.name}`, () => {
       const file = src(c.member, c.call, c.head);
+      if (c.file !== undefined) writeFileSync(file, c.file);
       const verdicts = Object.fromEntries(TIERS.map((t) => {
         const r = judge(t, file);
         if (r.verdict !== 'rejected') return [t.id, 'ACCEPTED'];

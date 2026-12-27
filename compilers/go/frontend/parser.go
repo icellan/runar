@@ -843,24 +843,23 @@ func (p *parseContext) tryParseContractClass(node *sitter.Node) *ContractNode {
 		loc := p.loc(at)
 		p.errors = append(p.errors, Diagnostic{Message: message, Severity: SeverityError, Loc: &loc})
 	}
-	for _, n := range []*sitter.Node{node, node.Parent()} {
-		// `@d class P` and `@d export class P`.
-		if n != nil && (n == node || n.Type() == "export_statement") {
-			if d := p.findChildByType(n, "decorator"); d != nil {
-				refuse(d, DecoratorMsg)
-			}
+	// `@d export class P`, then every decorator in the class.
+	if n := node.Parent(); n != nil && n.Type() == "export_statement" {
+		if d := p.findChildByType(n, "decorator"); d != nil {
+			refuse(d, DecoratorMsg)
 		}
 	}
+	tsWalk(node, func(n *sitter.Node) bool {
+		if n.Type() == "decorator" {
+			refuse(n, DecoratorMsg)
+		}
+		return true
+	})
 
 	for i := 0; i < int(body.ChildCount()); i++ {
 		member := body.Child(i)
-		if d := p.findChildByType(member, "decorator"); d != nil {
-			refuse(d, DecoratorMsg)
-		}
 		switch member.Type() {
-		case "{", "}", ";", ",", "comment":
-		case "decorator":
-			refuse(member, DecoratorMsg)
+		case "{", "}", ";", ",", "comment", "decorator":
 		case "class_static_block":
 			refuse(member, UnsupportedClassMemberMsg("static initializer block"))
 		case "index_signature":

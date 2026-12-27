@@ -787,9 +787,9 @@ function reportUnsupportedMembers(cls: ClassDeclaration, file: string, errors: C
   const sf = cls.getSourceFile();
   const refuse = (message: string, node: ts.Node) =>
     errors.push(makeDiagnostic(message, 'error', locFromPos(sf.getFullText(), node.getStart(sf.compilerNode), file)));
-  for (const node of [cls.compilerNode, ...cls.compilerNode.members]) {
-    if (ts.canHaveDecorators(node) && ts.getDecorators(node)?.length) refuse(DECORATOR_NOT_SUPPORTED, node);
-  }
+  // By node kind: `ts.getDecorators` reads none where a decorator is not valid
+  // (a constructor), but the parser keeps it there without a syntax error.
+  for (const d of cls.getDescendantsOfKind(SyntaxKind.Decorator)) refuse(DECORATOR_NOT_SUPPORTED, d.compilerNode);
   for (const member of cls.compilerNode.members) {
     if (ts.isMethodDeclaration(member) && !member.body) {
       refuse(methodWithoutBodyMessage(member.name.getText(sf.compilerNode)), member);
