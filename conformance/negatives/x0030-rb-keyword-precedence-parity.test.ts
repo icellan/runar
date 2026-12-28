@@ -35,6 +35,17 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 //       refused at the group's first keyword;
 //   R4  a `not` followed in its group by `||`, `&&` or `?` before the next
 //       `or` / `and` is refused at the `not`.
+// And three shapes that Ruby itself answers with a SyntaxError, which every
+// tier compiled:
+//   R5  an `or` / `and` directly in call parentheses (`assert(b or d)`; the
+//       spaced `assert (b or d)` is Ruby and stays), in `[...]`, or in a
+//       `return` value;
+//   R6  a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an array
+//       literal, unless `(` touches it (`b || not(d)` is Ruby and stays);
+//   R7  a second `==` / `!=` in one comparison. (Ruby 4.0.10's parser takes a
+//       chain that mixes `==` and `!=` in some positions, such as
+//       `x = b == d != e`; its older parser and Ruby 2.6 refuse it. It is
+//       refused here everywhere.)
 // The earliest offending token is reported with the X-0029 sentence
 // "Unsupported statement starting with '<tok>'" at `<file>:<line>:<col>`
 // (1-based line, 0-based column). A command-form assert argument that
@@ -45,13 +56,12 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 //     shared sentence at the stated token;
 //   - the kept shapes (a single-kind keyword chain in a condition or in
 //     parentheses, `and ... or`, `not b == d`, `not b or d`, a keyword
-//     inside parentheses on an assignment right-hand side, a bare `not`)
+//     inside parentheses on an assignment right-hand side or a spaced call,
+//     `not(d)` after `||`, a bare `not`)
 //     compile to the hex of their explicitly written `||` / `&&` / `!`
 //     controls, one value across all seven tiers.
 // What it does NOT prove:
-//   - shapes Ruby itself rejects keep compiling as before: a keyword in a call
-//     argument or array element (`assert(b or d)`, `bool(b or d)`) and
-//     `return b or d`. Not weaker than native for any program Ruby accepts;
+//   - that every other shape Ruby rejects is refused here;
 //   - over-refusals are not pinned as such: some refused shapes mean the same
 //     in Ruby and in the tiers (`not(b) || d`, `b or d || e`); refusing them
 //     is the price of one simple rule;
@@ -132,7 +142,7 @@ interface Bad {
 }
 
 /** A one-line stateless body on line 13; the refused token is the first `<tok> ` after `from`. */
-const line13 = (body: string, tok: 'or' | 'and' | 'not', from = 0): Bad => ({
+const line13 = (body: string, tok: 'or' | 'and' | 'not' | '==' | '!=', from = 0): Bad => ({
   name: body,
   text: rb(body),
   at: `13:${4 + body.indexOf(`${tok} `, from)}`,
@@ -181,6 +191,33 @@ const BAD: Bad[] = [
   { name: '(d) return', text: st('assert helper(b, d, e)', 'return not b || d'), at: '22:11', tok: 'not' },
   { name: '(d) call argument', text: st('assert helper(not b || d, d, e)'), at: '15:18', tok: 'not' },
   { name: '(d) ivar ternary', text: st('@v = not b ? d : e'), at: '15:9', tok: 'not' },
+  // R5: a keyword where Ruby takes no or / and
+  line13('assert(b or d)', 'or'),
+  line13('assert(b and d)', 'and'),
+  line13('assert(not b or d)', 'or'),
+  line13('assert bool(b or d)', 'or'),
+  line13('assert (bool(b and d) or e)', 'and'),
+  { name: '(R5) second call argument', text: st('assert helper(b, d or e, e)'), at: '15:23', tok: 'or' },
+  { name: '(R5) return', text: st('assert helper(b, d, e)', 'return b or d'), at: '22:13', tok: 'or' },
+  { name: '(R5) return with not', text: st('assert helper(b, d, e)', 'return not b and d'), at: '22:17', tok: 'and' },
+  { name: '(R5) super argument', text: rb('assert b').replace('super(k)', 'super(k or k)'), at: '7:12', tok: 'or' },
+  { name: '(R5) array element', text: rb('x = [b or d, e]\n    assert x[0]'), at: '13:11', tok: 'or' },
+  { name: '(R5) index', text: rb('x = [b, d]\n    assert x[b or d]'), at: '14:15', tok: 'or' },
+  // R6: a bare not after an operator
+  line13('assert b || not d', 'not'),
+  line13('assert b && not d', 'not'),
+  line13('assert b || not (d)', 'not'),
+  line13('assert b ? not d : e', 'not'),
+  line13('assert b ? d : not e', 'not'),
+  { name: '(R6) second call argument', text: st('assert helper(b, not d, e)'), at: '15:21', tok: 'not' },
+  { name: '(R6) array element', text: rb('x = [not b, d]\n    assert x[0]'), at: '13:9', tok: 'not' },
+  // R7: chained == / !=
+  line13('assert b == d == e', '==', 12),
+  line13('assert(b != d != e)', '!=', 12),
+  line13('assert (b == d != e)', '!='),
+  line13('assert b || d == e == b', '==', 19),
+  { name: '(R7) if condition', text: rb('if b == d == e\n      assert e\n    end\n    assert d'), at: '13:14', tok: '==' },
+  { name: '(R7) right-hand side', text: rb('x = b == d != e\n    assert x'), at: '13:15', tok: '!=' },
   // X-0029 keeps its single diagnostic for a depth-0 keyword in a command-form
   // assert (already refused before X-0030; a regression row, not a red one).
   line13('assert not b || d or e', 'or'),
@@ -206,6 +243,14 @@ const SAME: Same[] = [
   { name: 'assert (b and d and e)', text: rb('assert (b and d and e)'), control: rb('assert((b && d) && e)') },
   { name: 'assert (not b == d)', text: rb('assert (not b == d)'), control: rb('assert(!(b == d))') },
   { name: 'assert (not b or d)', text: rb('assert (not b or d)'), control: rb('assert((!b) || d)') },
+  { name: 'assert (b or d), spaced', text: rb('assert (b or d)'), control: rb('assert(b || d)') },
+  { name: 'assert((b or d))', text: rb('assert((b or d))'), control: rb('assert(b || d)') },
+  { name: 'assert b || not(d)', text: rb('assert b || not(d)'), control: rb('assert(b || !d)') },
+  { name: 'assert b ? not(d) : e', text: rb('assert b ? not(d) : e'), control: rb('assert(b ? !d : e)') },
+  { name: 'assert(not b)', text: rb('assert(not b)'), control: rb('assert(!b)') },
+  { name: 'x = (b == d) == e', text: rb('x = (b == d) == e\n    assert x'), control: rb('x = ((b == d) == e)\n    assert(x)') },
+  { name: 'b == d on both sides of ||', text: rb('assert b == d || d == e'), control: rb('assert((b == d) || (d == e))') },
+  { name: 'return (b or d)', text: st('assert helper(b, d, e)', 'return (b or d)'), control: st('assert helper(b, d, e)', 'return b || d') },
   { name: 'assert not b', text: rb('assert not b'), control: rb('assert(!b)') },
   { name: 'x = not b', text: rb('x = not b\n    assert x'), control: rb('x = !b\n    assert(x)') },
   { name: 'x = (b or d)', text: rb('x = (b or d)\n    assert x'), control: rb('x = (b || d)\n    assert(x)') },

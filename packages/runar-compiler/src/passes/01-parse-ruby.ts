@@ -92,6 +92,11 @@ const RB_EXPRESSION_START: ReadonlySet<TokenType> = new Set<TokenType>([
   '(', '[', '-', '~', '!', 'not',
 ]);
 
+/** Tokens that can end a value: a `[` after one of them is an index, not an array literal. */
+const RB_VALUE_END: ReadonlySet<TokenType> = new Set<TokenType>([
+  'ident', 'ivar', 'number', 'string', 'hexstring', 'true', 'false', 'nil', ')', ']',
+]);
+
 function tokenize(source: string, file: string, errors: CompilerDiagnostic[]): Token[] {
   const tokens: Token[] = [];
   const lines = source.split('\n');
@@ -676,40 +681,66 @@ class RbParser {
    *       first keyword (`b || d and e`, `b or d ? e : f`);
    *   R4: a `not` followed in its group by `||`, `&&` or `?` before the next
    *       `or` / `and` (`not b || d` is `not (b || d)`).
+   * And, because Ruby itself gives a SyntaxError:
+   *   R5: an `or` / `and` directly in call parentheses (`f(b or d)`; not
+   *       `f (b or d)`), in `[...]`, or in a `return` value;
+   *   R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an array
+   *       literal, unless `(` touches it (`b || not(d)` is Ruby);
+   *   R7: a second `==` / `!=` in one comparison (`b == d == e`).
    * The earliest offending token is reported with the X-0029 sentence.
    */
   private checkKeywordMix(start: number, end: number, strict: boolean): void {
-    interface Group { firstKw: number; sawOr: boolean; andAfterOr: number; sawSym: boolean; pendingNot: number; notHit: number }
-    const fresh = (): Group => ({ firstKw: -1, sawOr: false, andAfterOr: -1, sawSym: false, pendingNot: -1, notHit: -1 });
+    interface Group { strict: boolean; sawEq: boolean; firstKw: number; sawOr: boolean; andAfterOr: number; sawSym: boolean; pendingNot: number; notHit: number }
+    const fresh = (inStrict: boolean): Group => ({ strict: inStrict, sawEq: false, firstKw: -1, sawOr: false, andAfterOr: -1, sawSym: false, pendingNot: -1, notHit: -1 });
     let best = -1;
     const take = (i: number) => { if (i >= 0 && (best < 0 || i < best)) best = i; };
-    const judge = (g: Group, depth0: boolean) => {
-      if (depth0 && strict) take(g.firstKw);
-      if (g.sawSym) take(g.firstKw);
+    const judge = (g: Group) => {
+      if (g.strict || g.sawSym) take(g.firstKw);
       take(g.andAfterOr);
       take(g.notHit);
     };
-    const stack: Group[] = [fresh()];
+    const touches = (word: Token | undefined, paren: Token | undefined, len: number) =>
+      word !== undefined && paren?.type === '(' && paren.line === word.line && paren.column === word.column + len;
+    const stack: Group[] = [fresh(strict)];
     for (let i = start; i < end && i < this.tokens.length; i++) {
       const g = stack[stack.length - 1]!;
       switch (this.tokens[i]!.type) {
-        case '(': case '[': stack.push(fresh()); break;
-        case ')': case ']': if (stack.length > 1) judge(stack.pop()!, false); break;
-        case ',': judge(g, stack.length === 1); stack[stack.length - 1] = fresh(); break;
+        case '(': {
+          const callee = this.tokens[i - 1];
+          stack.push(fresh(callee?.type === 'ident' && touches(callee, this.tokens[i], callee.value.length)));
+          break;
+        }
+        case '[': stack.push(fresh(true)); break;
+        case ')': case ']': if (stack.length > 1) judge(stack.pop()!); break;
+        case ',': judge(g); stack[stack.length - 1] = fresh(g.strict); break;
+        case '==': case '!=':
+          if (g.sawEq) take(i);
+          g.sawEq = true;
+          break;
+        case ':': g.sawEq = false; break;
         case 'or': case 'and':
           if (g.firstKw < 0) g.firstKw = i;
           if (this.tokens[i]!.type === 'or') g.sawOr = true;
           else if (g.sawOr && g.andAfterOr < 0) g.andAfterOr = i;
           g.pendingNot = -1;
+          g.sawEq = false;
           break;
-        case 'not': if (g.pendingNot < 0) g.pendingNot = i; break;
+        case 'not': {
+          if (g.pendingNot < 0) g.pendingNot = i;
+          const prev = this.tokens[i - 1]?.type;
+          const inArray = prev === '[' && !RB_VALUE_END.has(this.tokens[i - 2]!.type);
+          if ((inArray || prev === '||' || prev === '&&' || prev === '?' || prev === ':' || prev === ',')
+            && !touches(this.tokens[i], this.tokens[i + 1], 3)) take(i);
+          break;
+        }
         case '||': case '&&': case '?':
           g.sawSym = true;
+          g.sawEq = false;
           if (g.pendingNot >= 0 && g.notHit < 0) g.notHit = g.pendingNot;
           break;
       }
     }
-    while (stack.length > 0) judge(stack.pop()!, stack.length === 0);
+    while (stack.length > 0) judge(stack.pop()!);
     if (best >= 0) {
       const t = this.tokens[best]!;
       this.errors.push(makeDiagnostic(
@@ -1498,7 +1529,7 @@ class RbParser {
     let expr: Expression;
     if (open.type === '(' && open.line === kw.line && open.column === kw.column + 'assert'.length) {
       this.advance();
-      expr = this.parseExpression();
+      expr = this.parseStrictExpression();
       this.expect(')');
     } else {
       // X-0029: a command call. A keyword `or` / `and` at depth 0 of its
@@ -1766,7 +1797,7 @@ class RbParser {
     this.advance(); // 'return'
     let value: Expression | undefined;
     if (this.peek().type !== 'NEWLINE' && this.peek().type !== 'end' && this.peek().type !== 'eof') {
-      value = this.parseExpression();
+      value = this.parseStrictExpression();
     }
     return { kind: 'return_statement', value, sourceLocation: loc };
   }
@@ -1777,7 +1808,7 @@ class RbParser {
     this.expect('(');
     const args: Expression[] = [];
     while (this.peek().type !== ')' && this.peek().type !== 'eof') {
-      args.push(this.parseExpression());
+      args.push(this.parseStrictExpression());
       if (!this.match(',')) break;
     }
     this.expect(')');
@@ -1807,7 +1838,7 @@ class RbParser {
     while (this.peek().type === '[' || this.peek().type === '.') {
       if (this.peek().type === '[') {
         this.advance();
-        const index = this.parseExpression();
+        const index = this.parseStrictExpression();
         this.expect(']');
         target = { kind: 'index_access', object: target, index };
       } else {
@@ -1820,7 +1851,7 @@ class RbParser {
 
     // Simple assignment: @var = expr  |  @var[i] = expr  |  @var.field = expr
     if (this.match('=')) {
-      const value = this.parseAssignedValue();
+      const value = this.parseStrictExpression();
       return { kind: 'assignment', target, value, sourceLocation: loc };
     }
 
@@ -1832,7 +1863,7 @@ class RbParser {
     for (const [tok, binOp] of Object.entries(compoundOps)) {
       if (this.peek().type === tok) {
         this.advance();
-        const right = this.parseAssignedValue();
+        const right = this.parseStrictExpression();
         const value: Expression = { kind: 'binary_expr', op: binOp, left: target, right };
         return { kind: 'assignment', target, value, sourceLocation: loc };
       }
@@ -1854,7 +1885,7 @@ class RbParser {
     if (this.tokens[this.pos + 1]?.type === '=') {
       this.advance(); // consume ident
       this.advance(); // consume '='
-      const value = this.parseAssignedValue();
+      const value = this.parseStrictExpression();
       const camelName = this.declare(rawName);
 
       if (this.declaredLocals.has(camelName)) {
@@ -1884,7 +1915,7 @@ class RbParser {
 
     // Simple assignment (e.g. a.b = expr)
     if (this.match('=')) {
-      const value = this.parseAssignedValue();
+      const value = this.parseStrictExpression();
       return { kind: 'assignment', target: expr, value, sourceLocation: loc };
     }
 
@@ -1896,7 +1927,7 @@ class RbParser {
     for (const [tok, binOp] of Object.entries(compoundOps)) {
       if (this.peek().type === tok) {
         this.advance();
-        const right = this.parseAssignedValue();
+        const right = this.parseStrictExpression();
         const value: Expression = { kind: 'binary_expr', op: binOp, left: expr, right };
         return { kind: 'assignment', target: expr, value, sourceLocation: loc };
       }
@@ -1930,8 +1961,12 @@ class RbParser {
     return expr;
   }
 
-  /** X-0030: parse an assignment right-hand side (rule R1 of checkKeywordMix). */
-  private parseAssignedValue(): Expression {
+  /**
+   * X-0030: parse an expression that may not hold an `or` / `and` at its depth
+   * 0: an assignment right-hand side (rule R1 of checkKeywordMix), a `return`
+   * value, or an argument or index parsed on its own (rule R5).
+   */
+  private parseStrictExpression(): Expression {
     this.kwStrictNext = true;
     return this.parseExpression();
   }

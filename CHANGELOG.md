@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (`.runar.rb`): shapes that Ruby answers with a SyntaxError are refused (X-0030)
+
+- **BREAKING:** all seven compilers refuse three shapes that they compiled and that Ruby does not parse:
+  - `or` / `and` directly in call parentheses, in `[...]` or in a `return` value: `assert(b or d)`, `return b or d`. The
+    spaced `assert (b or d)` is Ruby and stays, as does `assert((b or d))`.
+  - `not` right after `||`, `&&`, `?`, `:` or `,`, or first in an array literal: `b || not d`. `b || not(d)` stays.
+  - A second `==` or `!=` in one comparison: `b == d == e`. Use parentheses.
+- No contract in this repository uses these shapes, and accepted programs compile to the same bytes.
+
 ### SDK (TypeScript, Go, Python, Zig, Ruby, Java): RPC credentials do not go over plain http to a remote node (F-0073, X-0001)
 
 - **BREAKING:** `RPCProvider` refuses an `http://` node URL (or a URL without a scheme) when a user or password is set and

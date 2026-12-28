@@ -1449,7 +1449,7 @@ module RunarCompiler
         open_tok = peek
         if open_tok.kind == TOK_LPAREN && open_tok.line == kw.line && open_tok.col == kw.col + "assert".length
           advance
-          expr = parse_expression
+          expr = parse_strict_expression
           expect(TOK_RPAREN, ")")
         else
           # X-0029: a command call. A keyword `or` / `and` at depth 0 of its
@@ -1713,7 +1713,7 @@ module RunarCompiler
         advance # 'return'
         value = nil
         if peek.kind != TOK_NEWLINE && peek.kind != TOK_END && peek.kind != TOK_EOF
-          value = parse_expression
+          value = parse_strict_expression
         end
         ReturnStmt.new(value: value, source_location: current_loc)
       end
@@ -1724,7 +1724,7 @@ module RunarCompiler
         expect(TOK_LPAREN, "(")
         args = []
         while peek.kind != TOK_RPAREN && peek.kind != TOK_EOF
-          args << parse_expression
+          args << parse_strict_expression
           break unless match_tok(TOK_COMMA)
         end
         expect(TOK_RPAREN, ")")
@@ -1751,7 +1751,7 @@ module RunarCompiler
         # split into an orphan read and a rogue rhs.
         while peek.kind == TOK_LBRACKET
           advance # '['
-          index = parse_expression
+          index = parse_strict_expression
           unless match_tok(TOK_RBRACKET)
             # Recover gracefully; parser will emit a diagnostic.
             break
@@ -1761,7 +1761,7 @@ module RunarCompiler
 
         # Simple assignment: @var = expr | @var[i] = expr
         if match_tok(TOK_ASSIGN)
-          value = parse_assigned_value
+          value = parse_strict_expression
           return AssignmentStmt.new(target: target, value: value, source_location: current_loc)
         end
 
@@ -1769,7 +1769,7 @@ module RunarCompiler
         op_kind = peek.kind
         if COMPOUND_OPS.key?(op_kind)
           advance
-          right = parse_assigned_value
+          right = parse_strict_expression
           value = BinaryExpr.new(op: COMPOUND_OPS[op_kind], left: target, right: right)
           return AssignmentStmt.new(target: target, value: value, source_location: current_loc)
         end
@@ -1791,7 +1791,7 @@ module RunarCompiler
         if peek_ahead(1).kind == TOK_ASSIGN
           advance # consume ident
           advance # consume '='
-          value = parse_assigned_value
+          value = parse_strict_expression
           camel_name = declare(raw_name)
 
           if @declared_locals.include?(camel_name)
@@ -1819,7 +1819,7 @@ module RunarCompiler
 
         # Simple assignment (e.g. +a.b = expr+)
         if match_tok(TOK_ASSIGN)
-          value = parse_assigned_value
+          value = parse_strict_expression
           return AssignmentStmt.new(target: expr, value: value, source_location: current_loc)
         end
 
@@ -1827,7 +1827,7 @@ module RunarCompiler
         op_kind = peek.kind
         if COMPOUND_OPS.key?(op_kind)
           advance
-          right = parse_assigned_value
+          right = parse_strict_expression
           value = BinaryExpr.new(op: COMPOUND_OPS[op_kind], left: expr, right: right)
           return AssignmentStmt.new(target: expr, value: value, source_location: current_loc)
         end
@@ -1859,11 +1859,35 @@ module RunarCompiler
         expr
       end
 
-      # X-0030: parse an assignment right-hand side (rule R1 of
-      # check_keyword_mix).
-      def parse_assigned_value
+      # X-0030: parse an expression that may not hold an `or` / `and` at its
+      # depth 0: an assignment right-hand side (rule R1 of check_keyword_mix),
+      # a `return` value, or an argument or index parsed on its own (rule R5).
+      def parse_strict_expression
         @kw_strict_next = true
         parse_expression
+      end
+
+      # Whether token i is a `(` right after token i-1 on the same line, as in
+      # `f(` and `not(`.
+      def paren_touches?(i)
+        paren = @tokens[i]
+        return false if i < 1 || paren.nil? || paren.kind != TOK_LPAREN
+
+        word = @tokens[i - 1]
+        word.line == paren.line && word.col + word.value.length == paren.col
+      end
+
+      # Whether Ruby refuses the `not` at token i unless a `(` touches it (rule
+      # R6 of check_keyword_mix).
+      def not_needs_parens?(i)
+        case @tokens[i - 1].kind
+        when TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION, TOK_COLON, TOK_COMMA then true
+        when TOK_LBRACKET
+          # After a value the `[` is an index, not an array literal.
+          ![TOK_IDENT, TOK_IVAR, TOK_NUMBER, TOK_STRING, TOK_HEXSTRING, TOK_TRUE, TOK_FALSE, TOK_NIL,
+            TOK_RPAREN, TOK_RBRACKET].include?(@tokens[i - 2].kind)
+        else false
+        end
       end
 
       # X-0030: refuse a keyword `or` / `and` / `not` wherever this parser's
@@ -1881,30 +1905,45 @@ module RunarCompiler
       #      group's first keyword (`b || d and e`, `b or d ? e : f`);
       #   R4: a `not` followed in its group by `||`, `&&` or `?` before the
       #      next `or` / `and` (`not b || d` is `not (b || d)`).
+      # And, because Ruby itself gives a SyntaxError:
+      #   R5: an `or` / `and` directly in call parentheses (`f(b or d)`; not
+      #      `f (b or d)`), in `[...]`, or in a `return` value;
+      #   R6: a `not` right after `||`, `&&`, `?`, `:`, `,` or the `[` of an
+      #      array literal, unless `(` touches it (`b || not(d)` is Ruby);
+      #   R7: a second `==` / `!=` in one comparison (`b == d == e`).
       # The earliest offending token is reported with the X-0029 sentence.
       def check_keyword_mix(start, finish, strict)
-        fresh = -> { { first_kw: -1, saw_or: false, and_after_or: -1, saw_sym: false, pending_not: -1, not_hit: -1 } }
+        fresh = lambda do |in_strict|
+          { strict: in_strict, saw_eq: false, first_kw: -1, saw_or: false, and_after_or: -1, saw_sym: false,
+            pending_not: -1, not_hit: -1 }
+        end
         best = -1
         take = ->(i) { best = i if i >= 0 && (best.negative? || i < best) }
-        judge = lambda do |g, depth0|
-          take.call(g[:first_kw]) if depth0 && strict
-          take.call(g[:first_kw]) if g[:saw_sym]
+        judge = lambda do |g|
+          take.call(g[:first_kw]) if g[:strict] || g[:saw_sym]
           take.call(g[:and_after_or])
           take.call(g[:not_hit])
         end
-        stack = [fresh.call]
+        stack = [fresh.call(strict)]
         i = start
         while i < finish && i < @tokens.length
           g = stack.last
           kind = @tokens[i].kind
           case kind
-          when TOK_LPAREN, TOK_LBRACKET
-            stack << fresh.call
+          when TOK_LPAREN
+            stack << fresh.call(paren_touches?(i) && @tokens[i - 1].kind == TOK_IDENT)
+          when TOK_LBRACKET
+            stack << fresh.call(true)
           when TOK_RPAREN, TOK_RBRACKET
-            judge.call(stack.pop, false) if stack.length > 1
+            judge.call(stack.pop) if stack.length > 1
           when TOK_COMMA
-            judge.call(g, stack.length == 1)
-            stack[-1] = fresh.call
+            judge.call(g)
+            stack[-1] = fresh.call(g[:strict])
+          when TOK_EQEQ, TOK_NOTEQ
+            take.call(i) if g[:saw_eq]
+            g[:saw_eq] = true
+          when TOK_COLON
+            g[:saw_eq] = false
           when TOK_OR, TOK_AND
             g[:first_kw] = i if g[:first_kw].negative?
             if kind == TOK_OR
@@ -1913,18 +1952,18 @@ module RunarCompiler
               g[:and_after_or] = i
             end
             g[:pending_not] = -1
+            g[:saw_eq] = false
           when TOK_NOT
             g[:pending_not] = i if g[:pending_not].negative?
+            take.call(i) if not_needs_parens?(i) && !paren_touches?(i + 1)
           when TOK_PIPEPIPE, TOK_AMPAMP, TOK_QUESTION
             g[:saw_sym] = true
+            g[:saw_eq] = false
             g[:not_hit] = g[:pending_not] if g[:pending_not] >= 0 && g[:not_hit].negative?
           end
           i += 1
         end
-        until stack.empty?
-          g = stack.pop
-          judge.call(g, stack.empty?)
-        end
+        judge.call(stack.pop) until stack.empty?
         return if best.negative?
 
         t = @tokens[best]

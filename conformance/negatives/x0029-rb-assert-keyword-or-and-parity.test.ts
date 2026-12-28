@@ -32,7 +32,9 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 //
 // Inside parentheses or brackets the keywords keep their whole-expression
 // meaning (`assert (a == @k or b)` asserts the disjunction natively too), as
-// do `||` / `&&` in the command form and the adjacent call `assert(...)`.
+// do `||` / `&&` in the command form and the adjacent call `assert(...)`. A
+// keyword directly in that call is refused too: see rule R5 in
+// x0030-rb-keyword-precedence-parity.test.ts.
 // `or` / `and` outside an assert argument (an `if` condition, for example)
 // are parsed as before; this rule does not touch them.
 //
@@ -45,17 +47,13 @@ import { buildSourceTiers, judge, compileHex, type Tier } from './tier-harness.j
 //     native Ruby evaluates;
 //   - the kept shapes compile to the hex of their explicitly parenthesised
 //     `||` / `&&` controls, one value across all seven tiers, so the refusal
-//     does not leak into parenthesised arguments, the adjacent call form, or
-//     the statement after an assert.
+//     does not leak into parenthesised arguments or the statement after an
+//     assert.
 // What it does NOT prove:
 //   - `x = a == @k or b` (and other non-assert statements). Native Ruby
 //     assigns `a == @k` there, the tiers assign the disjunction; and mixed
 //     keywords (`b or d and e`: natively `(b or d) and e`, in the tiers
 //     `b || (d && e)`). Both are separate open items, not encoded here;
-//   - `assert(a == @k or b)`: native Ruby 4.0.10 rejects it as a syntax error
-//     (`or` is not allowed in a parenthesised call argument); the tiers keep
-//     compiling it to the whole disjunction, as the item requires. Pinned
-//     below only for byte stability;
 //   - spend behaviour of the refused shapes (they have no script) or of the
 //     kept ones beyond byte equality with their control.
 
@@ -161,7 +159,6 @@ const CONTROL_AND = rb('assert((a == @k) && b)');
 
 const SAME: Same[] = [
   { name: 'assert (a == @k or b) (keyword inside parentheses)', text: rb('assert (a == @k or b)'), control: CONTROL_OR },
-  { name: 'assert(a == @k or b) (adjacent call)', text: rb('assert(a == @k or b)'), control: CONTROL_OR },
   { name: 'assert a == @k || b', text: rb('assert a == @k || b'), control: CONTROL_OR },
   { name: 'assert a == @k && b', text: rb('assert a == @k && b'), control: CONTROL_AND },
   {
