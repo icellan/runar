@@ -84,7 +84,7 @@
     "schnorr-zkp": 876208,
     "selector": 712,
     "sha256-compress": 23153,
-    "sha256-finalize": 69509,
+    "sha256-finalize": 69531,
     "shift-ops": 13,
     "sighash-single-stateful": 1407,
     "sphincs-wallet": 188591,

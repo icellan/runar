@@ -1,9 +1,9 @@
 {
   "fixture": "sha256-finalize",
   "kind": "stateless-signed",
-  "note": "sha256Finalize on a real @bsv/sdk Spend. No signature: the witness is (state, remaining, msgBitLen). Honest digest: sha256Finalize(IV, 'abc', 24) = node SHA-256('abc'). F-114: the compiled sha256Finalize aborts unless the state is 32 bytes; remaining stays variable-length (0..119, past which the negative OP_NUM2BIN pad aborts). GK-BUG-013: msgBitLen must lie in [0, 2^64); the 9th byte of its 9-byte OP_NUM2BIN form is checked to be 0x00 instead of dropped. The interpreter verdict is asserted equal to the Spend verdict on every row.",
+  "note": "sha256Finalize on a real @bsv/sdk Spend. No signature: the witness is (state, remaining, msgBitLen). Honest digest: sha256Finalize(IV, 'abc', 24) = node SHA-256('abc'). F-114: the compiled sha256Finalize aborts unless the state is 32 bytes; remaining stays variable-length (0..119, past which the negative OP_NUM2BIN pad aborts). GK-BUG-013: msgBitLen must lie in [0, 2^64); the 9th byte of its 9-byte OP_NUM2BIN form is checked to be 0x00 instead of dropped. F-0389: msgBitLen must also be 8 * len(remaining) plus a multiple of 512, because a state exists only on a 64-byte block boundary; the script aborts on any other. The interpreter verdict is asserted equal to the Spend verdict on every row.",
   "goldenHashes": {
-    "expected-script.hex": "eacb32a21bab3d615c1fc08a5ddbd3c82f30def4a8c1c6ea830f86ecef31c04a",
+    "expected-script.hex": "0e9a955fea423a5e7035033ddcd6b46cc30001f9b6511dfbead25ce08efb38dd",
     "expected-ir.json": "56875eedade5e14af57f6f1da8d6a919d6bdec03f781ff26612cc11703dfb1f3"
   },
   "constructorArgs": {
@@ -28,7 +28,29 @@
         "32n"
       ],
       "expect": "reject",
-      "note": "Wrong bit length (32 instead of 24): different padded block, digest mismatch."
+      "vmErrorPattern": "OP_VERIFY requires the top stack value to be truthy",
+      "note": "F-0389: 32 bits for a 3-byte tail. No message has this length and tail, so the length check refuses it; before F-0389 it hashed a different padded block and failed only on the digest."
+    },
+    {
+      "method": "verify",
+      "args": [
+        "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19",
+        "616263",
+        "0n"
+      ],
+      "expect": "reject",
+      "vmErrorPattern": "OP_VERIFY requires the top stack value to be truthy",
+      "note": "F-0389: 0 bits, shorter than the 3-byte tail. Refused by the length check."
+    },
+    {
+      "method": "verify",
+      "args": [
+        "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19",
+        "616263",
+        "536n"
+      ],
+      "expect": "reject",
+      "note": "536 = 512 + 24 bits is a possible length for a 3-byte tail, so the length check passes and the digest differs. The script cannot see that the state is the IV with no block behind it."
     },
     {
       "method": "verify",
