@@ -160,7 +160,7 @@ func main() {
 	// from the `groth16-wa` subcommand above, which synthesizes a bare
 	// fixed-VK verifier and takes no --source file at all. (The raw
 	// AssertGroth16WitnessAssisted is a compile error — GK-BUG-006.)
-	groth16WAVKey := flag.String("groth16-wa-vk", "", "path to a SP1-format Groth16 vk.json file; required to compile a --source/--ir contract whose method body calls assertGroth16WitnessAssistedWithMSM (bind public input 0 with vk.json pinnedPublicInputs or a groth16PublicInput(0) assertion)")
+	groth16WAVKey := flag.String("groth16-wa-vk", "", "path to a SP1-format Groth16 vk.json file; required to compile a --source/--ir contract whose method body calls assertGroth16WitnessAssistedWithMSM (bind public inputs 0, 2 and 3 with vk.json pinnedPublicInputs or groth16PublicInput(i) assertions)")
 	verifyLean := flag.Bool("verify-lean", false, "verify compiled script byte-for-byte with Lean 4 `runarVerify` and attach leanCertificate")
 	verifyLeanDirect := flag.Bool("verify-lean-direct", false, "like --verify-lean, but fail closed if canonical-ctor template fallback is needed (requires direct proof)")
 	flag.Parse()

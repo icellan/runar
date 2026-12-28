@@ -130,7 +130,7 @@ func TestRollupGroth16WAMSM_AdvanceState_NegativeTamper(t *testing.T) {
 }
 
 // sp1V6ProgramVKeyHash returns public input 0 of the SP1 v6.0.0 fixture, the
-// program verifying-key hash RollupGroth16WAMSM pins in its body.
+// program verifying-key hash RollupGroth16WAMSM checks in its body.
 func sp1V6ProgramVKeyHash(t *testing.T) *big.Int {
 	t.Helper()
 	pubs, err := bn254witness.LoadSP1PublicInputs(sp1V6FixturePath(t, "groth16_public_inputs.txt"))
@@ -140,9 +140,17 @@ func sp1V6ProgramVKeyHash(t *testing.T) *big.Int {
 	return new(big.Int).Set(pubs[0])
 }
 
+// sp1V6VKRoot is public input 3 every SP1 v6.0.0 proof must carry: VK_ROOT() in
+// contracts/src/v6.0.0/SP1VerifierGroth16.sol of succinctlabs/sp1-contracts.
+func sp1V6VKRoot() *big.Int {
+	root, _ := new(big.Int).SetString("008cd56e10c2fe24795cff1e1d1f40d3a324528d315674da45d26afb376e8670", 16)
+	return root
+}
+
 // deployRollupGroth16WAMSM compiles the RollupGroth16WAMSM stateful
 // contract with the SP1 vkey baked into the MSM-binding preamble,
-// deploys it to regtest bound to the fixture's program verifying-key hash,
+// deploys it to regtest bound to the fixture's program verifying-key hash
+// and the SP1 v6.0.0 vk root,
 // and returns the contract handle and funding wallet.
 func deployRollupGroth16WAMSM(t *testing.T, vkPath string) (*runar.RunarContract, *helpers.Wallet) {
 	t.Helper()
@@ -158,6 +166,7 @@ func deployRollupGroth16WAMSM(t *testing.T, vkPath string) (*runar.RunarContract
 
 	contract := runar.NewRunarContract(artifact, []interface{}{
 		sp1V6ProgramVKeyHash(t), // ProgramVKeyHash: public input 0 every proof must carry
+		sp1V6VKRoot(),           // VkRoot: public input 3 every proof must carry
 		hexZeros32(),            // initial StateRoot
 		int64(0),                // initial BlockNumber
 	})

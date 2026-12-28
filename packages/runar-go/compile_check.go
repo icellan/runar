@@ -32,10 +32,9 @@ func CompileCheck(contractFile string) error {
 // CompileCheckWithGroth16VK is CompileCheck for a contract that will be
 // compiled with a SP1-format Groth16 vk.json (CompileOptions.Groth16WAVKey /
 // --groth16-wa-vk). The typecheck sees the vk.json's pinnedPublicInputs, so a
-// method calling AssertGroth16WitnessAssistedWithMSM whose statement is bound
-// only by a pin on slot 0 passes, exactly as it does in the compiler. A vk.json
-// that does not pin slot 0 binds nothing: such a method is still refused unless
-// its body binds the statement.
+// method calling AssertGroth16WitnessAssistedWithMSM passes, exactly as it does
+// in the compiler, when slots 0, 2 and 3 are each fixed by a pin or by an
+// assertion in its body. A method that leaves one of them open is refused.
 func CompileCheckWithGroth16VK(contractFile, vkPath string) error {
 	opts, err := compiler.TypeCheckOptionsFor(compiler.CompileOptions{Groth16WAVKey: vkPath})
 	if err != nil {

@@ -556,10 +556,10 @@ func TestGroth16WAMSM_PublicInputAtOrderRRejected(t *testing.T) {
 // [0, r), as gnark (PublicInputNotInField) and SP1's Solidity verifier do.
 //
 // The contract is compiled through the real pipeline (CompileFromSource with
-// the synthetic VK, with slot 0 pinned as F-0043 requires). Its body is
-// assert(groth16PublicInput(1) != 8): it accepts every canonical value except 8, so a rejection of 7 + 3r or 7 − r
-// cannot come from the body — only from the binding preamble. Spends run on
-// the go-sdk interpreter:
+// the synthetic VK, with slots 0, 2 and 3 pinned as F-0043 requires). Its body
+// is assert(groth16PublicInput(1) != 8): it accepts every canonical value
+// except 8, so a rejection of 7 + 3r or 7 − r cannot come from the
+// body — only from the binding preamble. Spends run on the go-sdk interpreter:
 //
 //  1. canonical pub_1 = 7 (proof for 7) — accepted (control);
 //  2. pub_1 = 7 + 3r, same proof, SDK-derived prepared_inputs (≡ 7) —
@@ -603,10 +603,10 @@ func (c *MSMCanonicalBody) Verify() {
 	if err := os.WriteFile(srcPath, []byte(src), 0o644); err != nil {
 		t.Fatalf("write source: %v", err)
 	}
-	// R2-MSM-UNBOUND: `!= 8` binds no statement, so the vk.json pins slot 0
-	// (to the value every spend below uses). The probed values go in slot 1,
+	// R2-MSM-UNBOUND: `!= 8` binds no statement, so the vk.json pins slots 0, 2
+	// and 3 (to the values every spend below uses). The probed values go in slot 1,
 	// which is not pinned: on a pinned slot the pin would refuse them first.
-	pinnedVK := writePinnedVK(t, s.vkPath, map[int]*big.Int{0: canonical[0]})
+	pinnedVK := writePinnedVK(t, s.vkPath, pinsFrom(canonical, 0, 2, 3))
 	art, err := CompileFromSource(srcPath, CompileOptions{Groth16WAVKey: pinnedVK})
 	if err != nil {
 		t.Fatalf("compile: %v", err)

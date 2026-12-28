@@ -8,8 +8,8 @@ import (
 )
 
 // TestGroth16WAMSM_PublicInputExposed compiles a stateful contract that
-// uses AssertGroth16WitnessAssistedWithMSM, binds public input 0 (F-0043
-// requires it) and then reads one more public-input scalar, asserting it
+// uses AssertGroth16WitnessAssistedWithMSM, binds public inputs 0, 2
+// and 3 (F-0043 requires them) and then reads one more public-input scalar, asserting it
 // equals a contract-held pinned value. The test verifies that:
 //
 //  1. Compilation succeeds end-to-end (parse -> typecheck -> anf -> stack
@@ -39,6 +39,8 @@ type MSMPinCheck struct {
 func (c *MSMPinCheck) Advance(nextCounter runar.Bigint) {
 	runar.AssertGroth16WitnessAssistedWithMSM()
 	runar.Assert(runar.Groth16PublicInput(0) == c.Pinned)
+	runar.Assert(runar.Groth16PublicInput(2) == 0)
+	runar.Assert(runar.Groth16PublicInput(3) == 9)
 	runar.Assert(runar.Groth16PublicInput(` + index + `) == c.Pinned)
 	c.Counter = nextCounter
 }
@@ -101,6 +103,8 @@ type MSMDynamicIdx struct {
 func (c *MSMDynamicIdx) Advance(dynIdx runar.Bigint, nextCounter runar.Bigint) {
 	runar.AssertGroth16WitnessAssistedWithMSM()
 	runar.Assert(runar.Groth16PublicInput(0) == c.Pinned)
+	runar.Assert(runar.Groth16PublicInput(2) == 0)
+	runar.Assert(runar.Groth16PublicInput(3) == 9)
 	runar.Assert(runar.Groth16PublicInput(dynIdx) == c.Pinned)
 	c.Counter = nextCounter
 }
@@ -139,6 +143,8 @@ type MSMBadIdx struct {
 func (c *MSMBadIdx) Advance(nextCounter runar.Bigint) {
 	runar.AssertGroth16WitnessAssistedWithMSM()
 	runar.Assert(runar.Groth16PublicInput(0) == c.Pinned)
+	runar.Assert(runar.Groth16PublicInput(2) == 0)
+	runar.Assert(runar.Groth16PublicInput(3) == 9)
 	runar.Assert(runar.Groth16PublicInput(5) == c.Pinned)
 	c.Counter = nextCounter
 }

@@ -145,10 +145,13 @@ type VKeyBound struct {
 	runar.SmartContract
 
 	ProgramVKeyHash runar.Bigint ` + "`" + `runar:"readonly"` + "`" + `
+	VkRoot          runar.Bigint ` + "`" + `runar:"readonly"` + "`" + `
 }
 
 func (c *VKeyBound) Verify() {
 	runar.AssertGroth16WitnessAssistedWithMSM()
+	runar.Assert(runar.Groth16PublicInput(2) == 0)
+	runar.Assert(runar.Groth16PublicInput(3) == c.VkRoot)
 	runar.Assert(runar.Groth16PublicInput(0) == c.ProgramVKeyHash)
 }
 `
@@ -162,13 +165,13 @@ func (c *VKeyBound) Verify() {
 	for i, pubs := range statements {
 		art, err := CompileFromSource(srcPath, CompileOptions{
 			Groth16WAVKey:   s.vkPath,
-			ConstructorArgs: map[string]interface{}{"programVKeyHash": pubs[0]},
+			ConstructorArgs: map[string]interface{}{"programVKeyHash": pubs[0], "vkRoot": pubs[3]},
 		})
 		if err != nil {
 			t.Fatalf("compile: %v", err)
 		}
 		if len(art.ConstructorSlots) != 0 {
-			t.Fatalf("ProgramVKeyHash was not baked in: %+v", art.ConstructorSlots)
+			t.Fatalf("constructor args were not baked in: %+v", art.ConstructorSlots)
 		}
 		proof := s.proofFor(pubs)
 		s.sanityCheck(t, proof, pubs)
@@ -191,7 +194,8 @@ func (c *VKeyBound) Verify() {
 				if err == nil {
 					t.Fatal("SECURITY: a valid proof of another program was ACCEPTED")
 				}
-				// The body is the last thing the script evaluates and leaves its
+				// The slot 0 check is the last thing the script evaluates (slots 2
+				// and 3 are equal in both statements) and leaves its
 				// result on the stack, so its refusal is a false top item, not an
 				// abort inside the verifier.
 				if !strings.Contains(err.Error(), "false stack entry") {

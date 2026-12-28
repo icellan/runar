@@ -1,25 +1,37 @@
 package frontend
 
-import "fmt"
+import (
+	"fmt"
+	"math/big"
+)
+
+var bigFour = big.NewInt(4)
 
 // R2-MSM-UNBOUND: a method calling assertGroth16WitnessAssistedWithMSM() must
 // bind the statement the proof is about.
 //
 // The MSM preamble ties the prover-supplied prepared_inputs to the five
 // witness scalars pub_0..pub_4, but the scalars themselves are the spender's
-// choice. The SP1 verifying key is shared by every SP1 program, and pub_0, the
-// program verifying-key hash, is the only input that names the program. Unless
-// something fixes pub_0, the script accepts an honest proof of ANY program the
-// spender can run (F-0043). Two things count:
+// choice. Three of them must be fixed, the ones SP1's own verifier fixes
+// besides the output digest (F-0043):
 //
-//  1. the vk.json the contract is compiled with pins slot 0
-//     (pinnedPublicInputs; TypeCheckOptions.Groth16WAStatementPinned), or
+//   - pub_0, the program verifying-key hash. The Groth16 key is shared by
+//     every SP1 program, so otherwise a proof of ANY program counts.
+//   - pub_2, the exit code. Otherwise a run of the program that failed counts.
+//   - pub_3, the vk root. The circuit publishes it without checking it, so
+//     otherwise a proof can be built with other recursion programs that claim
+//     any program and any output.
+//
+// Each slot is looked at on its own. Two things fix a slot:
+//
+//  1. the vk.json the contract is compiled with pins it (pinnedPublicInputs;
+//     TypeCheckOptions.Groth16WAPinnedSlots), or
 //  2. a TOP-LEVEL statement of the same method (not inside an if or a loop,
 //     not in a private helper) of the exact form
 //
-//     assert(groth16PublicInput(0) == F)   or   assert(F == groth16PublicInput(0))
+//     assert(groth16PublicInput(K) == F)   or   assert(F == groth16PublicInput(K))
 //
-//     with 0 an integer literal and F a fixed expression: integer,
+//     with K an integer literal and F a fixed expression: integer,
 //     boolean and byte-string literals, reads of READONLY contract
 //     properties (this.x; a mutable property can be assigned from a
 //     parameter first), unary / binary operators over fixed operands and
@@ -29,11 +41,10 @@ import "fmt"
 //     auto-injected unlocking parameter), `this.method()` and anything else
 //     make F not fixed.
 //
-// Slots 1 to 4 never count, alone or together: pub_2 (the exit code) is 0 for
-// every successful run of every program. The rule is a minimum, not proof that
-// the binding is complete. It does not ask for pub_2 or for pub_3 (the vk
-// root), which SP1's own verifier both checks, nor for pub_1 (the digest of the
-// committed values); see "Pinning public inputs" in compilers/go/README.md.
+// The rule does not look at the values: it cannot tell a wrong vk root from the
+// right one. It does not ask for pub_1, the digest of the committed values,
+// which changes with every spend; tying it to the method's arguments is up to
+// the author. SP1's verifier does not check pub_4, the proof nonce, either.
 //
 // Everything else is refused (fail closed): `!=`, `<`, a conjunct of `&&`,
 // a comparison bound to a local first, a check on one branch. The rule is
@@ -44,24 +55,21 @@ import "fmt"
 // (validateGroth16PublicInputs).
 
 // Groth16WAUnboundStatementMessage is the diagnostic for a method that calls
-// assertGroth16WitnessAssistedWithMSM() and does not bind pub_0. The stack
+// assertGroth16WitnessAssistedWithMSM() and does not bind pub_0, pub_2 and pub_3. The stack
 // lowering's --ir copy uses the same text.
 func Groth16WAUnboundStatementMessage(method string) string {
 	return fmt.Sprintf("method '%s' calls assertGroth16WitnessAssistedWithMSM() but does not bind the proved statement: "+
-		"public input 0, the SP1 program verifying-key hash, is the spender's choice, so the verifier would accept an honest proof of any other program. "+
-		"Pin slot 0 with pinnedPublicInputs in the --groth16-wa-vk vk.json, or add a top-level "+
-		"assert(groth16PublicInput(0) == <value>) to the method, where <value> is built from literals and readonly "+
-		"contract properties only (no method parameter, local, mutable property or other groth16PublicInput). "+
-		"Fixing only slots 1 to 4 does not count", method)
+		"public inputs 0, 2 and 3 (the SP1 program verifying-key hash, exit code and vk root) must each be fixed, "+
+		"or the verifier accepts a proof of another program, a failed run or a proof built with other recursion programs. "+
+		"For each of the three, pin the slot with pinnedPublicInputs in the --groth16-wa-vk vk.json, or add a top-level "+
+		"assert(groth16PublicInput(i) == <value>) to the method, where <value> is built from literals and readonly "+
+		"contract properties only (no method parameter, local, mutable property or other groth16PublicInput)", method)
 }
 
 // checkGroth16WAStatementBound returns one diagnostic per method that calls
-// the MSM marker without binding the statement. pinned reports whether the
-// vk.json pins slot 0 (which binds every method at once).
-func checkGroth16WAStatementBound(contract *ContractNode, pinned bool) []Diagnostic {
-	if pinned {
-		return nil
-	}
+// the MSM marker without binding the statement. pinned holds the slots the
+// vk.json pins (which binds them for every method at once).
+func checkGroth16WAStatementBound(contract *ContractNode, pinned [5]bool) []Diagnostic {
 	props := make(map[string]bool, len(contract.Properties))
 	for _, p := range contract.Properties {
 		// Only readonly properties are fixed: a mutable one can be assigned
@@ -76,53 +84,61 @@ func checkGroth16WAStatementBound(contract *ContractNode, pinned bool) []Diagnos
 		if !stmtsCallFunc(m.Body, "assertGroth16WitnessAssistedWithMSM") {
 			continue
 		}
-		bound := false
+		bound := pinned
 		for _, st := range m.Body {
-			if groth16WABindingAssert(st, props) {
-				bound = true
-				break
+			if slot, ok := groth16WABindingAssert(st, props); ok {
+				bound[slot] = true
 			}
 		}
-		if !bound {
+		if !bound[0] || !bound[2] || !bound[3] {
 			out = append(out, MakeDiagnostic(Groth16WAUnboundStatementMessage(m.Name), SeverityError, &m.SourceLocation))
 		}
 	}
 	return out
 }
 
-// groth16WABindingAssert reports whether st is assert(groth16PublicInput(0) == F)
-// (either operand order) with F fixed.
-func groth16WABindingAssert(st Statement, props map[string]bool) bool {
+// groth16WABindingAssert returns the slot K that st fixes, if st is
+// assert(groth16PublicInput(K) == F) (either operand order) with F fixed.
+func groth16WABindingAssert(st Statement, props map[string]bool) (int, bool) {
 	es, ok := st.(ExpressionStmt)
 	if !ok {
-		return false
+		return 0, false
 	}
 	call, ok := es.Expr.(CallExpr)
 	if !ok || len(call.Args) == 0 {
-		return false
+		return 0, false
 	}
 	if id, ok := call.Callee.(Identifier); !ok || id.Name != "assert" {
-		return false
+		return 0, false
 	}
 	eq, ok := call.Args[0].(BinaryExpr)
 	if !ok || (eq.Op != "===" && eq.Op != "==") {
-		return false
+		return 0, false
 	}
-	return (isGroth16ProgramKeyRead(eq.Left) && isFixedExpr(eq.Right, props)) ||
-		(isGroth16ProgramKeyRead(eq.Right) && isFixedExpr(eq.Left, props))
+	if slot, ok := groth16PublicInputSlot(eq.Left); ok && isFixedExpr(eq.Right, props) {
+		return slot, true
+	}
+	if slot, ok := groth16PublicInputSlot(eq.Right); ok && isFixedExpr(eq.Left, props) {
+		return slot, true
+	}
+	return 0, false
 }
 
-// isGroth16ProgramKeyRead: groth16PublicInput(0), 0 an integer literal.
-func isGroth16ProgramKeyRead(e Expression) bool {
+// groth16PublicInputSlot returns K if e is groth16PublicInput(K), K an integer
+// literal in [0, 4].
+func groth16PublicInputSlot(e Expression) (int, bool) {
 	call, ok := e.(CallExpr)
 	if !ok || len(call.Args) != 1 {
-		return false
+		return 0, false
 	}
 	if id, ok := call.Callee.(Identifier); !ok || id.Name != "groth16PublicInput" {
-		return false
+		return 0, false
 	}
 	lit, ok := call.Args[0].(BigIntLiteral)
-	return ok && lit.Value != nil && lit.Value.Sign() == 0
+	if !ok || lit.Value == nil || lit.Value.Sign() < 0 || lit.Value.Cmp(bigFour) > 0 {
+		return 0, false
+	}
+	return int(lit.Value.Int64()), true
 }
 
 // isFixedExpr: e depends on nothing the spender chooses (see the rule above).

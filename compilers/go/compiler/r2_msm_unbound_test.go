@@ -9,16 +9,16 @@ package compiler
 // level up). The standalone CompileGroth16WA already refused this via
 // validateGroth16PublicInputs; the contract path did not.
 //
-// User decision: compile error unless the statement is bound by
-//   - slot 0 (the program key) pinned with pinnedPublicInputs in the vk.json, or
+// User decision: compile error unless slots 0, 2 and 3 are each bound by
+//   - a pin on that slot (pinnedPublicInputs) in the vk.json, or
 //   - a TOP-LEVEL statement of that method of the exact form
-//     assert(groth16PublicInput(0) == <fixed>) (either operand
+//     assert(groth16PublicInput(i) == <fixed>) (either operand
 //     order), where <fixed> is built only from literals, readonly contract
 //     properties, operators and built-in calls over those: no method
 //     parameter, no local, no mutable property, no other groth16PublicInput.
 // `!=`, `<`, a check inside an if / loop, a conjunct of && and a private
-// helper do not count (fail closed). Any slot used to count; F-0043 narrowed
-// it to slot 0 (f0043_groth16_pub0_binding_test.go).
+// helper do not count (fail closed). Any one slot used to be enough; F-0043
+// requires slots 0, 2 and 3 (f0043_groth16_slot_binding_test.go).
 //
 // Proves: the frontend (typecheck: --source, CompileSourceToIR and so
 // runar.CompileCheck) and stack lowering (--ir) both refuse each unbound
@@ -77,24 +77,28 @@ func r2MSMRequireUnbound(t *testing.T, err error, what string) {
 	}
 }
 
-// Bodies that bind nothing. Each follows the marker.
+// r2MSMBind23 binds slots 2 and 3 to literals. The bodies below append it, so
+// that what they do with slot 0 alone decides whether they are accepted.
+const r2MSMBind23 = "\n\trunar.Assert(runar.Groth16PublicInput(2) == 0)\n\trunar.Assert(runar.Groth16PublicInput(3) == 9)"
+
+// Bodies that do not bind public input 0. Each follows the marker.
 var r2MSMUnboundBodies = map[string]string{
 	"marker_only":    "\trunar.Assert(x == 1)",
-	"param_compared": "\trunar.Assert(runar.Groth16PublicInput(0) == x)",
-	"self_compared":  "\trunar.Assert(runar.Groth16PublicInput(0) == runar.Groth16PublicInput(1))",
-	"not_equal":      "\trunar.Assert(runar.Groth16PublicInput(0) != c.Pinned)",
-	"less_than":      "\trunar.Assert(runar.Groth16PublicInput(0) < c.Pinned)",
-	"inside_if":      "\tif x > 0 {\n\t\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)\n\t}\n\trunar.Assert(x == 1)",
-	"param_in_expr":  "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned+x)",
-	"conjunct":       "\trunar.Assert(x == 1 && runar.Groth16PublicInput(0) == c.Pinned)",
+	"param_compared": "\trunar.Assert(runar.Groth16PublicInput(0) == x)" + r2MSMBind23,
+	"self_compared":  "\trunar.Assert(runar.Groth16PublicInput(0) == runar.Groth16PublicInput(1))" + r2MSMBind23,
+	"not_equal":      "\trunar.Assert(runar.Groth16PublicInput(0) != c.Pinned)" + r2MSMBind23,
+	"less_than":      "\trunar.Assert(runar.Groth16PublicInput(0) < c.Pinned)" + r2MSMBind23,
+	"inside_if":      "\tif x > 0 {\n\t\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)\n\t}\n\trunar.Assert(x == 1)" + r2MSMBind23,
+	"param_in_expr":  "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned+x)" + r2MSMBind23,
+	"conjunct":       "\trunar.Assert(x == 1 && runar.Groth16PublicInput(0) == c.Pinned)" + r2MSMBind23,
 }
 
-// Bodies that bind public input 0. Each follows the marker.
+// Bodies that bind public inputs 0, 2 and 3. Each follows the marker.
 var r2MSMBoundBodies = map[string]string{
-	"property":         "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)",
-	"property_flipped": "\trunar.Assert(c.Pinned == runar.Groth16PublicInput(0))",
-	"literal":          "\trunar.Assert(runar.Groth16PublicInput(0) == 7)\n\trunar.Assert(x == 1)",
-	"property_expr":    "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned*2+1)",
+	"property":         "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)" + r2MSMBind23,
+	"property_flipped": "\trunar.Assert(c.Pinned == runar.Groth16PublicInput(0))" + r2MSMBind23,
+	"literal":          "\trunar.Assert(runar.Groth16PublicInput(0) == 7)\n\trunar.Assert(x == 1)" + r2MSMBind23,
+	"property_expr":    "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned*2+1)" + r2MSMBind23,
 }
 
 func TestR2MSMUnbound_RefusedBySource(t *testing.T) {
@@ -123,7 +127,7 @@ func TestR2MSMUnbound_RefusedByFrontend(t *testing.T) {
 
 // TestR2MSMUnbound_TypeCheckOptions pins the frontend switch directly: the
 // same unbound contract is refused by TypeCheck and accepted by
-// TypeCheckWithOptions when the caller's vk.json pins slot 0.
+// TypeCheckWithOptions when the caller's vk.json pins slots 0, 2 and 3.
 func TestR2MSMUnbound_TypeCheckOptions(t *testing.T) {
 	path := r2MSMWriteContract(t, "UnboundTC", r2MSMUnboundBodies["marker_only"])
 	src, err := os.ReadFile(path)
@@ -141,7 +145,7 @@ func TestR2MSMUnbound_TypeCheckOptions(t *testing.T) {
 	if len(tc.Errors) == 0 || !strings.Contains(strings.Join(tc.ErrorStrings(), "\n"), r2MSMUnboundMsg) {
 		t.Fatalf("TypeCheck must refuse the unbound method; got %v", tc.ErrorStrings())
 	}
-	tc = frontend.TypeCheckWithOptions(parse(), frontend.TypeCheckOptions{Groth16WAStatementPinned: true})
+	tc = frontend.TypeCheckWithOptions(parse(), frontend.TypeCheckOptions{Groth16WAPinnedSlots: [5]bool{0: true, 2: true, 3: true}})
 	if len(tc.Errors) != 0 {
 		t.Fatalf("TypeCheckWithOptions(pinned) must accept the marker-only body; got %v", tc.ErrorStrings())
 	}
@@ -153,7 +157,7 @@ func TestR2MSMUnbound_TypeCheckOptions(t *testing.T) {
 // bound body has its property operand swapped for a method parameter.
 func TestR2MSMUnbound_RefusedByIR(t *testing.T) {
 	vkPath := sp1VKPath(t)
-	pinnedVK := writePinnedVK(t, vkPath, map[int]*big.Int{0: big.NewInt(7)})
+	pinnedVK := writePinnedVK(t, vkPath, map[int]*big.Int{0: big.NewInt(7), 2: big.NewInt(0), 3: big.NewInt(9)})
 
 	t.Run("unbound_body_from_pinned_frontend", func(t *testing.T) {
 		prog, err := CompileSourceToIR(r2MSMWriteContract(t, "IRUnbound", r2MSMUnboundBodies["marker_only"]),
@@ -200,7 +204,8 @@ func TestR2MSMUnbound_RefusedByIR(t *testing.T) {
 		flipped := false
 		for mi := range prog.Methods {
 			for bi, b := range prog.Methods[mi].Body {
-				if b.Value.Kind == "bin_op" && b.Value.Op == "===" {
+				// The first === is the slot 0 comparison; slots 2 and 3 stay bound.
+				if b.Value.Kind == "bin_op" && b.Value.Op == "===" && !flipped {
 					prog.Methods[mi].Body[bi].Value.Op = "!=="
 					flipped = true
 				}
@@ -218,7 +223,7 @@ func TestR2MSMUnbound_RefusedByIR(t *testing.T) {
 // and through an --emit-ir / --ir round trip, folding on and off.
 func TestR2MSMUnbound_BoundCompiles(t *testing.T) {
 	vkPath := sp1VKPath(t)
-	pinnedVK := writePinnedVK(t, vkPath, map[int]*big.Int{0: big.NewInt(7)})
+	pinnedVK := writePinnedVK(t, vkPath, map[int]*big.Int{0: big.NewInt(7), 2: big.NewInt(0), 3: big.NewInt(9)})
 	type tc struct {
 		body string
 		vk   string
@@ -327,8 +332,8 @@ func TestR2MSMUnbound_MutablePropertyIsNotFixed(t *testing.T) {
 		}
 	}
 	bodies := map[string]string{
-		"assigned_from_param": "\tc.Counter = x\n\trunar.Assert(runar.Groth16PublicInput(0) == c.Counter)",
-		"mutable_state_read":  "\trunar.Assert(runar.Groth16PublicInput(0) == c.Counter)\n\tc.Counter = x",
+		"assigned_from_param": "\tc.Counter = x\n\trunar.Assert(runar.Groth16PublicInput(0) == c.Counter)" + r2MSMBind23,
+		"mutable_state_read":  "\trunar.Assert(runar.Groth16PublicInput(0) == c.Counter)" + r2MSMBind23 + "\n\tc.Counter = x",
 	}
 	for name, body := range bodies {
 		name, body := name, body
@@ -338,7 +343,7 @@ func TestR2MSMUnbound_MutablePropertyIsNotFixed(t *testing.T) {
 		})
 	}
 	t.Run("readonly_control_compiles", func(t *testing.T) {
-		src := r2MSMWriteStateful(t, "MutCtl", "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)\n\tc.Counter = x")
+		src := r2MSMWriteStateful(t, "MutCtl", "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)"+r2MSMBind23+"\n\tc.Counter = x")
 		if _, err := CompileFromSource(src, CompileOptions{Groth16WAVKey: vkPath}); err != nil {
 			t.Fatalf("readonly-bound stateful method must compile: %v", err)
 		}
@@ -346,7 +351,7 @@ func TestR2MSMUnbound_MutablePropertyIsNotFixed(t *testing.T) {
 	// --ir: lower the readonly control, then retarget its load_prop to the
 	// mutable property (the frontend never sees this program).
 	t.Run("ir/load_prop_retargeted_to_mutable", func(t *testing.T) {
-		prog, err := CompileSourceToIR(r2MSMWriteStateful(t, "MutIR", "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)\n\tc.Counter = x"))
+		prog, err := CompileSourceToIR(r2MSMWriteStateful(t, "MutIR", "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)"+r2MSMBind23+"\n\tc.Counter = x"))
 		if err != nil {
 			t.Fatalf("CompileSourceToIR: %v", err)
 		}
@@ -368,7 +373,7 @@ func TestR2MSMUnbound_MutablePropertyIsNotFixed(t *testing.T) {
 	// --ir: a readonly property the IR writes. The IR validator already
 	// refuses the write itself, before the binding rule is consulted.
 	t.Run("ir/readonly_property_written", func(t *testing.T) {
-		prog, err := CompileSourceToIR(r2MSMWriteStateful(t, "MutIRW", "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)\n\tc.Counter = x"))
+		prog, err := CompileSourceToIR(r2MSMWriteStateful(t, "MutIRW", "\trunar.Assert(runar.Groth16PublicInput(0) == c.Pinned)"+r2MSMBind23+"\n\tc.Counter = x"))
 		if err != nil {
 			t.Fatalf("CompileSourceToIR: %v", err)
 		}
@@ -419,6 +424,8 @@ class PrevOut extends SmartContract {
   public verify(x: bigint) {
     assertGroth16WitnessAssistedWithMSM();
     assert(groth16PublicInput(0) == bin2num(` + call + `));
+    assert(groth16PublicInput(2) == 0n);
+    assert(groth16PublicInput(3) == 9n);
     assert(x == 1n);
   }
 }
@@ -444,10 +451,10 @@ class PrevOut extends SmartContract {
 // method, or bound inside a nested arm, is never fixed.
 func TestR2MSMUnbound_IRRebindingIsNotFixed(t *testing.T) {
 	vkPath := sp1VKPath(t)
-	pinnedVK := writePinnedVK(t, vkPath, map[int]*big.Int{0: big.NewInt(7)})
+	pinnedVK := writePinnedVK(t, vkPath, map[int]*big.Int{0: big.NewInt(7), 2: big.NewInt(0), 3: big.NewInt(9)})
 	for name, body := range map[string]string{
-		"if_arm":   "\tv := c.Pinned\n\tif x > 0 {\n\t\tv = x\n\t}\n\trunar.Assert(runar.Groth16PublicInput(0) == v)",
-		"loop_arm": "\tv := c.Pinned\n\tfor i := 0; i < 2; i++ {\n\t\tv = x\n\t}\n\trunar.Assert(runar.Groth16PublicInput(0) == v)",
+		"if_arm":   "\tv := c.Pinned\n\tif x > 0 {\n\t\tv = x\n\t}\n\trunar.Assert(runar.Groth16PublicInput(0) == v)" + r2MSMBind23,
+		"loop_arm": "\tv := c.Pinned\n\tfor i := 0; i < 2; i++ {\n\t\tv = x\n\t}\n\trunar.Assert(runar.Groth16PublicInput(0) == v)" + r2MSMBind23,
 	} {
 		name, body := name, body
 		t.Run(name, func(t *testing.T) {

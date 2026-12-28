@@ -674,7 +674,7 @@ func AssertGroth16WitnessAssisted()
 func AssertGroth16WitnessAssistedWithMSM()
 ```
 
-Marker intrinsic recognised by the compiler to start a Mode-3 witness-assisted Groth16 verifier preamble that recomputes the public-input multi-scalar multiplication on-chain, binding the proof to the five witness scalars. The method must still fix public input 0, the program verifying-key hash, with `pinnedPublicInputs` in the vk.json or a `Groth16PublicInput(0)` assertion in its body; fixing only other inputs is a compile error. Has no Go runtime effect. [bn254.go](bn254.go).
+Marker intrinsic recognised by the compiler to start a Mode-3 witness-assisted Groth16 verifier preamble that recomputes the public-input multi-scalar multiplication on-chain, binding the proof to the five witness scalars. The method must still fix public inputs 0 (program verifying-key hash), 2 (exit code) and 3 (vk root), each with `pinnedPublicInputs` in the vk.json or a `Groth16PublicInput(i)` assertion in its body; leaving one open is a compile error. See "Pinning public inputs" in [compilers/go/README.md](../../compilers/go/README.md). Has no Go runtime effect. [bn254.go](bn254.go).
 
 #### `Assert`
 
@@ -887,7 +887,7 @@ func CompileCheck(contractFile string) error
 
 Run the Rúnar frontend (parse → validate → typecheck) on a contract source file. Auto-dispatches on extension across all nine `.runar.{ts,sol,move,go,rs,py,zig,rb,java}` formats. Returns `error` on any frontend failure with a colon-joined list of issues. [compile_check.go](compile_check.go).
 
-`CompileCheck` has no vk.json. A method that calls `AssertGroth16WitnessAssistedWithMSM` and binds its statement only through `pinnedPublicInputs` in the vk.json is therefore refused here ("does not bind the proved statement"), even though the compiler accepts it with `--groth16-wa-vk` / `CompileOptions.Groth16WAVKey`. Check such a contract with `CompileCheckWithGroth16VK`.
+`CompileCheck` has no vk.json. A method that calls `AssertGroth16WitnessAssistedWithMSM` and needs `pinnedPublicInputs` in the vk.json to bind its statement is therefore refused here ("does not bind the proved statement"), even though the compiler accepts it with `--groth16-wa-vk` / `CompileOptions.Groth16WAVKey`. Check such a contract with `CompileCheckWithGroth16VK`.
 
 #### `CompileCheckWithGroth16VK`
 
@@ -895,7 +895,7 @@ Run the Rúnar frontend (parse → validate → typecheck) on a contract source 
 func CompileCheckWithGroth16VK(contractFile, vkPath string) error
 ```
 
-`CompileCheck` with the SP1-format Groth16 vk.json the contract will be compiled with. The vk.json is loaded and validated the same way `--groth16-wa-vk` loads it (an unreadable or malformed file is an error), and a `pinnedPublicInputs` entry for slot 0 counts as binding the statement of every `AssertGroth16WitnessAssistedWithMSM` method. A vk.json that does not pin slot 0 binds nothing, so a method that also binds nothing in its body is still refused. [compile_check.go](compile_check.go).
+`CompileCheck` with the SP1-format Groth16 vk.json the contract will be compiled with. The vk.json is loaded and validated the same way `--groth16-wa-vk` loads it (an unreadable or malformed file is an error), and each `pinnedPublicInputs` entry counts as fixing that slot for every `AssertGroth16WitnessAssistedWithMSM` method. Slots 0, 2 and 3 must each be fixed, by a pin or in the method body; a method that leaves one open is refused. [compile_check.go](compile_check.go).
 
 #### `ComputeNewState` / `ComputeNewStateAndDataOutputs`
 

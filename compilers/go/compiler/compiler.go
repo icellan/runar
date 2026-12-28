@@ -286,7 +286,7 @@ func buildLowerOptions(o CompileOptions) (codegen.LowerToStackOptions, error) {
 
 // typeCheckOptions builds the frontend TypeCheckOptions for o. R2-MSM-UNBOUND:
 // the typecheck refuses a method calling assertGroth16WitnessAssistedWithMSM()
-// whose statement nothing binds, and slot 0 pinned in the vk.json binds it, so
+// whose statement is not bound, and slots pinned in the vk.json help bind it, so
 // the vk.json is read here (and again by buildLowerOptions for codegen).
 func typeCheckOptions(o CompileOptions) (frontend.TypeCheckOptions, error) {
 	var tco frontend.TypeCheckOptions
@@ -295,7 +295,7 @@ func typeCheckOptions(o CompileOptions) (frontend.TypeCheckOptions, error) {
 		if err != nil {
 			return tco, fmt.Errorf("loading Groth16WAVKey %q: %w", o.Groth16WAVKey, err)
 		}
-		tco.Groth16WAStatementPinned = cfg.PinsProgramKey()
+		tco.Groth16WAPinnedSlots = cfg.PinnedSlots()
 	}
 	return tco, nil
 }

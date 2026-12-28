@@ -7596,7 +7596,7 @@ func methodUsesCheckPreimageRec(
 const groth16WARawMarkerRefusal = "assertGroth16WitnessAssisted() is refused: the raw witness-assisted Groth16 " +
 	"verifier never sees the public inputs, so it accepts an honest proof of any statement the spender " +
 	"chooses (GK-BUG-006). Call assertGroth16WitnessAssistedWithMSM() instead and bind the statement with " +
-	"pinnedPublicInputs in the vk.json or a groth16PublicInput(0) assertion in the method body"
+	"pinnedPublicInputs in the vk.json or groth16PublicInput(i) assertions in the method body, for slots 0, 2 and 3"
 
 // methodUsesGroth16WAPreamble scans a method's bindings for either
 // witness-assisted Groth16 marker call. If present, the method is emitted
@@ -7622,24 +7622,39 @@ func methodUsesGroth16WAPreambleWithMSM(bindings []ir.ANFBinding) bool {
 // (codegen does not import the frontend); the two texts must stay identical.
 func groth16WAUnboundStatementMessage(method string) string {
 	return fmt.Sprintf("method '%s' calls assertGroth16WitnessAssistedWithMSM() but does not bind the proved statement: "+
-		"public input 0, the SP1 program verifying-key hash, is the spender's choice, so the verifier would accept an honest proof of any other program. "+
-		"Pin slot 0 with pinnedPublicInputs in the --groth16-wa-vk vk.json, or add a top-level "+
-		"assert(groth16PublicInput(0) == <value>) to the method, where <value> is built from literals and readonly "+
-		"contract properties only (no method parameter, local, mutable property or other groth16PublicInput). "+
-		"Fixing only slots 1 to 4 does not count", method)
+		"public inputs 0, 2 and 3 (the SP1 program verifying-key hash, exit code and vk root) must each be fixed, "+
+		"or the verifier accepts a proof of another program, a failed run or a proof built with other recursion programs. "+
+		"For each of the three, pin the slot with pinnedPublicInputs in the --groth16-wa-vk vk.json, or add a top-level "+
+		"assert(groth16PublicInput(i) == <value>) to the method, where <value> is built from literals and readonly "+
+		"contract properties only (no method parameter, local, mutable property or other groth16PublicInput)", method)
 }
 
-// groth16WAStatementBoundInBody is the ANF form of the R2-MSM-UNBOUND body
-// rule (frontend/groth16_wa_binding.go): some TOP-LEVEL binding is an assert
-// whose value is a bin_op === / == with one operand a groth16PublicInput call
-// on a load_const 0 (pub_0, F-0043) and the other fixed. Fixed: load_const (an
-// @ref: alias is followed), load_prop of a readonly property, unary_op /
-// bin_op over fixed refs, and a call (not groth16PublicInput) with at least
+// groth16WAStatementBound is the R2-MSM-UNBOUND rule for --ir input: slots 0,
+// 2 and 3 are each pinned in the vk.json or fixed by the body (F-0043; the
+// reasons are in frontend/groth16_wa_binding.go).
+func groth16WAStatementBound(config *Groth16Config, body []ir.ANFBinding, properties []ir.ANFProperty) bool {
+	pinned := config.PinnedSlots()
+	fixed := groth16WASlotsBoundInBody(body, properties)
+	for _, slot := range []int{0, 2, 3} {
+		if !pinned[slot] && !fixed[slot] {
+			return false
+		}
+	}
+	return true
+}
+
+// groth16WASlotsBoundInBody is the ANF form of the R2-MSM-UNBOUND body rule
+// (frontend/groth16_wa_binding.go). Slot K is bound if some TOP-LEVEL binding
+// is an assert whose value is a bin_op === / == with one operand a
+// groth16PublicInput call on a load_const K and the other fixed. Fixed:
+// load_const (an @ref: alias is followed), load_prop of a readonly property,
+// unary_op / bin_op over fixed refs, and a call (not groth16PublicInput) with at least
 // one argument, all fixed. A ref that is not an earlier top-level binding of
 // this method (a parameter named directly, a branch-local) is not fixed, and
 // neither is a name the method binds more than once or inside an if / loop
-// arm (a reassigned local). Locals are bindings here, so this accepts a superset of the frontend rule.
-func groth16WAStatementBoundInBody(body []ir.ANFBinding, properties []ir.ANFProperty) bool {
+// arm (a reassigned local). Locals are bindings here, so this accepts a superset of the
+// frontend rule.
+func groth16WASlotsBoundInBody(body []ir.ANFBinding, properties []ir.ANFProperty) (bound [5]bool) {
 	props := make(map[string]bool, len(properties))
 	for _, p := range properties {
 		if p.Readonly { // a mutable property can be assigned from a parameter
@@ -7696,31 +7711,43 @@ func groth16WAStatementBoundInBody(body []ir.ANFBinding, properties []ir.ANFProp
 		}
 		return false
 	}
-	programKeyRead := func(ref string) bool {
+	// slotRead returns K if ref is groth16PublicInput(K), else -1.
+	slotRead := func(ref string) int {
 		v, ok := defs[ref]
 		if !ok || seen[ref] > 1 || v.Kind != "call" || v.Func != "groth16PublicInput" || len(v.Args) != 1 {
-			return false
+			return -1
 		}
 		idx, ok := defs[v.Args[0]]
 		if !ok || seen[v.Args[0]] > 1 || idx.Kind != "load_const" {
-			return false
+			return -1
 		}
-		if idx.ConstBigInt != nil {
-			return idx.ConstBigInt.Sign() == 0
+		var n *big.Int
+		switch {
+		case idx.ConstBigInt != nil:
+			n = idx.ConstBigInt
+		case idx.ConstInt != nil:
+			n = big.NewInt(*idx.ConstInt)
+		default:
+			return -1
 		}
-		return idx.ConstInt != nil && *idx.ConstInt == 0
+		if n.Sign() < 0 || n.Cmp(big.NewInt(4)) > 0 {
+			return -1
+		}
+		return int(n.Int64())
 	}
 	for _, b := range body {
 		if b.Value.Kind == "assert" {
 			if eq, ok := defs[b.Value.ValueRef]; ok && seen[b.Value.ValueRef] == 1 && eq.Kind == "bin_op" && (eq.Op == "===" || eq.Op == "==") {
-				if (programKeyRead(eq.Left) && fixed(eq.Right, 0)) || (programKeyRead(eq.Right) && fixed(eq.Left, 0)) {
-					return true
+				if slot := slotRead(eq.Left); slot >= 0 && fixed(eq.Right, 0) {
+					bound[slot] = true
+				} else if slot := slotRead(eq.Right); slot >= 0 && fixed(eq.Left, 0) {
+					bound[slot] = true
 				}
 			}
 		}
 		defs[b.Name] = b.Value
 	}
-	return false
+	return bound
 }
 
 // groth16WAMarkers reports which witness-assisted Groth16 markers a method
@@ -8007,7 +8034,7 @@ func lowerMethodWithPrivateMethodsAndOptions(method *ir.ANFMethod, properties []
 		}
 		// R2-MSM-UNBOUND: the --ir copy of the typecheck rule (see
 		// frontend/groth16_wa_binding.go). --ir input never runs the frontend.
-		if !opts.Groth16WAConfig.PinsProgramKey() && !groth16WAStatementBoundInBody(method.Body, properties) {
+		if !groth16WAStatementBound(opts.Groth16WAConfig, method.Body, properties) {
 			return nil, fmt.Errorf("%s", groth16WAUnboundStatementMessage(method.Name))
 		}
 		emitGroth16WAPreamble(ctx, *opts.Groth16WAConfig)

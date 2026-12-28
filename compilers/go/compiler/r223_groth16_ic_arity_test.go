@@ -146,6 +146,8 @@ type F184MSM struct {
 func (c *F184MSM) Advance(nextCounter runar.Bigint) {
 	runar.AssertGroth16WitnessAssistedWithMSM()
 	runar.Assert(runar.Groth16PublicInput(0) == c.Pinned)
+	runar.Assert(runar.Groth16PublicInput(2) == 0)
+	runar.Assert(runar.Groth16PublicInput(3) == 9)
 	c.Counter = nextCounter
 }
 `

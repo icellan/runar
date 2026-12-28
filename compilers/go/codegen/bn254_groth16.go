@@ -1981,11 +1981,12 @@ func emitWAGroth16PublicInputRangeCheck(t *BN254Tracker) {
 	}
 }
 
-// PinsProgramKey reports whether slot 0, the SP1 program verifying-key hash,
-// is pinned. No other slot says which program was proved, so a pin on slots 1
-// to 4 does not bind the statement (F-0043).
-func (c Groth16Config) PinsProgramKey() bool {
-	return c.PinnedPublicInputs[0] != nil
+// PinnedSlots reports which public-input slots are pinned.
+func (c Groth16Config) PinnedSlots() (pinned [5]bool) {
+	for i, p := range c.PinnedPublicInputs {
+		pinned[i] = p != nil
+	}
+	return pinned
 }
 
 // groth16MSMStart returns IC[0] + Σ_{pinned i} pinned_i · IC[i+1] in affine

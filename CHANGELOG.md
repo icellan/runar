@@ -14,18 +14,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluated the arguments and dropped them, and loading the emitted IR with `--ir` was refused. In an `else`
   branch it could stop the compiler with an internal codegen error. Remove the call. Constructors are not affected.
 
-### Compiler (Go): a Groth16 contract must bind the program key (F-0043)
+### Compiler (Go): a Groth16 contract must bind the program key, exit code and vk root (F-0043)
 
-- **BREAKING (Go):** a method that calls `assertGroth16WitnessAssistedWithMSM` is refused unless public input 0, the SP1
-  program verifying-key hash, is fixed: pinned in the vk.json with `pinnedPublicInputs`, or compared in a top-level
-  `assert(groth16PublicInput(0) == <literal or readonly value>)`. Fixing any one of the five inputs used to be enough.
-  The Groth16 key is shared by every SP1 program, so a contract that fixed only input 2 (the exit code) could be spent
-  with a proof of any other program that exits 0. This applies to `--source`, `--ir`, `runar.CompileCheck` and
-  `runar.CompileCheckWithGroth16VK`. Contracts that already fix input 0 compile to the same bytes. Check outputs
-  already locked by a contract that does not.
-- Input 0 alone is not enough for an SP1 proof, and the compiler does not check the rest. Also fix input 3 (the vk root;
-  without it a proof can be forged for any program and output) and input 2 (the exit code, to 0), and compare input 1
-  with the digest of the values the contract relies on. See `compilers/go/README.md`.
+- **BREAKING (Go):** a method that calls `assertGroth16WitnessAssistedWithMSM` is refused unless public inputs 0 (the
+  SP1 program verifying-key hash), 2 (the exit code) and 3 (the vk root) are each fixed: pinned in the vk.json with
+  `pinnedPublicInputs`, or compared in a top-level `assert(groth16PublicInput(i) == <literal or readonly value>)`.
+  Fixing any one of the five inputs used to be enough. With input 0 open the contract accepts a proof of any SP1
+  program, with input 2 open a run that failed, and with input 3 open a proof can be forged for any program and output.
+  This applies to `--source`, `--ir`, `runar.CompileCheck` and `runar.CompileCheckWithGroth16VK`. Contracts that already
+  fix the three inputs compile to the same bytes. Check outputs already locked by a contract that does not.
+- The compiler does not check that the values are right, and does not ask for input 1, the digest of the values the
+  program committed. Compare it with the values the contract relies on. See `compilers/go/README.md`.
+- In the Go API, `frontend.TypeCheckOptions.Groth16WAStatementPinned` is replaced by `Groth16WAPinnedSlots` and
+  `codegen.Groth16Config.HasPinnedPublicInputs` by `PinnedSlots`.
 
 ### Compilers (all seven tiers): a method cannot be named `super`
 

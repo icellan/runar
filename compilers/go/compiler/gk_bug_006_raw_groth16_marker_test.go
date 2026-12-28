@@ -89,8 +89,8 @@ func TestGKBUG006_MixedMarkersRefused_Source(t *testing.T) {
 // to ANF, the shape an --ir file carries.
 func gk006MSMProgram(t *testing.T) *ir.ANFProgram {
 	t.Helper()
-	// R2-MSM-UNBOUND: the body binds slot 0 so the frontend accepts it.
-	src := gk006WriteContract(t, "MSMOnly", "\trunar.AssertGroth16WitnessAssistedWithMSM()\n\trunar.Assert(runar.Groth16PublicInput(0) == 7)")
+	// R2-MSM-UNBOUND: the body binds slots 0, 2 and 3 so the frontend accepts it.
+	src := gk006WriteContract(t, "MSMOnly", "\trunar.AssertGroth16WitnessAssistedWithMSM()\n\trunar.Assert(runar.Groth16PublicInput(0) == 7)"+r2MSMBind23)
 	prog, err := CompileSourceToIR(src)
 	if err != nil {
 		t.Fatalf("CompileSourceToIR: %v", err)
@@ -184,6 +184,8 @@ type ` + name + ` struct {
 func (c *` + name + `) helper() {
 	runar.` + marker + `()
 	runar.Assert(runar.Groth16PublicInput(0) == 7)
+	runar.Assert(runar.Groth16PublicInput(2) == 0)
+	runar.Assert(runar.Groth16PublicInput(3) == 9)
 }
 
 func (c *` + name + `) Verify() {
