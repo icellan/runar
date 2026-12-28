@@ -652,8 +652,10 @@ export interface CompileFromANFResult {
  * ANF constant folding is NOT run here (see the note in the body);
  * `disableConstantFolding` is ignored.
  *
- * The program is held to the same rules as `loadANFFromJSON` applies to an IR
- * file, and throws with the same diagnostics (F-0090).
+ * The program is held to the rules `loadANFFromJSON` applies to an IR file, with
+ * the same diagnostics (F-0090). Of the two rules that read the JSON
+ * text, the byte limit does not apply and a fractional number is refused in
+ * other words.
  *
  * Mirrors Go's `CompileFromIR`, Rust's `compile_from_ir`, Python's
  * `compile_from_ir_bytes`, and the corresponding entry points on the Zig,
@@ -668,6 +670,12 @@ export function compileFromANF(
 ): CompileFromANFResult {
   const opts = options ?? {};
 
+  // F-0090: the loader's rules, so a program handed over as an object is
+  // refused as the same program read by loadANFFromJSON is. The nesting cap
+  // comes first because structuredClone recurses.
+  assertNestingDepth(program, InputLimits.MAX_NESTING);
+  assertNoFractions(program);
+
   // F-223: do not alias the caller's ANFProgram — constructor-arg baking
   // below writes `prop.initialValue` directly onto property objects, and
   // without a structural copy that mutates the caller's own `program`,
@@ -676,8 +684,6 @@ export function compileFromANF(
   // `initialValue`s ANF properties carry (JSON.stringify would throw).
   const anf: ANFProgram = structuredClone(program);
 
-  // F-0090: the loader's rules, so a program handed over as an object is
-  // refused exactly as the same program read by loadANFFromJSON is.
   assertRequiredIrFields(anf);
   assertNoReservedIrNames(anf);
   assertConstantsDecoded(anf);
@@ -1180,6 +1186,18 @@ function assertIrValueRules(program: ANFProgram): void {
   // N-205: F-286's verifyRabinSig key provenance, and the write rule for a
   // mutable key property (shared rule and diagnostics, 7 tiers).
   assertRabinKeyProvenance(program);
+}
+
+/** F-0090: `assertNoJsonFloats` for an object: IR has no fractional number. */
+function assertNoFractions(program: ANFProgram): void {
+  const stack: unknown[] = [program];
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (typeof v === 'number' && !Number.isInteger(v)) {
+      throw new Error(`IR validation: the program contains the number ${v}; every IR number is an integer`);
+    }
+    if (typeof v === 'object' && v !== null) for (const child of Object.values(v)) stack.push(child);
+  }
 }
 
 /**

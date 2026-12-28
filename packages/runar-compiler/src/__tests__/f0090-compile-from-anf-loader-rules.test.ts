@@ -12,8 +12,8 @@
  * every checked-in golden IR still compiles to the same bytes with the
  * program untouched.
  * Does NOT prove: anything about the exported single passes (`lowerToStack`
- * checks none of this), or the loader's rules on the JSON text (size, nesting,
- * float syntax such as `1.0`), which an object cannot break.
+ * checks none of this), or the loader's rules on the JSON text (size, float
+ * syntax such as `1.0`), which an object cannot break.
  */
 import { describe, it, expect } from 'vitest';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -102,6 +102,18 @@ const PROBES: Array<{ name: string; fixture: string; edit: Edit; want: string }>
     edit: (p) => { method(p, 'spend').body.unshift({ name: 't900', value: { kind: 'call', func: 'super', args: [] } }); },
     want: 'super() is only valid in a constructor',
   },
+  {
+    name: 'nesting past MAX_NESTING',
+    fixture: 'covenant-vault',
+    edit: (p) => {
+      let body: any[] = [];
+      for (let i = 0; i < 400; i++) {
+        body = [{ name: `t${900 + i}`, value: { kind: 'if', cond: 't0', then: body, else: [] } }];
+      }
+      method(p, 'spend').body.unshift(...body);
+    },
+    want: 'nesting',
+  },
 ];
 
 const asm = (a: unknown): any => ({
@@ -132,10 +144,23 @@ describe('F-0090: compileFromANF runs the IR loader rules', () => {
     expect(messageOf(() => compileFromANF(program))).toBe(loader);
   });
 
-  it.each([[7], [1.5], [1e30], ['100n'], ['-7n']])('refuses a load_const left in its JSON form: %s', (constant) => {
+  it.each([[7], [1e30], ['100n'], ['-7n']])('refuses a load_const left in its JSON form: %s', (constant) => {
     expect(messageOf(() => compileFromANF(asm(constant)))).toMatch(
       /^IR validation: method unlock binding t0: load_const value .* must be a bigint/,
     );
+  });
+
+  it('refuses a fractional count and an unknown kind in their own words', () => {
+    const fraction = asm(7n);
+    fraction.methods[0].body.unshift({
+      name: 't900', value: { kind: 'loop', count: 1.5, start: 0n, step: 1, iterVar: 'i', body: [] },
+    });
+    expect(messageOf(() => compileFromANF(fraction))).toBe(
+      'IR validation: the program contains the number 1.5; every IR number is an integer',
+    );
+    const kind = asm(7n);
+    kind.methods[0].body[1].value.kind = 'bogus';
+    expect(messageOf(() => compileFromANF(kind))).toContain('bogus');
   });
 
   it('refuses a property initialValue and a loop start left in their JSON form', () => {

@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### TypeScript compiler: `compileFromANF` applies the IR loader's rules (F-0090)
 
 - **BREAKING:** `compileFromANF` refuses an `ANFProgram` object that `loadANFFromJSON` refuses as a file, with the same
-  diagnostic: reserved names, malformed fields, wrong built-in argument counts, `addOutput` arity, unsatisfiable sighash
+  diagnostic: too deep nesting, reserved names, malformed fields, wrong built-in argument counts, `addOutput` arity, unsatisfiable sighash
   flags, Rabin key provenance. Before, such an object compiled to a script.
 - **BREAKING:** a constant left in its JSON form (`7`, `"100n"`) is refused; pass a `bigint`, or read the JSON with
   `loadANFFromJSON`. `"100n"` was read as hex.
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A second `==` or `!=` in one comparison: `b == d == e`. Use parentheses.
 - **BREAKING:** an operator after a `not(...)` is refused: `assert not(x) == y`, `b || not(x) == y`. Ruby reads it as
   `(!x) == y`; the compilers read it as `!(x == y)`, and on Bigints the script accepted spends that Ruby rejects. Write
-  `(not(x)) == y` or `not (x == y)`.
+  `assert((not(x)) == y)` or `assert not (x == y)`.
 - No contract in this repository uses these shapes, and accepted programs compile to the same bytes.
 
 ### SDK (TypeScript, Go, Python, Zig, Ruby, Java): RPC credentials do not go over plain http to a remote node (F-0073, X-0001)

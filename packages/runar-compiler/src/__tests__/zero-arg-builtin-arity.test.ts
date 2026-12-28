@@ -113,7 +113,7 @@ export class Probe extends SmartContract {
       expect(() => compileFromANF(withLeadingCall(func, []), {
         constructorArgs: { target: 5n },
         disableConstantFolding: true,
-      })).toThrow(`IR validation: method unlock binding t0 calls ${func}() with 0 argument(s); it takes `);
+      })).toThrow(`IR validation: method unlock binding t0 calls ${func}() with 0 argument(s); it takes ${func === 'assert' ? '1 or 2' : '1'}`);
       // F-0090: that is the IR loader's diagnostic. The R-064 guard is still
       // there for a caller of the pass itself.
       expect(() => lowerToStack(withLeadingCall(func, []))).toThrow(
