@@ -1847,9 +1847,9 @@ call spending the continuation the previous broadcast created is validated too.
 ### The opt-out, and how it is governed
 
 `NewAlwaysAckMockProvider(network)`, `DisableBroadcastValidation()` and
-`EnableBroadcastValidation(false)` restore the old behaviour. Every `_test.go`
-that uses one must have an entry in **`always_ack_allowlist.json`** with a file,
-a reason and a category; `always_ack_allowlist_test.go` fails CI on unlisted
+`EnableBroadcastValidation(false)` restore the old behaviour. Every file
+that uses one, directly or through a helper, must have an entry in
+**`always_ack_allowlist.json`** with a file, a reason and a category; `always_ack_allowlist_test.go` fails CI on unlisted
 usage **and** on stale entries, so the list can only shrink.
 
 Fund-path tests with a real `LocalSigner` and a real compiled contract are **not
