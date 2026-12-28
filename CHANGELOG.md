@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### SDKs (Go, Java, Zig): a one-byte inscription field is pushed as `01 <byte>` (F-0060)
+
+- **BREAKING (Go, Java, Zig):** the inscription envelope builder writes a one-byte content type or data value in
+  `0x01..0x10` or `0x81` as `01 <byte>`. It used to write the opcode (`OP_1`..`OP_16`, `OP_1NEGATE`), while TypeScript,
+  Rust, Python and Ruby wrote `01 <byte>`. The locking script of such an inscription changes, and so does its script hash.
+  No other length changes.
+- Every SDK still reads both forms. To spend an output made with the old form, load the contract from the output's own
+  script instead of building the envelope again.
+
 ### SDKs (Python, Ruby, Java): a wrong-typed envelope field is refused, not converted (F-0061)
 
 - **BREAKING (Python):** `SignedEnvelope.from_dict` no longer calls `int()` on `nonce` and `expiresAt`, and

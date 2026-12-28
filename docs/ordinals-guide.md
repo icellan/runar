@@ -20,6 +20,8 @@ OP_ENDIF
 
 The `OP_FALSE OP_IF ... OP_ENDIF` block is never executed — the `OP_FALSE` causes the `OP_IF` to skip. The data is preserved on-chain in the output's locking script, visible to indexers.
 
+All seven SDKs push a one-byte content type or data value as `01 <byte>`, never as `OP_1`..`OP_16` or `OP_1NEGATE`. They read both forms, because the Go, Java and Zig SDKs used to write the opcode.
+
 ### Script Structure in Rúnar
 
 Rúnar places the inscription envelope **after** the compiled contract code and **before** any state data:

@@ -117,8 +117,8 @@ def _read_push_data(script_hex: str, offset: int) -> Optional[tuple[str, int]]:
 
     elif 0x51 <= opcode <= 0x60 or opcode == 0x4F:
         # OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
-        # The Go, Java and Zig builders emit this MINIMALDATA form for those
-        # values (F-0060), so every reader must accept it.
+        # The Go, Java and Zig builders used to write this MINIMALDATA form
+        # (F-0060), so every reader must accept it.
         b = 0x81 if opcode == 0x4F else opcode - 0x50
         return f'{b:02x}', 2
 

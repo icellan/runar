@@ -103,8 +103,8 @@ module Runar
           ['', 2]
         elsif (opcode >= 0x51 && opcode <= 0x60) || opcode == 0x4F
           # OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
-          # The Go, Java and Zig builders emit this MINIMALDATA form for
-          # those values (F-0060), so every reader must accept it.
+          # The Go, Java and Zig builders used to write this MINIMALDATA form
+          # (F-0060), so every reader must accept it.
           [format('%02x', opcode == 0x4F ? 0x81 : opcode - 0x50), 2]
         elsif opcode >= 0x01 && opcode <= 0x4B
           data_len = opcode * 2

@@ -14,8 +14,8 @@ import (
 // Proves: empty data, empty content type, both empty, and data lengths at
 // each push-opcode boundary (1, 75, 76, 255, 256, 65535, 65536 bytes) are
 // found, parsed back and stripped, also when embedded between other opcodes.
-// Does not prove: 1-byte payloads 0x01..0x10 / 0x81, which this tier builds
-// as OP_1..OP_16 / OP_1NEGATE (F-0060, a separate item); the 1-byte case here
+// Does not prove: 1-byte payloads 0x01..0x10 / 0x81 (F-0060, a separate
+// item); the 1-byte case here
 // uses 0xff / 0xab, which are pushed directly. Builder bytes are unchanged.
 
 func f0059RoundTrip(t *testing.T, contentType, data string) {

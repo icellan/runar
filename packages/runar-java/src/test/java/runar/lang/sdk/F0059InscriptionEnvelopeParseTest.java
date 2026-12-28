@@ -19,8 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * back, also when the envelope is embedded between other opcodes; scripts
  * without an envelope, truncated envelopes and non-hex input give null.
  *
- * <p>Does not prove: 1-byte payloads 0x01..0x10 / 0x81, which this tier builds
- * as OP_1..OP_16 / OP_1NEGATE (F-0060, a separate item); the 1-byte case here
+ * <p>Does not prove: 1-byte payloads 0x01..0x10 / 0x81 (F-0060, a separate
+ * item); the 1-byte case here
  * uses 0xff / 0xab. Does not wire the reader into {@code fromUtxo} and adds no
  * strip helper. Builder bytes are unchanged.
  */

@@ -58,17 +58,6 @@ func hexToUtf8(h string) string {
 	return string(b)
 }
 
-// encodePushDataOrd encodes push data for inscription envelopes. This is
-// identical in semantics to EncodePushData in sdk_state.go but kept as a
-// separate unexported helper to mirror the TypeScript envelope module's
-// local encodePushData.
-func encodePushDataOrd(dataHex string) string {
-	if len(dataHex) == 0 {
-		return "00" // OP_0
-	}
-	return EncodePushData(dataHex)
-}
-
 // ---------------------------------------------------------------------------
 // Build
 // ---------------------------------------------------------------------------
@@ -78,17 +67,21 @@ func encodePushDataOrd(dataHex string) string {
 // contentType is the MIME type (e.g. "image/png", "application/bsv-20").
 // data is the hex-encoded inscription content.
 // Returns the hex string of the full envelope script fragment.
+//
+// A 1-byte field is pushed as `01 <byte>`, not as OP_1..OP_16 / OP_1NEGATE, in
+// all seven SDKs (F-0060). The OP_IF branch is never executed, so the
+// MINIMALDATA rule does not apply to it.
 func BuildInscriptionEnvelope(contentType, data string) string {
 	contentTypeHex := utf8ToHex(contentType)
 
 	// OP_FALSE (00) OP_IF (63) PUSH "ord" (03 6f7264) OP_1 (51)
 	hex := "006303" + "6f7264" + "51"
 	// PUSH content-type
-	hex += encodePushDataOrd(contentTypeHex)
+	hex += encodePushDataState(contentTypeHex)
 	// OP_0 (00) -- content delimiter
 	hex += "00"
 	// PUSH data
-	hex += encodePushDataOrd(data)
+	hex += encodePushDataState(data)
 	// OP_ENDIF (68)
 	hex += "68"
 
@@ -115,8 +108,8 @@ func readPushData(scriptHex string, offset int) (data string, bytesRead int, ok 
 		return "", 2, true
 	} else if (opcode >= 0x51 && opcode <= 0x60) || opcode == 0x4f {
 		// OP_1..OP_16 / OP_1NEGATE push the 1-byte value 0x01..0x10 / 0x81.
-		// BuildInscriptionEnvelope emits this MINIMALDATA form for those
-		// values (F-0060), so the reader must accept it.
+		// The Go, Java and Zig builders used to write this MINIMALDATA form
+		// (F-0060), so the reader must accept it.
 		if opcode == 0x4f {
 			return "81", 2, true
 		}
