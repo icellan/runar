@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (all seven tiers): `gcd` aborts instead of returning a wrong value (F-0049)
+
+- **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** the script of `gcd(a, b)` runs 256 Euclid rounds and then dropped
+  the last remainder without checking it. Operands that need more rounds gave a value that is not the gcd: `gcd(F259, F258)`
+  of two consecutive Fibonacci numbers of about 180 bits gave 2 instead of 1. The script now fails for such operands. If
+  one operand is below 2^177, 256 rounds are always enough. Every contract that calls `gcd` compiles to a new script, one
+  byte longer per call. Check outputs already locked by a contract that calls `gcd` on larger operands: a spender who
+  chooses them can make it return a wrong value.
+- A spending path that needs `gcd` on operands past the bound cannot be spent. Bound the operands before you lock funds.
+- The off-chain `gcd` of the TS, Go (`GcdBig`), Python, Ruby and Java packages, the interpreter of `TestContract` and the
+  SDK ANF interpreters of those languages now throw for such operands. The Rust and Zig ones take 64-bit operands only and
+  are not affected.
+
 ### Compilers (all seven tiers): `super(...)` only in a constructor
 
 - **TS, Go, Rust, Python, Zig, Ruby, Java:** `super(...)` in a method is a compile error on every source format

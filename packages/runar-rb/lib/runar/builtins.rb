@@ -639,8 +639,8 @@ module Runar
       x
     end
 
-    # The script unrolls exactly 256 Euclid steps and returns the partial
-    # remainder when they are not enough (N-030).
+    # The script unrolls exactly 256 Euclid steps and aborts when they do not
+    # reach a zero remainder (N-030, F-0049).
     def gcd(a, b)
       a = a.abs
       b = b.abs
@@ -649,6 +649,8 @@ module Runar
 
         a, b = b, a % b
       end
+      raise ArgumentError, 'gcd: operands need more than 256 Euclid rounds' unless b.zero?
+
       a
     end
 

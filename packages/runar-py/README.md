@@ -999,7 +999,7 @@ BIP-143 preimage field extractors — pull individual fields out of a `SigHashPr
 
 #### `gcd(a: int, b: int) -> int`
 
-Greatest common divisor.
+Greatest common divisor. Raises `ValueError` when the operands need more than 256 Euclid rounds, where the compiled script aborts.
 
 #### `hash160(data: bytes) -> bytes` / `hash256` / `sha256` / `ripemd160`
 

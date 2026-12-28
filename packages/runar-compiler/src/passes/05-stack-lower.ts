@@ -6491,7 +6491,7 @@ class LoweringContext {
 
   /**
    * Lower gcd(a, b) — Euclidean algorithm.
-   * Bounded to 256 iterations.
+   * Bounded to 256 iterations; aborts when they do not reach b == 0 (F-0049).
    * Algorithm: while (b != 0) { temp = b; b = a % b; a = temp; } return a;
    */
   private lowerGcd(
@@ -6535,8 +6535,10 @@ class LoweringContext {
         else: undefined,
       });
     }
-    // Stack: result 0 (or result if b was already 0)
-    this.emitOp({ op: 'drop' }); // drop the 0
+    // Stack: a b. b != 0 means 256 rounds were not enough, and a is a partial
+    // remainder, not the gcd: abort (F-0049).
+    this.emitOp({ op: 'opcode', code: 'OP_NOT' });    // a (b==0)
+    this.emitOp({ op: 'opcode', code: 'OP_VERIFY' }); // a
 
     this.stackMap.push(bindingName);
     this.trackDepth();

@@ -1802,7 +1802,14 @@ public final class AnfInterpreter {
                 }
                 return v.sqrt();
             }
-            case "gcd":        return MockCrypto.gcd(toBigInt(args.get(0)), toBigInt(args.get(1)));
+            case "gcd": {
+                // The script aborts past 256 Euclid rounds (F-0049).
+                try {
+                    return MockCrypto.gcd(toBigInt(args.get(0)), toBigInt(args.get(1)));
+                } catch (ArithmeticException e) {
+                    throw new InterpreterException(e.getMessage());
+                }
+            }
             case "divmod": {
                 BigInteger b = toBigInt(args.get(1));
                 if (b.signum() == 0) throw new InterpreterException("divmod: division by zero");

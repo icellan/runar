@@ -5352,7 +5352,10 @@ module RunarCompiler::Codegen
         ] })
       end
 
-      emit_op({ op: "drop" })
+      # Stack: a b. b != 0 means 256 rounds were not enough, and a is a
+      # partial remainder, not the gcd: abort (F-0049).
+      emit_opcode("OP_NOT")
+      emit_opcode("OP_VERIFY")
 
       @sm.push(binding_name)
       _track_depth

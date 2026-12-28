@@ -1646,11 +1646,15 @@ func anfEvalCall(funcName string, args []interface{}, realCrypto *RealCryptoCtx,
 		return new(big.Int).Sqrt(v)
 
 	case "gcd":
-		// The script unrolls exactly 256 Euclid steps (N-030).
+		// The script unrolls exactly 256 Euclid steps and aborts when they do
+		// not reach a zero remainder (N-030, F-0049).
 		a := new(big.Int).Abs(anfToBigInt(args[0]))
 		b := new(big.Int).Abs(anfToBigInt(args[1]))
 		for i := 0; i < 256 && b.Sign() != 0; i++ {
 			a, b = b, new(big.Int).Rem(a, b)
+		}
+		if b.Sign() != 0 {
+			panic(&ScriptOpcodeError{Opcode: "gcd", Message: "operands need more than 256 Euclid rounds"})
 		}
 		return a
 

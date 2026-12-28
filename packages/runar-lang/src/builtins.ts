@@ -376,7 +376,9 @@ export function sqrt(_n: bigint): bigint {
 }
 
 /**
- * Greatest common divisor via Euclidean algorithm (bounded iterations).
+ * Greatest common divisor via Euclidean algorithm, bounded to 256 rounds. The
+ * script aborts when the operands need more; every pair of which one operand is
+ * below 2^177 fits (F-0049).
  */
 export function gcd(_a: bigint, _b: bigint): bigint {
   return compilerStub('gcd');

@@ -622,14 +622,17 @@ public final class MockCrypto {
     }
 
     public static BigInteger gcd(BigInteger a, BigInteger b) {
-        // The compiled script unrolls exactly 256 Euclid steps and returns the
-        // partial remainder when they are not enough (N-030).
+        // The compiled script unrolls exactly 256 Euclid steps and aborts when
+        // they do not reach a zero remainder (N-030, F-0049).
         BigInteger x = a.abs();
         BigInteger y = b.abs();
         for (int i = 0; i < 256 && y.signum() != 0; i++) {
             BigInteger t = y;
             y = x.mod(y);
             x = t;
+        }
+        if (y.signum() != 0) {
+            throw new ArithmeticException("gcd: operands need more than 256 Euclid rounds");
         }
         return x;
     }

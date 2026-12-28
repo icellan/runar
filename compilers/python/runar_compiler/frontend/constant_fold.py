@@ -29,8 +29,7 @@ from runar_compiler.ir.unknown_anf_kind_error import UnknownANFKindError
 POW_FOLD_EXPONENT_LIMIT = 32
 
 # Unroll count of the emitted gcd loop (codegen/stack.py). Past it the script
-# returns a partial value, not the mathematical one, so the folder declines
-# there (N-029). log2 is exact for every n > 0 since N-103.
+# aborts (F-0049), so the folder declines there (N-029). log2 is exact for every n > 0 since N-103.
 GCD_FOLD_ITERATIONS = 256
 
 
@@ -330,7 +329,7 @@ def _eval_builtin_call(func_name: str, args: list[ConstValue]) -> ConstValue | N
             return None
         a, b = abs(int_args[0]), abs(int_args[1])
         # The script runs at most GCD_FOLD_ITERATIONS Euclid steps; if that is
-        # not enough it returns a partial remainder. Decline there (N-029).
+        # not enough it aborts (F-0049). Decline, so the abort survives (N-029).
         for _ in range(GCD_FOLD_ITERATIONS):
             if b == 0:
                 break

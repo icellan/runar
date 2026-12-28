@@ -24,8 +24,7 @@ type ConstEnv = HashMap<String, ConstValue>;
 const POW_FOLD_EXPONENT_LIMIT: u32 = 32;
 
 /// Unroll count of the emitted `gcd` loop (`codegen/stack.rs`). Past it the
-/// script returns a partial value, not the mathematical one, so the folder
-/// declines there (N-029). `log2` is exact for every n > 0 since N-103.
+/// script aborts (F-0049), so the folder declines there (N-029). `log2` is exact for every n > 0 since N-103.
 const GCD_FOLD_ITERATIONS: usize = 256;
 
 fn env_clone(env: &ConstEnv) -> ConstEnv {
@@ -303,7 +302,7 @@ fn eval_builtin_call(func_name: &str, args: &[&ConstValue]) -> Option<ConstValue
             let mut b = int_args[1].abs();
             // The script runs at most GCD_FOLD_ITERATIONS Euclid steps
             // (`codegen/stack.rs` gcd lowering); if that is not enough it
-            // returns a partial remainder, not the gcd. Decline there (N-029).
+            // aborts (F-0049). Decline, so the abort survives (N-029).
             let mut i = 0;
             while i < GCD_FOLD_ITERATIONS && !b.is_zero() {
                 let t = b.clone();

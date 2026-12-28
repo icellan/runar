@@ -22,8 +22,7 @@ module RunarCompiler
       POW_FOLD_EXPONENT_LIMIT = 32
 
       # Unroll count of the emitted gcd loop (codegen/stack.rb). Past it the
-      # script returns a partial value, not the mathematical one, so the folder
-      # declines there (N-029). log2 is exact for every n > 0 since N-103.
+      # script aborts (F-0049), so the folder declines there (N-029). log2 is exact for every n > 0 since N-103.
       GCD_FOLD_ITERATIONS = 256
 
       # -----------------------------------------------------------------
@@ -267,7 +266,7 @@ module RunarCompiler
           return nil unless int_args.size == 2
           a, b = int_args[0].abs, int_args[1].abs
           # The script runs at most GCD_FOLD_ITERATIONS Euclid steps; if that
-          # is not enough it returns a partial remainder. Decline (N-029).
+          # is not enough it aborts (F-0049). Decline, so the abort survives (N-029).
           GCD_FOLD_ITERATIONS.times do
             break if b == 0
             a, b = b, a % b

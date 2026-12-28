@@ -40,8 +40,8 @@ const POW_EXPONENT_LIMIT = 32n;
 
 /**
  * Unroll count of the emitted `gcd` loop (`passes/05-stack-lower.ts#lowerGcd`).
- * Past it the script returns a partial value, not the mathematical one, so the
- * folder declines there and leaves the script to compute it (N-029). `log2` is
+ * Past it the script aborts (F-0049), so the folder declines there and leaves
+ * the abort to the script (N-029). `log2` is
  * exact for every n > 0 since N-103 and needs no such bound.
  */
 const GCD_ITERATIONS = 256;
@@ -240,7 +240,7 @@ function evalBuiltinCall(func: string, args: ConstValue[]): ConstValue | null {
       let a = bigintArgs[0]! < 0n ? -bigintArgs[0]! : bigintArgs[0]!;
       let b = bigintArgs[1]! < 0n ? -bigintArgs[1]! : bigintArgs[1]!;
       // The script runs at most GCD_ITERATIONS Euclid steps; if that is not
-      // enough it returns a partial remainder. Decline there (N-029).
+      // enough it aborts (F-0049). Decline, so the abort survives (N-029).
       for (let i = 0; i < GCD_ITERATIONS && b !== 0n; i++) { const t = b; b = a % b; a = t; }
       if (b !== 0n) return null;
       return a;

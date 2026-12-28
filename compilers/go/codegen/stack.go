@@ -6972,6 +6972,7 @@ func (ctx *loweringContext) lowerSqrt(bindingName string, args []string, binding
 }
 
 // lowerGcd lowers gcd(a, b) — Euclidean algorithm, bounded to 256 iterations.
+// The script aborts when they do not reach b == 0 (F-0049).
 // Algorithm: while (b != 0) { temp = b; b = a % b; a = temp; } return a;
 func (ctx *loweringContext) lowerGcd(bindingName string, args []string, bindingIndex int, lastUses map[string]int) {
 	if len(args) < 2 {
@@ -7010,8 +7011,10 @@ func (ctx *loweringContext) lowerGcd(bindingName string, args []string, bindingI
 			},
 		})
 	}
-	// Stack: result 0 (or result if b was already 0)
-	ctx.emitOp(StackOp{Op: "drop"}) // drop the 0
+	// Stack: a b. b != 0 means 256 rounds were not enough, and a is a partial
+	// remainder, not the gcd: abort (F-0049).
+	ctx.emitOp(StackOp{Op: "opcode", Code: "OP_NOT"})    // a (b==0)
+	ctx.emitOp(StackOp{Op: "opcode", Code: "OP_VERIFY"}) // a
 
 	ctx.sm.push(bindingName)
 	ctx.trackDepth()

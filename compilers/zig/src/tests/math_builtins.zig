@@ -192,6 +192,9 @@ test "math builtin gcd lowers to OP_MOD" {
     const hex = try compileBuiltinCheck("        runar.assert(runar.gcd(a, b) == self.threshold);");
     defer std.testing.allocator.free(hex);
     try expectOpcode(hex, "97");
+    // F-0049: the last round (OP_IF OP_TUCK OP_MOD OP_ENDIF) is followed by
+    // OP_NOT OP_VERIFY, which aborts unless the last remainder is zero.
+    try std.testing.expect(std.mem.indexOf(u8, hex, "637d97689169") != null);
 }
 
 // E14 — divmod

@@ -829,7 +829,7 @@ BuiltinFunction_Math
     | 'mulDiv'             /* mulDiv(a: bigint, b: bigint, c: bigint): bigint -- (a * b) / c */
     | 'percentOf'          /* percentOf(amount: bigint, bps: bigint): bigint -- (amount * bps) / 10000 */
     | 'sqrt'               /* sqrt(n: bigint): bigint -- integer square root */
-    | 'gcd'                /* gcd(a: bigint, b: bigint): bigint -- greatest common divisor */
+    | 'gcd'                /* gcd(a: bigint, b: bigint): bigint -- greatest common divisor; operands that need more than 256 Euclid rounds fail the script */
     | 'divmod'             /* divmod(a: bigint, b: bigint): bigint -- quotient */
     | 'log2'               /* log2(n: bigint): bigint -- exact floor(log2(n)) for every n > 0; n <= 0 fails the script */
     ;

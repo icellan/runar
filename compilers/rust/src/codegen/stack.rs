@@ -8320,6 +8320,7 @@ impl LoweringContext {
 
     /// gcd(a, b): Euclidean algorithm, 256 iterations with conditional OP_IF.
     /// Each iteration: if b != 0 then (b, a % b) else (a, 0)
+    /// The script aborts when 256 iterations do not reach b == 0 (F-0049).
     fn lower_gcd(
         &mut self,
         binding_name: &str,
@@ -8372,9 +8373,10 @@ impl LoweringContext {
             });
         }
 
-        // Stack: a b (where b should be 0)
-        // Drop b, keep a (the GCD)
-        self.emit_op(StackOp::Drop);
+        // Stack: a b. b != 0 means 256 rounds were not enough, and a is a
+        // partial remainder, not the gcd: abort (F-0049).
+        self.emit_op(StackOp::Opcode("OP_NOT".to_string()));    // a (b==0)
+        self.emit_op(StackOp::Opcode("OP_VERIFY".to_string())); // a
 
         self.sm.push(binding_name);
         self.track_depth();

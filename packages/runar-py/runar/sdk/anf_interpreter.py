@@ -1736,11 +1736,14 @@ def _eval_call(
         return x
     if func == 'gcd':
         a, b = abs(_to_int(args[0])), abs(_to_int(args[1]))
-        # The script unrolls exactly 256 Euclid steps (N-030).
+        # The script unrolls exactly 256 Euclid steps and aborts when they do
+        # not reach a zero remainder (N-030, F-0049).
         for _ in range(256):
             if not b:
                 break
             a, b = b, a % b
+        if b:
+            raise ValueError('gcd: operands need more than 256 Euclid rounds')
         return a
     if func == 'divmod':
         return _abort_div(_to_int(args[0]), _to_int(args[1]), 'divmod')

@@ -197,7 +197,7 @@ Supported lengths: 0-16 have direct tuple definitions. Lengths >16 use a recursi
 | `mulDiv` | `(a: bigint, b: bigint, c: bigint) => bigint` | Multiply then divide: (a * b) / c |
 | `percentOf` | `(amount: bigint, bps: bigint) => bigint` | Percentage in basis points: (amount * bps) / 10000 |
 | `sqrt` | `(n: bigint) => bigint` | Integer square root |
-| `gcd` | `(a: bigint, b: bigint) => bigint` | Greatest common divisor |
+| `gcd` | `(a: bigint, b: bigint) => bigint` | Greatest common divisor; the script aborts when the operands need more than 256 Euclid rounds (never if one is below 2^177) |
 | `divmod` | `(a: bigint, b: bigint) => bigint` | Division returning quotient |
 | `log2` | `(n: bigint) => bigint` | Exact floor(log2(n)) for every n > 0; n <= 0 fails the script |
 | `bool` | `(n: bigint) => boolean` | Convert integer to boolean (0 is false, non-zero is true) |

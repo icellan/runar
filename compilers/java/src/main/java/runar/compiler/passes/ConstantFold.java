@@ -472,8 +472,7 @@ public final class ConstantFold {
 
     /**
      * Unroll count of the emitted {@code gcd} loop ({@link StackLower}). Past
-     * it the script returns a partial value, not the mathematical one, so the
-     * folder declines there (N-029). {@code log2} is exact for every n > 0
+     * it the script aborts (F-0049), so the folder declines there (N-029). {@code log2} is exact for every n > 0
      * since N-103.
      */
     private static final int GCD_FOLD_ITERATIONS = 256;
@@ -564,8 +563,8 @@ public final class ConstantFold {
             case "gcd": {
                 if (ints.size() != 2) return null;
                 // The script runs at most GCD_FOLD_ITERATIONS Euclid steps; if
-                // that is not enough it returns a partial remainder, not the
-                // gcd. Decline there (N-029).
+                // that is not enough it aborts (F-0049). Decline, so the abort
+                // survives (N-029).
                 BigInteger a = ints.get(0).abs(), b = ints.get(1).abs();
                 for (int i = 0; i < GCD_FOLD_ITERATIONS && b.signum() != 0; i++) {
                     BigInteger t = b;

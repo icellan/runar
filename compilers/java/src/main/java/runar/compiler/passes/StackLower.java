@@ -3908,7 +3908,7 @@ public final class StackLower {
         // gcd(a, b): Euclidean algorithm, bounded to 256 iterations.
         // Mirrors lowerGcd in Go. Both operands forced to absolute value
         // first; each iteration: OP_DUP OP_0NOTEQUAL IF { OP_TUCK OP_MOD }
-        // Final OP_DROP removes the trailing zero.
+        // Final OP_NOT OP_VERIFY aborts unless the last remainder is 0 (F-0049).
         // ------------------------------------------------------------------
         void lowerGcd(String bindingName, List<String> args, int idx,
                       Map<String, Integer> lastUses) {
@@ -3938,7 +3938,10 @@ public final class StackLower {
                 thenOps.add(new OpcodeOp("OP_MOD"));   // b (a%b)
                 emitOp(new IfOp(thenOps));
             }
-            emitOp(new DropOp()); // drop the trailing 0
+            // Stack: a b. b != 0 means 256 rounds were not enough, and a is a
+            // partial remainder, not the gcd: abort (F-0049).
+            emitOp(new OpcodeOp("OP_NOT"));     // a (b==0)
+            emitOp(new OpcodeOp("OP_VERIFY"));  // a
 
             sm.push(bindingName);
             trackDepth();

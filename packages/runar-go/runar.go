@@ -1428,9 +1428,9 @@ func Gcd(a, b int64) int64 {
 
 // GcdBig computes the greatest common divisor in arbitrary precision, as the
 // compiled script does: exactly 256 unrolled Euclid steps on |a|, |b|. When
-// those are not enough (operands beyond ~2^177) the script returns the partial
-// remainder, not the gcd, and so does this (N-030). Any int64 pair needs far
-// fewer steps, so Gcd is the true gcd.
+// those do not reach a zero remainder (possible only when both operands are
+// beyond ~2^177) the script aborts, and this panics (N-030, F-0049). Any int64
+// pair needs far fewer steps.
 func GcdBig(a, b *big.Int) *big.Int {
 	x, y := new(big.Int), new(big.Int)
 	if a != nil {
@@ -1441,6 +1441,9 @@ func GcdBig(a, b *big.Int) *big.Int {
 	}
 	for i := 0; i < 256 && y.Sign() != 0; i++ {
 		x, y = y, new(big.Int).Rem(x, y)
+	}
+	if y.Sign() != 0 {
+		panic("gcd: operands need more than 256 Euclid rounds")
 	}
 	return x
 }

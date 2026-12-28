@@ -377,7 +377,8 @@ const CORRECT_ARITY_FINGERPRINTS: &[(&str, usize, usize, u64)] = &[
     ("pow", 2, 173, 0x902ca0077020ccea),
     ("mulDiv", 3, 8, 0x005f3b4b6679f2ff),
     ("percentOf", 2, 7, 0x1500fd62d3a9851e),
-    ("gcd", 2, 777, 0x5377409bb251c204),
+    // F-0049: 777 -> 778 top-level ops; the final OP_DROP became OP_NOT OP_VERIFY.
+    ("gcd", 2, 778, 0x5f9fa1ada8aadd30),
     ("divmod", 2, 10, 0x574b420e0160789c),
     // W1: 4 -> 6 top-level ops. The zero-pad (push 0x00, OP_CAT) before
     // OP_BIN2NUM, so the unsigned 32-bit nVersion field is not read as a

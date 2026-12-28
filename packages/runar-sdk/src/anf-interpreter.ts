@@ -1449,8 +1449,10 @@ function evalCall(
       let b = toBigInt(args[1]);
       if (a < 0n) a = -a;
       if (b < 0n) b = -b;
-      // The script unrolls exactly 256 Euclid steps (N-030).
+      // The script unrolls exactly 256 Euclid steps and aborts when they do
+      // not reach a zero remainder (N-030, F-0049).
       for (let i = 0; i < 256 && b !== 0n; i++) { const t = b; b = a % b; a = t; }
+      if (b !== 0n) throw new Error('gcd: operands need more than 256 Euclid rounds');
       return a;
     }
     case 'divmod': {

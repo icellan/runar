@@ -761,13 +761,15 @@ def sqrt(n: int) -> int:
     return x
 
 def gcd(a: int, b: int) -> int:
-    # The script unrolls exactly 256 Euclid steps and returns the partial
-    # remainder when they are not enough (N-030).
+    # The script unrolls exactly 256 Euclid steps and aborts when they do not
+    # reach a zero remainder (N-030, F-0049).
     a, b = abs(a), abs(b)
     for _ in range(256):
         if not b:
             break
         a, b = b, a % b
+    if b:
+        raise ValueError('gcd: operands need more than 256 Euclid rounds')
     return a
 
 def divmod_(a: int, b: int) -> int:

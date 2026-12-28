@@ -17,8 +17,9 @@
  *                     abort for n <= 0; the folder now folds exactly and
  *                     declines n <= 0.)
  *   gcd(a, b)         the script unrolls 256 Euclid steps. Past 256 steps it
- *                     returns the partial remainder, not the gcd:
- *                     gcd(F300, F299) is 701408733 on-chain, folded to 1.
+ *                     returned the partial remainder, not the gcd:
+ *                     gcd(F300, F299) was 701408733 on-chain, folded to 1.
+ *                     (F-0049 since made the script abort there.)
  *
  * So the default fold-ON compile and the fold-OFF compile of the same source
  * accepted MUTUALLY EXCLUSIVE witnesses. The fix makes the folder decline
@@ -94,9 +95,10 @@ const EDGE: Case[] = [
   // gcd: consecutive Fibonacci numbers are Euclid's worst case.
   // gcd(F258, F257) needs exactly 256 steps (the unroll): exact.
   { fn: 'gcd', args: [fib(258), fib(257)], expect: 1n },
-  // gcd(F259, F258) needs 257: the script stops one step short.
-  { fn: 'gcd', args: [fib(259), fib(258)], expect: 2n },
-  { fn: 'gcd', args: [fib(300), fib(299)], expect: 701408733n },
+  // gcd(F259, F258) needs 257: the script aborts (F-0049; it used to return
+  // the partial remainders 2 and 701408733, which these rows used to pin).
+  { fn: 'gcd', args: [fib(259), fib(258)], expect: 'abort' },
+  { fn: 'gcd', args: [fib(300), fib(299)], expect: 'abort' },
   // zero divisors and negatives the folder must decline / match.
   { fn: 'mulDiv', args: [0n, 5n, 0n], expect: 'abort' },
   { fn: 'divmod', args: [0n, 0n], expect: 'abort' },

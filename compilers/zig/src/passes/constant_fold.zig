@@ -28,8 +28,7 @@ const Allocator = std.mem.Allocator;
 const pow_fold_exponent_limit: u32 = 32;
 
 /// Unroll count of the emitted `gcd` loop (`passes/stack_lower.zig`). Past it
-/// the script returns a partial value, not the mathematical one, so the folder
-/// declines there (N-029). `log2` is exact for every n > 0 since N-103.
+/// the script aborts (F-0049), so the folder declines there (N-029). `log2` is exact for every n > 0 since N-103.
 const gcd_fold_iterations: usize = 256;
 const ConstValue = types.ConstValue;
 const ANFValue = types.ANFValue;
@@ -444,8 +443,8 @@ fn evalBuiltinCall(
             b.abs();
 
             // The script runs at most gcd_fold_iterations Euclid steps; if
-            // that is not enough it returns a partial remainder, not the gcd.
-            // Decline there (N-029).
+            // that is not enough it aborts (F-0049). Decline, so the abort
+            // survives (N-029).
             var step: usize = 0;
             while (step < gcd_fold_iterations and !const_arith.isZero(b)) : (step += 1) {
                 var r = try const_arith.remTrunc(allocator, a, b);
@@ -1276,7 +1275,7 @@ test "fold builtin log2(1024) = 10" {
 // N-029: every folded value must be what the emitted script computes.
 // clamp lowers to `<v> <lo> OP_MAX <hi> OP_MIN` = min(max(v, lo), hi), which
 // differs from max(lo, min(v, hi)) once lo > hi; gcd unrolls 256 Euclid steps,
-// so past those the script returns a partial value and the folder must decline.
+// so past those the script aborts (F-0049) and the folder must decline.
 // log2 is exact for every n > 0 since N-103 and aborts for n <= 0, so the
 // folder folds every positive operand and declines the rest. Expected values were executed on @bsv/sdk
 // Spend.validate by

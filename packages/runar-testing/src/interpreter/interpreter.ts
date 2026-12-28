@@ -1343,13 +1343,14 @@ export class RunarInterpreter {
         a = a < 0n ? -a : a;
         b = b < 0n ? -b : b;
         // The compiled script unrolls exactly 256 Euclid steps
-        // (`05-stack-lower.ts#lowerGcd`) and returns `a` after them, which is
-        // a partial remainder, not the gcd, when 256 are not enough (N-029).
+        // (`05-stack-lower.ts#lowerGcd`) and aborts when they do not reach a
+        // zero remainder (N-029, F-0049).
         for (let i = 0; i < 256 && b !== 0n; i++) {
           const temp = b;
           b = a % b;
           a = temp;
         }
+        if (b !== 0n) throw new Error('gcd: operands need more than 256 Euclid rounds');
         return { kind: 'bigint', value: a };
       }
 

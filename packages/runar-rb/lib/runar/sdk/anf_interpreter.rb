@@ -1219,12 +1219,15 @@ module Runar
         when 'gcd'
           a = to_int(args[0]).abs
           b = to_int(args[1]).abs
-          # The script unrolls exactly 256 Euclid steps (N-030).
+          # The script unrolls exactly 256 Euclid steps and aborts when they
+          # do not reach a zero remainder (N-030, F-0049).
           256.times do
             break if b.zero?
 
             a, b = b, a % b
           end
+          raise 'gcd: operands need more than 256 Euclid rounds' unless b.zero?
+
           a
 
         when 'divmod'

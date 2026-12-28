@@ -6247,7 +6247,10 @@ class _LoweringContext:
                 ],
             ))
 
-        self.emit_op(StackOp(op="drop"))
+        # Stack: a b. b != 0 means 256 rounds were not enough, and a is a
+        # partial remainder, not the gcd: abort (F-0049).
+        self.emit_op(StackOp(op="opcode", code="OP_NOT"))
+        self.emit_op(StackOp(op="opcode", code="OP_VERIFY"))
 
         self.sm.push(binding_name)
         self._track_depth()

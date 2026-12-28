@@ -1008,7 +1008,7 @@ Decode state values from a hex-encoded data section (the bytes after `OP_RETURN`
 
 #### `Divmod` / `Gcd` / `GcdBig` / `Log2` / `Log2Big`
 
-Builtin math helpers; map to compiler intrinsics. [runar.go](runar.go).
+Builtin math helpers; map to compiler intrinsics. `GcdBig` panics when the operands need more than 256 Euclid rounds, where the compiled script aborts. [runar.go](runar.go).
 
 #### `EcAdd` / `EcMul` / `EcMulGen` / `EcNegate` / `EcOnCurve` / `EcModReduce` / `EcEncodeCompressed` / `EcMakePoint` / `EcPointX` / `EcPointY`
 

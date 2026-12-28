@@ -4337,7 +4337,10 @@ const LowerCtx = struct {
             try self.emitOp(.op_mod);
             try self.closeIfOp();
         }
-        try self.emitOp(.op_drop);
+        // Stack: a b. b != 0 means 256 rounds were not enough, and a is a
+        // partial remainder, not the gcd: abort (F-0049).
+        try self.emitOp(.op_not);
+        try self.emitOp(.op_verify);
         try self.stack.push(self.allocator, bind_name);
         self.trackDepth();
     }

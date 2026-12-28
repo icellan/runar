@@ -379,13 +379,14 @@ export function sqrt(n: bigint): bigint {
 export function gcd(a: bigint, b: bigint): bigint {
   let x = a < 0n ? -a : a;
   let y = b < 0n ? -b : b;
-  // The compiled script unrolls exactly 256 Euclid steps and returns the
-  // partial remainder when they are not enough (N-030).
+  // The compiled script unrolls exactly 256 Euclid steps and aborts when they
+  // do not reach a zero remainder (N-030, F-0049).
   for (let i = 0; i < 256 && y !== 0n; i++) {
     const t = y;
     y = x % y;
     x = t;
   }
+  if (y !== 0n) throw new Error('gcd: operands need more than 256 Euclid rounds');
   return x;
 }
 

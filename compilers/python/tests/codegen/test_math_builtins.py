@@ -134,7 +134,7 @@ _OP_COUNTS = [
     ("mulDiv",     3,    8),
     ("percentOf",  2,    7),
     ("sqrt",       1,   10),  # R-169: 2 -> 10 top-level ops (two domain guards ahead of the unchanged OP_DUP + if)
-    ("gcd",        2,  777),
+    ("gcd",        2,  778),  # F-0049: 777 -> 778; the final OP_DROP became OP_NOT OP_VERIFY
     ("divmod",     2,   10),
     ("log2",       1,   44),  # N-103 (R86, 2026-10-21): 386 -> 44; the 64-iteration halving loop (capped at 64) became the exact encoding read
 ]
@@ -375,10 +375,11 @@ def test_sqrt_runs_256_min_clamped_newton_rounds_under_if_guard():
 
 # -- gcd -------------------------------------------------------------------
 
-def test_gcd_unrolls_256_euclid_iterations_with_drop_tail():
+def test_gcd_unrolls_256_euclid_iterations_with_zero_remainder_check():
     ops = _unlock_ops("gcd", 2)
-    # Trailing op is drop (discards the now-zero second value).
-    assert ops[-1].op == "drop"
+    # Trailing ops abort unless the last remainder is zero (F-0049).
+    assert _is_opcode(ops[-2], "OP_NOT")
+    assert _is_opcode(ops[-1], "OP_VERIFY")
 
     # 256 unrolled iterations, each emitting DUP + 0NOTEQUAL + IF{TUCK, MOD}.
     if_blocks = [op for op in ops if op.op == "if"]

@@ -13,8 +13,9 @@
 //     tier folded the true floor(log2 n). (N-103 since made the script exact
 //     for every n > 0 and abort for n <= 0: every tier now folds every
 //     positive operand exactly and declines n <= 0.)
-//   - gcd unrolls 256 Euclid steps and returns a partial remainder when more
-//     are needed. Every tier folded the true gcd.
+//   - gcd unrolls 256 Euclid steps and returned a partial remainder when more
+//     are needed. Every tier folded the true gcd. (F-0049 since made the
+//     script abort there.)
 //
 // Every tier must now fold the in-domain calls below to the same value and
 // DECLINE the out-of-domain ones, leaving the script fragment in the compared
@@ -47,7 +48,7 @@ export class FoldBuiltinScriptParity extends SmartContract {
       370959230771131880927453318055001997489772178180790104n,
       229265413057075367692743352179590077832064383222590237n,
     );
-    // gcd(F259, F258) takes 257 — no tier may fold it.
+    // gcd(F259, F258) takes 257: the script aborts (F-0049) — no tier may fold it.
     const gcdOut: bigint = gcd(
       600224643828207248620196670234592075321836561403380341n,
       370959230771131880927453318055001997489772178180790104n,
