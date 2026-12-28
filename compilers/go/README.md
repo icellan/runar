@@ -286,7 +286,13 @@ next to the output digest:
   and any output. The right value is the constant `VK_ROOT()` of the
   `SP1VerifierGroth16.sol` of your SP1 version; for v6.0.0 it is
   `0x008cd56e10c2fe24795cff1e1d1f40d3a324528d315674da45d26afb376e8670`
-  (`succinctlabs/sp1-contracts`, `contracts/src/v6.0.0`).
+  (`succinctlabs/sp1-contracts`, `contracts/src/v6.0.0`). Put it in the vk.json
+  or in the source, not in a constructor argument: it belongs to the SP1
+  version, not to a deployment, and a typo in an argument locks that output for
+  good. In Go source it does not fit `runar.Bigint`, so write it as
+  `runar.Bin2Num(runar.ByteString("\x70\x86..."))`, least significant byte
+  first; `integration/go/contracts/StatelessGroth16WA.runar.go` has the full
+  constant.
 
 The compiler checks that the three slots are fixed, not that the values are
 right. Two slots are left to you:

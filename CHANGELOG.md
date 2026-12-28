@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This applies to `--source`, `--ir`, `runar.CompileCheck` and `runar.CompileCheckWithGroth16VK`. Contracts that already
   fix the three inputs compile to the same bytes. Check outputs already locked by a contract that does not.
 - The compiler does not check that the values are right, and does not ask for input 1, the digest of the values the
-  program committed. Compare it with the values the contract relies on. See `compilers/go/README.md`.
+  program committed. Compare it with the values the contract relies on. Write the vk root of your SP1 version as a constant in the
+  vk.json or the source; a wrong value locks the output. See `compilers/go/README.md`.
 - In the Go API, `frontend.TypeCheckOptions.Groth16WAStatementPinned` is replaced by `Groth16WAPinnedSlots` and
   `codegen.Groth16Config.HasPinnedPublicInputs` by `PinnedSlots`.
 

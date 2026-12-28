@@ -26,12 +26,6 @@ type RollupGroth16WAMSM struct {
 	// 0) every accepted proof must be about.
 	ProgramVKeyHash runar.Bigint `runar:"readonly"`
 
-	// VkRoot is the constant VK_ROOT() of the SP1VerifierGroth16.sol that
-	// belongs to the vk.json this contract is compiled with. For SP1 v6.0.0:
-	// 0x008cd56e10c2fe24795cff1e1d1f40d3a324528d315674da45d26afb376e8670
-	// (succinctlabs/sp1-contracts, contracts/src/v6.0.0).
-	VkRoot runar.Bigint `runar:"readonly"`
-
 	// StateRoot and BlockNumber mirror the RollupGroth16WA shape so the
 	// same deployment / advance flow is exercised.
 	StateRoot   runar.ByteString
@@ -47,7 +41,12 @@ func (c *RollupGroth16WAMSM) AdvanceState(newStateRoot runar.ByteString, newBloc
 	runar.AssertGroth16WitnessAssistedWithMSM()
 	runar.Assert(runar.Groth16PublicInput(0) == c.ProgramVKeyHash)
 	runar.Assert(runar.Groth16PublicInput(2) == 0)
-	runar.Assert(runar.Groth16PublicInput(3) == c.VkRoot)
+	// The vk root of SP1 v6.0.0, VK_ROOT() in contracts/src/v6.0.0/SP1VerifierGroth16.sol
+	// of succinctlabs/sp1-contracts, least significant byte first:
+	// 0x008cd56e10c2fe24795cff1e1d1f40d3a324528d315674da45d26afb376e8670.
+	// It belongs to the vk.json: another SP1 version needs another constant.
+	// A byte string, because a number this large does not fit runar.Bigint.
+	runar.Assert(runar.Groth16PublicInput(3) == runar.Bin2Num(runar.ByteString("\x70\x86\x6e\x37\xfb\x6a\xd2\x45\xda\x74\x56\x31\x8d\x52\x24\xa3\xd3\x40\x1f\x1d\x1e\xff\x5c\x79\x24\xfe\xc2\x10\x6e\xd5\x8c\x00")))
 
 	runar.Assert(newBlockNumber == c.BlockNumber+1)
 

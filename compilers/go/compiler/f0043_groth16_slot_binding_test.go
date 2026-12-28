@@ -19,16 +19,20 @@ package compiler
 // misses one of the three slots, and accept the three slots however they are
 // split between pins and asserts; StatelessGroth16WA, executed, refuses a
 // valid proof that differs only in pub_0, only in pub_2 or only in pub_3.
-// Does not prove: that the bound values are the right ones, or that pub_1 (the
+// The vk root compiled into the two integration contracts is SP1's VK_ROOT.
+// Does not prove: that a user contract binds the right values, or that pub_1 (the
 // digest of the committed values) is tied to anything; both are the author's
 // job. No proof built with a foreign vk root is run: the proofs here come from
 // a synthetic key whose exponents are known.
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -201,6 +205,55 @@ func TestGroth16WAMSM_F0043_AcceptsSlots023(t *testing.T) {
 	}
 }
 
+// TestGroth16WAMSM_F0043_ContractsCarrySP1VKRoot: the integration contracts fix
+// slot 3 to a byte string. A wrong byte there would lock every output for good,
+// so the compiled constant is compared with VK_ROOT() as SP1 publishes it
+// (succinctlabs/sp1-contracts, contracts/src/v6.0.0/SP1VerifierGroth16.sol)
+// and with slot 3 of the SP1 fixture.
+func TestGroth16WAMSM_F0043_ContractsCarrySP1VKRoot(t *testing.T) {
+	const vkRoot = "008cd56e10c2fe24795cff1e1d1f40d3a324528d315674da45d26afb376e8670"
+	want, ok := new(big.Int).SetString(vkRoot, 16)
+	if !ok {
+		t.Fatal("bad VK_ROOT literal")
+	}
+	if fixture := sp1PublicInputs(t)[3]; fixture.Cmp(want) != 0 {
+		t.Fatalf("fixture slot 3 is %s, VK_ROOT is %s", fixture, want)
+	}
+	for _, name := range []string{"StatelessGroth16WA", "RollupGroth16WAMSM"} {
+		name := name
+		t.Run(name, func(t *testing.T) {
+			src, err := filepath.Abs(filepath.Join("..", "..", "..", "integration", "go", "contracts", name+".runar.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, noFold := range []bool{false, true} {
+				art, err := CompileFromSource(src, CompileOptions{Groth16WAVKey: sp1VKPath(t), DisableConstantFolding: noFold})
+				if err != nil {
+					t.Fatalf("compile: %v", err)
+				}
+				for _, p := range art.ABI.Constructor.Params {
+					if strings.EqualFold(p.Name, "vkRoot") {
+						t.Fatal("the vk root is a constructor arg; a typo in it locks the output")
+					}
+				}
+				// <32 bytes> OP_BIN2NUM OP_NUMEQUALVERIFY
+				found := regexp.MustCompile("20([0-9a-f]{64})819d").FindAllStringSubmatch(art.Script, -1)
+				if len(found) != 1 {
+					t.Fatalf("want one 32-byte constant compared as a number, found %d", len(found))
+				}
+				le, err := hex.DecodeString(found[0][1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				slices.Reverse(le) // script numbers are little-endian
+				if got := new(big.Int).SetBytes(le); got.Cmp(want) != 0 {
+					t.Fatalf("compiled vk root is %064x, want %s", got, vkRoot)
+				}
+			}
+		})
+	}
+}
+
 // TestGroth16WAMSM_F0043_StatelessContractRefusesOtherStatement runs the
 // integration contract against valid proofs that each change one input.
 func TestGroth16WAMSM_F0043_StatelessContractRefusesOtherStatement(t *testing.T) {
@@ -212,7 +265,7 @@ func TestGroth16WAMSM_F0043_StatelessContractRefusesOtherStatement(t *testing.T)
 	}
 	art, err := CompileFromSource(src, CompileOptions{
 		Groth16WAVKey:   s.vkPath,
-		ConstructorArgs: map[string]interface{}{"programVKeyHash": honest[0], "vkRoot": honest[3]},
+		ConstructorArgs: map[string]interface{}{"programVKeyHash": honest[0]},
 	})
 	if err != nil {
 		t.Fatalf("compile: %v", err)
