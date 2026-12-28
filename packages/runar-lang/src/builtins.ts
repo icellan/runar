@@ -1056,6 +1056,10 @@ export function bn254FieldNeg(_a: bigint): bigint {
 
 /**
  * BN254 G1 point addition.
+ *
+ * The point at infinity O is 64 zero bytes: `P + O` is `P`, and `P + (-P)` is
+ * O. There is no on-curve check on the operands; use {@link bn254G1OnCurve} on
+ * a point that the spender supplies.
  */
 export function bn254G1Add(_p1: Point, _p2: Point): Point {
   return compilerStub('bn254G1Add');
@@ -1063,6 +1067,10 @@ export function bn254G1Add(_p1: Point, _p2: Point): Point {
 
 /**
  * BN254 G1 scalar multiplication.
+ *
+ * The script fails unless the point is on the curve or is the point at
+ * infinity O (64 zero bytes). The scalar is reduced modulo the curve order;
+ * `0 * P` and `k * O` are O.
  */
 export function bn254G1ScalarMul(_p: Point, _s: bigint): Point {
   return compilerStub('bn254G1ScalarMul');

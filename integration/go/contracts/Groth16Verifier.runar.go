@@ -97,9 +97,9 @@ type Groth16Verifier struct {
 	// zeroed). It is fixed at deployment. A spender-supplied value would let
 	// a valid proof of any other statement unlock the output.
 	//
-	// It MUST be non-zero mod r. With 0 or a multiple of r, PublicInput * IC1
-	// is the point at infinity, which the script rejects, so the output is
-	// permanently unspendable. Nothing checks this at deployment.
+	// It is reduced mod r. With 0 or a multiple of r, PublicInput * IC1 is the
+	// point at infinity and the prepared input is IC0, so the output accepts a
+	// proof of the public input 0.
 	PublicInput runar.Bigint `runar:"readonly"`
 }
 

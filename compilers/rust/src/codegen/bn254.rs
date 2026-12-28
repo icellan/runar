@@ -740,8 +740,9 @@ pub(crate) fn bn254_g1_infinity_flag(t: &mut BN254Tracker) {
 /// Fermat gives inv(0) = 0, and bn254_g1_affine_add returns (-(px+qx), -py) --
 /// ON the curve and NOT P + Q, so assert(bn254G1OnCurve(r)) cannot catch it.
 /// Fail closed instead. The condition is (py + qy mod p != 0) OR (px == qx),
-/// so general addition, doubling, P == -Q and all-zero operands keep their
-/// answers. Builtin entry point only: the Groth16 MSM path keeps its bytes.
+/// so general addition, doubling and P == -Q keep their answers. O + Q and
+/// Q + O pass too (y == 0 only at O) and bn254_g1_save_identity_sum answers
+/// them. Builtin entry point only: the Groth16 MSM path keeps its bytes.
 ///
 /// Byte-identical to `bn254G1OmegaCollisionVerify` in compilers/go/codegen/bn254.go.
 pub(crate) fn bn254_g1_omega_collision_verify(t: &mut BN254Tracker) {
@@ -773,6 +774,72 @@ pub(crate) fn bn254_g1_mask_infinity(t: &mut BN254Tracker) {
     t.to_top("_notinf");
     t.raw_block(&["ry", "_notinf"], Some("ry"), |e| {
         e(StackOp::Opcode("OP_MUL".into()));
+    });
+}
+
+/// F-0084: the point at infinity as an OPERAND of the bn254G1Add builtin.
+/// Reads px/py/qx/qy WITHOUT consuming them. Runs after the infinity flag and
+/// before the affine add, which consumes them.
+///
+/// O is the all-zero blob, and this codegen produces it itself (P + (-P), and
+/// bn254G1ScalarMul for k = 0 mod r). The unified slope has no case for it: O + Q
+/// gave a point that is not on the curve. The coordinates of O are 0, so when an
+/// operand is O the plain integer sum (px + qx, py + qy) IS the other operand,
+/// already in [0, p); O + O gives O.
+///
+/// _bothfin = (px OR py) AND (qx OR qy); _idx and _idy hold that sum if
+/// _bothfin is 0, else 0; _notinf is ANDed with _bothfin, so the infinity mask
+/// drops the slope result and exactly one term is nonzero.
+///
+/// Builtin entry point only: the Groth16 MSM path keeps its bytes.
+/// Byte-identical to `bn254G1SaveIdentitySum` in compilers/go/codegen/bn254.go.
+pub(crate) fn bn254_g1_save_identity_sum(t: &mut BN254Tracker) {
+    t.copy_to_top("px", "_id_px");
+    t.copy_to_top("py", "_id_py");
+    t.raw_block(&["_id_px", "_id_py"], Some("_pfin"), |e| {
+        e(StackOp::Opcode("OP_BOOLOR".into()));
+    });
+    t.copy_to_top("qx", "_id_qx");
+    t.copy_to_top("qy", "_id_qy");
+    t.raw_block(&["_id_qx", "_id_qy"], Some("_qfin"), |e| {
+        e(StackOp::Opcode("OP_BOOLOR".into()));
+    });
+    t.raw_block(&["_pfin", "_qfin"], Some("_bothfin"), |e| {
+        e(StackOp::Opcode("OP_BOOLAND".into()));
+    });
+    for (p_name, q_name, result_name) in [("px", "qx", "_idx"), ("py", "qy", "_idy")] {
+        t.copy_to_top(p_name, "_id_p");
+        t.copy_to_top(q_name, "_id_q");
+        t.raw_block(&["_id_p", "_id_q"], Some("_id_sum"), |e| {
+            e(StackOp::Opcode("OP_ADD".into()));
+        });
+        t.copy_to_top("_bothfin", "_id_bf");
+        t.raw_block(&["_id_sum", "_id_bf"], Some(result_name), |e| {
+            e(StackOp::Opcode("OP_NOT".into()));
+            e(StackOp::Opcode("OP_MUL".into()));
+        });
+    }
+    t.to_top("_notinf");
+    t.to_top("_bothfin");
+    t.raw_block(&["_notinf", "_bothfin"], Some("_notinf"), |e| {
+        e(StackOp::Opcode("OP_BOOLAND".into()));
+    });
+}
+
+/// Adds the values the identity sum saved to rx and ry, consuming them. Runs
+/// after the infinity mask. No reduction: one term of each sum is 0 and the other
+/// is in [0, p). Byte-identical to `bn254G1AddIdentitySum` in
+/// compilers/go/codegen/bn254.go.
+pub(crate) fn bn254_g1_add_identity_sum(t: &mut BN254Tracker) {
+    t.to_top("rx");
+    t.to_top("_idx");
+    t.raw_block(&["rx", "_idx"], Some("rx"), |e| {
+        e(StackOp::Opcode("OP_ADD".into()));
+    });
+    t.to_top("ry");
+    t.to_top("_idy");
+    t.raw_block(&["ry", "_idy"], Some("ry"), |e| {
+        e(StackOp::Opcode("OP_ADD".into()));
     });
 }
 
@@ -1260,7 +1327,46 @@ fn bn254_emit_coord_canon_verify(t: &mut BN254Tracker, x_name: &str, y_name: &st
     });
 }
 
-/// emit_bn254_g1_add: adds two BN254 G1 points.
+/// F-0063, the BN254 twin of the R-157 gate on ecMul: the base point of the
+/// scalar ladder must be ON the curve or be the all-zero O. ABORTS otherwise.
+/// Reads both coordinates WITHOUT consuming them.
+///
+/// The ladder computes ((k mod r) + 3r)*P, and +3r is a no-op only when ord(P)
+/// divides r. An off-curve P lies on another curve y^2 = x^3 + b', so the ladder
+/// returned a different point, and for P = (x, 0) it returned O for every k. O is
+/// exempt because the builtins produce it and it is not on the curve; k*O is O.
+///
+/// The caller checks first that x and y are in [0, p), so x == 0 AND y == 0 is
+/// exactly the all-zero blob.
+/// Byte-identical to `bn254EmitPointGate` in compilers/go/codegen/bn254.go.
+fn bn254_emit_point_gate(t: &mut BN254Tracker, x_name: &str, y_name: &str) {
+    // lhs = y^2
+    t.copy_to_top(y_name, "_pg_y");
+    bn254_field_sqr(t, "_pg_y", "_pg_y2");
+    // rhs = x^3 + 3
+    t.copy_to_top(x_name, "_pg_x");
+    bn254_field_sqr(t, "_pg_x", "_pg_x2");
+    t.copy_to_top(x_name, "_pg_xc");
+    bn254_field_mul(t, "_pg_x2", "_pg_xc", "_pg_x3");
+    t.push_int("_pg_three", 3);
+    bn254_field_add(t, "_pg_x3", "_pg_three", "_pg_rhs");
+    t.raw_block(&["_pg_y2", "_pg_rhs"], Some("_pg_on"), |e| {
+        e(StackOp::Opcode("OP_NUMEQUAL".into()));
+    });
+    // isO = NOT (x OR y)
+    t.copy_to_top(x_name, "_pg_xz");
+    t.copy_to_top(y_name, "_pg_yz");
+    t.raw_block(&["_pg_xz", "_pg_yz"], Some("_pg_isO"), |e| {
+        e(StackOp::Opcode("OP_BOOLOR".into()));
+        e(StackOp::Opcode("OP_NOT".into()));
+    });
+    t.raw_block(&["_pg_on", "_pg_isO"], None, |e| {
+        e(StackOp::Opcode("OP_BOOLOR".into()));
+        e(StackOp::Opcode("OP_VERIFY".into()));
+    });
+}
+
+/// emit_bn254_g1_add: adds two BN254 G1 points. The all-zero O is the identity.
 /// Stack in: [point_a, point_b] (b on top)
 /// Stack out: [result_point]
 pub fn emit_bn254_g1_add(emit: &mut dyn FnMut(StackOp)) {
@@ -1276,8 +1382,11 @@ pub fn emit_bn254_g1_add(emit: &mut dyn FnMut(StackOp)) {
     // The flag must be computed BEFORE the add: bn254_g1_affine_add consumes
     // px/py/qx/qy.
     bn254_g1_infinity_flag(&mut t);
+    // F-0084: an operand that is O gives the other operand.
+    bn254_g1_save_identity_sum(&mut t);
     bn254_g1_affine_add(&mut t);
     bn254_g1_mask_infinity(&mut t);
+    bn254_g1_add_identity_sum(&mut t);
     bn254_compose_point(&mut t, "rx", "ry", "_result");
     t.pop_prime_cache();
 }
@@ -1315,6 +1424,8 @@ fn bn254_emit_scalar_reduce(t: &mut BN254Tracker, k_name: &str, result_name: &st
 /// Stack in: [point, scalar] (scalar on top)
 /// Stack out: [result_point]
 ///
+/// ABORTS unless the point is on the curve or is the all-zero O.
+///
 /// Uses 255-iteration double-and-add with Jacobian coordinates.
 /// k' = k + 3*r guarantees bit 255 is set (r is the curve order).
 pub fn emit_bn254_g1_scalar_mul(emit: &mut dyn FnMut(StackOp)) {
@@ -1324,6 +1435,8 @@ pub fn emit_bn254_g1_scalar_mul(emit: &mut dyn FnMut(StackOp)) {
     bn254_decompose_point(&mut t, "_pt", "ax", "ay");
     // R-141: the ladder's base point must be canonical.
     bn254_emit_coord_canon_verify(&mut t, "ax", "ay");
+    // F-0063: it must also be on the curve, or be O.
+    bn254_emit_point_gate(&mut t, "ax", "ay");
 
     // Reduce first: the +3r trick below is only sound for k in [0, r-1], and
     // the scalar is caller input.
@@ -1514,8 +1627,12 @@ mod tests {
     /// 42_910 ops / 134_245 bytes -> 42_921 ops / 134_321 bytes; the new digest
     /// was produced by Go and independently reproduced, byte for byte, by the
     /// TypeScript, Python and Ruby tiers before it was written down here.
+    /// F-0063 moved it again: the ladder now aborts unless its base point is on the
+    /// curve or is the all-zero O. 42_921 ops / 134_321 bytes -> 42_966 ops /
+    /// 134_366 bytes; produced by Go and reproduced, byte for byte, by the
+    /// TypeScript, Python, Ruby and Rust tiers before it was written down here.
     const BN254_SCALAR_MUL_SHA256: &str =
-        "a80bb1910366d399b7d6a6a35f7c8b51678d3655bf6008a6744b57aa2bded02c";
+        "fd00f677d36b8e6baec32eead60ff747c6a9baf5866d1f6ffd182b88654d5afd";
 
     /// r, spelled out here rather than taken from the module so this test
     /// module compiles unchanged against the pre-fix source when reproducing

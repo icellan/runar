@@ -22,7 +22,7 @@ import (
 // What this proves: the bn254G1Add builtin ABORTS on the omega collision
 // (both partners, for two different P) instead of returning a value, and every
 // legitimate case -- general addition, doubling, P + (-P) -> all-zero O, and
-// all-zero operands -- still runs to completion with its previous answer.
+// all-zero operands -- returns the true sum.
 // What it does not prove: anything about the Groth16 MSM accumulator, which
 // shares bn254G1AffineAdd behind its own guard (gk_bug_007_msm_add_collision_test.go).
 
@@ -110,6 +110,11 @@ func TestBN254G1Add_OmegaCollisionAborts(t *testing.T) {
 		{"G+G=2G", gx, gy, gx, gy, x2, y2},
 		{"G+(-G)=O", gx, gy, gx, neg(gy), zx, zy},
 		{"2G+(-2G)=O", x2, y2, x2, neg(y2), zx, zy},
+		// F-0084: all-zero operands. py + qy != 0 or px == qx, so the omega
+		// gate must not fire, and the answer is the other operand.
+		{"O+G=G", zx, zy, gx, gy, gx, gy},
+		{"G+O=G", gx, gy, zx, zy, gx, gy},
+		{"O+O=O", zx, zy, zx, zy, zx, zy},
 	}
 	for _, tc := range legit {
 		tc := tc
@@ -117,22 +122,6 @@ func TestBN254G1Add_OmegaCollisionAborts(t *testing.T) {
 			if err := runG1Add(t, tc.ax, tc.ay, tc.bx, tc.by,
 				pushPoint(tc.xR, tc.yR), opcode("OP_EQUALVERIFY"), opcode("OP_1")); err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
-			}
-		})
-	}
-	// All-zero operands: py + qy != 0 or px == qx, so the gate must not fire.
-	for _, tc := range []struct {
-		name           string
-		ax, ay, bx, by *big.Int
-	}{
-		{"O+G", zx, zy, gx, gy},
-		{"G+O", gx, gy, zx, zy},
-		{"O+O", zx, zy, zx, zy},
-	} {
-		tc := tc
-		t.Run("runs/"+tc.name, func(t *testing.T) {
-			if err := runG1Add(t, tc.ax, tc.ay, tc.bx, tc.by, opcode("OP_DROP"), opcode("OP_1")); err != nil {
-				t.Fatalf("%s: the omega gate must not fire: %v", tc.name, err)
 			}
 		})
 	}

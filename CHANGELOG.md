@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compilers (TS, Go, Rust, Python, Zig, Ruby): BN254 point builtins (F-0063, F-0084)
+
+- **BREAKING:** `bn254G1ScalarMul` accepted a point that is not on the curve and returned a different point. For a point
+  `(x, 0)` it returned the point at infinity for every scalar, so a signature check like `s*G == R + e*P` passed without
+  the private key if the spender chose `P`. The script now fails unless the point is on the curve or is the point at
+  infinity (64 zero bytes). The Go `Bn254G1ScalarMul`, `Bn254G1ScalarMulP` and `Bn254G1ScalarMulBigP` panic for the same
+  points, and for a point of the wrong length or with a coordinate that is not below the field prime.
+- `bn254G1Add` returned a wrong point, not on the curve, when one operand was the point at infinity. It now returns the
+  other operand, as the Go off-chain version already did. The builtins produce the point at infinity themselves, for
+  `P + (-P)` and for a scalar that is 0 modulo the curve order, so an honest spend could be refused.
+- `bn254G1Add` and `bn254G1Negate` still do not check that their operands are on the curve. Use `bn254G1OnCurve` on a
+  point that the spender supplies.
+- Contracts that call these builtins compile to a new script, 45 bytes more per `bn254G1ScalarMul` call and 40 per
+  `bn254G1Add` call before the peephole optimizer. Check outputs already locked by a contract that multiplies a point the
+  spender chooses without `bn254G1OnCurve` on it. The Groth16 verifiers made by `groth16-wa` and
+  `assertGroth16WitnessAssistedWithMSM` do not use these builtins, and their scripts did not change. The Java compiler
+  still refuses these builtins.
+
 ### Compilers (all seven tiers): EC encode and coordinate builtins refuse a coordinate `>= p` (F-0044)
 
 - **BREAKING (TS, Go, Rust, Python, Zig, Ruby, Java):** `ecPointX`, `ecPointY`, `ecEncodeCompressed`,

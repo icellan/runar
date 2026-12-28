@@ -306,6 +306,9 @@ const FAMILIES = [
   // F-091: the G1 ADD surface, which neither probe above reaches. Its
   // execution leg is the describe block at the bottom of this file.
   { file: 'GoOnlyBn254G1Add.runar.ts', family: 'BN254 G1 add', builtin: 'bn254G1Add' },
+  // F-0063: the G1 scalar multiplication. Its execution leg is the F-0063
+  // describe block below.
+  { file: 'GoOnlyBn254G1ScalarMul.runar.ts', family: 'BN254 G1 scalar mul', builtin: 'bn254G1ScalarMul' },
   // F-092: every non-Go tier refuses this one on source; its `--ir` leg — where
   // the Python port used to compile it with 7 of 8 root limbs dropped — is the
   // describe block below.
@@ -465,8 +468,8 @@ describe('F-092: merkleRootPoseidon2KB via --ir — refuse, or match Go byte for
  * ABORTS inside the builtin (an OP_VERIFY failure, not a mismatch on the final
  * equality) whatever `expected` the spender supplies — including the old wrong
  * answer and the true sum from an independent chord/tangent reference below —
- * while general addition, doubling and P + (-P) -> all-zero O are ACCEPTED
- * against that same reference. What it does not prove: anything about the
+ * while general addition, doubling, P + (-P) -> all-zero O and an O operand
+ * (F-0084) are ACCEPTED against that same reference. What it does not prove: anything about the
  * Groth16 MSM path, which shares the affine adder and is deliberately left
  * unchanged; nor about tiers that refuse the probe (Java), which the parity
  * leg above already scores.
@@ -559,6 +562,13 @@ describe('F-091: bn254G1Add omega-partner pair — executed on @bsv/sdk Spend', 
         ['G+(-G)=O', G, neg(G)],
         ['2G+(-2G)=O', G2, neg(G2)],
         ['3G+G', G3, G],
+        // F-0084: O as an operand. Each tier used to answer O + Q with a point
+        // that is not on the curve; the answer is the other operand.
+        ['O+G=G', null, G],
+        ['G+O=G', G, null],
+        ['O+3G=3G', null, G3],
+        ['(-G)+O=-G', neg(G), null],
+        ['O+O=O', null, null],
       ];
       for (const [name, a, b] of accepted) {
         const r = spend(lock, a, b, add(a, b));
@@ -578,6 +588,95 @@ describe('F-091: bn254G1Add omega-partner pair — executed on @bsv/sdk Spend', 
           expect(r.ok, `${tier.id} ${name} == ${label} must be REJECTED`).toBe(false);
           expect(r.err, `${tier.id} ${name} == ${label}: the builtin must abort, not mismatch`).toMatch(/OP_VERIFY/);
         }
+      }
+    });
+  }
+});
+
+/**
+ * F-0063 — bn254G1ScalarMul on a base point that is not on the curve,
+ * EXECUTED in every tier.
+ *
+ * The ladder computes ((k mod r) + 3r)*P, which is k*P only for a point of
+ * order dividing r. Every tier used to answer an off-curve P with a point of
+ * another curve, and P = (x, 0) with the all-zero O for every k.
+ *
+ * What this proves: for each tier that compiles the probe, an off-curve base
+ * ABORTS inside the builtin (OP_VERIFY, not a mismatch on the final equality)
+ * for the value the old script returned, while curve points and O are ACCEPTED
+ * against literals from gnark-crypto. What it does not prove: anything about
+ * tiers that refuse the probe (Java), which the parity leg above scores.
+ */
+describe('F-0063: bn254G1ScalarMul base point — executed on @bsv/sdk Spend', () => {
+  const R: bigint = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
+  const point = (x: bigint, y: bigint) => x.toString(16).padStart(64, '0') + y.toString(16).padStart(64, '0');
+  const O = '00'.repeat(64);
+  const G = point(1n, 2n);
+  const G5 = point(
+    10744596414106452074759370245733544594153395043370666422502510773307029471145n,
+    848677436511517736191562425154572367705380862894644942948681172815252343932n,
+  );
+  /** Minimal push of a scalar that is not negative. */
+  const pushScalar = (k: bigint): string => {
+    if (k === 0n) return '00';
+    if (k <= 16n) return (0x50 + Number(k)).toString(16);
+    let h = k.toString(16);
+    if (h.length % 2) h = '0' + h;
+    if (parseInt(h.slice(0, 2), 16) & 0x80) h = '00' + h;
+    return (h.length / 2).toString(16).padStart(2, '0') + Buffer.from(h, 'hex').reverse().toString('hex');
+  };
+
+  function spend(lockHex: string, p: string, k: bigint, expected: string): { ok: boolean; err: string } {
+    try {
+      const ok = newConsensusSpend({
+        ...CONSENSUS_SPEND_CONTEXT,
+        lockingScript: LockingScript.fromHex(lockHex),
+        unlockingScript: UnlockingScript.fromHex(`40${p}${pushScalar(k)}40${expected}`),
+        otherInputs: [],
+        outputs: [],
+      }).validate();
+      return { ok, err: '' };
+    } catch (e) {
+      return { ok: false, err: String((e as Error).message) };
+    }
+  }
+
+  const src = join(DIR, 'GoOnlyBn254G1ScalarMul.runar.ts');
+  for (const tier of available) {
+    it(`${tier.id}: off-curve bases abort, curve points and O are accepted`, () => {
+      const v = verdict(tier, src);
+      if (!v.ok) {
+        expect(tier.id, `${tier.id} refused the probe:\n${v.diag.slice(0, 600)}`).toBe('java');
+        return;
+      }
+      const accepted: Array<[string, string, bigint, string]> = [
+        ['1*G', G, 1n, G],
+        ['5*G', G, 5n, G5],
+        ['(r+5)*G', G, R + 5n, G5],
+        ['1*(5G)', G5, 1n, G5],
+        ['r*G', G, R, O],
+        ['0*O', O, 0n, O],
+        ['12345*O', O, 12345n, O],
+      ];
+      for (const [name, p, k, expected] of accepted) {
+        const r = spend(v.hex, p, k, expected);
+        expect(r.ok, `${tier.id} ${name} must be accepted: ${r.err}`).toBe(true);
+      }
+      // Control: a wrong answer fails at the comparison, not in the builtin.
+      expect(spend(v.hex, G, 5n, G).ok, `${tier.id}: 5*G == G must be rejected`).toBe(false);
+
+      const offCurve: Array<[string, string, bigint]> = [
+        ['(5,0), order 2 on another curve', point(5n, 0n), 1n],
+        ['(5,0), order 2 on another curve', point(5n, 0n), 12345n],
+        ['(5,7)', point(5n, 7n), 1n],
+        ['(0,1)', point(0n, 1n), 1n],
+        ['(5,7), k = 0', point(5n, 7n), 0n],
+      ];
+      for (const [name, p, k] of offCurve) {
+        // The old script answered O for (x, 0) and for k = 0, so O would spend.
+        const r = spend(v.hex, p, k, O);
+        expect(r.ok, `${tier.id} ${k}*${name} == O must be REJECTED`).toBe(false);
+        expect(r.err, `${tier.id} ${k}*${name}: the builtin must abort, not mismatch`).toMatch(/OP_VERIFY/);
       }
     });
   }

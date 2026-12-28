@@ -752,7 +752,7 @@ Real BN254 field arithmetic over the prime `218882428718392752222464057452572750
 
 #### `Bn254G1Add` / `ScalarMul` / `Negate` / `OnCurve` (and `*P` `Point`-typed variants)
 
-Real BN254 G1 group operations. The `*P` variants take and return `Point` (`ByteString` of `x[32]||y[32]`); the non-`P` variants take raw `[]byte`. [bn254.go](bn254.go).
+Real BN254 G1 group operations. The all-zero 64-byte point is the point at infinity: adding it returns the other operand. `Bn254G1ScalarMul` panics, as the compiled script aborts, unless its point is on the curve or is the point at infinity. The `*P` variants take and return `Point` (`ByteString` of `x[32]||y[32]`); the non-`P` variants take raw `[]byte`. [bn254.go](bn254.go).
 
 #### `Bn254G2FromGnark` / `Bn254Fp12FromGnark`
 

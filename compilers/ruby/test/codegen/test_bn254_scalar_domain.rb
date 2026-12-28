@@ -36,7 +36,11 @@ class TestBn254ScalarDomain < Minitest::Test
   # points. 42_910 ops / 134_245 bytes -> 42_921 ops / 134_321 bytes; the new
   # digest was produced by Go and independently reproduced, byte for byte, by
   # the TypeScript, Python and Ruby tiers before it was written down here.
-  LADDER_SHA256 = "a80bb1910366d399b7d6a6a35f7c8b51678d3655bf6008a6744b57aa2bded02c"
+  # F-0063 moved it again: the ladder now aborts unless its base point is on the
+  # curve or is the all-zero O. 42_921 ops / 134_321 bytes -> 42_966 ops /
+  # 134_366 bytes; produced by Go and reproduced, byte for byte, by the
+  # TypeScript, Python, Ruby and Rust tiers before it was written down here.
+  LADDER_SHA256 = "fd00f677d36b8e6baec32eead60ff747c6a9baf5866d1f6ffd182b88654d5afd"
 
   # r, spelled out so this file compares against the reference rather than
   # against whatever the module currently believes.

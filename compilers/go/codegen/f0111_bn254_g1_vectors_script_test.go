@@ -17,7 +17,7 @@ package codegen
 //   on_curve         : push point, builtin, OP_NOT if false is expected
 //
 // The vector files deliberately omit any O operand to add (O + O, O + Q,
-// Q + O: F-0084, a deferred decision on O-operand handling) and non-canonical
+// Q + O: F-0084, executed in f0063_bn254_point_gates_test.go) and non-canonical
 // encodings (the script's R-141 gate rejects what the mock accepts), so
 // nothing here is skipped.
 //
@@ -26,7 +26,8 @@ package codegen
 // on every checked-in G1 vector, including P + (-P) = O, k = 0 / r / 2r,
 // scalars >= r, non-generator bases, invalid-curve points and the omega abort.
 // What it does not prove: behaviour on O operands, on off-curve inputs to
-// add / scalar_mul, or anything in another tier.
+// add / scalar_mul (f0063_bn254_point_gates_test.go covers O operands and
+// off-curve scalar_mul inputs), or anything in another tier.
 
 import (
 	"encoding/json"
