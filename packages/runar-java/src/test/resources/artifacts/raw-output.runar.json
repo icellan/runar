@@ -60,7 +60,7 @@
       "outArity": 1
     }
   ],
-  "buildTimestamp": "2026-11-17T08:04:48Z",
+  "buildTimestamp": "2026-12-28T16:19:24Z",
   "anf": {
     "contractName": "RawOutputTest",
     "properties": [
@@ -87,7 +87,7 @@
               "name": "count"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 5,
               "column": 33
             }
@@ -102,7 +102,7 @@
               "kind": "call"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 5,
               "column": 33
             }
@@ -114,7 +114,7 @@
               "name": "count"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 5,
               "column": 47
             }
@@ -127,7 +127,7 @@
               "value": "t2"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 5,
               "column": 47
             }
@@ -238,7 +238,7 @@
               "value": 1000
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 8,
               "column": 8
             }
@@ -250,7 +250,7 @@
               "name": "scriptBytes"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 8,
               "column": 8
             }
@@ -263,7 +263,7 @@
               "scriptBytes": "t11"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 8,
               "column": 8
             }
@@ -275,7 +275,7 @@
               "name": "count"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 9,
               "column": 8
             }
@@ -287,7 +287,7 @@
               "value": 1
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 9,
               "column": 8
             }
@@ -301,7 +301,7 @@
               "right": "t14"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 9,
               "column": 8
             }
@@ -314,7 +314,7 @@
               "value": "t15"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 9,
               "column": 8
             }
@@ -326,7 +326,7 @@
               "value": 0
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 10,
               "column": 8
             }
@@ -338,7 +338,7 @@
               "name": "count"
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 10,
               "column": 8
             }
@@ -354,7 +354,7 @@
               ]
             },
             "sourceLoc": {
-              "file": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+              "file": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
               "line": 10,
               "column": 8
             }
@@ -495,763 +495,763 @@
     "mappings": [
       {
         "opcodeIndex": 108,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 109,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 110,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 111,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 112,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 113,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 114,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 115,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 116,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 117,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 118,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 119,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 120,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 121,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 122,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 123,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 124,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 125,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 126,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 127,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 128,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 129,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 130,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 131,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 132,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 133,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 134,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 135,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 136,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 137,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 138,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 139,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 140,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 141,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 142,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 143,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 144,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 145,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 146,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 147,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 148,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 149,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 150,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 151,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 152,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 153,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 154,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 155,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 156,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 157,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 158,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 159,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 160,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 161,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 162,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 163,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 164,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 165,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 8,
         "column": 8
       },
       {
         "opcodeIndex": 166,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 9,
         "column": 8
       },
       {
         "opcodeIndex": 167,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 9,
         "column": 8
       },
       {
         "opcodeIndex": 168,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 9,
         "column": 8
       },
       {
         "opcodeIndex": 169,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 9,
         "column": 8
       },
       {
         "opcodeIndex": 170,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 171,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 172,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 173,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 174,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 175,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 176,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 177,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 178,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 179,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 180,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 181,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 182,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 183,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 184,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 185,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 186,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 187,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 188,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 189,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 190,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 191,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 192,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 193,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 194,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 195,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 196,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 197,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 198,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 199,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 200,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 201,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 202,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 203,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 204,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 205,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 206,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 207,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 208,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 209,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 210,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 211,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 212,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 213,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 214,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 215,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 216,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 217,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 218,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 219,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 220,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 221,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 222,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 223,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 224,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 225,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 226,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 227,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 228,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 229,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 230,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 231,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 232,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 233,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       },
       {
         "opcodeIndex": 234,
-        "sourceFile": "../../examples/ts/add-raw-output/RawOutputTest.runar.ts",
+        "sourceFile": "examples/ts/add-raw-output/RawOutputTest.runar.ts",
         "line": 10,
         "column": 8
       }
