@@ -1169,9 +1169,10 @@ continuation too: it hashes only the method's own output, the one SINGLE
 commits, so the method takes no `_changePKH` / `_changeAmount` parameters. A
 caller may still add a change output after the continuation. The covenant does
 not cover it; the funding input's own signature does. Because SINGLE does not
-pin the value of an explicit output, an `addOutput` / `addRawOutput` method
-under SINGLE must emit exactly one output carrying the full protected amount
-(for example `extractAmount(this.txPreimage)`). A mutate-only method's default
+pin the value of an explicit output, an `addOutput` method under SINGLE must
+emit exactly one output carrying the full protected amount (for example
+`extractAmount(this.txPreimage)`). An `addRawOutput` alone is refused under
+SINGLE too (F-0163, above). A mutate-only method's default
 continuation is pinned by the `_newAmount` floor, and is SINGLE by default in a
 contract whose continuation methods are all mutate-only (see "One continuation
 per input" above). See

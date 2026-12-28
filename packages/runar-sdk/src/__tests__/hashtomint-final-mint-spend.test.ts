@@ -128,7 +128,7 @@ describe('HashToMint: every mint continues the covenant and names the input it s
       const c = new RunarContract(artifact(), [supply, 10n * REWARD, REWARD, 0n, 0n, INSCRIPTION]);
       await c.deploy(provider, deployer, { satoshis: DEPLOY_SATS });
       await expect(c.call('sweep', [], provider, deployer, SWEEP))
-        .rejects.toThrow(/refusing to broadcast invalid transaction/);
+        .rejects.toThrow(/refusing to broadcast invalid transaction[\s\S]*The top stack element must be truthy after script evaluation/);
     }, 120_000);
   }
 
