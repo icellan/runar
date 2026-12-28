@@ -23,8 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a proof of any other program that exits 0. This applies to `--source`, `--ir`, `runar.CompileCheck` and
   `runar.CompileCheckWithGroth16VK`. Contracts that already fix input 0 compile to the same bytes. Check outputs
   already locked by a contract that does not.
-- Input 1, the digest of the committed values, is still not checked by the compiler. A contract that fixes only input 0
-  accepts every proof of that program, whatever it committed.
+- Input 0 alone is not enough for an SP1 proof, and the compiler does not check the rest. Also fix input 3 (the vk root;
+  without it a proof can be forged for any program and output) and input 2 (the exit code, to 0), and compare input 1
+  with the digest of the values the contract relies on. See `compilers/go/README.md`.
 
 ### Compilers (all seven tiers): a method cannot be named `super`
 

@@ -30,9 +30,10 @@ import "fmt"
 //     make F not fixed.
 //
 // Slots 1 to 4 never count, alone or together: pub_2 (the exit code) is 0 for
-// every successful run of every program. The rule does not ask for pub_1, the
-// committed values: a contract that binds only pub_0 accepts every proof of
-// that program, and tying pub_1 to the method's arguments is up to its author.
+// every successful run of every program. The rule is a minimum, not proof that
+// the binding is complete. It does not ask for pub_2 or for pub_3 (the vk
+// root), which SP1's own verifier both checks, nor for pub_1 (the digest of the
+// committed values); see "Pinning public inputs" in compilers/go/README.md.
 //
 // Everything else is refused (fail closed): `!=`, `<`, a conjunct of `&&`,
 // a comparison bound to a local first, a check on one branch. The rule is

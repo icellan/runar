@@ -276,11 +276,23 @@ program. Fixing any of slots 1 to 4 without slot 0 does not count (F-0043): a
 contract that fixes only the exit code (slot 2) accepts a proof of any program
 that exits 0.
 
-The compiler does not check slot 1, the digest of the values the program
-committed. A method that binds only slot 0 accepts every proof of that program,
-whatever it committed. If the method uses values the proof is meant to vouch
-for, such as a new state root, compare `groth16PublicInput(1)` with the digest
-of those values yourself.
+Slot 0 is the least the compiler asks for. It is not enough for an SP1 proof.
+The compiler accepts a method that leaves the other slots open, so check them
+yourself:
+
+- Slot 3, the vk root, must be fixed. It says which set of recursion programs
+  the proof was built with, and the circuit does not compare it with SP1's own
+  set. Someone who builds a proof with their own set can claim any program and
+  any output. SP1's own verifier refuses any other root than the one of its
+  version.
+- Slot 2, the exit code, must be fixed to 0. Otherwise a run of the program that
+  failed also counts. SP1's own verifier refuses it too.
+- Slot 1 is the digest of the values the program committed. If the method uses
+  values the proof is meant to vouch for, such as a new state root, compare
+  `groth16PublicInput(1)` with the digest of those values.
+- Slot 4, the proof nonce, is not checked by SP1's verifier either.
+
+Pinning slots 0, 2 and 3 in the vk.json also makes the script smaller.
 
 The emitted artifact has `groth16WA.numPubInputs`, `groth16WA.vkDigest` and
 `groth16WA.publicInputs` fields so downstream consumers can sanity-check

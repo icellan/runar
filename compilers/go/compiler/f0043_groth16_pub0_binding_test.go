@@ -14,9 +14,9 @@ package compiler
 // Proves: the frontend, --source and --ir each refuse every set of slots
 // without pub_0, whether it is fixed by the vk.json, the body or both, and
 // still accept pub_0 fixed by either one next to other slots.
-// Does not prove: that pub_1 (the committed values) is tied to anything. A
-// contract that binds only pub_0 still accepts every proof of that program,
-// whatever the program committed.
+// Does not prove: that a contract binding only pub_0 is safe. pub_2 (the exit
+// code) and pub_3 (the vk root), which SP1's own verifier checks, and pub_1
+// (the committed values) may still be left to the spender.
 
 import (
 	"encoding/json"
