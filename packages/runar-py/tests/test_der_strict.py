@@ -10,8 +10,7 @@ make it fail.
 Proves: ``_parse_der_signature`` returns None for every malformed encoding and
 the canonical (r, s) for every control, and ``ecdsa_verify`` (the path behind
 ``check_sig``, the ANF interpreter's real-crypto verify and ``verify_envelope``)
-reaches the fixture verdict. Does not prove anything about the curve arithmetic
-or about low-S (this tier's ``ecdsa_verify`` has no low-S rule).
+reaches the fixture verdict. Does not prove anything about the curve arithmetic.
 """
 
 import json
@@ -19,7 +18,8 @@ import pathlib
 
 import pytest
 
-from runar.ecdsa import _parse_der_signature, ecdsa_verify
+from runar.builtins import check_multi_sig, check_sig
+from runar.ecdsa import TEST_MESSAGE_DIGEST, _parse_der_signature, ecdsa_verify
 
 VECTORS_PATH = pathlib.Path(__file__).resolve().parents[3] / "conformance" / "sdk-der" / "vectors.json"
 FIXTURE = json.loads(VECTORS_PATH.read_text())
@@ -41,3 +41,18 @@ def test_strict_der_vector(v: dict) -> None:
         assert parsed is None, f"{v['id']}: parsed to {parsed}"
     got = ecdsa_verify(sig, bytes.fromhex(FIXTURE["pubkey"]), bytes.fromhex(v["digest"]))
     assert got is v["ok"]
+
+
+# F-0137: ``check_sig`` / ``check_multi_sig`` refuse a high S, as OP_CHECKSIG
+# does. Every vector solves the ECDSA equation, so only the low-S rule can
+# refuse one. ``low_s=False`` (the signed envelope) still accepts all four.
+LOW_S = json.loads((VECTORS_PATH.parent / "low-s-vectors.json").read_text())["vectors"]
+
+
+@pytest.mark.parametrize("v", LOW_S, ids=lambda v: v["id"])
+def test_low_s_vector(v: dict) -> None:
+    sig, pk = bytes.fromhex(v["sig"]), bytes.fromhex(v["pubkey"])
+    assert check_sig(sig, pk) is v["ok"]
+    assert check_sig(sig + b"\x41", pk) is v["ok"]
+    assert check_multi_sig([sig], [pk]) is v["ok"]
+    assert ecdsa_verify(sig, pk, TEST_MESSAGE_DIGEST, low_s=False) is True

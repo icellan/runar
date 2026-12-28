@@ -1791,6 +1791,8 @@ fn parseChecksigDer(sig: []const u8) ?bsvz.crypto.DerSignature {
     const pure = if (sig.len == @as(usize, sig[1]) + 3) sig[0 .. sig.len - 1] else sig;
     // F-242: strict DER (BIP66), as OP_CHECKSIG on a node.
     if (!der_mod.isStrictDerSignature(pure)) return null;
+    // F-0137: and low S, which OP_CHECKSIG also requires.
+    if (!der_mod.hasLowS(pure)) return null;
     return bsvz.crypto.DerSignature.fromDer(pure) catch null;
 }
 
@@ -3196,6 +3198,30 @@ test "verifySLHDSA_SHA2_256f accepts a real deterministic signature and rejects 
         47,
         &verifySLHDSA_SHA2_256f,
     );
+}
+
+// F-0137: checkSig and checkMultiSig refuse a high S, as OP_CHECKSIG does.
+// Every vector solves the ECDSA equation, so only the low-S rule can refuse
+// one; the two at (n-1)/2 and (n+1)/2 pin the bound. Does not touch the signed
+// envelope, which accepts a high S on purpose.
+test "checkSig applies low-S to the shared vectors (F-0137)" {
+    const Vector = struct { id: []const u8, pubkey: []const u8, sig: []const u8, ok: bool };
+    const allocator = std.testing.allocator;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "../../conformance/sdk-der/low-s-vectors.json", allocator, .limited(1024 * 1024));
+    defer allocator.free(bytes);
+    const parsed = try std.json.parseFromSlice(struct { vectors: []const Vector }, allocator, bytes, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.vectors.len > 0);
+    for (parsed.value.vectors) |v| {
+        var sig_buf: [80]u8 = undefined;
+        var pk_buf: [65]u8 = undefined;
+        const sig = try std.fmt.hexToBytes(&sig_buf, v.sig);
+        const pk = try std.fmt.hexToBytes(&pk_buf, v.pubkey);
+        try std.testing.expectEqual(v.ok, checkSig(sig, pk));
+        try std.testing.expectEqual(v.ok, checkMultiSig(&.{sig}, &.{pk}));
+        sig_buf[sig.len] = 0x41;
+        try std.testing.expectEqual(v.ok, checkSig(sig_buf[0 .. sig.len + 1], pk));
+    }
 }
 
 // F-242 (CL-BUG-160): strict DER (BIP66). checkSig parsed through the Zig std

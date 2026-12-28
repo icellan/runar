@@ -7,7 +7,7 @@
 // math uses native bigint; byte ops use hex string manipulation.
 // ---------------------------------------------------------------------------
 
-import { Hash, Signature, PublicKey } from '@bsv/sdk';
+import { Hash, Signature, PublicKey, TransactionSignature } from '@bsv/sdk';
 import { wotsPlusVerifyBytes } from './wots-plus.js';
 import type {
   ByteString,
@@ -117,6 +117,8 @@ export function checkSig(sig: Sig, pubkey: PubKey): boolean {
     const pk = PublicKey.fromDER(hexToBytes(pubkey as string));
     const parsedSig = parseDERSig(sig as string);
     if (!parsedSig) return false;
+    // F-0137: OP_CHECKSIG refuses a high S, so the builtin does too.
+    if (!new TransactionSignature(parsedSig.r, parsedSig.s, 0).hasLowS()) return false;
     return pk.verify(TEST_MESSAGE, parsedSig);
   } catch {
     return false;

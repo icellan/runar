@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Off-chain `checkSig` (TypeScript, Go, Python, Zig): a high-S signature is refused (F-0137)
+
+- **BREAKING:** the off-chain `checkSig` and `checkMultiSig` answer false for a secp256k1 signature with S above (n-1)/2,
+  as `OP_CHECKSIG` on a node does. A contract test could pass with a signature that no node accepts. Rust and Ruby already
+  refused it; the Java simulator does not verify signatures. Every Rúnar signer gives a low S.
+- **BREAKING (Python):** `ecdsa_verify` refuses a high S unless `low_s=False` is passed.
+- The signed envelope still accepts a high S in all seven SDKs. P-256 and P-384 have no such rule.
+
 ### Tests: ten cross-tier tests in `tests/` honour `RUNAR_REQUIRE_ALL_COMPILERS` (F-0294)
 
 - With `RUNAR_REQUIRE_ALL_COMPILERS=1`, which the CI job that runs them sets, a missing compiler now fails the test file.

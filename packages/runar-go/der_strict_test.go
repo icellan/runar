@@ -79,3 +79,40 @@ func TestStrictDER_CheckSig(t *testing.T) {
 		t.Fatal("no vectors over TestMessageDigest")
 	}
 }
+
+// F-0137: CheckSig and CheckMultiSig refuse a high S, as OP_CHECKSIG does.
+// Every vector solves the ECDSA equation, so only the low-S rule can refuse
+// one; the two at (n-1)/2 and (n+1)/2 pin the bound. Does not touch the signed
+// envelope, which accepts a high S on purpose.
+func TestLowS_CheckSigBuiltin(t *testing.T) {
+	_, thisFile, _, _ := runtime.Caller(0)
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile), "..", "..", "conformance", "sdk-der", "low-s-vectors.json"))
+	if err != nil {
+		t.Fatalf("read vectors: %v", err)
+	}
+	var f struct {
+		Vectors []struct {
+			ID     string `json:"id"`
+			Pubkey string `json:"pubkey"`
+			Sig    string `json:"sig"`
+			OK     bool   `json:"ok"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil || len(f.Vectors) == 0 {
+		t.Fatalf("parse vectors: %v (%d vectors)", err, len(f.Vectors))
+	}
+	for _, v := range f.Vectors {
+		pkBytes, _ := hex.DecodeString(v.Pubkey)
+		sigBytes, _ := hex.DecodeString(v.Sig)
+		pk, sig := PubKey(pkBytes), Sig(sigBytes)
+		if got := CheckSig(sig, pk); got != v.OK {
+			t.Errorf("%s: CheckSig = %v, want %v", v.ID, got, v.OK)
+		}
+		if got := CheckSig(sig+"\x41", pk); got != v.OK {
+			t.Errorf("%s with a sighash byte: CheckSig = %v, want %v", v.ID, got, v.OK)
+		}
+		if got := CheckMultiSig([]Sig{sig}, []PubKey{pk}); got != v.OK {
+			t.Errorf("%s: CheckMultiSig = %v, want %v", v.ID, got, v.OK)
+		}
+	}
+}

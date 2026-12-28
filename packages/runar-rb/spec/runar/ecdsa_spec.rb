@@ -312,6 +312,20 @@ RSpec.describe Runar::ECDSA do
   # BIP-62's rule by default. Proves both halves on one (r, s) / (r, N - s)
   # pair from conformance/sdk-envelope/fixtures.json; says nothing about
   # whether a Bitcoin node would relay either.
+  # F-0137: the shared low-S vectors of the checkSig builtin. This tier already
+  # refused a high S; the replay pins it, with both sides of the (n-1)/2 bound.
+  describe 'check_sig low-S vectors' do
+    path = File.expand_path('../../../../../conformance/sdk-der/low-s-vectors.json', __FILE__)
+    JSON.parse(File.read(path)).fetch('vectors').each do |v|
+      it "#{v['ok'] ? 'accepts' : 'refuses'} #{v['id']}" do
+        host = Object.new.extend(Runar::Builtins)
+        expect(host.check_sig(v['sig'], v['pubkey'])).to be v['ok']
+        expect(host.check_sig("#{v['sig']}41", v['pubkey'])).to be v['ok']
+        expect(host.check_multi_sig([v['sig']], [v['pubkey']])).to be v['ok']
+      end
+    end
+  end
+
   describe '.ecdsa_verify low_s option' do
     let(:payload) { '{"expiresAt":1700000030000,"kind":"hello","n":7,"nonce":1700000000000}' }
     let(:digest) { Digest::SHA256.digest(payload) }

@@ -151,7 +151,11 @@ def _encode_der_signature(r: int, s: int) -> bytes:
 
 
 def ecdsa_verify(
-    sig_bytes: bytes, pk_bytes: bytes, msg_hash: bytes, sighash_byte: bool = True
+    sig_bytes: bytes,
+    pk_bytes: bytes,
+    msg_hash: bytes,
+    sighash_byte: bool = True,
+    low_s: bool = True,
 ) -> bool:
     """Verify an ECDSA signature over a message hash.
 
@@ -167,6 +171,8 @@ def ecdsa_verify(
         sighash_byte: accept one trailing sighash type byte (default True, the
             OP_CHECKSIG convention). The signed envelope passes False: its
             signature is bare DER.
+        low_s: refuse a high S (default True, as OP_CHECKSIG does; F-0137). The
+            signed envelope passes False: it accepts one in all seven SDKs.
         pk_bytes: 33-byte compressed public key
         msg_hash: 32-byte SHA-256 hash of the message
 
@@ -180,6 +186,8 @@ def ecdsa_verify(
         r, s = parsed
 
         if r <= 0 or r >= EC_N or s <= 0 or s >= EC_N:
+            return False
+        if low_s and s > EC_N // 2:
             return False
 
         qx, qy = _decompress_pubkey(pk_bytes)
