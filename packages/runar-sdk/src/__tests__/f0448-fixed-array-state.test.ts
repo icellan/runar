@@ -40,7 +40,7 @@ async function bumped() {
   const lastOutput0 = () => Transaction.fromHex(provider.getBroadcastedTxs().at(-1)!).outputs[0]!.lockingScript.toHex();
   const scriptOf = (grid: bigint[]) => {
     const other = new RunarContract(r.artifact!, []);
-    other.setState({ grid });
+    other.setState({ grid, _spentOutpointHash: contract.state._spentOutpointHash });
     return other.getLockingScript();
   };
   return { contract, lastOutput0, scriptOf };

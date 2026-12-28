@@ -26,7 +26,7 @@ func TestF0447_BareNumbersMatchSharedLockingScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := strings.TrimSpace(string(expected))
-	const tail = "6a" + "0100000000000010" + "0100000000002080" + "0100000000002000" + "ffffffffffffffff"
+	tail := "6a" + "0100000000000010" + "0100000000002080" + "0100000000002000" + "ffffffffffffffff" + zeroOutpointHash
 	if !strings.HasSuffix(want, tail) {
 		t.Fatalf("the shared script does not end with the declared state %s", tail)
 	}

@@ -61,7 +61,7 @@ RSpec.describe 'F-0448 tracked FixedArray state' do # rubocop:disable RSpec/Desc
   # The script of a contract that never held another grid.
   def script_of(grid)
     other = Runar::SDK::RunarContract.new(artifact, [])
-    other.set_state({ 'grid' => grid })
+    other.set_state({ 'grid' => grid, '_spentOutpointHash' => contract.get_state['_spentOutpointHash'] })
     other.get_locking_script
   end
 

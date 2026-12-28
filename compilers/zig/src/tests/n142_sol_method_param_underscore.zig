@@ -129,12 +129,12 @@ test "N-142: .sol silent shape keeps the state write" {
     const got = try hexSha(SILENT, "F200Silent.runar.sol");
     // #180 / #213 re-pin (was 484142b2...): inc gained the `_changePKH` entry width gate; TS reference, same source.
     // D25 re-pin (was 6001736c...): a mutate-only contract defaults to SIGHASH_SINGLE|FORKID; TS reference, same source.
-    try std.testing.expectEqualStrings("329bf55d7e561725b56f607ca0310a249fd1b6708f488cb26011d3a54888d47d", &got);
+    try std.testing.expectEqualStrings("19e0d0f899415d34590f9d57e32d0b7879cc0a863643e50697ab36ed36d6c24e", &got);
 }
 
 test "N-142: .sol inter shape compiles to the TS reference bytes" {
     const got = try hexSha(INTER, "F200Inter.runar.sol");
     // #180 / #213 re-pin (was 29956ebf...): the `_changePKH` entry width gate; TS reference, same source.
     // D25 re-pin (was 18b2efad...): a mutate-only contract defaults to SIGHASH_SINGLE|FORKID; TS reference, same source.
-    try std.testing.expectEqualStrings("ebeabdca9b7e3f2b465cd255dcb68534b6a613317e49226a8ed68ccdb5063ad6", &got);
+    try std.testing.expectEqualStrings("e4040f75e7c19698f5d9bd2d8925427668b10975255183720648a5201773dd62", &got);
 }

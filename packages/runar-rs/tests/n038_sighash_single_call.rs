@@ -78,10 +78,18 @@ fn parse_tx(tx_hex: &str) -> (Vec<String>, Vec<(i64, String)>) {
     (ins, outs)
 }
 
+// The mutate-only counter runs twice: with the compiler's hidden _spentOutpointHash
+// state field, and as an artifact compiled before that field existed.
 #[test]
 fn n038_sighash_single_call_with_change_matches_shared_vector() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../conformance/sdk-call/sighash-single-stateful.json");
+    for name in ["sighash-single-stateful", "mutate-only-counter", "mutate-only-counter-without-outpoint-field"] {
+        replay(name);
+    }
+}
+
+fn replay(name: &str) {
+    println!("{name}");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../conformance/sdk-call/{name}.json"));
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let artifact: RunarArtifact = serde_json::from_value(v["artifact"].clone()).unwrap();
 

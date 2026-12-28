@@ -725,7 +725,7 @@ fn lower_methods(contract: &ContractNode) -> Vec<ANFMethod> {
                     // Single-output continuation: build raw state output bytes,
                     // then splice in any declared data outputs, then concat
                     // with change, then hash.
-                    // D25: a 'bind' contract first records the spent outpoint
+                    // D25: a bound contract first records the spent outpoint
                     // in its hidden last state field, so this continuation
                     // differs from every other input's and no two inputs can
                     // share one output list.
@@ -1078,7 +1078,7 @@ struct LoweringContext<'a> {
     enclosing_loop_count: usize,
 }
 
-/// D25: `sha256(extractOutpoint(txPreimage))`, the value a 'bind' contract
+/// D25: `sha256(extractOutpoint(txPreimage))`, the value a bound contract
 /// stores in its hidden last state field (`TWIN_BINDING_FIELD`) in every
 /// continuation it makes: written by the auto-continuation, appended to every
 /// `addOutput`. Returns the hash's binding name (stateful-scaffold.ts
@@ -1090,7 +1090,7 @@ fn emit_outpoint_binding(ctx: &mut LoweringContext) -> String {
 }
 
 impl<'a> LoweringContext<'a> {
-    /// D25: the contract carries the hidden spent-outpoint field ('bind' class).
+    /// D25: the contract carries the hidden spent-outpoint field.
     fn binds_outpoint(&self) -> bool {
         self.contract.properties.iter().any(|p| p.name == TWIN_BINDING_FIELD)
     }
@@ -3506,7 +3506,7 @@ fn lower_call_expr(
             let arg_refs: Vec<String> = flat_args.iter().map(|a| lower_expr_to_ref(a, ctx)).collect();
             let satoshis = arg_refs.first().cloned().unwrap_or_default();
             let mut state_values = if arg_refs.len() > 1 { arg_refs[1..].to_vec() } else { Vec::new() };
-            // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+            // D25: a bound contract's hidden last state field is the spent outpoint.
             if ctx.binds_outpoint() {
                 state_values.push(emit_outpoint_binding(ctx));
             }
@@ -3523,7 +3523,7 @@ fn lower_call_expr(
                 let arg_refs: Vec<String> = flat_args.iter().map(|a| lower_expr_to_ref(a, ctx)).collect();
                 let satoshis = arg_refs.first().cloned().unwrap_or_default();
                 let mut state_values = if arg_refs.len() > 1 { arg_refs[1..].to_vec() } else { Vec::new() };
-                // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+                // D25: a bound contract's hidden last state field is the spent outpoint.
                 if ctx.binds_outpoint() {
                     state_values.push(emit_outpoint_binding(ctx));
                 }

@@ -684,7 +684,7 @@ class LoweringContext {
    * lowering to inline later.
    */
   private readonly sideEffects: SideEffectSummary | null;
-  /** D25: the contract carries the hidden spent-outpoint field ('bind' class). */
+  /** D25: the contract carries the hidden spent-outpoint field. */
   get bindsOutpoint(): boolean {
     return this.contract.properties.some((p) => p.name === TWIN_BINDING_FIELD);
   }
@@ -2915,7 +2915,7 @@ function lowerCallExpr(
     const argRefs = normalizedAddOutputArgs.map(arg => lowerExprToRef(arg, ctx));
     const satoshis = argRefs[0]!;
     const stateValues = argRefs.slice(1);
-    // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+    // D25: a bound contract's hidden last state field is the spent outpoint.
     if (ctx.bindsOutpoint) stateValues.push(emitOutpointBinding(ctx));
     const ref = ctx.emit({ kind: 'add_output', satoshis, stateValues, preimage: '' });
     ctx.addOutputRef(ref);
@@ -2958,7 +2958,7 @@ function lowerCallExpr(
     const argRefs = normalizedAddOutputArgs.map(arg => lowerExprToRef(arg, ctx));
     const satoshis = argRefs[0]!;
     const stateValues = argRefs.slice(1);
-    // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+    // D25: a bound contract's hidden last state field is the spent outpoint.
     if (ctx.bindsOutpoint) stateValues.push(emitOutpointBinding(ctx));
     const ref = ctx.emit({ kind: 'add_output', satoshis, stateValues, preimage: '' });
     ctx.addOutputRef(ref);

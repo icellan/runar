@@ -77,11 +77,11 @@ describe('D12 SDK-F1: a throw inside prepareCall leaves state and UTXO untouched
       const utxoBefore = contract.getUtxo();
       const undo = mutate(provider);
       await expect(contract.call('bump', [7n], opts)).rejects.toThrow();
-      expect(contract.state).toEqual({ n: 0n });
+      expect(contract.state).toEqual({ n: 0n, _spentOutpointHash: '00'.repeat(32) });
       expect(contract.getUtxo()).toEqual(utxoBefore);
       undo?.();
       await contract.call('bump', [7n]);
-      expect(contract.state).toEqual({ n: 1n });
+      expect(contract.state).toEqual({ n: 1n, _spentOutpointHash: expect.any(String) });
     });
   }
 
@@ -94,10 +94,10 @@ describe('D12 SDK-F1: a throw inside prepareCall leaves state and UTXO untouched
     } as Signer;
     contract.connect(provider, declining);
     await expect(contract.call('bump', [7n])).rejects.toThrow(/declined/);
-    expect(contract.state).toEqual({ n: 0n });
+    expect(contract.state).toEqual({ n: 0n, _spentOutpointHash: '00'.repeat(32) });
     contract.connect(provider, signer);
     await contract.call('bump', [7n]);
-    expect(contract.state).toEqual({ n: 1n });
+    expect(contract.state).toEqual({ n: 1n, _spentOutpointHash: expect.any(String) });
   });
 });
 
@@ -106,10 +106,10 @@ describe('D12 SDK-F2: an abandoned or superseded PreparedCall changes nothing', 
     const { contract } = await deployed();
     const utxoBefore = contract.getUtxo();
     await contract.prepareCall('bump', [7n]);
-    expect(contract.state).toEqual({ n: 0n });
+    expect(contract.state).toEqual({ n: 0n, _spentOutpointHash: '00'.repeat(32) });
     expect(contract.getUtxo()).toEqual(utxoBefore);
     await contract.call('bump', [7n]);
-    expect(contract.state).toEqual({ n: 1n });
+    expect(contract.state).toEqual({ n: 1n, _spentOutpointHash: expect.any(String) });
   });
 
   it('second prepare finalizes against the chain state', async () => {
@@ -117,7 +117,7 @@ describe('D12 SDK-F2: an abandoned or superseded PreparedCall changes nothing', 
     await contract.prepareCall('bump', [7n]);
     const b = await contract.prepareCall('bump', [7n]);
     await contract.finalizeCall(b, {});
-    expect(contract.state).toEqual({ n: 1n });
+    expect(contract.state).toEqual({ n: 1n, _spentOutpointHash: expect.any(String) });
   });
 
   it('a failing finalize does not clobber the state another finalize committed', async () => {
@@ -125,12 +125,12 @@ describe('D12 SDK-F2: an abandoned or superseded PreparedCall changes nothing', 
     const a = await contract.prepareCall('bump', [7n]);
     const b = await contract.prepareCall('bump', [7n]);
     await contract.finalizeCall(b, {});
-    expect(contract.state).toEqual({ n: 1n });
+    expect(contract.state).toEqual({ n: 1n, _spentOutpointHash: expect.any(String) });
     // a's broadcast fails (e.g. the node refuses the now-spent outpoint): the
     // state b committed must stay.
     provider.broadcast = async () => { throw new Error('txn-mempool-conflict'); };
     await expect(contract.finalizeCall(a, {})).rejects.toThrow(/conflict/);
-    expect(contract.state).toEqual({ n: 1n });
+    expect(contract.state).toEqual({ n: 1n, _spentOutpointHash: expect.any(String) });
   });
 });
 
@@ -181,10 +181,10 @@ class P extends StatefulSmartContract {
     expect(below.ok).toBe(false);
     expect(below.err).toMatch(/insufficient funds/);
     expect(below.broadcasts).toBe(0);
-    expect(below.state).toEqual({ count: 0n });
+    expect(below.state).toEqual({ count: 0n, _spentOutpointHash: '00'.repeat(32) });
     const exact = await attempt(need);
     expect(exact.ok).toBe(true);
-    expect(exact.state).toEqual({ count: 1n });
+    expect(exact.state).toEqual({ count: 1n, _spentOutpointHash: expect.any(String) });
   });
 
   it('no funding UTXOs -> local insufficient-funds error, broadcast not reached', async () => {
@@ -195,6 +195,6 @@ class P extends StatefulSmartContract {
     provider.broadcast = async (tx) => { broadcasts++; return origB(tx); };
     await expect(contract.call('bump', [7n])).rejects.toThrow(/insufficient funds/i);
     expect(broadcasts).toBe(0);
-    expect(contract.state).toEqual({ n: 0n });
+    expect(contract.state).toEqual({ n: 0n, _spentOutpointHash: '00'.repeat(32) });
   });
 });

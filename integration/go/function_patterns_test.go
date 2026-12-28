@@ -3,6 +3,9 @@
 package integration
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"sync"
 	"testing"
 
@@ -80,9 +83,13 @@ func buildFPSpendTx(t *testing.T, contract *runar.RunarContract, newBalance int6
 	}
 	codePart := utxo.Script[:lastOpReturn]
 
-	// Serialize the new state: balance (bigint) -- only mutable field
+	// Serialize the new state: balance (bigint), the only mutable field, and the
+	// hidden field: sha256 of the outpoint this transaction spends.
+	outpoint := binary.LittleEndian.AppendUint32(helpers.TxidToChainHash(utxo.Txid).CloneBytes(), uint32(utxo.OutputIndex))
+	spent := sha256.Sum256(outpoint)
 	newState := runar.SerializeState(contract.Artifact.StateFields, map[string]interface{}{
-		"balance": int64(newBalance),
+		"balance":            int64(newBalance),
+		"_spentOutpointHash": hex.EncodeToString(spent[:]),
 	})
 	continuationScript := codePart + "6a" + newState
 

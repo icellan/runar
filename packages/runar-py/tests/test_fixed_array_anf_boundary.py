@@ -58,7 +58,9 @@ def _le_hex(*vals: int) -> str:
 
 
 def _state_tail_hex(script_hex: str) -> str:
-    """The 32-byte state section after the final OP_RETURN of a locking script."""
+    """The 32 bytes of `table` in the state section; the hidden 32-byte
+    `_spentOutpointHash` follows them."""
+    script_hex = script_hex[:-64]
     nibbles = 4 * 8 * 2
     assert len(script_hex) > nibbles + 2, "locking script too short to carry a state section"
     sep = script_hex[-nibbles - 2:-nibbles]

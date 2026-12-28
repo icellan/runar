@@ -202,7 +202,7 @@ describe('R-289: a malformed synthetic-array run is refused, not silently ungrou
         const goodRun = run(tier, good.argv);
         expect(goodRun.code, `${tier.id} rejected its own IR: ${goodRun.stderr.slice(0, 400)}`).toBe(0);
         const goodJson = good.toStdout ? goodRun.stdout : readFileSync(goodArt, 'utf-8');
-        expect(stateFieldNames(goodJson), `${tier.id} control`).toEqual(['table']);
+        expect(stateFieldNames(goodJson), `${tier.id} control`).toEqual(['table', '_spentOutpointHash']);
 
         // 3. The adversarial edit: ONE field. The first sibling declares a run
         //    of 5 where only 4 siblings exist, so the run is short by one.

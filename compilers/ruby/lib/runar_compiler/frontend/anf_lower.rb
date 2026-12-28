@@ -523,7 +523,7 @@ module RunarCompiler
               # Single-output continuation: build raw output bytes, then
               # splice in any declared data outputs, then concat with
               # change, then hash.
-              # D25: a "bind" contract first records the spent outpoint in
+              # D25: a bound contract first records the spent outpoint in
               # its hidden last state field, so this continuation differs
               # from every other input's and no two inputs can share one
               # output list.
@@ -616,7 +616,7 @@ module RunarCompiler
     end
     private_class_method :_lower_methods
 
-    # D25: +sha256(extractOutpoint(txPreimage))+, the value a "bind" contract
+    # D25: +sha256(extractOutpoint(txPreimage))+, the value a bound contract
     # stores in its hidden last state field in every continuation it makes
     # (mirrors +emitOutpointBinding+ in stateful-scaffold.ts). Returns the
     # hash's binding name.
@@ -1073,7 +1073,7 @@ module RunarCompiler
         @local_aliases.fetch(local_name, "")
       end
 
-      # D25: the contract carries the hidden spent-outpoint field ("bind" class).
+      # D25: the contract carries the hidden spent-outpoint field.
       def binds_outpoint?
         @contract.properties.any? { |p| p.name == ContinuationBinding::TWIN_BINDING_FIELD }
       end
@@ -2365,7 +2365,7 @@ module RunarCompiler
           arg_refs = _lower_args(flattened)
           satoshis = arg_refs[0]
           state_values = arg_refs[1..]
-          # D25: a "bind" contract's hidden last state field is the spent outpoint.
+          # D25: a bound contract's hidden last state field is the spent outpoint.
           state_values << Frontend._emit_outpoint_binding(self) if binds_outpoint?
           ref = emit(IR::ANFValue.new(kind: "add_output").tap do |v|
             v.satoshis = satoshis
@@ -2413,7 +2413,7 @@ module RunarCompiler
           arg_refs = _lower_args(flattened)
           satoshis = arg_refs[0]
           state_values = arg_refs[1..]
-          # D25: a "bind" contract's hidden last state field is the spent outpoint.
+          # D25: a bound contract's hidden last state field is the spent outpoint.
           state_values << Frontend._emit_outpoint_binding(self) if binds_outpoint?
           ref = emit(IR::ANFValue.new(kind: "add_output").tap do |v|
             v.satoshis = satoshis

@@ -570,7 +570,7 @@ def _lower_methods(contract: ContractNode) -> list[ANFMethod]:
                     # Single-output continuation: build raw output bytes, then
                     # splice in any declared data outputs, then concat with
                     # change, then hash.
-                    # D25: a 'bind' contract first records the spent outpoint
+                    # D25: a bound contract first records the spent outpoint
                     # in its hidden last state field, so this continuation
                     # differs from every other input's and no two inputs can
                     # share one output list.
@@ -1022,7 +1022,7 @@ class _LowerCtx:
 
     @property
     def binds_outpoint(self) -> bool:
-        """D25: the contract carries the hidden spent-outpoint field ('bind' class)."""
+        """D25: the contract carries the hidden spent-outpoint field."""
         return any(p.name == TWIN_BINDING_FIELD for p in self._contract.properties)
 
     def add_output_ref(self, ref: str) -> None:
@@ -2201,7 +2201,7 @@ class _LowerCtx:
             arg_refs = self._lower_args(flat_args)
             satoshis = arg_refs[0]
             state_values = arg_refs[1:]
-            # D25: a 'bind' contract's hidden last state field is the spent outpoint.
+            # D25: a bound contract's hidden last state field is the spent outpoint.
             if self.binds_outpoint:
                 state_values.append(_emit_outpoint_binding(self))
             ref = self.emit(ANFValue(kind="add_output", satoshis=satoshis, state_values=state_values, preimage=""))
@@ -2256,7 +2256,7 @@ class _LowerCtx:
                 arg_refs = self._lower_args(flat_args)
                 satoshis = arg_refs[0]
                 state_values = arg_refs[1:]
-                # D25: a 'bind' contract's hidden last state field is the spent outpoint.
+                # D25: a bound contract's hidden last state field is the spent outpoint.
                 if self.binds_outpoint:
                     state_values.append(_emit_outpoint_binding(self))
                 ref = self.emit(ANFValue(kind="add_output", satoshis=satoshis, state_values=state_values, preimage=""))

@@ -40,9 +40,18 @@ type n038Vector struct {
 	} `json:"expected"`
 }
 
+// The mutate-only counter runs twice: with the compiler's hidden _spentOutpointHash
+// state field, and as an artifact compiled before that field existed.
 func TestN038_SighashSingleCallWithChange_MatchesSharedVector(t *testing.T) {
+	for _, name := range []string{"sighash-single-stateful", "mutate-only-counter", "mutate-only-counter-without-outpoint-field"} {
+		t.Run(name, func(t *testing.T) { replayN038(t, name+".json") })
+	}
+}
+
+func replayN038(t *testing.T, file string) {
+	t.Helper()
 	_, thisFile, _, _ := runtime.Caller(0)
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile), "..", "..", "conformance", "sdk-call", "sighash-single-stateful.json"))
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile), "..", "..", "conformance", "sdk-call", file))
 	if err != nil {
 		t.Fatalf("read vector: %v", err)
 	}

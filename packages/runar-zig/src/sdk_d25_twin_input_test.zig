@@ -284,7 +284,7 @@ test "D25 class 1: Counter's ABI is SINGLE with no change params" {
         try std.testing.expectEqualStrings("_newAmount", m.params[0].name);
         try std.testing.expectEqualStrings("txPreimage", m.params[1].name);
     }
-    try std.testing.expectEqual(@as(usize, 1), fx.artifact.state_fields.len);
+    try std.testing.expectEqual(@as(usize, 2), fx.artifact.state_fields.len);
 }
 
 test "D25 class 1: two chained Counter calls build SINGLE spends whose continuation is output 0" {

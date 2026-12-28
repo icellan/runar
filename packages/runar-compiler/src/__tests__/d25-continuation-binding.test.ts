@@ -57,7 +57,7 @@ describe('D25 class 1 (all continuation methods mutate-only) -> SIGHASH_SINGLE d
     const r = ok(counter(), 'Counter');
     expect(abiMode(r, 'increment')).toBe(0x43);
     expect(abiMode(r, 'decrement')).toBe(0x43);
-    expect(r.artifact!.stateFields!.map((f) => f.name)).toEqual(['count']);
+    expect(r.artifact!.stateFields!.map((f) => f.name)).toEqual(['count', TWIN_BINDING_FIELD]);
   });
 
   it('maps ALL|ANYONECANPAY|FORKID to SINGLE|ANYONECANPAY|FORKID', () => {

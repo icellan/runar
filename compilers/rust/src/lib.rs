@@ -479,7 +479,7 @@ pub fn compile_from_source_str_with_options(
 
     // Pass 3b: Expand fixed-size array properties into scalar siblings.
     let expand_result = guarded_pass("expand fixed arrays", || {
-        // D25: a 'bind' contract gains its hidden spent-outpoint field here
+        // D25: a bound contract gains its hidden spent-outpoint field here
         // (after typecheck, so user-facing arity rules never see it).
         frontend::expand_fixed_arrays::expand_fixed_arrays(
             &frontend::continuation_binding::inject_continuation_binding(&contract),
@@ -623,7 +623,7 @@ pub fn compile_source_str_to_ir_collecting_warnings(
 
     // Pass 3b: Expand fixed-size array properties into scalar siblings.
     let expand_result = guarded_pass("expand fixed arrays", || {
-        // D25: a 'bind' contract gains its hidden spent-outpoint field here
+        // D25: a bound contract gains its hidden spent-outpoint field here
         // (after typecheck, so user-facing arity rules never see it).
         frontend::expand_fixed_arrays::expand_fixed_arrays(
             &frontend::continuation_binding::inject_continuation_binding(&contract),
@@ -1353,7 +1353,7 @@ pub fn compile_from_source_str_with_result(
 
     // Pass 3b: Expand fixed-size array properties into scalar siblings.
     let expand_result = match guarded_pass("expand fixed arrays", || {
-        // D25: a 'bind' contract gains its hidden spent-outpoint field here.
+        // D25: a bound contract gains its hidden spent-outpoint field here.
         frontend::expand_fixed_arrays::expand_fixed_arrays(
             &frontend::continuation_binding::inject_continuation_binding(contract),
         )

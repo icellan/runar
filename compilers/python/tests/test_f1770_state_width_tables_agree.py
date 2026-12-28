@@ -4,9 +4,9 @@ writers, and the constructor-slot growth. If one drifts, a contract deploys and
 its funds lock. This compiles one contract per fixed-width type and reads the
 width each copy put in the script, so a drift in any copy fails here.
 
-Byte patterns, where <n> is the minimal push of n:
-  reader        OP_SIZE <w+8> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
-  state length  OP_SIZE <1+w+8> OP_NUMEQUALVERIFY
+Byte patterns, where <n> is the minimal push of n, and rest is the state after `v`:
+  reader        OP_SIZE <w+rest> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
+  state length  OP_SIZE <1+w+rest> OP_NUMEQUALVERIFY
   writer        <w> OP_NUM2BIN (numeric), or OP_SIZE <w> OP_NUMEQUALVERIFY
   slot growth   OP_DUP <4-byte code-part length> OP_BIN2NUM OP_NUMEQUAL
                 OP_VERIFY; the length exceeds the template by the push header
@@ -67,12 +67,16 @@ def _hex(source: str, typ: str, extra: str = "") -> str:
 
 
 def _push(n: int) -> str:
-    return f"{0x50 + n:02x}" if n <= 16 else f"01{n:02x}"
+    if n <= 16:
+        return f"{0x50 + n:02x}"
+    return f"01{n:02x}" if n <= 127 else f"02{n:02x}00"
 
 
 @pytest.mark.parametrize("extra", ["", ADD_OUTPUT], ids=["continuation", "add-output"])
 @pytest.mark.parametrize("typ,width,raw", WIDTHS)
 def test_state_reader_length_and_writer_widths(typ: str, width: int, raw: bool, extra: str) -> None:
+    # The state after `v` is `tail` and, in the mutate-only contract, the 32-byte _spentOutpointHash.
+    rest = 8 if extra else 8 + 32
     script = _hex(STATE, typ, extra)
     w = _push(width)
     # The control has every other occurrence of these patterns and none for `v`.
@@ -83,8 +87,8 @@ def test_state_reader_length_and_writer_widths(typ: str, width: int, raw: bool, 
     def added(needle: str) -> int:
         return script.count(needle) - control.count(needle)
 
-    assert added(f"82{_push(width + 8)}947f77{w}7f") == 1, "reader"
-    assert script.count(f"82{_push(1 + width + 8)}9d") == 1, "state length"
+    assert added(f"82{_push(width + rest)}947f77{w}7f") == 1, "reader"
+    assert script.count(f"82{_push(1 + width + rest)}9d") == 1, "state length"
     if raw:
         # One check at method entry, one in the writer.
         assert added(f"82{w}9d") == 2, "writer"

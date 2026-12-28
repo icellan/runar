@@ -648,7 +648,9 @@ const hex = serializeState(
 );
 ```
 
-Field order is determined by each `StateField`'s `index` property.
+Field order is determined by each `StateField`'s `index` property. Every field needs a value, the compiler's hidden
+`_spentOutpointHash` included (see "One continuation per input (D25)" in the language reference). Start from
+`contract.state` when you change one field.
 
 ### `deserializeState(fields, scriptHex)`
 

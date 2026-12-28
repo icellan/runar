@@ -103,10 +103,12 @@ impl Session {
         assert_eq!(self.provider.0.get_broadcasted_txs()[i], want["broadcastTxHex"].as_str().unwrap(), "call {i}");
     }
 
-    /// The script of a contract that never held another grid.
+    /// The script of a contract that never held another grid, for the same spent outpoint.
     fn script_of(&self, elements: [i64; 2]) -> String {
         let mut other = RunarContract::new(Self::artifact(&self.v), vec![]);
-        other.set_state(state(elements));
+        let mut new = state(elements);
+        new.insert("_spentOutpointHash".to_string(), self.contract.state()["_spentOutpointHash"].clone());
+        other.set_state(new);
         other.get_locking_script()
     }
 }

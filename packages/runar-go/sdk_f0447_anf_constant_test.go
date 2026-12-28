@@ -39,8 +39,9 @@ class K extends StatefulSmartContract {
 			if _, _, err := contract.Call("spend", nil, provider, signer, nil); err != nil {
 				t.Fatalf("spend: %v", err)
 			}
-			if script := contract.GetCurrentUtxo().Script; !strings.HasSuffix(script, "6a"+c.want) {
-				t.Fatalf("continuation script ends %s, want 6a%s", script[len(script)-18:], c.want)
+			want := "6a" + c.want + contract.GetState()["_spentOutpointHash"].(string)
+			if script := contract.GetCurrentUtxo().Script; !strings.HasSuffix(script, want) {
+				t.Fatalf("continuation script ends %s, want %s", script[len(script)-len(want):], want)
 			}
 		})
 	}

@@ -72,19 +72,22 @@ function compileToStack(source: string): StackProgram {
 
 function buildStateful(propType: string): string {
   // A minimal stateful contract that mutates a single property of the
-  // given type. The compiler auto-injects checkPreimage + state
-  // continuation, exercising serialize_state (computeStateBytes /
+  // given type. The compiler auto-injects checkPreimage and the output
+  // check, exercising serialize_state (computeStateBytes /
   // computeStateOutputHash) and deserialize_state for `propType`.
   //
   // We seed the mutation with a `load_prop` followed by a store, which
   // forces deserialize_state to emit a field extractor so the body can
-  // read the property.
+  // read the property. addOutput under the default ALL keeps the property
+  // the only state field (no `_spentOutpointHash`), which is the path the
+  // tests below look at.
   return `
     class S extends StatefulSmartContract {
       v: ${propType};
       constructor(v: ${propType}) { super(v); this.v = v; }
       public update(newV: ${propType}, txPreimage: SigHashPreimage) {
         this.v = newV;
+        this.addOutput(1000n, this.v);
       }
     }
   `;

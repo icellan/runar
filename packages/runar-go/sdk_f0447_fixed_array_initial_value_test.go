@@ -21,7 +21,7 @@ class Z extends StatefulSmartContract {
 }`)
 	got := SerializeState(art.StateFields, NewRunarContract(art, nil).GetState())
 	want := "0100000000002000" + "ffffffffffffffff" +
-		"0100000000000010" + "0500000000000000" + "0100000000002080" + "0000000000000000"
+		"0100000000000010" + "0500000000000000" + "0100000000002080" + "0000000000000000" + zeroOutpointHash
 	if got != want {
 		t.Fatalf("state = %s, want %s", got, want)
 	}

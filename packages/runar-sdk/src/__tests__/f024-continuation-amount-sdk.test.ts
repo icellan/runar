@@ -54,13 +54,13 @@ describe('F-024 SDK interpreter: continuationAmount() / extractAmount()', () => 
     contract.connect(provider, signer);
     await contract.deploy({ satoshis: 10_000 });
     await contract.call('deposit', [], { satoshis: 12_500 });
-    expect(contract.state).toEqual({ lastDeposit: 2_500n });
+    expect(contract.state).toEqual({ lastDeposit: 2_500n, _spentOutpointHash: expect.any(String) });
     expect(contract.getUtxo()!.satoshis).toBe(12_500);
   });
 
   it('computeNewState reads both from the caller-supplied _newAmount / input amount', () => {
     const a = artifact();
     const out = computeNewState(a.anf!, 'deposit', { lastDeposit: 0n }, { _newAmount: 7_000n }, [], { inputAmount: 5_000n });
-    expect(out).toEqual({ lastDeposit: 2_000n });
+    expect(out).toEqual({ lastDeposit: 2_000n, _spentOutpointHash: expect.any(String) });
   });
 });

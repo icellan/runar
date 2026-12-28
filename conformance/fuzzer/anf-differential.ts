@@ -86,7 +86,7 @@ import {
 } from '../../packages/runar-compiler/src/passes/stateful-scaffold.js';
 import { continuationShape } from '../../packages/runar-compiler/src/passes/side-effect-summary.js';
 import { SIGHASH_DEFAULT } from '../../packages/runar-compiler/src/passes/sighash-directive.js';
-import { SIGHASH_SINGLE_FORKID } from '../../packages/runar-compiler/src/passes/continuation-binding.js';
+import { SIGHASH_SINGLE_FORKID, TWIN_BINDING_FIELD } from '../../packages/runar-compiler/src/passes/continuation-binding.js';
 import type { ANFBinding as CompilerAnfBinding, ANFValue as CompilerAnfValue } from '../../packages/runar-compiler/src/ir/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -750,9 +750,9 @@ function scaffoldMethod(m: AnfMethod): IrProgram['methods'][number] {
   // D25: the generator draws no output intrinsic and no preimage extractor, so
   // every continuation it produces is mutate-only and the contract is in the
   // 'single' class — the frontend commits each continuation under
-  // SIGHASH_SINGLE|FORKID (no change output, no change params), and every
-  // tier's --ir path refuses a mutate-only ALL continuation without the
-  // `_spentOutpointHash` field. Terminal methods keep the default.
+  // SIGHASH_SINGLE|FORKID (no change output, no change params) and
+  // records the spent outpoint in the `_spentOutpointHash` field that
+  // `toIrProgram` adds. Terminal methods keep the default.
   const sighash = shapeUnder(SIGHASH_DEFAULT).needsChange ? SIGHASH_SINGLE_FORKID : SIGHASH_DEFAULT;
   const shape = shapeUnder(sighash);
   const ctx = new ScaffoldBuilder({ next: 0 });
@@ -763,7 +763,7 @@ function scaffoldMethod(m: AnfMethod): IrProgram['methods'][number] {
     const value = renameRefs(b.value, (r) => renamed.get(r) ?? r);
     renamed.set(b.name, ctx.emit(value as unknown as CompilerAnfValue));
   }
-  emitStatefulContinuation(ctx, shape, [], []);
+  emitStatefulContinuation(ctx, shape, [], [], true);
   const params = [...m.params];
   if (shape.includesChange) params.push({ name: '_changePKH', type: 'Ripemd160' }, { name: '_changeAmount', type: 'bigint' });
   if (shape.needsNewAmount) params.push({ name: '_newAmount', type: 'bigint' });
@@ -791,7 +791,10 @@ export function toIrProgram(program: AnfProgram): IrProgram {
   return {
     contractName: program.contractName,
     parentClass: 'StatefulSmartContract',
-    properties,
+    properties: [
+      ...properties,
+      { name: TWIN_BINDING_FIELD, type: 'Sha256', readonly: false, initialValue: '00'.repeat(32) },
+    ],
     methods: program.methods.map((m) => (m.isPublic ? scaffoldMethod(m) : (m as unknown as IrProgram['methods'][number]))),
   };
 }

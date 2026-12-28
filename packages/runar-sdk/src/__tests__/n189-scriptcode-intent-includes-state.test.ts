@@ -51,8 +51,8 @@ class ScLen extends StatefulSmartContract {
 }`;
 
 /**
- * New state = the last 8 bytes of this input's own scriptCode, i.e. its own
- * serialized state field (num2bin(n, 8)), plus one. With the template mock
+ * New state = the 8 bytes before the hidden 32-byte `_spentOutpointHash` at the
+ * end of this input's own scriptCode, i.e. its own serialized `n` (num2bin(n, 8)), plus one. With the template mock
  * those 8 bytes are code, not state.
  */
 const TAIL_SOURCE = `import { StatefulSmartContract, extractScriptCode, len, substr, bin2num } from 'runar-lang';
@@ -67,7 +67,7 @@ class ScLen extends StatefulSmartContract {
 
   public rec(): void {
     const sc = extractScriptCode(this.txPreimage);
-    this.n = bin2num(substr(sc, len(sc) - 8n, 8n)) + 1n;
+    this.n = bin2num(substr(sc, len(sc) - 40n, 8n)) + 1n;
   }
 }`;
 
@@ -152,7 +152,7 @@ describe('N-189: extractScriptCode prediction includes the UTXO state tail', () 
 
   it('commits a value read from its own state tail, and validates', async () => {
     const { deployTx, callTx, contract } = await deployAndCall(compileSource(TAIL_SOURCE), 41n);
-    // RED: the "last 8 bytes" are code bytes under the template mock.
+    // RED: the 8 bytes before the outpoint field are code bytes under the template mock.
     expect(contract.state.n).toBe(42n);
     expect(validateSpend(callTx, deployTx)).toBe(true);
   });

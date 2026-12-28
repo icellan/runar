@@ -6,9 +6,9 @@ package compiler
 // its funds lock. This compiles one contract per fixed-width type and reads the
 // width each copy put in the script, so a drift in any copy fails here.
 //
-// Byte patterns, where <n> is the minimal push of n:
-//   reader        OP_SIZE <w+8> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
-//   state length  OP_SIZE <1+w+8> OP_NUMEQUALVERIFY
+// Byte patterns, where <n> is the minimal push of n, and rest is the state after `v`:
+//   reader        OP_SIZE <w+rest> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
+//   state length  OP_SIZE <1+w+rest> OP_NUMEQUALVERIFY
 //   writer        <w> OP_NUM2BIN (numeric), or OP_SIZE <w> OP_NUMEQUALVERIFY
 //   slot growth   OP_DUP <4-byte code-part length> OP_BIN2NUM OP_NUMEQUAL
 //                 OP_VERIFY; the length exceeds the template by the push header
@@ -61,6 +61,9 @@ func f1770Push(n int) string {
 	if n <= 16 {
 		return fmt.Sprintf("%02x", 0x50+n)
 	}
+	if n > 127 {
+		return fmt.Sprintf("02%02x00", n)
+	}
 	return fmt.Sprintf("01%02x", n)
 }
 
@@ -84,6 +87,11 @@ func TestF1770_StateWidthTablesAgree(t *testing.T) {
 	} {
 		w := f1770Push(c.width)
 		for _, extra := range []string{"", " this.addOutput(1000n, next, this.tail);"} {
+			// The state after `v` is `tail` and, in the mutate-only contract, the 32-byte _spentOutpointHash.
+			rest := 8
+			if extra == "" {
+				rest += 32
+			}
 			script := f1770Hex(t, f1770State, c.typ, extra)
 			// The control has every other occurrence of these patterns and none for `v`.
 			// (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
@@ -94,10 +102,10 @@ func TestF1770_StateWidthTablesAgree(t *testing.T) {
 			}
 			control := f1770Hex(t, f1770State, other, extra)
 			added := func(needle string) int { return strings.Count(script, needle) - strings.Count(control, needle) }
-			if added("82"+f1770Push(c.width+8)+"947f77"+w+"7f") != 1 {
+			if added("82"+f1770Push(c.width+rest)+"947f77"+w+"7f") != 1 {
 				t.Errorf("%s%s: the state reader does not use width %d", c.typ, extra, c.width)
 			}
-			if strings.Count(script, "82"+f1770Push(1+c.width+8)+"9d") != 1 {
+			if strings.Count(script, "82"+f1770Push(1+c.width+rest)+"9d") != 1 {
 				t.Errorf("%s%s: the pinned state length does not use width %d", c.typ, extra, c.width)
 			}
 			if c.raw {

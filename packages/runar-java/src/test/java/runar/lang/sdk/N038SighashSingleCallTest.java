@@ -1,6 +1,7 @@
 package runar.lang.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -9,7 +10,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * N-038 (R64) — the cross-SDK SIGHASH_SINGLE stateful call vector
@@ -82,10 +84,13 @@ class N038SighashSingleCallTest {
         }
     }
 
-    @Test
-    void singleStatefulCallWithChangeReproducesTheSharedTsVector() throws Exception {
+    // The mutate-only counter runs twice: with the compiler's hidden _spentOutpointHash
+    // state field, and as an artifact compiled before that field existed.
+    @ParameterizedTest
+    @ValueSource(strings = {"sighash-single-stateful", "mutate-only-counter", "mutate-only-counter-without-outpoint-field"})
+    void singleStatefulCallWithChangeReproducesTheSharedTsVector(String name) throws Exception {
         Path p = Paths.get(System.getProperty("user.dir"), "..", "..", "conformance", "sdk-call",
-            "sighash-single-stateful.json");
+            name + ".json");
         Map<String, Object> v = obj(Json.parse(Files.readString(p)));
         Map<String, Object> expected = obj(v.get("expected"));
 
@@ -94,8 +99,10 @@ class N038SighashSingleCallTest {
         RunarArtifact artifact = RunarArtifact.fromJson(artifactJson.toString());
 
         RunarArtifact.ABIMethod bump = artifact.abi().methods().stream()
-            .filter(m -> m.name().equals("bump")).findFirst().orElseThrow();
-        assertEquals(List.of("txPreimage"), bump.params().stream().map(RunarArtifact.ABIParam::name).toList(),
+            .filter(m -> m.name().equals(v.get("method"))).findFirst().orElseThrow();
+        assertEquals(expected.get("methodParams"), bump.params().stream().map(RunarArtifact.ABIParam::name).toList(),
+            "the ABI of the vector");
+        assertFalse(((List<?>) expected.get("methodParams")).contains("_changePKH"),
             "the SINGLE method takes no change params");
         assertTrue(bump.hasContinuation(), "the SINGLE method still continues the contract");
 
@@ -112,7 +119,7 @@ class N038SighashSingleCallTest {
         provider.addKnownOutpoint(contractUtxo);
         RunarContract contract = RunarContract.fromUtxo(artifact, contractUtxo);
 
-        RunarContract.CallOutcome out = contract.call("bump", List.of(), null, provider, signer);
+        RunarContract.CallOutcome out = contract.call((String) v.get("method"), List.of(), null, provider, signer);
         RawTx tx = RawTxParser.parse(out.rawTxHex());
 
         assertEquals(expected.get("input0UnlockingHex"), tx.inputs.get(0).scriptSigHex,

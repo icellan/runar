@@ -83,9 +83,9 @@ describe('F-1345: terminal call without terminalOutputs', () => {
   });
 
   // A transaction without the change output is 34 bytes smaller, so for these
-  // values from 338 to 341 the fee check alone accepts a transaction with no outputs.
-  for (const satoshis of [337, 338, 339, 340, 341, 342]) {
-    const refuse = satoshis < 342;
+  // values from 347 to 350 the fee check alone accepts a transaction with no outputs.
+  for (const satoshis of [346, 347, 348, 349, 350, 351]) {
+    const refuse = satoshis < 351;
     it(`fee boundary, ${satoshis} sats: ${refuse ? 'refused by prepareCall and call' : 'one change output'}`, async () => {
       const v = JSON.parse(readFileSync(resolve(root, 'conformance/sdk-call/terminal-call.json'), 'utf8'));
       const signer = new LocalSigner(v.privKeyHex);

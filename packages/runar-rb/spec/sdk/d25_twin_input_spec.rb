@@ -161,7 +161,7 @@ RSpec.describe 'D25: twin-input continuation binding (SDK)' do
         expect(m.sig_hash_type).to eq(0x43)
         expect(m.params.map(&:name)).to eq(%w[_newAmount txPreimage])
       end
-      expect(artifact.state_fields.map(&:name)).to eq(['count'])
+      expect(artifact.state_fields.map(&:name)).to eq(%w[count _spentOutpointHash])
     end
 
     it 'chains two honest calls: SINGLE preimage committing output[0] alone, continuation at index 0' do

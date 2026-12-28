@@ -511,7 +511,7 @@ pub fn runPipeline(
 
     // Pass 3b: Expand FixedArray properties into scalar siblings + dispatch
     // chains. No-op when the contract has no FixedArray properties.
-    // D25: a 'bind' contract gains its hidden spent-outpoint state field here
+    // D25: a bound contract gains its hidden spent-outpoint state field here
     // (after typecheck, so user-facing arity rules never see it).
     const bound = continuation_binding.inject(work, contract) catch return error.OutOfMemory;
     const expanded = expand_fixed_arrays.expand(work, bound) catch return error.OutOfMemory;

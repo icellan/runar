@@ -108,6 +108,10 @@ def _state_script(count: int) -> bytes:
     return b'\x51\x6a' + count.to_bytes(8, 'little')
 
 
+# Term has a default continuation, so its state ends with the hidden field.
+TERM_STATE = {'count': 5, '_spentOutpointHash': '00' * 32}
+
+
 def _preimage(*, script: bytes = b'\x51', amount: int = 10_000, sequence: int = 0xFFFFFFFE,
               hash_outputs: bytes = b'\x00' * 32, locktime: int = 0, sighash_type: int = 0x41) -> bytes:
     """A BIP-143 preimage: the layout the compiled extractors split."""
@@ -143,7 +147,7 @@ def test_multi_split_with_foreign_hash_outputs_is_refused():
 
 def test_term_close_with_sighash_type_c3_is_refused():
     with pytest.raises(AssertionFailureError):
-        _run('Term', 'close', {'count': 5}, {'x': 5}, _preimage(script=_state_script(5), sighash_type=0xC3))
+        _run('Term', 'close', TERM_STATE, {'x': 5}, _preimage(script=_state_script(5) + bytes(32), sighash_type=0xC3))
 
 
 def test_locktx_with_nonzero_locktime_is_refused():
@@ -153,7 +157,7 @@ def test_locktx_with_nonzero_locktime_is_refused():
 
 def test_term_close_with_state_other_than_the_preimage_is_refused():
     with pytest.raises(AssertionFailureError):
-        _run('Term', 'close', {'count': 5}, {'x': 5}, _preimage(script=_state_script(7)))
+        _run('Term', 'close', TERM_STATE, {'x': 5}, _preimage(script=_state_script(7) + bytes(32)))
 
 
 # --- the same contracts pass when the preimage agrees with the script ------
@@ -163,8 +167,8 @@ def test_locktx_with_zero_locktime_passes():
 
 
 def test_term_close_with_matching_preimage_passes():
-    state, _, _ = _run('Term', 'close', {'count': 5}, {'x': 5}, _preimage(script=_state_script(5)))
-    assert state == {'count': 5}
+    state, _, _ = _run('Term', 'close', TERM_STATE, {'x': 5}, _preimage(script=_state_script(5) + bytes(32)))
+    assert state == TERM_STATE
 
 
 # --- every extractor reads the bytes at the script's offsets ---------------

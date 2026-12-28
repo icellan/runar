@@ -82,7 +82,7 @@ export function emitStatefulPrologue<C extends ScaffoldContext<C>>(
 }
 
 /**
- * D25: `sha256(extractOutpoint(txPreimage))`, the value a 'bind' contract
+ * D25: `sha256(extractOutpoint(txPreimage))`, the value a contract that needs it
  * stores in its hidden last state field (`TWIN_BINDING_FIELD`) in every
  * continuation it makes: written by the auto-continuation below, appended to
  * every `addOutput` by ANF lowering. Returns the hash's binding name.
@@ -205,7 +205,7 @@ export function emitStatefulContinuation<C extends ScaffoldContext<C>>(
   } else {
     // Single-output continuation: build raw output bytes, then splice in
     // any declared data outputs, then concat with change, then hash.
-    // D25: a 'bind' contract first records the spent outpoint in its hidden
+    // D25: a contract with the field first records the spent outpoint in its hidden
     // last state field, so this continuation differs from every other
     // input's and no two inputs can share one output list.
     if (bindsOutpoint) {
@@ -691,9 +691,8 @@ export function irUnboundContinuationMessage(detail: string): string {
 /**
  * D25: an `--ir` program must carry the binding the frontend would give it
  * (`continuation-binding.ts`). Without the hidden `_spentOutpointHash` field,
- * a program with an auto-continuation method must commit every continuation
- * under a SINGLE base, and that method must not sit beside an addOutput one.
- * With the field, it must be the LAST property, mutable, `Sha256`, zero at
+ * no method may have an auto-continuation or commit its continuation under a
+ * SINGLE base. With the field, it must be the LAST property, mutable, `Sha256`, zero at
  * deploy, and every `add_output` must carry `sha256(extractOutpoint(txPreimage))`
  * as its last state value (the auto-continuation's write is checked with the
  * rest of the continuation).
@@ -739,16 +738,13 @@ export function assertIrContinuationBinding(program: ANFProgram): void {
     }
     return;
   }
-  const shapes = program.methods
-    .filter((m) => m.isPublic && m.name !== 'constructor')
-    .map((m) => ({ m, shape: irMethodShape(program, m) }))
-    .filter(({ shape }) => shape.needsChange);
-  if (!shapes.some(({ shape }) => shape.needsNewAmount)) return;
-  for (const { m, shape } of shapes) {
+  for (const m of program.methods) {
+    if (!m.isPublic || m.name === 'constructor') continue;
+    const shape = irMethodShape(program, m);
     const single = ((m.sigHashType ?? SIGHASH_DEFAULT) & 0x1f) === 0x03;
-    if (!shape.needsNewAmount || !single) {
+    if (shape.needsNewAmount || (shape.needsChange && single)) {
       throw new Error(irUnboundContinuationMessage(
-        `method '${m.name}': a program with an auto-continuation method and no '${TWIN_BINDING_FIELD}' field must commit every continuation under a SIGHASH_SINGLE base, from auto-continuation methods only`,
+        `method '${m.name}': an auto-continuation method, or one that commits its continuation under a SIGHASH_SINGLE base, needs the '${TWIN_BINDING_FIELD}' field`,
       ));
     }
   }

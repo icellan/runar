@@ -4,9 +4,9 @@
 //! its funds lock. This compiles one contract per fixed-width type and reads the
 //! width each copy put in the script, so a drift in any copy fails here.
 //!
-//! Byte patterns, where <n> is the minimal push of n:
-//!   reader        OP_SIZE <w+8> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
-//!   state length  OP_SIZE <1+w+8> OP_NUMEQUALVERIFY
+//! Byte patterns, where <n> is the minimal push of n, and rest is the state after `v`:
+//!   reader        OP_SIZE <w+rest> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
+//!   state length  OP_SIZE <1+w+rest> OP_NUMEQUALVERIFY
 //!   writer        <w> OP_NUM2BIN (numeric), or OP_SIZE <w> OP_NUMEQUALVERIFY
 //!   slot growth   OP_DUP <4-byte code-part length> OP_BIN2NUM OP_NUMEQUAL
 //!                 OP_VERIFY; the length exceeds the template by the push header
@@ -65,6 +65,7 @@ fn hexOf(a: std.mem.Allocator, source: []const u8, typ: []const u8, extra: []con
 
 fn push(a: std.mem.Allocator, n: u32) ![]const u8 {
     if (n <= 16) return std.fmt.allocPrint(a, "{x:0>2}", .{0x50 + n});
+    if (n > 127) return std.fmt.allocPrint(a, "02{x:0>2}00", .{n});
     return std.fmt.allocPrint(a, "01{x:0>2}", .{n});
 }
 
@@ -93,15 +94,17 @@ test "F-1770: every fixed-width table of the stack lowerer agrees" {
         errdefer std.debug.print("F-1770: failing type {s}\n", .{c.typ});
         const w = try push(a, c.width);
         for ([_][]const u8{ "", ADD_OUTPUT }) |extra| {
+            // The state after `v` is `tail` and, in the mutate-only contract, the 32-byte _spentOutpointHash.
+            const rest: u32 = if (extra.len == 0) 8 + 32 else 8;
             const hex = try hexOf(a, STATE, c.typ, extra);
-            const reader = try std.fmt.allocPrint(a, "82{s}947f77{s}7f", .{ try push(a, c.width + 8), w });
+            const reader = try std.fmt.allocPrint(a, "82{s}947f77{s}7f", .{ try push(a, c.width + rest), w });
             // The control has every other occurrence of these patterns and none for `v`.
             // (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
             // plain `at least one` would miss a drifted Sha256 reader.)
             const other = if (std.mem.eql(u8, c.typ, "PubKey")) "Addr" else "PubKey";
             const control = try hexOf(a, STATE, other, extra);
             try std.testing.expectEqual(count(control, reader) + 1, count(hex, reader));
-            const pin = try std.fmt.allocPrint(a, "82{s}9d", .{try push(a, 1 + c.width + 8)});
+            const pin = try std.fmt.allocPrint(a, "82{s}9d", .{try push(a, 1 + c.width + rest)});
             try std.testing.expectEqual(@as(usize, 1), count(hex, pin));
             if (c.raw) {
                 // One check at method entry, one in the writer.

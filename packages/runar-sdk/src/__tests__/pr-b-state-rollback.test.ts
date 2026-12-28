@@ -45,10 +45,10 @@ describe('a refused broadcast leaves the local state untouched', () => {
 
     // k = 8 fails the covenant's assert: MockProvider refuses the broadcast.
     await expect(contract.call('bump', [8n], provider, signer)).rejects.toThrow(/refusing to broadcast/);
-    expect(contract.state).toEqual({ n: 0n });
+    expect(contract.state).toEqual({ n: 0n, _spentOutpointHash: '00'.repeat(32) });
     expect(contract.getUtxo()).toEqual(utxoBefore);
 
     await contract.call('bump', [7n], provider, signer);
-    expect(contract.state).toEqual({ n: 1n });
+    expect(contract.state).toEqual({ n: 1n, _spentOutpointHash: expect.any(String) });
   });
 });

@@ -228,7 +228,7 @@ public final class Cli {
         }
 
         try {
-            // D25: a 'bind' contract gains its hidden spent-outpoint state
+            // D25: a bound contract gains its hidden spent-outpoint state
             // field here (after typecheck, so user-facing arity rules never see
             // it), and a mutate-only contract's continuation methods their
             // effective SINGLE sighash. See ContinuationBinding.

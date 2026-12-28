@@ -129,12 +129,12 @@ fn assert_refused(art: RunarArtifact, args: Vec<SdkValue>, want: &str) {
 fn compiler_declares_ctor_param_index() {
     // name -> [(field, index, ctorParamIndex)]
     let want: &[(&str, &[(&str, u64, Option<u64>)])] = &[
-        ("Idx", &[("count", 1, Some(0))]),
-        ("Own", &[("owner", 1, Some(0)), ("n", 3, None)]),
-        ("Ren", &[("count", 1, Some(0))]),
-        ("Crs", &[("count", 1, Some(1))]),
-        ("Dflt", &[("count", 1, Some(0))]),
-        ("Arr", &[("slots", 0, None), ("count", 2, Some(0))]),
+        ("Idx", &[("count", 1, Some(0)), ("_spentOutpointHash", 3, None)]),
+        ("Own", &[("owner", 1, Some(0)), ("n", 3, None), ("_spentOutpointHash", 4, None)]),
+        ("Ren", &[("count", 1, Some(0)), ("_spentOutpointHash", 3, None)]),
+        ("Crs", &[("count", 1, Some(1)), ("_spentOutpointHash", 2, None)]),
+        ("Dflt", &[("count", 1, Some(0)), ("_spentOutpointHash", 3, None)]),
+        ("Arr", &[("slots", 0, None), ("count", 2, Some(0)), ("_spentOutpointHash", 4, None)]),
     ];
     for (name, fields) in want {
         let json = artifact_json(name);
@@ -180,6 +180,8 @@ fn seeds_from_ctor_param_index() {
         ),
     ];
     for (name, args, tail) in cases {
+        // Every one ends with the hidden `_spentOutpointHash`, zero at deploy.
+        let tail = format!("{tail}{}", "00".repeat(32));
         let ls = RunarContract::new(artifact(name), args).get_locking_script();
         assert!(
             ls.ends_with(&tail),

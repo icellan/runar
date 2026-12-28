@@ -14,12 +14,15 @@
 //!               reads nothing SINGLE zeroes or redefines: those methods
 //!               default to SIGHASH_SINGLE|FORKID (ALL|ANYONECANPAY|FORKID
 //!               becomes SINGLE|ANYONECANPAY|FORKID); an explicit pure
-//!               `@sighash ALL|FORKID` is refused.
+//!               `@sighash ALL|FORKID` is refused. It also carries the hidden
+//!               field below: another contract can pay the same next-state
+//!               script at that index.
 //!   'bind'      at least one auto-continuation method but not 'single': a
 //!               hidden last state field `_spentOutpointHash` =
 //!               sha256(extractOutpoint(txPreimage)) in every continuation.
 //!   'explicit'  every continuation method sizes its own outputs: unchanged,
-//!               warning on an unsigned `addOutput(extractAmount(...))`.
+//!               warning on an unsigned `addOutput(extractAmount(...))`. With a
+//!               SIGHASH_SINGLE continuation it carries the hidden field.
 //!   'none'      stateless, or no public method produces a continuation.
 
 use std::collections::{HashMap, HashSet};
@@ -32,7 +35,7 @@ use super::diagnostic::Diagnostic;
 use super::side_effect_summary::{compute_side_effect_summary, ContinuationShape};
 use super::sighash_directive::{BASE_ALL, BASE_SINGLE, BASE_TYPE_MASK, FLAG_ANYONECANPAY, FLAG_FORKID};
 
-/// The hidden state field of a 'bind' contract (reserved; last mutable property).
+/// The hidden spent-outpoint state field (reserved; last mutable property).
 pub const TWIN_BINDING_FIELD: &str = "_spentOutpointHash";
 
 /// SIGHASH_SINGLE|FORKID.
@@ -241,6 +244,18 @@ fn classify(contract: &ContractNode) -> (ContinuationClass, Vec<usize>) {
     (cls, continuation_methods)
 }
 
+/// Whether the contract's continuations must carry the hidden spent-outpoint
+/// field: every 'bind' contract, and every contract with a SIGHASH_SINGLE
+/// continuation. SINGLE keeps two inputs of one contract apart, but another
+/// contract can pay exactly the next-state script at the same index and share
+/// that output.
+fn needs_outpoint_field(contract: &ContractNode, cls: ContinuationClass, methods: &[usize]) -> bool {
+    matches!(cls, ContinuationClass::Single | ContinuationClass::Bind)
+        || methods.iter().any(|&i| {
+            contract.methods[i].sighash_type.map_or(false, |mode| (mode & BASE_TYPE_MASK) == BASE_SINGLE)
+        })
+}
+
 /// The contract's D25 class (read by the injection pass and tests).
 pub fn continuation_class(contract: &ContractNode) -> ContinuationClass {
     classify(contract).0
@@ -249,8 +264,8 @@ pub fn continuation_class(contract: &ContractNode) -> ContinuationClass {
 /// D25 resolution, run by pass 2 (validate) right before the `@sighash` field
 /// checks: in a 'single' contract it sets each continuation method's
 /// `sighash_type`; it refuses an explicit pure-ALL directive there; in an
-/// 'explicit' contract it warns about unsigned value-conserving addOutput
-/// methods. Idempotent. The source pipelines re-apply it (diagnostics
+/// 'explicit' contract without the outpoint field it warns about unsigned
+/// value-conserving addOutput methods. Idempotent. The source pipelines re-apply it (diagnostics
 /// discarded) to the contract they carry into typecheck and ANF lowering.
 pub fn resolve_continuation_binding(contract: &mut ContractNode) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
@@ -275,7 +290,7 @@ pub fn resolve_continuation_binding(contract: &mut ContractNode) -> Vec<Diagnost
                 }
             }
         }
-        ContinuationClass::Explicit => {
+        ContinuationClass::Explicit if !needs_outpoint_field(contract, cls, &continuation_methods) => {
             let privates = privates_of(contract);
             for i in continuation_methods {
                 let m = &contract.methods[i];
@@ -404,15 +419,16 @@ fn unsigned_value_conserving_add_output(
     scan.found
 }
 
-/// D25 injection, run after typecheck (before fixed-array expansion): a 'bind'
-/// contract gains the hidden `_spentOutpointHash: Sha256 = 0x00..00` as its
+/// D25 injection, run after typecheck (before fixed-array expansion): a contract
+/// that needs it (`needs_outpoint_field`) gains the hidden `_spentOutpointHash: Sha256 = 0x00..00` as its
 /// LAST property. ANF lowering then writes it in every auto-continuation and
 /// appends it to every addOutput (`stateful_scaffold.rs`). The zero
-/// initializer keeps it out of the constructor ABI. Any other class is
-/// returned unchanged.
+/// initializer keeps it out of the constructor ABI. Any other contract
+/// is returned unchanged.
 pub fn inject_continuation_binding(contract: &ContractNode) -> ContractNode {
     let mut out = contract.clone();
-    if continuation_class(contract) != ContinuationClass::Bind
+    let (cls, methods) = classify(contract);
+    if !needs_outpoint_field(contract, cls, &methods)
         || contract.properties.iter().any(|p| p.name == TWIN_BINDING_FIELD)
     {
         return out;

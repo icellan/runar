@@ -115,7 +115,7 @@ func TestD25_Class1_DefaultsToSingleAndDropsChangeParams(t *testing.T) {
 	r := d25OK(t, d25Counter("", ""), "Counter")
 	d25WantMode(t, r, "increment", 0x43)
 	d25WantMode(t, r, "decrement", 0x43)
-	if got := strings.Join(d25StateNames(r), ","); got != "count" {
+	if got := strings.Join(d25StateNames(r), ","); got != "count,"+frontend.TwinBindingField {
 		t.Fatalf("state fields: %s", got)
 	}
 	for _, m := range r.Artifact.ABI.Methods {

@@ -108,6 +108,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cancel`.
 - A game already on chain keeps its old script. Do not play the ninth mark there with `move`.
 
+### Compilers (all seven): a SIGHASH_SINGLE continuation names the UTXO it spends
+
+- **BREAKING:** a `StatefulSmartContract` whose continuations run under `SIGHASH_SINGLE` now carries the hidden last state
+  field `_spentOutpointHash`, and every continuation sets it to the sha256 of the spent outpoint. This covers every
+  contract with only default continuations (`Counter`, for example) and every contract with an `addOutput` method under
+  `@sighash SINGLE`. Before, another contract that paid exactly the next-state script could share that one output, and
+  anyone could take the difference.
+- The locking script and the state of these contracts change. `Counter` grows by 88 bytes, 32 of them state. The ABI
+  does not change; the SDKs fill the field. A caller that builds the continuation by hand must set it.
+- **BREAKING:** `this.getStateScript()` includes the field in these contracts, so its result is 32 bytes longer
+  (`Counter`: 40 bytes, was 8). A contract that compares its length or its hash must change.
+- `runar-testing`: `buildStatefulPreimage` sets the field in the new state. `buildContinuationOutput` throws when the
+  state it gets has no value for it.
+- UTXOs that are already deployed keep the old script and stay exposed. Spend them with the artifact they were deployed
+  with; the SDKs still accept it.
+- **BREAKING:** `--ir` input that needs the field and lacks it is refused. Compile it again from source.
+- **BREAKING:** in a contract with an `addOutput` method under `SINGLE`, an `ALL` method can no longer merge several
+  inputs of the contract into one output.
+- Not covered: a paying contract whose script names the live outpoint of the other one, or that lets the spender choose
+  the paid script or state. See "One continuation per input (D25)" in `docs/language-reference.md`.
+
 ### SDKs (Go, Rust, Python, Zig, Ruby, Java): fee rate 0 is valid, a negative rate is refused
 
 - **BREAKING (Go, Java, Zig):** an explicit fee rate of 0 gives a fee of 0. It used to be replaced with 100 sat/KB. Leave

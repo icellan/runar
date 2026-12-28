@@ -328,7 +328,8 @@ The SDK serializes state values into the locking script suffix:
 import { serializeState, deserializeState, extractStateFromScript } from 'runar-sdk';
 
 // Serialize state to hex (for embedding in custom transactions)
-const stateHex = serializeState(artifact.stateFields!, { count: 42n });
+// Every field needs a value, also the hidden _spentOutpointHash, so start from the current state
+const stateHex = serializeState(artifact.stateFields!, { ...contract.state, count: 42n });
 
 // Deserialize from a data section
 const state = deserializeState(artifact.stateFields!, stateHex);

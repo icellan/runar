@@ -587,6 +587,8 @@ The `<code_part>` contains the contract logic. State data is appended after an `
     <this.getStateScript(), env, sigma>  -->  VBytes(serialized)
 ```
 
+In a contract that has the hidden field `_spentOutpointHash` (see `spec/abi.md` section 7.4), that field is `pn`.
+
 ### 7.5 Example: Counter Contract State Transition
 
 ```

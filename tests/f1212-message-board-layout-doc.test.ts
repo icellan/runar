@@ -79,16 +79,16 @@ describe('F-1212: the compiled MessageBoard has the documented layout and per-me
     expect(kinds.has('call:extractOutputHash')).toBe(false);
   });
 
-  it('the locking script is <code part with owner baked in> OP_RETURN <message push>, owner not in the state tail', () => {
+  it('the locking script is <code part with owner baked in> OP_RETURN <message push> <spent-outpoint field>, owner not in the state tail', () => {
     const c = new RunarContract(artifact, ['cafe', ALICE.pubKey]);
     const script = (c.getLockingScript() as string).toLowerCase();
     const codePart = c.getCodePartHex().toLowerCase();
-    expect(script).toBe(`${codePart}6a02cafe`);
+    expect(script).toBe(`${codePart}6a02cafe${'00'.repeat(32)}`);
     expect(codePart.split(ALICE.pubKey.toLowerCase()).length - 1).toBe(1);
     expect(script.slice(codePart.length)).not.toContain(ALICE.pubKey.toLowerCase());
-    // owner is the one constructor slot; message is the one state field
+    // owner is the one constructor slot; message is the one state field the source declares
     expect((artifact.constructorSlots ?? []).map((s) => s.name)).toEqual(['owner']);
-    expect((artifact.stateFields ?? []).map((s) => s.name)).toEqual(['message']);
+    expect((artifact.stateFields ?? []).map((s) => s.name)).toEqual(['message', '_spentOutpointHash']);
   });
 });
 

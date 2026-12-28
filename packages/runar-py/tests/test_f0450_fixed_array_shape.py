@@ -95,7 +95,8 @@ def test_call_refuses_a_misshaped_grid(setup):
 
 
 def test_tuples_and_leaf_names_are_still_accepted(artifact):
-    want = "".join(f"0{n}00000000000000" for n in (1, 2, 3, 4))
-    assert serialize_state(artifact.state_fields, {"grid": ((1, 2), (3, 4))}) == want
+    want = "".join(f"0{n}00000000000000" for n in (1, 2, 3, 4)) + "00" * 32
+    spent = {"_spentOutpointHash": "00" * 32}
+    assert serialize_state(artifact.state_fields, {"grid": ((1, 2), (3, 4)), **spent}) == want
     leaves = {"grid__0__0": 1, "grid__0__1": 2, "grid__1__0": 3, "grid__1__1": 4}
-    assert serialize_state(artifact.state_fields, leaves) == want
+    assert serialize_state(artifact.state_fields, {**leaves, **spent}) == want

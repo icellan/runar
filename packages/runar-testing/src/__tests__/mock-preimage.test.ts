@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { compile } from 'runar-compiler';
 import type { RunarArtifact } from 'runar-ir-schema';
 import {
@@ -162,8 +163,8 @@ describe('mock-preimage', () => {
 
       // Should contain OP_RETURN (6a) followed by state
       expect(script).toContain('6a');
-      // State should be 8 zero bytes (count=0)
-      expect(script.endsWith('0000000000000000')).toBe(true);
+      // State should be 8 zero bytes (count=0) and the 32-byte outpoint field as deployed
+      expect(script.endsWith('6a' + '00'.repeat(40))).toBe(true);
     });
 
     it('builds a locking script for a stateless contract (no OP_RETURN)', () => {
@@ -185,12 +186,15 @@ describe('mock-preimage', () => {
       const artifact = compileArtifact(counterSource, 'Counter.runar.ts');
       const codePart = artifact.script; // use raw script as codePart
 
+      const spent = 'ab'.repeat(32);
       const output = buildContinuationOutput(
         codePart,
         artifact.stateFields!,
-        { count: 1n },
+        { count: 1n, _spentOutpointHash: spent },
         10000n,
       );
+      expect(() => buildContinuationOutput(codePart, artifact.stateFields!, { count: 1n }, 10000n))
+        .toThrow(/no value for '_spentOutpointHash'/);
 
       // First 16 hex chars (8 bytes) = satoshis in LE
       const satoshisHex = output.slice(0, 16);
@@ -199,7 +203,7 @@ describe('mock-preimage', () => {
 
       // After satoshis, there's a varint for script length, then the script
       // The script is: codePart + '6a' + state
-      const expectedScript = codePart + '6a' + '0100000000000000'; // count=1
+      const expectedScript = codePart + '6a' + '0100000000000000' + spent; // count=1
       const expectedScriptLen = expectedScript.length / 2;
 
       // Check that the output ends with the expected script
@@ -377,7 +381,8 @@ describe('mock-preimage', () => {
       const contOutput = buildContinuationOutput(
         result.codePart,
         artifact.stateFields!,
-        { count: 1n },
+        // sha256 of the default outpoint, 36 zero bytes
+        { count: 1n, _spentOutpointHash: createHash('sha256').update(Buffer.alloc(36)).digest('hex') },
         10000n,
       );
 
@@ -491,7 +496,7 @@ describe('mock-preimage', () => {
       const contOutput = buildContinuationOutput(
         result.codePart,
         artifact.stateFields!,
-        { count: 1n },
+        { count: 1n, _spentOutpointHash: createHash('sha256').update(Buffer.alloc(36)).digest('hex') },
         10000n,
       );
 

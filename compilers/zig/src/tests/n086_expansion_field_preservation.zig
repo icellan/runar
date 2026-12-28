@@ -381,14 +381,15 @@ test "N-086 control: no-FixedArray SINGLE moves the same two flag bytes" {
     defer a.free(dflt);
 
     // N-038 (R64): compared over the prologue only (see the test above); the
-    // sighash-type assert push's flag byte sits at 515 in this contract.
+    // sighash-type assert push's flag byte sits at 515 in this contract, and one byte later
+    // under SINGLE, whose state is longer by _spentOutpointHash.
     try std.testing.expect(single.len < dflt.len);
     const dflt_ng = try stripChangePkhGate(a, dflt);
     defer a.free(dflt_ng);
     const moved = try flagSwapPositions(a, dflt_ng[0 .. 2 * 480], single[0 .. 2 * 480], "41", "43");
     defer a.free(moved);
     try std.testing.expectEqual(@as(usize, 1), moved.len);
-    try std.testing.expectEqualStrings("01439d", single[2 * 514 .. 2 * 517]);
+    try std.testing.expectEqualStrings("01439d", single[2 * 515 .. 2 * 518]);
     try std.testing.expectEqualStrings("01419d", dflt_ng[2 * 514 .. 2 * 517]);
 }
 

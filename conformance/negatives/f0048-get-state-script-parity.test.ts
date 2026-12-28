@@ -130,23 +130,27 @@ class GssCycle extends StatefulSmartContract {
 
 interface Probe { name: string; src: string; pre: { off: string; on: string } }
 
-/** Shapes the fix changes: `pre` is the TS sha16 at the commit before it. */
+/**
+ * Shapes the fix changes: `pre` is the TS sha16 at the commit before it. The hidden
+ * `_spentOutpointHash` field has since changed the bytes of every shape with a default
+ * continuation too, so for those the execution test above, not `pre`, shows the live read.
+ */
 const TRIGGERS: Probe[] = [
   {
     name: 'GssTop: unconditional call, then a read',
-    src: counter('GssTop', `    assert(len(this.getStateScript()) == 8n);
+    src: counter('GssTop', `    assert(len(this.getStateScript()) == 40n);
     this.count = this.count + 1n;`),
     pre: { off: 'f7cfabfead97c90e', on: 'f7cfabfead97c90e' },
   },
   {
     name: 'GssArm: call inside an if-arm, then a read',
-    src: counter('GssArm', `    if (c) { assert(len(this.getStateScript()) == 8n); }
+    src: counter('GssArm', `    if (c) { assert(len(this.getStateScript()) == 40n); }
     this.count = this.count + 1n;`),
     pre: { off: 'c5d0209ac4dab326', on: 'c5d0209ac4dab326' },
   },
   {
     name: 'GssLoop: call inside a loop body, then a read',
-    src: counter('GssLoop', `    for (let i = 0n; i < 2n; i++) { assert(len(this.getStateScript()) == 8n); }
+    src: counter('GssLoop', `    for (let i = 0n; i < 2n; i++) { assert(len(this.getStateScript()) == 40n); }
     this.count = this.count + 1n;`),
     pre: { off: '34b67b6c4ca47f09', on: '34b67b6c4ca47f09' },
   },
@@ -158,7 +162,7 @@ const TRIGGERS: Probe[] = [
   },
   {
     name: 'GssHelper: call through a private helper, then a read',
-    src: counter('GssHelper', `    assert(len(this.st()) == 8n);
+    src: counter('GssHelper', `    assert(len(this.st()) == 40n);
     this.count = this.count + 1n;`, `  private st(): ByteString { return this.getStateScript(); }`),
     pre: { off: 'f7cfabfead97c90e', on: 'f7cfabfead97c90e' },
   },
@@ -186,7 +190,7 @@ class GssKeep extends StatefulSmartContract {
   flag: boolean;
   constructor(count: bigint, flag: boolean) { super(count, flag); this.count = count; this.flag = flag; }
   public flip() {
-    assert(len(this.getStateScript()) == 9n);
+    assert(len(this.getStateScript()) == 41n);
     this.flag = !this.flag;
   }
 }

@@ -90,7 +90,7 @@ func scaffoldPrologue(e *scaffoldEmitter, sighashMode int, hasMutableState bool)
 }
 
 // scaffoldOutpointBinding (D25): sha256(extractOutpoint(txPreimage)), the
-// value a 'bind' contract stores in its hidden last state field.
+// value a bound contract stores in its hidden last state field.
 func scaffoldOutpointBinding(e *scaffoldEmitter) string {
 	p := e.emit(ir.ANFValue{Kind: "load_param", Name: "txPreimage"})
 	op := e.emit(scaffoldCall("extractOutpoint", p))
@@ -128,7 +128,7 @@ func scaffoldContinuation(e *scaffoldEmitter, needsChange, includesChange bool, 
 			acc = e.emit(scaffoldCall("cat", acc, r))
 		}
 	} else {
-		// D25: a 'bind' contract records the spent outpoint first.
+		// D25: a bound contract records the spent outpoint first.
 		if bindsOutpoint {
 			b := scaffoldOutpointBinding(e)
 			e.emit(ir.ANFValue{Kind: "update_prop", Name: frontend.TwinBindingField, ValueRef: b})
@@ -757,9 +757,8 @@ func irUnboundContinuationMessage(detail string) string {
 
 // checkIRContinuationBinding (D25): an --ir program must carry the binding the
 // frontend would give it (frontend/continuation_binding.go). Without the
-// hidden `_spentOutpointHash` field, a program with an auto-continuation
-// method must commit every continuation under a SINGLE base, and that method
-// must not sit beside an addOutput one. With the field, it must be the LAST
+// hidden `_spentOutpointHash` field, no method may have an auto-continuation
+// or commit its continuation under a SINGLE base. With the field, it must be the LAST
 // property, mutable, Sha256, zero at deploy, and every add_output must carry
 // sha256(extractOutpoint(txPreimage)) as its last state value (the
 // auto-continuation's write is checked with the rest of the continuation).
@@ -835,35 +834,17 @@ func checkIRContinuationBinding(program *ir.ANFProgram) error {
 		}
 		return nil
 	}
-	type shaped struct {
-		m              *ir.ANFMethod
-		needsNewAmount bool
-	}
-	var shapes []shaped
-	anyAuto := false
 	for mi := range program.Methods {
 		m := &program.Methods[mi]
 		if !m.IsPublic || m.Name == "constructor" {
 			continue
 		}
 		needsChange, _, needsNewAmount := scaffoldShape(program, m)
-		if !needsChange {
-			continue
-		}
-		shapes = append(shapes, shaped{m, needsNewAmount})
-		if needsNewAmount {
-			anyAuto = true
-		}
-	}
-	if !anyAuto {
-		return nil
-	}
-	for _, s := range shapes {
-		single := sighashOrDefaultPtr(s.m.SigHashType)&0x1f == 0x03
-		if !s.needsNewAmount || !single {
+		single := sighashOrDefaultPtr(m.SigHashType)&0x1f == 0x03
+		if needsNewAmount || (needsChange && single) {
 			return fmt.Errorf("%s", irUnboundContinuationMessage(fmt.Sprintf(
-				"method '%s': a program with an auto-continuation method and no '%s' field must commit every continuation under a SIGHASH_SINGLE base, from auto-continuation methods only",
-				s.m.Name, frontend.TwinBindingField)))
+				"method '%s': an auto-continuation method, or one that commits its continuation under a SIGHASH_SINGLE base, needs the '%s' field",
+				m.Name, frontend.TwinBindingField)))
 		}
 	}
 	return nil

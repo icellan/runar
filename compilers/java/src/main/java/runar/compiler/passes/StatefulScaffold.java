@@ -155,7 +155,7 @@ public final class StatefulScaffold {
             acc = stateRefs.get(0);
             for (String r : stateRefs.subList(1, stateRefs.size())) acc = e.emit(new Call("cat", List.of(acc, r)));
         } else {
-            // D25: a 'bind' contract's auto-continuation records the spent outpoint.
+            // D25: a bound contract's auto-continuation records the spent outpoint.
             if (bindsOutpoint) {
                 String h = outpointBinding(e);
                 e.emit(new UpdateProp(ContinuationBinding.TWIN_BINDING_FIELD, h));
@@ -672,9 +672,8 @@ public final class StatefulScaffold {
     /**
      * D25 ({@code assertIrContinuationBinding}): an {@code --ir} program must
      * carry the binding the frontend would give it. Without the hidden
-     * {@code _spentOutpointHash} field, a program with an auto-continuation
-     * method must commit every continuation under a SINGLE base, from
-     * auto-continuation methods only. With the field, it must be the LAST
+     * {@code _spentOutpointHash} field, no method may have an
+     * auto-continuation or commit its continuation under a SINGLE base. With the field, it must be the LAST
      * property, mutable, {@code Sha256}, zero at deploy, and every
      * {@code add_output} must carry {@code sha256(extractOutpoint(txPreimage))}
      * as its last state value (the auto-continuation's write is checked with
@@ -709,24 +708,15 @@ public final class StatefulScaffold {
             }
             return;
         }
-        List<AnfMethod> continuing = new ArrayList<>();
-        boolean anyAuto = false;
         for (AnfMethod m : methods) {
             if (!m.isPublic() || "constructor".equals(m.name())) continue;
             boolean[] sh = shape(methods, m);
-            if (!sh[0]) continue;
-            continuing.add(m);
-            anyAuto |= sh[1];
-        }
-        if (!anyAuto) return;
-        for (AnfMethod m : continuing) {
             int mode = m.sighashType() == null ? SIGHASH_DEFAULT : m.sighashType();
             boolean single = (mode & 0x1f) == 0x03;
-            if (!shape(methods, m)[1] || !single) {
+            if (sh[1] || (sh[0] && single)) {
                 throw new RuntimeException(irUnboundContinuationMessage("method '" + m.name()
-                    + "': a program with an auto-continuation method and no '" + field
-                    + "' field must commit every continuation under a SIGHASH_SINGLE base, from auto-continuation"
-                    + " methods only"));
+                    + "': an auto-continuation method, or one that commits its continuation under a SIGHASH_SINGLE"
+                    + " base, needs the '" + field + "' field"));
             }
         }
     }

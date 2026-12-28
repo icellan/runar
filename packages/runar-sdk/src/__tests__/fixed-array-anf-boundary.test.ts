@@ -74,12 +74,13 @@ function leHex(...vals: number[]): string {
     .join('');
 }
 
-/** The 32-byte state section after the final OP_RETURN of a locking script. */
+/** The 32 bytes of `table` in the state section; the hidden 32-byte `_spentOutpointHash` follows them. */
 function stateTailHex(scriptHex: string): string {
   const nibbles = 4 * 8 * 2;
+  scriptHex = scriptHex.slice(0, -64);
   expect(scriptHex.length).toBeGreaterThan(nibbles + 2);
   const sep = scriptHex.slice(-nibbles - 2, -nibbles);
-  expect(sep, 'expected OP_RETURN (6a) before the 32-byte state section').toBe('6a');
+  expect(sep, 'expected OP_RETURN (6a) before the state section').toBe('6a');
   return scriptHex.slice(-nibbles);
 }
 

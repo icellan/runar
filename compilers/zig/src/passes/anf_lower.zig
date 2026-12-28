@@ -1010,7 +1010,7 @@ fn lowerStatefulPublicMethod(
             // Single-output continuation: build raw state output bytes, then
             // splice in declared data outputs, then concat with change,
             // then hash.
-            // D25: a 'bind' contract first records the spent outpoint in its
+            // D25: a bound contract first records the spent outpoint in its
             // hidden last state field, so this continuation differs from
             // every other input's and no two inputs can share one output list.
             if (continuation_binding.bindsOutpoint(ctx.contract)) {
@@ -1058,7 +1058,7 @@ fn lowerStatefulPublicMethod(
     }
 }
 
-/// D25: `sha256(extractOutpoint(txPreimage))`, the value a 'bind' contract
+/// D25: `sha256(extractOutpoint(txPreimage))`, the value a bound contract
 /// stores in its hidden last state field in every continuation it makes
 /// (mirrors `emitOutpointBinding` in stateful-scaffold.ts). Returns the hash's
 /// binding name.
@@ -3381,7 +3381,7 @@ fn lowerMethodCallExpr(ctx: *LowerCtx, mc: *const types.MethodCall) LowerError![
         const arg_refs = try lowerAddOutputArgs(ctx, mc.args);
         if (arg_refs.len > 0) {
             var state_values: []const []const u8 = if (arg_refs.len > 1) arg_refs[1..] else &.{};
-            // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+            // D25: a bound contract's hidden last state field is the spent outpoint.
             if (continuation_binding.bindsOutpoint(ctx.contract)) {
                 const bound = try ctx.allocator.alloc([]const u8, state_values.len + 1);
                 @memcpy(bound[0..state_values.len], state_values);

@@ -48,6 +48,8 @@ const FIXTURES = join(REPO, 'conformance/sdk-output/tests');
 
 /** The `count` value both fixtures are built with, as NUM2BIN-8 little-endian. */
 const COUNT_7_LE8 = '0700000000000000';
+/** The hidden `_spentOutpointHash` state field as deployed. */
+const ZERO_32 = '00'.repeat(32);
 
 interface Fixture {
   artifact: {
@@ -83,26 +85,26 @@ describe('R-248: a mutable boolean state field is one raw byte', () => {
       expect(flag!.type, `${fixture}: flag type`).toBe('boolean');
       expect(flag!.encoding, `${fixture}: flag encoding`).toBe('bool1');
       expect(flag!.byteLength, `${fixture}: flag byte length`).toBe(1);
-      expect(flag!.index, `${fixture}: flag must be the LAST field, so a wrong ` +
+      expect(flag!.index, `${fixture}: flag must be the LAST declared field, so a wrong ` +
         'width shows up as a wrong total length').toBe(1);
     }
   });
 
   it.each(CASES)(
-    'the $fixture golden ends in the single byte $byte',
+    'the $fixture golden holds the single byte $byte before the outpoint field',
     ({ fixture, byte }) => {
       const { input, golden } = loadFixture(fixture);
       const script = input.artifact.script.toLowerCase();
 
       // Built from the artifact, not from any SDK: <code part> OP_RETURN
-      // <count:8> <flag:1>.
-      const expected = `${script}6a${COUNT_7_LE8}${byte}`;
+      // <count:8> <flag:1> <_spentOutpointHash:32>.
+      const expected = `${script}6a${COUNT_7_LE8}${byte}${ZERO_32}`;
 
       expect(golden).toBe(expected);
-      expect(golden.slice(script.length)).toBe(`6a${COUNT_7_LE8}${byte}`);
-      // 8 + 1 state bytes after the separator. `02true` is 5, which is the
+      expect(golden.slice(script.length)).toBe(`6a${COUNT_7_LE8}${byte}${ZERO_32}`);
+      // 8 + 1 + 32 state bytes after the separator. `02true` is 5, which is the
       // whole Go/Java defect in one number.
-      expect((golden.length - script.length - 2) / 2).toBe(9);
+      expect((golden.length - script.length - 2) / 2).toBe(41);
     },
   );
 
@@ -110,15 +112,15 @@ describe('R-248: a mutable boolean state field is one raw byte', () => {
     'the TypeScript SDK serializes $fixture to that byte',
     ({ fixture, flag, byte }) => {
       const { input } = loadFixture(fixture);
-      const hex = serializeState(input.artifact.stateFields, { count: 7n, flag });
-      expect(hex).toBe(`${COUNT_7_LE8}${byte}`);
+      const hex = serializeState(input.artifact.stateFields, { count: 7n, flag, _spentOutpointHash: ZERO_32 });
+      expect(hex).toBe(`${COUNT_7_LE8}${byte}${ZERO_32}`);
     },
   );
 
   it('round-trips both polarities through deserializeState', () => {
     const { input } = loadFixture('stateful-boolean-true');
     for (const flag of [true, false]) {
-      const hex = serializeState(input.artifact.stateFields, { count: 7n, flag });
+      const hex = serializeState(input.artifact.stateFields, { count: 7n, flag, _spentOutpointHash: ZERO_32 });
       const back = deserializeState(input.artifact.stateFields, hex);
       expect(back.flag, `flag=${flag}`).toBe(flag);
       expect(back.count, `flag=${flag}`).toBe(7n);

@@ -252,7 +252,9 @@ fn class1_counter_honest_chain_commits_each_continuation_under_single() {
         // The continuation is at output 0 (== the contract's input index), at
         // no less than the input value (F-024 floor), with the rebuilt state.
         let (ser0, sats0, script0) = &tx.outputs[0];
-        assert_eq!(script0, &next_script(&art, &[("count", SdkValue::Int(count))]), "{m}");
+        let binding = SdkValue::Bytes(outpoint_hash(&spent));
+        let want = next_script(&art, &[("count", SdkValue::Int(count)), ("_spentOutpointHash", binding)]);
+        assert_eq!(script0, &want, "{m}");
         assert!(*sats0 >= spent.satoshis, "{m}: continuation value below the input");
         // SINGLE: hashOutputs is hash256(output[inputIndex]) alone; the change
         // after it is not committed.

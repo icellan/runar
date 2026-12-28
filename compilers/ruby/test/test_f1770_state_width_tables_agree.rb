@@ -6,9 +6,9 @@
 # its funds lock. This compiles one contract per fixed-width type and reads the
 # width each copy put in the script, so a drift in any copy fails here.
 #
-# Byte patterns, where <n> is the minimal push of n:
-#   reader        OP_SIZE <w+8> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
-#   state length  OP_SIZE <1+w+8> OP_NUMEQUALVERIFY
+# Byte patterns, where <n> is the minimal push of n, and rest is the state after `v`:
+#   reader        OP_SIZE <w+rest> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
+#   state length  OP_SIZE <1+w+rest> OP_NUMEQUALVERIFY
 #   writer        <w> OP_NUM2BIN (numeric), or OP_SIZE <w> OP_NUMEQUALVERIFY
 #   slot growth   OP_DUP <4-byte code-part length> OP_BIN2NUM OP_NUMEQUAL
 #                 OP_VERIFY; the length exceeds the template by the push header
@@ -73,7 +73,9 @@ class F1770StateWidthTablesAgreeTest < Minitest::Test
   end
 
   def push(num)
-    num <= 16 ? format('%02x', 0x50 + num) : format('01%02x', num)
+    return format('%02x', 0x50 + num) if num <= 16
+
+    format(num <= 127 ? '01%02x' : '02%02x00', num)
   end
 
   def test_state_reader_length_and_writer_widths
@@ -83,12 +85,14 @@ class F1770StateWidthTablesAgreeTest < Minitest::Test
       # plain `at least one` would miss a drifted Sha256 reader.)
       controls = { 'PubKey' => compile_hex(STATE, 'PubKey', extra), 'Addr' => compile_hex(STATE, 'Addr', extra) }
       WIDTHS.each do |type, width, raw|
+        # The state after `v` is `tail` and, in the mutate-only contract, the 32-byte _spentOutpointHash.
+        rest = extra.empty? ? 8 + 32 : 8
         hex = compile_hex(STATE, type, extra)
         w = push(width)
         control = controls.fetch(type == 'PubKey' ? 'Addr' : 'PubKey')
         added = ->(needle) { hex.scan(needle).size - control.scan(needle).size }
-        assert_equal 1, added.call("82#{push(width + 8)}947f77#{w}7f"), "#{type}#{extra}: reader"
-        assert_equal 1, hex.scan("82#{push(1 + width + 8)}9d").size, "#{type}#{extra}: state length"
+        assert_equal 1, added.call("82#{push(width + rest)}947f77#{w}7f"), "#{type}#{extra}: reader"
+        assert_equal 1, hex.scan("82#{push(1 + width + rest)}9d").size, "#{type}#{extra}: state length"
         if raw
           # One check at method entry, one in the writer.
           assert_equal 2, added.call("82#{w}9d"), "#{type}#{extra}: writer"

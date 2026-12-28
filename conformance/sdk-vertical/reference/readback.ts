@@ -126,6 +126,12 @@ function stateTail(artifact: RefArtifact, args: TypedArg[]): string {
   const fields = [...(artifact.stateFields ?? [])].sort((a, b) => Number(a.index) - Number(b.index));
   let tail = '6a';
   for (const f of fields) {
+    // A field with an initial value is not seeded by the constructor. The only
+    // one here is the compiler's hidden Sha256 `_spentOutpointHash`: its raw bytes.
+    if (f.type === 'Sha256' && f.encoding === 'raw' && typeof f.initialValue === 'string') {
+      tail += f.initialValue;
+      continue;
+    }
     // F-0182: the seeding argument is the one the compiler declares in
     // `ctorParamIndex`; neither the field name nor `index` identifies it.
     const pi = (f as { ctorParamIndex?: unknown }).ctorParamIndex;

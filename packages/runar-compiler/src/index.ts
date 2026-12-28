@@ -373,7 +373,7 @@ export function compile(source: string, options?: CompileOptions): CompileResult
   onProgress?.('Expanding fixed arrays', 28);
   let expandedContract: ContractNode;
   try {
-    // D25: a 'bind' contract gains its hidden spent-outpoint state field here
+    // D25: a bound contract gains its hidden spent-outpoint state field here
     // (after typecheck, so user-facing arity rules never see it).
     const expandResult = expandFixedArrays(injectContinuationBinding(parseResult.contract));
     for (const d of expandResult.errors) diagnostics.push(d);

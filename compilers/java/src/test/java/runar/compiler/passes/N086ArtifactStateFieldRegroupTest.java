@@ -129,7 +129,8 @@ class N086ArtifactStateFieldRegroupTest {
 
         Map<String, Object> artifact = artifactFrom("--source", source.toString());
         List<Object> fields = stateFields(artifact);
-        assertEquals(1, fields.size(), "table must regroup into exactly one stateFields entry; got " + fields);
+        // The last entry is _spentOutpointHash, which every SIGHASH_SINGLE contract carries.
+        assertEquals(2, fields.size(), "table must regroup into exactly one stateFields entry; got " + fields);
         assertEquals(expectedTableField(), fields.get(0), "grouped stateFields entry must match the Go reference");
     }
 
@@ -140,7 +141,8 @@ class N086ArtifactStateFieldRegroupTest {
 
         Map<String, Object> viaIr = artifactFrom("--ir", ir.toString());
         List<Object> irFields = stateFields(viaIr);
-        assertEquals(1, irFields.size(), "table must regroup into exactly one stateFields entry; got " + irFields);
+        // The last entry is _spentOutpointHash, which every SIGHASH_SINGLE contract carries.
+        assertEquals(2, irFields.size(), "table must regroup into exactly one stateFields entry; got " + irFields);
         assertEquals(expectedTableField(), irFields.get(0), "grouped stateFields entry must match the Go reference");
 
         Path source = Path.of("..", "..", "examples", "ts", "fixed-array-write", "ArrayWrite.runar.ts");
@@ -163,7 +165,8 @@ class N086ArtifactStateFieldRegroupTest {
         Object anf = artifact.get("anf");
         assertNotNull(anf, "stateful artifact must embed anf");
         List<Object> props = (List<Object>) obj(anf, "anf").get("properties");
-        assertEquals(4, props.size(), "embedded anf.properties must keep the 4 expanded leaves; got " + props);
+        // The fifth property is _spentOutpointHash.
+        assertEquals(5, props.size(), "embedded anf.properties must keep the 4 expanded leaves; got " + props);
         for (int i = 0; i < 4; i++) {
             Map<String, Object> p = obj(props.get(i), "anf.properties[" + i + "]");
             assertEquals("table__" + i, p.get("name"));
@@ -186,7 +189,8 @@ class N086ArtifactStateFieldRegroupTest {
 
         Map<String, Object> artifact = artifactFrom("--source", source.toString());
         List<Object> fields = stateFields(artifact);
-        assertEquals(1, fields.size(), "grid must regroup into exactly one stateFields entry; got " + fields);
+        // The last entry is _spentOutpointHash, which every SIGHASH_SINGLE contract carries.
+        assertEquals(2, fields.size(), "grid must regroup into exactly one stateFields entry; got " + fields);
 
         Map<String, Object> field = obj(fields.get(0), "stateFields[0]");
         assertEquals("grid", field.get("name"));

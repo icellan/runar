@@ -4,9 +4,9 @@
 // its funds lock. This compiles one contract per fixed-width type and reads the
 // width each copy put in the script, so a drift in any copy fails here.
 //
-// Byte patterns, where <n> is the minimal push of n:
-//   reader        OP_SIZE <w+8> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
-//   state length  OP_SIZE <1+w+8> OP_NUMEQUALVERIFY
+// Byte patterns, where <n> is the minimal push of n, and rest is the state after `v`:
+//   reader        OP_SIZE <w+rest> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
+//   state length  OP_SIZE <1+w+rest> OP_NUMEQUALVERIFY
 //   writer        <w> OP_NUM2BIN (numeric), or OP_SIZE <w> OP_NUMEQUALVERIFY
 //   slot growth   OP_DUP <4-byte code-part length> OP_BIN2NUM OP_NUMEQUAL
 //                 OP_VERIFY; the length exceeds the template by the push header
@@ -59,21 +59,23 @@ function hexOf(source: string, type: string, extra = ''): string {
 }
 
 const byte = (n: number): string => n.toString(16).padStart(2, '0');
-const push = (n: number): string => (n <= 16 ? byte(0x50 + n) : `01${byte(n)}`);
+const push = (n: number): string => (n <= 16 ? byte(0x50 + n) : n <= 127 ? `01${byte(n)}` : `02${byte(n)}00`);
 const count = (hex: string, needle: string): number => hex.split(needle).length - 1;
 
 describe('F-1770: every fixed-width table of the stack lowerer agrees', () => {
   for (const [type, width, raw] of WIDTHS) {
     for (const extra of ['', ADD_OUTPUT]) {
       it(`${type}: state reader, section length and ${extra ? 'addOutput' : 'continuation'} writer use ${width}`, () => {
+        // `tail` and, in the mutate-only contract, the 32-byte _spentOutpointHash.
+        const rest = extra === '' ? 40 : 8;
         const hex = hexOf(STATE, type, extra);
         // The control has every other occurrence of these patterns and none for `v`.
         // (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
         // plain `at least one` would miss a drifted Sha256 reader.)
         const control = hexOf(STATE, type === 'PubKey' ? 'Addr' : 'PubKey', extra);
         const added = (needle: string): number => count(hex, needle) - count(control, needle);
-        expect(added(`82${push(width + 8)}947f77${push(width)}7f`), 'reader').toBe(1);
-        expect(count(hex, `82${push(1 + width + 8)}9d`), 'state length').toBe(1);
+        expect(added(`82${push(width + rest)}947f77${push(width)}7f`), 'reader').toBe(1);
+        expect(count(hex, `82${push(1 + width + rest)}9d`), 'state length').toBe(1);
         if (raw) {
           // One check at method entry, one in the writer.
           expect(added(`82${push(width)}9d`), 'writer').toBe(2);

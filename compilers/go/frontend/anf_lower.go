@@ -518,7 +518,7 @@ func lowerMethods(contract *ContractNode) []ir.ANFMethod {
 					// Single-output continuation: build raw output bytes, then
 					// splice in any declared data outputs, then concat with
 					// change, then hash.
-					// D25: a 'bind' contract first records the spent outpoint
+					// D25: a bound contract first records the spent outpoint
 					// in its hidden last state field, so this continuation
 					// differs from every other input's and no two inputs can
 					// share one output list.
@@ -796,8 +796,8 @@ func (ms *methodScopeT) recordAutoInjectedParam(name, typ string) {
 	ms.autoInjectedParams = append(ms.autoInjectedParams, ir.ANFParam{Name: name, Type: typ})
 }
 
-// bindsOutpoint (D25): the contract carries the hidden spent-outpoint field
-// ('bind' class).
+// bindsOutpoint (D25): the contract carries the hidden spent-outpoint
+// field.
 func (ctx *lowerCtx) bindsOutpoint() bool {
 	if ctx.contract == nil {
 		return false
@@ -811,7 +811,7 @@ func (ctx *lowerCtx) bindsOutpoint() bool {
 }
 
 // emitOutpointBinding (D25): `sha256(extractOutpoint(txPreimage))`, the value a
-// 'bind' contract stores in its hidden last state field in every continuation
+// bound contract stores in its hidden last state field in every continuation
 // it makes. Mirrors emitOutpointBinding in stateful-scaffold.ts.
 func emitOutpointBinding(ctx *lowerCtx) string {
 	preimageRef := ctx.emit(ir.ANFValue{Kind: "load_param", Name: "txPreimage"})
@@ -2885,7 +2885,7 @@ func (ctx *lowerCtx) lowerCallExpr(e CallExpr) string {
 		argRefs := ctx.lowerArgs(flatArgs)
 		satoshis := argRefs[0]
 		stateValues := argRefs[1:]
-		// D25: a 'bind' contract's hidden last state field is the spent outpoint.
+		// D25: a bound contract's hidden last state field is the spent outpoint.
 		if ctx.bindsOutpoint() {
 			stateValues = append(append([]string{}, stateValues...), emitOutpointBinding(ctx))
 		}
@@ -2899,7 +2899,7 @@ func (ctx *lowerCtx) lowerCallExpr(e CallExpr) string {
 			argRefs := ctx.lowerArgs(flatArgs)
 			satoshis := argRefs[0]
 			stateValues := argRefs[1:]
-			// D25: a 'bind' contract's hidden last state field is the spent outpoint.
+			// D25: a bound contract's hidden last state field is the spent outpoint.
 			if ctx.bindsOutpoint() {
 				stateValues = append(append([]string{}, stateValues...), emitOutpointBinding(ctx))
 			}

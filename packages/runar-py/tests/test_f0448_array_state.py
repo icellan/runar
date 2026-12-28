@@ -63,9 +63,10 @@ class _Session:
         assert self.sent[i] == VECTOR[STEPS[i]]["broadcastTxHex"]
 
     def script_of(self, grid):
-        """The script of a contract that never held another grid."""
+        """The script of a contract that never held another grid, for the same spent outpoint."""
         other = RunarContract(self.artifact, [])
-        other.set_state({"grid": grid})
+        spent = self.contract.get_state()["_spentOutpointHash"]
+        other.set_state({"grid": grid, "_spentOutpointHash": spent})
         return other.get_locking_script()
 
 

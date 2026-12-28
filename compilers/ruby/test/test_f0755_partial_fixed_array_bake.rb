@@ -76,7 +76,7 @@ class TestF0755PartialFixedArrayBake < Minitest::Test
 
   def test_baking_one_leaf_of_a_fixed_array_is_refused_at_the_bake_step
     program = build_program(BOARD_SRC, "Board.runar.ts")
-    assert_equal %w[board__0 board__1 board__2], program.properties.map(&:name)
+    assert_equal %w[board__0 board__1 board__2 _spentOutpointHash], program.properties.map(&:name)
     err = assert_raises(RunarCompiler::CompilationError) do
       RunarCompiler.send(:_apply_constructor_args, program, { "board__0" => 7 })
     end

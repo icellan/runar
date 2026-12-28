@@ -15,11 +15,13 @@ package frontend
 //	            reads nothing SINGLE zeroes or redefines -> those methods
 //	            default to SIGHASH_SINGLE|FORKID (ALL|ANYONECANPAY|FORKID
 //	            becomes SINGLE|ANYONECANPAY|FORKID); an explicit pure ALL is
-//	            refused.
+//	            refused. It also carries the hidden field below: another
+//	            contract can pay the same next-state script at that index.
 //	"bind"      has an auto-continuation method but is not "single" -> a hidden
 //	            last state field `_spentOutpointHash` = sha256(extractOutpoint).
 //	"explicit"  every continuation method sizes its own outputs -> unchanged
 //	            bytes; an unsigned addOutput(extractAmount(...)) is warned about.
+//	            With a SIGHASH_SINGLE continuation it carries the hidden field.
 //	"none"      stateless, or no public method produces a continuation.
 
 import (
@@ -27,8 +29,8 @@ import (
 	"strings"
 )
 
-// TwinBindingField is the hidden state field of a "bind" contract (reserved;
-// last mutable property).
+// TwinBindingField is the hidden spent-outpoint state field (reserved; last
+// mutable property).
 const TwinBindingField = "_spentOutpointHash"
 
 // SighashSingleForkID is SIGHASH_SINGLE|FORKID.
@@ -234,6 +236,23 @@ func classifyContinuation(contract *ContractNode) (ContinuationClass, []int) {
 	return ContinuationBind, cont
 }
 
+// needsOutpointField reports whether the contract's continuations must carry
+// the hidden spent-outpoint field: every "bind" contract, and every contract
+// with a SIGHASH_SINGLE continuation. SINGLE keeps two inputs of one contract
+// apart, but another contract can pay exactly the next-state script at the same
+// index and share that output.
+func needsOutpointField(contract *ContractNode, cls ContinuationClass, cont []int) bool {
+	if cls == ContinuationSingle || cls == ContinuationBind {
+		return true
+	}
+	for _, i := range cont {
+		if m := contract.Methods[i]; m.SighashType != nil && *m.SighashType&sighashBaseTypeMask == sighashBaseSingle {
+			return true
+		}
+	}
+	return false
+}
+
 // ContinuationClassOf returns the contract's D25 class.
 func ContinuationClassOf(contract *ContractNode) ContinuationClass {
 	c, _ := classifyContinuation(contract)
@@ -244,8 +263,8 @@ func ContinuationClassOf(contract *ContractNode) ContinuationClass {
 // before the @sighash field checks so every later pass sees the effective
 // mode. In a "single" contract it sets each continuation method's SighashType
 // (in place, on contract.Methods); it refuses an explicit pure-ALL directive
-// there; in an "explicit" contract it warns about unsigned value-conserving
-// addOutput methods. Idempotent.
+// there; in an "explicit" contract without the outpoint field it warns about
+// unsigned value-conserving addOutput methods. Idempotent.
 func ResolveContinuationBinding(contract *ContractNode) []Diagnostic {
 	var diags []Diagnostic
 	cls, cont := classifyContinuation(contract)
@@ -267,6 +286,9 @@ func ResolveContinuationBinding(contract *ContractNode) []Diagnostic {
 			}
 		}
 	case ContinuationExplicit:
+		if needsOutpointField(contract, cls, cont) {
+			break
+		}
 		privates := bindingPrivatesOf(contract)
 		for _, i := range cont {
 			m := contract.Methods[i]
@@ -387,14 +409,17 @@ func unsignedValueConservingAddOutput(method MethodNode, privates map[string]Met
 }
 
 // InjectContinuationBinding is the D25 injection, run after typecheck (before
-// fixed-array expansion): a "bind" contract gains the hidden
+// fixed-array expansion): a contract that needs it (needsOutpointField) gains the hidden
 // `_spentOutpointHash: Sha256 = 0x00..00` as its LAST property. ANF lowering
 // then writes it in every auto-continuation and appends it to every
 // addOutput. The zero initializer keeps it out of the constructor ABI.
-// Returns the contract unchanged for any other class (a shallow copy with the
+// Returns any other contract unchanged (a shallow copy with the
 // extra property otherwise; the input is not mutated).
 func InjectContinuationBinding(contract *ContractNode) *ContractNode {
-	if contract == nil || ContinuationClassOf(contract) != ContinuationBind {
+	if contract == nil {
+		return contract
+	}
+	if cls, cont := classifyContinuation(contract); !needsOutpointField(contract, cls, cont) {
 		return contract
 	}
 	for _, p := range contract.Properties {

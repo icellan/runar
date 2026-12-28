@@ -15,6 +15,7 @@ Does not prove: interpreter verdicts (needs the optional bsv-sdk Spend).
 from __future__ import annotations
 
 import copy
+from unittest.mock import ANY
 
 import pytest
 
@@ -45,27 +46,27 @@ def test_prepare_call_throw_leaves_state_untouched(attr):
     assert contract.get_state() == state_before
     assert contract.get_utxo() == utxo_before
     contract.call("bump", [7], provider, signer)
-    assert contract.get_state() == {"n": 1}
+    assert contract.get_state() == {"n": 1, "_spentOutpointHash": ANY}
 
 
 def test_abandoned_prepared_call_leaves_state_untouched():
     contract, provider, signer = _deploy_gate()
     contract.prepare_call("bump", [7], provider, signer)
-    assert contract.get_state() == {"n": 0}
+    assert contract.get_state() == {"n": 0, "_spentOutpointHash": "00" * 32}
     contract.call("bump", [7], provider, signer)
-    assert contract.get_state() == {"n": 1}
+    assert contract.get_state() == {"n": 1, "_spentOutpointHash": ANY}
 
 
 def test_superseded_prepare_failed_finalize_keeps_committed_state():
     contract, provider, signer = _deploy_gate()
     a = contract.prepare_call("bump", [7], provider, signer)
     b = contract.prepare_call("bump", [7], provider, signer)
-    assert contract.get_state() == {"n": 0}
+    assert contract.get_state() == {"n": 0, "_spentOutpointHash": "00" * 32}
     contract.finalize_call(a, {}, provider)
-    assert contract.get_state() == {"n": 1}
+    assert contract.get_state() == {"n": 1, "_spentOutpointHash": ANY}
     utxo_after = copy.deepcopy(contract.get_utxo())
     provider.refuse = True
     with pytest.raises(Exception):
         contract.finalize_call(b, {}, provider)
-    assert contract.get_state() == {"n": 1}
+    assert contract.get_state() == {"n": 1, "_spentOutpointHash": ANY}
     assert contract.get_utxo() == utxo_after

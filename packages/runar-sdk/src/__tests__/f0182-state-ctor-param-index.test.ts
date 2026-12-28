@@ -83,22 +83,24 @@ function build(name: string): RunarArtifact {
 
 const A = '02' + '11'.repeat(32);
 const B = '03' + '22'.repeat(32);
-// OP_RETURN, then count = 1 as num2bin-le8.
-const COUNT_ONE_TAIL = '6a0100000000000000';
-const COUNT_99_TAIL = '6a6300000000000000';
+// The hidden `_spentOutpointHash` state field, last, as deployed.
+const ZERO_32 = '00'.repeat(32);
+// OP_RETURN, then count = 1 as num2bin-le8, then that field.
+const COUNT_ONE_TAIL = '6a0100000000000000' + ZERO_32;
+const COUNT_99_TAIL = '6a6300000000000000' + ZERO_32;
 
 describe('F-0182: state fields are seeded from constructorArgs[ctorParamIndex]', () => {
   it('compiler declares ctorParamIndex from the deploy-time property list', () => {
     const cpi = (n: string) =>
       Object.fromEntries(build(n).stateFields!.map(f => [f.name, [f.index, (f as { ctorParamIndex?: number }).ctorParamIndex]]));
-    expect(cpi('Idx')).toEqual({ count: [1, 0] });
+    expect(cpi('Idx')).toEqual({ count: [1, 0], _spentOutpointHash: [3, undefined] });
     expect(cpi('Own')).toEqual({ owner: [1, 0] });
-    expect(cpi('Ren')).toEqual({ count: [1, 0] });
-    expect(cpi('Crs')).toEqual({ count: [1, 1] });
-    expect(cpi('Dflt')).toEqual({ count: [1, 0] });
+    expect(cpi('Ren')).toEqual({ count: [1, 0], _spentOutpointHash: [3, undefined] });
+    expect(cpi('Crs')).toEqual({ count: [1, 1], _spentOutpointHash: [2, undefined] });
+    expect(cpi('Dflt')).toEqual({ count: [1, 0], _spentOutpointHash: [3, undefined] });
     // The FixedArray field has an initialValue, so no ctorParamIndex; its
     // two expanded leaves push `count` to declaration index 2.
-    expect(cpi('Arr')).toEqual({ slots: [0, undefined], count: [2, 0] });
+    expect(cpi('Arr')).toEqual({ slots: [0, undefined], count: [2, 0], _spentOutpointHash: [4, undefined] });
   });
 
   it('initialized property before the field: (1, 99) deploys count = 1', () => {
@@ -138,8 +140,8 @@ describe('F-0182: state fields are seeded from constructorArgs[ctorParamIndex]',
     const c = new RunarContract(build('Arr'), [1n, 99n]);
     expect(c.state.count).toBe(1n);
     expect(c.state.slots).toEqual([0n, 0n]);
-    // State order is declaration order: slots[0], slots[1], count.
-    expect(c.getLockingScript().endsWith('6a' + '00'.repeat(16) + '0100000000000000')).toBe(true);
+    // State order is declaration order: slots[0], slots[1], count, then the hidden field.
+    expect(c.getLockingScript().endsWith('6a' + '00'.repeat(16) + '0100000000000000' + ZERO_32)).toBe(true);
   });
 
   describe('fail closed on an artifact that does not declare the argument', () => {

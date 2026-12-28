@@ -152,13 +152,16 @@ describe('P256Point / P384Point are fixed-width raw state', () => {
       // segment and no `_changePKH` gate (-86 hex chars, 1416 -> 1330 and
       // 1718 -> 1632). Re-measured in the TS tier; Point == P256Point and
       // ByteString == Sig still hold.
-      { shape: 0, type: 'Point', digest: 'cfcb5751', hexLen: 1330 },
-      { shape: 0, type: 'P256Point', digest: 'cfcb5751', hexLen: 1330 },
-      { shape: 0, type: 'P384Point', digest: 'ab656cf1', hexLen: 1330 },
-      { shape: 0, type: 'PubKey', digest: '70368f2e', hexLen: 1330 },
-      { shape: 0, type: 'Sha256', digest: '0ec3469f', hexLen: 1330 },
-      { shape: 0, type: 'ByteString', digest: '63656173', hexLen: 1632 },
-      { shape: 0, type: 'Sig', digest: '63656173', hexLen: 1632 },
+      // SINGLE outpoint field re-stamp: only shape 0 moves — the contract gains
+      // the hidden `_spentOutpointHash` state field (+50 hex chars, +54 for
+      // P384Point). Re-measured in all seven tiers; the equalities still hold.
+      { shape: 0, type: 'Point', digest: '1a2f401f', hexLen: 1380 },
+      { shape: 0, type: 'P256Point', digest: '1a2f401f', hexLen: 1380 },
+      { shape: 0, type: 'P384Point', digest: 'ff31934b', hexLen: 1384 },
+      { shape: 0, type: 'PubKey', digest: 'fe321ae1', hexLen: 1380 },
+      { shape: 0, type: 'Sha256', digest: 'e9b6f7c3', hexLen: 1380 },
+      { shape: 0, type: 'ByteString', digest: '450e5c67', hexLen: 1682 },
+      { shape: 0, type: 'Sig', digest: '450e5c67', hexLen: 1682 },
       { shape: 1, type: 'Point', digest: 'e1202b56', hexLen: 930 },
       { shape: 1, type: 'P256Point', digest: 'e1202b56', hexLen: 930 },
       { shape: 1, type: 'P384Point', digest: '40ced076', hexLen: 930 },

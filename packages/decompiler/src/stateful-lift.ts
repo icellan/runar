@@ -283,15 +283,15 @@ function stripStatefulWrapping(
 }
 
 /**
- * D25: the hidden state field a "bind"-class contract (an auto-continuation
- * method alongside addOutput methods) carries. Mirrors runar-compiler's
+ * D25: the hidden state field a contract with an auto-continuation or a
+ * SIGHASH_SINGLE continuation carries. Mirrors runar-compiler's
  * TWIN_BINDING_FIELD.
  */
 const TWIN_BINDING_FIELD = '_spentOutpointHash';
 
 /**
  * D25: remove the compiler-injected spent-outpoint binding from a method
- * body of a bind-class contract. The compiler writes
+ * body of a contract with that field. The compiler writes
  *
  *     load_param txPreimage → call extractOutpoint → call sha256
  *
@@ -600,9 +600,8 @@ export function liftStatefulFromArtifact(
 ): StatefulLiftOutcome {
   const className = opts.className ?? anf.contractName;
 
-  // D25: a bind-class contract carries the hidden `_spentOutpointHash` state
-  // field (last property). The compiler re-adds it and its writes on
-  // recompile, and the name is reserved in source, so it is not rendered.
+  // D25: `_spentOutpointHash` is a hidden state field (last property). The
+  // compiler re-adds it and its writes on recompile, and the name is reserved in source, so it is not rendered.
   const bindsOutpoint = anf.properties.some((p) => p.name === TWIN_BINDING_FIELD);
   const properties = buildProperties(
     anf.properties.filter((p) => p.name !== TWIN_BINDING_FIELD),
@@ -651,11 +650,12 @@ export function liftStatefulFromArtifact(
     methods: newMethods,
   };
 
-  // D25 'single' class: no hidden field, no method emits outputs, and some
-  // public method has the auto-continuation. Its continuation methods default
+  // D25 'single' class: no method emits outputs, and every continuation is
+  // pinned under a SINGLE base. Its continuation methods default
   // to SINGLE|FORKID (0x43) and an `ALL|ANYONECANPAY|FORKID` annotation is
   // what yields 0xC3; terminal methods and every other class default to 0x41.
-  const singleClass = !bindsOutpoint && flags.some((f) => f.hasContinuation) &&
+  const continuations = flags.filter((f) => f.hasContinuation);
+  const singleClass = continuations.length > 0 && continuations.every((f) => (f.flag & 0x1f) === 0x03) &&
     !anf.methods.some((m) => emitsOutputs(m.body));
   const sighashAnnotations: Record<string, string> = {};
   for (const f of flags) {

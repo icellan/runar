@@ -287,7 +287,7 @@ for (const tier of TIERS) {
       const v = await callIncrement(artifact, undefined, attacker.pubKeyHash, true);
       expect(v.error, v.error).toBeUndefined();
       expect(v.accepted).toBe(true);
-      expect(v.state).toEqual({ count: 6n });
+      expect(v.state).toEqual({ count: 6n, _spentOutpointHash: expect.any(String) });
       expect(v.callTx!.outputs[0]!.satoshis).toBe(CONTRACT_SATS);
     });
 
@@ -325,7 +325,7 @@ for (const tier of TIERS) {
       expect(v.callTx!.inputs.length, 'contract input + caller funding input').toBe(2);
       expect(v.callTx!.outputs[0]!.satoshis).toBe(CONTRACT_SATS + 5_000);
       expect(v.accepted).toBe(true);
-      expect(v.state).toEqual({ count: 6n });
+      expect(v.state).toEqual({ count: 6n, _spentOutpointHash: expect.any(String) });
     });
   });
 }

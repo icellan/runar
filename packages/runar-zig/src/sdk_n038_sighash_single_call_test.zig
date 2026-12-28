@@ -21,7 +21,7 @@ const provider_mod = @import("sdk_provider.zig");
 const signer_mod = @import("sdk_signer.zig");
 const contract_mod = @import("sdk_contract.zig");
 
-const VECTOR_PATH = "../../conformance/sdk-call/sighash-single-stateful.json";
+const VECTOR_DIR = "../../conformance/sdk-call/";
 
 fn hexByteAt(tx_hex: []const u8, byte_off: usize) u8 {
     return std.fmt.parseInt(u8, tx_hex[byte_off * 2 .. byte_off * 2 + 2], 16) catch 0;
@@ -75,8 +75,19 @@ fn str(obj: std.json.ObjectMap, key: []const u8) []const u8 {
 }
 
 test "N-038: SINGLE stateful call with change reproduces the shared TS vector" {
+    try replay(VECTOR_DIR ++ "sighash-single-stateful.json", "bump");
+}
+
+// The mutate-only counter runs twice: with the compiler's hidden _spentOutpointHash
+// state field, and as an artifact compiled before that field existed.
+test "N-038: a mutate-only call reproduces the shared TS vector, with and without the outpoint field" {
+    try replay(VECTOR_DIR ++ "mutate-only-counter.json", "increment");
+    try replay(VECTOR_DIR ++ "mutate-only-counter-without-outpoint-field.json", "increment");
+}
+
+fn replay(path: []const u8, method: []const u8) !void {
     const allocator = std.testing.allocator;
-    const raw = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, VECTOR_PATH, allocator, .limited(8 * 1024 * 1024));
+    const raw = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, allocator, .limited(8 * 1024 * 1024));
     defer allocator.free(raw);
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, raw, .{});
     defer parsed.deinit();
@@ -90,10 +101,14 @@ test "N-038: SINGLE stateful call with change reproduces the shared TS vector" {
 
     // The SINGLE method's ABI carries no change params and is not terminal.
     const bump = for (artifact.abi.methods) |m| {
-        if (std.mem.eql(u8, m.name, "bump")) break m;
+        if (std.mem.eql(u8, m.name, method)) break m;
     } else unreachable;
-    try std.testing.expectEqual(@as(usize, 1), bump.params.len);
-    try std.testing.expectEqualStrings("txPreimage", bump.params[0].name);
+    const params = expected.get("methodParams").?.array.items;
+    try std.testing.expectEqual(params.len, bump.params.len);
+    for (params, bump.params) |want, got| {
+        try std.testing.expectEqualStrings(want.string, got.name);
+        try std.testing.expect(!std.mem.eql(u8, got.name, "_changePKH"));
+    }
     try std.testing.expect(bump.hasContinuation());
 
     const cu = v.get("contractUtxo").?.object;
@@ -120,7 +135,7 @@ test "N-038: SINGLE stateful call with change reproduces the shared TS vector" {
     defer contract.deinit();
 
     const args = [_]types.StateValue{};
-    const txid = try contract.call("bump", &args, prov.provider(), signer.signer(), null);
+    const txid = try contract.call(method, &args, prov.provider(), signer.signer(), null);
     defer allocator.free(txid);
 
     const txs = prov.getBroadcastedTxs();

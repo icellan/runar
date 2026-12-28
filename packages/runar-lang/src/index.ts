@@ -280,6 +280,10 @@ export abstract class SmartContract {
    * assert(len(this.getStateScript()) === 8n);
    * ```
    *
+   * A stateful contract with a default or a `SIGHASH_SINGLE` continuation also
+   * has the hidden last field `_spentOutpointHash` (32 bytes) in its state
+   * tail, so the length above is 40 there.
+   *
    * A `StatefulSmartContract` does not need to call this to continue its
    * state: for every method that changes a mutable property the compiler
    * builds the continuation output itself,

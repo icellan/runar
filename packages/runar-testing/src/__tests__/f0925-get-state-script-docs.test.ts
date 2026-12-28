@@ -73,8 +73,8 @@ async function bump(name: string, expected: string): Promise<string | null> {
 }
 
 describe('F-0925: getStateScript() is the state tail only', () => {
-  it('len(getStateScript()) == 8 is accepted for one bigint field', async () => {
-    expect(await bump('GssEight', '8')).toBeNull();
+  it('len(getStateScript()) == 8 + 32 is accepted for one bigint field and the outpoint field', async () => {
+    expect(await bump('GssForty', '40')).toBeNull();
   }, 120_000);
 
   it('a locking-script-sized length is refused', async () => {

@@ -61,7 +61,7 @@ class RunarContractTest {
         assertFalse(state.isEmpty(), "stateful contract: state map populated");
         // F-0899: asserted by NAME. containsValue(42) cannot tell which slot
         // the arg landed in (nor that a wrong slot did not also get it).
-        assertEquals(java.util.Set.of("count"), state.keySet());
+        assertEquals(java.util.Set.of("count", "_spentOutpointHash"), state.keySet());
         assertEquals(BigInteger.valueOf(42), state.get("count"),
             "constructor arg must populate the `count` state field; state=" + state);
     }
@@ -78,8 +78,8 @@ class RunarContractTest {
         // OP_RETURN separator, and that section must be the serialised state.
         RunarContract mutated = new RunarContract(artifact, List.of(BigInteger.valueOf(1)));
         String after = mutated.lockingScript();
-        String tail0 = "6a" + StateSerializer.serialize(artifact.stateFields(), Map.of("count", BigInteger.ZERO));
-        String tail1 = "6a" + StateSerializer.serialize(artifact.stateFields(), Map.of("count", BigInteger.ONE));
+        String tail0 = "6a" + StateSerializer.serialize(artifact.stateFields(), Map.of("count", BigInteger.ZERO, "_spentOutpointHash", "00".repeat(32)));
+        String tail1 = "6a" + StateSerializer.serialize(artifact.stateFields(), Map.of("count", BigInteger.ONE, "_spentOutpointHash", "00".repeat(32)));
         assertNotEquals(tail0, tail1);
         assertTrue(initial.endsWith(tail0), "initial script must end with the count=0 state section");
         assertTrue(after.endsWith(tail1), "mutated script must end with the count=1 state section");

@@ -4,9 +4,9 @@
 //! its funds lock. This compiles one contract per fixed-width type and reads the
 //! width each copy put in the script, so a drift in any copy fails here.
 //!
-//! Byte patterns, where <n> is the minimal push of n:
-//!   reader        OP_SIZE <w+8> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
-//!   state length  OP_SIZE <1+w+8> OP_NUMEQUALVERIFY
+//! Byte patterns, where <n> is the minimal push of n, and rest is the state after `v`:
+//!   reader        OP_SIZE <w+rest> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
+//!   state length  OP_SIZE <1+w+rest> OP_NUMEQUALVERIFY
 //!   writer        <w> OP_NUM2BIN (numeric), or OP_SIZE <w> OP_NUMEQUALVERIFY
 //!   slot growth   OP_DUP <4-byte code-part length> OP_BIN2NUM OP_NUMEQUAL
 //!                 OP_VERIFY; the length exceeds the template by the push header
@@ -43,7 +43,11 @@ fn hex_of(source: &str, typ: &str, extra: &str) -> String {
 }
 
 fn push(n: usize) -> String {
-    if n <= 16 { format!("{:02x}", 0x50 + n) } else { format!("01{n:02x}") }
+    match n {
+        0..=16 => format!("{:02x}", 0x50 + n),
+        17..=127 => format!("01{n:02x}"),
+        _ => format!("02{n:02x}00"),
+    }
 }
 
 fn count(hex: &str, needle: &str) -> usize {
@@ -68,15 +72,17 @@ fn f1770_state_width_tables_agree() {
     ] {
         let w = push(width);
         for extra in ["", " this.addOutput(1000n, next, this.tail);"] {
+            // The state after `v` is `tail` and, in the mutate-only contract, the 32-byte _spentOutpointHash.
+            let rest = if extra.is_empty() { 8 + 32 } else { 8 };
             let hex = hex_of(STATE, typ, extra);
-            let reader = format!("82{}947f77{w}7f", push(width + 8));
+            let reader = format!("82{}947f77{w}7f", push(width + rest));
             // The control has every other occurrence of these patterns and none for `v`.
             // (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
             // plain `at least one` would miss a drifted Sha256 reader.)
             let control = hex_of(STATE, if typ == "PubKey" { "Addr" } else { "PubKey" }, extra);
             let added = |needle: &str| count(&hex, needle) as i64 - count(&control, needle) as i64;
             assert_eq!(added(&reader), 1, "{typ}{extra}: state reader width");
-            let pin = format!("82{}9d", push(1 + width + 8));
+            let pin = format!("82{}9d", push(1 + width + rest));
             assert_eq!(count(&hex, &pin), 1, "{typ}{extra}: pinned state length");
             if raw {
                 // One check at method entry, one in the writer.

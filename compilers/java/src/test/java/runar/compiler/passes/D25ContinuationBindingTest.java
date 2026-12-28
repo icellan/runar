@@ -121,7 +121,7 @@ class D25ContinuationBindingTest {
         Compiled r = ok(counter("", ""), "Counter");
         assertEquals(0x43, abiMode(r, "increment"));
         assertEquals(0x43, abiMode(r, "decrement"));
-        assertEquals(List.of("count"), stateFields(r));
+        assertEquals(List.of("count", FIELD), stateFields(r));
         List<String> params = method(r.anf(), "increment").params().stream().map(p -> p.name()).toList();
         assertEquals(List.of("_newAmount", "txPreimage"), params);
     }

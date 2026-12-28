@@ -565,7 +565,7 @@ public final class AnfLower {
                         String eqRef = ctx.emit(new BinOp("===", hashRef, outputHashRef, "bytes"));
                         ctx.emit(new Assert(eqRef, true));
                     } else {
-                        // D25: a 'bind' contract first records the spent
+                        // D25: a bound contract first records the spent
                         // outpoint in its hidden last state field, so this
                         // continuation differs from every other input's and no
                         // two inputs can share one output list.
@@ -2748,7 +2748,7 @@ public final class AnfLower {
                 List<String> argRefs = lowerArgs(flatArgs);
                 String satoshis = argRefs.get(0);
                 List<String> stateValues = new ArrayList<>(argRefs.subList(1, argRefs.size()));
-                // D25: a 'bind' contract's hidden last state field is the spent outpoint.
+                // D25: a bound contract's hidden last state field is the spent outpoint.
                 if (ContinuationBinding.bindsOutpoint(contract)) stateValues.add(emitOutpointBinding(this));
                 String ref = emit(new AddOutput(satoshis, stateValues, ""));
                 addOutputRefs.add(ref);

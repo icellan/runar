@@ -119,17 +119,17 @@ const SCRIPT_REJECTED = /refusing to broadcast invalid transaction.*input 0: Scr
 const SHAPES: Shape[] = [
   {
     name: 'unconditional call',
-    src: counter('GssTop', `    assert(len(this.getStateScript()) == 8n);
+    src: counter('GssTop', `    assert(len(this.getStateScript()) == 40n);
     this.count = this.count + 1n;`),
   },
   {
     name: 'call inside an if-arm',
-    src: counter('GssArm', `    if (c) { assert(len(this.getStateScript()) == 8n); }
+    src: counter('GssArm', `    if (c) { assert(len(this.getStateScript()) == 40n); }
     this.count = this.count + 1n;`),
   },
   {
     name: 'call inside a loop body',
-    src: counter('GssLoop', `    for (let i = 0n; i < 2n; i++) { assert(len(this.getStateScript()) == 8n); }
+    src: counter('GssLoop', `    for (let i = 0n; i < 2n; i++) { assert(len(this.getStateScript()) == 40n); }
     this.count = this.count + 1n;`),
   },
   {
@@ -139,7 +139,7 @@ const SHAPES: Shape[] = [
   },
   {
     name: 'call through a private helper',
-    src: counter('GssHelper', `    assert(len(this.st()) == 8n);
+    src: counter('GssHelper', `    assert(len(this.st()) == 40n);
     this.count = this.count + 1n;`, `  private st(): ByteString { return this.getStateScript(); }`),
   },
 ];
@@ -181,7 +181,7 @@ class GssKeep extends StatefulSmartContract {
   flag: boolean;
   constructor(count: bigint, flag: boolean) { super(count, flag); this.count = count; this.flag = flag; }
   public flip() {
-    assert(len(this.getStateScript()) == 9n);
+    assert(len(this.getStateScript()) == 41n);
     this.flag = !this.flag;
   }
 }
@@ -195,7 +195,7 @@ class GssKeep extends StatefulSmartContract {
     const fresh = await deploy(src, 'GssKeep.runar.ts', [9n, false]);
     const honest = await tryCall(fresh, 'flip', []);
     expect(honest, `honest flip (count stays 9) refused: ${honest}`).toBeNull();
-    expect(fresh.state as Record<string, unknown>).toEqual({ count: 9n, flag: true });
+    expect(fresh.state as Record<string, unknown>).toEqual({ count: 9n, flag: true, _spentOutpointHash: expect.any(String) });
   }, 120_000);
 });
 
@@ -299,7 +299,8 @@ class LoopTerminal extends StatefulSmartContract {
  * stopped its read search at a 64-hop recursion cap and consumed the slot, so
  * h64 read the deploy-time placeholder there; the parity gate holds Zig to
  * these TS bytes. Deploy at 5 and bump once so the live value (6) differs from
- * the placeholder (5). Live state, by hand: count 6 -> 0600000000000000.
+ * the placeholder (5). Live state, by hand: count 6 -> 0600000000000000, then
+ * the 32-byte `_spentOutpointHash`.
  * Keep the source in step with DEEP_CHAIN_SRC in the parity test.
  */
 describe('F-0048: a read 65 helper hops after getStateScript() sees the live state', () => {
@@ -319,7 +320,9 @@ ${Array.from({ length: 65 }, (_, i) =>
   }
 }
 `;
-  const LIVE = createHash('sha256').update(Buffer.from('0600000000000000', 'hex')).digest('hex');
+  /** The hash of the live state: count 6 and the outpoint the bump spent. */
+  const live = (c: RunarContract): string =>
+    createHash('sha256').update(Buffer.from('0600000000000000' + String(c.state._spentOutpointHash), 'hex')).digest('hex');
 
   async function bumped(): Promise<RunarContract> {
     const contract = await deploy(src, 'GssDeepChain.runar.ts', [5n]);
@@ -329,12 +332,14 @@ ${Array.from({ length: 65 }, (_, i) =>
   }
 
   it('check(live hash, 6) is accepted', async () => {
-    const r = await tryCall(await bumped(), 'check', [LIVE, 6n]);
+    const contract = await bumped();
+    const r = await tryCall(contract, 'check', [live(contract), 6n]);
     expect(r, `live read refused: ${r}`).toBeNull();
   }, 120_000);
 
   it('check(live hash, 5) — the deploy-time placeholder — is rejected', async () => {
-    const r = await tryCall(await bumped(), 'check', [LIVE, 5n]);
+    const contract = await bumped();
+    const r = await tryCall(contract, 'check', [live(contract), 5n]);
     expect(r, 'the placeholder read was ACCEPTED').not.toBeNull();
     expect(r).toMatch(SCRIPT_REJECTED);
   }, 120_000);

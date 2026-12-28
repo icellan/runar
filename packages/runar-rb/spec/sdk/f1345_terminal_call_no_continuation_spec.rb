@@ -93,8 +93,11 @@ RSpec.describe Runar::SDK::RunarContract do
     json = JSON.parse(JSON.generate(base['artifact']))
     json['abi']['methods'].find { |m| m['name'] == 'burn' }.delete('isTerminal')
     contract = setup_contract(json, base['lock'])
+    spent = contract.get_utxo
+    outpoint = [spent.txid].pack('H*').reverse + [spent.output_index].pack('L<')
     contract.call('burn', [nil])
     expect(sent.last).to include("#{[10_000].pack('Q<').unpack1('H*')}fd")
-    expect(contract.get_utxo.script).to eq(base['lock'])
+    # The same script, except that its last state field names the UTXO it spent.
+    expect(contract.get_utxo.script).to eq(base['lock'][0...-64] + Digest::SHA256.hexdigest(outpoint))
   end
 end

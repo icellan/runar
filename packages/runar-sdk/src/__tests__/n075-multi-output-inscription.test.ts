@@ -15,6 +15,7 @@
  * same fix in the other SDKs (each carries its own test).
  */
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { compile } from 'runar-compiler';
 import { RunarContract } from '../contract.js';
 import { MockProvider } from '../providers/mock.js';
@@ -42,7 +43,7 @@ class Counter extends StatefulSmartContract {
 `;
 
 describe('N-075 multi-output continuation keeps the inscription envelope', () => {
-  it('each multi-output script equals the single-output locking script for that state', async () => {
+  it('each multi-output script equals the single-output locking script for that state and spent outpoint', async () => {
     const r = compile(SOURCE, { fileName: 'Counter.runar.ts' });
     if (!r.artifact) throw new Error(`compile failed: ${JSON.stringify(r.diagnostics)}`);
 
@@ -62,6 +63,12 @@ describe('N-075 multi-output continuation keeps the inscription envelope', () =>
     contract.connect(provider, signer);
     await contract.deploy({ satoshis: 5000, changeAddress: address });
 
+    const spent = contract.getUtxo()!;
+    const vout = Buffer.alloc(4);
+    vout.writeUInt32LE(spent.outputIndex);
+    const _spentOutpointHash = createHash('sha256')
+      .update(Buffer.from(spent.txid, 'hex').reverse()).update(vout).digest('hex');
+
     const prepared = await contract.prepareCall(
       'increment', [],
       { outputs: [{ satoshis: 2000, state: { count: 7n } }, { satoshis: 2000, state: { count: 9n } }] },
@@ -70,6 +77,7 @@ describe('N-075 multi-output continuation keeps the inscription envelope', () =>
 
     for (const [i, count] of [7n, 9n].entries()) {
       const reference = new RunarContract(r.artifact, [count]).withInscription(inscription);
+      reference.setState({ _spentOutpointHash });
       const expected = reference.getLockingScript();
       expect(prepared._contractOutputs[i]!.script).toBe(expected);
       expect(parseInscriptionEnvelope(prepared._contractOutputs[i]!.script)).not.toBeNull();

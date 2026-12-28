@@ -694,7 +694,7 @@ func CompileFromSourceCollectingWarnings(sourcePath string, opts ...CompileOptio
 	// see only scalar properties and direct-access / dispatch-chain
 	// expressions, so no further FixedArray plumbing is required in
 	// ANF, stack, or emit.
-	// D25: a 'bind' contract gains its hidden spent-outpoint state field here
+	// D25: a bound contract gains its hidden spent-outpoint state field here
 	// (after typecheck, so user-facing arity rules never see it).
 	expandResult := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(parseResult.Contract))
 	if len(expandResult.Errors) > 0 {
@@ -857,7 +857,7 @@ func CompileSourceToIRCollectingWarnings(sourcePath string, opts ...CompileOptio
 		return nil, nil, fmt.Errorf("type check errors:\n  %s", strings.Join(tcResult.ErrorStrings(), "\n  "))
 	}
 
-	// D25: a 'bind' contract gains its hidden spent-outpoint state field here
+	// D25: a bound contract gains its hidden spent-outpoint state field here
 	// (after typecheck, so user-facing arity rules never see it).
 	expandResult := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(parseResult.Contract))
 	if len(expandResult.Errors) > 0 {
@@ -1033,7 +1033,7 @@ func CompileFromSourceStrWithResult(source string, fileName string, opts ...Comp
 	}
 
 	// Pass 3b: Expand FixedArray properties.
-	// D25: inject the hidden spent-outpoint field of a 'bind' contract.
+	// D25: inject the hidden spent-outpoint field of a bound contract.
 	expandResult := frontend.ExpandFixedArrays(frontend.InjectContinuationBinding(result.Contract))
 	result.Diagnostics = append(result.Diagnostics, expandResult.Errors...)
 	if hasErrors(result.Diagnostics) {

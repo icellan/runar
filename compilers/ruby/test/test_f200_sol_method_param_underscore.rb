@@ -64,7 +64,7 @@ class TestF200SolMethodParamUnderscore < Minitest::Test
   # entry width gate (TS reference, same source, fold ON: 6001736c...).
   # D25: re-pinned (the contract is mutate-only, so it commits under
   # SIGHASH_SINGLE); equals TS and the Python tier.
-  SILENT_SHA256 = "329bf55d7e561725b56f607ca0310a249fd1b6708f488cb26011d3a54888d47d"
+  SILENT_SHA256 = "19e0d0f899415d34590f9d57e32d0b7879cc0a863643e50697ab36ed36d6c24e"
 
   def parse(source, file_name)
     result = RunarCompiler.send(:_parse_source, source, file_name)

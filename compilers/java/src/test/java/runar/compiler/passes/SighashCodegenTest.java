@@ -104,7 +104,8 @@ class SighashCodegenTest {
         // hash256(output[0]) only), which shrinks the script and shifts stack
         // depths from byte 480 on. The pure flag swap is therefore checked over
         // the prologue before that (one byte: the binding flag at 388), and the
-        // preimage-type assert const (`01<mode>9d`, flag at 515) in place.
+        // preimage-type assert const (`01<mode>9d`) at 514, or at 515 under SINGLE,
+        // whose state is longer by _spentOutpointHash.
         assertTrue(single.length() < dflt.length(), "SINGLE drops the change segment");
         java.util.List<Integer> diffBytes = new java.util.ArrayList<>();
         for (int i = 0; i < 2 * 480; i += 2) {
@@ -117,7 +118,7 @@ class SighashCodegenTest {
         assertEquals(java.util.List.of(388), diffBytes,
             "SINGLE must change exactly the binding flag byte in the prologue");
         assertEquals("01419d", dflt.substring(2 * 514, 2 * 517));
-        assertEquals("01439d", single.substring(2 * 514, 2 * 517),
+        assertEquals("01439d", single.substring(2 * 515, 2 * 518),
             "the preimage-type assert const carries the declared mode");
     }
 

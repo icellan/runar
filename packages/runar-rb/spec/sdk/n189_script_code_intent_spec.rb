@@ -70,7 +70,7 @@ RSpec.describe 'N-189 scriptCode intent includes the spent UTXO state tail' do
       signed_script_code_len = preimage_len - 104 - 52
 
       contract.finalize_call(prepared, {}, provider)
-      expect(contract.get_state).to eq('n' => signed_script_code_len)
+      expect(contract.get_state).to include('n' => signed_script_code_len)
     end
   end
 end

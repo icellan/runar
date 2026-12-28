@@ -121,7 +121,7 @@ class TestD25ContinuationBinding < Minitest::Test
     a, = ok(counter, "Counter")
     assert_equal 0x43, abi_mode(a, "increment")
     assert_equal 0x43, abi_mode(a, "decrement")
-    assert_equal ["count"], state_names(a)
+    assert_equal ["count", FIELD], state_names(a)
     assert_equal %w[_newAmount txPreimage], method_of(a, "increment").params.map(&:name)
   end
 

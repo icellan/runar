@@ -118,13 +118,13 @@ class N142SolMethodParamUnderscoreTest {
         IncrementExpr ie = assertInstanceOf(IncrementExpr.class,
             assertInstanceOf(ExpressionStatement.class, inc.body().get(0)).expression());
         assertEquals(new PropertyAccessExpr("count"), ie.operand());
-        assertEquals("329bf55d7e561725b56f607ca0310a249fd1b6708f488cb26011d3a54888d47d",
+        assertEquals("19e0d0f899415d34590f9d57e32d0b7879cc0a863643e50697ab36ed36d6c24e",
             sha256(hex(dir, "F200Silent.runar.sol", SILENT)));
     }
 
     @Test
     void interShapeCompilesToTsBytes(@TempDir Path dir) throws Exception {
-        assertEquals("ebeabdca9b7e3f2b465cd255dcb68534b6a613317e49226a8ed68ccdb5063ad6",
+        assertEquals("e4040f75e7c19698f5d9bd2d8925427668b10975255183720648a5201773dd62",
             sha256(hex(dir, "F200Inter.runar.sol", INTER)));
     }
 

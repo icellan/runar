@@ -120,7 +120,7 @@ fn class1_defaults_every_continuation_method_to_single_forkid_and_drops_change_p
     let r = ok(&counter("", ""), "Counter");
     assert_eq!(abi_mode(&r, "increment"), Some(0x43));
     assert_eq!(abi_mode(&r, "decrement"), Some(0x43));
-    assert_eq!(state_fields(&r), vec!["count"]);
+    assert_eq!(state_fields(&r), vec!["count", FIELD]);
     let inc = r.artifact.as_ref().unwrap().abi.methods.iter().find(|m| m.name == "increment").unwrap();
     let params: Vec<&str> = inc.params.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(params, vec!["_newAmount", "txPreimage"]);

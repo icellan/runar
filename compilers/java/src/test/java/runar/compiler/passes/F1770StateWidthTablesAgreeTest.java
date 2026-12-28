@@ -14,9 +14,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 // its funds lock. This compiles one contract per fixed-width type and reads the
 // width each copy put in the script, so a drift in any copy fails here.
 //
-// Byte patterns, where <n> is the minimal push of n:
-//   reader        OP_SIZE <w+8> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
-//   state length  OP_SIZE <1+w+8> OP_NUMEQUALVERIFY
+// Byte patterns, where <n> is the minimal push of n, and rest is the state after `v`:
+//   reader        OP_SIZE <w+rest> OP_SUB OP_SPLIT OP_NIP <w> OP_SPLIT
+//   state length  OP_SIZE <1+w+rest> OP_NUMEQUALVERIFY
 //   writer        <w> OP_NUM2BIN (numeric), or OP_SIZE <w> OP_NUMEQUALVERIFY
 //   slot growth   OP_DUP <4-byte code-part length> OP_BIN2NUM OP_NUMEQUAL
 //                 OP_VERIFY; the length exceeds the template by the push header
@@ -51,7 +51,8 @@ class F1770StateWidthTablesAgreeTest {
     }
 
     private static String push(int n) {
-        return n <= 16 ? String.format("%02x", 0x50 + n) : String.format("01%02x", n);
+        if (n <= 16) return String.format("%02x", 0x50 + n);
+        return String.format(n <= 127 ? "01%02x" : "02%02x00", n);
     }
 
     private static int count(String hex, String needle) {
@@ -78,14 +79,16 @@ class F1770StateWidthTablesAgreeTest {
     void everyCopyUsesTheDeclaredWidth(String type, int width, boolean raw) throws Exception {
         String w = push(width);
         for (String extra : new String[] {"", ADD_OUTPUT}) {
+            // The state after `v` is `tail` and, in the mutate-only contract, the 32-byte _spentOutpointHash.
+            int rest = extra.isEmpty() ? 8 + 32 : 8;
             String script = hex(STATE, type, extra);
             // The control has every other occurrence of these patterns and none for `v`.
             // (OP_SIZE 40 .. 32 OP_SPLIT also slices hashOutputs out of the preimage, so a
             // plain `at least one` would miss a drifted Sha256 reader.)
             String control = hex(STATE, type.equals("PubKey") ? "Addr" : "PubKey", extra);
-            String reader = "82" + push(width + 8) + "947f77" + w + "7f";
+            String reader = "82" + push(width + rest) + "947f77" + w + "7f";
             assertEquals(count(control, reader) + 1, count(script, reader), extra + " reader");
-            assertEquals(1, count(script, "82" + push(1 + width + 8) + "9d"), extra + " state length");
+            assertEquals(1, count(script, "82" + push(1 + width + rest) + "9d"), extra + " state length");
             if (raw) {
                 // One check at method entry, one in the writer.
                 assertEquals(count(control, "82" + w + "9d") + 2, count(script, "82" + w + "9d"), extra + " writer");

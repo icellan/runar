@@ -209,7 +209,8 @@ class D25TwinInputTest {
             UTXO spent = c.currentUtxo();
             c.call("increment", List.of(), null, e.provider(), e.signer());
             RawTx tx = lastTx(e);
-            assertTrue(covenantAccepts(art, "increment", tx, 0, spent, state("count", BigInteger.valueOf(n))),
+            assertTrue(covenantAccepts(art, "increment", tx, 0, spent,
+                state("count", BigInteger.valueOf(n), FIELD, bindingOf(spent))),
                 "call " + n + ": the SINGLE covenant must accept its own continuation at output 0");
             assertTrue(tx.outputs.size() >= 2, "uncommitted change follows the continuation");
             assertEquals(BigInteger.valueOf(n), c.state().get("count"));
@@ -373,7 +374,8 @@ class D25TwinInputTest {
         RawTx done = RawTxParser.parse(out.rawTxHex());
         assertTrue(done.inputs.get(0).scriptSigHex.contains(ScriptUtils.bytesToHex(der) + "41"),
             "the user Sig carries the ALL|FORKID byte");
-        assertTrue(covenantAccepts(art, "increment", done, 0, spent, state("count", BigInteger.ONE)));
+        assertTrue(covenantAccepts(art, "increment", done, 0, spent,
+            state("count", BigInteger.ONE, FIELD, bindingOf(spent))));
 
         // call() signs the same digest in-process.
         UTXO spent2 = c.currentUtxo();

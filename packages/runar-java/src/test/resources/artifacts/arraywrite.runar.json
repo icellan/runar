@@ -30,7 +30,7 @@
       }
     ]
   },
-  "script": "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201219d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820120947f77587f7c817c587f7c817c587f7c817c81567991635379675679519c635279675679529c637867766868688b5779915879519c5979529c5a7a539c5379917654799a5479915279789a55799a557991547a537a9a7c9a53799a5679567a9b557a9b547a9b695879547a635479677668597a755879557a635579677668597a755879567a635679677668597a755879577a635779677668597a7551695979820134947f77587f75815b797ca269567a5880557a58807e537a58807e7c58807e5679587a7c7558806b5779016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa567a820128947f7701207f7587777777777777",
+  "script": "61ab7676aa517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f517f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e01007e818b21414136d08c5ed2bf3ba048afe6dcaebafeffffffffffffffffffffffffffffff007d97785296789f527952798d9495937782927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f82927f7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e7c7e827c7e23022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798027c7e827c7e01307c7e01437e21038ff83d8cf12121491609c4939dc11c4aa35503508fe432dc5a5c1905608b9218ad7601687f77820134947f75517f7c01007e817602fd009f6375677602fe009c6375547f77677602ff009c6375587f776775527f7768686855798252947b7c7f8201419d517f75016a880261ab7c7e8869768254947f7701007e8101439d7601687f7782012c947f758258947f75820140947f77587f7c817c587f7c817c587f7c817c587f7c817c577991635479675779519c635379675779529c63527967786868688b5879915979519c5a79529c5b7a539c5379917654799a5479915279789a55799a557991547a537a9a7c9a53799a5679567a9b557a9b547a9b695979547a6354796776685a7a755979557a6355796776685a7a755979567a6356796776685a7a755979577a6357796776685a7a7551695a79820134947f77587f75815c797ca2695a7901447f7701247f75a85a7a75577a5880567a58807e547a58807e7b58807e7c8201209d7e5679587a7c7558806b5779016a7e7c7e827602fd009f635280517f756776030000019f635380527f7501fd7c7e67760500000000019f635580547f7501fe7c7e675980587f7501ff7c7e6868687c7e6c7c7eaa567a820128947f7701207f7587777777777777",
   "stateFields": [
     {
       "name": "table",
@@ -55,6 +55,16 @@
       "encoding": "num2bin-le8",
       "byteLength": 32,
       "byteOffset": 0,
+      "tailOffset": -64
+    },
+    {
+      "name": "_spentOutpointHash",
+      "type": "Sha256",
+      "index": 4,
+      "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
+      "encoding": "raw",
+      "byteLength": 32,
+      "byteOffset": 32,
       "tailOffset": -32
     }
   ],
@@ -112,6 +122,12 @@
           }
         ],
         "initialValue": "0n"
+      },
+      {
+        "name": "_spentOutpointHash",
+        "type": "Sha256",
+        "readonly": false,
+        "initialValue": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     ],
     "methods": [
@@ -400,76 +416,76 @@
             }
           },
           {
-            "name": "t72",
+            "name": "t76",
             "value": {
               "kind": "load_param",
               "name": "i"
             }
           },
           {
-            "name": "t73",
+            "name": "t77",
             "value": {
               "kind": "load_const",
               "value": "1n"
             }
           },
           {
-            "name": "t74",
+            "name": "t78",
             "value": {
               "kind": "bin_op",
               "op": "===",
-              "left": "t72",
-              "right": "t73"
+              "left": "t76",
+              "right": "t77"
             }
           },
           {
-            "name": "t75",
+            "name": "t79",
             "value": {
               "kind": "load_param",
               "name": "i"
             }
           },
           {
-            "name": "t76",
+            "name": "t80",
             "value": {
               "kind": "load_const",
               "value": "2n"
             }
           },
           {
-            "name": "t77",
+            "name": "t81",
             "value": {
               "kind": "bin_op",
               "op": "===",
-              "left": "t75",
-              "right": "t76"
+              "left": "t79",
+              "right": "t80"
             }
           },
           {
-            "name": "t78",
+            "name": "t82",
             "value": {
               "kind": "load_param",
               "name": "i"
             }
           },
           {
-            "name": "t79",
+            "name": "t83",
             "value": {
               "kind": "load_const",
               "value": "3n"
             }
           },
           {
-            "name": "t80",
+            "name": "t84",
             "value": {
               "kind": "bin_op",
               "op": "===",
-              "left": "t78",
-              "right": "t79"
+              "left": "t82",
+              "right": "t83"
             }
           },
           {
-            "name": "t81",
+            "name": "t85",
             "value": {
               "kind": "unary_op",
               "op": "!",
@@ -477,55 +493,20 @@
             }
           },
           {
-            "name": "t82",
-            "value": {
-              "kind": "bin_op",
-              "op": "&&",
-              "left": "t81",
-              "right": "t74"
-            }
-          },
-          {
-            "name": "t83",
-            "value": {
-              "kind": "unary_op",
-              "op": "!",
-              "operand": "t74"
-            }
-          },
-          {
-            "name": "t84",
-            "value": {
-              "kind": "bin_op",
-              "op": "&&",
-              "left": "t81",
-              "right": "t83"
-            }
-          },
-          {
-            "name": "t85",
-            "value": {
-              "kind": "bin_op",
-              "op": "&&",
-              "left": "t84",
-              "right": "t77"
-            }
-          },
-          {
             "name": "t86",
             "value": {
-              "kind": "unary_op",
-              "op": "!",
-              "operand": "t77"
+              "kind": "bin_op",
+              "op": "&&",
+              "left": "t85",
+              "right": "t78"
             }
           },
           {
             "name": "t87",
             "value": {
-              "kind": "bin_op",
-              "op": "&&",
-              "left": "t81",
-              "right": "t83"
+              "kind": "unary_op",
+              "op": "!",
+              "operand": "t78"
             }
           },
           {
@@ -533,8 +514,8 @@
             "value": {
               "kind": "bin_op",
               "op": "&&",
-              "left": "t87",
-              "right": "t86"
+              "left": "t85",
+              "right": "t87"
             }
           },
           {
@@ -543,58 +524,93 @@
               "kind": "bin_op",
               "op": "&&",
               "left": "t88",
-              "right": "t80"
+              "right": "t81"
             }
           },
           {
             "name": "t90",
             "value": {
-              "kind": "bin_op",
-              "op": "||",
-              "left": "t30",
-              "right": "t74"
+              "kind": "unary_op",
+              "op": "!",
+              "operand": "t81"
             }
           },
           {
             "name": "t91",
             "value": {
               "kind": "bin_op",
-              "op": "||",
-              "left": "t90",
-              "right": "t77"
+              "op": "&&",
+              "left": "t85",
+              "right": "t87"
             }
           },
           {
             "name": "t92",
             "value": {
               "kind": "bin_op",
-              "op": "||",
+              "op": "&&",
               "left": "t91",
-              "right": "t80"
+              "right": "t90"
             }
           },
           {
             "name": "t93",
             "value": {
-              "kind": "assert",
-              "value": "t92"
+              "kind": "bin_op",
+              "op": "&&",
+              "left": "t92",
+              "right": "t84"
             }
           },
           {
             "name": "t94",
+            "value": {
+              "kind": "bin_op",
+              "op": "||",
+              "left": "t30",
+              "right": "t78"
+            }
+          },
+          {
+            "name": "t95",
+            "value": {
+              "kind": "bin_op",
+              "op": "||",
+              "left": "t94",
+              "right": "t81"
+            }
+          },
+          {
+            "name": "t96",
+            "value": {
+              "kind": "bin_op",
+              "op": "||",
+              "left": "t95",
+              "right": "t84"
+            }
+          },
+          {
+            "name": "t97",
+            "value": {
+              "kind": "assert",
+              "value": "t96"
+            }
+          },
+          {
+            "name": "t98",
             "value": {
               "kind": "load_prop",
               "name": "table__0"
             }
           },
           {
-            "name": "t97",
+            "name": "t101",
             "value": {
               "kind": "if",
               "cond": "t30",
               "then": [
                 {
-                  "name": "t95",
+                  "name": "t99",
                   "value": {
                     "kind": "load_const",
                     "value": "@ref:__val_0"
@@ -603,38 +619,38 @@
               ],
               "else": [
                 {
-                  "name": "t96",
+                  "name": "t100",
                   "value": {
                     "kind": "load_const",
-                    "value": "@ref:t94"
+                    "value": "@ref:t98"
                   }
                 }
               ]
             }
           },
           {
-            "name": "t98",
+            "name": "t102",
             "value": {
               "kind": "update_prop",
               "name": "table__0",
-              "value": "t97"
+              "value": "t101"
             }
           },
           {
-            "name": "t99",
+            "name": "t103",
             "value": {
               "kind": "load_prop",
               "name": "table__1"
             }
           },
           {
-            "name": "t102",
+            "name": "t106",
             "value": {
               "kind": "if",
-              "cond": "t82",
+              "cond": "t86",
               "then": [
                 {
-                  "name": "t100",
+                  "name": "t104",
                   "value": {
                     "kind": "load_const",
                     "value": "@ref:__val_0"
@@ -643,38 +659,38 @@
               ],
               "else": [
                 {
-                  "name": "t101",
+                  "name": "t105",
                   "value": {
                     "kind": "load_const",
-                    "value": "@ref:t99"
+                    "value": "@ref:t103"
                   }
                 }
               ]
             }
           },
           {
-            "name": "t103",
+            "name": "t107",
             "value": {
               "kind": "update_prop",
               "name": "table__1",
-              "value": "t102"
+              "value": "t106"
             }
           },
           {
-            "name": "t104",
+            "name": "t108",
             "value": {
               "kind": "load_prop",
               "name": "table__2"
             }
           },
           {
-            "name": "t107",
+            "name": "t111",
             "value": {
               "kind": "if",
-              "cond": "t85",
+              "cond": "t89",
               "then": [
                 {
-                  "name": "t105",
+                  "name": "t109",
                   "value": {
                     "kind": "load_const",
                     "value": "@ref:__val_0"
@@ -683,38 +699,38 @@
               ],
               "else": [
                 {
-                  "name": "t106",
+                  "name": "t110",
                   "value": {
                     "kind": "load_const",
-                    "value": "@ref:t104"
+                    "value": "@ref:t108"
                   }
                 }
               ]
             }
           },
           {
-            "name": "t108",
+            "name": "t112",
             "value": {
               "kind": "update_prop",
               "name": "table__2",
-              "value": "t107"
+              "value": "t111"
             }
           },
           {
-            "name": "t109",
+            "name": "t113",
             "value": {
               "kind": "load_prop",
               "name": "table__3"
             }
           },
           {
-            "name": "t112",
+            "name": "t116",
             "value": {
               "kind": "if",
-              "cond": "t89",
+              "cond": "t93",
               "then": [
                 {
-                  "name": "t110",
+                  "name": "t114",
                   "value": {
                     "kind": "load_const",
                     "value": "@ref:__val_0"
@@ -723,21 +739,21 @@
               ],
               "else": [
                 {
-                  "name": "t111",
+                  "name": "t115",
                   "value": {
                     "kind": "load_const",
-                    "value": "@ref:t109"
+                    "value": "@ref:t113"
                   }
                 }
               ]
             }
           },
           {
-            "name": "t113",
+            "name": "t117",
             "value": {
               "kind": "update_prop",
               "name": "table__3",
-              "value": "t112"
+              "value": "t116"
             }
           },
           {
@@ -797,43 +813,42 @@
           {
             "name": "t63",
             "value": {
-              "kind": "get_state_script"
-            }
-          },
-          {
-            "name": "t64",
-            "value": {
               "kind": "load_param",
               "name": "txPreimage"
             }
           },
           {
+            "name": "t64",
+            "value": {
+              "kind": "call",
+              "func": "extractOutpoint",
+              "args": [
+                "t63"
+              ]
+            }
+          },
+          {
             "name": "t65",
             "value": {
-              "kind": "load_param",
-              "name": "_newAmount"
+              "kind": "call",
+              "func": "sha256",
+              "args": [
+                "t64"
+              ]
             }
           },
           {
             "name": "t66",
             "value": {
-              "kind": "call",
-              "func": "computeStateOutput",
-              "args": [
-                "t64",
-                "t63",
-                "t65"
-              ]
+              "kind": "update_prop",
+              "name": "_spentOutpointHash",
+              "value": "t65"
             }
           },
           {
             "name": "t67",
             "value": {
-              "kind": "call",
-              "func": "hash256",
-              "args": [
-                "t66"
-              ]
+              "kind": "get_state_script"
             }
           },
           {
@@ -846,28 +861,64 @@
           {
             "name": "t69",
             "value": {
-              "kind": "call",
-              "func": "extractOutputHash",
-              "args": [
-                "t68"
-              ]
+              "kind": "load_param",
+              "name": "_newAmount"
             }
           },
           {
             "name": "t70",
             "value": {
-              "kind": "bin_op",
-              "op": "===",
-              "left": "t67",
-              "right": "t69",
-              "result_type": "bytes"
+              "kind": "call",
+              "func": "computeStateOutput",
+              "args": [
+                "t68",
+                "t67",
+                "t69"
+              ]
             }
           },
           {
             "name": "t71",
             "value": {
+              "kind": "call",
+              "func": "hash256",
+              "args": [
+                "t70"
+              ]
+            }
+          },
+          {
+            "name": "t72",
+            "value": {
+              "kind": "load_param",
+              "name": "txPreimage"
+            }
+          },
+          {
+            "name": "t73",
+            "value": {
+              "kind": "call",
+              "func": "extractOutputHash",
+              "args": [
+                "t72"
+              ]
+            }
+          },
+          {
+            "name": "t74",
+            "value": {
+              "kind": "bin_op",
+              "op": "===",
+              "left": "t71",
+              "right": "t73",
+              "result_type": "bytes"
+            }
+          },
+          {
+            "name": "t75",
+            "value": {
               "kind": "assert",
-              "value": "t70",
+              "value": "t74",
               "isAutoInjectedStateCheck": true
             }
           }

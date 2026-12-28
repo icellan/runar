@@ -31,9 +31,10 @@ func TestGrid2x2_FullCompile(t *testing.T) {
 
 	// The assembler must have regrouped the 4 expanded scalar siblings
 	// back into a single nested FixedArray<FixedArray<bigint, 2>, 2>
-	// state field named "grid" (not 4 independent scalar fields).
-	if len(a.StateFields) != 1 {
-		t.Fatalf("expected 1 state field after regroup, got %d", len(a.StateFields))
+	// state field named "grid" (not 4 independent scalar fields). The hidden
+	// `_spentOutpointHash` is the second field.
+	if len(a.StateFields) != 2 {
+		t.Fatalf("expected 2 state fields after regroup, got %d", len(a.StateFields))
 	}
 	sf := a.StateFields[0]
 	if sf.Name != "grid" {

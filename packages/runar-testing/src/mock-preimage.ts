@@ -35,7 +35,7 @@ export interface StatefulPreimageParams {
   methodIndex?: number;
   /** Satoshis in the UTXO being spent (default: 10000) */
   satoshis?: bigint;
-  /** For state-mutating methods: the new state after the method executes */
+  /** For state-mutating methods: the new state after the method executes (`_spentOutpointHash` is filled in) */
   newState?: Record<string, bigint | boolean | string>;
   /** For state-mutating methods: satoshis in the continuation output (default: same as input) */
   outputSatoshis?: bigint;
@@ -226,6 +226,14 @@ function encodeStateValue(value: unknown, type: string): string {
   }
 }
 
+/** The hidden state field the compiler adds; a caller may leave it out where the value is known. */
+const OUTPOINT_FIELD = '_spentOutpointHash';
+
+/** `state` as deployed: the hidden field is 32 zero bytes unless the caller gives it. */
+function deployedState<T>(state: Record<string, T>): Record<string, T | string> {
+  return { [OUTPOINT_FIELD]: ZERO32, ...state };
+}
+
 /**
  * Serialize state values to hex bytes (no OP_RETURN prefix).
  *
@@ -239,6 +247,9 @@ export function serializeState(
   let hex = '';
   for (const field of sorted) {
     const value = values[field.name];
+    if (value === undefined && field.name === OUTPOINT_FIELD) {
+      throw new Error(`serializeState: no value for '${OUTPOINT_FIELD}', the sha256 of the outpoint the continuation spends`);
+    }
     hex += encodeStateValue(value, field.type);
   }
   return hex;
@@ -374,7 +385,8 @@ function buildCodePart(
 
 /**
  * Build the locking script for a stateful contract:
- * codePart + OP_RETURN + serialized state.
+ * codePart + OP_RETURN + serialized state. A `_spentOutpointHash` field that
+ * `state` leaves out is written as deployed (32 zero bytes).
  */
 export function buildLockingScript(
   artifact: RunarArtifact,
@@ -386,14 +398,16 @@ export function buildLockingScript(
   if (stateFields.length === 0) {
     return codePart;
   }
-  const stateHex = serializeState(stateFields, state);
+  const stateHex = serializeState(stateFields, deployedState(state));
   // 0x6a = OP_RETURN
   return codePart + '6a' + stateHex;
 }
 
 /**
  * Build a continuation output (for state-mutating methods).
- * Returns the serialized output: amount(8-byte LE) + varint(scriptLen) + script
+ * Returns the serialized output: amount(8-byte LE) + varint(scriptLen) + script.
+ * If the contract has the hidden `_spentOutpointHash` field, `newState` must hold
+ * it: the sha256 of the spent outpoint. `buildStatefulPreimage` fills it in.
  */
 export function buildContinuationOutput(
   codePart: string,
@@ -471,7 +485,7 @@ export function buildStatefulPreimage(
   const stateFields = artifact.stateFields ?? [];
   const lockingScript =
     stateFields.length > 0
-      ? codePart + '6a' + serializeState(stateFields, state)
+      ? codePart + '6a' + serializeState(stateFields, deployedState(state))
       : codePart;
 
   // Issue #123: resolve the method's declared @sighash mode (default 0x41).
@@ -507,12 +521,19 @@ export function buildStatefulPreimage(
     scriptCode = lockingScript;
   }
 
+  // Outpoint of the input being spent. Default: first prevout when given,
+  // otherwise 32 zero bytes (txid) + 00000000 (vout 0) — legacy behaviour.
+  const spentOutpoint = (
+    outpoint ?? prevouts?.[0] ?? '00'.repeat(32) + '00000000'
+  ).toLowerCase();
+
   // Build outputs
   const outputs: string[] = [];
   if (newState) {
     const outSats = outputSatoshis ?? satoshis;
+    const bound = { [OUTPOINT_FIELD]: bytesToHex(sha256(hexToBytes(spentOutpoint))), ...newState };
     outputs.push(
-      buildContinuationOutput(codePart, stateFields, newState, outSats),
+      buildContinuationOutput(codePart, stateFields, bound, outSats),
     );
   }
   for (const rawOut of additionalOutputs) {
@@ -556,12 +577,6 @@ export function buildStatefulPreimage(
   //   sighashType (4 bytes LE)
 
   const nVersion = uint32LE(version);
-
-  // Outpoint of the input being spent. Default: first prevout when given,
-  // otherwise 32 zero bytes (txid) + 00000000 (vout 0) — legacy behaviour.
-  const spentOutpoint = (
-    outpoint ?? prevouts?.[0] ?? '00'.repeat(32) + '00000000'
-  ).toLowerCase();
 
   // hashPrevouts = hash256(concat(all input outpoints)).
   // Default (single input): hash256(spent outpoint).

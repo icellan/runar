@@ -252,8 +252,8 @@ export class SinkDistance extends StatefulSmartContract {
   // tiers + Lean `Lower.lean`. Lengths are unchanged (1392 fold-OFF / 1390 fold-ON),
   // `branch-inherited-layout-directions-vm` passes 12/12, and the `d + nDeclared`
   // mutant still fails to compile ("Invalid stack depth").
-  foldOff: '010a017c68d0433501b732bd9ce2d9e3dca3dd604f36a016637dcc0a660e5586',
-  foldOn: '7036922e3bac1fd3f78c156679460900e391d0012af74a78d6f7f868b38c456d',
+  foldOff: '5f5ac9067749adf250993f56bd1423b6a74e4501c1b148a1f8bf01f264c42c3c',
+  foldOn: 'e62147277208ca7224fbe6d56a3bc3fcd9e60f701a2f58116dfef32a023273bc',
 };
 
 const PINS: Pin[] = [W1, W2, W3, W4];
@@ -281,10 +281,11 @@ describe('stack-frame byte pins (mutation survivors the golden corpus misses)', 
         // entry width gate on the injected `_changePKH`; digests re-stamped, gate-only delta).
         // D25: -84 hex chars fold-OFF (1476 -> 1392), -84 fold-ON (1474 -> 1390):
         // SIGHASH_SINGLE drops the change segment and its `_changePKH` gate.
-        expect(off.length, `${p.fileName} fold-OFF script length moved`).toBe(1392);
+        // The hidden `_spentOutpointHash` field adds 52 hex chars in both modes.
+        expect(off.length, `${p.fileName} fold-OFF script length moved`).toBe(1444);
         // N-138 (2026-10-30): fold-ON no longer carries the dead operand pushes
         // the folder orphaned (-22 hex chars); fold-OFF is unchanged.
-        expect(on.length, `${p.fileName} fold-ON script length moved`).toBe(1390);
+        expect(on.length, `${p.fileName} fold-ON script length moved`).toBe(1442);
         expect(sha256(off), `${p.fileName} fold-OFF bytes moved`).toBe(p.foldOff);
         expect(sha256(on), `${p.fileName} fold-ON bytes moved`).toBe(p.foldOn);
       } else {

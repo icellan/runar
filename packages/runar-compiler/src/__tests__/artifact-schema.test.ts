@@ -245,7 +245,7 @@ describe('F-0055: artifact schema accepts codePartLenSlots / unsoundPrimitives',
     // Not vacuous: the field under test is really there.
     const slots = plain.codePartLenSlots as Array<{ byteOffset: number }> | undefined;
     expect(Array.isArray(slots) && slots.length > 0).toBe(true);
-    expect(slots).toEqual([{ byteOffset: 490 }, { byteOffset: 1320 }]);
+    expect(slots).toEqual([{ byteOffset: 490 }, { byteOffset: 1345 }]);
 
     const r = validateArtifact(plain);
     if (!r.valid) {

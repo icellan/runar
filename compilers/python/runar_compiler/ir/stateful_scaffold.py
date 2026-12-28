@@ -31,7 +31,7 @@ import re
 from runar_compiler.ir.types import ANFBinding, ANFMethod, ANFProgram, ANFValue
 
 SIGHASH_DEFAULT = 0x41
-# D25: the hidden state field of a 'bind' contract (frontend/continuation_binding.py).
+# D25: the hidden state field of a bound contract (frontend/continuation_binding.py).
 TWIN_BINDING_FIELD = "_spentOutpointHash"
 _STATE_OUTPUT_KINDS = frozenset({"add_output", "add_raw_output"})
 _DATA_OUTPUT_KINDS = frozenset({"add_data_output"})
@@ -120,7 +120,7 @@ def _continuation(
         for r in state_refs[1:]:
             acc = e.emit(_call("cat", acc, r))
     else:
-        # D25: a 'bind' contract's auto-continuation records the spent outpoint.
+        # D25: a bound contract's auto-continuation records the spent outpoint.
         if binds_outpoint:
             h = _outpoint_binding(e)
             e.emit(ANFValue(kind="update_prop", name=TWIN_BINDING_FIELD, value_ref=h))
@@ -603,9 +603,8 @@ def _is_zero_hash(v) -> bool:
 def continuation_binding_error(program: ANFProgram) -> str | None:
     """D25 (``assertIrContinuationBinding``): an ``--ir`` program must carry
     the binding the frontend would give it. Without the hidden
-    ``_spentOutpointHash`` field, a program with an auto-continuation method
-    must commit every continuation under a SINGLE base, from
-    auto-continuation methods only. With the field, it must be the LAST
+    ``_spentOutpointHash`` field, no method may have an
+    auto-continuation or commit its continuation under a SINGLE base. With the field, it must be the LAST
     property, mutable, ``Sha256``, zero at deploy, and every ``add_output``
     must carry ``sha256(extractOutpoint(txPreimage))`` as its last state
     value. Returns the full message (prefix included) or ``None``."""
@@ -658,21 +657,15 @@ def continuation_binding_error(program: ANFProgram) -> str | None:
             if err:
                 return err
         return None
-    shapes = [
-        (m, _shape(program, m))
-        for m in program.methods
-        if m.is_public and m.name != "constructor"
-    ]
-    shapes = [(m, sh) for m, sh in shapes if sh[0]]
-    if not any(sh[2] for _, sh in shapes):
-        return None
-    for m, sh in shapes:
+    for m in program.methods:
+        if not m.is_public or m.name == "constructor":
+            continue
+        sh = _shape(program, m)
         mode = m.sighash_type if m.sighash_type is not None else SIGHASH_DEFAULT
         single = (mode & 0x1F) == 0x03
-        if not sh[2] or not single:
+        if sh[2] or (sh[0] and single):
             return ir_unbound_continuation_message(
-                f"method '{m.name}': a program with an auto-continuation method and no "
-                f"'{TWIN_BINDING_FIELD}' field must commit every continuation under a "
-                f"SIGHASH_SINGLE base, from auto-continuation methods only"
+                f"method '{m.name}': an auto-continuation method, or one that commits its "
+                f"continuation under a SIGHASH_SINGLE base, needs the '{TWIN_BINDING_FIELD}' field"
             )
     return None

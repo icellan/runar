@@ -116,6 +116,9 @@ class TestN095SyntheticArrayChain < Minitest::Test
 
   def test_expanded_leaves_carry_the_camel_case_chain
     props = emit_ir(GRID_SRC).fetch('properties')
+    assert_equal '_spentOutpointHash', props.last['name'], 'the compiler-owned outpoint field comes last'
+    refute props.last.key?('syntheticArrayChain'), 'the outpoint field is a scalar, not an array leaf'
+    props = props[0...-1]
     assert_equal 4, props.size, 'expected 4 expanded leaves'
 
     want = [[0, 0], [0, 1], [1, 0], [1, 1]]
@@ -152,7 +155,7 @@ class TestN095SyntheticArrayChain < Minitest::Test
   def test_self_ir_round_trip_still_regroups
     with_source(GRID_SRC, 'Grid2x2.runar.ts') do |dir, path|
       from_source = RunarCompiler.compile_from_source(path)
-      assert_equal ['grid'], state_field_names(from_source),
+      assert_equal %w[grid _spentOutpointHash], state_field_names(from_source),
                    'source mode no longer regroups the expanded leaves'
 
       ir_path = File.join(dir, 'ir.json')
@@ -160,7 +163,7 @@ class TestN095SyntheticArrayChain < Minitest::Test
       File.write(ir_path, JSON.generate(RunarCompiler::CLI._anf_to_camel_dict(program)))
 
       from_ir = RunarCompiler.compile_from_ir(ir_path)
-      assert_equal ['grid'], state_field_names(from_ir),
+      assert_equal %w[grid _spentOutpointHash], state_field_names(from_ir),
                    'Ruby wrote an ANF it cannot read back: the FixedArray regrouping was lost, ' \
                    'so the SDK sees four raw scalars instead of state.grid'
 

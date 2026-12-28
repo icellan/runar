@@ -15,11 +15,14 @@ The binding is a property of the CONTRACT, classified once:
   and reads nothing SINGLE zeroes or redefines: those methods default to
   SIGHASH_SINGLE|FORKID (ALL|ANYONECANPAY|FORKID becomes
   SINGLE|ANYONECANPAY|FORKID); an explicit ``@sighash ALL|FORKID`` is refused.
+  It also carries the hidden field below: another contract can pay the same
+  next-state script at that index.
 * ``'bind'``     at least one auto-continuation method, but not ``'single'``:
   a hidden last state field ``_spentOutpointHash =
   sha256(extractOutpoint(txPreimage))`` is written by every continuation.
 * ``'explicit'`` every continuation method sizes its own outputs: unchanged
-  bytes, a warning on an unsigned ``addOutput(extractAmount(...))``.
+  bytes, a warning on an unsigned ``addOutput(extractAmount(...))``. With a
+  SIGHASH_SINGLE continuation it carries the hidden field.
 * ``'none'``     stateless, or no public method produces a continuation.
 """
 
@@ -217,6 +220,20 @@ def _classify(contract: ContractNode) -> tuple[str, list[MethodNode]]:
     return ("single" if all_single_eligible else "bind"), continuation_methods
 
 
+def _needs_outpoint_field(cls: str, continuation_methods: list[MethodNode]) -> bool:
+    """Whether the contract's continuations must carry the hidden spent-outpoint
+    field: every 'bind' contract, and every contract with a SIGHASH_SINGLE
+    continuation. SINGLE keeps two inputs of one contract apart, but another
+    contract can pay exactly the next-state script at the same index and share
+    that output."""
+    if cls in ("single", "bind"):
+        return True
+    return any(
+        m.sighash_type is not None and (m.sighash_type & BASE_TYPE_MASK) == BASE_SINGLE
+        for m in continuation_methods
+    )
+
+
 def continuation_class(contract: ContractNode) -> str:
     """The contract's D25 class: 'none' | 'single' | 'bind' | 'explicit'."""
     return _classify(contract)[0]
@@ -226,8 +243,8 @@ def resolve_continuation_binding(contract: ContractNode) -> list[Diagnostic]:
     """D25 resolution, run by the validator right before the @sighash checks.
 
     In a 'single' contract it sets each continuation method's ``sighash_type``
-    and refuses an explicit pure-ALL directive; in an 'explicit' contract it
-    warns about unsigned value-conserving addOutput methods. Idempotent.
+    and refuses an explicit pure-ALL directive; in an 'explicit' contract
+    without the outpoint field it warns about unsigned value-conserving addOutput methods. Idempotent.
     """
     diags: list[Diagnostic] = []
     cls, continuation_methods = _classify(contract)
@@ -245,7 +262,7 @@ def resolve_continuation_binding(contract: ContractNode) -> list[Diagnostic]:
                         severity=Severity.ERROR,
                         loc=m.source_location,
                     ))
-    elif cls == "explicit":
+    elif cls == "explicit" and not _needs_outpoint_field(cls, continuation_methods):
         privates = _privates_of(contract)
         for m in continuation_methods:
             mode = m.sighash_type
@@ -333,12 +350,12 @@ def _unsigned_value_conserving_add_output(method: MethodNode, privates: dict[str
 
 def inject_continuation_binding(contract: ContractNode) -> ContractNode:
     """D25 injection, run after typecheck (before fixed-array expansion): a
-    'bind' contract gains the hidden ``_spentOutpointHash: Sha256 = 0x00..00``
+    contract that needs it (``_needs_outpoint_field``) gains the hidden ``_spentOutpointHash: Sha256 = 0x00..00``
     as its LAST property. ANF lowering then writes it in every
     auto-continuation and appends it to every addOutput. The zero initializer
-    keeps it out of the constructor ABI. Any other class is returned
+    keeps it out of the constructor ABI. Any other contract is returned
     unchanged."""
-    if continuation_class(contract) != "bind":
+    if not _needs_outpoint_field(*_classify(contract)):
         return contract
     if any(p.name == TWIN_BINDING_FIELD for p in contract.properties):
         return contract

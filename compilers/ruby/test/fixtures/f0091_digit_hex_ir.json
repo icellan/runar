@@ -264,6 +264,41 @@
           }
         },
         {
+          "name": "op0",
+          "value": {
+            "kind": "load_param",
+            "name": "txPreimage"
+          }
+        },
+        {
+          "name": "op1",
+          "value": {
+            "args": [
+              "op0"
+            ],
+            "func": "extractOutpoint",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "op2",
+          "value": {
+            "args": [
+              "op1"
+            ],
+            "func": "sha256",
+            "kind": "call"
+          }
+        },
+        {
+          "name": "op3",
+          "value": {
+            "kind": "update_prop",
+            "name": "_spentOutpointHash",
+            "value": "op2"
+          }
+        },
+        {
           "name": "t27",
           "value": {
             "kind": "get_state_script"
@@ -366,6 +401,12 @@
       "name": "tag",
       "readonly": false,
       "type": "ByteString"
+    },
+    {
+      "initialValue": "0000000000000000000000000000000000000000000000000000000000000000",
+      "name": "_spentOutpointHash",
+      "readonly": false,
+      "type": "Sha256"
     }
   ]
 }

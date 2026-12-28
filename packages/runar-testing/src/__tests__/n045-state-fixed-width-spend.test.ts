@@ -206,18 +206,26 @@ async function deploy(artifact: RunarArtifact): Promise<Session> {
   return { provider, contract, prevTx };
 }
 
+const OUTPOINT_TYPE = 'OutpointSha256';
+
 /**
  * The attacker's SDK (see the header): the shared width table believes a
- * Sha256 is `width` bytes for the duration of `fn`.
+ * Sha256 is `width` bytes for the duration of `fn`. The hidden
+ * `_spentOutpointHash` field keeps its 32 bytes.
  */
-async function asAttackerWithSha256Width<T>(width: number, fn: () => Promise<T>): Promise<T> {
+async function asAttackerWithSha256Width<T>(s: Session, width: number, fn: () => Promise<T>): Promise<T> {
   const table = STATE_FIELD_WIDTHS as Record<string, { size: number; encoding: string }>;
   const original = table.Sha256!;
   table.Sha256 = { size: width, encoding: original.encoding };
+  table[OUTPOINT_TYPE] = original;
+  const field = s.contract.artifact.stateFields!.find((f) => f.name === '_spentOutpointHash');
+  if (field) field.type = OUTPOINT_TYPE;
   try {
     return await fn();
   } finally {
     table.Sha256 = original;
+    delete table[OUTPOINT_TYPE];
+    if (field) field.type = 'Sha256';
   }
 }
 
@@ -257,12 +265,12 @@ for (const tier of TIERS) {
 
         it('ATTACK: a stranger\'s 66-byte root (R || strangerPK || 22) -> updateRoot REJECTED', async () => {
           const s = await deploy(artifact);
-          const u = await asAttackerWithSha256Width(66, () =>
+          const u = await asAttackerWithSha256Width(s, 66, () =>
             call(s, 'updateRoot', [HIJACK_ROOT, ...c.extraArgs], STRANGER, DEPLOY_SATS));
           let consequence = '';
           if (u.accepted) {
             // Show what the accepted update bought the stranger.
-            const w = await asAttackerWithSha256Width(66, () =>
+            const w = await asAttackerWithSha256Width(s, 66, () =>
               call(s, 'withdraw', [null], STRANGER));
             consequence = ` — and the stranger's withdraw was then ${w.accepted ? 'ACCEPTED (owner hijacked)' : `rejected: ${w.error}`}`;
           }
@@ -273,7 +281,7 @@ for (const tier of TIERS) {
         for (const width of [31, 33]) {
           it(`ATTACK: a ${width}-byte root (would brick the UTXO) -> updateRoot REJECTED`, async () => {
             const s = await deploy(artifact);
-            const u = await asAttackerWithSha256Width(width, () =>
+            const u = await asAttackerWithSha256Width(s, width, () =>
               call(s, 'updateRoot', ['33'.repeat(width), ...c.extraArgs], STRANGER, DEPLOY_SATS));
             expect(u.reachedEngine, `never reached Spend: ${u.error ?? '(accepted)'}`).toBe(true);
             expect(u.accepted).toBe(false);
@@ -283,9 +291,13 @@ for (const tier of TIERS) {
         it('honest 32-byte update ACCEPTED; then stranger withdraw REJECTED, owner withdraw ACCEPTED', async () => {
           const s = await deploy(artifact);
           const next = '44'.repeat(32);
+          const expected = {
+            root: next, owner: OWNER.pubKey, memo: '',
+            ...('_spentOutpointHash' in s.contract.state ? { _spentOutpointHash: expect.any(String) } : {}),
+          };
           const u = await call(s, 'updateRoot', [next, ...c.extraArgs], STRANGER, DEPLOY_SATS);
           expect(u.accepted, `honest update must be accepted: ${u.error}`).toBe(true);
-          expect(s.contract.state).toEqual({ root: next, owner: OWNER.pubKey, memo: '' });
+          expect(s.contract.state).toEqual(expected);
 
           const sw = await call(s, 'withdraw', [null], STRANGER);
           expect(sw.reachedEngine, `never reached Spend: ${sw.error ?? '(accepted)'}`).toBe(true);
@@ -293,7 +305,7 @@ for (const tier of TIERS) {
 
           const ow = await call(s, 'withdraw', [null], OWNER);
           expect(ow.accepted, `owner's withdraw must be accepted: ${ow.error}`).toBe(true);
-          expect(s.contract.state).toEqual({ root: next, owner: OWNER.pubKey, memo: '' });
+          expect(s.contract.state).toEqual(expected);
         }, 120_000);
       });
     }

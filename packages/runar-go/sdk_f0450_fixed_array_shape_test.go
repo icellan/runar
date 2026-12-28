@@ -119,19 +119,19 @@ func TestF0450_CallRefusesAMisshapedGrid(t *testing.T) {
 
 func TestF0450_TypedNestedSlicesAreAccepted(t *testing.T) {
 	fields := f0450Artifact(t).StateFields
-	const want = "0100000000000000" + "0200000000000000" + "0300000000000000" + "0400000000000000"
+	want := "0100000000000000" + "0200000000000000" + "0300000000000000" + "0400000000000000" + zeroOutpointHash
 	for _, grid := range []interface{}{
 		anySlice{anySlice{1, 2}, anySlice{3, 4}},
 		[][]int64{{1, 2}, {3, 4}},
 		[2][2]int{{1, 2}, {3, 4}},
 		[][]*big.Int{{big.NewInt(1), big.NewInt(2)}, {big.NewInt(3), big.NewInt(4)}},
 	} {
-		if got := SerializeState(fields, map[string]interface{}{"grid": grid}); got != want {
+		if got := SerializeState(fields, map[string]interface{}{"grid": grid, "_spentOutpointHash": zeroOutpointHash}); got != want {
 			t.Errorf("%T: %s, want %s", grid, got, want)
 		}
 	}
 	// The individual leaf names still win; a complete set needs no grouped value.
-	leaves := map[string]interface{}{"grid__0__0": 1, "grid__0__1": 2, "grid__1__0": 3, "grid__1__1": 4}
+	leaves := map[string]interface{}{"grid__0__0": 1, "grid__0__1": 2, "grid__1__0": 3, "grid__1__1": 4, "_spentOutpointHash": zeroOutpointHash}
 	if got := SerializeState(fields, leaves); got != want {
 		t.Errorf("leaf names: %s, want %s", got, want)
 	}

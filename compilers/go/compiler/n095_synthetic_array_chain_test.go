@@ -126,9 +126,11 @@ func TestN095_EmittedPropertyKeysAreAllDeclaredInTheSchema(t *testing.T) {
 // regrouping without moving a single script byte.
 func TestN095_ExpandedLeavesCarryTheCamelCaseChain(t *testing.T) {
 	props := n095EmitIR(t, n095NestedFixedArraySource)
-	if len(props) != 4 {
-		t.Fatalf("expected 4 expanded leaves, got %d", len(props))
+	// The fifth property is _spentOutpointHash, which every SIGHASH_SINGLE contract carries.
+	if len(props) != 5 {
+		t.Fatalf("expected 4 expanded leaves and the outpoint field, got %d properties", len(props))
 	}
+	props = props[:4]
 	want := [][2]int{{0, 0}, {0, 1}, {1, 0}, {1, 1}}
 	for i, prop := range props {
 		rawChain, ok := prop["syntheticArrayChain"]
@@ -225,12 +227,13 @@ func TestN095_SelfIRRoundTripStillRegroups(t *testing.T) {
 
 func assertRegrouped(t *testing.T, label string, artifact *Artifact) {
 	t.Helper()
-	if len(artifact.StateFields) != 1 {
+	// The second field is _spentOutpointHash.
+	if len(artifact.StateFields) != 2 {
 		names := make([]string, 0, len(artifact.StateFields))
 		for _, sf := range artifact.StateFields {
 			names = append(names, sf.Name)
 		}
-		t.Fatalf("%s: expected 1 regrouped state field, got %d %v", label, len(artifact.StateFields), names)
+		t.Fatalf("%s: expected 1 regrouped state field and the outpoint field, got %d %v", label, len(artifact.StateFields), names)
 	}
 	sf := artifact.StateFields[0]
 	if sf.Name != "grid" {

@@ -135,7 +135,7 @@ fn continuation(
         }
         acc
     } else {
-        // D25: a 'bind' contract records the spent outpoint first.
+        // D25: a bound contract records the spent outpoint first.
         if binds_outpoint {
             let b = outpoint_binding(e);
             e.emit(ANFValue::UpdateProp { name: TWIN_BINDING_FIELD.to_string(), value: b });
@@ -717,9 +717,8 @@ pub(crate) fn ir_unbound_continuation_message(detail: &str) -> String {
 
 /// D25: an `--ir` program must carry the binding the frontend would give it
 /// (frontend/continuation_binding.rs). Without the hidden `_spentOutpointHash`
-/// field, a program with an auto-continuation method must commit every
-/// continuation under a SINGLE base, from auto-continuation methods only. With
-/// the field, it must be the LAST property, mutable, `Sha256`, zero at deploy,
+/// field, no method may have an auto-continuation or commit its continuation
+/// under a SINGLE base. With the field, it must be the LAST property, mutable, `Sha256`, zero at deploy,
 /// and every `add_output` must carry `sha256(extractOutpoint(txPreimage))` as
 /// its last state value (the auto-continuation's write is checked by N-101).
 /// Mirrors stateful-scaffold.ts `assertIrContinuationBinding`.
@@ -775,21 +774,12 @@ pub(crate) fn check_ir_continuation_binding(program: &ANFProgram) -> Result<(), 
         }
         return Ok(());
     }
-    let shapes: Vec<(&ANFMethod, (bool, bool, bool))> = program
-        .methods
-        .iter()
-        .filter(|m| m.is_public && m.name != "constructor")
-        .map(|m| (m, shape(program, m)))
-        .filter(|(_, s)| s.0)
-        .collect();
-    if !shapes.iter().any(|(_, s)| s.2) {
-        return Ok(());
-    }
-    for (m, (_, _, needs_new_amount)) in shapes {
+    for m in program.methods.iter().filter(|m| m.is_public && m.name != "constructor") {
+        let (needs_change, _, needs_new_amount) = shape(program, m);
         let single = (m.sighash_type.unwrap_or(SIGHASH_DEFAULT) & 0x1f) == 0x03;
-        if !needs_new_amount || !single {
+        if needs_new_amount || (needs_change && single) {
             return Err(ir_unbound_continuation_message(&format!(
-                "method '{}': a program with an auto-continuation method and no '{}' field must commit every continuation under a SIGHASH_SINGLE base, from auto-continuation methods only",
+                "method '{}': an auto-continuation method, or one that commits its continuation under a SIGHASH_SINGLE base, needs the '{}' field",
                 m.name, TWIN_BINDING_FIELD
             )));
         }

@@ -77,12 +77,13 @@ func deployArrayWrite(t *testing.T) (*RunarContract, *MockProvider, Signer) {
 	return contract, provider, signer
 }
 
-// stateTailHex returns the state data section of a locking script: the 32 bytes
-// after the final OP_RETURN (`6a`) separator that carry the
-// `FixedArray<bigint, 4>` payload.
+// stateTailHex returns the `FixedArray<bigint, 4>` payload of a locking script:
+// the 32 bytes after the final OP_RETURN (`6a`) separator. The hidden 32-byte
+// `_spentOutpointHash` follows them.
 func stateTailHex(t *testing.T, scriptHex string) string {
 	t.Helper()
 	const stateNibbles = 4 * 8 * 2 // 4 leaves * 8 bytes * 2 hex chars
+	scriptHex = scriptHex[:len(scriptHex)-len(zeroOutpointHash)]
 	if len(scriptHex) < stateNibbles+2 {
 		t.Fatalf("locking script too short to carry a 32-byte state section: %d bytes", len(scriptHex)/2)
 	}
@@ -162,7 +163,7 @@ func TestFixedArrayCall_Outbound_ContinuationCommitsNewState(t *testing.T) {
 	contract, provider, signer := deployArrayWrite(t)
 
 	deployed := contract.GetCurrentUtxo().Script
-	if got, want := len(deployed)/2, 864; got != want {
+	if got, want := len(deployed)/2, 921; got != want {
 		t.Fatalf("deployed locking script: got %d bytes, want %d", got, want)
 	}
 	if got, want := stateTailHex(t, deployed), leHex(0, 0, 0, 0); got != want {
@@ -174,7 +175,7 @@ func TestFixedArrayCall_Outbound_ContinuationCommitsNewState(t *testing.T) {
 	}
 
 	cont := contract.GetCurrentUtxo().Script
-	if got, want := len(cont)/2, 864; got != want {
+	if got, want := len(cont)/2, 921; got != want {
 		t.Fatalf("continuation locking script: got %d bytes, want %d", got, want)
 	}
 	if got, want := stateTailHex(t, cont), leHex(1, 0, 0, 0); got != want {

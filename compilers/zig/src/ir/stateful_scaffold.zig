@@ -124,7 +124,7 @@ fn prologue(b: *Builder, seq: *std.ArrayListUnmanaged(usize), sighash_mode: i32,
     }
 }
 
-/// D25: the hidden state field of a 'bind' contract (passes/continuation_binding.zig).
+/// D25: the hidden state field of a bound contract (passes/continuation_binding.zig).
 pub const TWIN_BINDING_FIELD = "_spentOutpointHash";
 
 fn continuation(b: *Builder, seq: *std.ArrayListUnmanaged(usize), needs_change: bool, includes_change: bool, state_out: []const *const types.ANFBinding, data_out: []const *const types.ANFBinding, binds_outpoint: bool) Error!void {
@@ -153,7 +153,7 @@ fn continuation(b: *Builder, seq: *std.ArrayListUnmanaged(usize), needs_change: 
         acc = .{ .outside = state_out[0].name };
         for (state_out[1..]) |o| acc = try b.emit(seq, call2("cat", acc, .{ .outside = o.name }));
     } else {
-        // D25: a 'bind' contract's auto-continuation records the spent outpoint
+        // D25: a bound contract's auto-continuation records the spent outpoint
         // (emitOutpointBinding + update_prop in stateful-scaffold.ts).
         if (binds_outpoint) {
             const op_pre = try b.emit(seq, param("txPreimage"));
@@ -834,9 +834,8 @@ fn isZeroHash(v: ?types.ConstValue) bool {
 
 /// D25 (`assertIrContinuationBinding`): an `--ir` program must carry the
 /// binding the frontend would give it. Without the hidden `_spentOutpointHash`
-/// field, a program with an auto-continuation method must commit every
-/// continuation under a SIGHASH_SINGLE base, from auto-continuation methods
-/// only. With the field, it must be the LAST property, mutable, `Sha256`, zero
+/// field, no method may have an auto-continuation or commit its continuation under a
+/// SIGHASH_SINGLE base. With the field, it must be the LAST property, mutable, `Sha256`, zero
 /// at deploy, and every `add_output` must carry
 /// `sha256(extractOutpoint(txPreimage))` as its last state value (the
 /// auto-continuation's write is checked by `check` above). Message in the
@@ -863,21 +862,13 @@ pub fn checkContinuationBinding(alloc: std.mem.Allocator, properties: []const ty
         }
         return;
     }
-    var any_auto = false;
-    for (methods) |m| {
-        if (!m.is_public or std.mem.eql(u8, m.name, "constructor")) continue;
-        const fx = try methodEffects(alloc, methods, m);
-        if ((fx.mutates or fx.state or fx.data) and (fx.mutates or fx.data) and !fx.state) any_auto = true;
-    }
-    if (!any_auto) return;
     for (methods) |m| {
         if (!m.is_public or std.mem.eql(u8, m.name, "constructor")) continue;
         const fx = try methodEffects(alloc, methods, m);
         if (!(fx.mutates or fx.state or fx.data)) continue;
-        const needs_new_amount = (fx.mutates or fx.data) and !fx.state;
         const single = ((m.sighash_type orelse sighash_default) & 0x1f) == 0x03;
-        if (!needs_new_amount or !single) {
-            required_fields.setDiag(UNBOUND_PREFIX ++ "method '{s}': a program with an auto-continuation method and no '{s}' field must commit every continuation under a SIGHASH_SINGLE base, from auto-continuation methods only", .{ m.name, TWIN_BINDING_FIELD });
+        if (!fx.state or single) {
+            required_fields.setDiag(UNBOUND_PREFIX ++ "method '{s}': an auto-continuation method, or one that commits its continuation under a SIGHASH_SINGLE base, needs the '{s}' field", .{ m.name, TWIN_BINDING_FIELD });
             return error.ContinuationUnbound;
         }
     }

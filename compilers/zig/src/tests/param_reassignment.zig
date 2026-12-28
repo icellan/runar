@@ -56,8 +56,8 @@ const compiler_api = @import("../compiler_api.zig");
 // D25 re-pin (was 3cc2f9bb..., 1416): PR's continuation methods are all
 // mutate-only, so they default to SIGHASH_SINGLE|FORKID and drop the change
 // segment; TS reference, same source, fold OFF.
-const PR_TS_SHA256 = "b852e3479547a5ddca06a4348167ade11210695690a740496e76fea21f323fe8";
-const PR_TS_LEN: usize = 1330;
+const PR_TS_SHA256 = "08b097a571c5910b785cfb3367f6074e6c0122787181ef23ec538fee6cf4ff56";
+const PR_TS_LEN: usize = 1386;
 
 /// TS reference hex for SL, fold OFF.
 const SL_TS_HEX = "788b7852937c9d0000a07777";

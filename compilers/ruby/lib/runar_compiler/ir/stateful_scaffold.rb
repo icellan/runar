@@ -36,7 +36,7 @@ module RunarCompiler
       SIGHASH_DEFAULT = 0x41
       STATE_OUTPUT_KINDS = %w[add_output add_raw_output].freeze
       DATA_OUTPUT_KINDS = %w[add_data_output].freeze
-      # D25: the hidden state field of a "bind" contract
+      # D25: the hidden state field of a bound contract
       # (frontend/continuation_binding.rb).
       TWIN_BINDING_FIELD = "_spentOutpointHash"
 
@@ -131,7 +131,7 @@ module RunarCompiler
           change = e.emit(value("if", cond: non_zero, then: then_e.out, else_: else_e.out))
         end
         if state_refs.empty?
-          # D25: a "bind" contract's auto-continuation records the spent outpoint.
+          # D25: a bound contract's auto-continuation records the spent outpoint.
           if binds_outpoint
             h = outpoint_binding(e)
             e.emit(value("update_prop", name: TWIN_BINDING_FIELD, value_ref: h))
@@ -568,9 +568,8 @@ module RunarCompiler
 
       # D25 (+assertIrContinuationBinding+): an --ir program must carry the
       # binding the frontend would give it. Without the hidden
-      # +_spentOutpointHash+ field, a program with an auto-continuation method
-      # must commit every continuation under a SINGLE base, from
-      # auto-continuation methods only. With the field, it must be the LAST
+      # +_spentOutpointHash+ field, no method may have an auto-continuation
+      # or commit its continuation under a SINGLE base. With the field, it must be the LAST
       # property, mutable, +Sha256+, zero at deploy, and every +add_output+
       # must carry +sha256(extractOutpoint(txPreimage))+ as its last state
       # value (the auto-continuation's write is checked by +error+ with the
@@ -625,21 +624,17 @@ module RunarCompiler
           end
           return nil
         end
-        shapes = program.methods
-                        .select { |m| m.is_public && m.name != "constructor" }
-                        .map { |m| [m, shape(program, m)] }
-                        .select { |_, sh| sh[0] }
-        return nil unless shapes.any? { |_, sh| sh[2] }
+        program.methods.each do |m|
+          next unless m.is_public && m.name != "constructor"
 
-        shapes.each do |m, sh|
+          sh = shape(program, m)
           mode = m.sighash_type.nil? ? SIGHASH_DEFAULT : m.sighash_type
           single = (mode & 0x1F) == 0x03
-          next if sh[2] && single
+          next unless sh[2] || (sh[0] && single)
 
           return ir_unbound_continuation_message(
-            "method '#{m.name}': a program with an auto-continuation method and no " \
-            "'#{TWIN_BINDING_FIELD}' field must commit every continuation under a " \
-            "SIGHASH_SINGLE base, from auto-continuation methods only"
+            "method '#{m.name}': an auto-continuation method, or one that commits its continuation " \
+            "under a SIGHASH_SINGLE base, needs the '#{TWIN_BINDING_FIELD}' field"
           )
         end
         nil

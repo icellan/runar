@@ -123,7 +123,7 @@ func TestF0448_NewStateAndSetStateReplaceTheArray(t *testing.T) {
 	// scriptOf is the script of a contract that never held another grid.
 	scriptOf := func(grid ...int64) string {
 		c := NewRunarContract(&s.Artifact, nil)
-		c.SetState(map[string]interface{}{"grid": grid})
+		c.SetState(map[string]interface{}{"grid": grid, "_spentOutpointHash": s.c.GetState()["_spentOutpointHash"]})
 		return c.GetLockingScript()
 	}
 	s.c.SetState(map[string]interface{}{"grid": []int64{7, 8}})

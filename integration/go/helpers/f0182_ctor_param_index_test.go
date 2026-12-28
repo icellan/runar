@@ -61,8 +61,9 @@ func TestF0182Helper_StateFieldsMatchCompilerAndDeploy(t *testing.T) {
 	}
 	provider.AddUtxo(w.Address, runar.UTXO{Txid: strings.Repeat("aa", 32), OutputIndex: 0, Satoshis: 1_000_000, Script: w.P2PKHScript()})
 	c := runar.NewRunarContract(art, []interface{}{int64(1), int64(99)})
-	if ls := c.GetLockingScript(); !strings.HasSuffix(ls, "6a0100000000000000") {
-		t.Fatalf("deployed state tail ...%s, want count = 1", ls[len(ls)-18:])
+	// count = 1, then the hidden `_spentOutpointHash`, zero at deploy.
+	if ls := c.GetLockingScript(); !strings.HasSuffix(ls, "6a0100000000000000"+strings.Repeat("00", 32)) {
+		t.Fatalf("deployed state tail ...%s, want count = 1", ls[len(ls)-82:])
 	}
 	if _, _, err := c.Deploy(provider, signer, runar.DeployOptions{Satoshis: 10_000}); err != nil {
 		t.Fatalf("deploy: %v", err)

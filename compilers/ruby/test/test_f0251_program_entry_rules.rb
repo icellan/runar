@@ -157,8 +157,9 @@ class TestF0251ProgramEntryRules < Minitest::Test
     end
   end
 
-  # Without the validator pass no continuation is bound to its input, and one
-  # output can satisfy two inputs of the same contract.
+  # Without the _spentOutpointHash field no continuation is bound to its input,
+  # and one output can satisfy two inputs of the same contract. Lowering adds
+  # the field, so the test takes it out of the lowered program.
   def test_refuses_an_unbound_continuation
     source = <<~TS
       import { StatefulSmartContract } from 'runar-lang';
@@ -170,8 +171,13 @@ class TestF0251ProgramEntryRules < Minitest::Test
     TS
     contract = RunarCompiler.send(:_parse_source, source, "Tally.runar.ts").contract
     program = RunarCompiler::Frontend.lower_to_anf(contract)
+    field = "_spentOutpointHash"
+    refute_nil program.properties.reject! { |p| p.name == field }
+    body = method_of(program, "add").body
+    write = body.index { |b| b.value.kind == "update_prop" && b.value.name == field }
+    body.slice!(write - 3, 4) # sha256(extractOutpoint(txPreimage)) and the write
     loader = assert_raises(ArgumentError) { RunarCompiler::IR.load_ir(ir_json(program)) }
-    assert_includes loader.message, "must commit every continuation under a SIGHASH_SINGLE base"
+    assert_includes loader.message, "one that commits its continuation under a SIGHASH_SINGLE base"
     assert_equal loader.message, assert_raises(ArgumentError) { compile_program(program) }.message
   end
 

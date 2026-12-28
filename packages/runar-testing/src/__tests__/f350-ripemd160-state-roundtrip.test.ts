@@ -123,6 +123,6 @@ describe('F-350: stateful Ripemd160 property round-trips through a real spend', 
 
     const accepted = validateContractInput(callTx, 0, deployTx, 0);
     expect(accepted, 'honest Ripemd160 update must be accepted by the real Spend engine').toBe(true);
-    expect(contract.state).toEqual({ h: H1 });
+    expect(contract.state).toEqual({ h: H1, _spentOutpointHash: expect.any(String) });
   }, 60_000);
 });

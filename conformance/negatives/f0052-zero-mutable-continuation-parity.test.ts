@@ -36,9 +36,10 @@ import { isCiEnv } from '../env.js';
  * What this proves: for both builders, every available tier's `--ir` CLI
  * emits exactly the TS bytes for the zero-mutable program, and those are not
  * the pinned pre-fix bytes; for the has-state twin (the control), every tier
- * still emits the pinned pre-fix bytes, so the fix is byte-neutral wherever a
+ * still emits the pinned bytes, so the fix is byte-neutral wherever a
  * state section exists. `pre` digests were measured on the six pre-fix native
- * binaries (Go, Rust, Python, Zig, Ruby, Java), which agreed.
+ * binaries (Go, Rust, Python, Zig, Ruby, Java), which agreed. The twin's digest
+ * was re-measured in all seven tiers when it gained `_spentOutpointHash`.
  * What it does NOT prove: execution in the non-TS tiers beyond byte equality
  * with the executed TS bytes; the `--source` front door (unreachable for this
  * shape); constant folding (the `--ir` path never folds).
@@ -71,7 +72,7 @@ const PROBES: Probe[] = [
     pre: '3a36fc1aa410cbbc',
     control: false,
   },
-  { name: 'has-state twin (control)', ir: (twin) => twin, pre: '8fe98ff08bc281a5', control: true },
+  { name: 'has-state twin (control)', ir: (twin) => twin, pre: '377c4c68e4382b9c', control: true },
 ];
 
 let dir = '';
@@ -98,14 +99,14 @@ describe('F-0052: zero-mutable continuation builders lower the same, correct byt
         const ir = p.ir(twin);
         // Anti-vacuity: the probe is the shape it claims to be.
         const mutable = ir.properties.filter((x) => !x.readonly).length;
-        expect(mutable).toBe(p.control ? 1 : 0);
+        expect(mutable).toBe(p.control ? 2 : 0);
         path = join(dir, `${p.name.replace(/\W+/g, '-')}.ir.json`);
         writeFileSync(path, irJson(ir));
         tsHex = compileHex(TS_TIER!, path);
       }, 240_000);
 
       if (p.control) {
-        it('the TS reference still emits its pre-fix bytes', () => {
+        it('the TS reference still emits its pinned bytes', () => {
           expect(sha16(tsHex)).toBe(p.pre);
         });
       } else {

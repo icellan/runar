@@ -97,6 +97,11 @@ fn int_array(xs: &[i64]) -> SdkValue {
     SdkValue::Array(xs.iter().map(|x| SdkValue::Int(*x)).collect())
 }
 
+/// The hidden `_spentOutpointHash` field as deployed; it ends the state section.
+fn zero_outpoint_hash() -> String {
+    "00".repeat(32)
+}
+
 fn le8(n: i64) -> String {
     format!("{:02x}{}", n, "00".repeat(7))
 }
@@ -106,7 +111,7 @@ fn fixed_array_initial_value_is_revived_and_deployed() {
     for json in [artifact_json("Arr"), ts_shaped("Arr")] {
         let c = RunarContract::new(load(json), vec![]);
         assert_eq!(c.state()["slots"], int_array(&[7, 8, 9]));
-        let tail = format!("6a{}{}{}", le8(7), le8(8), le8(9));
+        let tail = format!("6a{}{}{}{}", le8(7), le8(8), le8(9), zero_outpoint_hash());
         let ls = c.get_locking_script();
         assert!(ls.ends_with(&tail), "Arr: locking script ...{}, want suffix {tail}", &ls[ls.len() - tail.len()..]);
     }
@@ -117,7 +122,7 @@ fn nested_fixed_array_initial_value_is_revived_and_deployed() {
     for json in [artifact_json("Grid"), ts_shaped("Grid")] {
         let c = RunarContract::new(load(json), vec![]);
         assert_eq!(c.state()["g"], SdkValue::Array(vec![int_array(&[1, 2]), int_array(&[3, 4])]));
-        let tail = format!("6a{}{}{}{}", le8(1), le8(2), le8(3), le8(4));
+        let tail = format!("6a{}{}{}{}{}", le8(1), le8(2), le8(3), le8(4), zero_outpoint_hash());
         let ls = c.get_locking_script();
         assert!(ls.ends_with(&tail), "Grid: locking script ...{}, want suffix {tail}", &ls[ls.len() - tail.len()..]);
     }
@@ -129,7 +134,8 @@ fn boolean_initial_value_is_revived_and_deployed() {
     assert_eq!(json["stateFields"][0]["type"], "boolean");
     let c = RunarContract::new(load(json), vec![]);
     assert_eq!(c.state()["flag"], SdkValue::Bool(true));
-    assert!(c.get_locking_script().ends_with("6a01"), "Flag: state section is not 6a01");
+    let tail = format!("6a01{}", zero_outpoint_hash());
+    assert!(c.get_locking_script().ends_with(&tail), "Flag: state section is not {tail}");
 }
 
 #[test]

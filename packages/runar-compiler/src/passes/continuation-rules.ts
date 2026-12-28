@@ -37,7 +37,7 @@
  * declares its own outputs, a path that declares a raw or data output and reaches
  * no addOutput therefore rebuilds an output list that two UTXOs of the contract
  * spent in one transaction both satisfy, and one input's value is stolen. (An
- * addOutput on the path names the input only in a 'bind' contract, where it
+ * addOutput on the path names the input only in a bound contract, where it
  * carries the spent-outpoint hash; elsewhere the author owns conservation, see
  * continuation-binding.ts.) A signature does not help: the signer is one spender.
  *

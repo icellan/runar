@@ -70,12 +70,12 @@ const (
 // compiled script by the bytes the emitter writes for them. Each returns the
 // offsets of the opcode that aborts the spend when the guard fails.
 
-// codePartExactSplitGuard is clause 8a for stateful-counter: SIZE(rest) == 9
-// (OP_RETURN + one 8-byte bigint), aborting at OP_NUMEQUALVERIFY.
+// codePartExactSplitGuard is clause 8a for stateful-counter: SIZE(rest) == 41
+// (OP_RETURN + one 8-byte bigint + the 32-byte _spentOutpointHash), aborting at OP_NUMEQUALVERIFY.
 //
-//	OP_SIZE OP_9 OP_NUMEQUALVERIFY | OP_1 OP_SPLIT OP_DROP <6a> OP_EQUALVERIFY
+//	OP_SIZE <41> OP_NUMEQUALVERIFY | OP_1 OP_SPLIT OP_DROP <6a> OP_EQUALVERIFY
 func codePartExactSplitGuard(lockingHex string) []int {
-	return lockingGuardOffsets(lockingHex, "82599d517f75016a88", 2)
+	return lockingGuardOffsets(lockingHex, "8201299d517f75016a88", 3)
 }
 
 // codePartBytesGuard is step 10: `_codePart == 0x61ab || scriptCode[0:n]`,
@@ -140,13 +140,13 @@ func runCounterSpendWithCodePart(
 	}
 
 	// Locking script actually funded on chain: trueCodePart + OP_RETURN + state.
-	initialStateHex := serializeBigintState(0)
+	initialStateHex := serializeBigintState(0) + deployedOutpointState
 	fullLockingHex := trueCodePartHex + "6a" + initialStateHex
 
 	// The continuation output is reconstructed by the SCRIPT from whatever
 	// `_codePart` the spender pushes, so the transaction must carry an output
 	// built from the witness value — not from the real code part.
-	newStateHex := serializeBigintState(1)
+	newStateHex := serializeBigintState(1) + spentOutpointState()
 	continuationScriptHex := hex.EncodeToString(witnessCodePart) + "6a" + newStateHex
 
 	// increment() is public method 0; its OP_CODESEPARATOR is the first one.
@@ -290,7 +290,7 @@ func TestCodePartHijack_P2PKH(t *testing.T) {
 			res.continuationScriptHex,
 		)
 	}
-	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 9)", codePartExactSplitGuard(res.lockingHex))
+	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 41)", codePartExactSplitGuard(res.lockingHex))
 }
 
 // TestCodePartHijack_TruncatedTail truncates the genuine code part, dropping
@@ -320,7 +320,7 @@ func TestCodePartHijack_TruncatedTail(t *testing.T) {
 			len(truncated), len(full), res.continuationScriptHex,
 		)
 	}
-	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 9)", codePartExactSplitGuard(res.lockingHex))
+	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 41)", codePartExactSplitGuard(res.lockingHex))
 }
 
 // TestCodePartHijack_AppendedTail keeps the genuine code part intact but
@@ -340,7 +340,7 @@ func TestCodePartHijack_AppendedTail(t *testing.T) {
 			len(appended)-len(full), res.continuationScriptHex,
 		)
 	}
-	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 9)", codePartExactSplitGuard(res.lockingHex))
+	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 41)", codePartExactSplitGuard(res.lockingHex))
 }
 
 // TestCodePartHijack_PrologueOnly is the degenerate truncation: the spender
@@ -358,7 +358,7 @@ func TestCodePartHijack_PrologueOnly(t *testing.T) {
 			res.continuationScriptHex,
 		)
 	}
-	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 9)", codePartExactSplitGuard(res.lockingHex))
+	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 41)", codePartExactSplitGuard(res.lockingHex))
 }
 
 // TestCodePartHijack_PrologueSwapped keeps the genuine code part but rewrites
@@ -454,7 +454,7 @@ func TestCodePartHijack_ForeignContract(t *testing.T) {
 	// before its bytes are ever compared; a same-length substitute would reach
 	// step 10. Name whichever one the forgery's shape selects.
 	if len(foreign) != len(honest) {
-		requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 9)", codePartExactSplitGuard(res.lockingHex))
+		requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 41)", codePartExactSplitGuard(res.lockingHex))
 	} else {
 		requireRejectedAt(t, res.rejection, "step 10 (byte-for-byte _codePart compare)", codePartBytesGuard(res.lockingHex))
 	}
@@ -529,7 +529,7 @@ func TestCodePartHijack_ShortByOne(t *testing.T) {
 			len(forged), len(honest),
 		)
 	}
-	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 9)", codePartExactSplitGuard(res.lockingHex))
+	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 41)", codePartExactSplitGuard(res.lockingHex))
 }
 
 // TestCodePartHijack_LongByOne appends a single byte. The nearest possible miss
@@ -547,7 +547,7 @@ func TestCodePartHijack_LongByOne(t *testing.T) {
 			len(forged), len(honest),
 		)
 	}
-	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 9)", codePartExactSplitGuard(res.lockingHex))
+	requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 41)", codePartExactSplitGuard(res.lockingHex))
 }
 
 // ---------------------------------------------------------------------------
@@ -559,7 +559,8 @@ func TestCodePartHijack_LongByOne(t *testing.T) {
 //	                                         compile-time-constant length
 //	(8b) rest[0] == 0x6a                   — always
 //
-// Every case above runs against `stateful-counter`, whose state is one bigint,
+// Every case above runs against `stateful-counter`, whose state is one bigint
+// and the 32-byte _spentOutpointHash,
 // so (8a) applies and SIZE(codePart) is pinned exactly. A contract with a
 // ByteString state field has no compile-time state length, so (8a) is skipped
 // and (8b) is the ONLY thing standing between the spender and a shorter
@@ -672,8 +673,8 @@ func runMessageBoardPostWithCodePart(
 		t.Fatalf("build code script: %v", err)
 	}
 
-	fullLockingHex := trueCodePartHex + "6a" + encodeVarLenState(mbMessage)
-	continuationScriptHex := hex.EncodeToString(witnessCodePart) + "6a" + encodeVarLenState(mbNewMessage)
+	fullLockingHex := trueCodePartHex + "6a" + encodeVarLenState(mbMessage) + deployedOutpointState
+	continuationScriptHex := hex.EncodeToString(witnessCodePart) + "6a" + encodeVarLenState(mbNewMessage) + spentOutpointState()
 
 	codeSepOffset := findCodeSeparatorOffset(trueCodePartHex, 0)
 	if codeSepOffset < 0 {
@@ -943,7 +944,7 @@ func TestCodePartHijack_SplitPointCollision(t *testing.T) {
 		// N-074: as the doc comment says, 8a is the ONLY guard this forgery
 		// cannot satisfy — so it must be the one that rejects it.
 		t.Logf("k=%d (%d bytes): rejected — %s", k, len(forged), res.rejection)
-		requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 9)",
+		requireRejectedAt(t, res.rejection, "clause 8a (exact split point, SIZE(rest) == 41)",
 			codePartExactSplitGuard(res.lockingHex))
 	}
 }

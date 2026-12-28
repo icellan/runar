@@ -3632,7 +3632,7 @@ pub const RunarContract = struct {
 
     /// D25: an owned copy of a caller-supplied post-state (`new_state`, or an
     /// `outputs` entry's state) with the hidden `_spentOutpointHash` field of
-    /// a 'bind' contract set to the only value its covenant accepts for this
+    /// a bound contract set to the only value its covenant accepts for this
     /// spend: sha256 of the spent outpoint (the auto-derived path gets the
     /// same value from the ANF interpreter). The field is compiler-owned and
     /// always last, so a caller may pass the user fields only (it is

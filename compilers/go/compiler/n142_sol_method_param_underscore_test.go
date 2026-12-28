@@ -151,7 +151,7 @@ func TestN142_SolSilentShapeWritesState(t *testing.T) {
 	}
 	// D25 re-pin (TS dist output): the mutate-only contract now commits under
 	// SIGHASH_SINGLE|FORKID.
-	const want = "329bf55d7e561725b56f607ca0310a249fd1b6708f488cb26011d3a54888d47d"
+	const want = "19e0d0f899415d34590f9d57e32d0b7879cc0a863643e50697ab36ed36d6c24e"
 	if got := n142HexSha(t, n142Silent, "F200Silent.runar.sol"); got != want {
 		t.Fatalf("sha256(hex) = %s, want %s", got, want)
 	}
@@ -159,7 +159,7 @@ func TestN142_SolSilentShapeWritesState(t *testing.T) {
 
 func TestN142_SolInterShapeCompilesToTSBytes(t *testing.T) {
 	// D25 re-pin (TS dist output): SIGHASH_SINGLE|FORKID default.
-	const want = "ebeabdca9b7e3f2b465cd255dcb68534b6a613317e49226a8ed68ccdb5063ad6"
+	const want = "e4040f75e7c19698f5d9bd2d8925427668b10975255183720648a5201773dd62"
 	if got := n142HexSha(t, n142Inter, "F200Inter.runar.sol"); got != want {
 		t.Fatalf("sha256(hex) = %s, want %s", got, want)
 	}

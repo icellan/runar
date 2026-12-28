@@ -65,9 +65,11 @@ fn le_hex(vals: &[i64]) -> String {
         .collect()
 }
 
-/// The 32-byte state section after the final OP_RETURN of a locking script.
+/// The 32 bytes of `table` in the state section; the hidden 32-byte
+/// `_spentOutpointHash` follows them.
 fn state_tail_hex(script_hex: &str) -> &str {
     const NIBBLES: usize = 4 * 8 * 2;
+    let script_hex = &script_hex[..script_hex.len() - 64];
     assert!(
         script_hex.len() > NIBBLES + 2,
         "locking script too short to carry a 32-byte state section: {} bytes",

@@ -87,5 +87,5 @@ test "N-279: a mutation 71 private-helper hops deep compiles byte-identically to
     // Ports #170: re-pinned; the C=1 binding blob is 6 B shorter (Go and TS agree).
     // #180 / #213: re-pinned; verify gained the `_changePKH` entry width gate (TS reference, both fold modes).
     // D25: re-pinned; the mutate-only contract defaults to SIGHASH_SINGLE|FORKID (TS reference, both fold modes).
-    try std.testing.expectEqualStrings("66cadda07d5ad3482abd7e869a500b7a25ed78ec9495b7a52d1ff8abb7a54506", &got);
+    try std.testing.expectEqualStrings("3238ba70e12190c67127ee675acd80574faa54bab8470bf65321da3bd7740bb7", &got);
 }

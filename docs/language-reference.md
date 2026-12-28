@@ -719,21 +719,31 @@ continuation to the input that made it, per contract:
   (a wallet funding input first) lays out `[change, continuation]`. A wrong
   layout is refused by the node, not a fund loss. Independent instances can now
   be batched in one transaction, each continuation at its own input's index. An
-  explicit `@sighash ALL|FORKID` on such a method is a compile error: it is the
-  one sibling that would let its input reuse another's output.
+  explicit `@sighash ALL|FORKID` on such a method is a compile error. These
+  contracts also carry the `_spentOutpointHash` field described next: SINGLE
+  keeps two inputs of this contract apart, but a second contract could pay
+  exactly the next-state script at the same index and share that one output.
 - **The contract mixes a default continuation with `addOutput` methods, data
   outputs, or a method that cannot run under SINGLE**: every continuation of the
   contract (default or `addOutput`) carries `sha256(extractOutpoint(txPreimage))`
   in a hidden last state field, `_spentOutpointHash` (`Sha256`, 32 zero bytes at
   deploy, not a constructor parameter; the name is reserved). Two inputs can
   then never rebuild the same output list. Raw and data outputs carry no such
-  hash (F-0163, below). Cost: about 54 bytes of script and 32
-  bytes of state on every UTXO. The SDKs fill the field themselves; a caller
+  hash (F-0163, below). Cost: about 25 to 35 bytes of script per method
+  that makes a continuation, and 32 bytes of state, on every UTXO. The SDKs fill the field themselves; a caller
   that builds a continuation script by hand must set it to the sha256 of the
   spent outpoint (32-byte txid in wire order, then the 4-byte little-endian
   vout).
+  `this.getStateScript()` includes the field, so its result is 32 bytes longer
+  than the fields the contract declares.
 - **Every continuation method sizes its own outputs** (`addOutput` /
-  `addRawOutput` only): no binding is added. Such a method's outputs are the
+  `addRawOutput` only) **and one of them runs under `@sighash SINGLE`** (with or
+  without `ANYONECANPAY`): every `addOutput` of the contract carries the same
+  field, also in the methods that run under `ALL`. An `ALL` method that merges
+  several inputs of the contract into one output can then no longer be spent.
+  Put the merge in a contract with no `SINGLE` method.
+- **Every continuation method sizes its own outputs, none under `SINGLE`**: no
+  binding is added. Such a method's outputs are the
   author's to conserve, and so is their aliasing: two UTXOs that reach the same
   outputs are satisfied by one set of them. A path with only raw or data outputs
   is a compile error (F-0163, below). `FungibleToken.merge` relies on
@@ -743,7 +753,26 @@ continuation to the input that made it, per contract:
   take the twin's value, and every compiler warns.
 
 UTXOs locked by a script compiled before this change stay unbound; a script
-change cannot fix them.
+change cannot fix them. The SDKs still spend them with the artifact they were
+deployed with, which has no `_spentOutpointHash` field. `--ir` input from an
+older compiler that needs the field and lacks it is refused; compile it again
+from source.
+
+**What the field does not cover.** It makes the continuation script different for
+every spent UTXO, so a payment whose script was fixed without knowing that UTXO
+can no longer double as the continuation. A second contract in the same
+transaction can still share the output, and lose its payment, when its own script
+rules let the paid script be that continuation:
+
+- its state or constructor names this contract's live outpoint, for example
+  "pay exactly the next state of UTXO X";
+- it lets the spender choose the paid script or state, for example a method that
+  takes the output script as a parameter and checks only the amount.
+
+The loss is on the paying contract; this contract keeps its full value. A
+contract that pays another one must fix the paid script itself, or make its own
+output different per spent UTXO, for example by requiring
+`sha256(extractOutpoint(this.txPreimage))` in it.
 
 `continuationAmount()` is a read-only view of that same `_newAmount`, so a
 contract can state a stricter rule, for example a join that must add a bet:
@@ -849,8 +878,8 @@ public close(sig: Sig) {
 }
 ```
 
-A contract that also has a method with a default continuation can instead call
-`addOutput` on the path: there it carries the hidden `_spentOutpointHash` field
+A contract that also has a method with a default continuation, or an `addOutput`
+method under `@sighash SINGLE`, can instead call `addOutput` on the path: there it carries the hidden `_spentOutpointHash` field
 (see "One continuation per input" above). In a contract without that field
 `addOutput` names no input either. The compiler accepts such a path, but
 conserving its value across inputs is the author's job.
